@@ -183,8 +183,9 @@ Run 描述就是 `orbit run` 的 RunSpec 字段（`image` 或 `dockerfile`、`re
   而不是 `command`。Orbit 生成对应 CLI 命令并注入 auth、配置 bundle 和网络；适配器不要拼 `codex exec` 之类的参数。
   `oracle` / `empty` 给 `command`（没有参考解时对 oracle 报错即可，trial 会记为 invalid 并写明原因）。
   原生 runner 自己调用 Agent 时可以给 process `command`，Orbit 仍通过 Docker shim 注入 CLI、auth 和 bundle。
-- **不要写 Orbit 管的字段**：`name group params project snapshot auth agentBundle agent parentId priority passEnv`。
-  benchmark 的 `env` 会加到两个 Run，`--pass-env` 的密钥只给 verify Run。
+- **不要写 Orbit 管的字段**：`name group params project snapshot auth agentBundle agent parentId priority passEnv`
+  以及 `after.passEnv`（`after` 阶段仅限 `solve` 使用，不允许出现在 `verify`）。
+  benchmark 的 `env` 会加到两个 Run，`--pass-env` 的密钥只给 verify Run（或 solve 的 `after` 阶段）。
 - **外部 Agent 配置**：`agent: "external"` 必须给 `entrypoint`，可带 `model`、`effort`、非密钥 `config`、
   `passEnv: ["MODEL_KEY"]`，不接受 auth/bundle。适配器解释入口并给 `command`；Orbit 只把配置的 passEnv 注入 solve，
   不生成 CLI 命令。复杂配置用 `--methods-file` JSON 数组。内置 Harbor/ASI 不支持此执行类型时明确拒绝。

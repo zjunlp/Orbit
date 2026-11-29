@@ -48,6 +48,7 @@ beforeAll(async () => {
   }
   mkdirSync(daemon.runs.dirs("fixture").output, { recursive: true });
   writeFileSync(join(daemon.runs.dirs("fixture").output, "a b.txt"), "fixture output");
+  writeFileSync(daemon.runs.dirs("fixture").log, "first line\nsecond line\n");
 });
 afterAll(async () => {
   await daemon.stop();
@@ -112,8 +113,8 @@ describe("daemon", () => {
     },
   );
 
-  it.each(["1.5", "1e21", "9007199254740992", "NaN", "Infinity", "abc"])(
-    "rejects a non-integer log offset: %s",
+  it.each(["1.5", "1e21", "9007199254740992", "-9007199254740992", "NaN", "Infinity", "abc"])(
+    "rejects non-safe integer log offsets: %s",
     async (number) => {
       const res = await fetch(`${daemon.url}/api/v1/runs/fixture/logs?offset=${number}`, {
         headers: { authorization: `Bearer ${daemon.token}` },

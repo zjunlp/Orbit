@@ -15,12 +15,14 @@ import {
   type ScoreResult,
 } from "../contracts/index.ts";
 
+type AdapterAfterPhase = Omit<NonNullable<RunSpecInput["after"]>, "passEnv">;
+
 /** A run as an adapter describes it (see `contracts.AdapterRunSpec`). */
 export type RunDescription = Omit<
   RunSpecInput,
-  (typeof ORBIT_OWNED_SPEC_FIELDS)[number] | "command"
+  (typeof ORBIT_OWNED_SPEC_FIELDS)[number] | "command" | "after"
 > &
-  Pick<AdapterRunSpec, "command" | "agentTask">;
+  Pick<AdapterRunSpec, "command" | "agentTask"> & { after?: AdapterAfterPhase };
 export interface SpecReply {
   spec: RunDescription;
   issues?: string[];
