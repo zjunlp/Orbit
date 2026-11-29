@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261128](20261128-logs-preflight-adapter-fixes.md) Log-tail callers, auth networking and adapter boundary validation
+
 - [20261123](20261123-long-run-names.md) Long Run display names
 - [20261117](20261117-benchmark-resource-preparation.md) Unified official-source benchmark resource preparation
 
@@ -240,6 +242,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 - [20261126](20261126-web-native-evaluation.md) Submit and copy native policy evaluations in Web
 
 ## Docs, presentation and integration merges
+
+- [20261129](20261129-remote-branch-integration.md) Integrate native evaluations and run hardening
 
 - [20261125](20261125-remote-branch-integration.md) Integrate pending embodied and Web/API branches
 
