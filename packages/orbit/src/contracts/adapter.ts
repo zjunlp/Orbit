@@ -62,6 +62,13 @@ export const ORBIT_OWNED_SPEC_FIELDS = [
   "passEnv",
 ] as const;
 
+const OWNED_FIELDS = [...ORBIT_OWNED_SPEC_FIELDS, "after.passEnv"].join(", ");
+
+function hasOwnedAfterField(s: Record<string, unknown>): boolean {
+  const after = s.after;
+  return typeof after === "object" && after !== null && "passEnv" in after;
+}
+
 /** A stdio server launched by the Agent inside its run, never by the daemon. */
 export const AgentTool = z.object({
   name: z.string().regex(/^[a-z0-9-]+$/),
@@ -97,8 +104,8 @@ export const AdapterRunSpec = z
       })
       .optional(),
   })
-  .refine((s) => !ORBIT_OWNED_SPEC_FIELDS.some((k) => k in s), {
-    message: `adapter run specs may not set ${ORBIT_OWNED_SPEC_FIELDS.join(", ")}`,
+  .refine((s) => !ORBIT_OWNED_SPEC_FIELDS.some((k) => k in s) && !hasOwnedAfterField(s), {
+    message: `adapter run specs may not set ${OWNED_FIELDS}`,
   })
   .superRefine((spec, ctx) => {
     // A role's GPUs are wired into that service's container, which only exists next to a docker run.

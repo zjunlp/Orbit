@@ -11,7 +11,7 @@ import {
   AdapterPlanResponse,
   type AdapterRequest,
   type AdapterRunRef,
-  type AdapterRunSpec,
+  AdapterRunSpec,
   type AdapterSeedSubmission,
   type AdapterSolveBatch,
   AdapterSpecResponse,
@@ -198,13 +198,17 @@ export function toRunSpec(
   agentDef: () => AgentDefinition,
   staging?: string,
 ): RunSpecInput {
-  const { agentTask, command, ...rest } = s;
+  const checked = AdapterRunSpec.safeParse(s);
+  if (!checked.success) throw new AdapterError(`invalid ${phase} run: ${describe(checked.error)}`);
+  const { agentTask, command, ...rest } = checked.data;
   if (agentTask && (phase === "verify" || !isCliMethod(method)))
     throw new AdapterError(
       phase === "verify"
         ? "verify runs cannot ask for an Agent"
         : `the adapter asked for an Agent, but method ${method.name} is ${method.agent}`,
     );
+  if (phase === "verify" && rest.after !== undefined)
+    throw new AdapterError("verify runs cannot define an after phase");
   const spec = {
     ...rest,
     command: agentTask
@@ -241,7 +245,12 @@ export function toRunSpec(
   if (phase === "solve" && method.agent === "external") {
     spec.passEnv = method.passEnv ?? [];
   }
-  if (phase === "solve" && spec.after) {
+  if (
+    phase === "solve" &&
+    spec.after &&
+    typeof spec.after === "object" &&
+    !Array.isArray(spec.after)
+  ) {
     // A verifier in the solve container (after the Agent) gets the grader secrets for its phase only.
     spec.after = { ...spec.after, passEnv: b.passEnv };
   }
