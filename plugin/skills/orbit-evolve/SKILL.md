@@ -29,6 +29,19 @@ For an isolated reference editor, read [isolated execution](references/isolated.
 host reading/editing steps with one bounded Orbit Run and returns a candidate plus source trial IDs.
 Keep the evaluation and decision steps below on the host.
 
+## Compare benchmark order
+
+When the research question is whether benchmark order changes RSI outcomes, follow
+[benchmark-order plans](references/curriculum.md). Freeze a common starting bundle, benchmark doses,
+editor settings and final evaluation conditions before editing. `orbit bench curriculum next PLAN
+--json` exposes the next stage for each order; the host Agent executes it through the existing
+isolated editor and gate workflow. Record actual editor, training and gate evidence. Running an
+unchanged configuration through a list of benchmarks does not establish an evolution sequence.
+
+Use warm environments for iterative development when appropriate, but keep isolated editors and
+held-out evaluation on their declared paths. Generated scenarios are practice inputs; do not derive
+them from gate/final tasks or use their own improvement as independent evidence of transfer.
+
 ## Establish the round
 
 Reuse the user's approved scope and existing artifacts. Identify:

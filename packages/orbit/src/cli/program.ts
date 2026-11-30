@@ -43,6 +43,7 @@ import {
 } from "./format.ts";
 import { registerPlugin } from "./plugin.ts";
 import { registerTrajectory } from "./trajectory.ts";
+import { registerWarm } from "./warm.ts";
 
 export interface ProgramDeps {
   /** Run the daemon in the foreground; provided by the composition root (src/bin.ts). */
@@ -467,6 +468,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
       if (r.failed.length || r.skipped) process.exitCode = 1;
     });
 
+  registerWarm(program, client, print);
   registerAgent(program, client, print);
   registerAuth(program, client, print);
   registerNotify(program, client, print);

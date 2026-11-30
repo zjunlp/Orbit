@@ -1,0 +1,249 @@
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import type { OrbitPaths } from "../config/paths.ts";
+import type { BenchJobDetail, BenchmarkInput } from "../contracts/bench.ts";
+import {
+  type ScenarioCalibration,
+  ScenarioCalibrationRequest,
+  type ScenarioCreated,
+  ScenarioCreateRequest,
+  ScenarioDraft,
+  type ScenarioPreview,
+  ScenarioPreviewRequest,
+} from "../contracts/scenarios.ts";
+import { exec } from "../lib/exec.ts";
+import { UserError } from "../runs/errors.ts";
+import { SCENARIO_RUNTIME, SCENARIO_RUNTIME_VERSION } from "./scenario-runtime.ts";
+import { generateScenario } from "./scenario-template.ts";
+import type { BenchService } from "./service.ts";
+
+export const SCENARIO_FILE = "scenario.json";
+export const SCENARIO_RUNTIME_DIGEST = createHash("sha256").update(SCENARIO_RUNTIME).digest("hex");
+export const scenarioDigest = (draft: ScenarioDraft) =>
+  createHash("sha256")
+    .update(JSON.stringify({ runtime: SCENARIO_RUNTIME_DIGEST, draft }))
+    .digest("hex");
+
+export function previewScenario(value: unknown): ScenarioPreview {
+  const input = ScenarioPreviewRequest.parse(value);
+  const draft = "template" in input ? generateScenario(input.template) : input.draft;
+  return {
+    draft,
+    digest: scenarioDigest(draft),
+    taskCount: draft.tasks.length,
+    inputFiles: draft.tasks.reduce((sum, task) => sum + task.inputs.length, 0),
+    checks: draft.tasks.reduce((sum, task) => sum + task.expected.length, 0),
+  };
+}
+
+export function readScenario(benchmark: { path: string; config: Record<string, string> }) {
+  if (Object.keys(benchmark.config).some((key) => key !== "digest"))
+    throw new Error("scenario adapter accepts only its frozen digest");
+  const file = join(benchmark.path, SCENARIO_FILE);
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.size > 4 * 1024 * 1024)
+    throw new Error("scenario.json must be a regular file of at most 4 MiB");
+  const draft = ScenarioDraft.parse(JSON.parse(readFileSync(file, "utf8")));
+  const digest = scenarioDigest(draft);
+  if (benchmark.config.digest !== digest)
+    throw new Error(
+      "Scenario content or grader version changed. Create and register a new version.",
+    );
+  if (!/^sha256:[a-f0-9]{64}$/.test(draft.image))
+    throw new Error("Scenario runtime must be pinned to a local immutable Docker image ID");
+  const runtimePath = join(benchmark.path, "runtime.py");
+  const runtimeStat = lstatSync(runtimePath);
+  if (
+    !runtimeStat.isFile() ||
+    runtimeStat.size > 65536 ||
+    createHash("sha256").update(readFileSync(runtimePath)).digest("hex") !== SCENARIO_RUNTIME_DIGEST
+  )
+    throw new Error("Scenario grader is not the trusted runtime for this Orbit version");
+  return { draft, digest, runtimePath };
+}
+
+export async function pinScenarioImage(image: string): Promise<string> {
+  const result = await exec("docker", ["image", "inspect", "--format", "{{.Id}}", image]);
+  const id = result.stdout.trim();
+  if (result.code !== 0 || !/^sha256:[a-f0-9]{64}$/.test(id))
+    throw new UserError(
+      `Image ${image} is not available on the daemon machine. Prepare a Docker image containing Python 3, then create the scenario again.`,
+    );
+  return id;
+}
+
+export async function createScenario(
+  paths: Pick<OrbitPaths, "home" | "data">,
+  value: unknown,
+  resolveImage: (image: string) => Promise<string> = pinScenarioImage,
+): Promise<ScenarioCreated> {
+  const request = ScenarioCreateRequest.parse(value);
+  if (scenarioDigest(request.draft) !== request.expectedDigest)
+    throw new UserError("Scenario changed after preview. Preview it again before creating.");
+  if (!isAbsolute(request.directory) || request.directory.includes("\0"))
+    throw new UserError("Choose a new absolute directory on the daemon machine");
+  const requested = resolve(request.directory);
+  let ancestor = dirname(requested);
+  while (true) {
+    if ((await lstat(ancestor)).isSymbolicLink())
+      throw new UserError("Scenario directory must not have symlink ancestors");
+    if (dirname(ancestor) === ancestor) break;
+    ancestor = dirname(ancestor);
+  }
+  const directory = join(await realpath(dirname(requested)), basename(requested));
+  for (const root of [paths.home, paths.data]) {
+    const actual = await realpath(root).catch(() => resolve(root));
+    if (directory === actual || directory.startsWith(actual + sep))
+      throw new UserError(
+        "Create scenario source packages outside Orbit home and data directories",
+      );
+  }
+  if (await lstat(directory).catch(() => null))
+    throw new UserError("Scenario directory already exists");
+  const image = await resolveImage(request.draft.image);
+  if (!/^sha256:[a-f0-9]{64}$/.test(image))
+    throw new UserError("Image resolver did not return an immutable Docker image ID");
+  const draft = ScenarioDraft.parse({ ...request.draft, image });
+  const digest = scenarioDigest(draft);
+  const definition = {
+    name: request.name,
+    adapter: "scenario",
+    path: directory,
+    config: { digest },
+    env: {},
+    passEnv: [],
+  } satisfies BenchmarkInput;
+  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  const nextSteps = [
+    `orbit bench add-file ${quote(join(directory, "benchmark.json"))} --create-only`,
+    `orbit bench scenario calibrate ${quote(request.name)}`,
+    `orbit bench run ${quote(request.name)} -m mine=codex,auth=<profile>`,
+  ];
+  const files: Record<string, string> = {
+    [SCENARIO_FILE]: `${JSON.stringify(draft)}\n`,
+    "runtime.py": SCENARIO_RUNTIME,
+    "benchmark.json": `${JSON.stringify(definition, null, 2)}\n`,
+    "README.md": `# ${draft.title}\n\nDeclarative file-processing practice benchmark.\n\nDigest: ${digest}\nRuntime: ${image}\nGrader: ${SCENARIO_RUNTIME_VERSION} (${SCENARIO_RUNTIME_DIGEST})\n\nThe source package contains private expected outputs. Never mount it into an Agent solve or an RSI editor. The trusted scenario adapter exposes only task inputs to solve and grades outputs in a separate offline Run. Changing any task, input, reference, runtime image or grader requires a newly created version.\n\nRegistration does not prove calibration. Empty and deliberately wrong submissions must score zero; the reference output must score one. Reference-output replay checks grading, not independent task solvability. Review authored instructions and references before using this benchmark. Generated practice is not held-out evidence of improved capability.\n\n${nextSteps.join("\n")}\n`,
+  };
+  const stage = await mkdtemp(join(dirname(directory), ".orbit-scenario-"));
+  let created = false;
+  let published = false;
+  try {
+    for (const [name, content] of Object.entries(files))
+      await writeFile(join(stage, name), content, { flag: "wx", mode: 0o600 });
+    await mkdir(directory, { mode: 0o700 });
+    created = true;
+    await rename(stage, directory);
+    published = true;
+    return {
+      name: request.name,
+      directory,
+      digest,
+      image,
+      files: Object.keys(files),
+      definition,
+      nextSteps,
+    };
+  } finally {
+    if (!published) {
+      await rm(stage, { recursive: true, force: true });
+      if (created) await rmdir(directory).catch(() => undefined);
+    }
+  }
+}
+
+export async function calibrateScenario(bench: BenchService, name: string, value: unknown) {
+  const input = ScenarioCalibrationRequest.parse(value);
+  const benchmark = bench.benchmark(name);
+  if (benchmark.adapter !== "scenario")
+    throw new UserError("Choose a registered scenario benchmark");
+  const { draft } = readScenario(benchmark);
+  return bench.submit({
+    name: `scenario calibration ${name}`,
+    benchmark: name,
+    tasks: draft.tasks.slice(0, input.sample).map((task) => task.id),
+    methods: [
+      { name: "empty", agent: "empty" },
+      { name: "wrong", agent: "empty" },
+      { name: "oracle", agent: "oracle" },
+    ],
+    options: { scenarioControl: "v1" },
+    seeds: 2,
+    calibration: { noOracle: [], rescore: true },
+    timeoutMin: 2,
+  });
+}
+
+export function scenarioCalibration(detail: BenchJobDetail): ScenarioCalibration {
+  const { job, trials, calibration } = detail;
+  if (
+    job.benchmarkSnapshot?.adapter !== "scenario" ||
+    job.spec.options.scenarioControl !== "v1" ||
+    !job.spec.calibration
+  )
+    throw new UserError("This job is not a scenario calibration");
+  const wrong = trials.filter((trial) => trial.method === "wrong");
+  const bad = wrong.filter(
+    (trial) =>
+      trial.state !== "done" ||
+      trial.outcome?.evaluation !== "valid" ||
+      trial.outcome.score !== 0 ||
+      trial.outcome.cleanup !== "done",
+  );
+  const controls = new Map([
+    ["empty", "empty"],
+    ["wrong", "empty"],
+    ["oracle", "oracle"],
+  ]);
+  const matrix =
+    job.spec.seeds === 2 &&
+    !job.spec.samplePlan &&
+    job.spec.methods.length === 3 &&
+    job.spec.methods.every((method) => controls.get(method.name) === method.agent) &&
+    new Set(job.spec.methods.map((method) => method.name)).size === 3 &&
+    job.spec.tasks.length > 0 &&
+    trials.length === job.spec.tasks.length * 6 &&
+    new Set(trials.map((trial) => `${trial.task}/${trial.method}/${trial.seed}`)).size ===
+      trials.length &&
+    trials.every(
+      (trial) =>
+        job.spec.tasks.includes(trial.task) &&
+        controls.has(trial.method) &&
+        (trial.seed === 1 || trial.seed === 2),
+    );
+  const checks = [
+    ...(calibration?.checks ?? []),
+    {
+      name: "complete scenario control matrix",
+      result: matrix ? ("passed" as const) : ("failed" as const),
+      detail: matrix
+        ? "Every sampled task has empty, wrong and reference controls with two independent repetitions"
+        : "Expected empty, wrong and reference controls, each repeated twice for every sampled task",
+      trials: [],
+    },
+    {
+      name: "wrong outputs are rejected",
+      result: !wrong.length
+        ? ("not_run" as const)
+        : bad.length
+          ? ("failed" as const)
+          : ("passed" as const),
+      detail: !wrong.length
+        ? "No negative controls were run"
+        : bad.length
+          ? `${bad.length}/${wrong.length} negative controls did not produce a valid zero with confirmed cleanup`
+          : `${wrong.length} deliberately wrong submissions scored zero`,
+      trials: bad.map((trial) => trial.id),
+    },
+  ];
+  const done = calibration?.phase === "done";
+  return {
+    job: job.id,
+    benchmark: job.spec.benchmark,
+    phase: done ? "done" : "running",
+    checks,
+    passed: Boolean(done && calibration?.calibrated && matrix && wrong.length && !bad.length),
+  };
+}

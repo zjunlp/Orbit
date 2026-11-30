@@ -69,6 +69,24 @@ orbit sweep --image python:3.12-slim --gpus 1 -g lr-sweep \
   timestamps, ids or full paths in names: Orbit shows times and ids itself. Without `-n`, Orbit derives
   a name from the command (`train.py lr=3e-4`), which says what ran but not why.
 
+### Reuse Docker startup during iterative development
+
+When repeated development commands use the same image and resources, use one bounded warm Run:
+
+```sh
+orbit warm create --image python:3.12-slim --timeout 120 --idle-timeout 10 --wait -- true
+orbit warm step RUN --name candidate-a --timeout 5 --wait -- sh -c 'python /workspace/check.py'
+orbit warm show RUN --json
+orbit warm close RUN
+```
+
+Commands run serially in the same container. Keep a request ID when retrying a submission whose
+response was lost. `--reset-workspace` restores only `/workspace` to the initial snapshot; installed
+packages, Agent home and other container state persist. Keep formal benchmark evaluation on its
+ordinary isolated solve/verify path. Warm commands are development evidence, not accepted evolution
+verdicts. Idle environments still hold their lease; close them when finished. The Evolution Web page
+shows startup time, commands, outputs and resource ownership. The initial command has its own timeout.
+
 ## 3. Inside the container
 
 | Path / variable | Use |

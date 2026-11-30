@@ -41,6 +41,9 @@ export function Resources() {
   return (
     <>
       <TopBar crumbs={[{ label: "Resources" }, { label: worker?.name ?? local }]}>
+        <Link className="btn sm" href="/evolution?tab=environments">
+          Warm environments
+        </Link>
         {d.nodes.length > 0 && (
           <div className="seg" role="tablist" aria-label="Node">
             <button

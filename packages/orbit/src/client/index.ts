@@ -83,11 +83,20 @@ import {
   RunSessions,
   type RunSpecInput,
   type RunState,
+  ScenarioCalibration,
+  type ScenarioCalibrationRequest,
+  ScenarioCreated,
+  type ScenarioCreateRequest,
+  ScenarioPreview,
+  type ScenarioPreviewRequest,
   type TrajectoryExportInput,
   TrajectoryExportResult,
   TransferMatrix,
   TransferQuery,
+  WarmLog,
+  type WarmStepInput,
 } from "../contracts/index.ts";
+import { curriculumClient } from "./curriculum.ts";
 
 const Ok = z.object({ ok: z.boolean() });
 
@@ -125,6 +134,17 @@ export class OrbitClient {
       throw new ApiError(res.status, (body as { error?: string }).error ?? res.statusText);
     return schema.parse(body);
   }
+
+  scenarioPreview = (body: ScenarioPreviewRequest) =>
+    this.call(ScenarioPreview, "/bench/scenarios/preview", { method: "POST", body });
+  scenarioCreate = (body: ScenarioCreateRequest) =>
+    this.call(ScenarioCreated, "/bench/scenarios", { method: "POST", body });
+  scenarioCalibrate = (name: string, body: ScenarioCalibrationRequest = {}) =>
+    this.call(BenchJob, `/bench/scenarios/${enc(name)}/calibrate`, { method: "POST", body });
+  scenarioCalibration = (job: string) =>
+    this.call(ScenarioCalibration, `/bench/scenarios/calibrations/${enc(job)}`);
+
+  curriculum = curriculumClient(this.call.bind(this));
 
   health = () => this.call(Health, "/health");
   loginCode = () => this.call(LoginCode, "/login-code", { method: "POST" });
@@ -169,6 +189,14 @@ export class OrbitClient {
     return this.call(RunList, `/runs?${p}`);
   };
   get = (id: string) => this.call(Run, `/runs/${enc(id)}`);
+  warm = (id: string) => this.call(Run, `/runs/${enc(id)}/warm`);
+  warmLog = (id: string, requestId: string) =>
+    this.call(WarmLog, `/runs/${enc(id)}/warm/steps/${enc(requestId)}/log`);
+  warmStep = (id: string, body: WarmStepInput) =>
+    this.call(Run, `/runs/${enc(id)}/warm/steps`, { method: "POST", body });
+  closeWarm = (id: string) => this.call(Run, `/runs/${enc(id)}/warm/close`, { method: "POST" });
+  cancelWarmStep = (id: string, requestId: string) =>
+    this.call(Run, `/runs/${enc(id)}/warm/steps/${enc(requestId)}/cancel`, { method: "POST" });
   cancel = (id: string) => this.call(Run, `/runs/${enc(id)}/cancel`, { method: "POST" });
   resume = (id: string, body: RunResumeInput = {}) =>
     this.call(Run, `/runs/${enc(id)}/resume`, { method: "POST", body, timeoutMs: 600_000 });

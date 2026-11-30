@@ -1,0 +1,121 @@
+# 构建新的练习场景
+
+Web **Evolution → Scenarios** 和 `orbit bench scenario` 使用同一套声明式场景协议。
+Agent 可以根据练习中的能力缺口生成任务说明、输入文件和期望输出，再交给 Orbit 创建、登记与校准。
+当前支持需要终端和文件处理能力的场景；新网站、交互服务和模拟器仍使用普通 benchmark adapter 接入。
+
+## 从模板开始
+
+Web 提供过滤记录、先处理重复更新再过滤、更新处理后分组汇总三种练习。
+任务数、每题记录数和生成种子可配置。相同配置生成相同任务，换种子生成另一组输入。
+表单在当前浏览器标签页的 sessionStorage 中保存；刷新或切换 Evolution 标签不会丢失草稿。
+在新标签页可通过 **Continue an existing scenario** 选择已有登记，复核冻结定义并恢复最近可用的校准结果。
+
+1. 填写练习类型、规模、镜像、benchmark 名称和新目录，点击 **Preview tasks**。
+2. 检查任务说明、输入文件和输出检查，点击 **Create frozen scenario**。
+3. 点击 **Register benchmark**，然后 **Run calibration**。
+4. 检查完成后，通过 **Configure evaluation** 选择 Agent、认证与指令包。
+
+创建需要 daemon 机器上已有一个包含 Python 3 的 Docker 镜像，默认 `python:3.12-slim`。
+Orbit 读取本地镜像 ID 并固定它；创建不会下载镜像或启动容器。镜像不可用时显示原因，已有表单和预览保留。
+新目录的父目录必须存在，目录不能已存在、位于 Orbit home/data 内或经过符号链接。
+场景源包应保存在源码仓库外的用户目录。
+
+CLI 等价流程：
+
+```sh
+orbit bench scenario preview --difficulty aggregate --tasks 6 --rows 30 --seed 7 --json
+orbit bench scenario create ledger-practice /data/my-practice/ledger-v1 \
+  --difficulty aggregate --tasks 6 --rows 30 --seed 7
+orbit bench add-file /data/my-practice/ledger-v1/benchmark.json --create-only
+orbit bench scenario calibrate ledger-practice --sample 3
+orbit bench scenario status JOB --json
+orbit bench show JOB
+```
+
+创建只写出场景包，不登记、不启动作业。登记只验证任务枚举和配置，不能替代校准。
+
+## 让 Agent 编写新场景
+
+`preview --json` 返回的 `draft` 是可编辑的场景定义。也可以从下面的最小结构开始：
+
+```json
+{
+  "version": 1,
+  "title": "Reconcile record updates",
+  "description": "Practice resolving updates before filtering.",
+  "image": "python:3.12-slim",
+  "tasks": [
+    {
+      "id": "latest-update",
+      "title": "Apply the latest update",
+      "instruction": "Read /scenario/input/records.json. Keep the greatest revision for each id, then retain active records. Write their ids as a sorted JSON array to $ORBIT_OUTPUT/result.json.",
+      "inputs": [
+        {
+          "path": "records.json",
+          "content": "[{\"id\":\"a\",\"revision\":1,\"active\":true},{\"id\":\"a\",\"revision\":2,\"active\":false}]"
+        }
+      ],
+      "expected": [
+        { "path": "result.json", "format": "json", "content": "[]" }
+      ]
+    }
+  ],
+  "provenance": {
+    "kind": "authored",
+    "note": "Derived from a failure to reconcile updates before filtering.",
+    "sources": ["evolve-only analysis reference"]
+  }
+}
+```
+
+```sh
+orbit bench scenario preview /data/my-practice/draft.json --json
+orbit bench scenario create update-practice /data/my-practice/update-v1 \
+  --file /data/my-practice/draft.json
+```
+
+`preview FILE` 和 `create --file FILE` 都接受完整预览 JSON 或其中的 `draft`。
+Web 的 **Import Agent definition** 接受相同 JSON。源输入发生变化会撤销旧预览和当前显示的创建/校准链；
+旧作业及其证据仍保留在 Evaluations 中，不会被删除或归给新的版本。
+
+定义只能声明数据，不能注入宿主命令、可执行 adapter、挂载路径或评分程序。
+任务 ID 必须唯一；文件名只能是安全相对路径，不能重叠或包含父目录。
+每个场景最多 100 题，每题最多 32 个输入、16 个输出检查，文本字段有界，整个定义按 UTF-8 限制在 4 MiB 内。
+模板生成最多 50 题，每题最多 200 条记录。
+
+## 冻结、隔离与评分
+
+源包包含 `scenario.json`、可信 `runtime.py`、`benchmark.json` 和说明文件。
+版本摘要包含规范化任务、输入、参考输出、来源说明、固定镜像和可信评分器摘要。
+修改任何一项后，原登记拒绝继续执行；需要创建新目录并使用新名称登记。
+升级 Orbit 后若可信评分器发生变化，也需显式创建新的场景版本。
+
+CLI Agent 的 solve 只挂载 `/scenario/input`，收到任务说明和所需输出文件名。
+Agent 在 `$ORBIT_OUTPUT` 写答案。verify 是独立、离线的普通 Run，只有它和显式校准对照能读取私有参考。
+不要把场景源包挂载进 solve 或 RSI 编辑器。
+
+`text` 比较完整 UTF-8 文本，包括空白；`json` 比较解析后的 JSON，忽略对象键顺序和格式空白，
+数字按值比较（例如 1 与 1.0 相等），保留数组顺序及数字/布尔等类型区别。
+每题所有输出检查通过才得 1，否则得有效 0。
+缺失、非普通文件、符号链接、非法 UTF-8/JSON 和超过 2 MiB 的单个输出都不能通过。
+评分器或环境故障保留为 invalid，不计作 Agent 的零分。
+
+## 校准及使用边界
+
+场景校准使用已有 Job、Trial、Run、租约和重评流程，不新增运行状态机。
+默认抽取前三题，每题运行 empty、wrong、oracle 三种对照，各重复两次，再从保存输出重评。
+`--sample` 可选择 1–10 题，始终不超过场景实际题数。Web 可查看逐项结果，并跳转到真实作业证据。
+
+- empty 不产出答案，应得有效 0。
+- wrong 在参考输出后附加错误内容，应得有效 0。
+- oracle 回放声明的参考输出，应得 1。
+- 重复、重评和清理必须满足既有校准检查；错误输出得到正分时，场景校准不能通过。
+
+oracle 是参考输出回放，证明评分接线能识别该参考，不证明指令本身可解或参考答案正确。
+使用 Agent 自编任务前，仍需检查说明、参考和能力目标是否一致。
+本机开发验证覆盖了真实 Docker 创建、登记、三类对照、重复、独立 verify、rescore 和租约清理；
+它不构成任意自编任务的质量证明。
+
+新场景用于练习。生成器和编辑器只读取允许的 evolve 证据，来源写入 `provenance`，不得从 gate/guard/final
+内容派生所谓新题。学习效果在独立冻结 benchmark 上检验；生成练习得分提高本身不证明可迁移提升。

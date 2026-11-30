@@ -1,0 +1,112 @@
+.scenario-builder {
+  max-width: 980px;
+}
+.scenario-builder p {
+  color: var(--text-2);
+  line-height: 1.6;
+}
+.scenario-builder pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+.scenario-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0;
+}
+.scenario-form,
+.scenario-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 20px;
+  margin: 20px 0;
+  min-width: 0;
+}
+.scenario-form legend {
+  font-weight: 600;
+  padding: 0 8px;
+}
+.scenario-form label {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.scenario-form .input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.scenario-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+}
+.scenario-json {
+  resize: vertical;
+  font-family: var(--font-mono, monospace);
+}
+.scenario-existing {
+  display: grid;
+  gap: 8px;
+}
+.scenario-card details {
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+}
+.scenario-card summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.scenario-definition {
+  max-height: 360px;
+  overflow: auto;
+}
+.scenario-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 16px;
+}
+.scenario-facts dt {
+  color: var(--text-2);
+}
+.scenario-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.scenario-registered {
+  font-weight: 600;
+}
+.scenario-checks {
+  list-style: none;
+  padding: 0;
+}
+.scenario-checks li {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.scenario-checks small {
+  display: block;
+  color: var(--text-2);
+  margin-top: 4px;
+}
+@media (max-width: 560px) {
+  .scenario-form,
+  .scenario-card {
+    padding: 14px;
+  }
+  .scenario-facts {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .scenario-fields {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}

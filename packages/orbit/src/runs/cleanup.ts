@@ -6,6 +6,7 @@ import { nowIso } from "../lib/ids.ts";
 import { dirBytes } from "../records/index.ts";
 import type { RunContext } from "./context.ts";
 import { containerName, usesRunNetworks } from "./execution.ts";
+import { refreshWarmRun } from "./warm.ts";
 
 type Context = Pick<
   RunContext,
@@ -63,6 +64,7 @@ export async function finalize(
   run.exitCode = exitCode;
   run.reason = reason === null ? null : ctx.redactor(run).apply(reason);
   run.endedAt = nowIso();
+  refreshWarmRun(ctx, run, true);
   if (run.spec.auth) ctx.finishAuth(run);
   if (run.spec.backend === "process") await ctx.redactLog(run);
   ctx.save(run, state, run.reason ?? (exitCode !== null ? `exit code ${exitCode}` : state));

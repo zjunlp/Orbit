@@ -327,6 +327,21 @@ oomKilled }`，运行中写库（不发变更事件），终态前再采一次�
 不重复）。`oomKilled` = 容器被标记 OOMKilled 且非 0 退出（reason 为 `out of memory (limit N GB)`）；`oomKills` 记容器
 内被杀的进程（Run 可能照常结束）。从未读到进程的极短 Run 不记 usage。远端 Run 的 usage 随镜像同步。
 
+**可复用开发环境**（`RunSpec.warm`，`runs/warm.ts`）：一个普通本地 Docker Run 持有一个容器和原有资源租约，
+串行执行有界开发命令，避免每轮重新创建容器。`warm` 冻结空闲期限、初始命令期限与最大步骤数，Run 自身另有
+总寿命上限；每步有请求幂等键、独立期限、输出目录、退出收据与状态。daemon 先保存请求再原子发布到只读控制目录，
+容器内 supervisor 认领后执行，daemon 重启读取收据而不重放；缺失结束收据标为 lost，不能当成功或自动重试。
+Run 仍走原来的排队、启动、取消、用量采集和 cleanup；空闲时继续占用资源，容器清理确认后才释放租约。
+步骤结果与整个环境 Run 的执行/清理状态分开。Docker 启动实测时间与复用次数分别展示，不推算总节省时间。
+
+可选工作区复位只恢复 `/workspace` 的初始副本，Agent home、安装的依赖、`/tmp` 等状态保留；步骤间停止遗留进程。
+因此它是开发与候选试验环境，不能代替正式 benchmark 的独立 solve/verify 或 V3 隔离编辑器，也不证明完整环境复位。
+首版限制本地 Docker、无 services/after/hooks/checkpoint/custom entrypoint、无外部可写挂载，保留普通 auth 注入。
+禁用覆盖 supervisor 依赖的系统路径并保证私有 PID namespace。adapter 不能声明 warm。
+CLI `orbit warm create/show/step/logs/close/cancel-step` 与 `/runs/:id/warm` API 共用 RunService。
+Web Evolution → Environments 提供创建、串行命令、工作区复位、日志、资源占用与关闭入口；Run 与 Resources 可直接跳转。
+使用范围见 [暖开发环境](guides/warm-environments.md)。
+
 ## 5. HTTP API 与 Web
 
 `/api/v1`：`health`、`POST login-code`、`resources`、`doctor`、`ledger`（资源 + 活动租约 + 排队原因）、`GET/POST runs`、
@@ -600,6 +615,15 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 - **跨环境实验工具（V4）**：仓库脚本冻结双臂链、E1 划分、共同编辑器/评测条件与全局/单链/终测预算；运行仍经 V3 与既有 bench / E3，脚本不创建 daemon 进化状态。
   采集器只读 HTTP API 导出真实 job/report/Run，保留失败与重试；离线复算不可变判定，只有 accept 推进父包，核对所有已开始编辑的 evolve-only 来源与时序。终测须在所有链关闭后开始，按原指标逐格计算完整种子配对差与任务级区间；相同端点复用结果不产生差值区间或新增样本，缺项与未知用量不补 0。
   正式比较要求各链独立 Orbit home，避免共享家族的 alpha 支出互相影响；共享历史仅限明确标记的预演。当前限 Codex、非批处理固定任务集；第二 Agent 与正式效果验证另行开展。所有研究结果留在源码外，[方法说明](guides/evolution-study.md)。
+- **Benchmark 顺序研究**：`bench/curriculum.ts` 冻结共同初始配置、各 benchmark 的 E1 练习与准入条件、
+  同额阶段预算、不同排列、重复次数、编辑器条件与共同终测模板；不启动 Agent 或新增进化调度循环。
+  `bench_curricula` 与 `bench_curriculum_evidence` 是现有 Store 中的计划/证据文档，执行仍用 Run、Job、报告和 Gate。
+  每阶段检查 V3 编辑器输入与输出包、训练来源、父子血缘、冻结判定策略及成本，只由 accept 延续版本。
+  不完整记录可追加更正，保留原记录、已评审轮次和成本；不改冻结预算。
+  原样配置按顺序跑多个 benchmark 不能冒充 RSI。终测保留原生指标、共同基线配对差、覆盖与缺项，不合成总分。
+  同一 daemon 的 gate 历史和 alpha 支出共享；页面明确这些是条件性的描述比较，未建立顺序因果效果。
+  CLI `orbit bench curriculum` 与 Web Evolution → Benchmark order 共用 API，支持冻结顺序、读取下一阶段和附加已有证据。
+  [使用指南](guides/benchmark-order.md)。
 - **迁移证据矩阵（V5）**：`GET /bench/transfer` 从已有 E3 不可变记录生成只读投影，不新增实体、回填报告或发起评测。可同时按完整 `parentBundle` / `childBundle` SHA-256 筛选；CLI 为 `orbit bench transfer --parent-bundle … --child-bundle … [--json]`。
   行按精确父/子 bundle，列按 benchmark 身份/版本、Agent/模型与 basis（除 bundle）、冻结执行条件/资源、指标、任务文件/任务集和 gate/guard/final 用途区分；不兼容的父子证据单独列出且无差值。A/A、相同包和无法确定精确包摘要的记录列为排除项。
   只使用每条记录显式选择的报告及保存的配对统计；不自动挑选当前、最新或最优报告，同一格多条判定逐条保留。差值统一显示原指标的 child−parent，95% 正态区间仅用于描述，判定仍采用保存的单侧 t 检验；条件/来源前提不通过时无估计，覆盖不足可显示描述性差值但标证据不足。
@@ -1913,6 +1937,21 @@ worker 只产生资源与 benchmark 定义文件；daemon 在 Run 成功且 clea
 的 WebVoyager / Online-Mind2Web 入口保留原有 collection 身份与任务覆盖关联，避免重新标记其他套件。
 
 用法与仍需人工完成的原生前提见 [资源准备指南](guides/benchmark-resources.md)。
+
+### 9.19a 自建练习场景
+
+`contracts/scenarios.ts` 定义声明式场景：任务指令、输入文件、期望 text/JSON 产物、来源和版本。
+`bench/scenario-template.ts` 提供可按 seed 复现的过滤、更新去重和聚合任务；Agent 也能提交自行编写的声明。
+`scenario` 是内置可信 adapter，沿用统一 adapter 协议与独立 solve/verify；生成内容不作为宿主可执行 adapter。
+CLI `bench scenario preview/create/calibrate/status` 与 Web Evolution → Scenarios 共用 HTTP API。
+预览不写文件；创建在新目录写出冻结包，将已存在本地镜像解析为不可变 image ID，随后显式 create-only 登记。
+摘要覆盖任务、参考、运行镜像和可信评分器版本；变化须创建新版本，排队执行使用受控 staging 输入。
+源包包含私有期望输出，仅公开输入挂入 Agent solve，verify 离线独立检查产物；只接受声明路径下的普通文件。
+
+校准复用现有 Bench/Run 路线，运行 empty、wrong 和 oracle 三类对照、两次重复与 rescore；评分、重复和清理
+都确认后才显示 sampled calibration passed。参考输出重放证明评分接线，不能独立证明任务可解或能力提高。
+新场景用于练习，改进须在独立冻结任务上衡量。Web 保留草稿，输入改变撤销旧预览，登记和校准显示当前版本及证据。
+[自建场景指南](guides/generated-scenarios.md)。
 
 ### 9.20 Additional native question and utility adapters (2026-11-16)
 

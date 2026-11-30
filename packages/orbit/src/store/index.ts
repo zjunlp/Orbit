@@ -6,6 +6,8 @@ import {
   BenchJob,
   type BenchReport,
   BenchReport as BenchReportSchema,
+  CurriculumEvidence,
+  CurriculumPlan,
   type FolderStat,
   GateRecord,
   type GateRecordSummary,
@@ -121,6 +123,19 @@ const MIGRATIONS = [
      doc TEXT NOT NULL
    );
    CREATE INDEX bench_gates_child ON bench_gates(child, created_at, id);`,
+  `CREATE TABLE bench_curricula (
+     id TEXT PRIMARY KEY,
+     created_at TEXT NOT NULL,
+     doc TEXT NOT NULL
+   );
+   CREATE TABLE bench_curriculum_evidence (
+     id TEXT PRIMARY KEY,
+     curriculum TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     doc TEXT NOT NULL
+   );
+   CREATE INDEX bench_curriculum_evidence_plan
+     ON bench_curriculum_evidence(curriculum, created_at, id);`,
 ];
 
 /** Mirroring progress of a run placed on another node (primary only). */
@@ -631,6 +646,46 @@ export class Store {
       WHERE (? IS NULL OR child = ?) ORDER BY created_at DESC, id DESC LIMIT ?`)
       .all(child ?? null, child ?? null, limit) as { doc: string }[];
     return rows.map((row) => JSON.parse(row.doc) as GateRecordSummary);
+  }
+
+  addCurriculum(plan: CurriculumPlan): void {
+    const value = CurriculumPlan.parse(plan);
+    this.db
+      .prepare("INSERT INTO bench_curricula (id, created_at, doc) VALUES (?, ?, ?)")
+      .run(value.id, value.createdAt, JSON.stringify(value));
+  }
+
+  getCurriculum(id: string): CurriculumPlan | null {
+    const row = this.db.prepare("SELECT doc FROM bench_curricula WHERE id = ?").get(id) as
+      | { doc: string }
+      | undefined;
+    return row ? CurriculumPlan.parse(JSON.parse(row.doc)) : null;
+  }
+
+  listCurricula(): CurriculumPlan[] {
+    const rows = this.db
+      .prepare("SELECT doc FROM bench_curricula ORDER BY created_at DESC, id DESC")
+      .all() as { doc: string }[];
+    return rows.map((row) => CurriculumPlan.parse(JSON.parse(row.doc)));
+  }
+
+  addCurriculumEvidence(record: CurriculumEvidence): void {
+    const value = CurriculumEvidence.parse(record);
+    if (!this.getCurriculum(value.curriculum)) throw new Error("curriculum not found");
+    this.db
+      .prepare(
+        "INSERT INTO bench_curriculum_evidence (id, curriculum, created_at, doc) VALUES (?, ?, ?, ?)",
+      )
+      .run(value.id, value.curriculum, value.createdAt, JSON.stringify(value));
+  }
+
+  curriculumEvidence(id: string): CurriculumEvidence[] {
+    const rows = this.db
+      .prepare(
+        "SELECT doc FROM bench_curriculum_evidence WHERE curriculum = ? ORDER BY created_at, id",
+      )
+      .all(id) as { doc: string }[];
+    return rows.map((row) => CurriculumEvidence.parse(JSON.parse(row.doc)));
   }
 
   /** Atomically replace a finished job's trial records and remove consumed source jobs. */

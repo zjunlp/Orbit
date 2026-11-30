@@ -1,0 +1,93 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { OrbitClient } from "../src/client/index.ts";
+import { orbitPaths } from "../src/config/paths.ts";
+import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
+
+describe.runIf(process.env.ORBIT_SCENARIO_E2E === "1")("real Docker scenario lifecycle", () => {
+  let daemon: StartedDaemon;
+  let client: OrbitClient;
+  let root: string;
+
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), "orbit-scenario-real-"));
+    daemon = await startDaemon(orbitPaths({ ORBIT_HOME: join(root, "home") }), {
+      port: 0,
+      tickMs: 100,
+      self: [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))],
+    });
+    client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
+    const doctor = await client.doctor();
+    expect(
+      doctor.checks
+        .filter((check) => check.name.toLowerCase().includes("docker"))
+        .some((check) => !check.ok),
+    ).toBe(false);
+  }, 60_000);
+
+  afterAll(async () => {
+    if (client) {
+      for (const run of await client.list({ limit: 1000 })) {
+        if (["queued", "starting", "running"].includes(run.state)) {
+          await client.cancel(run.id);
+          let current = await client.get(run.id);
+          while (current.cleanup === "pending") current = await client.wait(run.id, 10);
+        }
+      }
+    }
+    await daemon?.stop();
+  }, 60_000);
+
+  it("creates, registers and independently calibrates a new frozen practice benchmark", async () => {
+    const preview = await client.scenarioPreview({
+      template: {
+        kind: "data-processing",
+        difficulty: "aggregate",
+        tasks: 2,
+        rows: 12,
+        seed: 19,
+        image: process.env.ORBIT_SCENARIO_IMAGE ?? "python:3.12-slim",
+      },
+    });
+    const created = await client.scenarioCreate({
+      name: "scenario-real",
+      directory: join(root, "source"),
+      draft: preview.draft,
+      expectedDigest: preview.digest,
+    });
+    expect(created.image).toMatch(/^sha256:[a-f0-9]{64}$/);
+    await client.benchmarkPut(created.definition, { createOnly: true });
+    const job = await client.scenarioCalibrate(created.name, { sample: 1 });
+    await expect
+      .poll(async () => (await client.scenarioCalibration(job.id)).phase, {
+        timeout: 150_000,
+        interval: 500,
+      })
+      .toBe("done");
+    const result = await client.scenarioCalibration(job.id);
+    const detail = await client.benchJob(job.id);
+    expect(
+      result,
+      JSON.stringify(detail.trials.map((trial) => ({ id: trial.id, outcome: trial.outcome }))),
+    ).toMatchObject({ passed: true, phase: "done" });
+    expect(result.checks.find((check) => check.name === "wrong outputs are rejected")?.result).toBe(
+      "passed",
+    );
+    expect(detail.trials).toHaveLength(6);
+    for (const trial of detail.trials) {
+      expect(trial.outcome).toMatchObject({
+        score: trial.method === "oracle" ? 1 : 0,
+        evaluation: "valid",
+        cleanup: "done",
+      });
+      expect(trial.history.length).toBeGreaterThanOrEqual(1);
+    }
+    for (const run of await client.list({ limit: 1000 })) {
+      expect(run.cleanup).toBe("done");
+      expect(run.lease?.state).toBe("released");
+    }
+  }, 180_000);
+});

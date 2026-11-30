@@ -27,6 +27,7 @@ import {
   type RunState,
   roleRequests,
   type ServiceSpec,
+  type WarmStepInput,
 } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
 import type { Prepared } from "../harness/index.ts";
@@ -64,6 +65,7 @@ import * as sampling from "./sampling.ts";
 import * as services from "./services.ts";
 import { runTrajectory } from "./trajectory.ts";
 import type { Targets, UsageSampler } from "./usage.ts";
+import * as warm from "./warm.ts";
 import * as watch from "./watch.ts";
 
 export { NotFoundError, UserError } from "./errors.ts";
@@ -489,6 +491,22 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     }
     void this.tick();
     return run;
+  }
+
+  warm(id: string): Run {
+    return warm.getWarm(this.context, id);
+  }
+
+  warmStep(id: string, input: WarmStepInput): Run {
+    return warm.submitWarmStep(this.context, id, input);
+  }
+
+  closeWarm(id: string): Run {
+    return warm.closeWarm(this.context, id);
+  }
+
+  cancelWarmStep(id: string, requestId: string): Run {
+    return warm.cancelWarmStep(this.context, id, requestId);
   }
 
   async resume(id: string, input: RunResumeInput = {}): Promise<Run> {

@@ -1,0 +1,768 @@
+import type { Run, RunSpecInput, WarmStep } from "@zjunlp/orbit/contracts";
+import { useEffect, useRef, useState } from "react";
+import { Link, toast } from "../../components/ui.tsx";
+import { api, req } from "../../lib/api.ts";
+import { dateTime, duration } from "../../lib/format.ts";
+import { setQuery, useLocation } from "../../lib/router.ts";
+import { useAsync } from "../../lib/use.ts";
+
+function useDraft<T>(key: string, initial: T) {
+  const [draft, setDraft] = useState<T>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(key) ?? "null") ?? initial;
+    } catch {
+      return initial;
+    }
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(key, JSON.stringify(draft));
+    } catch {
+      /* Private browsing may disable storage. */
+    }
+  }, [key, draft]);
+  return [draft, setDraft] as const;
+}
+
+const freshDraft = {
+  name: "Evolution workspace",
+  image: "python:3.12-slim",
+  project: "",
+  command: "true",
+  auth: "",
+  cpus: 2,
+  memGB: 4,
+  gpus: 0,
+  timeoutMin: 120,
+  idleTimeoutMin: 10,
+  initialStepTimeoutMin: 10,
+  network: true,
+};
+type Draft = typeof freshDraft;
+
+export function warmSpec(draft: Draft): RunSpecInput {
+  return {
+    name: draft.name.trim(),
+    image: draft.image.trim(),
+    ...(draft.project.trim() ? { project: draft.project.trim() } : {}),
+    ...(draft.auth ? { auth: draft.auth } : {}),
+    command: ["/bin/sh", "-c", draft.command],
+    resources: { cpus: draft.cpus, memGB: draft.memGB, gpus: draft.gpus },
+    network: draft.network,
+    timeoutMin: draft.timeoutMin,
+    warm: {
+      idleTimeoutMin: draft.idleTimeoutMin,
+      initialStepTimeoutMin: draft.initialStepTimeoutMin,
+      maxSteps: 64,
+    },
+  };
+}
+
+export function Environments() {
+  const selected = useLocation().query.get("environment");
+  const list = useAsync(() => api.runs(300), [], { poll: true, pollMs: 5000 });
+  const environments = (list.data ?? []).filter((run) => Boolean(run.spec.warm));
+  const [creating, setCreating] = useState(false);
+  return (
+    <div className="col" style={{ gap: 16 }}>
+      <div className="row" style={{ justifyContent: "space-between", gap: 12 }}>
+        <div>
+          <h2 style={{ margin: 0 }}>Reusable development environments</h2>
+          <p className="muted">
+            Keep one Docker container running across iterations and candidate commands. Each
+            environment runs one command at a time.
+          </p>
+        </div>
+        <button
+          className="btn primary"
+          type="button"
+          onClick={() => setCreating((value) => !value)}
+        >
+          {creating ? "Hide form" : "New environment"}
+        </button>
+      </div>
+      {creating && (
+        <CreateEnvironment
+          onCreated={(run) => {
+            list.reload();
+            setQuery({ environment: run.id });
+            setCreating(false);
+          }}
+        />
+      )}
+      {list.error && (
+        <div className="callout" role="alert">
+          {list.error}
+        </div>
+      )}
+      <section className="card">
+        <div className="card-b">
+          <label className="preparation-field">
+            Environment
+            <select
+              className="input"
+              value={selected ?? ""}
+              onChange={(event) => setQuery({ environment: event.target.value || null })}
+            >
+              <option value="">Choose an environment</option>
+              {selected && !environments.some((run) => run.id === selected) && (
+                <option value={selected}>{selected}</option>
+              )}
+              {environments.map((run) => (
+                <option key={run.id} value={run.id}>
+                  {run.spec.name ?? run.id} · {run.state} · {run.id}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!list.loading && !environments.length && (
+            <p className="muted">
+              Create an environment to reuse Docker startup across development commands. Independent
+              benchmark evaluations still use their own Runs.
+            </p>
+          )}
+        </div>
+      </section>
+      {selected && <EnvironmentDetail key={selected} id={selected} onChange={list.reload} />}
+    </div>
+  );
+}
+
+function CreateEnvironment({ onCreated }: { onCreated: (run: Run) => void }) {
+  const [draft, setDraft] = useDraft("orbit:warm:create", freshDraft);
+  const profiles = useAsync(() => api.authProfiles(), []);
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  const [error, setError] = useState<string | null>(null);
+  const [checks, setChecks] = useState<string[]>([]);
+  const update = <K extends keyof Draft>(key: K, value: Draft[K]) =>
+    setDraft({ ...draft, [key]: value });
+  return (
+    <form
+      className="card"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (submitting.current) return;
+        submitting.current = true;
+        setBusy(true);
+        setError(null);
+        setChecks([]);
+        try {
+          const spec = warmSpec(draft);
+          const report = await req<{
+            checks: { name: string; ok: boolean; detail: string; warn?: boolean }[];
+          }>("/runs/check", { method: "POST", body: JSON.stringify(spec) });
+          setChecks(
+            report.checks
+              .filter((check) => !check.ok || check.warn)
+              .map((check) => `${check.name}: ${check.detail}`),
+          );
+          if (report.checks.some((check) => !check.ok))
+            throw new Error("Resolve the failed checks before creating this environment.");
+          onCreated(await api.submit(spec));
+        } catch (cause) {
+          setError((cause as Error).message);
+        } finally {
+          submitting.current = false;
+          setBusy(false);
+        }
+      }}
+    >
+      <div className="card-h">Create a warm environment</div>
+      <fieldset
+        className="card-b col"
+        disabled={busy}
+        style={{ gap: 12, border: 0, margin: 0, minWidth: 0 }}
+      >
+        <div className="grid-2">
+          <label className="preparation-field">
+            Name
+            <input
+              className="input"
+              required
+              maxLength={200}
+              value={draft.name}
+              onChange={(e) => update("name", e.target.value)}
+            />
+          </label>
+          <label className="preparation-field">
+            Docker image
+            <input
+              className="input"
+              required
+              value={draft.image}
+              onChange={(e) => update("image", e.target.value)}
+              placeholder="Image name or digest"
+            />
+          </label>
+          <label className="preparation-field">
+            Project path (optional)
+            <input
+              className="input"
+              value={draft.project}
+              onChange={(e) => update("project", e.target.value)}
+              placeholder="Absolute Git repository path on this machine"
+            />
+          </label>
+          <label className="preparation-field">
+            Agent credentials
+            <select
+              className="input"
+              value={draft.auth}
+              onChange={(e) => update("auth", e.target.value)}
+            >
+              <option value="">No Agent profile</option>
+              {profiles.data?.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name} · {p.harness}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <label className="preparation-field">
+          Initial command
+          <textarea
+            className="input"
+            required
+            aria-label="Initial command"
+            rows={3}
+            spellCheck={false}
+            value={draft.command}
+            onChange={(e) => update("command", e.target.value)}
+          />
+        </label>
+        <div className="grid-2">
+          <NumberField
+            label="Initial command timeout (minutes)"
+            value={draft.initialStepTimeoutMin}
+            min={0.1}
+            max={60}
+            onChange={(value) => update("initialStepTimeoutMin", value)}
+          />
+          <NumberField
+            label="Environment lifetime (minutes)"
+            value={draft.timeoutMin}
+            min={1}
+            max={1440}
+            onChange={(value) => update("timeoutMin", value)}
+          />
+          <NumberField
+            label="Close after idle (minutes)"
+            value={draft.idleTimeoutMin}
+            min={0.1}
+            max={60}
+            onChange={(value) => update("idleTimeoutMin", value)}
+          />
+        </div>
+        <details>
+          <summary>Resources and networking</summary>
+          <div className="grid-2" style={{ marginTop: 10 }}>
+            <NumberField
+              label="CPUs"
+              value={draft.cpus}
+              min={0.1}
+              max={1024}
+              onChange={(value) => update("cpus", value)}
+            />
+            <NumberField
+              label="Memory (GB)"
+              value={draft.memGB}
+              min={0.1}
+              max={4096}
+              onChange={(value) => update("memGB", value)}
+            />
+            <NumberField
+              label="GPUs"
+              value={draft.gpus}
+              min={0}
+              max={128}
+              step={1}
+              onChange={(value) => update("gpus", value)}
+            />
+            <label>
+              <input
+                className="input"
+                type="checkbox"
+                checked={draft.network}
+                onChange={(e) => update("network", e.target.checked)}
+              />{" "}
+              Network access
+            </label>
+          </div>
+        </details>
+        <p className="muted">
+          Resources remain reserved while idle. The image must provide a POSIX shell, timeout and
+          setsid. Development state stays in this container; benchmark scores require independent
+          evaluation.
+        </p>
+        {checks.length > 0 && (
+          <div className="callout">
+            {checks.map((text) => (
+              <p key={text}>{text}</p>
+            ))}
+          </div>
+        )}
+        {error && (
+          <div className="callout" role="alert">
+            {error}
+          </div>
+        )}
+        <button className="btn primary" disabled={busy} type="submit">
+          {busy ? "Checking and creating…" : "Create environment"}
+        </button>
+      </fieldset>
+    </form>
+  );
+}
+
+function NumberField({
+  label,
+  value,
+  min,
+  max,
+  step = 0.1,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label className="preparation-field">
+      {label}
+      <input
+        className="input"
+        required
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(e.target.valueAsNumber)}
+      />
+    </label>
+  );
+}
+
+function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void }) {
+  const detail = useAsync((signal) => api.warm(id, signal), [id], {
+    poll: true,
+    pollMs: 1500,
+    resetKey: id,
+  });
+  const [busy, setBusy] = useState(false);
+  const run = detail.data;
+  const refresh = () => {
+    detail.reload();
+    onChange();
+  };
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+      refresh();
+    } catch (cause) {
+      toast((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (detail.error)
+    return (
+      <div className="callout" role="alert">
+        {detail.error}
+      </div>
+    );
+  if (!run) return <p className="muted">Loading environment…</p>;
+  const alive = ["queued", "starting", "running"].includes(run.state);
+  const runningStep = run.warm?.steps.find(
+    (step) => step.state === "pending" || step.state === "running",
+  );
+  const stepLimitReached = (run.warm?.steps.length ?? 0) >= (run.spec.warm?.maxSteps ?? 0);
+  const ready =
+    run.state === "running" &&
+    Boolean(run.warm?.readyAt) &&
+    !run.warm?.closing &&
+    !run.stopRequested;
+  return (
+    <div className="col" style={{ gap: 16 }}>
+      <section className="card">
+        <div className="card-h">{run.spec.name ?? run.id}</div>
+        <div className="card-b col" style={{ gap: 10 }}>
+          <div className="row" style={{ gap: 18, flexWrap: "wrap" }}>
+            <strong>
+              {run.state}
+              {run.warm?.closing ? " · closing" : ""}
+            </strong>
+            <span>Lease: {run.lease?.state ?? "pending"}</span>
+            <Link href={`/runs/${encodeURIComponent(run.id)}`}>Run details and artifacts</Link>
+          </div>
+          {run.reason && <p>{run.reason}</p>}
+          <div className="grid-2">
+            <div>
+              <span className="muted">Same Docker container</span>
+              <br />
+              <code>{run.containerId?.slice(0, 16) ?? "Waiting for startup"}</code>
+            </div>
+            <div>
+              <span className="muted">Measured Docker startup</span>
+              <br />
+              {run.warm?.startupMs == null
+                ? "Not measured yet"
+                : `${(run.warm.startupMs / 1000).toFixed(2)} s`}
+            </div>
+          </div>
+          <p className="muted">
+            {Math.max(0, (run.warm?.steps.filter((step) => step.startedAt).length ?? 0) - 1)}{" "}
+            additional commands started without creating another container. This counts reused
+            starts; it does not estimate total time saved.
+          </p>
+          <p className="muted">
+            {run.spec.resources.cpus} CPU · {run.spec.resources.memGB} GB ·{" "}
+            {run.spec.resources.gpus} GPU reserved until cleanup. Lifetime {run.spec.timeoutMin}{" "}
+            min; idle limit {run.spec.warm?.idleTimeoutMin} min.
+          </p>
+          {alive && (
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <button
+                className="btn"
+                type="button"
+                disabled={busy || run.state !== "running" || run.warm?.closing}
+                onClick={() => void act(() => api.closeWarm(id))}
+              >
+                Close after current command
+              </button>
+              <button
+                className="btn danger"
+                type="button"
+                disabled={busy || Boolean(run.stopRequested)}
+                onClick={() => void act(() => api.cancel(id))}
+              >
+                Stop environment now
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+      {alive && (
+        <CommandForm
+          id={id}
+          enabled={ready && !runningStep && !stepLimitReached}
+          onSubmitted={refresh}
+          busyReason={
+            runningStep
+              ? "Wait for the current command or cancel it below."
+              : stepLimitReached
+                ? `This environment has reached its ${run.spec.warm?.maxSteps} command limit. Create a new environment to continue.`
+                : !ready
+                  ? "The environment must be ready before submitting a command."
+                  : ""
+          }
+        />
+      )}
+      <section className="card">
+        <div className="card-h">Iterations and candidates</div>
+        <div className="card-b col" style={{ gap: 14 }}>
+          <p className="muted">
+            Workspace reset restores only /workspace to its initial snapshot. Installed packages,
+            /tmp and other container state persist. Background command processes are stopped between
+            steps.
+          </p>
+          {(run.warm?.steps ?? []).map((step) => (
+            <Step
+              key={step.requestId}
+              run={run}
+              step={step}
+              onCancel={() => void act(() => api.cancelWarmStep(id, step.requestId))}
+              busy={busy}
+            />
+          ))}
+          {!run.warm?.steps.length && (
+            <p className="muted">The initial command will appear when the container starts.</p>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+interface CommandDraft {
+  name: string;
+  command: string;
+  resetWorkspace: boolean;
+  timeoutMin: number;
+  requestId: string;
+}
+
+type DraftStorage = Pick<Storage, "getItem" | "setItem">;
+
+export function persistWarmCompletion(
+  key: string,
+  requestId: string,
+  nextRequestId: string,
+  storage?: DraftStorage,
+): boolean {
+  try {
+    const target = storage ?? sessionStorage;
+    const saved = JSON.parse(target.getItem(key) ?? "null") as CommandDraft | null;
+    if (saved?.requestId !== requestId) return false;
+    target.setItem(key, JSON.stringify({ ...saved, requestId: nextRequestId }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function currentWarmDraft(
+  key: string,
+  draft: CommandDraft,
+  storage?: DraftStorage,
+): CommandDraft {
+  try {
+    const saved = JSON.parse(
+      (storage ?? sessionStorage).getItem(key) ?? "null",
+    ) as CommandDraft | null;
+    if (
+      saved &&
+      typeof saved.requestId === "string" &&
+      saved.name === draft.name &&
+      saved.command === draft.command &&
+      saved.resetWorkspace === draft.resetWorkspace &&
+      saved.timeoutMin === draft.timeoutMin
+    )
+      return saved;
+  } catch {
+    /* Private browsing may disable storage. */
+  }
+  return draft;
+}
+
+function CommandForm({
+  id,
+  enabled,
+  onSubmitted,
+  busyReason,
+}: {
+  id: string;
+  enabled: boolean;
+  onSubmitted: () => void;
+  busyReason: string;
+}) {
+  const storageKey = `orbit:warm:command:${id}`;
+  const [draft, setDraft] = useDraft(storageKey, {
+    name: "",
+    command: "",
+    resetWorkspace: false,
+    timeoutMin: 10,
+    requestId: crypto.randomUUID(),
+  });
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <form
+      className="card"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (submitting.current) return;
+        submitting.current = true;
+        setBusy(true);
+        setError(null);
+        try {
+          const submitted = currentWarmDraft(storageKey, draft);
+          await api.warmStep(id, {
+            ...submitted,
+            name: submitted.name.trim() || undefined,
+            command: ["/bin/sh", "-c", submitted.command],
+          });
+          const nextRequestId = crypto.randomUUID();
+          persistWarmCompletion(storageKey, submitted.requestId, nextRequestId);
+          setDraft((current) =>
+            current.requestId === draft.requestId
+              ? { ...current, requestId: nextRequestId }
+              : current,
+          );
+          onSubmitted();
+        } catch (cause) {
+          setError((cause as Error).message);
+        } finally {
+          submitting.current = false;
+          setBusy(false);
+        }
+      }}
+    >
+      <div className="card-h">Next iteration or candidate</div>
+      <fieldset
+        className="card-b col"
+        disabled={busy}
+        style={{ gap: 12, border: 0, margin: 0, minWidth: 0 }}
+      >
+        <div className="grid-2">
+          <label className="preparation-field">
+            Label
+            <input
+              className="input"
+              maxLength={200}
+              value={draft.name}
+              onChange={(e) =>
+                setDraft({ ...draft, name: e.target.value, requestId: crypto.randomUUID() })
+              }
+              placeholder="Candidate B · improve tool use"
+            />
+          </label>
+          <NumberField
+            label="Command timeout (minutes)"
+            value={draft.timeoutMin}
+            min={0.1}
+            max={60}
+            onChange={(timeoutMin) =>
+              setDraft({ ...draft, timeoutMin, requestId: crypto.randomUUID() })
+            }
+          />
+        </div>
+        <label className="preparation-field">
+          Command
+          <textarea
+            className="input"
+            required
+            aria-label="Command"
+            rows={4}
+            spellCheck={false}
+            value={draft.command}
+            onChange={(e) =>
+              setDraft({ ...draft, command: e.target.value, requestId: crypto.randomUUID() })
+            }
+            placeholder="Run the next development command"
+          />
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={draft.resetWorkspace}
+            onChange={(e) =>
+              setDraft({
+                ...draft,
+                resetWorkspace: e.target.checked,
+                requestId: crypto.randomUUID(),
+              })
+            }
+          />{" "}
+          Restore /workspace from its initial snapshot before this command
+        </label>
+        <p className="muted">
+          Each step has a separate log and $ORBIT_OUTPUT directory. Unchecked reset continues the
+          previous workspace.
+        </p>
+        {busyReason && <p className="muted">{busyReason}</p>}
+        {error && (
+          <div className="callout" role="alert">
+            {error} The request ID is retained so retrying this unchanged command will not execute
+            it twice.
+          </div>
+        )}
+        <button
+          type="submit"
+          className="btn primary"
+          disabled={!enabled || busy || !draft.command.trim()}
+        >
+          {busy ? "Submitting…" : "Run command in this container"}
+        </button>
+      </fieldset>
+    </form>
+  );
+}
+
+function Step({
+  run,
+  step,
+  onCancel,
+  busy,
+}: {
+  run: Run;
+  step: WarmStep;
+  onCancel: () => void;
+  busy: boolean;
+}) {
+  const pending = step.state === "pending" || step.state === "running";
+  const seconds = step.startedAt
+    ? Math.max(
+        0,
+        (Date.parse(step.endedAt ?? new Date().toISOString()) - Date.parse(step.startedAt)) / 1000,
+      )
+    : null;
+  return (
+    <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+      <div className="row" style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+        <strong>
+          {step.index + 1}. {step.name ?? step.requestId}
+        </strong>
+        <span>
+          {step.state}
+          {seconds === null ? "" : ` · ${duration(seconds * 1000)}`}
+        </span>
+      </div>
+      <p className="muted">
+        {step.resetWorkspace ? "Reset workspace" : "Continue workspace"} · timeout {step.timeoutMin}{" "}
+        min · {dateTime(step.submittedAt)}
+      </p>
+      <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+        {step.command.join(" ")}
+      </pre>
+      {step.reason && <p>{step.reason}</p>}
+      <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+        <StepLog runId={run.id} step={step} />
+        <Link href={`/runs/${encodeURIComponent(run.id)}?tab=artifacts`}>
+          Step outputs: {step.output}
+        </Link>
+        {pending && run.state === "running" && (
+          <button className="btn sm" type="button" disabled={busy} onClick={onCancel}>
+            Cancel command
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function StepLog({ runId, step }: { runId: string; step: WarmStep }) {
+  const [open, setOpen] = useState(false);
+  const log = useAsync(
+    (signal) => (open ? api.warmLog(runId, step.requestId, signal) : Promise.resolve(null)),
+    [runId, step.requestId, step.state, step.endedAt, open],
+    {
+      poll: open && (step.state === "pending" || step.state === "running"),
+      pollMs: 1500,
+      resetKey: `${runId}:${step.requestId}`,
+    },
+  );
+  return (
+    <div style={{ width: "100%" }}>
+      <button className="btn sm" type="button" onClick={() => setOpen(!open)}>
+        {open ? "Hide step log" : "Show step log"}
+      </button>
+      {open && (
+        <div>
+          {log.error ? (
+            <p role="alert">{log.error}</p>
+          ) : (
+            <pre
+              style={{
+                maxHeight: 360,
+                overflow: "auto",
+                whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {log.data?.text || (log.loading ? "Loading…" : "No log output yet.")}
+            </pre>
+          )}
+          {log.data?.truncated && <p className="muted">Showing the first 64 KiB.</p>}
+        </div>
+      )}
+    </div>
+  );
+}

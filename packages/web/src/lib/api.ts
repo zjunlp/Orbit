@@ -56,10 +56,13 @@ import type {
   RunEvent,
   RunList,
   RunSessions,
+  RunSpecInput,
   TrajectoryExportInput,
   TrajectoryExportResult,
   TransferMatrix,
   TransferQuery,
+  WarmLog,
+  WarmStepInput,
 } from "@zjunlp/orbit/contracts";
 
 export type {
@@ -129,7 +132,7 @@ export class HttpError extends Error {
 /** Set when any request returns 401; the shell then shows the login hint. */
 export const authState = { unauthorized: false, listeners: new Set<() => void>() };
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(API + path, {
     ...init,
     headers: { "content-type": "application/json", ...init?.headers },
@@ -163,6 +166,15 @@ export const api = {
     return runs;
   },
   run: (id: string, signal?: AbortSignal) => req<Run>(`/runs/${enc(id)}`, { signal }),
+  submit: (spec: RunSpecInput) => req<Run>("/runs", { method: "POST", body: JSON.stringify(spec) }),
+  warm: (id: string, signal?: AbortSignal) => req<Run>(`/runs/${enc(id)}/warm`, { signal }),
+  warmLog: (id: string, requestId: string, signal?: AbortSignal) =>
+    req<WarmLog>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/log`, { signal }),
+  warmStep: (id: string, input: WarmStepInput) =>
+    req<Run>(`/runs/${enc(id)}/warm/steps`, { method: "POST", body: JSON.stringify(input) }),
+  closeWarm: (id: string) => req<Run>(`/runs/${enc(id)}/warm/close`, { method: "POST" }),
+  cancelWarmStep: (id: string, requestId: string) =>
+    req<Run>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/cancel`, { method: "POST" }),
   resume: (id: string) =>
     req<Run>(`/runs/${enc(id)}/resume`, { method: "POST", body: JSON.stringify({}) }),
   cancel: (id: string) => req<Run>(`/runs/${enc(id)}/cancel`, { method: "POST" }),

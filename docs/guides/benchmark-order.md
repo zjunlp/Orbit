@@ -1,0 +1,149 @@
+# Compare benchmark orders during RSI
+
+Use **Evolution → Benchmark order** to compare sequences such as A → B and B → A.
+The Agent carries each accepted instruction bundle into the next benchmark. Orbit freezes the
+plan, checks existing execution evidence, and displays the common final evaluations. It does not
+run an evolution loop or submit model calls when a plan is saved.
+
+## Prepare the common starting point
+
+1. Register at least two benchmarks. Use `orbit bench split` to create frozen evolve / gate / final
+   partitions. Keep those files and the exact starting instruction bundle outside the source checkout.
+2. Evaluate that same starting revision on each benchmark's evolve and gate partitions, and on the
+   common final datasets. Use `bench run --tasks-file`, complete the evaluations, and retain exact
+   immutable report references. Guard datasets also need a starting gate-partition report.
+3. Prepare an admission policy for each practice benchmark. Its gate and guards must use the frozen
+   gate partitions of the declared environments; final datasets are separate from stage admission.
+   Reuse a saved gate policy in Web, or paste its JSON. Do not lower a statistical threshold to make
+   a small development sample pass.
+
+The initial implementation supports Codex instruction bundles and unbatched, fixed task sets.
+Templates require precise bundle revisions, finished reports, clean source, and frozen E1 partitions.
+Final baselines are measured before the plan is frozen. An operator may have seen those scores;
+the held-out boundary here is that they are not given to the isolated editor.
+
+## Freeze orders in Web
+
+Select the common starting report, then the registered benchmark and practice template for each
+stage. Set the number of editing rounds and total token allowance for a visit. Select exact gate
+and guard baseline reports; Web fills an unambiguous choice automatically. Their execution conditions,
+including resource overrides, are frozen along with the practice templates.
+
+Move stages up or down to construct each order, or add a reversed copy. Every order must visit every
+declared benchmark exactly once with the same per-benchmark dose. Set replicates, shared final
+datasets, final token reserve, and the editor model, effort and token reservation. Draft fields,
+policies and order arrangement survive refresh in the current browser session.
+
+Freezing creates an immutable plan. It does not begin a Run. A changed plan needs a new comparison.
+The page shows unrun stages explicitly and offers the next-step command for the host Agent.
+
+## Follow the plan from the host Agent
+
+```sh
+orbit bench curriculum list --json
+orbit bench curriculum next PLAN_ID --order ab --replicate 1 --json
+```
+
+The response includes the exact parent revision, frozen stage policy, practice template and budgets.
+Use the existing [isolated evolver](isolated-evolver.md) for each edit. The current helper records
+parent, source job, editor model and effort as Run metadata. Orbit also checks the retained input
+parent bundle, exported trial manifest, and actual editor output bundle against the evaluated child.
+Keep those local editor inputs and Run outputs until the stage evidence has been attached.
+
+For each round:
+
+1. Evaluate the current parent on this stage's evolve tasks under the frozen template conditions.
+   Reuse a report only if the exact revision and conditions match.
+2. Give the isolated editor only valid evolve failure evidence. Use the frozen editor settings,
+   inspect its output and run the existing bundle checks.
+3. Evaluate the candidate with the frozen admission policy. Gate and guard executions must match
+   their frozen baseline conditions. Only `accept` advances the parent; `reject` and `insufficient`
+   retain it. Record every attempted round, including unsuccessful candidates.
+4. Before each submission, reserve its expected usage from the stage allowance. Include editor
+   calls, parent refreshes, smoke runs, failed attempts and retries. Token limits are checked after
+   execution; they cannot interrupt a model call at an exact token count.
+
+In Web, **Attach existing stage evidence** selects the editor Runs, evolve reports and saved gate
+records. Add failed auxiliary jobs/Runs to cost accounting. The equivalent JSON submission is:
+
+```json
+{
+  "kind": "stage",
+  "order": "ab",
+  "replicate": 1,
+  "stage": 0,
+  "rounds": [
+    {
+      "editorRun": "EDITOR_RUN_ID",
+      "training": [{"job": "EVOLVE_JOB_ID", "revision": 1, "method": "candidate"}],
+      "gate": "SAVED_GATE_ID"
+    }
+  ],
+  "extraJobs": [],
+  "extraRuns": [],
+  "stop": "rounds-complete"
+}
+```
+
+```sh
+orbit bench curriculum record PLAN_ID /private/stage-evidence.json --json
+```
+
+Stage indexes start at zero. A completed stage must contain the frozen number of actual editing
+rounds; merely running benchmarks in sequence cannot complete it. Early stops, unknown usage and
+exceeded budgets remain incomplete. **Correct incomplete evidence**, or an input with
+`"supersedes": "PREVIOUS_EVIDENCE_ID"`, appends a correction while preserving the old record and
+all previously assessed rounds and charged attempts. Corrections cannot alter frozen limits or
+replace evidence after a later stage has been recorded.
+
+## Record common finals
+
+Final candidate jobs may begin only after every order and replicate has completed its training
+stages. Evaluate each chain's endpoint using the frozen final baseline conditions and task files.
+Attach its immutable report in Web, or submit:
+
+```json
+{
+  "kind": "final",
+  "order": "ab",
+  "replicate": 1,
+  "dataset": "final-1",
+  "report": {"job": "FINAL_JOB_ID", "revision": 1, "method": "candidate"}
+}
+```
+
+A changed endpoint needs a new execution; its final trials cannot be reused across orders or
+replicates. An unchanged endpoint may explicitly reuse the initial baseline, shown as **unchanged**
+with no difference interval or extra independent sample.
+
+The comparison displays each benchmark's native score and paired endpoint-minus-initial difference.
+Pairing requires the complete seed set per task. Invalid/missing samples and missing final evaluations
+remain visible. There is no sum or ranking across benchmarks.
+
+## Interpretation and API
+
+This is a descriptive comparison of observed order outcomes. All chains in this daemon share its
+gate family history and alpha spending, so admission power may depend on submission order. Shared
+baselines, model nondeterminism and task-level confidence intervals do not establish a causal order
+effect or independent-chain uncertainty. A causal study needs a separate prospective design with
+adequate independent runs and controlled submission conditions. Final results must never return to
+editing or admission.
+
+Costs include declared model Runs, with shared Runs counted once across the comparison. Omitted
+external calls cannot be discovered automatically. Retained files and metadata establish local
+consistency, not independent attestation of an operator's earlier access to held-outs.
+
+CLI also provides `curriculum options`, `create FILE`, and `show ID --json`. `options` returns the
+available exact report references and saved policies for constructing a JSON plan. The API is:
+
+| Route | Purpose |
+| --- | --- |
+| `GET /bench/curricula/options` | Eligible reports and saved admission policies |
+| `GET /bench/curricula` | Frozen plans |
+| `POST /bench/curricula` | Freeze a plan without starting experiments |
+| `GET /bench/curricula/:id` | Plan, current and superseded evidence, next inputs and comparisons |
+| `GET /bench/curricula/:id/next` | Next stage inputs for each order and replicate |
+| `POST /bench/curricula/:id/evidence` | Validate and append existing execution evidence |
+
+All routes use the existing daemon authentication. Plans and evidence remain in the existing
+daemon-owned SQLite store; personal experiment results do not enter repository documentation.

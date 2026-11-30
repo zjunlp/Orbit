@@ -11,6 +11,7 @@ import { BenchComparePage, BenchJobDetail, BenchJobs, NewBenchJob } from "./page
 import { BenchmarksPage } from "./pages/Benchmarks.tsx";
 import { Compare } from "./pages/Compare.tsx";
 import { ConfigurationsPage } from "./pages/Configurations.tsx";
+import { EvolutionPage } from "./pages/Evolution.tsx";
 import { GatePage, GatesPage } from "./pages/Gates.tsx";
 import { Overview } from "./pages/Overview.tsx";
 import { Resources } from "./pages/Resources.tsx";
@@ -34,6 +35,7 @@ const VIEWS: Record<RouteName, (params: string[]) => React.ReactNode> = {
   benchmarks: () => <BenchmarksPage />,
   agents: () => <AgentsPage />,
   configurations: () => <ConfigurationsPage />,
+  evolution: () => <EvolutionPage />,
   gates: () => <GatesPage />,
   transfer: () => <TransferPage />,
   gate: ([id]) => <GatePage key={id} id={id as string} />,

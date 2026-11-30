@@ -165,6 +165,14 @@ function RunView({ run }: { run: Run }) {
               ]
         }
       >
+        {run.spec.warm && (
+          <Link
+            className="btn sm"
+            href={`/evolution?tab=environments&environment=${encodeURIComponent(run.id)}`}
+          >
+            Open environment
+          </Link>
+        )}
         {bench && (
           <Link className="btn sm" href={trialPath(bench.job, bench.trial)}>
             ← Trial

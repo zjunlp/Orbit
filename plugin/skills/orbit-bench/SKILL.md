@@ -44,6 +44,27 @@ registrations, jobs or Runs and does not prove calibration. After review, use
 `orbit bench add-file benchmark.json --create-only` to reject a name conflict instead of replacing
 an existing registration. These flags cannot be combined.
 
+### Author new practice scenarios
+
+For a new file-processing practice benchmark, use the trusted declarative scenario adapter:
+
+```sh
+orbit bench scenario preview --difficulty aggregate --tasks 6 --seed 1 --json
+orbit bench scenario create practice-ledger /outside/practice-ledger --difficulty aggregate --tasks 6 --seed 1
+orbit bench add-file /outside/practice-ledger/benchmark.json --create-only
+orbit bench scenario calibrate practice-ledger --sample 3
+orbit bench scenario status JOB --json
+```
+
+An Agent can author task instructions, input files and expected text/JSON outputs in a draft, then
+use `preview FILE --json` and `create NAME DIRECTORY --file FILE`. Derive practice only from authorized
+training evidence, and record sources in `provenance`. Creation pins an already available local image;
+expected outputs enter only the verifier and explicit calibration controls. Do not mount the source
+package into a solve or RSI editor. Changing inputs, references, image or grading requires a new
+package/version. Empty, incorrect and reference-output controls validate grading; reference replay
+does not independently prove that instructions are solvable. Measure learning on separate frozen
+benchmarks. Web: Evolution → Scenarios provides the same preview, registration and calibration steps.
+
 ## 1. Study the benchmark first
 
 Before writing anything, find out from the benchmark's own code and docs (and write it down for the

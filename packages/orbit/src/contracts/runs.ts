@@ -289,6 +289,46 @@ export const RunCheckpoint = z.object({
 });
 export type RunCheckpoint = z.infer<typeof RunCheckpoint>;
 
+export const WarmPolicy = z.object({
+  initialStepTimeoutMin: z.number().positive().max(60).default(10),
+  idleTimeoutMin: z.number().positive().max(60).default(10),
+  maxSteps: z.number().int().min(1).max(256).default(64),
+});
+export type WarmPolicy = z.infer<typeof WarmPolicy>;
+
+export const WarmStepRequest = z.object({
+  requestId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
+  name: z.string().min(1).max(200).optional(),
+  command: z.array(z.string().max(32_000)).min(1).max(200),
+  resetWorkspace: z.boolean().default(false),
+  timeoutMin: z.number().positive().max(60).default(10),
+});
+export type WarmStepRequest = z.infer<typeof WarmStepRequest>;
+export type WarmStepInput = z.input<typeof WarmStepRequest>;
+
+export const WarmStep = WarmStepRequest.extend({
+  index: z.number().int().nonnegative(),
+  state: z.enum(["pending", "running", "succeeded", "failed", "cancelled", "lost"]),
+  submittedAt: z.string(),
+  startedAt: z.string().nullable(),
+  endedAt: z.string().nullable(),
+  exitCode: z.number().int().nullable(),
+  reason: z.string().nullable(),
+  output: z.string(),
+});
+export type WarmStep = z.infer<typeof WarmStep>;
+
+export const WarmLog = z.object({ text: z.string(), truncated: z.boolean() });
+export type WarmLog = z.infer<typeof WarmLog>;
+
+export const WarmStatus = z.object({
+  startupMs: z.number().nonnegative().nullable(),
+  readyAt: z.string().nullable(),
+  closing: z.boolean(),
+  steps: z.array(WarmStep),
+});
+export type WarmStatus = z.infer<typeof WarmStatus>;
+
 export const RunSpec = z
   .object({
     name: z.string().max(RUN_NAME_MAX_LENGTH).optional(),
@@ -320,6 +360,8 @@ export const RunSpec = z
     timeoutMin: z.number().positive().optional(),
     /** Save local filesystem and native session state before failure cleanup. */
     checkpoint: CheckpointPolicy.optional(),
+    /** Keep one local Docker development container for serial, bounded command steps. */
+    warm: WarmPolicy.optional(),
     tags: z.record(z.string(), z.string()).default({}),
     /** Values that define this run within its group (e.g. sweep params); used by compare views. */
     params: z.record(z.string(), z.string()).default({}),
@@ -413,6 +455,48 @@ export const RunSpec = z
     },
   )
   .superRefine((s, ctx) => {
+    if (s.warm) {
+      if (
+        s.backend !== "docker" ||
+        s.services.length ||
+        s.after ||
+        s.hooks.length ||
+        s.checkpoint ||
+        s.commandUser ||
+        s.entrypoint ||
+        s.mkdirs.length ||
+        (s.project && !s.snapshot)
+      )
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "warm environments require local Docker, without services, after, hooks, checkpoints, custom entrypoint, mkdirs or live project mounts",
+        });
+      if (!s.timeoutMin || s.timeoutMin > 1440)
+        ctx.addIssue({
+          code: "custom",
+          message: "warm environments require a lifetime timeoutMin of at most 1440 minutes",
+        });
+      if (
+        s.mounts.some(
+          (m) =>
+            m.mode === "rw" ||
+            m.target === "/" ||
+            /^\/(?:workspace|orbit-warm|proc|sys|dev)(?:[/-]|$)/.test(m.target),
+        )
+      )
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "warm environment mounts must be read-only and outside /workspace, /orbit-warm, /proc, /sys and /dev paths",
+        });
+      if (s.workdir && s.workdir !== "/workspace")
+        ctx.addIssue({
+          code: "custom",
+          message: "warm environments use /workspace as their working directory",
+        });
+    }
+
     if (s.commandUser && (s.backend !== "docker" || !s.root || s.project || s.checkpoint))
       ctx.addIssue({
         code: "custom",
@@ -693,6 +777,7 @@ export const Run = z.object({
   proc: z.object({ pid: z.number().int(), start: z.string() }).nullable().default(null),
   cleanup: z.enum(["pending", "done", "failed"]),
   checkpoint: RunCheckpoint.nullable().default(null),
+  warm: WarmStatus.optional(),
   /** True on the primary for a run placed on another node: this record mirrors that node's run. */
   remote: z.boolean().default(false),
   /** On a worker: the primary node that submitted the run. */

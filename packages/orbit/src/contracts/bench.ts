@@ -15,7 +15,7 @@ import { TaskFileInput, TaskFileRecord, TaskSetDigest } from "./task-sets.ts";
 import { TAXONOMY_VALUES } from "./taxonomy.ts";
 
 /** Adapters shipped with Orbit (`orbit __adapter <name>`). */
-export const BUILTIN_ADAPTERS = ["harbor", "asi", "manifest"] as const;
+export const BUILTIN_ADAPTERS = ["harbor", "asi", "manifest", "scenario"] as const;
 
 /**
  * What a benchmark is, independent of how it is registered (design §9.16): registrations with the

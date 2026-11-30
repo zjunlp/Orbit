@@ -1,0 +1,90 @@
+# Reusable Docker development environments
+
+A warm environment is one ordinary Run that keeps its Docker container and resource lease alive
+between development commands. Use it for RSI iterations or serial candidate commands when repeated
+Docker startup is expensive. The daemon remains the only state writer; scheduling, cancellation,
+restart recovery, collection and final cleanup use the existing Run lifecycle.
+
+## Web
+
+Open **Evolution → Environments**, choose **New environment**, and provide an image, an optional Git
+project snapshot, an initial command and resource limits. An existing Agent authentication profile
+uses Orbit's normal harness setup, installed once when the environment starts.
+
+Choose the environment to submit the next command, label a candidate, inspect individual logs and
+outputs, cancel one command, close after the current command, or stop the whole environment. Forms
+retain drafts in this browser tab when navigating away. The page displays the container ID, measured
+Docker startup duration, number of subsequent commands started in that same container, and active
+resource reservation. The reused-start count is not a measured estimate of total time saved.
+
+## CLI
+
+```bash
+orbit warm create --image python:3.12-slim --no-project \
+  --cpus 2 --mem 4 --timeout 120 --idle-timeout 10 --initial-timeout 5 --wait \
+  -- sh -c 'echo ready'
+
+orbit warm step RUN_ID --name candidate-a --request-id candidate-a \
+  --timeout 10 --wait -- sh -c 'echo first > candidate.txt'
+
+orbit warm step RUN_ID --name candidate-b --request-id candidate-b \
+  --reset-workspace --timeout 10 --wait -- sh -c 'test ! -f candidate.txt'
+
+orbit warm show RUN_ID --json
+orbit warm logs RUN_ID candidate-b
+orbit warm cancel-step RUN_ID candidate-b
+orbit warm close RUN_ID
+```
+
+The environment has three separate limits:
+
+- `--timeout`: total environment lifetime, including idle time; default 120 minutes, maximum 1440.
+- `--idle-timeout`: close after idle time; default 10 minutes, maximum 60.
+- `--initial-timeout` and `warm step --timeout`: per-command timeout; default 10 minutes, maximum 60.
+
+`warm create --wait` waits for the initial command, and `warm step --wait` waits for that command;
+both keep the environment available afterward.
+
+`--max-steps` caps the total commands including the initial command (default 64, maximum 256).
+A command failure or per-command timeout is recorded on that step; it normally leaves the environment
+available for another command. Failed workspace reset or unconfirmed process cleanup closes the
+container. `warm close` lets the current command finish. `orbit cancel RUN_ID` stops the environment.
+The lease stays active until Docker cleanup is confirmed, including while the environment is idle.
+
+## State, isolation and evidence
+
+Commands run serially in `/workspace`, sharing the same fixed image, network, mounts, Agent home and
+resource limits. Each step gets its own `$ORBIT_OUTPUT`, `$ORBIT_METRICS` and log below
+`output/warm/NNNN/`. Command-owned background processes are killed before another command starts;
+this feature does not provide a persistent background service between steps.
+
+By default, workspace files continue from the previous step. **Reset workspace** restores only
+`/workspace` from the initial project snapshot (or an empty baseline when no project was supplied).
+It does not reset installed packages, `/tmp`, model state outside the workspace, or the container's
+entire filesystem. Use separate environments for parallel candidates or candidates requiring a fresh
+container. Export reproducible candidate code, bundles or dependency changes before closing.
+
+Requests have an idempotency key. Retry an uncertain API/CLI submission with the **same request ID and
+same command** to retrieve the original step instead of executing it twice. The container owns a
+serial execution claim and receipt; a daemon restart reattaches to the existing Run. A lost container
+or missing completion receipt marks the step `lost`; Orbit does not automatically replay it.
+
+This is a development workflow. Step receipts and files are task-produced evidence, not independent
+trusted evaluation. Benchmark adapters cannot request warm execution, and formal benchmark scores
+continue through independent solve/verify Runs.
+
+## Supported scope
+
+Local Docker only, with a private PID namespace. The image must include `/bin/sh`, `timeout`, `setsid`
+and standard file utilities. Agent auth and read-only data mounts are supported. Services, after/hooks,
+checkpoints, external writable mounts, custom entrypoints, live project mounts, remote placement and
+mounts over `/proc`, `/sys`, `/dev`, `/workspace` or Orbit control paths are rejected.
+
+If the host's `codex` command is a shell wrapper that refers to host-only paths, point
+`ORBIT_CODEX_DIR` at the installed native Codex binary before starting the daemon. A wrapper that
+works on the host may not work when mounted into a container. This uses the existing harness override;
+it does not change global shell configuration.
+
+The container starts once; starting a new environment still incurs Docker startup. Changing its
+image, resources, mount or network configuration requires a new environment. This feature does not
+claim to accelerate every benchmark evaluation or to restore arbitrary simulator/VM state.

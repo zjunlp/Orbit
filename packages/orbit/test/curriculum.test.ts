@@ -1,0 +1,728 @@
+// Synthetic model results; real Store, report/gate logic, files, HTTP contracts and CLI parsing.
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Command } from "commander";
+import { Hono } from "hono";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createCurriculum,
+  curriculumView,
+  recordCurriculumEvidence,
+} from "../src/bench/curriculum.ts";
+import { evaluateGate } from "../src/bench/gates.ts";
+import { revisionOf } from "../src/bench/revision.ts";
+import { buildReport } from "../src/bench/summary.ts";
+import { splitTasks, taskSetDigest } from "../src/bench/task-sets.ts";
+import { registerCurriculum } from "../src/cli/curriculum.ts";
+import { OrbitClient } from "../src/client/index.ts";
+import { ensureHome, orbitPaths, runDirs } from "../src/config/paths.ts";
+import type { CurriculumInput, CurriculumPlan } from "../src/contracts/curriculum.ts";
+import {
+  BenchJob,
+  GatePolicy,
+  type GateReportRef,
+  Outcome,
+  Run,
+  type TaskPartition,
+  TrajectoryExportManifest,
+  Trial,
+} from "../src/contracts/index.ts";
+import type { AppDeps } from "../src/daemon/app.ts";
+import { errorResponse } from "../src/daemon/http.ts";
+import { registerCurriculumRoutes } from "../src/daemon/routes/curriculum.ts";
+import { inspectBundle } from "../src/lib/bundle.ts";
+import { Store } from "../src/store/index.ts";
+import { base } from "./fixtures/gate.ts";
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  for (const f of cleanups.splice(0).reverse()) f();
+});
+function setup() {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-11-20T00:00:00Z"));
+  const tick = () => {
+    vi.setSystemTime(Date.now() + 1000);
+    return new Date().toISOString();
+  };
+  const root = mkdtempSync(join(tmpdir(), "orbit-curriculum-"));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const paths = orbitPaths({ ORBIT_HOME: join(root, "home") });
+  ensureHome(paths);
+  const store = new Store(paths.db);
+  cleanups.push(() => store.close());
+  let counter = 0;
+  const bundles = new Map<string, string>();
+  const bundle = (text: string) => {
+    const path = join(root, `bundle-${counter++}`);
+    mkdirSync(path);
+    writeFileSync(join(path, "AGENTS.md"), text, { mode: 0o600 });
+    const revision = revisionOf({ ...base, bundleDigest: inspectBundle(path).digest });
+    bundles.set(revision.revision, path);
+    return revision;
+  };
+  const initial = bundle("Check the result.\n");
+  const splits = Object.fromEntries(
+    ["a", "b"].map((name) => [
+      name,
+      splitTasks(
+        Array.from({ length: 18 }, (_, n) => ({
+          id: `${name}/${n}`,
+          title: null,
+          supported: true,
+          reason: null,
+          tags: {},
+        })),
+        { evolve: 1 / 3, gate: 1 / 3, final: 1 / 3, seed: 1, out: "/unused" },
+        {
+          registration: name,
+          identity: { id: name, version: "1", variant: null },
+          source: { commit: "a".repeat(40), dirty: false },
+          settingsSha256: "b".repeat(64),
+        },
+      ),
+    ]),
+  );
+  function run(
+    id: string,
+    spec: unknown = { command: ["synthetic-model"], image: "fixture-image", auth: "fixture" },
+  ) {
+    const createdAt = tick();
+    const value = Run.parse({
+      id,
+      spec,
+      state: "succeeded",
+      reason: null,
+      exitCode: 0,
+      node: "fixture",
+      image: null,
+      containerId: null,
+      lease: null,
+      code: null,
+      cleanup: "done",
+      note: "synthetic test fixture",
+      createdAt,
+      startedAt: createdAt,
+      endedAt: tick(),
+      tokens: {
+        input: 100,
+        output: 20,
+        cachedInput: 0,
+        cacheWrite: 0,
+        reasoning: 0,
+        calls: 1,
+        source: "session",
+      },
+    });
+    store.putRun(value);
+    return value;
+  }
+  function job(
+    name: string,
+    partition: TaskPartition,
+    revision = initial,
+    score = 50,
+    parent?: string,
+    informedBy: string[] = [],
+  ) {
+    const split = splits[name];
+    if (!split) throw new Error("missing split");
+    const id = `job-${counter++}`;
+    const tasks = split.content[partition].trim().split("\n");
+    const value = BenchJob.parse({
+      id,
+      spec: {
+        benchmark: name,
+        tasks,
+        methods: [
+          {
+            name: "candidate",
+            agent: "codex",
+            auth: "fixture",
+            model: base.model,
+            effort: base.effort,
+          },
+        ],
+        lineage: parent ? { candidate: { parent, informedBy } } : {},
+      },
+      revisions: { candidate: revision },
+      taskSet: taskSetDigest(tasks),
+      taskFile: {
+        sha256: split.manifest.files[partition].sha256,
+        frozen: { partition, manifest: split.manifest },
+      },
+      benchmarkSnapshot: {
+        name,
+        adapter: "harbor",
+        path: `/fixture/${name}`,
+        config: {},
+        env: {},
+        passEnv: [],
+        labels: { identity: { id: name, name, version: "1" } },
+        createdAt: "",
+        updatedAt: "",
+      },
+      source: { commit: "a".repeat(40), describe: null, dirty: false },
+      state: "done",
+      createdAt: tick(),
+      endedAt: null,
+    });
+    const trials = tasks.map((task, i) => {
+      const execution = run(`${id}-${i}-solve`);
+      return Trial.parse({
+        id: `${id}.${i}`,
+        jobId: id,
+        task,
+        method: "candidate",
+        seed: 1,
+        state: "done",
+        solveRunId: execution.id,
+        verifyRunId: null,
+        outcome: Outcome.parse({
+          execution: "succeeded",
+          evaluation: "valid",
+          cleanup: "done",
+          score,
+          maxScore: 100,
+          issues: [],
+        }),
+        createdAt: execution.createdAt,
+        endedAt: execution.endedAt,
+      });
+    });
+    value.endedAt = tick();
+    store.putJob(value);
+    for (const trial of trials) store.putTrial(trial);
+    const report = buildReport(value, trials, "finished", 1, tick(), (id) => store.getRun(id));
+    store.addReport(report);
+    const ref: GateReportRef = { job: id, revision: 1, method: "candidate" };
+    return { job: value, report, ref, trials };
+  }
+  const training = { a: job("a", "evolve"), b: job("b", "evolve") };
+  const admission = { a: job("a", "gate"), b: job("b", "gate") };
+  const final = job("a", "final");
+  const policy = (name: string) =>
+    GatePolicy.parse({
+      version: 1,
+      min_paired_tasks: 2,
+      gate: {
+        benchmark: name,
+        tasks: { file: `${name}-gate.txt`, sha256: splits[name]?.manifest.files.gate.sha256 },
+      },
+    });
+  const input: CurriculumInput = {
+    name: "A then B versus B then A",
+    initial: training.a.ref,
+    stages: ["a", "b"].map((id) => ({
+      id,
+      template: training[id as "a" | "b"].ref,
+      policy: policy(id),
+      rounds: 1,
+      tokens: 100000,
+    })),
+    orders: [
+      { id: "ab", stages: ["a", "b"] },
+      { id: "ba", stages: ["b", "a"] },
+    ],
+    replicates: 1,
+    finals: [{ id: "heldout-a", baseline: final.ref }],
+    finalTokens: 100000,
+    editor: { model: "fixture-editor", effort: "medium", tokens: 10000 },
+  };
+  tick();
+  function round(plan: CurriculumPlan, order: string, score = 70) {
+    const next = curriculumView(store, plan.id).next.find((n) => n.order === order);
+    if (!next || next.stage === null || !next.benchmark) throw new Error("stage unavailable");
+    const parent = next.parent;
+    const source =
+      parent.revision === initial.revision
+        ? training[next.benchmark as "a" | "b"]
+        : job(next.benchmark, "evolve", parent);
+    const informedBy = [source.trials[0]?.id ?? ""];
+    const candidate = bundle(`Check the result and verify step ${counter}.\n`);
+    const id = `editor-${counter++}`,
+      inputDir = join(root, id, "input");
+    mkdirSync(join(inputDir, "evidence"), { recursive: true });
+    const parentPath = bundles.get(parent.revision);
+    if (!parentPath) throw new Error("bundle missing");
+    cpSync(parentPath, join(inputDir, "parent"), { recursive: true });
+    writeFileSync(
+      join(inputDir, "editor.json"),
+      JSON.stringify({ model: "fixture-editor", effort: "medium" }),
+    );
+    const trial = source.trials[0];
+    if (!trial) throw new Error("trial missing");
+    writeFileSync(
+      join(inputDir, "evidence", "manifest.json"),
+      JSON.stringify(
+        TrajectoryExportManifest.parse({
+          version: 1,
+          exporter: { name: "orbit", version: "fixture" },
+          createdAt: tick(),
+          format: "atif",
+          reasoning: "none",
+          filters: { jobs: [source.job.id], validOnly: true, outcome: "fail" },
+          licenseNotice: "synthetic fixture",
+          entries: [
+            {
+              run: trial.solveRunId,
+              path: "trace.json",
+              execution: "succeeded",
+              cleanup: "done",
+              exitCode: 0,
+              contexts: [
+                {
+                  trial: trial.id,
+                  job: source.job.id,
+                  benchmark: next.benchmark,
+                  task: trial.task,
+                  method: "candidate",
+                  revision: parent.revision,
+                  revisionApproximate: false,
+                  sample: { seed: 1 },
+                  phase: "solve",
+                  priorAttempt: false,
+                  outcome: trial.outcome,
+                },
+              ],
+              tokens: null,
+              completeness: null,
+              steps: 1,
+              trajectories: 1,
+            },
+          ],
+          files: [],
+        }),
+      ),
+    );
+    const editor = run(id, {
+      command: ["python3", "/evolve-input/editor.py"],
+      image: "fixture-image",
+      auth: "fixture",
+      mounts: [{ source: inputDir, target: "/evolve-input", mode: "ro" }],
+      tags: {
+        "evolve-parent": parent.revision,
+        "evolve-job": source.job.id,
+        "editor-model": "fixture-editor",
+        "editor-effort": "medium",
+      },
+    });
+    const candidatePath = bundles.get(candidate.revision);
+    if (!candidatePath) throw new Error("candidate missing");
+    mkdirSync(runDirs(paths, id).output, { recursive: true });
+    cpSync(candidatePath, join(runDirs(paths, id).output, "bundle"), { recursive: true });
+    const gateParent =
+      parent.revision === initial.revision
+        ? admission[next.benchmark as "a" | "b"]
+        : job(next.benchmark, "gate", parent, 50);
+    const gateChild = job(next.benchmark, "gate", candidate, score, parent.revision, informedBy);
+    tick();
+    const record = evaluateGate(store, {
+      parent: parent.revision,
+      child: candidate.revision,
+      policy: policy(next.benchmark),
+      taskSets: [
+        { file: `${next.benchmark}-gate.txt`, content: splits[next.benchmark]?.content.gate },
+      ],
+      selections: [{ set: "gate", parent: gateParent.ref, child: gateChild.ref }],
+    });
+    tick();
+    return {
+      next,
+      parent,
+      candidate,
+      editor,
+      record,
+      source,
+      input: {
+        kind: "stage" as const,
+        order,
+        replicate: 1,
+        stage: next.stage,
+        rounds: [{ editorRun: id, training: [source.ref], gate: record.id }],
+        stop: "rounds-complete" as const,
+      },
+    };
+  }
+  const app = new Hono();
+  registerCurriculumRoutes(app, { store, paths } as AppDeps);
+  app.onError((error, c) => errorResponse(c, error));
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+    app.request(String(url).replace("/api/v1", ""), init),
+  );
+  const client = new OrbitClient({ url: "http://orbit.test", token: "fixture", pid: 0 });
+  return { root, paths, store, tick, job, run, input, initial, round, client, app };
+}
+
+describe("benchmark-order curricula", () => {
+  it("freezes equal benchmark doses, shared initial conditions and explicit order without launching work", async () => {
+    const f = setup();
+    const plan = await f.client.curriculum.create(f.input);
+    expect((await f.client.curriculum.list())[0]).toEqual(plan);
+    const view = await f.client.curriculum.show(plan.id);
+    expect(view.next.map((n) => n.benchmark)).toEqual(["a", "b"]);
+    expect(view.comparison.every((c) => c.status === "not_run" && c.diff === null)).toBe(true);
+    expect(() =>
+      createCurriculum(f.store, {
+        ...f.input,
+        orders: [
+          { id: "ab", stages: ["a", "b"] },
+          { id: "aa", stages: ["a", "a"] },
+        ],
+      }),
+    ).toThrow(/each stage exactly once/);
+    const output: unknown[] = [];
+    const cli = new Command();
+    registerCurriculum(
+      cli,
+      async () => f.client,
+      (_json, value) => {
+        output.push(value);
+      },
+    );
+    await cli.parseAsync(["curriculum", "next", plan.id, "--order", "ab", "--json"], {
+      from: "user",
+    });
+    expect(output).toHaveLength(1);
+    for (const option of ["0", "NaN", "-1", "1.5"]) {
+      const invalid = new Command();
+      registerCurriculum(
+        invalid,
+        async () => f.client,
+        () => {},
+      );
+      await expect(
+        invalid.parseAsync(["curriculum", "next", plan.id, "--replicate", option], {
+          from: "user",
+        }),
+      ).rejects.toThrow(/positive integer/);
+    }
+    const unknown = new Command();
+    registerCurriculum(
+      unknown,
+      async () => f.client,
+      () => {},
+    );
+    await expect(
+      unknown.parseAsync(["curriculum", "next", plan.id, "--order", "missing"], { from: "user" }),
+    ).rejects.toThrow(/No frozen chain/);
+  });
+  it("requires real editing provenance and carries accepted versions across different benchmarks", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        kind: "stage",
+        order: "ab",
+        replicate: 1,
+        stage: 0,
+        rounds: [],
+        stop: "rounds-complete",
+      }),
+    ).toThrow(/RSI evidence/);
+    const first = f.round(plan, "ab");
+    expect(first.record.verdict.decision).toBe("accept");
+    const evidence = recordCurriculumEvidence(f.store, f.paths, plan.id, first.input);
+    expect(evidence.complete).toBe(true);
+    expect(evidence.endpoint).toBe(first.candidate.revision);
+    const next = curriculumView(f.store, plan.id).next[0];
+    expect(next?.benchmark).toBe("b");
+    expect(next?.parent.revision).toBe(first.candidate.revision);
+    const second = f.round(plan, "ab");
+    const badEditor = {
+      ...second.editor,
+      spec: {
+        ...second.editor.spec,
+        tags: { ...second.editor.spec.tags, "evolve-parent": f.initial.revision },
+      },
+    };
+    f.store.putRun(badEditor);
+    expect(() => recordCurriculumEvidence(f.store, f.paths, plan.id, second.input)).toThrow(
+      /continuation/,
+    );
+    f.store.putRun(second.editor);
+    writeFileSync(
+      join(runDirs(f.paths, second.editor.id).output, "bundle", "AGENTS.md"),
+      "Different candidate\n",
+    );
+    expect(() => recordCurriculumEvidence(f.store, f.paths, plan.id, second.input)).toThrow(
+      /output bundle differs/,
+    );
+  });
+  it("retains a rejected parent and allows an append-only correction after missing usage is filled", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    const r = f.round(plan, "ab", 30);
+    expect(r.record.verdict.decision).toBe("reject");
+    const extra = f.run("failed-extra-editor");
+    f.store.putRun({ ...extra, state: "failed", tokens: null });
+    const first = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...r.input,
+      extraRuns: [extra.id],
+    });
+    expect(first.endpoint).toBe(f.initial.revision);
+    expect(first.complete).toBe(false);
+    expect(curriculumView(f.store, plan.id).next[0]?.status).toBe("blocked");
+    f.store.putRun({ ...extra, state: "failed" });
+    f.tick();
+    const correction = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...r.input,
+      supersedes: first.id,
+    });
+    expect(correction.complete).toBe(true);
+    const view = curriculumView(f.store, plan.id);
+    expect(view.superseded.map((r) => r.id)).toEqual([first.id]);
+    expect(view.next[0]?.benchmark).toBe("b");
+    expect(correction.runs.some((r) => r.id === extra.id)).toBe(true);
+    expect(correction.tokens).toBe(first.tokens + 120);
+    expect(f.store.curriculumEvidence(plan.id)[0]?.tokens).toBe(first.tokens);
+  });
+  it("rejects changed gate execution conditions even when the parent/child gate itself accepts", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    const r = f.round(plan, "ab");
+    for (const selected of r.record.evidence.selections)
+      for (const ref of [selected.parent, selected.child]) {
+        const job = f.store.getJob(ref.job);
+        if (!job) throw new Error("fixture job missing");
+        job.spec.timeoutMin = 123;
+        f.store.putJob(job);
+      }
+    f.tick();
+    const changed = evaluateGate(f.store, {
+      parent: r.parent.revision,
+      child: r.candidate.revision,
+      policy: r.record.policy,
+      taskSets: r.record.evidence.taskSets,
+      selections: r.record.evidence.selections,
+    });
+    expect(changed.verdict.decision).toBe("accept");
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        ...r.input,
+        rounds: [{ ...r.input.rounds[0], gate: changed.id }],
+      }),
+    ).toThrow(/admission execution conditions changed/);
+    expect(f.store.curriculumEvidence(plan.id)).toHaveLength(0);
+  });
+  it("retains a queued auxiliary job across corrections and charges executions created after freeze", () => {
+    const f = setup();
+    const source = f.store.getJob(f.input.initial.job);
+    if (!source) throw new Error("fixture source missing");
+    const auxiliary = {
+      ...source,
+      id: "queued-auxiliary",
+      state: "running" as const,
+      createdAt: f.tick(),
+      endedAt: null,
+    };
+    f.store.putJob(auxiliary);
+    f.tick();
+    const plan = createCurriculum(f.store, f.input);
+    const r = f.round(plan, "ab");
+    const first = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...r.input,
+      extraJobs: [auxiliary.id],
+    });
+    expect(first.complete).toBe(false);
+    expect(first.pendingJobs).toEqual([auxiliary.id]);
+    f.tick();
+    const stillPending = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...r.input,
+      supersedes: first.id,
+    });
+    expect(stillPending.complete).toBe(false);
+    expect(stillPending.jobs.some((j) => j.id === auxiliary.id)).toBe(true);
+    const execution = f.run("late-auxiliary-execution");
+    const trial = f.store.trials(source.id)[0];
+    if (!trial) throw new Error("fixture trial missing");
+    f.store.putTrial({
+      ...trial,
+      id: `${auxiliary.id}.0`,
+      jobId: auxiliary.id,
+      solveRunId: execution.id,
+      createdAt: execution.createdAt,
+      endedAt: execution.endedAt,
+    });
+    f.store.putJob({ ...auxiliary, state: "done", endedAt: f.tick() });
+    const corrected = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...r.input,
+      supersedes: stillPending.id,
+    });
+    expect(corrected.complete).toBe(true);
+    expect(corrected.pendingJobs).toEqual([]);
+    expect(corrected.tokens).toBe(first.tokens + 120);
+    expect(curriculumView(f.store, plan.id).superseded).toHaveLength(2);
+  });
+  it("settles a cancelled auxiliary job with no execution evidence at zero added cost", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    const r = f.round(plan, "ab");
+    const source = f.store.getJob(f.input.initial.job);
+    if (!source) throw new Error("fixture source missing");
+    const auxiliary = {
+      ...source,
+      id: "cancelled-before-start",
+      state: "cancelled" as const,
+      createdAt: f.tick(),
+      endedAt: f.tick(),
+    };
+    f.store.putJob(auxiliary);
+    const result = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...r.input,
+      extraJobs: [auxiliary.id],
+    });
+    expect(result.complete).toBe(true);
+    expect(result.pendingJobs).toEqual([]);
+    expect(result.unknownRuns).toEqual([]);
+    expect(result.runs.some((run) => run.id.startsWith(auxiliary.id))).toBe(false);
+    expect(result.tokens).toBe(
+      result.runs.reduce(
+        (sum, run) => sum + (run.tokens?.input ?? 0) + (run.tokens?.output ?? 0),
+        0,
+      ),
+    );
+  });
+  it("settles cancelled auxiliary work only after its trials, cleanup and token accounting finish", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    const r = f.round(plan, "ab");
+    const source = f.store.getJob(f.input.initial.job);
+    if (!source) throw new Error("fixture source missing");
+    const auxiliary = {
+      ...source,
+      id: "cancelled-with-execution",
+      state: "cancelled" as const,
+      createdAt: f.tick(),
+      endedAt: f.tick(),
+    };
+    f.store.putJob(auxiliary);
+    const execution = f.run("cancelled-auxiliary-run");
+    const sourceTrial = f.store.trials(source.id)[0];
+    if (!sourceTrial) throw new Error("fixture trial missing");
+    const trial = {
+      ...sourceTrial,
+      id: `${auxiliary.id}.0`,
+      jobId: auxiliary.id,
+      solveRunId: execution.id,
+      createdAt: execution.createdAt,
+      endedAt: execution.endedAt,
+    };
+    f.store.putTrial({ ...trial, state: "solving", endedAt: null });
+    const pending = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...r.input,
+      extraJobs: [auxiliary.id],
+    });
+    expect(pending.complete).toBe(false);
+    expect(pending.pendingJobs).toEqual([auxiliary.id]);
+    f.store.putTrial(trial);
+    f.store.putRun({ ...execution, state: "cancelled", cleanup: "pending" });
+    f.tick();
+    const uncleaned = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...r.input,
+      supersedes: pending.id,
+    });
+    expect(uncleaned.complete).toBe(false);
+    expect(uncleaned.pendingJobs).toEqual([]);
+    expect(uncleaned.unknownRuns).toContain(execution.id);
+    f.store.putRun({ ...execution, state: "cancelled", tokens: null });
+    f.tick();
+    const unknown = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...r.input,
+      supersedes: uncleaned.id,
+    });
+    expect(unknown.complete).toBe(false);
+    expect(unknown.unknownRuns).toContain(execution.id);
+    f.store.putRun({ ...execution, state: "cancelled" });
+    f.tick();
+    const settled = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...r.input,
+      supersedes: unknown.id,
+    });
+    expect(settled.complete).toBe(true);
+    expect(settled.pendingJobs).toEqual([]);
+    expect(settled.unknownRuns).toEqual([]);
+    expect(settled.tokens).toBe(unknown.tokens + 120);
+  });
+  it("rejects early finals and shared final executions across orders", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        kind: "final",
+        order: "ab",
+        replicate: 1,
+        dataset: "heldout-a",
+        report: f.input.finals[0]?.baseline,
+      }),
+    ).toThrow(/finish every training order/);
+    for (const order of ["ab", "ba"])
+      for (let stage = 0; stage < 2; stage++) {
+        const r = f.round(plan, order, 30);
+        recordCurriculumEvidence(f.store, f.paths, plan.id, r.input);
+        f.tick();
+      }
+    const final = f.job("a", "final");
+    f.tick();
+    recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      kind: "final",
+      order: "ab",
+      replicate: 1,
+      dataset: "heldout-a",
+      report: final.ref,
+    });
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        kind: "final",
+        order: "ba",
+        replicate: 1,
+        dataset: "heldout-a",
+        report: final.ref,
+      }),
+    ).toThrow(/cannot be reused across orders/);
+    const unknown = f.run("final-unknown-editor");
+    f.store.putRun({ ...unknown, tokens: null });
+    recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      kind: "final",
+      order: "ba",
+      replicate: 1,
+      dataset: "heldout-a",
+      report: f.input.finals[0]?.baseline,
+      extraRuns: [unknown.id],
+    });
+    const cell = curriculumView(f.store, plan.id).comparison.find((c) => c.order === "ba");
+    expect(cell?.status).toBe("incomplete");
+    expect(cell?.diff).toBeNull();
+  });
+  it("compares common final conditions only after every order closes and prevents copied final replicates", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    for (const order of ["ab", "ba"])
+      for (let stage = 0; stage < 2; stage++) {
+        const r = f.round(plan, order);
+        recordCurriculumEvidence(f.store, f.paths, plan.id, r.input);
+        f.tick();
+      }
+    const endpoints = curriculumView(f.store, plan.id).next;
+    expect(endpoints.every((n) => n.status === "final")).toBe(true);
+    for (const chain of endpoints) {
+      const final = f.job("a", "final", chain.parent, 65);
+      f.tick();
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        kind: "final",
+        order: chain.order,
+        replicate: 1,
+        dataset: "heldout-a",
+        report: final.ref,
+      });
+    }
+    const view = curriculumView(f.store, plan.id);
+    expect(view.next.every((n) => n.status === "done")).toBe(true);
+    expect(view.comparison.map((c) => c.diff?.mean)).toEqual([15, 15]);
+    expect(view.comparison.every((c) => c.pairedTasks === 6)).toBe(true);
+    expect(view.notes.join(" ")).toContain("observational");
+  });
+});

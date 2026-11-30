@@ -129,6 +129,8 @@ export interface ContainerSpec {
   restart?: string;
   /** Share the host's PID / cgroup namespace. */
   hostPid?: boolean;
+  /** Force a private PID namespace for an interactive development environment. */
+  privatePid?: boolean;
   hostCgroup?: boolean;
 }
 
@@ -213,11 +215,13 @@ export function runArgs(s: ContainerSpec): string[] {
   for (const o of s.securityOpt ?? []) args.push("--security-opt", o);
   if (s.pidsLimit) args.push("--pids-limit", String(s.pidsLimit));
   if (s.restart && s.restart !== "no") args.push("--restart", s.restart);
+  if (s.privatePid && s.hostPid)
+    throw new Error("private PID namespace conflicts with host PID mode");
   if (s.hostPid) args.push("--pid", "host");
   if (s.hostCgroup) args.push("--cgroupns", "host");
   if (s.user) args.push("--user", s.user);
   if (s.workdir) args.push("-w", s.workdir);
-  if (s.entrypoint) args.push("--entrypoint", s.entrypoint);
+  if (s.entrypoint !== undefined) args.push("--entrypoint", s.entrypoint);
   args.push(s.image, ...s.command);
   return args;
 }
