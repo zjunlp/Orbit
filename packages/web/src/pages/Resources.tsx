@@ -57,8 +57,15 @@ export function Resources() {
   return (
     <>
       <TopBar crumbs={[{ label: "Resources" }, { label: worker?.name ?? local }]}>
-        <button type="button" className="btn sm" disabled={ledger.loading} onClick={ledger.reload}>
-          Refresh resources
+        <button
+          type="button"
+          className="btn sm"
+          aria-label="Refresh resources"
+          aria-busy={ledger.loading}
+          disabled={ledger.loading}
+          onClick={ledger.reload}
+        >
+          {ledger.loading ? "Refreshing…" : "Refresh resources"}
         </button>
         <Link className="btn sm" href="/evolution?tab=environments">
           Warm environments
@@ -83,9 +90,11 @@ export function Resources() {
           </div>
         )}
         <span className={ledger.error ? "warn-text" : "faint"} style={{ fontSize: 12 }}>
-          {ledger.error
-            ? "Refresh failed · showing last report"
-            : `${probedAt ? `probed ${ago(probedAt)}` : "no report yet"} · refreshes every 3 s`}
+          {ledger.loading
+            ? `Refreshing resources · showing last report${probedAt ? ` (${ago(probedAt)})` : ""}`
+            : ledger.error
+              ? "Refresh failed · showing last report"
+              : `${probedAt ? `probed ${ago(probedAt)}` : "no report yet"} · refreshes every 3 s`}
         </span>
       </TopBar>
       <div className="page">

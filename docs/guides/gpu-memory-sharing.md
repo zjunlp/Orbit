@@ -35,9 +35,13 @@ keep their reservation until confirmed cleanup releases their lease.
 **Resources** distinguishes cards free for exclusive requests from cards with remaining shared
 capacity. Each card lists every holder, its reservation, measured occupancy, schedulable memory
 and headroom. Values remain a recent measurement, not a promise that all future allocations fit.
-**Refresh resources** fetches a new report. If a refresh fails, the page keeps the last report with
-its timestamp and a visible warning; **Retry resources** retries without losing the current view.
-An initial read failure also provides a retry action.
+**Refresh resources** requests the latest report. While it is loading, the button shows
+**Refreshing…** and the page keeps the last report and queue visible. Concurrent scheduler and
+API reads share an in-progress hardware probe; the short completed-report cache remains two seconds.
+Each response still uses current leases and startup counts to calculate scheduling capacity.
+If a refresh fails, the page keeps the last report with its timestamp and a visible warning;
+**Retry resources** retries without losing the current view. An initial read failure also provides
+a retry action. A failed probe does not renew the previous measurement’s age.
 
 Benchmark resource files accept `gpuReservationGB` in defaults and task overrides:
 

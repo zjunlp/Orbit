@@ -158,6 +158,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   private readonly submissions = new Map<string, { digest: string; promise: Promise<Run> }>();
   private readonly gpuMode = docker.gpuModeProbe();
   private cached: { at: number; value: NodeResources } | null = null;
+  private resourceProbe: Promise<NodeResources> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private reconcileTimer: NodeJS.Timeout | null = null;
   private reconciling: Promise<ReconcileResult> | null = null;
@@ -350,31 +351,41 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     for (const u of this.samplers.values()) u.halt();
   }
 
-  async resources(force = false): Promise<NodeResources> {
-    if (force || !this.cached || Date.now() - this.cached.at >= PROBE_TTL_MS) {
-      const readings = [...this.samplers].map(
-        ([id, sampler]) => [id, sampler.residentMemoryGB()] as const,
-      );
-      const probed = await this.probeFn();
-      const usedByRunGB = { ...probed.memory.usedByRunGB };
-      for (const [id, used] of readings) {
-        if (used === null) delete usedByRunGB[id];
-        else usedByRunGB[id] = used;
-      }
-      const usedByRunCpus = { ...probed.cpu.usedByRunCpus };
-      for (const [id, sampler] of this.samplers) {
-        const used = sampler.meter.currentCpus();
-        if (used === null) delete usedByRunCpus[id];
-        else usedByRunCpus[id] = used;
-      }
-      const value = {
-        ...probed,
-        cpu: { ...probed.cpu, usedByRunCpus },
-        memory: { ...probed.memory, usedByRunGB },
-      };
-      this.cached = { at: Date.now(), value };
+  private async probeResources(): Promise<NodeResources> {
+    const readings = [...this.samplers].map(
+      ([id, sampler]) => [id, sampler.residentMemoryGB()] as const,
+    );
+    const probed = await this.probeFn();
+    const usedByRunGB = { ...probed.memory.usedByRunGB };
+    for (const [id, used] of readings) {
+      if (used === null) delete usedByRunGB[id];
+      else usedByRunGB[id] = used;
     }
-    const value = this.cached.value;
+    const usedByRunCpus = { ...probed.cpu.usedByRunCpus };
+    for (const [id, sampler] of this.samplers) {
+      const used = sampler.meter.currentCpus();
+      if (used === null) delete usedByRunCpus[id];
+      else usedByRunCpus[id] = used;
+    }
+    const value = {
+      ...probed,
+      cpu: { ...probed.cpu, usedByRunCpus },
+      memory: { ...probed.memory, usedByRunGB },
+    };
+    this.cached = { at: Date.now(), value };
+    return value;
+  }
+
+  async resources(force = false): Promise<NodeResources> {
+    let value: NodeResources;
+    if (!force && this.cached && Date.now() - this.cached.at < PROBE_TTL_MS) {
+      value = this.cached.value;
+    } else {
+      this.resourceProbe ??= this.probeResources().finally(() => {
+        this.resourceProbe = null;
+      });
+      value = await this.resourceProbe;
+    }
     const leases = this.store.activeLeases();
     const starting = this.localStarting;
     const maxStarting = this.maxStarting;

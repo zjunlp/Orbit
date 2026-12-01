@@ -30,6 +30,8 @@ const preflights: RunSpecInput[] = [];
 let writes = 0;
 let failLedger = true;
 let ledgerReads = 0;
+let ledgerGate: Promise<void> | null = null;
+let ledgerSeen = () => {};
 let failRunDetails = false;
 let runDetailsGate: Promise<void> | null = null;
 const runs = ["a", "b"].map((suffix) => {
@@ -266,6 +268,8 @@ await page.route("**/api/v1/**", async (route) => {
   if (path.endsWith("/health")) return route.fulfill({ json: { ok: true } });
   if (path === "/api/v1/ledger") {
     ledgerReads++;
+    ledgerSeen();
+    if (ledgerGate) await ledgerGate;
     if (failLedger)
       return route.fulfill({
         status: 503,
@@ -576,6 +580,40 @@ try {
   }
   checks.push(
     "320/390/900 px light/dark layouts show queue explanations and active lease fields without horizontal scrolling; long names wrap",
+  );
+  const heldLedger = Promise.withResolvers<void>();
+  const enteredLedger = Promise.withResolvers<void>();
+  ledgerGate = heldLedger.promise;
+  ledgerSeen = enteredLedger.resolve;
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  await enteredLedger.promise;
+  const inFlightReads = ledgerReads;
+  const refreshing = page.getByText(/Refreshing resources · showing last report/);
+  await refreshing.waitFor();
+  const refreshButton = page.getByRole("button", { name: "Refresh resources", exact: true });
+  assert(await refreshButton.isDisabled());
+  assert.equal(await refreshButton.getAttribute("aria-busy"), "true");
+  await gpu.getByText("12.7 GiB schedulable", { exact: true }).waitFor();
+  await queue.getByText("Capacity protected · synthetic", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((value) => {
+      document.documentElement.dataset.theme = value;
+    }, theme);
+    await page.locator(".page").evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: join(output, `refreshing-${theme}.png`) });
+  }
+  assert.equal(ledgerReads, inFlightReads);
+  ledgerGate = null;
+  ledgerSeen = () => {};
+  heldLedger.resolve();
+  await refreshing.waitFor({ state: "hidden" });
+  assert.equal(await refreshButton.getAttribute("aria-busy"), "false");
+  checks.push(
+    "An in-flight resource refresh visibly retains the last capacity and queue, disables duplicate refreshes and completes in both mobile themes",
   );
   failLedger = true;
   const previousReads = ledgerReads;

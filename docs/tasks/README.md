@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-resource-refresh-coalescing.md) Share concurrent hardware probes and keep resource refresh state visible
+
 - [20261202](20261202-curriculum-metric-selection.md) Match benchmark-order report choices to their frozen scoring metric
 
 - [20261202](20261202-scenario-protocol-identity.md) Preserve immutable scenario metadata through catalog, task splits and evolution gates
