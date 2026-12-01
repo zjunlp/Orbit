@@ -342,6 +342,11 @@ oomKilled }`，运行中写库（不发变更事件），终态前再采一次�
 容器内 supervisor 认领后执行，daemon 重启读取收据而不重放；缺失结束收据标为 lost，不能当成功或自动重试。
 Run 仍走原来的排队、启动、取消、用量采集和 cleanup；空闲时继续占用资源，容器清理确认后才释放租约。
 步骤结果与整个环境 Run 的执行/清理状态分开。Docker 启动实测时间与复用次数分别展示，不推算总节省时间。
+`GET /runs/:id/warm/steps/:requestId/log` 支持 signed `offset` 与 1 MiB 上限的 `limit`，默认仍为首 64 KiB；
+`WarmLog` 保留 text/truncated，并复用 LogChunk 的 offset/next/size/eof 原文件字节元数据，禁缓存。
+records 将安全 output descriptor 打开与日志窗口算法分别复用，暖日志不重新打开已检查路径、不读取全文件，
+沿用 UTF-8 边界、跨窗口 secret 上下文与未结束尾部暂缓。已确认步骤终态可 EOF；Run 终态仅在 cleanup done 后作为兜底。
+Web 默认显示末尾，可翻到开头/前后窗口并暂停跟随；CLI logs 支持 --tail/--offset/--limit。执行与日志存储路径不变。
 
 可选工作区复位只恢复 `/workspace` 的初始副本，Agent home、安装的依赖、`/tmp` 等状态保留；步骤间停止遗留进程。
 因此它是开发与候选试验环境，不能代替正式 benchmark 的独立 solve/verify 或 V3 隔离编辑器，也不证明完整环境复位。

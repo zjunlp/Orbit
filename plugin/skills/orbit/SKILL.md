@@ -92,6 +92,10 @@ packages, Agent home and other container state persist. Keep formal benchmark ev
 ordinary isolated solve/verify path. Warm commands are development evidence, not accepted evolution
 verdicts. Idle environments still hold their lease; close them when finished. The Evolution Web page
 shows startup time, commands, outputs and resource ownership. The initial command has its own timeout.
+For a long or failed step, read `orbit warm logs RUN STEP --tail 65536`. Use `--offset` and
+`--limit` (up to 1 MiB) with `--json` to page through it using the returned `next` byte cursor.
+`--tail` and `--offset` are mutually exclusive. These are redacted windows, not complete-log evidence;
+keep the original Run. Web opens the latest step output and supports beginning/previous/next views.
 
 To retain a candidate, write its method files under the step's `$ORBIT_OUTPUT/bundle`, then capture
 it before continuing with another command:

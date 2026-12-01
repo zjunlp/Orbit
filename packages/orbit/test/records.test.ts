@@ -21,6 +21,7 @@ import {
   outputFile,
   readLog,
   readMetrics,
+  readOutputLog,
   safeJoin,
 } from "../src/records/index.ts";
 
@@ -76,6 +77,42 @@ describe("records", () => {
       `${prefix}[redacted]\n${"done\n".repeat(10)}`,
     );
     expect(last.eof).toBe(true);
+  });
+
+  it("reads a bounded tail directly from a verified large output file descriptor", async () => {
+    const file = join(dir, "bounded-output.log");
+    const size = 128 * 1024 * 1024;
+    const secret = "fixture-tail-secret-12345";
+    const tail = Buffer.from(`${secret}\nFINAL\n`);
+    const writer = await fs.open(file, "w+");
+    await writer.truncate(size);
+    await writer.write(tail, 0, tail.length, size - tail.length);
+    await writer.close();
+    const handle = await fs.open(file, "r");
+    const read = vi.spyOn(handle, "read");
+    const open = vi.spyOn(fs, "open").mockResolvedValue(handle);
+    syncBuiltinESMExports();
+    try {
+      const result = await readOutputLog(
+        dir,
+        "bounded-output.log",
+        -4096,
+        4096,
+        true,
+        new Redactor([secret]),
+      );
+      expect(result).toMatchObject({ text: "FINAL\n", size, next: size, eof: true });
+      expect(read).toHaveBeenCalledTimes(1);
+      const call: unknown[] = [...(read.mock.calls[0] ?? [])];
+      expect(call[2]).toBeLessThanOrEqual(4096 + 2 * Buffer.byteLength(secret));
+      expect(call[3]).toBeGreaterThan(size - 8192);
+      expect(handle.fd).toBe(-1);
+    } finally {
+      read.mockRestore();
+      open.mockRestore();
+      syncBuiltinESMExports();
+      await handle.close();
+    }
   });
 
   it("parses metrics, falling back to the line number as step", async () => {

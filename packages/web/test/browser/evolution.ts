@@ -101,6 +101,42 @@ try {
   assert.equal(new URL(page.url()).searchParams.get("environment"), id);
   await page.getByLabel("Command", { exact: true }).waitFor();
   checks.push("Switching workflows retains the selected environment and its command draft");
+  await page.getByLabel("Label", { exact: true }).fill("Long log failure");
+  await page
+    .getByLabel("Command", { exact: true })
+    .fill(
+      "printf 'LOG_BEGIN\\n'; head -c 80000 /dev/zero | tr '\\000' x; printf '\\nFINAL_FAILURE_DETAIL\\n'; exit 7",
+    );
+  await page.getByRole("button", { name: "Run command in this container" }).click();
+  await waitUntil(
+    async () => (await client.warm(id)).warm?.steps[2]?.state === "failed",
+    "long warm command fails while the reusable container stays alive",
+  );
+  const failedStep = page.locator(".warm-step").filter({ hasText: "Long log failure" });
+  await failedStep.getByRole("button", { name: "Show step log", exact: true }).click();
+  const logRegion = page.getByRole("region", { name: "Log for Long log failure", exact: true });
+  const logText = logRegion.getByLabel("Step log output", { exact: true });
+  await waitUntil(
+    async () => (await logText.textContent())?.includes("FINAL_FAILURE_DETAIL") === true,
+    "default warm log tail contains the real failure detail",
+  );
+  await logRegion.getByRole("button", { name: "Beginning", exact: true }).click();
+  await waitUntil(
+    async () => (await logText.textContent())?.includes("LOG_BEGIN") === true,
+    "warm log beginning",
+  );
+  assert.equal((await logText.textContent())?.includes("FINAL_FAILURE_DETAIL"), false);
+  await logRegion.getByRole("button", { name: "Next", exact: true }).click();
+  await waitUntil(
+    async () => (await logText.textContent())?.includes("FINAL_FAILURE_DETAIL") === true,
+    "next warm log window reaches the final error",
+  );
+  const afterFailure = await client.warm(id);
+  assert.equal(afterFailure.containerId, first.containerId);
+  assert.equal(afterFailure.state, "running");
+  checks.push(
+    "A long failed command is directly diagnosable through latest, beginning and next log windows while its real container remains reusable",
+  );
   await page.locator(".page").evaluate((element) => {
     element.scrollTop = 0;
   });

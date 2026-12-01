@@ -111,6 +111,35 @@ available for another command. Failed workspace reset or unconfirmed process cle
 container. `warm close` lets the current command finish. `orbit cancel RUN_ID` stops the environment.
 The lease stays active until Docker cleanup is confirmed, including while the environment is idle.
 
+## Inspect long command logs
+
+**Show step log** opens the latest output, so an error at the end of a long command is directly
+accessible. **Beginning**, **Previous**, **Next** and **Latest** select bounded windows. The displayed
+byte range refers to the original log; redacted text can have a different length. A partial window
+is not the complete log.
+
+Latest output follows a running command. Scroll upward to pause while reading, then choose
+**Latest** to resume. Paging changes only the log's internal scroll position. **Retry log** retries
+a failed read without submitting the command again.
+
+```sh
+orbit warm logs RUN_ID candidate-b --tail 65536
+orbit warm logs RUN_ID candidate-b --offset 0 --limit 65536 --json
+orbit warm logs RUN_ID candidate-b --offset NEXT_BYTE --limit 65536 --json
+```
+
+`--tail` is a starting distance from the end and cannot be combined with `--offset`. A negative
+offset also reads from the end. Each window is at most 1 MiB; the default is the first 64 KiB.
+Use the returned `next` byte offset when paging, rather than the displayed text length. UTF-8 and
+known-secret boundaries are handled with the same window logic as ordinary Run logs. While a log
+is still open, the reader can defer its final bytes until enough context is available.
+
+The existing `GET /runs/:id/warm/steps/:requestId/log` accepts `offset` and `limit` and returns
+`{text, truncated, offset, next, size, eof}` without caching. A confirmed step can reach EOF while
+the warm container remains reusable. A lost step whose Run has not finished cleanup is not treated
+as a confirmed end. Reads retain the existing safe output-file checks and do not expose raw log
+artifacts as a substitute for redaction.
+
 ## Save a candidate for evaluation
 
 Write the candidate method files beneath the command's own `$ORBIT_OUTPUT/bundle`. For example:

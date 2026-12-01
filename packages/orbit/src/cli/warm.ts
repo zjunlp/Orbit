@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
-import { isTerminal, type Run } from "../contracts/index.ts";
+import { isTerminal, type Run, WarmLogQuery } from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
 import { num } from "./options.ts";
 import { addRunOptions, buildSpec, preflight, type RunOpts, runRequestId } from "./run.ts";
@@ -119,11 +119,29 @@ export function registerWarm(
     .command("logs")
     .argument("<run>")
     .argument("[request-id]", "step request ID", "initial")
+    .option("--tail <bytes>", "start this many bytes before the end", num)
+    .option("--offset <bytes>", "start at this byte offset (negative reads from the end)", num)
+    .option("--limit <bytes>", "maximum window size, up to 1048576 bytes", num, 64 * 1024)
     .option("--json", "print JSON")
-    .action(async (id: string, requestId: string, o: { json?: boolean }) => {
-      const log = await (await client()).warmLog(id, requestId);
-      print(o.json, log, () => `${log.text}${log.truncated ? "\n[truncated at 64 KiB]" : ""}`);
-    });
+    .action(
+      async (
+        id: string,
+        requestId: string,
+        o: { tail?: number; offset?: number; limit: number; json?: boolean },
+      ) => {
+        if (o.tail !== undefined && o.offset !== undefined)
+          throw new Error("--tail and --offset cannot be combined");
+        if (o.tail !== undefined && (!Number.isSafeInteger(o.tail) || o.tail <= 0))
+          throw new Error("--tail must be a positive integer");
+        const query = WarmLogQuery.parse({ offset: o.tail ? -o.tail : o.offset, limit: o.limit });
+        const log = await (await client()).warmLog(id, requestId, query);
+        print(o.json, log, () =>
+          log.truncated || !log.eof
+            ? `${log.text}\n[bytes ${log.offset}-${log.next} of ${log.size}${log.eof ? "" : "; more bytes may be available or the log is still open"}]`
+            : log.text,
+        );
+      },
+    );
   warm
     .command("export-bundle")
     .description("capture current bundle bytes in a new directory for independent evaluation")

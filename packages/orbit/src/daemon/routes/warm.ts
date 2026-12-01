@@ -1,44 +1,52 @@
 import type { Hono } from "hono";
 import {
+  isTerminal,
   WarmBundleExportHistoryQuery,
   WarmBundleExportRequest,
   WarmBundleRecoveryRequest,
   type WarmLog,
+  WarmLogQuery,
   WarmStepRequest,
 } from "../../contracts/index.ts";
-import { outputFile } from "../../records/index.ts";
+import { readOutputLog } from "../../records/index.ts";
 import type { AppDeps } from "../app.ts";
 
 export function registerWarmRoutes(api: Hono, { runs }: AppDeps): void {
   api.get("/runs/:id/warm/steps/:step/log", async (c) => {
+    c.header("Cache-Control", "no-store");
+    const query = WarmLogQuery.parse({
+      ...(c.req.query("offset") === undefined ? {} : { offset: Number(c.req.query("offset")) }),
+      ...(c.req.query("limit") === undefined ? {} : { limit: Number(c.req.query("limit")) }),
+    });
     const run = runs.warm(c.req.param("id"));
     const step = run.warm?.steps.find((item) => item.requestId === c.req.param("step"));
     if (!step) return c.json({ error: "warm command not found" }, 404);
-    const file = await outputFile(
+    const terminal =
+      (isTerminal(run.state) && run.cleanup === "done") ||
+      step.state === "succeeded" ||
+      step.state === "failed" ||
+      step.state === "cancelled";
+    const chunk = await readOutputLog(
       runs.dirs(run.id).output,
       `${step.output}/log.txt`,
+      query.offset,
+      query.limit,
+      terminal,
+      runs.redactor(run),
       c.req.raw.signal,
     );
-    if (!file) return c.json<WarmLog>({ text: "", truncated: false });
-    const limit = 64 * 1024;
-    const bytes = new Uint8Array(limit);
-    let used = 0;
-    const reader = file.body.getReader();
-    try {
-      while (used < limit) {
-        const part = await reader.read();
-        if (part.done) break;
-        const chunk = part.value.subarray(0, limit - used);
-        bytes.set(chunk, used);
-        used += chunk.byteLength;
-      }
-    } finally {
-      await reader.cancel();
-      reader.releaseLock();
-    }
+    if (!chunk)
+      return c.json<WarmLog>({
+        text: "",
+        truncated: false,
+        offset: 0,
+        next: 0,
+        size: 0,
+        eof: terminal,
+      });
     return c.json<WarmLog>({
-      text: runs.redactor(run).apply(new TextDecoder().decode(bytes.subarray(0, used))),
-      truncated: file.size > limit,
+      ...chunk,
+      truncated: chunk.offset > 0 || chunk.next < chunk.size,
     });
   });
   api.get("/runs/:id/warm", (c) => c.json(runs.warm(c.req.param("id"))));

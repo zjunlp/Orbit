@@ -9,6 +9,7 @@ import { useAsync } from "../../lib/use.ts";
 import { CandidateExport } from "./CandidateExport.tsx";
 import { CandidateHistory } from "./CandidateHistory.tsx";
 import { useWarmCreation, WarmCreationRecovery } from "./WarmCreationRecovery.tsx";
+import { WarmStepLog } from "./WarmStepLog.tsx";
 import { warmCreationHref } from "./warm-creation-draft.ts";
 import "./environments.css";
 
@@ -974,7 +975,7 @@ function Step({
       </div>
       {step.reason && <p>{step.reason}</p>}
       <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
-        <StepLog runId={run.id} step={step} />
+        <WarmStepLog key={`${run.id}:${step.requestId}`} runId={run.id} step={step} />
         <Link
           href={`/runs/${encodeURIComponent(run.id)}?tab=artifacts&path=${encodeURIComponent(`${step.output}/output`)}`}
         >
@@ -995,44 +996,5 @@ function Step({
         />
       )}
     </article>
-  );
-}
-
-function StepLog({ runId, step }: { runId: string; step: WarmStep }) {
-  const [open, setOpen] = useState(false);
-  const log = useAsync(
-    (signal) => (open ? api.warmLog(runId, step.requestId, signal) : Promise.resolve(null)),
-    [runId, step.requestId, step.state, step.endedAt, open],
-    {
-      poll: open && (step.state === "pending" || step.state === "running"),
-      pollMs: 1500,
-      resetKey: `${runId}:${step.requestId}`,
-    },
-  );
-  return (
-    <div style={{ width: "100%" }}>
-      <button className="btn sm" type="button" onClick={() => setOpen(!open)}>
-        {open ? "Hide step log" : "Show step log"}
-      </button>
-      {open && (
-        <div>
-          {log.error ? (
-            <p role="alert">{log.error}</p>
-          ) : (
-            <pre
-              style={{
-                maxHeight: 360,
-                overflow: "auto",
-                whiteSpace: "pre-wrap",
-                overflowWrap: "anywhere",
-              }}
-            >
-              {log.data?.text || (log.loading ? "Loading…" : "No log output yet.")}
-            </pre>
-          )}
-          {log.data?.truncated && <p className="muted">Showing the first 64 KiB.</p>}
-        </div>
-      )}
-    </div>
   );
 }

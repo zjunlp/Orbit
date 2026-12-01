@@ -526,3 +526,28 @@
 .warm-creation-details:not([open]) > summary {
   border-bottom: 0;
 }
+.warm-step-log {
+  width: 100%;
+  min-width: 0;
+}
+.warm-log-controls {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 0;
+  border: 0;
+}
+.warm-step-log pre {
+  max-height: 360px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.warm-log-range {
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

@@ -109,6 +109,7 @@ import {
   type WarmBundleRecoveryInput,
   WarmBundleRecoveryResult,
   WarmLog,
+  type WarmLogInput,
   type WarmStepInput,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
@@ -254,8 +255,12 @@ export class OrbitClient {
   };
   get = (id: string) => this.call(Run, `/runs/${enc(id)}`);
   warm = (id: string) => this.call(Run, `/runs/${enc(id)}/warm`);
-  warmLog = (id: string, requestId: string) =>
-    this.call(WarmLog, `/runs/${enc(id)}/warm/steps/${enc(requestId)}/log`);
+  warmLog = (id: string, requestId: string, query: WarmLogInput = {}) => {
+    const params = new URLSearchParams();
+    if (query.offset !== undefined) params.set("offset", String(query.offset));
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    return this.call(WarmLog, `/runs/${enc(id)}/warm/steps/${enc(requestId)}/log?${params}`);
+  };
   warmStep = (id: string, body: WarmStepInput) =>
     this.call(Run, `/runs/${enc(id)}/warm/steps`, { method: "POST", body });
   exportWarmBundle = (id: string, requestId: string, body: WarmBundleExportInput) =>

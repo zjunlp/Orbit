@@ -72,6 +72,7 @@ import type {
   WarmBundleRecoveryInput,
   WarmBundleRecoveryResult,
   WarmLog,
+  WarmLogInput,
   WarmStepInput,
 } from "@zjunlp/orbit/contracts";
 
@@ -188,8 +189,15 @@ export const api = {
   runSubmission: (requestId: string, signal?: AbortSignal) =>
     req<RunSubmissionLookup>(`/runs/submissions/${enc(requestId)}`, { signal, cache: "no-store" }),
   warm: (id: string, signal?: AbortSignal) => req<Run>(`/runs/${enc(id)}/warm`, { signal }),
-  warmLog: (id: string, requestId: string, signal?: AbortSignal) =>
-    req<WarmLog>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/log`, { signal }),
+  warmLog: (id: string, requestId: string, query: WarmLogInput = {}, signal?: AbortSignal) => {
+    const search = new URLSearchParams();
+    if (query.offset !== undefined) search.set("offset", String(query.offset));
+    if (query.limit !== undefined) search.set("limit", String(query.limit));
+    return req<WarmLog>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/log?${search}`, {
+      signal,
+      cache: "no-store",
+    });
+  },
   warmStep: (id: string, input: WarmStepInput) =>
     req<Run>(`/runs/${enc(id)}/warm/steps`, { method: "POST", body: JSON.stringify(input) }),
   exportWarmBundle: (id: string, requestId: string, input: WarmBundleExportInput) =>

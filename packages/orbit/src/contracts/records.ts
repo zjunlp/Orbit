@@ -18,7 +18,7 @@ export const LogChunk = z.object({
   next: z.number().int(),
   size: z.number().int(),
   text: z.string(),
-  /** True when the run is terminal and `next` reached the end of the log. */
+  /** True when the log source is terminal and `next` reached the end of the log. */
   eof: z.boolean(),
 });
 export type LogChunk = z.infer<typeof LogChunk>;

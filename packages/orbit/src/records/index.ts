@@ -20,40 +20,52 @@ export async function readLog(
   redactor?: Redactor,
 ): Promise<LogChunk> {
   const size = (await stat(file).catch(() => null))?.size ?? 0;
+  if (!size) return { offset: 0, next: 0, size, text: "", eof: terminal };
+  const fh = await open(file, "r");
+  try {
+    return await readLogHandle(fh, size, offset, limit, terminal, redactor);
+  } finally {
+    await fh.close();
+  }
+}
+
+async function readLogHandle(
+  fh: FileHandle,
+  size: number,
+  offset: number,
+  limit: number,
+  terminal: boolean,
+  redactor?: Redactor,
+): Promise<LogChunk> {
   const len = Math.min(Math.max(1, limit), MAX_LOG_CHUNK);
   let start = offset < 0 ? Math.max(0, size + offset) : Math.min(offset, size);
   const context = Math.max(0, (redactor?.maxLength ?? 0) - 1);
   const end = Math.min(terminal ? size : Math.max(0, size - context), start + len);
   let text = "";
   if (end > start) {
-    const fh = await open(file, "r");
-    try {
-      const readStart = Math.max(0, start - context);
-      const buf = Buffer.alloc(Math.min(size, end + context) - readStart);
-      const { bytesRead } = await fh.read(buf, 0, buf.length, readStart);
-      // Never split a UTF-8 sequence: trim a partial trailing character, and skip a partial leading one.
-      let from = start - readStart;
-      let to = Math.min(end - readStart, bytesRead);
-      if (offset < 0 && start > 0) {
-        const nl = buf.indexOf(10, from);
-        if (nl >= 0 && nl < to - 1) from = nl + 1;
-      }
-      while (from < to && ((buf[from] ?? 0) & 0xc0) === 0x80) from++;
-      if (end < size || !terminal) to = from + safeUtf8End(buf.subarray(from, to));
-      text = redactor
-        ? redactor.applyWindow(buf.subarray(0, bytesRead), from, to)
-        : buf.subarray(from, to).toString("utf8");
-      start = readStart + from;
-      return {
-        offset: start,
-        next: start + (to - from),
-        size,
-        text,
-        eof: terminal && start + (to - from) >= size,
-      };
-    } finally {
-      await fh.close();
+    const readStart = Math.max(0, start - context);
+    const buf = Buffer.alloc(Math.min(size, end + context) - readStart);
+    const { bytesRead } = await fh.read(buf, 0, buf.length, readStart);
+    // Never split a UTF-8 sequence: trim a partial trailing character, and skip a partial leading one.
+    let from = start - readStart;
+    let to = Math.min(end - readStart, bytesRead);
+    if (offset < 0 && start > 0) {
+      const nl = buf.indexOf(10, from);
+      if (nl >= 0 && nl < to - 1) from = nl + 1;
     }
+    while (from < to && ((buf[from] ?? 0) & 0xc0) === 0x80) from++;
+    if (end < size || !terminal) to = from + safeUtf8End(buf.subarray(from, to));
+    text = redactor
+      ? redactor.applyWindow(buf.subarray(0, bytesRead), from, to)
+      : buf.subarray(from, to).toString("utf8");
+    start = readStart + from;
+    return {
+      offset: start,
+      next: start + (to - from),
+      size,
+      text,
+      eof: terminal && start + (to - from) >= size,
+    };
   }
   return { offset: start, next: start, size, text, eof: terminal && start >= size };
 }
@@ -207,12 +219,10 @@ export function safeJoin(dir: string, rel: string): string | null {
   return p === root || p.startsWith(root + sep) ? p : null;
 }
 
-/** Open and verify the same descriptor that serves the response; never reopen a checked path. */
-export async function outputFile(
+async function openOutputFile(
   dir: string,
   rel: string,
-  signal?: AbortSignal,
-): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null> {
+): Promise<{ handle: FileHandle; size: number } | null> {
   const file = safeJoin(dir, rel);
   if (!file) return null;
   const root = await realpath(dir).catch(() => null);
@@ -222,24 +232,62 @@ export async function outputFile(
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   ).catch(() => null);
   if (!fh) return null;
-  let streaming = false;
+  let verified = false;
   try {
     const [st, real] = await Promise.all([fh.stat(), realpath(`/proc/self/fd/${fh.fd}`)]);
     if (!st.isFile() || !real.startsWith(root + sep)) return null;
+    verified = true;
+    return { handle: fh, size: st.size };
+  } finally {
+    if (!verified) await fh.close();
+  }
+}
+
+/** Open and verify the same descriptor that serves the response; never reopen a checked path. */
+export async function outputFile(
+  dir: string,
+  rel: string,
+  signal?: AbortSignal,
+): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null> {
+  const file = await openOutputFile(dir, rel);
+  if (!file) return null;
+  const { handle: fh, size } = file;
+  let streaming = false;
+  try {
     // A stream created with an already aborted signal is destroyed before anything listens for
     // its error, which would take the process down.
     if (signal?.aborted) return null;
     const stream =
-      st.size === 0
+      size === 0
         ? Readable.from([])
-        : fh.createReadStream({ start: 0, end: st.size - 1, autoClose: true, signal });
+        : fh.createReadStream({ start: 0, end: size - 1, autoClose: true, signal });
     const body = Readable.toWeb(stream, {
       strategy: { size: (chunk: Buffer) => chunk.length },
     }) as ReadableStream<Uint8Array>;
-    streaming = st.size > 0;
-    return { body, size: st.size };
+    streaming = size > 0;
+    return { body, size };
   } finally {
     if (!streaming) await fh.close();
+  }
+}
+
+/** Read a bounded log window through the verified output descriptor. */
+export async function readOutputLog(
+  dir: string,
+  rel: string,
+  offset: number,
+  limit: number,
+  terminal: boolean,
+  redactor?: Redactor,
+  signal?: AbortSignal,
+): Promise<LogChunk | null> {
+  const file = await openOutputFile(dir, rel);
+  if (!file) return null;
+  try {
+    if (signal?.aborted) return null;
+    return await readLogHandle(file.handle, file.size, offset, limit, terminal, redactor);
+  } finally {
+    await file.handle.close();
   }
 }
 

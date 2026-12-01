@@ -3,6 +3,7 @@ import { z } from "zod";
 import { EnvName, ProfileName } from "./common.ts";
 import { Folder } from "./folders.ts";
 import { RUN_NAME_MAX_LENGTH } from "./naming.ts";
+import { LogChunk } from "./records.ts";
 import { DeviceRequest, Lease, ResourceRequest } from "./resources.ts";
 
 const hasDotDot = (p: string) => p.split("/").includes("..");
@@ -318,7 +319,17 @@ export const WarmStep = WarmStepRequest.extend({
 });
 export type WarmStep = z.infer<typeof WarmStep>;
 
-export const WarmLog = z.object({ text: z.string(), truncated: z.boolean() });
+export const WarmLogQuery = z.strictObject({
+  offset: z.number().int().default(0),
+  limit: z
+    .number()
+    .int()
+    .positive()
+    .max(1024 * 1024)
+    .default(64 * 1024),
+});
+export type WarmLogInput = z.input<typeof WarmLogQuery>;
+export const WarmLog = LogChunk.extend({ truncated: z.boolean() });
 export type WarmLog = z.infer<typeof WarmLog>;
 
 export const WarmBundleExportRequest = z.strictObject({
