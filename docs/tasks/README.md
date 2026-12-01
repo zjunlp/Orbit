@@ -7,6 +7,10 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261201](20261201-rsi-validity-recovery.md) Scenario calibration validity and final evidence recovery
+
+- [20261201](20261201-web-storage-recovery.md) Web navigation and display controls with unavailable browser storage
+
 - [20261201](20261201-warm-candidate-capture.md) Warm candidate capture and scoped artifact browsing
 
 - [20261201](20261201-rsi-evidence-access.md) RSI frozen task files, historical evidence and state recovery

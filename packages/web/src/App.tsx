@@ -6,6 +6,7 @@ import { authState } from "./lib/api.ts";
 import { useHotkeys } from "./lib/hotkeys.ts";
 import { legacyHref, navigate, safeDecode, useLocation } from "./lib/router.ts";
 import { startRunsStore, useRunsState } from "./lib/runs-store.ts";
+import { usePreference } from "./lib/use.ts";
 import { AgentsPage } from "./pages/Agents.tsx";
 import { BenchComparePage, BenchJobDetail, BenchJobs, NewBenchJob } from "./pages/Bench.tsx";
 import { BenchmarksPage } from "./pages/Benchmarks.tsx";
@@ -64,11 +65,10 @@ function useUnauthorized() {
 }
 
 function useTheme(): [string, () => void] {
-  const [theme, set] = useState(document.documentElement.dataset.theme ?? "dark");
+  const [theme, set] = usePreference("orbit.theme", "dark", ["dark", "light"]);
   const toggle = () => {
     const t = theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = t;
-    localStorage.setItem("orbit.theme", t);
     set(t);
   };
   return [theme, toggle];
@@ -102,13 +102,12 @@ export function App() {
     };
   }, []);
   const [theme, toggleTheme] = useTheme();
-  const [collapsed, setCollapsed] = useState(
-    () => localStorage.getItem("orbit.rail") === "collapsed",
-  );
-  const toggleRail = () => {
-    localStorage.setItem("orbit.rail", collapsed ? "expanded" : "collapsed");
-    setCollapsed(!collapsed);
-  };
+  const [railPreference, setRailPreference] = usePreference("orbit.rail", "expanded", [
+    "expanded",
+    "collapsed",
+  ]);
+  const collapsed = railPreference === "collapsed";
+  const toggleRail = () => setRailPreference(collapsed ? "expanded" : "collapsed");
 
   useEffect(() => startRunsStore(), []);
 

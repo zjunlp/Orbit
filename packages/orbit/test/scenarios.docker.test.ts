@@ -123,6 +123,10 @@ describe.runIf(process.env.ORBIT_SCENARIO_E2E === "1")("real Docker scenario lif
     expect(result.checks.find((check) => check.name === "wrong outputs are rejected")?.result).toBe(
       "passed",
     );
+    expect(
+      result.checks.find((check) => check.name === "all scenario controls independently rescored")
+        ?.result,
+    ).toBe("passed");
     expect(detail.trials).toHaveLength(6);
     for (const trial of detail.trials) {
       expect(trial.outcome).toMatchObject({

@@ -111,7 +111,7 @@ export function registerCurriculum(
         options.json,
         evidence,
         () =>
-          `${evidence.id} · ${evidence.complete ? "complete" : "incomplete"} · ${evidence.parent} → ${evidence.endpoint} · ${evidence.accepted} accepted · ${evidence.tokens} measured tokens`,
+          `${evidence.id} · ${evidence.input.kind === "final" ? "cost accounting" : "round/cost accounting"} ${evidence.complete ? "complete" : "incomplete"} · ${evidence.parent} → ${evidence.endpoint} · ${evidence.accepted} accepted · ${evidence.tokens} measured tokens`,
       );
     });
 }

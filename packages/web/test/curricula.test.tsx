@@ -1,3 +1,8 @@
+import type {
+  CurriculumEvidence,
+  CurriculumOptions,
+  CurriculumView,
+} from "@zjunlp/orbit/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { parent } from "../../orbit/test/fixtures/gate.ts";
@@ -7,9 +12,11 @@ import {
   clearSubmittedCurriculumDraft,
   correctionInputs,
   curriculumEditorIssues,
+  curriculumFinalReports,
   curriculumGateIssues,
   curriculumNextCommand,
   curriculumRoundParents,
+  remainingCurriculumFinals,
   updateCurriculumRound,
 } from "../src/pages/Curricula.tsx";
 
@@ -24,6 +31,97 @@ vi.mock("../src/lib/router.ts", () => ({
   setQuery: vi.fn(),
   onLinkClick: vi.fn(),
 }));
+
+function finalEvidence(data: CurriculumView): CurriculumEvidence {
+  const final = data.plan.input.finals[0];
+  if (!final) throw new Error("fixture final missing");
+  return {
+    id: "final-evidence",
+    curriculum: data.plan.id,
+    createdAt: data.plan.createdAt,
+    input: {
+      kind: "final",
+      order: "ab",
+      replicate: 1,
+      dataset: final.id,
+      report: final.baseline,
+      extraJobs: [],
+      extraRuns: [],
+    },
+    parent: parent.revision,
+    endpoint: parent.revision,
+    accepted: 0,
+    tokens: 120,
+    complete: true,
+    pendingJobs: [],
+    unknownRuns: [],
+    jobs: [],
+    reports: [],
+    gates: [],
+    runs: [],
+  };
+}
+
+it("offers final evaluation repair separately from complete cost accounting", () => {
+  const data = view();
+  const row = finalEvidence(data);
+  data.evidence = [row];
+  const chain = data.next[0],
+    cell = data.comparison[0];
+  if (!chain || !cell?.baseline) throw new Error("fixture chain missing");
+  chain.status = "blocked";
+  chain.stage = null;
+  cell.status = "incomplete";
+  cell.evidence = row.id;
+  cell.result = { ...cell.baseline, tasks: 3 };
+  const html = renderToStaticMarkup(<CurriculumDetail view={data} reload={() => {}} />);
+  expect(html).toContain("Correct final evaluation");
+  expect(html).toContain("Cost accounting is complete");
+  expect(html).toContain("Complete the final evaluations");
+  expect(html).not.toContain("Waiting for other orders");
+  expect(row.complete).toBe(true);
+  cell.baseline = { ...cell.baseline, tasks: 3 };
+  const historical = renderToStaticMarkup(<CurriculumDetail view={data} reload={() => {}} />);
+  expect(historical).toContain("Start a new comparison");
+  expect(historical).toContain("frozen final baseline lacks valid evaluations");
+  expect(historical).not.toContain("Correct final evaluation");
+});
+
+it("offers remaining final datasets and filters reports by canonical benchmark, task hash and endpoint", () => {
+  const data = view();
+  const final = data.plan.finals[0],
+    input = data.plan.input.finals[0],
+    chain = data.next[0],
+    cell = data.comparison[0];
+  if (!final || !input || !chain || !cell) throw new Error("fixture final missing");
+  data.plan.finals.push({ ...final, id: "second" });
+  data.plan.input.finals.push({ ...input, id: "second" });
+  data.evidence = [finalEvidence(data)];
+  expect(remainingCurriculumFinals(data, chain).map((row) => row.id)).toEqual(["second"]);
+  const report: CurriculumOptions["reports"][number] = {
+    ref: input.baseline,
+    benchmark: cell.benchmark,
+    registration: "alias",
+    name: "Endpoint final",
+    revision: chain.parent.revision,
+    tasks: 4,
+    validTasks: 3,
+    taskFile: final.evidence.job.taskFile?.sha256 ?? null,
+    partition: "final",
+    createdAt: data.plan.createdAt,
+  };
+  const options = {
+    policies: [],
+    reports: [
+      report,
+      { ...report, benchmark: "other" },
+      { ...report, taskFile: "different" },
+      { ...report, revision: "different" },
+    ],
+  };
+  expect(curriculumFinalReports(data, chain, options, final.id)).toEqual([report]);
+  expect(curriculumFinalReports(data, chain, options, "unknown")).toEqual([]);
+});
 
 it("keeps unexecuted stages and final cells explicitly unmeasured", () => {
   const html = renderToStaticMarkup(<CurriculumDetail view={view()} reload={() => {}} />);
@@ -245,6 +343,7 @@ function evidenceContext() {
       name: "Old evolve report",
       revision: parent.revision,
       tasks: 4,
+      validTasks: 4,
       taskFile: "a".repeat(64),
       partition: "evolve" as const,
       createdAt: data.plan.createdAt,

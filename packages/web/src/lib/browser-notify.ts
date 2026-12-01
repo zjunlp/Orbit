@@ -9,18 +9,36 @@ const QUIET_GROUPS = new Set(["auth-test"]);
 
 export const browserNotify = {
   supported: () => typeof Notification !== "undefined",
-  enabled: () =>
-    browserNotify.supported() &&
-    Notification.permission === "granted" &&
-    localStorage.getItem(KEY) === "1",
+  enabled: () => {
+    try {
+      return (
+        browserNotify.supported() &&
+        Notification.permission === "granted" &&
+        localStorage.getItem(KEY) === "1"
+      );
+    } catch {
+      return false;
+    }
+  },
   async enable(): Promise<boolean> {
     if (!browserNotify.supported()) return false;
     const p = await Notification.requestPermission();
-    if (p === "granted") localStorage.setItem(KEY, "1");
+    if (p === "granted") saveEnabled(true);
     return p === "granted";
   },
-  disable: () => localStorage.removeItem(KEY),
+  disable: () => saveEnabled(false),
 };
+
+function saveEnabled(enabled: boolean): void {
+  try {
+    if (enabled) localStorage.setItem(KEY, "1");
+    else localStorage.removeItem(KEY);
+  } catch {
+    throw new Error(
+      "Could not save the notification setting. Allow browser storage for this site and try again.",
+    );
+  }
+}
 
 /** Call for every live update with the previous version of the run (if known). */
 export function notifyTransition(prev: Run | undefined, run: Run, all: Iterable<Run>): void {
@@ -50,10 +68,14 @@ export function notifyTransition(prev: Run | undefined, run: Run, all: Iterable<
 }
 
 function show(title: string, body: string, href: string, tag: string) {
-  const n = new Notification(`Orbit · ${title}`, { body, tag });
-  n.onclick = () => {
-    window.focus();
-    navigate(href);
-    n.close();
-  };
+  try {
+    const n = new Notification(`Orbit · ${title}`, { body, tag });
+    n.onclick = () => {
+      window.focus();
+      navigate(href);
+      n.close();
+    };
+  } catch {
+    // Browser notifications are optional; Run updates must still reach the store.
+  }
 }

@@ -111,7 +111,7 @@ export function curriculumViewFixture(): CurriculumView {
         metric: "score",
         endpoint: parent.revision,
         status: "not_run",
-        baseline: null,
+        baseline: { tasks: 4, trials: 4, mean: 50, se: 0, ci: [50, 50] },
         result: null,
         diff: null,
         pairedTasks: 0,

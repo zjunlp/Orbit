@@ -8,7 +8,7 @@
     <script>
       try {
         const t = localStorage.getItem("orbit.theme");
-        if (t) document.documentElement.dataset.theme = t;
+        if (t === "dark" || t === "light") document.documentElement.dataset.theme = t;
       } catch {}
     </script>
   </head>

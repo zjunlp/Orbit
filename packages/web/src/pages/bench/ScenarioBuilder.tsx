@@ -145,6 +145,10 @@ export function ScenarioBuilder() {
     existing?.adapter === "scenario" &&
     existing.path === created?.directory &&
     existing.config.digest === created?.digest;
+  useEffect(() => {
+    window.addEventListener("orbit-scenario-registration", setups.reload);
+    return () => window.removeEventListener("orbit-scenario-registration", setups.reload);
+  }, [setups.reload]);
   const history = useAsync(
     async (signal) => {
       const expected = current.current;
@@ -279,8 +283,11 @@ export function ScenarioBuilder() {
   async function register() {
     if (!created) return;
     await perform("Registering", async () => {
-      await api.benchRegister(created.definition);
-      if (mounted.current) setups.reload();
+      try {
+        await api.benchRegister(created.definition);
+      } finally {
+        window.dispatchEvent(new Event("orbit-scenario-registration"));
+      }
     });
   }
   async function calibrate() {

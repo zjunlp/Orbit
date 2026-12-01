@@ -23,9 +23,11 @@ export function registerScenarioRoutes(api: Hono, deps: AppDeps): void {
   );
   api.get("/bench/scenarios/:name/calibration", (c) => {
     c.header("Cache-Control", "no-store");
-    return c.json(latestScenarioCalibration(deps.bench, c.req.param("name")));
+    return c.json(
+      latestScenarioCalibration(deps.bench, c.req.param("name"), (id) => deps.runs.get(id)),
+    );
   });
   api.get("/bench/scenarios/calibrations/:job", (c) =>
-    c.json(scenarioCalibration(deps.bench.job(c.req.param("job")))),
+    c.json(scenarioCalibration(deps.bench.job(c.req.param("job")), (id) => deps.runs.get(id))),
   );
 }

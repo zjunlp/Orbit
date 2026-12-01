@@ -27,6 +27,7 @@ import {
   Benchmark,
   BenchmarkInput,
   calibrationReport,
+  Run,
   ScoreResult,
   Trial,
 } from "../src/contracts/index.ts";
@@ -345,60 +346,315 @@ it("compares JSON numbers by value while retaining boolean and container types",
   }
 });
 
-it("does not label a calibration passed when controls pass incorrectly, are missing or are not repeated", () => {
-  const detail = {
-    job: {
-      id: "job",
-      benchmarkSnapshot: { adapter: "scenario" },
-      spec: {
-        benchmark: "fixture",
-        options: { scenarioControl: "v1" },
-        calibration: {},
-        tasks: ["task"],
-        seeds: 2,
-        methods: [
-          { name: "empty", agent: "empty" },
-          { name: "wrong", agent: "empty" },
-          { name: "oracle", agent: "oracle" },
-        ],
-      },
+function calibrationFixture() {
+  // Synthetic durable Run/Trial evidence; no Docker or model is involved in these regressions.
+  const createdAt = "2026-01-01T00:00:00Z";
+  const endedAt = "2026-01-01T00:01:00Z";
+  const job = BenchJob.parse({
+    id: "job",
+    benchmarkSnapshot: {
+      name: "fixture",
+      adapter: "scenario",
+      path: root,
+      config: { digest: "a".repeat(64) },
+      createdAt,
+      updatedAt: createdAt,
     },
-    trials: [],
-    calibration: { phase: "done", calibrated: true, checks: [] },
-  } as unknown as BenchJobDetail;
-  expect(scenarioCalibration(detail).passed).toBe(false);
-  const trials = ["empty", "wrong", "oracle"].flatMap((method) =>
-    [1, 2].map((seed) => ({
-      id: `${method}-${seed}`,
-      task: "task",
-      method,
-      seed,
-      state: "done",
-      outcome: { evaluation: "valid", score: method === "empty" ? 0 : 1, cleanup: "done" },
-    })),
+    spec: {
+      benchmark: "fixture",
+      tasks: ["task"],
+      seeds: 2,
+      options: { scenarioControl: "v1" },
+      calibration: { rescore: true },
+      methods: [
+        { name: "empty", agent: "empty" },
+        { name: "wrong", agent: "empty" },
+        { name: "oracle", agent: "oracle" },
+      ],
+    },
+    state: "done",
+    createdAt,
+    endedAt,
+    rescore: { state: "done" },
+  });
+  const runs = new Map<string, Run>();
+  const trials = job.spec.methods.flatMap(({ name: method }) =>
+    [1, 2].map((seed) => {
+      const id = `${method}-${seed}`;
+      const solveRunId = `solve-${id}`;
+      const original = `verify-original-${id}`;
+      const verifyRunId = `verify-rescore-${id}`;
+      for (const runId of [solveRunId, original, verifyRunId])
+        runs.set(runId, cleanScenarioRun(runId));
+      const outcome = {
+        execution: "succeeded",
+        evaluation: "valid",
+        score: method === "oracle" ? 1 : 0,
+        maxScore: 1,
+        cleanup: "done",
+        issues: [],
+      };
+      return Trial.parse({
+        id,
+        jobId: job.id,
+        task: "task",
+        method,
+        seed,
+        state: "done",
+        solveRunId,
+        verifyRunId,
+        outcome,
+        history: [{ verifyRunId: original, outcome, endedAt }],
+        createdAt,
+        endedAt,
+      });
+    }),
   );
-  expect(scenarioCalibration({ ...detail, trials } as unknown as BenchJobDetail).passed).toBe(
-    false,
-  );
-  for (const trial of trials.filter((trial) => trial.method === "wrong")) trial.outcome.score = 0;
-  expect(scenarioCalibration({ ...detail, trials } as unknown as BenchJobDetail).passed).toBe(true);
+  const detail: BenchJobDetail = { job, trials, summary: [] };
+  const report = () => {
+    const calibration = calibrationReport(detail.job, detail.trials);
+    return scenarioCalibration(
+      { ...detail, ...(calibration ? { calibration } : {}) },
+      (id) => runs.get(id) ?? null,
+    );
+  };
+  const first = trials[0] as Trial;
+  const second = trials[1] as Trial;
+  const history = first.history[0] as Trial["history"][number];
+  const outcome = first.outcome as NonNullable<Trial["outcome"]>;
+  const originalRun = runs.get(history.verifyRunId as string) as Run;
+  const latestRun = runs.get(first.verifyRunId as string) as Run;
+  const originalLease = originalRun.lease as NonNullable<Run["lease"]>;
+  return {
+    detail,
+    runs,
+    report,
+    first,
+    second,
+    history,
+    outcome,
+    originalRun,
+    latestRun,
+    originalLease,
+  };
+}
+
+function cleanScenarioRun(id: string): Run {
+  const createdAt = "2026-01-01T00:00:00Z";
+  const endedAt = "2026-01-01T00:01:00Z";
+  return Run.parse({
+    id,
+    spec: { image, command: ["true"] },
+    state: "succeeded",
+    reason: null,
+    exitCode: 0,
+    node: "local",
+    image,
+    containerId: null,
+    code: null,
+    note: "",
+    createdAt,
+    startedAt: createdAt,
+    endedAt,
+    cleanup: "done",
+    lease: {
+      id: `lease-${id}`,
+      runId: id,
+      node: "local",
+      gpuIds: [],
+      cpus: 1,
+      memGB: 1,
+      state: "released",
+      createdAt,
+      releasedAt: endedAt,
+    },
+  });
+}
+
+it("requires the complete scenario control matrix and successful independent rescores", () => {
+  const { detail, report } = calibrationFixture();
+  expect(report()).toMatchObject({ passed: true, phase: "done" });
   expect(
-    scenarioCalibration({
-      ...detail,
-      trials: trials.filter((trial) => trial.method !== "oracle"),
-    } as unknown as BenchJobDetail).passed,
-  ).toBe(false);
-  expect(
-    scenarioCalibration({
-      ...detail,
-      trials: trials.filter((trial) => trial.seed === 1),
-    } as unknown as BenchJobDetail).passed,
-  ).toBe(false);
-  const failedCleanup = trials.find((trial) => trial.method === "wrong");
-  if (failedCleanup) failedCleanup.outcome.cleanup = "failed";
-  expect(scenarioCalibration({ ...detail, trials } as unknown as BenchJobDetail).passed).toBe(
-    false,
-  );
+    report().checks.find((check) => check.name === "all scenario controls independently rescored"),
+  ).toMatchObject({ result: "passed" });
+  const complete = [...detail.trials];
+  for (const incomplete of [
+    [],
+    complete.filter((t) => t.method !== "oracle"),
+    complete.filter((t) => t.seed === 1),
+    [...complete.slice(1), complete[1] as Trial],
+  ]) {
+    detail.trials = incomplete;
+    expect(report().passed).toBe(false);
+    expect(
+      report().checks.find((check) => check.name === "complete scenario control matrix")?.result,
+    ).toBe("failed");
+  }
+});
+
+it.each([
+  [
+    "all rescores refused",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.detail.job.rescore = { state: "done", note: "rescore refused: solve output is gone" };
+      for (const trial of fixture.detail.trials) trial.history = [];
+    },
+    "rescore refused",
+  ],
+  [
+    "one rescore missing",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.first.history = [];
+    },
+    "No completed rescore",
+  ],
+  [
+    "skipped rescore",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.detail.job.rescore = {
+        state: "done",
+        note: "1 trial(s) not rescored: is not finished",
+      };
+    },
+    "not rescored",
+  ],
+  [
+    "disabled rescore",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.detail.job.spec.calibration = { noOracle: [], rescore: false };
+    },
+    "must request rescoring",
+  ],
+  [
+    "reference excluded",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.detail.job.spec.calibration = { noOracle: ["task"], rescore: true };
+    },
+    "must check every reference",
+  ],
+  [
+    "initial evaluation invalid",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.history.outcome.evaluation = "invalid";
+    },
+    "not a valid",
+  ],
+  [
+    "latest evaluation invalid",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.outcome.evaluation = "invalid";
+    },
+    "not a valid",
+  ],
+  [
+    "initial score changed",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.history.outcome.score = 1;
+    },
+    "expected control score",
+  ],
+  [
+    "wrong score scale",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.history.outcome.maxScore = 2;
+    },
+    "expected control score",
+  ],
+  [
+    "missing completion",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.history.endedAt = null;
+    },
+    "no completion record",
+  ],
+  [
+    "same verifier reused",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.first.verifyRunId = fixture.history.verifyRunId;
+    },
+    "own independent verification",
+  ],
+  [
+    "solve used as verifier",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.first.verifyRunId = fixture.first.solveRunId;
+    },
+    "own independent verification",
+  ],
+  [
+    "verifier shared across cells",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.second.verifyRunId = fixture.first.verifyRunId;
+    },
+    "own independent verification",
+  ],
+  [
+    "missing original Run",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.runs.delete(fixture.history.verifyRunId as string);
+    },
+    "is missing",
+  ],
+  [
+    "failed verifier",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.latestRun.state = "failed";
+    },
+    "did not succeed",
+  ],
+  [
+    "failed cleanup",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.originalRun.cleanup = "failed";
+    },
+    "cleanup failed",
+  ],
+  [
+    "missing lease",
+    (fixture: ReturnType<typeof calibrationFixture>) => {
+      fixture.latestRun.lease = null;
+    },
+    "lease missing",
+  ],
+] as const)(
+  "refuses scenario calibration with %s and explains the gap",
+  (_name, change, reason) => {
+    const fixture = calibrationFixture();
+    change(fixture);
+    const result = fixture.report();
+    expect(result).toMatchObject({ passed: false, phase: "done" });
+    expect(
+      result.checks.find((check) => check.name === "all scenario controls independently rescored"),
+    ).toMatchObject({ result: "failed", detail: expect.stringContaining(reason) });
+  },
+);
+
+it("keeps ordinary optional-rescore calibration semantics unchanged", () => {
+  const fixture = calibrationFixture();
+  for (const trial of fixture.detail.trials) trial.history = [];
+  fixture.detail.job.rescore = { state: "done", note: "rescore refused: solve output is gone" };
+  expect(calibrationReport(fixture.detail.job, fixture.detail.trials)?.calibrated).toBe(true);
+  expect(fixture.report().passed).toBe(false);
+});
+
+it("uses live Run cleanup and leases without changing historical scoring snapshots", () => {
+  const fixture = calibrationFixture();
+  const history = fixture.history;
+  const run = fixture.originalRun;
+  history.outcome.cleanup = "pending";
+  const saved = structuredClone(history);
+  run.cleanup = "pending";
+  fixture.originalLease.state = "active";
+  expect(fixture.report()).toMatchObject({ passed: false, phase: "running" });
+  run.cleanup = "done";
+  expect(fixture.report()).toMatchObject({ passed: false, phase: "running" });
+  fixture.originalLease.state = "released";
+  expect(fixture.report()).toMatchObject({ passed: true, phase: "done" });
+  expect(history).toEqual(saved);
+  history.outcome.cleanup = "failed";
+  expect(fixture.report().passed).toBe(true);
+  history.outcome.evaluation = "invalid";
+  expect(fixture.report().passed).toBe(false);
 });
 
 it("reopens only intact scenario registrations without changing the frozen source", async () => {
@@ -451,7 +707,7 @@ it("finds the latest calibration for the exact version beyond the global history
     },
   };
   try {
-    expect(latestScenarioCalibration(bench, created.name)).toEqual({
+    expect(latestScenarioCalibration(bench, created.name, cleanScenarioRun)).toEqual({
       benchmark: created.name,
       digest: created.digest,
       latest: null,
@@ -495,10 +751,12 @@ it("finds the latest calibration for the exact version beyond the global history
             method: method.name,
             seed,
             state: "done",
-            solveRunId: null,
-            verifyRunId: null,
+            solveRunId: `solve-${method.name}-${seed}`,
+            verifyRunId: `rescore-${method.name}-${seed}`,
             outcome,
-            history: [{ verifyRunId: null, outcome, endedAt: job.endedAt }],
+            history: [
+              { verifyRunId: `original-${method.name}-${seed}`, outcome, endedAt: job.endedAt },
+            ],
             createdAt: job.createdAt,
             endedAt: job.endedAt,
           }),
@@ -514,7 +772,7 @@ it("finds the latest calibration for the exact version beyond the global history
         });
     });
     expect(store.listJobs().some((item) => item.id === job.id)).toBe(false);
-    expect(latestScenarioCalibration(bench, created.name).latest).toMatchObject({
+    expect(latestScenarioCalibration(bench, created.name, cleanScenarioRun).latest).toMatchObject({
       job: job.id,
       passed: true,
       phase: "done",
@@ -536,21 +794,23 @@ it("finds the latest calibration for the exact version beyond the global history
       id: "without-calibration",
       spec: { ...job.spec, calibration: undefined },
     });
-    expect(latestScenarioCalibration(bench, created.name).latest?.job).toBe(job.id);
+    expect(latestScenarioCalibration(bench, created.name, cleanScenarioRun).latest?.job).toBe(
+      job.id,
+    );
     store.putJob({ ...newer, id: "newer-a", state: "running", endedAt: null });
-    expect(latestScenarioCalibration(bench, created.name).latest).toMatchObject({
+    expect(latestScenarioCalibration(bench, created.name, cleanScenarioRun).latest).toMatchObject({
       job: "newer-a",
       phase: "running",
       passed: false,
     });
     store.putJob({ ...newer, id: "newer-z", state: "cancelled" });
-    expect(latestScenarioCalibration(bench, created.name).latest).toMatchObject({
+    expect(latestScenarioCalibration(bench, created.name, cleanScenarioRun).latest).toMatchObject({
       job: "newer-z",
       phase: "done",
       passed: false,
     });
     const app = new Hono();
-    registerScenarioRoutes(app, { bench } as unknown as AppDeps);
+    registerScenarioRoutes(app, { bench, runs: { get: cleanScenarioRun } } as unknown as AppDeps);
     app.onError((error, c) => errorResponse(c, error));
     const response = await app.request(`/bench/scenarios/${created.name}/calibration`);
     expect(response.headers.get("cache-control")).toBe("no-store");

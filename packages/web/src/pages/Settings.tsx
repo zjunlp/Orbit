@@ -272,14 +272,18 @@ function BrowserToggle() {
   if (!browserNotify.supported())
     return <span className="faint">This browser does not support desktop notifications.</span>;
   const toggle = async () => {
-    if (on) {
-      browserNotify.disable();
-      setOn(false);
-      return;
+    try {
+      if (on) {
+        browserNotify.disable();
+        setOn(false);
+        return;
+      }
+      const ok = await browserNotify.enable();
+      if (!ok) toast("Notifications are blocked for this site in the browser settings");
+      setOn(ok);
+    } catch (error) {
+      toast((error as Error).message);
     }
-    const ok = await browserNotify.enable();
-    if (!ok) toast("Notifications are blocked for this site in the browser settings");
-    setOn(ok);
   };
   return (
     <div className="row" style={{ gap: 10 }}>

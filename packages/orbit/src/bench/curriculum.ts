@@ -112,6 +112,32 @@ function checkReport(s: Snapshot) {
   );
   return method;
 }
+function validTaskCount(snapshot: Snapshot): number {
+  const invalid = new Set(
+    checkReport(snapshot)
+      .entries.filter((entry) => entry.evaluation !== "valid" || entry.value === null)
+      .map((entry) => entry.task),
+  );
+  return snapshot.job.spec.tasks.filter((task) => !invalid.has(task)).length;
+}
+function validFinalBaselines(plan: CurriculumPlan): boolean {
+  return plan.finals.every(
+    ({ evidence }) => validTaskCount(evidence) === evidence.job.spec.tasks.length,
+  );
+}
+function finalSnapshot(row: CurriculumEvidence): Snapshot | null {
+  if (row.input.kind !== "final") return null;
+  const ref = row.input.report;
+  const job = row.jobs.find((job) => job.id === ref.job);
+  const report = row.reports.find(
+    (report) => report.jobId === ref.job && report.revision === ref.revision,
+  );
+  return job && report ? { job, report, method: ref.method } : null;
+}
+function validFinalEvidence(row: CurriculumEvidence): boolean {
+  const snapshot = finalSnapshot(row);
+  return snapshot !== null && validTaskCount(snapshot) === snapshot.job.spec.tasks.length;
+}
 function condition(s: Snapshot) {
   return {
     benchmark: gateBenchmark(s.job),
@@ -157,6 +183,7 @@ export function curriculumOptions(store: Store): CurriculumOptions {
               name: job.spec.name ?? job.id,
               revision: job.revisions[method.method]?.revision ?? "unknown",
               tasks: job.spec.tasks.length,
+              validTasks: validTaskCount({ job, report, method: method.method }),
               taskFile: job.taskFile?.sha256 ?? null,
               partition: job.taskFile?.frozen?.partition ?? null,
               createdAt: report.createdAt,
@@ -247,6 +274,11 @@ export function createCurriculum(store: Store, raw: unknown, createdAt = nowIso(
     return { id: s.id, evidence: selected(store, s.template), admission };
   });
   const finals = input.finals.map((s) => ({ id: s.id, evidence: selected(store, s.baseline) }));
+  for (const { id, evidence } of finals)
+    requireValue(
+      validTaskCount(evidence) === evidence.job.spec.tasks.length,
+      `${id}: final baseline requires valid evaluations for every planned task and seed; repair or rerun the baseline before freezing`,
+    );
   unique(
     stages.map((s) => gateBenchmark(s.evidence.job)),
     "training benchmark; use one fixed dose per benchmark",
@@ -352,7 +384,9 @@ function nextFor(
   const spec = plan.input.stages.find((s) => s.id === stage);
   const template = plan.stages.find((s) => s.id === stage)?.evidence ?? null;
   const warmEvidence = rows.some(hasWarmEvidence);
-  const blocked = warmEvidence || rows.some((s) => !s.complete);
+  const invalidBaseline = !validFinalBaselines(plan);
+  const invalidFinal = rows.some((row) => row.input.kind === "final" && !validFinalEvidence(row));
+  const blocked = invalidBaseline || warmEvidence || invalidFinal || rows.some((s) => !s.complete);
   const allClosed =
     all.filter((r) => r.input.kind === "stage" && r.complete && !hasWarmEvidence(r)).length ===
     plan.input.orders.length * plan.input.replicates * plan.input.stages.length;
@@ -375,19 +409,27 @@ function nextFor(
     policy: spec?.policy ?? null,
     rounds: spec?.rounds ?? 0,
     tokens: spec?.tokens ?? plan.input.finalTokens,
-    reasons: warmEvidence
+    reasons: invalidBaseline
       ? [
-          "Recorded warm development usage does not provide independent editor evidence or complete costs. Create a new comparison; the original evidence remains archived.",
+          "The frozen final baseline lacks valid evaluations for every planned task and seed. Create a new comparison with a complete baseline; the original plan and evidence remain archived.",
         ]
-      : blocked
+      : warmEvidence
         ? [
-            "Evidence stopped early, exceeded its budget, or has unknown usage. Attach a correction to the incomplete record before continuing; the original evidence remains archived.",
+            "Recorded warm development usage does not provide independent editor evidence or complete costs. Create a new comparison; the original evidence remains archived.",
           ]
-        : !spec && !allClosed
+        : invalidFinal
           ? [
-              "Wait until every order and replicate has closed its training stages before final evaluation.",
+              "A final report lacks valid evaluations for every planned task and seed. Attach an append-only correction with the same endpoint and frozen conditions; previous attempts and their costs remain recorded.",
             ]
-          : [],
+          : blocked
+            ? [
+                "Evidence stopped early, exceeded its budget, or has unknown usage. Attach a correction to the incomplete record before continuing; the original evidence remains archived.",
+              ]
+            : !spec && !allClosed
+              ? [
+                  "Wait until every order and replicate has closed its training stages before final evaluation.",
+                ]
+              : [],
     instructions: spec
       ? [
           `Continue from exact revision ${parent.revision}; retain its exact bundle.`,
@@ -491,22 +533,24 @@ export function recordCurriculumEvidence(
     const allHistory = store.curriculumEvidence(id);
     const active = currentEvidence(allHistory);
     const replaced = input.supersedes ? active.find((r) => r.id === input.supersedes) : null;
+    const replaceInvalidFinal = replaced?.input.kind === "final" && !validFinalEvidence(replaced);
     if (input.supersedes) {
       requireValue(
         replaced &&
-          !replaced.complete &&
+          (!replaced.complete || replaceInvalidFinal) &&
           replaced.input.order === input.order &&
           replaced.input.replicate === input.replicate &&
           replaced.input.kind === input.kind,
-        "only an incomplete record in the same chain can be corrected",
+        "only incomplete accounting or an invalid final report in the same chain can be corrected",
       );
       requireValue(
-        !active.some(
-          (r) =>
-            r.input.order === input.order &&
-            r.input.replicate === input.replicate &&
-            time(r.createdAt) > time(replaced.createdAt),
-        ),
+        input.kind === "final" ||
+          !active.some(
+            (r) =>
+              r.input.order === input.order &&
+              r.input.replicate === input.replicate &&
+              time(r.createdAt) > time(replaced.createdAt),
+          ),
         "cannot correct evidence after later chain evidence",
       );
       if (input.kind === "stage" && replaced.input.kind === "stage")
@@ -517,14 +561,22 @@ export function recordCurriculumEvidence(
         );
       if (input.kind === "final" && replaced.input.kind === "final")
         requireValue(
-          input.dataset === replaced.input.dataset && same(input.report, replaced.input.report),
-          "a correction must retain the original final report",
+          input.dataset === replaced.input.dataset &&
+            (replaceInvalidFinal || same(input.report, replaced.input.report)),
+          "a correction must retain its final dataset and cannot replace a valid final report",
         );
     }
     const history = active.filter((r) => r.id !== replaced?.id);
     const order = plan.input.orders.find((o) => o.id === input.order);
     requireValue(order && input.replicate <= plan.input.replicates, "unknown order or replicate");
-    const next = nextFor(plan, history, order, input.replicate);
+    const next = nextFor(
+      plan,
+      replaced && input.kind === "final"
+        ? history.filter((row) => row.input.kind === "stage")
+        : history,
+      order,
+      input.replicate,
+    );
     requireValue(
       next.status !== "blocked" && next.status !== "done",
       next.reasons[0] ?? "chain is already complete",
@@ -741,7 +793,16 @@ export function recordCurriculumEvidence(
           "final attempts reuse baseline executions",
         );
       if (!reused)
-        for (const previous of history.filter((r) => r.input.kind === "final")) {
+        for (const previous of allHistory.filter(
+          (r) =>
+            r.input.kind === "final" &&
+            !(
+              replaced &&
+              r.input.order === input.order &&
+              r.input.replicate === input.replicate &&
+              r.input.dataset === input.dataset
+            ),
+        )) {
           const previousRef = previous.input.kind === "final" ? previous.input.report : null;
           if (!previousRef) continue;
           const previousReport = previous.reports.find(
@@ -864,6 +925,7 @@ export function curriculumView(store: Store, id: string): CurriculumView {
   const next = plan.input.orders.flatMap((order) =>
     Array.from({ length: plan.input.replicates }, (_, n) => nextFor(plan, evidence, order, n + 1)),
   );
+  const invalidBaseline = !validFinalBaselines(plan);
   const comparison = next.flatMap((chain) =>
     plan.finals.map((final) => {
       const warmEvidence = chainRows(evidence, chain.order, chain.replicate).some(hasWarmEvidence);
@@ -884,15 +946,10 @@ export function curriculumView(store: Store, id: string): CurriculumView {
       );
       const a = means(final.evidence),
         b = result ? means(result) : new Map();
-      const diff = result && !unchanged && !warmEvidence ? pairedDiff(a, b) : null;
-      return {
-        order: chain.order,
-        replicate: chain.replicate,
-        dataset: final.id,
-        benchmark: gateBenchmark(final.evidence.job),
-        metric: final.evidence.report.metric,
-        endpoint: chain.parent.revision,
-        status: warmEvidence
+      const diff =
+        result && !unchanged && !warmEvidence && !invalidBaseline ? pairedDiff(a, b) : null;
+      const status =
+        warmEvidence || invalidBaseline
           ? ("incomplete" as const)
           : !result
             ? ("not_run" as const)
@@ -902,10 +959,18 @@ export function curriculumView(store: Store, id: string): CurriculumView {
                 ? ("unchanged" as const)
                 : diff?.tasks === final.evidence.job.spec.tasks.length && row?.complete
                   ? ("measured" as const)
-                  : ("incomplete" as const),
+                  : ("incomplete" as const);
+      return {
+        order: chain.order,
+        replicate: chain.replicate,
+        dataset: final.id,
+        benchmark: gateBenchmark(final.evidence.job),
+        metric: final.evidence.report.metric,
+        endpoint: chain.parent.revision,
+        status,
         baseline: aggregate(a),
         result: result ? aggregate(b) : null,
-        diff,
+        diff: status === "measured" ? diff : null,
         pairedTasks: diff?.tasks ?? 0,
         plannedTasks: final.evidence.job.spec.tasks.length,
         evidence: row?.id ?? null,
@@ -919,6 +984,11 @@ export function curriculumView(store: Store, id: string): CurriculumView {
     next,
     comparison,
     notes: [
+      ...(invalidBaseline
+        ? [
+            "A historical frozen final baseline has incomplete valid coverage. The plan and evidence are preserved, but this comparison cannot continue or claim complete final results; create a new comparison.",
+          ]
+        : []),
       ...(evidence.some(hasWarmEvidence)
         ? [
             "Historical warm development records are preserved, but do not satisfy independent editor isolation or complete cost accounting. Affected chains are blocked and their comparisons are incomplete; create a new comparison.",

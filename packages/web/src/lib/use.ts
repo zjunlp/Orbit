@@ -106,3 +106,21 @@ export function usePageVisible(): boolean {
     () => true,
   );
 }
+
+/** Optional display preferences must not prevent the current view from updating. */
+export function usePreference<T extends string>(key: string, fallback: T, choices: readonly T[]) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const saved = localStorage.getItem(key) as T | null;
+      if (saved !== null && choices.includes(saved)) return saved;
+    } catch {}
+    return fallback;
+  });
+  const update = (next: T) => {
+    setValue(next);
+    try {
+      localStorage.setItem(key, next);
+    } catch {}
+  };
+  return [value, update] as const;
+}

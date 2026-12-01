@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
+  CurriculumEvidence,
   CurriculumEvidenceInput,
   CurriculumOptions,
   CurriculumPlan,
@@ -37,6 +38,7 @@ for (const id of ["a", "b"]) {
       name: `${registration} ${partition} baseline`,
       revision: data.plan.initial.revision,
       tasks: 40,
+      validTasks: 40,
       taskFile: id.repeat(64),
       partition,
       createdAt: data.plan.createdAt,
@@ -75,6 +77,14 @@ data.next = [
   },
 ];
 data.comparison = data.next.map((chain) => ({ ...firstCell, order: chain.order }));
+const partialBaseline = options.reports.find((report) => report.ref.job === "practice-a-final");
+assert(partialBaseline);
+options.reports.push({
+  ...partialBaseline,
+  ref: { ...partialBaseline.ref, job: "incomplete-baseline" },
+  name: "Incomplete baseline",
+  validTasks: 39,
+});
 let frozen: CurriculumPlan["input"] | null = null;
 let releaseFreeze: () => void = () => undefined;
 let freezeObserved: () => void = () => undefined;
@@ -118,6 +128,8 @@ const gateSeen = new Promise<void>((resolve) => {
   gateObserved = resolve;
 });
 const attached: CurriculumEvidenceInput[] = [];
+let holdEvidence: { seen: () => void; gate: Promise<void> } | null = null;
+let evidenceStored: (() => void) | null = null;
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   logLevel: "error",
@@ -168,6 +180,14 @@ await page.route("**/api/v1/**", async (route) => {
   } else if (path === "/api/v1/bench/curricula/plan/evidence") {
     const input = route.request().postDataJSON() as CurriculumEvidenceInput;
     attached.push(input);
+    if (holdEvidence) {
+      const pending = holdEvidence;
+      holdEvidence = null;
+      pending.seen();
+      await pending.gate;
+    }
+    evidenceStored?.();
+    evidenceStored = null;
     body = { id: "fixture-attached" };
   } else if (path === "/api/v1/health") body = { ok: true };
   else if (path === "/api/v1/benchmarks")
@@ -213,6 +233,14 @@ try {
   await page.getByRole("button", { name: "Set up orders", exact: true }).click();
   await page.getByRole("navigation", { name: "Comparison setup" }).waitFor();
   await page.getByLabel("Common starting configuration").selectOption(key("practice-a-evolve"));
+  assert.equal(
+    await page
+      .getByLabel("Held-out baseline 1")
+      .locator('option[value="incomplete-baseline@1:candidate"]')
+      .count(),
+    0,
+  );
+  checks.push("Incomplete final baselines are excluded from the frozen baseline selector.");
   await page.getByLabel("Registered benchmark").nth(0).selectOption("practice-a");
   await page.getByLabel("Registered benchmark").nth(1).selectOption("practice-b");
   assert.equal(
@@ -506,6 +534,294 @@ try {
   await page.screenshot({ path: join(output, "retained-evidence-mobile.png"), fullPage: true });
   checks.push(
     "Corrections retain old evidence beyond recent lists and start from the recorded stage parent, not its endpoint",
+  );
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const finalTemplate = data.plan.finals[0];
+  assert(finalTemplate);
+  const finalStats = { mean: 50, se: 1, ci: [48, 52] as [number, number], tasks: 40, trials: 40 };
+  const finalOptions = ["a", "b"].map((id) => {
+    const baseline = options.reports.find((report) => report.ref.job === `practice-${id}-final`);
+    assert(baseline);
+    const result = {
+      ...baseline,
+      ref: { ...baseline.ref, job: `endpoint-${id}` },
+      name: `Endpoint ${id}`,
+    };
+    options.reports.push(result);
+    return { id: `final-${id}`, baseline, result };
+  });
+  const finalA = finalOptions[0],
+    finalB = finalOptions[1];
+  assert(finalA && finalB);
+  const invalidOption = {
+    ...finalA.result,
+    ref: { ...finalA.result.ref, job: "endpoint-a-invalid" },
+    validTasks: 39,
+  };
+  options.reports.push(
+    invalidOption,
+    { ...finalA.result, ref: { ...finalA.result.ref, job: "wrong-task-file" }, taskFile: "wrong" },
+    { ...finalA.result, ref: { ...finalA.result.ref, job: "wrong-endpoint" }, revision: "wrong" },
+  );
+  data.plan.input.finals = finalOptions.map((final) => ({
+    id: final.id,
+    baseline: final.baseline.ref,
+  }));
+  data.plan.finals = finalOptions.map((final) => {
+    const snapshot = structuredClone(finalTemplate);
+    snapshot.id = final.id;
+    snapshot.evidence.job.id = final.baseline.ref.job;
+    snapshot.evidence.job.spec.benchmark = final.baseline.registration;
+    snapshot.evidence.job.taskFile = {
+      ...snapshot.evidence.job.taskFile,
+      sha256: final.baseline.taskFile ?? "",
+    };
+    snapshot.evidence.report.jobId = final.baseline.ref.job;
+    return snapshot;
+  });
+  data.evidence = [];
+  data.next = data.next.map((chain) => ({
+    ...chain,
+    status: "final",
+    stage: null,
+    parent: data.plan.initial,
+    reasons: [],
+    instructions: ["Evaluate the fixed endpoint on the common final tasks."],
+  }));
+  data.comparison = data.next.flatMap((chain) =>
+    finalOptions.map((final) => ({
+      ...firstCell,
+      order: chain.order,
+      dataset: final.id,
+      benchmark: final.baseline.benchmark,
+      status: "not_run",
+      baseline: finalStats,
+      result: null,
+      diff: null,
+      plannedTasks: 40,
+      evidence: null,
+    })),
+  );
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await chain.getByRole("button", { name: "Attach existing final evidence", exact: true }).click();
+  const finalForm = chain.locator(".curriculum-evidence");
+  assert.equal(
+    await finalForm.getByLabel("Final dataset", { exact: true }).inputValue(),
+    finalA.id,
+  );
+  const offered = await finalForm
+    .getByLabel("Endpoint's final report", { exact: true })
+    .locator("option")
+    .evaluateAll((nodes) => nodes.map((node) => (node as HTMLOptionElement).value));
+  assert(offered.includes(key("endpoint-a")));
+  assert(
+    !offered.includes(key("endpoint-b")) &&
+      !offered.includes(key("wrong-task-file")) &&
+      !offered.includes(key("wrong-endpoint")),
+  );
+  await finalForm
+    .getByLabel("Endpoint's final report", { exact: true })
+    .selectOption(key("endpoint-a"));
+  let releaseEvidence = () => {};
+  let evidenceObserved = () => {};
+  const evidenceHeld = new Promise<void>((resolve) => {
+    releaseEvidence = resolve;
+  });
+  const evidenceSeen = new Promise<void>((resolve) => {
+    evidenceObserved = resolve;
+  });
+  holdEvidence = { gate: evidenceHeld, seen: evidenceObserved };
+  const storedFinal: CurriculumEvidence = {
+    id: "stored-final-a",
+    curriculum: data.plan.id,
+    createdAt: data.plan.createdAt,
+    input: {
+      kind: "final",
+      order: "a-then-b",
+      replicate: 1,
+      dataset: finalA.id,
+      report: finalA.result.ref,
+      extraJobs: [],
+      extraRuns: [],
+    },
+    parent: data.plan.initial.revision,
+    endpoint: data.plan.initial.revision,
+    accepted: 0,
+    tokens: 120,
+    complete: true,
+    pendingJobs: [],
+    unknownRuns: [],
+    jobs: [],
+    reports: [],
+    gates: [],
+    runs: [],
+  };
+  evidenceStored = () => {
+    data.evidence = [storedFinal];
+    data.comparison = data.comparison.map((cell) =>
+      cell.order === "a-then-b" && cell.dataset === finalA.id
+        ? {
+            ...cell,
+            status: "measured",
+            result: finalStats,
+            diff: { ...finalStats, mean: 0 },
+            evidence: storedFinal.id,
+            pairedTasks: 40,
+          }
+        : cell,
+    );
+  };
+  await finalForm.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
+  await evidenceSeen;
+  assert(await finalForm.getByLabel("Final dataset", { exact: true }).isDisabled());
+  const otherChain = page.getByRole("region", { name: "b-then-a, replicate 1", exact: true });
+  await otherChain
+    .getByRole("button", { name: "Attach existing final evidence", exact: true })
+    .click();
+  const otherForm = otherChain.locator(".curriculum-evidence");
+  await otherForm.getByLabel("Final dataset", { exact: true }).selectOption(finalB.id);
+  await otherForm
+    .getByLabel("Endpoint's final report", { exact: true })
+    .selectOption(key("endpoint-b"));
+  await otherForm.getByText("Additional failed attempts and costs", { exact: true }).click();
+  await otherForm
+    .getByLabel("Additional Run IDs (comma or space separated)")
+    .fill("retain-this-draft");
+  releaseEvidence();
+  await page.getByText("Measured", { exact: true }).waitFor();
+  assert.equal(
+    await otherForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "retain-this-draft",
+  );
+  assert.equal(
+    await otherForm.getByLabel("Final dataset", { exact: true }).inputValue(),
+    finalB.id,
+  );
+  checks.push(
+    "A delayed evidence POST refreshes saved evidence without closing or clearing another chain's draft.",
+  );
+  await chain.getByRole("button", { name: "Attach existing final evidence", exact: true }).click();
+  assert.equal(
+    await finalForm.getByLabel("Final dataset", { exact: true }).inputValue(),
+    finalB.id,
+  );
+  assert.deepEqual(
+    await finalForm
+      .getByLabel("Final dataset", { exact: true })
+      .locator("option")
+      .evaluateAll((nodes) => nodes.map((node) => (node as HTMLOptionElement).value)),
+    [finalB.id],
+  );
+  checks.push(
+    "Final form defaults to remaining datasets and filters benchmark, task file and endpoint.",
+  );
+
+  const partialFinal: CurriculumEvidence = {
+    ...storedFinal,
+    id: "partial-final",
+    input: { ...storedFinal.input, kind: "final", dataset: finalA.id, report: invalidOption.ref },
+  };
+  data.evidence = [partialFinal];
+  data.next = data.next.map((chain) =>
+    chain.order === "a-then-b"
+      ? {
+          ...chain,
+          status: "blocked",
+          reasons: ["Final coverage incomplete; append a correction."],
+        }
+      : chain,
+  );
+  data.comparison = data.comparison.map((cell) =>
+    cell.order === "a-then-b" && cell.dataset === finalA.id
+      ? {
+          ...cell,
+          status: "incomplete",
+          result: { ...finalStats, tasks: 39 },
+          diff: null,
+          evidence: partialFinal.id,
+        }
+      : cell,
+  );
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await chain.getByRole("button", { name: "Correct final evaluation", exact: true }).click();
+  assert(await finalForm.getByLabel("Final dataset", { exact: true }).isDisabled());
+  assert(await finalForm.getByLabel("Endpoint's final report", { exact: true }).isEnabled());
+  await finalForm
+    .getByLabel("Endpoint's final report", { exact: true })
+    .selectOption(key("endpoint-a"));
+  evidenceStored = () => {
+    data.superseded.push(partialFinal);
+    data.evidence = [{ ...storedFinal, id: "corrected-final", tokens: 240 }];
+    data.next = data.next.map((chain) =>
+      chain.order === "a-then-b" ? { ...chain, status: "final", reasons: [] } : chain,
+    );
+    data.comparison = data.comparison.map((cell) =>
+      cell.order === "a-then-b" && cell.dataset === finalA.id
+        ? {
+            ...cell,
+            status: "measured",
+            result: finalStats,
+            diff: { ...finalStats, mean: 0 },
+            evidence: "corrected-final",
+          }
+        : cell,
+    );
+  };
+  await finalForm.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
+  await finalForm.waitFor({ state: "detached" });
+  const correctedInput = attached.at(-1);
+  assert(correctedInput?.kind === "final");
+  assert.equal(correctedInput.supersedes, partialFinal.id);
+  assert.deepEqual(correctedInput.report, finalA.result.ref);
+  assert.equal(partialFinal.complete, true);
+  checks.push(
+    "Incomplete final coverage offers append-only report replacement while retaining complete cost evidence.",
+  );
+
+  data.evidence = [
+    { ...storedFinal, id: "accounting-only", complete: false, unknownRuns: ["pending-cost"] },
+  ];
+  data.next = data.next.map((chain) =>
+    chain.order === "a-then-b"
+      ? { ...chain, status: "blocked", reasons: ["Await final usage."] }
+      : chain,
+  );
+  data.comparison = data.comparison.map((cell) =>
+    cell.order === "a-then-b" && cell.dataset === finalA.id
+      ? {
+          ...cell,
+          status: "incomplete",
+          result: finalStats,
+          diff: null,
+          evidence: "accounting-only",
+        }
+      : cell,
+  );
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await chain.getByRole("button", { name: "Correct incomplete evidence", exact: true }).click();
+  assert(await finalForm.getByLabel("Endpoint's final report", { exact: true }).isDisabled());
+  assert(await finalForm.getByLabel("Final dataset", { exact: true }).isDisabled());
+  checks.push("Accounting-only repair locks an already valid final report and dataset.");
+  data.comparison = data.comparison.map((cell) => ({
+    ...cell,
+    status: "incomplete",
+    baseline: { ...finalStats, tasks: 39 },
+    diff: null,
+  }));
+  data.next = data.next.map((chain) => ({
+    ...chain,
+    status: "blocked",
+    reasons: ["Create a new comparison with a complete final baseline."],
+  }));
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await chain.getByText("Start a new comparison", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "Correct incomplete evidence", exact: true }).count(),
+    0,
+  );
+  checks.push(
+    "Historical incomplete final baseline blocks continuation without offering a misleading repair.",
   );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);

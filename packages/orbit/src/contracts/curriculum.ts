@@ -97,6 +97,7 @@ export const CurriculumEvidence = z.strictObject({
   tokens: z.number().int().nonnegative(),
   unknownRuns: z.array(z.string()),
   pendingJobs: z.array(z.string()).default([]),
+  /** Round and cost accounting is complete; final evaluation coverage is derived separately. */
   complete: z.boolean(),
   jobs: z.array(BenchJob),
   reports: z.array(BenchReport),
@@ -154,6 +155,7 @@ export const CurriculumOptions = z.strictObject({
       name: z.string(),
       revision: z.string(),
       tasks: z.number().int(),
+      validTasks: z.number().int().nonnegative(),
       taskFile: z.string().nullable(),
       partition: z.enum(["evolve", "gate", "final"]).nullable(),
       createdAt: z.string(),

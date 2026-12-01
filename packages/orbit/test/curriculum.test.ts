@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createCurriculum,
+  curriculumOptions,
   curriculumView,
   recordCurriculumEvidence,
 } from "../src/bench/curriculum.ts";
@@ -127,6 +128,7 @@ function setup() {
     score = 50,
     parent?: string,
     informedBy: string[] = [],
+    seeds = 1,
   ) {
     const split = splits[name];
     if (!split) throw new Error("missing split");
@@ -137,6 +139,7 @@ function setup() {
       spec: {
         benchmark: name,
         tasks,
+        seeds,
         methods: [
           {
             name: "candidate",
@@ -170,29 +173,31 @@ function setup() {
       createdAt: tick(),
       endedAt: null,
     });
-    const trials = tasks.map((task, i) => {
-      const execution = run(`${id}-${i}-solve`);
-      return Trial.parse({
-        id: `${id}.${i}`,
-        jobId: id,
-        task,
-        method: "candidate",
-        seed: 1,
-        state: "done",
-        solveRunId: execution.id,
-        verifyRunId: null,
-        outcome: Outcome.parse({
-          execution: "succeeded",
-          evaluation: "valid",
-          cleanup: "done",
-          score,
-          maxScore: 100,
-          issues: [],
-        }),
-        createdAt: execution.createdAt,
-        endedAt: execution.endedAt,
-      });
-    });
+    const trials = tasks.flatMap((task, i) =>
+      Array.from({ length: seeds }, (_, seed) => {
+        const execution = run(`${id}-${i}-${seed}-solve`);
+        return Trial.parse({
+          id: `${id}.${i}.${seed}`,
+          jobId: id,
+          task,
+          method: "candidate",
+          seed: seed + 1,
+          state: "done",
+          solveRunId: execution.id,
+          verifyRunId: null,
+          outcome: Outcome.parse({
+            execution: "succeeded",
+            evaluation: "valid",
+            cleanup: "done",
+            score,
+            maxScore: 100,
+            issues: [],
+          }),
+          createdAt: execution.createdAt,
+          endedAt: execution.endedAt,
+        });
+      }),
+    );
     value.endedAt = tick();
     store.putJob(value);
     for (const trial of trials) store.putTrial(trial);
@@ -347,6 +352,35 @@ function setup() {
       },
     };
   }
+  function rescore(value: ReturnType<typeof job>, invalid = 1) {
+    const trials = value.trials.map((trial, index) =>
+      index < invalid
+        ? {
+            ...trial,
+            outcome: Outcome.parse({
+              ...trial.outcome,
+              evaluation: "invalid",
+              score: null,
+              issues: ["synthetic invalid evaluation"],
+            }),
+          }
+        : trial,
+    );
+    for (const trial of trials) store.putTrial(trial);
+    const revision = store.reports(value.job.id).length + 1;
+    const report = buildReport(value.job, trials, "rescore", revision, tick(), (id) =>
+      store.getRun(id),
+    );
+    store.addReport(report);
+    return { ...value, report, trials, ref: { ...value.ref, revision } };
+  }
+  function closePractice(plan: CurriculumPlan, score = 30) {
+    for (const order of ["ab", "ba"])
+      for (let stage = 0; stage < 2; stage++) {
+        recordCurriculumEvidence(store, paths, plan.id, round(plan, order, score).input);
+        tick();
+      }
+  }
   const app = new Hono();
   registerCurriculumRoutes(app, { store, paths } as AppDeps);
   app.onError((error, c) => errorResponse(c, error));
@@ -354,10 +388,242 @@ function setup() {
     app.request(String(url).replace("/api/v1", ""), init),
   );
   const client = new OrbitClient({ url: "http://orbit.test", token: "fixture", pid: 0 });
-  return { root, paths, store, tick, job, run, input, initial, round, client, app };
+  return {
+    root,
+    paths,
+    store,
+    tick,
+    job,
+    run,
+    input,
+    initial,
+    round,
+    rescore,
+    closePractice,
+    client,
+    app,
+  };
 }
 
 describe("benchmark-order curricula", () => {
+  it("refuses to freeze an incomplete final baseline and exposes its valid coverage", () => {
+    const f = setup();
+    const invalid = f.rescore(f.job("a", "final", f.initial, 50, undefined, [], 2));
+    expect(invalid.report.methods[0]?.valid).toBe(11);
+    f.input.finals = [{ id: "heldout-a", baseline: invalid.ref }];
+    expect(
+      curriculumOptions(f.store).reports.find(
+        (option) =>
+          option.ref.job === invalid.ref.job && option.ref.revision === invalid.ref.revision,
+      ),
+    ).toMatchObject({ tasks: 6, validTasks: 5 });
+    expect(() => createCurriculum(f.store, f.input)).toThrow(
+      /final baseline requires valid evaluations/,
+    );
+    expect(f.store.listCurricula()).toEqual([]);
+  });
+
+  it("fails closed for an archived incomplete baseline, including unchanged baseline reuse", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    f.closePractice(plan);
+    const final = plan.finals[0];
+    const baseline = plan.input.finals[0];
+    if (!final || !baseline) throw new Error("fixture final missing");
+    const saved = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      kind: "final",
+      order: "ab",
+      replicate: 1,
+      dataset: baseline.id,
+      report: baseline.baseline,
+    });
+    const legacy = structuredClone(plan);
+    const entry = legacy.finals[0]?.evidence.report.methods[0]?.entries[0];
+    if (!entry) throw new Error("fixture sample missing");
+    entry.evaluation = "invalid";
+    entry.value = null;
+    // Reproduce an older frozen plan; production code never rewrites a plan.
+    f.store.db
+      .prepare("UPDATE bench_curricula SET doc = ? WHERE id = ?")
+      .run(JSON.stringify(legacy), plan.id);
+    const before = f.store.curriculumEvidence(plan.id);
+    const view = curriculumView(f.store, plan.id);
+    expect(view.next.every((chain) => chain.status === "blocked")).toBe(true);
+    expect(view.next[0]?.reasons.join(" ")).toContain("Create a new comparison");
+    expect(
+      view.comparison.every((cell) => cell.status === "incomplete" && cell.diff === null),
+    ).toBe(true);
+    expect(view.notes.join(" ")).toContain("historical frozen final baseline");
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, { ...saved.input, order: "ba" }),
+    ).toThrow(/Create a new comparison/);
+    expect(f.store.getCurriculum(plan.id)).toEqual(legacy);
+    expect(f.store.curriculumEvidence(plan.id)).toEqual(before);
+    expect(saved.complete).toBe(true);
+  });
+
+  it("repairs invalid final evaluations without dropping old costs or allowing valid-result replacement", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    f.closePractice(plan);
+    const original = f.job("a", "final");
+    const invalid = f.rescore(original);
+    const input = {
+      kind: "final" as const,
+      order: "ab",
+      replicate: 1,
+      dataset: "heldout-a",
+      report: invalid.ref,
+    };
+    const first = recordCurriculumEvidence(f.store, f.paths, plan.id, input);
+    expect(first.complete).toBe(true);
+    const partial = curriculumView(f.store, plan.id);
+    expect(partial.next.find((chain) => chain.order === "ab")?.status).toBe("blocked");
+    expect(partial.comparison.find((cell) => cell.order === "ab")).toMatchObject({
+      status: "incomplete",
+      result: { tasks: 5 },
+      diff: null,
+    });
+    const fixed = f.job("a", "final", f.initial, 30);
+    const correction = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...input,
+      supersedes: first.id,
+      report: fixed.ref,
+    });
+    expect(correction.complete).toBe(true);
+    expect(correction.tokens).toBe(first.tokens + 720);
+    expect(correction.runs).toHaveLength(12);
+    expect(correction.reports.map((report) => report.jobId)).toEqual(
+      expect.arrayContaining([invalid.job.id, fixed.job.id]),
+    );
+    const view = curriculumView(f.store, plan.id);
+    expect(view.superseded).toEqual([first]);
+    expect(view.comparison.find((cell) => cell.order === "ab")).toMatchObject({
+      status: "measured",
+      diff: { mean: -20 },
+    });
+    const better = f.job("a", "final", f.initial, 90);
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        ...input,
+        supersedes: correction.id,
+        report: better.ref,
+      }),
+    ).toThrow(/only incomplete accounting or an invalid final report/);
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        ...input,
+        order: "ba",
+        report: original.ref,
+      }),
+    ).toThrow(/cannot be reused across orders/);
+  });
+
+  it("can repair earlier final datasets despite later invalid finals without changing endpoint or conditions", () => {
+    const f = setup();
+    const baselineB = f.job("b", "final");
+    f.input.finals.push({ id: "heldout-b", baseline: baselineB.ref });
+    const plan = createCurriculum(f.store, f.input);
+    f.closePractice(plan);
+    const originals = [f.job("a", "final"), f.job("b", "final")];
+    const saved = originals.map((original, index) =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        kind: "final",
+        order: "ab",
+        replicate: 1,
+        dataset: index ? "heldout-b" : "heldout-a",
+        report: original.ref,
+      }),
+    );
+    const legacy = saved.map((row, index) => {
+      const original = originals[index];
+      if (!original || row.input.kind !== "final") throw new Error("fixture final missing");
+      const invalid = f.rescore(original);
+      const changed = {
+        ...row,
+        input: { ...row.input, report: invalid.ref },
+        reports: [...row.reports, invalid.report],
+      };
+      f.store.db
+        .prepare("UPDATE bench_curriculum_evidence SET doc = ? WHERE id = ?")
+        .run(JSON.stringify(changed), row.id);
+      return changed;
+    });
+    const first = legacy[0];
+    if (!first) throw new Error("fixture final missing");
+    const wrongBenchmark = f.job("b", "final");
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        ...first.input,
+        supersedes: first.id,
+        report: wrongBenchmark.ref,
+      }),
+    ).toThrow(/common frozen conditions/);
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        ...first.input,
+        supersedes: first.id,
+        dataset: "heldout-b",
+        report: wrongBenchmark.ref,
+      }),
+    ).toThrow(/retain its final dataset/);
+    for (const row of legacy) {
+      const fixed = f.job(row.input.dataset === "heldout-a" ? "a" : "b", "final");
+      const correction = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        ...row.input,
+        supersedes: row.id,
+        report: fixed.ref,
+      });
+      expect(correction.complete).toBe(true);
+      expect(correction.tokens).toBe(row.tokens + 720);
+    }
+    expect(
+      curriculumView(f.store, plan.id).next.find((chain) => chain.order === "ab")?.status,
+    ).toBe("done");
+  });
+
+  it("keeps replacement costs over budget and locks a valid report during accounting repair", () => {
+    const f = setup();
+    f.input.finalTokens = 1000;
+    const plan = createCurriculum(f.store, f.input);
+    f.closePractice(plan);
+    const invalid = f.rescore(f.job("a", "final"));
+    const first = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      kind: "final",
+      order: "ab",
+      replicate: 1,
+      dataset: "heldout-a",
+      report: invalid.ref,
+    });
+    const fixed = f.job("a", "final");
+    const correction = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...first.input,
+      supersedes: first.id,
+      report: fixed.ref,
+    });
+    expect(correction).toMatchObject({
+      complete: false,
+      tokens: 1440,
+      unknownRuns: [],
+      pendingJobs: [],
+    });
+    const better = f.job("a", "final", f.initial, 90);
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        ...correction.input,
+        supersedes: correction.id,
+        report: better.ref,
+      }),
+    ).toThrow(/cannot replace a valid final report/);
+    const same = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...correction.input,
+      supersedes: correction.id,
+      extraJobs: [],
+      extraRuns: [],
+    });
+    expect(same).toMatchObject({ complete: false, tokens: 1440 });
+    expect(same.runs).toHaveLength(12);
+  });
   it("freezes equal benchmark doses, shared initial conditions and explicit order without launching work", async () => {
     const f = setup();
     const plan = await f.client.curriculum.create(f.input);

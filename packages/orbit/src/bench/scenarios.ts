@@ -3,7 +3,8 @@ import { lstatSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { OrbitPaths } from "../config/paths.ts";
-import type { BenchJobDetail, BenchmarkInput } from "../contracts/bench.ts";
+import type { BenchJobDetail, BenchmarkInput, CalibrationCheck } from "../contracts/bench.ts";
+import type { Run } from "../contracts/runs.ts";
 import {
   type ScenarioCalibration,
   ScenarioCalibrationRequest,
@@ -82,13 +83,14 @@ export function registeredScenarioDraft(
 export function latestScenarioCalibration(
   bench: Pick<BenchService, "benchmark" | "latestScenarioCalibrationJob" | "job">,
   name: string,
+  readRun: (id: string) => Run | null,
 ): ScenarioLatestCalibration {
   const { digest } = registeredScenarioDraft(bench, name);
   const job = bench.latestScenarioCalibrationJob(name, digest);
   return {
     benchmark: name,
     digest,
-    latest: job ? scenarioCalibration(bench.job(job.id)) : null,
+    latest: job ? scenarioCalibration(bench.job(job.id), readRun) : null,
   };
 }
 
@@ -204,7 +206,83 @@ export async function calibrateScenario(bench: BenchService, name: string, value
   });
 }
 
-export function scenarioCalibration(detail: BenchJobDetail): ScenarioCalibration {
+function scenarioRescoreCheck(
+  { job, trials }: BenchJobDetail,
+  readRun: (id: string) => Run | null,
+): { check: CalibrationCheck; pending: boolean } {
+  const issues: string[] = [];
+  const affected = new Set<string>();
+  let pending = false;
+  const runs = new Map<string, Run | null>();
+  const solveIds = new Set(trials.map((trial) => trial.solveRunId));
+  const verifyIds = new Set<string>();
+  const issue = (reason: string, trial?: (typeof trials)[number]) => {
+    issues.push(trial ? `${trial.task}/${trial.method}#${trial.seed}: ${reason}` : reason);
+    if (trial) affected.add(trial.id);
+  };
+  if (!job.spec.calibration?.rescore) issue("Scenario calibration must request rescoring");
+  if (job.spec.calibration?.noOracle.length)
+    issue("Scenario calibration must check every reference control");
+  if (job.state === "cancelled") issue("Calibration was cancelled");
+  if (job.rescore?.state !== "done") issue("Requested rescoring has not finished");
+  if (job.rescore?.note) issue(job.rescore.note);
+  if (!trials.length) issue("No scenario controls were recorded");
+  for (const trial of trials) {
+    if (trial.state !== "done") issue("Control has not finished", trial);
+    if (!trial.history.length) issue("No completed rescore was recorded", trial);
+    for (const [index, scoring] of [...trial.history, trial].entries()) {
+      const label = index === trial.history.length ? "latest scoring" : `scoring ${index + 1}`;
+      if (!scoring.endedAt) issue(`${label} has no completion record`, trial);
+      const outcome = scoring.outcome;
+      if (outcome?.evaluation !== "valid" || outcome.execution !== "succeeded")
+        issue(`${label} is not a valid, successful control`, trial);
+      if (outcome?.score !== (trial.method === "oracle" ? 1 : 0) || outcome.maxScore !== 1)
+        issue(`${label} does not have the expected control score`, trial);
+      const id = scoring.verifyRunId;
+      if (!id || solveIds.has(id) || verifyIds.has(id))
+        issue(`${label} needs its own independent verification Run`, trial);
+      if (id) verifyIds.add(id);
+    }
+    for (const id of [
+      trial.solveRunId,
+      ...trial.history.map((item) => item.verifyRunId),
+      trial.verifyRunId,
+    ]) {
+      if (!id) {
+        issue("A solve or verification Run is missing", trial);
+        continue;
+      }
+      if (!runs.has(id)) runs.set(id, readRun(id));
+      const run = runs.get(id);
+      if (!run) {
+        issue(`Run ${id} is missing`, trial);
+        continue;
+      }
+      if (run.state !== "succeeded") issue(`Run ${id} did not succeed (${run.state})`, trial);
+      if (run.cleanup !== "done" || run.lease?.state !== "released") {
+        issue(`Run ${id}: cleanup ${run.cleanup}, lease ${run.lease?.state ?? "missing"}`, trial);
+        if (run.cleanup === "pending" || (run.cleanup === "done" && run.lease?.state === "active"))
+          pending = true;
+      }
+    }
+  }
+  return {
+    pending,
+    check: {
+      name: "all scenario controls independently rescored",
+      result: issues.length ? "failed" : "passed",
+      detail: issues.length
+        ? `${issues.slice(0, 5).join("; ")}${issues.length > 5 ? `; +${issues.length - 5} more issues` : ""}`
+        : `${trials.length} controls have independent rescoring, valid expected scores and confirmed Run cleanup with released leases`,
+      trials: [...affected],
+    },
+  };
+}
+
+export function scenarioCalibration(
+  detail: BenchJobDetail,
+  readRun: (id: string) => Run | null,
+): ScenarioCalibration {
   const { job, trials, calibration } = detail;
   if (
     job.benchmarkSnapshot?.adapter !== "scenario" ||
@@ -241,8 +319,10 @@ export function scenarioCalibration(detail: BenchJobDetail): ScenarioCalibration
         controls.has(trial.method) &&
         (trial.seed === 1 || trial.seed === 2),
     );
+  const rescoring = scenarioRescoreCheck(detail, readRun);
   const checks = [
     ...(calibration?.checks ?? []),
+    rescoring.check,
     {
       name: "complete scenario control matrix",
       result: matrix ? ("passed" as const) : ("failed" as const),
@@ -266,12 +346,19 @@ export function scenarioCalibration(detail: BenchJobDetail): ScenarioCalibration
       trials: bad.map((trial) => trial.id),
     },
   ];
-  const done = calibration?.phase === "done";
+  const done = calibration?.phase === "done" && !rescoring.pending;
   return {
     job: job.id,
     benchmark: job.spec.benchmark,
     phase: done ? "done" : "running",
     checks,
-    passed: Boolean(done && calibration?.calibrated && matrix && wrong.length && !bad.length),
+    passed: Boolean(
+      done &&
+        calibration?.calibrated &&
+        matrix &&
+        wrong.length &&
+        !bad.length &&
+        rescoring.check.result === "passed",
+    ),
   };
 }

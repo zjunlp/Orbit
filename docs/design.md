@@ -435,6 +435,9 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
 
 > 进化判定接口：`POST /bench/gates`，`GET /bench/gates?child=REV&limit=N`，`GET /bench/gates/:id`；契约和不可变证据规则见 §7。
 
+主题、侧栏与代码布局偏好以及滚动位置是可选浏览器状态：读取失败使用默认视图，写入失败仍完成当前交互与导航。
+桌面通知故障不阻断 Run 流更新；通知开关保存失败时显示原因。冻结任务文件等必需输入继续执行各自的完整性与恢复检查。
+
 ## 6. 认证（auth）、Agent 注册表与通知
 
 **Agent 定义**（`contracts.AgentDefinition`）：Orbit 能驱动的每个 Agent 都是一份声明，见 `harness/definitions.ts`
@@ -637,6 +640,10 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   `bench_curricula` 与 `bench_curriculum_evidence` 是现有 Store 中的计划/证据文档，执行仍用 Run、Job、报告和 Gate。
   每阶段检查 V3 编辑器输入与输出包、训练来源、父子血缘、冻结判定策略及成本，只由 accept 延续版本。
   不完整记录可追加更正，保留原记录、已评审轮次和成本；不改冻结预算。
+  共同终测基线必须覆盖每个冻结 task×seed 的有效评分；历史不完整基线保持原文档，读取时阻止继续并标为 incomplete。
+  Evidence.complete 表达轮次与成本完整性，终测评分覆盖单独推导；无效终测允许同端点、数据集与冻结条件下追加 supersedes
+  修订，保留历次报告、执行与成本。已有完整有效终测不能换报告，防止按分数挑选。修订终测不放开训练闭合后的时间限制。
+  options 同时返回每个报告完整有效的任务数；Web 终测表单只提供待录入数据集及匹配 benchmark、任务文件和端点的报告。
   原样配置按顺序跑多个 benchmark 不能冒充 RSI。终测保留原生指标、共同基线配对差、覆盖与缺项，不合成总分。
   同一 daemon 的 gate 历史和 alpha 支出共享；页面明确这些是条件性的描述比较，未建立顺序因果效果。
   CLI `orbit bench curriculum` 与 Web Evolution → Benchmark order 共用 API，支持冻结顺序、读取下一阶段和附加已有证据。
@@ -1970,10 +1977,13 @@ CLI `bench scenario preview/create/draft/calibrate/status` 与 Web Evolution →
 源包包含私有期望输出，仅公开输入挂入 Agent solve，verify 离线独立检查产物；只接受声明路径下的普通文件。
 
 校准复用现有 Bench/Run 路线，运行 empty、wrong 和 oracle 三类对照、两次重复与 rescore；评分、重复和清理
-都确认后才显示 sampled calibration passed。参考输出重放证明评分接线，不能独立证明任务可解或能力提高。
+都确认后才显示 sampled calibration passed。每格必须有已完成的独立重评与原始评分，两次均为有效预期值，
+原始与重评 verifier 不得共用 Run；跳过、拒绝或缺失重评都不能通过。读取既有 Run 的当前 cleanup/lease 确认清理，
+历史评分快照不因清理重试而改写；普通 benchmark 的可选重评语义不变。参考输出重放证明评分接线，不能独立证明任务可解或能力提高。
 `GET /bench/scenarios/:name/calibration` 按当前已验证场景摘要查询既有 job 表的最新校准，先过滤版本和对照标记再取最新；返回摘要与 nullable 结果，使用 no-store。
 无匹配显示未校准，新运行中/失败记录不能回退成旧的通过记录；Web 恢复旧会话时先核验此结果，不另建校准状态库。
 新场景用于练习，改进须在独立冻结任务上衡量。Web 保留草稿，输入改变撤销旧预览，登记和校准显示当前版本及证据。
+登记请求在切页后完成会刷新当前登记列表，不覆盖新的草稿；按名称、目录与摘要核对登记身份，冲突不当作成功。
 [自建场景指南](guides/generated-scenarios.md)。
 
 ### 9.20 Additional native question and utility adapters (2026-11-16)

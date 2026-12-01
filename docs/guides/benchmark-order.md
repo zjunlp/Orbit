@@ -19,7 +19,8 @@ run an evolution loop or submit model calls when a plan is saved.
 
 The initial implementation supports Codex instruction bundles and unbatched, fixed task sets.
 Templates require precise bundle revisions, finished reports, clean source, and frozen E1 partitions.
-Final baselines are measured before the plan is frozen. An operator may have seen those scores;
+Final baselines must have valid finite scores for every planned task and seed before the plan is frozen.
+Web shows valid task coverage and disables incomplete final baselines. An operator may have seen those scores;
 the held-out boundary here is that they are not given to the isolated editor.
 
 ## Freeze orders in Web
@@ -101,7 +102,7 @@ rounds; merely running benchmarks in sequence cannot complete it. Early stops, u
 exceeded budgets remain incomplete. **Correct incomplete evidence**, or an input with
 `"supersedes": "PREVIOUS_EVIDENCE_ID"`, appends a correction while preserving the old record and
 all previously assessed rounds and charged attempts. Corrections cannot alter frozen limits or
-replace evidence after a later stage has been recorded.
+replace stage evidence after a later stage has been recorded.
 
 ## Record common finals
 
@@ -122,6 +123,19 @@ Attach its immutable report in Web, or submit:
 A changed endpoint needs a new execution; its final trials cannot be reused across orders or
 replicates. An unchanged endpoint may explicitly reuse the initial baseline, shown as **unchanged**
 with no difference interval or extra independent sample.
+
+The final form lists only datasets still awaiting evidence, and reports matching the frozen benchmark,
+task file and endpoint. If a final report has invalid or missing evaluations, its evidence stays visible
+and the chain needs review. Use **Correct final evaluation**, or submit a final input with
+`"supersedes": "PREVIOUS_EVIDENCE_ID"`, to attach repaired or rerun evidence for that same dataset and
+endpoint. Previous attempts and costs remain included, and the original budget still applies. This
+correction is allowed after other final datasets have been recorded; it never reopens training.
+A fully valid final report cannot be replaced by a better-scoring report.
+
+Historical plans frozen with an incomplete final baseline cannot continue or claim complete results.
+Create a new comparison after obtaining a complete baseline; the original records remain available.
+Cost/round accounting and final score validity are separate: a record with complete costs can still
+need score repair. A late submission from a previous form does not close a newly selected form.
 
 The comparison displays each benchmark's native score and paired endpoint-minus-initial difference.
 Pairing requires the complete seed set per task. Invalid/missing samples and missing final evaluations
