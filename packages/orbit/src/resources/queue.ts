@@ -54,7 +54,6 @@ export function queueReservation(
     cpus: roles.reduce((sum, role) => sum + role.cpus, 0),
     memGB: roles.reduce((sum, role) => sum + role.memGB, 0),
     state: "active",
-    // A claim must not explain away measured CPU use as a settled running lease.
     createdAt: resources.probedAt,
     releasedAt: null,
   };

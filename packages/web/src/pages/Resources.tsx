@@ -204,6 +204,7 @@ function NodeDetail({
   const sharing = measured.filter((gpu) => (gpu.scheduling?.freeMiB ?? 0) > 0).length;
   const partial = measured.length !== res.gpus.length;
   const memory = res.memory.scheduling;
+  const cpu = res.cpu.scheduling;
 
   return (
     <>
@@ -275,6 +276,37 @@ function NodeDetail({
             </>
           ) : (
             <span className="muted">Startup capacity not reported by this node.</span>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-label="CPU scheduling">
+        <div className="card-h">CPU capacity</div>
+        <div className="card-b col" style={{ gap: 10 }}>
+          {cpu ? (
+            <>
+              <div className="row" style={{ gap: 24, flexWrap: "wrap" }}>
+                {[
+                  ["Schedulable CPUs", Math.floor(cpu.freeCpus * 100) / 100],
+                  ["Reserved CPUs", cpu.reservedCpus],
+                  ["Measured within budgets", cpu.creditedCpus],
+                  ["Outside or unattributed", cpu.outsideCpus],
+                ].map(([label, value]) => (
+                  <div key={label} className="col" style={{ gap: 4 }}>
+                    <span className="muted">{label}</span>
+                    <strong className="num">{Number(value).toFixed(2)}</strong>
+                  </div>
+                ))}
+              </div>
+              <span className="muted" style={{ fontSize: 12 }}>
+                Recent CPU readings for {cpu.measuredRuns}/{cpu.totalRuns} active runs. Idle
+                environments keep their budgets; only measured use is attributed to Orbit.
+                {cpu.measuredRuns < cpu.totalRuns &&
+                  " Missing readings stay unattributed and may make tasks wait until measurements recover."}
+              </span>
+            </>
+          ) : (
+            <span className="muted">CPU scheduling capacity not reported by this node.</span>
           )}
         </div>
       </section>
@@ -874,6 +906,14 @@ function Nodes({
                       {info
                         ? `${active.reduce((sum, lease) => sum + lease.cpus, 0)} / ${info.resources.cpu.count} · ${info.resources.cpu.busy.toFixed(0)} in use`
                         : "Unknown"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>CPUs schedulable</dt>
+                    <dd>
+                      {info?.resources.cpu.scheduling
+                        ? `${(Math.floor(info.resources.cpu.scheduling.freeCpus * 100) / 100).toFixed(2)} · ${info.resources.cpu.scheduling.outsideCpus.toFixed(2)} outside or unattributed`
+                        : "Capacity not reported"}
                     </dd>
                   </div>
                   <div>

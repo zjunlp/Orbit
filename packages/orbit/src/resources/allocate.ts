@@ -12,21 +12,42 @@ import { gpuCapacity, gpuHeadroomMiB } from "./gpu-capacity.ts";
 /** Keep this fraction of host memory out of leases for the OS and the daemon. */
 export const MEM_LEASABLE_FRACTION = 0.9;
 
-/** A lease this young may not show in measured CPU use yet (container start, imports, data loading). */
-export const CPU_RAMP_MS = 60_000;
+/** Attribute host CPU use only to recent measurements, never to a lease's age or budget. */
+export function cpuCapacity(
+  cpu: NodeResources["cpu"],
+  leases: Lease[],
+): NonNullable<NodeResources["cpu"]["scheduling"]> {
+  const active = leases.filter((lease) => lease.state === "active");
+  const credited = new Set<string>();
+  let reservedCpus = 0;
+  let creditedCpus = 0;
+  for (const lease of active) {
+    reservedCpus += lease.cpus;
+    const observed = cpu.usedByRunCpus?.[lease.runId];
+    if (
+      observed === undefined ||
+      !Number.isFinite(observed) ||
+      observed < 0 ||
+      credited.has(lease.runId)
+    )
+      continue;
+    credited.add(lease.runId);
+    creditedCpus += Math.min(lease.cpus, observed);
+  }
+  const noise = Math.max(1, cpu.count * 0.05);
+  const outsideCpus = Math.max(0, cpu.busy - noise - creditedCpus);
+  return {
+    freeCpus: Math.max(0, cpu.count - reservedCpus - outsideCpus),
+    reservedCpus,
+    creditedCpus,
+    outsideCpus,
+    measuredRuns: credited.size,
+    totalRuns: active.length,
+  };
+}
 
-/**
- * CPU use the leases do not explain, i.e. other processes on the node. Settled leases are assumed
- * busy up to their size; runs still starting count twice (lease + whatever they already use), which
- * errs towards waiting. Background noise up to 5% of the cores (at least one) is ignored.
- */
 export function cpuOutside(r: NodeResources, leases: Lease[]): number {
-  const now = Date.parse(r.probedAt);
-  const settled = leases
-    .filter((l) => now - Date.parse(l.createdAt) >= CPU_RAMP_MS)
-    .reduce((n, l) => n + l.cpus, 0);
-  const noise = Math.max(1, r.cpu.count * 0.05);
-  return Math.max(0, r.cpu.busy - noise - settled);
+  return cpuCapacity(r.cpu, leases).outsideCpus;
 }
 
 /** Reserve the part of each active RAM budget that is not already in measured host use. */
@@ -141,12 +162,10 @@ function matchesId(g: { uuid: string; index: number }, ids: string[]): boolean {
  * leases, memory not available).
  */
 export function allocate(req: ResourceRequest, r: NodeResources, leases: Lease[]): Allocation {
-  const leasedCpus = leases.reduce((n, l) => n + l.cpus, 0);
-  const outside = cpuOutside(r, leases);
-  const freeCpus = r.cpu.count - leasedCpus - outside;
+  const { freeCpus, outsideCpus: outside } = cpuCapacity(r.cpu, leases);
   if (req.cpus > freeCpus) {
     const free = Math.max(0, Math.floor(freeCpus));
-    const why = outside >= 1 ? `, ~${Math.round(outside)} busy outside Orbit` : "";
+    const why = outside >= 1 ? `, ~${Math.round(outside)} busy outside Orbit or unattributed` : "";
     return { ok: false, reason: `waiting for CPUs (${free}/${req.cpus} free${why})` };
   }
   const memory = memoryCapacity(r.memory, leases);

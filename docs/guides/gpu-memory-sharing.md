@@ -101,8 +101,8 @@ for immediate protection. Apply it when starting or restarting the daemon. Inval
 values use the five-minute default. The period counts from submission, and explicit higher
 priority still takes precedence. Orbit does not predict when running jobs or cleanup will finish.
 Unattributed GPU use remains external, and unknown capacity is not assumed to become free.
-CPU/RAM recovery estimates use existing lease budgets; actual admission always checks current
-resources. Independent daemons and unrelated external submissions are outside this queue policy.
+CPU/RAM recovery estimates retain external and unknown use, crediting only measured Run usage;
+actual admission always checks current resources. See [CPU admission](cpu-scheduling.md). Independent daemons and unrelated external submissions are outside this queue policy.
 
 ## Reviewing a busy queue or multiple workers
 

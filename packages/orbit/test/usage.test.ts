@@ -77,6 +77,7 @@ describe("usage sampling", () => {
     expect(readProcessGroup(100, 500, join(tmp, "proc"))).toEqual({
       rssBytes: 4000 * 4096,
       cpuTicks: 70,
+      cpuByProcess: { "100:500": 50, "101:600": 20 },
       pids: [100, 101],
     });
     expect(gpuMemory(validApps("7, GPU-a, 1320\n8, GPU-a, 100\n7, GPU-b, 10\n"), [7, 8])).toEqual({
@@ -199,4 +200,104 @@ it("reuses sampler target discovery while reading current admission memory witho
   } finally {
     sampler.halt();
   }
+});
+
+it("uses recent CPU deltas while idle warm containers retain historical peaks", async () => {
+  const dir = cgroup("cpu-warm", 0, 0, 0);
+  const targets = { cgroups: [dir], group: null, gpus: false };
+  const meter = new UsageMeter(null);
+  await meter.sample(targets, 0);
+  expect(meter.currentCpus(0)).toBeNull();
+  cgroup("cpu-warm", 0, 0, 4e6);
+  await meter.sample(targets, 2000);
+  expect(meter.currentCpus(2000)).toBe(2);
+  expect(meter.currentCpus(17001)).toBeNull();
+  expect(meter.currentCpus(1999)).toBeNull();
+  await meter.sample(targets, 4000);
+  expect(meter.currentCpus(4000)).toBe(0);
+  expect(meter.usage.peakCpus).toBe(2);
+  const resumed = new UsageMeter(meter.usage);
+  await resumed.sample(targets, 6000);
+  expect(resumed.currentCpus(6000)).toBeNull();
+  await meter.sample({ ...targets, cgroups: [] }, 6000);
+  expect(meter.currentCpus(6000)).toBeNull();
+  await meter.sample(targets, 8000);
+  expect(meter.currentCpus(8000)).toBeNull();
+  await meter.sample(targets, 24_000);
+  expect(meter.currentCpus(24_000)).toBeNull();
+});
+
+it("does not turn new, nested, missing or reset cgroup counters into CPU credit", async () => {
+  const a = cgroup("cpu-sources", 0, 0, 0);
+  const child = cgroup("cpu-sources/child", 0, 0, 0);
+  const b = cgroup("cpu-added", 0, 0, 900e6);
+  const meter = new UsageMeter(null);
+  const targets = { cgroups: [a, a, child], group: null, gpus: false };
+  await meter.sample(targets, 0);
+  cgroup("cpu-sources", 0, 0, 2e6);
+  cgroup("cpu-sources/child", 0, 0, 2e6);
+  await meter.sample({ ...targets, cgroups: [...targets.cgroups, b] }, 2000);
+  expect(meter.currentCpus(2000)).toBe(1);
+  expect(meter.usage.peakCpus).toBe(1);
+  cgroup("cpu-sources", 0, 0, 0);
+  await meter.sample(targets, 4000);
+  expect(meter.currentCpus(4000)).toBeNull();
+  for (const value of ["", "usage_usec -1", "usage_usec NaN", "usage_usec Infinity"]) {
+    put(join(a, "cpu.stat"), value);
+    expect(readCgroup(a)?.cpuUsec).toBeNull();
+    await meter.sample(targets, 6000);
+    expect(meter.currentCpus(6000)).toBeNull();
+  }
+  cgroup("cpu-sources", 0, 0, 900e6);
+  await meter.sample(targets, 8000);
+  expect(meter.currentCpus(8000)).toBeNull();
+  cgroup("cpu-sources", 0, 0, 902e6);
+  await meter.sample(targets, 10_000);
+  expect(meter.currentCpus(10_000)).toBe(1);
+});
+
+it("follows process identities rather than changing group CPU totals", async () => {
+  const proc = join(tmp, "proc");
+  const targets = { cgroups: [], group: { pgid: 500, since: 1000 }, gpus: false };
+  const meter = new UsageMeter(null);
+  procStat(500, 500, 1000, 1, 100);
+  await meter.sample(targets, 0, 100, proc);
+  procStat(500, 500, 1000, 1, 300);
+  procStat(501, 500, 1001, 1, 90_000);
+  await meter.sample(targets, 2000, 100, proc);
+  expect(meter.currentCpus(2000)).toBe(1);
+  procStat(500, 500, 1000, 1, 500);
+  procStat(501, 500, 1002, 1, 99_000);
+  await meter.sample(targets, 4000, 100, proc);
+  expect(meter.currentCpus(4000)).toBe(1);
+  rmSync(join(proc, "501"), { recursive: true });
+  procStat(500, 500, 1000, 1, 700);
+  await meter.sample(targets, 6000, 100, proc);
+  expect(meter.currentCpus(6000)).toBe(1);
+  expect(meter.usage.peakCpus).toBe(1);
+});
+
+it("does not add process CPU with unknown cgroup membership to container CPU", async () => {
+  const dir = cgroup("cpu-overlap", 0, 0, 0);
+  const targets = { cgroups: [dir], group: { pgid: 600, since: 1000 }, gpus: false };
+  const meter = new UsageMeter(null);
+  procStat(600, 600, 1000, 1, 0);
+  await meter.sample(targets, 0, 100, join(tmp, "proc"));
+  procStat(600, 600, 1000, 1, 200);
+  cgroup("cpu-overlap", 0, 0, 2e6);
+  await meter.sample(targets, 2000, 100, join(tmp, "proc"));
+  expect(meter.currentCpus(2000)).toBe(1);
+});
+
+it("retains nested cgroup GPU process identities while deduplicating CPU and RAM", async () => {
+  const parent = cgroup("cpu-gpu-tree", GIB, GIB, 0, 0, "7\n");
+  const child = cgroup("cpu-gpu-tree/child", GIB, GIB, 0, 0, "8\n");
+  const meter = new UsageMeter(null, async () => validApps("7, GPU-a, 1024\n8, GPU-a, 2048"));
+  const targets = { cgroups: [parent, child, child], group: null, gpus: true };
+  await meter.sample(targets, 0);
+  cgroup("cpu-gpu-tree", GIB, GIB, 2e6, 0, "7\n");
+  cgroup("cpu-gpu-tree/child", GIB, GIB, 2e6, 0, "8\n");
+  await meter.sample(targets, 2000);
+  expect(meter.currentCpus(2000)).toBe(1);
+  expect(meter.usage).toMatchObject({ peakMemGB: 1, peakGpuMemGB: 3, peakGpuMemPerCardGB: 3 });
 });

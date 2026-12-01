@@ -47,7 +47,12 @@ import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
-import { allocateRoles, hostProtection, memoryCapacity } from "../resources/allocate.ts";
+import {
+  allocateRoles,
+  cpuCapacity,
+  hostProtection,
+  memoryCapacity,
+} from "../resources/allocate.ts";
 import { gpuCapacity } from "../resources/gpu-capacity.ts";
 import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import { resolveAgentRef } from "../sessions/index.ts";
@@ -356,7 +361,17 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         if (used === null) delete usedByRunGB[id];
         else usedByRunGB[id] = used;
       }
-      const value = { ...probed, memory: { ...probed.memory, usedByRunGB } };
+      const usedByRunCpus = { ...probed.cpu.usedByRunCpus };
+      for (const [id, sampler] of this.samplers) {
+        const used = sampler.meter.currentCpus();
+        if (used === null) delete usedByRunCpus[id];
+        else usedByRunCpus[id] = used;
+      }
+      const value = {
+        ...probed,
+        cpu: { ...probed.cpu, usedByRunCpus },
+        memory: { ...probed.memory, usedByRunGB },
+      };
       this.cached = { at: Date.now(), value };
     }
     const value = this.cached.value;
@@ -366,6 +381,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return {
       ...value,
       admission: { starting, maxStarting, reason: hostProtection(value, starting, maxStarting) },
+      cpu: { ...value.cpu, scheduling: cpuCapacity(value.cpu, leases) },
       memory: { ...value.memory, scheduling: memoryCapacity(value.memory, leases) },
       gpus: value.gpus.map((gpu) => ({ ...gpu, scheduling: gpuCapacity(gpu, leases) })),
     };

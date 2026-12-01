@@ -13,7 +13,11 @@ import {
   Run,
   type RunSpecInput,
 } from "../../../orbit/src/contracts/index.ts";
-import { hostProtection, memoryCapacity } from "../../../orbit/src/resources/allocate.ts";
+import {
+  cpuCapacity,
+  hostProtection,
+  memoryCapacity,
+} from "../../../orbit/src/resources/allocate.ts";
 import { gpuCapacity } from "../../../orbit/src/resources/gpu-capacity.ts";
 import { conversationRun } from "../fixtures/conversation.ts";
 
@@ -175,15 +179,18 @@ const resources = NodeResources.parse({
     },
   ],
   gpuError: null,
-  cpu: { count: 16, load1: 0, busy: 2 },
+  cpu: { count: 16, load1: 9, busy: 9, usedByRunCpus: { "shared-a": 0 } },
   memory: { totalGB: 64, availableGB: 3, usedByRunGB: { "shared-a": 0.5, "shared-b": 0.25 } },
   disk: { path: "/synthetic", totalGB: 1000, freeGB: 900 },
 });
 for (const gpu of resources.gpus) gpu.scheduling = gpuCapacity(gpu, leases);
+resources.cpu.scheduling = cpuCapacity(resources.cpu, leases);
 resources.memory.scheduling = memoryCapacity(resources.memory, leases);
 resources.admission = { starting: 4, maxStarting: 4, reason: hostProtection(resources, 4, 4) };
 const legacyResources = structuredClone(resources);
 delete legacyResources.admission;
+delete legacyResources.cpu.scheduling;
+delete legacyResources.cpu.usedByRunCpus;
 delete legacyResources.memory.scheduling;
 delete legacyResources.memory.usedByRunGB;
 delete legacyResources.gpuSharingVersion;
@@ -339,6 +346,14 @@ try {
   checks.push(
     "Queue shows main/service requests and additional shared-consumer budgets; missing Run details remain explicit",
   );
+  const cpu = page.getByRole("region", { name: "CPU scheduling", exact: true });
+  await cpu.getByText("6.00", { exact: true }).waitFor();
+  await cpu.getByText("8.00", { exact: true }).waitFor();
+  await cpu.getByText(/Recent CPU readings for 1\/2 active runs/).waitFor();
+  await cpu.getByText(/Missing readings stay unattributed/).waitFor();
+  checks.push(
+    "CPU admission retains idle warm budgets and external/unattributed use; missing samples remain explicit",
+  );
   const memory = page.getByRole("region", { name: "RAM scheduling", exact: true });
   await memory.getByText("1.75 GB", { exact: true }).waitFor();
   await memory.getByText("3.0 GB", { exact: true }).waitFor();
@@ -466,6 +481,9 @@ try {
     .getByText("Unavailable", { exact: true })
     .waitFor();
   assert.equal(await memory.count(), 0);
+  await cpu
+    .getByText("CPU scheduling capacity not reported by this node.", { exact: true })
+    .waitFor();
   await startup.getByText("Startup capacity not reported by this node.", { exact: true }).waitFor();
   await nodePicker.selectOption("worker-partial");
   await page
@@ -513,7 +531,9 @@ try {
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
       }, theme);
-      for (const region of [gpu, queue, active, workers, memory, startup]) {
+      await cpu.scrollIntoViewIfNeeded();
+      await cpu.screenshot({ path: join(output, `cpu-${width}-${theme}.png`) });
+      for (const region of [gpu, queue, active, workers, memory, startup, cpu]) {
         assert(await region.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
       }
       assert(

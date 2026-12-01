@@ -109,6 +109,19 @@ export const NodeResources = z.object({
     load1: z.number(),
     /** CPUs in use by all processes (Orbit's and others'), measured from /proc/stat and smoothed. */
     busy: z.number(),
+    /** Recent CPU rates from known Run cgroups/processes; missing readings remain unknown. */
+    usedByRunCpus: z.record(z.string(), z.number().nonnegative()).optional(),
+    /** Current lease budgets and measured attribution; absent in old worker reports. */
+    scheduling: z
+      .object({
+        freeCpus: z.number().nonnegative(),
+        reservedCpus: z.number().nonnegative(),
+        creditedCpus: z.number().nonnegative(),
+        outsideCpus: z.number().nonnegative(),
+        measuredRuns: z.number().int().nonnegative(),
+        totalRuns: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   memory: z.object({
     totalGB: z.number(),

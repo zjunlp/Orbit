@@ -213,6 +213,12 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
   lines.push(
     `cpu     ${r.cpu.count} cores, ${leasedCpu} leased, ${r.cpu.busy} in use, load ${r.cpu.load1}`,
   );
+  const cpu = r.cpu.scheduling;
+  lines.push(
+    cpu
+      ? `        ${(Math.floor(cpu.freeCpus * 100) / 100).toFixed(2)} CPUs schedulable; ${cpu.creditedCpus.toFixed(2)} measured within active budgets; ${cpu.outsideCpus.toFixed(2)} outside or unattributed; readings for ${cpu.measuredRuns}/${cpu.totalRuns} active runs`
+      : "        CPU scheduling capacity not reported by this node",
+  );
   lines.push(
     `memory  ${r.memory.totalGB} GB, ${leasedMem} leased, ${r.memory.availableGB} available`,
   );

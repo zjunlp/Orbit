@@ -41,7 +41,7 @@ export interface CgroupReading {
   memBytes: number;
   /** Peak since the cgroup was created (kernel ≥ 5.19), else the current value. */
   peakBytes: number;
-  cpuUsec: number;
+  cpuUsec: number | null;
   oomKills: number;
   pids: number[];
 }
@@ -50,11 +50,12 @@ export function readCgroup(dir: string): CgroupReading | null {
   const current = read(join(dir, "memory.current"));
   if (current === null) return null;
   const memBytes = Number(current.trim()) || 0;
+  const cpuUsec = parseKeyed(read(join(dir, "cpu.stat"))).usage_usec;
   const peak = Number(read(join(dir, "memory.peak"))?.trim());
   return {
     memBytes,
     peakBytes: Number.isFinite(peak) && peak > 0 ? peak : memBytes,
-    cpuUsec: parseKeyed(read(join(dir, "cpu.stat"))).usage_usec ?? 0,
+    cpuUsec: cpuUsec !== undefined && cpuUsec >= 0 ? cpuUsec : null,
     oomKills: parseKeyed(read(join(dir, "memory.events"))).oom_kill ?? 0,
     pids: (read(join(dir, "cgroup.procs")) ?? "")
       .split("\n")
@@ -63,12 +64,16 @@ export function readCgroup(dir: string): CgroupReading | null {
   };
 }
 
-/** Anonymous resident bytes only: filesystem cache is already reclaimable in MemAvailable. */
-export function residentMemoryGB(cgroups: string[]): number | null {
+function cgroupRoots(cgroups: string[]): string[] {
   const dirs = [...new Set(cgroups.map((dir) => resolve(dir)))];
-  const roots = dirs.filter(
+  return dirs.filter(
     (dir) => !dirs.some((other) => other !== dir && dir.startsWith(`${other}${sep}`)),
   );
+}
+
+/** Anonymous resident bytes only: filesystem cache is already reclaimable in MemAvailable. */
+export function residentMemoryGB(cgroups: string[]): number | null {
+  const roots = cgroupRoots(cgroups);
   let total = 0;
   let measured = false;
   for (const dir of roots) {
@@ -86,6 +91,8 @@ export interface ProcReading {
   rssBytes: number;
   /** utime + stime of the live members, in clock ticks. */
   cpuTicks: number;
+  /** PID plus process start time prevents counter reuse when group membership changes. */
+  cpuByProcess: Record<string, number>;
   pids: number[];
 }
 
@@ -94,6 +101,7 @@ export function readProcessGroup(pgid: number, since: number, proc = "/proc"): P
   const page = 4096;
   let rssBytes = 0;
   let cpuTicks = 0;
+  const cpuByProcess: Record<string, number> = {};
   const pids: number[] = [];
   let names: string[] = [];
   try {
@@ -106,10 +114,15 @@ export function readProcessGroup(pgid: number, since: number, proc = "/proc"): P
     const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     if (Number(f[2]) !== pgid || f[0] === "Z" || Number(f[19]) < since) continue;
     pids.push(Number(name));
-    cpuTicks += (Number(f[11]) || 0) + (Number(f[12]) || 0);
+    const ticks = Number(f[11]) + Number(f[12]);
+    const started = Number(f[19]);
+    if (Number.isFinite(ticks) && ticks >= 0 && Number.isFinite(started) && started >= since) {
+      cpuByProcess[`${name}:${started}`] = ticks;
+      cpuTicks += ticks;
+    }
     rssBytes += (Number(f[21]) || 0) * page;
   }
-  return { rssBytes, cpuTicks, pids };
+  return { rssBytes, cpuTicks, cpuByProcess, pids };
 }
 
 export type GpuApps = Map<number, Map<string, number | null>>;
@@ -180,7 +193,8 @@ export class UsageMeter {
   usage: RunUsage;
   /** Readings that found anything of the run (it may end before the first one). */
   readings = 0;
-  private last: { at: number; cpu: number } | null = null;
+  private lastCpu: { at: number; counters: Map<string, number> } | null = null;
+  private currentCpu: { at: number; cpus: number } | null = null;
   private cpuSum = 0;
   private readonly oomSeen = new Map<string, number>();
 
@@ -203,20 +217,52 @@ export class UsageMeter {
     this.cpuSum = this.usage.meanCpus * this.usage.samples;
   }
 
-  async sample(t: Targets, now = Date.now(), ticksPerSec = 100): Promise<void> {
+  /** A recent lower bound, independent of persisted peaks and means. */
+  currentCpus(now = Date.now()): number | null {
+    const reading = this.currentCpu;
+    return reading && now >= reading.at && now - reading.at <= 15_000 ? reading.cpus : null;
+  }
+
+  private sampleCpu(counters: Map<string, number>, now: number): void {
+    const last = this.lastCpu;
+    if (last && now > last.at && now - last.at < 1000 && counters.size) return;
+    this.lastCpu = { at: now, counters };
+    this.currentCpu = null;
+    if (!last || now <= last.at) return;
+    let seconds = 0;
+    let measured = false;
+    for (const [id, counter] of counters) {
+      const before = last.counters.get(id);
+      if (before === undefined || counter < before) continue;
+      measured = true;
+      seconds += counter - before;
+    }
+    if (!measured) return;
+    const cpus = seconds / ((now - last.at) / 1000);
+    if (now - last.at <= 15_000) this.currentCpu = { at: now, cpus };
+    this.usage.peakCpus = round2(Math.max(this.usage.peakCpus, cpus));
+    this.cpuSum += cpus;
+    this.usage.samples += 1;
+    this.usage.meanCpus = round2(this.cpuSum / this.usage.samples);
+  }
+
+  async sample(t: Targets, now = Date.now(), ticksPerSec = 100, proc = "/proc"): Promise<void> {
     let mem = 0;
     let peak = 0;
-    let cpuSec = 0;
+    const counters = new Map<string, number>();
+    const dirs = [...new Set(t.cgroups.map((dir) => resolve(dir)))];
+    const roots = cgroupRoots(dirs);
     const pids: number[] = [];
     let found = 0;
-    for (const dir of t.cgroups) {
+    for (const dir of dirs) {
       const r = readCgroup(dir);
       if (!r) continue;
       found += 1;
+      pids.push(...r.pids);
+      if (!roots.includes(dir)) continue;
       mem += r.memBytes;
       peak += r.peakBytes;
-      cpuSec += r.cpuUsec / 1e6;
-      pids.push(...r.pids);
+      if (r.cpuUsec !== null) counters.set(`cgroup:${dir}`, r.cpuUsec / 1e6);
       // Counters are per container since its start; containers that are gone keep their last count.
       this.oomSeen.set(dir, Math.max(this.oomSeen.get(dir) ?? 0, r.oomKills));
     }
@@ -224,26 +270,28 @@ export class UsageMeter {
     const kills = [...this.oomSeen.values()].reduce((a, b) => a + b, 0);
     this.usage.oomKills = Math.max(this.usage.oomKills, kills);
     if (t.group) {
-      const g = readProcessGroup(t.group.pgid, t.group.since);
+      const g = readProcessGroup(t.group.pgid, t.group.since, proc);
       mem += g.rssBytes;
       peak += g.rssBytes;
-      cpuSec += g.cpuTicks / ticksPerSec;
+      for (const [id, ticks] of Object.entries(g.cpuByProcess)) {
+        const dir = roots.length ? cgroupOf(Number(id.split(":")[0]), CGROUP_ROOT, proc) : null;
+        // Cgroup counters include descendants. Unknown membership cannot safely add another credit.
+        if (
+          roots.length &&
+          (!dir || roots.some((root) => dir === root || dir.startsWith(`${root}${sep}`)))
+        )
+          continue;
+        if (ticksPerSec > 0 && Number.isFinite(ticksPerSec))
+          counters.set(`process:${id}`, ticks / ticksPerSec);
+      }
       pids.push(...g.pids);
       found += g.pids.length;
     }
+    this.sampleCpu(counters, now);
     if (found === 0) return;
     this.readings += 1;
     const u = this.usage;
     u.peakMemGB = round3(Math.max(u.peakMemGB, peak / GIB, mem / GIB));
-    if (this.last && now > this.last.at) {
-      // A member that exited takes its CPU time along: never count that as negative use.
-      const cpus = Math.max(0, (cpuSec - this.last.cpu) / ((now - this.last.at) / 1000));
-      u.peakCpus = round2(Math.max(u.peakCpus, cpus));
-      this.cpuSum += cpus;
-      u.samples += 1;
-      u.meanCpus = round2(this.cpuSum / u.samples);
-    }
-    this.last = { at: now, cpu: cpuSec };
     if (t.gpus) {
       const apps = await this.readGpuApps();
       const memory = apps ? gpuMemory(apps, pids) : null;
