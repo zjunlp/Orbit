@@ -62,6 +62,108 @@ function finalEvidence(data: CurriculumView): CurriculumEvidence {
   };
 }
 
+it("shows authoritative cumulative final budget excess without promising an unchanged correction will unblock it", () => {
+  const data = view();
+  const row = { ...finalEvidence(data), complete: false, tokens: 1440 };
+  data.evidence = [row];
+  const chain = data.next[0];
+  if (!chain) throw new Error("fixture chain missing");
+  chain.status = "blocked";
+  chain.stage = null;
+  chain.tokens = 99999;
+  chain.budgetBlockers = [
+    {
+      kind: "final",
+      stage: null,
+      stageId: null,
+      evidence: [row.id],
+      charged: 1440,
+      limit: 1000,
+      excess: 440,
+    },
+  ];
+  const html = renderToStaticMarkup(
+    <CurriculumDetail view={data} reload={() => {}} onNewComparison={() => {}} />,
+  );
+  expect(html).toContain("Budget exceeded");
+  expect(html).toContain("Final reserve · all final datasets");
+  expect(html).toContain("1,440 tokens");
+  expect(html).toContain("1,000 tokens");
+  expect(html).toContain("440 tokens");
+  expect(html).toContain("New comparison</button>");
+  expect(html).toContain("Update accounting evidence");
+  expect(html).toContain("Submitting unchanged evidence will leave the budget exceeded");
+  expect(html).not.toContain("Complete the missing evidence");
+  expect(html).not.toContain("0 Runs have unknown usage");
+  expect(html).not.toContain("99,999 tokens");
+  expect(row.complete).toBe(false);
+});
+
+it("labels a stage's own frozen budget using the daemon projection instead of the next stage's limit", () => {
+  const data = view();
+  const chain = data.next[0];
+  if (!chain) throw new Error("fixture chain missing");
+  chain.status = "blocked";
+  chain.stage = 1;
+  chain.tokens = 10000;
+  chain.budgetBlockers = [
+    {
+      kind: "stage",
+      stage: 0,
+      stageId: "a",
+      evidence: ["stage-evidence"],
+      charged: 840,
+      limit: 800,
+      excess: 40,
+    },
+  ];
+  const html = renderToStaticMarkup(<CurriculumDetail view={data} reload={() => {}} />);
+  expect(html).toContain("Stage 1 · a");
+  expect(html).toContain("840 tokens");
+  expect(html).toContain("800 tokens");
+  expect(html).toContain("40 tokens");
+  expect(html).not.toContain("Wait for the remaining practice stages");
+});
+
+it("keeps unknown costs and invalid final coverage visible alongside an already exceeded budget", () => {
+  const data = view();
+  const row = {
+    ...finalEvidence(data),
+    complete: false,
+    tokens: 1440,
+    unknownRuns: ["unknown"],
+    pendingJobs: ["pending"],
+  };
+  data.evidence = [row];
+  const chain = data.next[0],
+    cell = data.comparison[0];
+  if (!chain || !cell?.baseline) throw new Error("fixture chain missing");
+  chain.status = "blocked";
+  chain.budgetBlockers = [
+    {
+      kind: "final",
+      stage: null,
+      stageId: null,
+      evidence: [row.id],
+      charged: 1440,
+      limit: 1000,
+      excess: 440,
+    },
+  ];
+  cell.status = "incomplete";
+  cell.evidence = row.id;
+  cell.result = { ...cell.baseline, tasks: 3 };
+  const html = renderToStaticMarkup(<CurriculumDetail view={data} reload={() => {}} />);
+  expect(html).toContain("Budget exceeded");
+  expect(html).toContain("Known charges");
+  expect(html).toContain("At least over");
+  expect(html).toContain("total usage is not yet established");
+  expect(html).toContain("1 Runs have unknown usage; 1");
+  expect(html).toContain("Final evaluation coverage is incomplete");
+  expect(html).toContain("Correct final evaluation");
+  expect(html).not.toContain("Complete the missing evidence");
+});
+
 it("offers final evaluation repair separately from complete cost accounting", () => {
   const data = view();
   const row = finalEvidence(data);

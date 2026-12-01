@@ -648,3 +648,51 @@
 .curriculum-layout > div > .curriculum-load-error {
   margin-bottom: 16px;
 }
+.curriculum-heading {
+  scroll-margin-top: 100px;
+}
+.curriculum-budget {
+  border: 1px solid var(--st-failed);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: 16px;
+  display: grid;
+  gap: 16px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.curriculum-budget dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0 0;
+}
+.curriculum-budget dt {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.curriculum-budget dd {
+  margin: 6px 0 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.curriculum-budget p {
+  color: var(--text-2);
+  line-height: 1.6;
+  margin-bottom: 0;
+}
+@media (max-width: 600px) {
+  .curriculum-budget dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .curriculum-budget dl > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px 12px;
+  }
+  .curriculum-budget dd {
+    margin: 0;
+  }
+}

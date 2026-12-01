@@ -29,6 +29,12 @@ execution, retained evidence and admission decisions, without an evolution sched
 7. Inspect the next response. Unknown costs or early stops remain incomplete. Correct a latest
    incomplete record with `supersedes` while retaining its earlier rounds and costs. Never erase
    a failed attempt, silently raise the frozen allowance or describe static evaluations as RSI.
+   If `budgetBlockers` is nonempty, recorded costs already exceed a frozen stage limit or the
+   chain's shared final reserve. Unknown usage may still be outstanding; the reported excess is
+   then a known lower bound. Waiting, repeating the same evidence or adding attempts cannot remove
+   retained costs. Only genuinely repaired usage on an already eligible incomplete record supports
+   an accounting correction. Otherwise start a new comparison with reviewed limits; preserve the
+   original plan and all attempts. Complete valid records remain locked.
 8. Wait until **all** orders/replicates finish training before starting endpoint final jobs. Match
    the common final task files and baseline conditions. Attach exact reports; never use final
    results to choose an edit or admission. Endpoint executions are not shared between replicates.

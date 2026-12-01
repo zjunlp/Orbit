@@ -105,6 +105,16 @@ export const CurriculumEvidence = z.strictObject({
   runs: z.array(Run),
 });
 export type CurriculumEvidence = z.infer<typeof CurriculumEvidence>;
+export const CurriculumBudgetBlocker = z.strictObject({
+  kind: z.enum(["stage", "final"]),
+  stage: z.number().int().min(0).nullable(),
+  stageId: Id.nullable(),
+  evidence: z.array(z.string().min(1)).min(1),
+  charged: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  excess: z.number().int().positive(),
+});
+export type CurriculumBudgetBlocker = z.infer<typeof CurriculumBudgetBlocker>;
 export const CurriculumNext = z.strictObject({
   order: Id,
   replicate: z.number().int(),
@@ -116,6 +126,8 @@ export const CurriculumNext = z.strictObject({
   policy: GatePolicy.nullable(),
   rounds: z.number().int(),
   tokens: z.number().int(),
+  /** Known recorded charges over frozen limits; unknown usage may still be outstanding. */
+  budgetBlockers: z.array(CurriculumBudgetBlocker).default([]),
   reasons: z.array(z.string()),
   instructions: z.array(z.string()),
 });

@@ -1281,6 +1281,114 @@ try {
   checks.push(
     "Blocked browser storage preserves switching within the page, warns about refresh loss, and still permits explicit evidence submission",
   );
+  const overBudget: CurriculumEvidence = {
+    ...storedFinal,
+    id: "over-budget-final",
+    tokens: 1440,
+    complete: false,
+  };
+  data.plan.input.finalTokens = 1000;
+  data.evidence = [overBudget];
+  data.next = data.next.map((item) =>
+    item.order === "a-then-b"
+      ? {
+          ...item,
+          status: "blocked",
+          stage: null,
+          budgetBlockers: [
+            {
+              kind: "final",
+              stage: null,
+              stageId: null,
+              evidence: [overBudget.id],
+              charged: 1440,
+              limit: 1000,
+              excess: 440,
+            },
+          ],
+          reasons: ["Final reserve exceeded by 440 tokens. Earlier attempts remain charged."],
+        }
+      : item,
+  );
+  data.comparison = data.comparison.map((cell) =>
+    cell.order === "a-then-b" && cell.dataset === finalA.id
+      ? {
+          ...cell,
+          evidence: overBudget.id,
+          result: finalStats,
+          baseline: finalStats,
+          status: "incomplete",
+          diff: null,
+        }
+      : cell,
+  );
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await chain.getByRole("heading", { name: "Budget exceeded", exact: true }).waitFor();
+  const budget = chain.getByRole("region", { name: "Exceeded frozen budgets", exact: true });
+  await budget.getByText("1,440 tokens", { exact: true }).waitFor();
+  await budget.getByText("1,000 tokens", { exact: true }).waitFor();
+  await budget.getByText("440 tokens", { exact: true }).waitFor();
+  assert.equal(await chain.getByText("Complete the missing evidence", { exact: true }).count(), 0);
+  assert.equal(await chain.getByText(/0 Runs have unknown usage/).count(), 0);
+  await chain.getByRole("button", { name: "Update accounting evidence", exact: true }).click();
+  assert(await finalForm.getByLabel("Endpoint's final report", { exact: true }).isDisabled());
+  const correctedBudget = {
+    ...overBudget,
+    id: "corrected-over-budget",
+    input: { ...overBudget.input, supersedes: overBudget.id },
+  };
+  evidenceStored = () => {
+    data.superseded.push(overBudget);
+    data.evidence = [correctedBudget];
+    data.next = data.next.map((item) => ({
+      ...item,
+      budgetBlockers: item.budgetBlockers.map((blocker) => ({
+        ...blocker,
+        evidence: [correctedBudget.id],
+      })),
+    }));
+    data.comparison = data.comparison.map((cell) =>
+      cell.evidence === overBudget.id ? { ...cell, evidence: correctedBudget.id } : cell,
+    );
+  };
+  await finalForm.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
+  await finalForm.waitFor({ state: "detached" });
+  await chain.getByRole("heading", { name: "Budget exceeded", exact: true }).waitFor();
+  await budget.getByText("1,440 tokens", { exact: true }).waitFor();
+  assert.equal(attached.at(-1)?.supersedes, overBudget.id);
+  assert.equal(await chain.getByText("Complete the missing evidence", { exact: true }).count(), 0);
+  checks.push(
+    "Known cumulative final budget excess shows charged, frozen limit and excess; unchanged append-only correction remains over budget and cannot be presented as missing evidence",
+  );
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => {
+      document.documentElement.dataset.theme = theme;
+    }, theme);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await budget.scrollIntoViewIfNeeded();
+    assert(
+      await page
+        .locator(".page")
+        .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+    );
+    await page.screenshot({ path: join(output, `budget-mobile-${theme}.png`), fullPage: true });
+  }
+  await chain.getByRole("button", { name: "New comparison", exact: true }).click();
+  await page.getByRole("navigation", { name: "Comparison setup", exact: true }).waitFor();
+  assert.equal(
+    await page.getByLabel("Name", { exact: true }).inputValue(),
+    "New draft after freeze",
+  );
+  assert.equal(new URL(page.url()).searchParams.get("curriculum"), data.plan.id);
+  assert(
+    await page
+      .locator(".curriculum-heading")
+      .evaluate((element) => element === document.activeElement),
+  );
+  await page.getByRole("button", { name: "Close editor", exact: true }).click();
+  checks.push(
+    "New comparison opens the existing setup draft without changing the frozen plan, clearing evidence or replacing the newer draft; budget details fit 390px in both themes",
+  );
   data.comparison = data.comparison.map((cell) => ({
     ...cell,
     status: "incomplete",
@@ -1290,6 +1398,7 @@ try {
   data.next = data.next.map((chain) => ({
     ...chain,
     status: "blocked",
+    budgetBlockers: [],
     reasons: ["Create a new comparison with a complete final baseline."],
   }));
   await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();

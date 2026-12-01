@@ -54,10 +54,10 @@ export function registerCurriculum(
       print(options.json, view, () =>
         [
           view.plan.input.name,
-          ...view.next.map(
-            (n) =>
-              `${n.order}/${n.replicate}: ${n.status} · parent ${n.parent.revision} · ${n.benchmark ?? "finals"}`,
-          ),
+          ...view.next.flatMap((n) => [
+            `${n.order}/${n.replicate}: ${n.status} · parent ${n.parent.revision} · ${n.benchmark ?? "finals"}`,
+            ...n.reasons.map((reason) => `  ${reason}`),
+          ]),
           ...view.comparison.map(
             (c) =>
               `${c.order}/${c.replicate} · ${c.benchmark} · ${c.status} · Δ ${c.diff?.mean ?? "unknown"}`,

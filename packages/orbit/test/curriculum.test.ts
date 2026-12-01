@@ -789,7 +789,7 @@ describe("benchmark-order curricula", () => {
     ).toBe("done");
   });
 
-  it("keeps replacement costs over budget and locks a valid report during accounting repair", () => {
+  it("keeps replacement costs over budget and reports the blocker through HTTP and CLI", async () => {
     const f = setup();
     f.input.finalTokens = 1000;
     const plan = createCurriculum(f.store, f.input);
@@ -830,7 +830,281 @@ describe("benchmark-order curricula", () => {
     });
     expect(same).toMatchObject({ complete: false, tokens: 1440 });
     expect(same.runs).toHaveLength(12);
+    const view = await f.client.curriculum.show(plan.id);
+    const chain = view.next.find((item) => item.order === "ab");
+    expect(chain?.budgetBlockers).toEqual([
+      {
+        kind: "final",
+        stage: null,
+        stageId: null,
+        evidence: [same.id],
+        charged: 1440,
+        limit: 1000,
+        excess: 440,
+      },
+    ]);
+    expect(chain?.status).toBe("blocked");
+    expect(chain?.reasons.join(" ")).not.toContain(
+      "Attach a correction to the incomplete record before continuing",
+    );
+    expect(view.superseded).toEqual([first, correction]);
+    expect(same.reports.map((report) => report.jobId)).toEqual(
+      expect.arrayContaining([invalid.job.id, fixed.job.id]),
+    );
+    for (const command of ["show", "next"]) {
+      let output = "";
+      const cli = new Command();
+      registerCurriculum(
+        cli,
+        async () => f.client,
+        (_json, _value, format) => {
+          output = format();
+        },
+      );
+      await cli.parseAsync(["curriculum", command, plan.id], { from: "user" });
+      const plain = output.replaceAll(",", "");
+      expect(plain).toMatch(/budget|reserve/i);
+      expect(plain).toContain("1440");
+      expect(plain).toContain("1000");
+      expect(plain).toContain("440");
+    }
+    let json: unknown;
+    const cli = new Command();
+    registerCurriculum(
+      cli,
+      async () => f.client,
+      (_json, value) => {
+        json = value;
+      },
+    );
+    await cli.parseAsync(["curriculum", "next", plan.id, "--order", "ab", "--json"], {
+      from: "user",
+    });
+    expect(json).toMatchObject({ next: [{ order: "ab", budgetBlockers: chain?.budgetBlockers }] });
   });
+  it("keeps the exceeded stage budget attached to its original stage and refreshes repaired usage", () => {
+    const f = setup();
+    f.input.editor.tokens = 200;
+    f.input.replicates = 2;
+    for (const stage of f.input.stages) stage.tokens = stage.id === "a" ? 800 : 2000;
+    const plan = createCurriculum(f.store, f.input);
+    const round = f.round(plan, "ab", 30);
+    const first = recordCurriculumEvidence(f.store, f.paths, plan.id, round.input);
+    expect(first).toMatchObject({ complete: false, tokens: 840, unknownRuns: [], pendingJobs: [] });
+    const blocked = curriculumView(f.store, plan.id).next.find((chain) => chain.order === "ab");
+    expect(blocked).toMatchObject({ status: "blocked", stage: 1, benchmark: "b", tokens: 2000 });
+    expect(blocked?.budgetBlockers).toEqual([
+      {
+        kind: "stage",
+        stage: 0,
+        stageId: "a",
+        evidence: [first.id],
+        charged: 840,
+        limit: 800,
+        excess: 40,
+      },
+    ]);
+    expect(
+      curriculumView(f.store, plan.id)
+        .next.filter((chain) => chain.order !== "ab" || chain.replicate !== 1)
+        .every((chain) => chain.budgetBlockers.length === 0),
+    ).toBe(true);
+    f.tick();
+    const same = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...first.input,
+      supersedes: first.id,
+      extraRuns: [],
+      extraJobs: [],
+    });
+    expect(same).toMatchObject({ complete: false, tokens: 840 });
+    expect(same.runs.map((run) => run.id).sort()).toEqual(first.runs.map((run) => run.id).sort());
+    const execution = same.runs.find((run) => run.id !== round.editor.id);
+    if (!execution?.tokens) throw new Error("fixture execution usage missing");
+    f.store.putRun({ ...execution, tokens: { ...execution.tokens, input: 40, output: 0 } });
+    const beforeCorrection = curriculumView(f.store, plan.id);
+    expect(beforeCorrection.evidence.find((row) => row.id === same.id)?.tokens).toBe(840);
+    expect(beforeCorrection.next.find((chain) => chain.order === "ab")?.budgetBlockers).toEqual([
+      {
+        kind: "stage",
+        stage: 0,
+        stageId: "a",
+        evidence: [same.id],
+        charged: 840,
+        limit: 800,
+        excess: 40,
+      },
+    ]);
+    f.tick();
+    const repaired = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...same.input,
+      supersedes: same.id,
+    });
+    expect(repaired).toMatchObject({ complete: true, tokens: 760 });
+    expect(repaired.runs.map((run) => run.id).sort()).toEqual(
+      same.runs.map((run) => run.id).sort(),
+    );
+    const view = curriculumView(f.store, plan.id);
+    expect(view.next.find((chain) => chain.order === "ab")).toMatchObject({
+      status: "stage",
+      stage: 1,
+      benchmark: "b",
+      budgetBlockers: [],
+    });
+    expect(view.superseded).toEqual([first, same]);
+    expect(f.store.getCurriculum(plan.id)).toEqual(plan);
+  });
+
+  it("charges the common final reserve across datasets without mixing orders or superseded attempts", () => {
+    const f = setup();
+    const baselineB = f.job("b", "final");
+    f.input.finals.push({ id: "heldout-b", baseline: baselineB.ref });
+    f.input.finalTokens = 1000;
+    const plan = createCurriculum(f.store, f.input);
+    f.closePractice(plan);
+    const firstReport = f.job("a", "final");
+    const first = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      kind: "final",
+      order: "ab",
+      replicate: 1,
+      dataset: "heldout-a",
+      report: firstReport.ref,
+    });
+    expect(first).toMatchObject({ complete: true, tokens: 720 });
+    expect(
+      curriculumView(f.store, plan.id).next.find((chain) => chain.order === "ab")?.budgetBlockers,
+    ).toEqual([]);
+    const secondReport = f.job("b", "final");
+    const second = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      kind: "final",
+      order: "ab",
+      replicate: 1,
+      dataset: "heldout-b",
+      report: secondReport.ref,
+    });
+    expect(second).toMatchObject({
+      complete: false,
+      tokens: 720,
+      unknownRuns: [],
+      pendingJobs: [],
+    });
+    const same = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...second.input,
+      supersedes: second.id,
+    });
+    expect(same).toMatchObject({ complete: false, tokens: 720 });
+    const view = curriculumView(f.store, plan.id);
+    expect(view.next.find((chain) => chain.order === "ab")).toMatchObject({
+      status: "blocked",
+      budgetBlockers: [
+        {
+          kind: "final",
+          stage: null,
+          stageId: null,
+          evidence: [first.id, same.id],
+          charged: 1440,
+          limit: 1000,
+          excess: 440,
+        },
+      ],
+    });
+    expect(view.next.find((chain) => chain.order === "ba")).toMatchObject({
+      status: "final",
+      budgetBlockers: [],
+    });
+    expect(view.superseded).toEqual([second]);
+    expect(view.evidence.filter((row) => row.input.kind === "final").map((row) => row.id)).toEqual([
+      first.id,
+      same.id,
+    ]);
+    expect(f.store.getCurriculum(plan.id)).toEqual(plan);
+  });
+
+  it("reports both exceeded reserve and invalid final coverage instead of promising a cost-free repair", () => {
+    const f = setup();
+    f.input.finalTokens = 500;
+    const plan = createCurriculum(f.store, f.input);
+    f.closePractice(plan);
+    const invalid = f.rescore(f.job("a", "final"));
+    const row = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      kind: "final",
+      order: "ab",
+      replicate: 1,
+      dataset: "heldout-a",
+      report: invalid.ref,
+    });
+    const view = curriculumView(f.store, plan.id);
+    const chain = view.next.find((item) => item.order === "ab");
+    expect(chain?.budgetBlockers).toEqual([
+      {
+        kind: "final",
+        stage: null,
+        stageId: null,
+        evidence: [row.id],
+        charged: 720,
+        limit: 500,
+        excess: 220,
+      },
+    ]);
+    expect(chain?.reasons.join(" ")).toMatch(/final report.*lacks valid evaluations/);
+    expect(chain?.reasons.join(" ")).toContain("does not remove earlier attempts");
+    expect(view.comparison.find((cell) => cell.order === "ab")).toMatchObject({
+      status: "incomplete",
+      result: { tasks: 5 },
+      diff: null,
+    });
+  });
+
+  it.each([800, 840, 1000])(
+    "keeps unknown usage and pending jobs visible with a %i-token stage budget",
+    (budget) => {
+      const f = setup();
+      f.input.editor.tokens = 200;
+      for (const stage of f.input.stages) stage.tokens = budget;
+      const plan = createCurriculum(f.store, f.input);
+      const round = f.round(plan, "ab", 30);
+      const extra = f.run("unknown-extra");
+      f.store.putRun({ ...extra, tokens: null });
+      const source = f.store.getJob(f.input.initial.job);
+      if (!source) throw new Error("fixture source missing");
+      const pending = { ...source, id: "pending-extra", state: "running" as const, endedAt: null };
+      f.store.putJob(pending);
+      const row = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        ...round.input,
+        extraRuns: [extra.id],
+        extraJobs: [pending.id],
+      });
+      expect(row).toMatchObject({
+        complete: false,
+        tokens: 840,
+        unknownRuns: [extra.id],
+        pendingJobs: [pending.id],
+      });
+      const chain = curriculumView(f.store, plan.id).next.find((item) => item.order === "ab");
+      expect(chain?.status).toBe("blocked");
+      expect(chain?.reasons.join(" ")).toContain("pending");
+      expect(chain?.reasons.join(" ")).toContain("unknown usage");
+      expect(chain?.budgetBlockers).toEqual(
+        budget < row.tokens
+          ? [
+              {
+                kind: "stage",
+                stage: 0,
+                stageId: "a",
+                evidence: [row.id],
+                charged: 840,
+                limit: 800,
+                excess: 40,
+              },
+            ]
+          : [],
+      );
+      if (budget < row.tokens)
+        expect(chain?.reasons.join(" ")).not.toContain(
+          "Attach a correction to the incomplete record before continuing",
+        );
+    },
+  );
+
   it("freezes equal benchmark doses, shared initial conditions and explicit order without launching work", async () => {
     const f = setup();
     const plan = await f.client.curriculum.create(f.input);
@@ -980,6 +1254,7 @@ describe("benchmark-order curricula", () => {
     const second = f.round(plan, "ab");
     const legacy = {
       ...saved,
+      tokens: 100001,
       runs: saved.runs.map((run) =>
         run.id === first.editor.id
           ? Run.parse({ ...run, spec: { ...run.spec, timeoutMin: 10, warm: {} } })
@@ -993,6 +1268,7 @@ describe("benchmark-order curricula", () => {
     const next = curriculumView(f.store, plan.id).next.find((row) => row.order === "ab");
     expect(next?.status).toBe("blocked");
     expect(next?.reasons.join(" ")).toContain("Create a new comparison");
+    expect(next?.budgetBlockers).toEqual([]);
     expect(() => recordCurriculumEvidence(f.store, f.paths, plan.id, second.input)).toThrow(
       /Create a new comparison/,
     );

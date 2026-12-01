@@ -99,6 +99,7 @@ export function curriculumViewFixture(): CurriculumView {
         rounds: 1,
         tokens: 10000,
         reasons: [],
+        budgetBlockers: [],
         instructions: ["Continue from the accepted parent."],
       },
     ],

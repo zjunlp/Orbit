@@ -54,6 +54,9 @@ orbit bench curriculum next PLAN_ID --order ab --replicate 1 --json
 ```
 
 The response includes the exact parent revision, frozen stage policy, practice template and budgets.
+A blocked response includes its reasons and any `budgetBlockers`, with the affected evidence IDs,
+charges, limit and excess. Review these before starting more work; `curriculum show` also displays
+budget and evidence problems in human-readable output.
 Use the existing [isolated evolver](isolated-evolver.md) for each edit. The current helper records
 parent, source job, editor model and effort as Run metadata. Orbit also checks the retained input
 parent bundle, exported trial manifest, and actual editor output bundle against the evaluated child.
@@ -117,6 +120,20 @@ exceeded budgets remain incomplete. **Correct incomplete evidence**, or an input
 `"supersedes": "PREVIOUS_EVIDENCE_ID"`, appends a correction while preserving the old record and
 all previously assessed rounds and charged attempts. Corrections cannot alter frozen limits or
 replace stage evidence after a later stage has been recorded.
+
+**Budget exceeded** identifies a known overrun, with recorded charges, the frozen limit and the
+amount over it. Each practice visit uses its own benchmark's frozen allowance, even when the next
+input points to another stage. All final datasets in one order/replicate share that chain's final
+reserve. Superseded attempts remain included through the correction and are not counted twice.
+If usage or jobs are still unresolved, these charges are a known lower bound; that bound can already
+exceed the limit. Missing evaluation coverage remains a separate issue.
+
+Waiting or submitting the same evidence again cannot remove retained costs. Use **New comparison**
+to open the existing setup editor and review appropriate limits; an existing editor draft is
+preserved, and the old plan and evidence remain available. **Update accounting evidence** is for
+eligible incomplete records whose underlying usage has actually been corrected or resolved. It
+keeps previous attempts and the frozen limit. Complete valid records stay locked; a better final
+score is not an accounting correction.
 
 ## Record common finals
 

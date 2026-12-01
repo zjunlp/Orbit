@@ -151,6 +151,7 @@ export function Curricula() {
   const { query } = useLocation();
   const selected = query.get("curriculum");
   const [creating, setCreating] = useState(false);
+  const heading = useRef<HTMLDivElement>(null);
   const plans = useAsync(() => curriculumApi.list(), []);
   const options = useAsync(() => curriculumApi.options(), []);
   const view = useAsync(
@@ -164,7 +165,7 @@ export function Curricula() {
   };
   return (
     <div className="curricula col">
-      <div className="curriculum-heading">
+      <div className="curriculum-heading" ref={heading} tabIndex={-1}>
         <div>
           <h1>Benchmark order</h1>
           <p className="muted">
@@ -318,6 +319,11 @@ export function Curricula() {
                 view={view.data}
                 options={options.data}
                 reload={view.reload}
+                onNewComparison={() => {
+                  setCreating(true);
+                  heading.current?.scrollIntoView({ block: "start" });
+                  heading.current?.focus({ preventScroll: true });
+                }}
               />
             ) : (
               !selected &&
@@ -1185,16 +1191,25 @@ export function curriculumFinalReports(
   );
 }
 
-function NextAction({ view, chain }: { view: CurriculumView; chain: CurriculumNext }) {
+function NextAction({
+  view,
+  chain,
+  onNewComparison,
+}: {
+  view: CurriculumView;
+  chain: CurriculumNext;
+  onNewComparison?: () => void;
+}) {
   const plan = view.plan;
   const rows = view.evidence.filter(
     (row) => row.input.order === chain.order && row.input.replicate === chain.replicate,
   );
   const warmEvidence = rows.some(hasWarmEvidence);
+  const budgetExceeded = (chain.budgetBlockers ?? []).length > 0;
   const invalidBaseline = incompleteFinalBaseline(view);
   const invalidFinal = rows.some((row) => incompleteFinalEvaluation(view, row));
   const incomplete = invalidBaseline || invalidFinal || rows.some((row) => !completeEvidence(row));
-  const waiting = chain.status === "blocked" && !incomplete;
+  const waiting = chain.status === "blocked" && !incomplete && !budgetExceeded;
   const stageId = plan.input.orders.find((order) => order.id === chain.order)?.stages[
     chain.stage ?? -1
   ];
@@ -1210,37 +1225,46 @@ function NextAction({ view, chain }: { view: CurriculumView; chain: CurriculumNe
     <div className={`curriculum-next-action ${waiting ? "waiting" : chain.status}`}>
       <span className="curriculum-eyebrow">Next action</span>
       <h4>
-        {warmEvidence || invalidBaseline
-          ? "Start a new comparison"
-          : invalidFinal
-            ? "Complete the final evaluations"
-            : chain.status === "stage"
-              ? `Practice on ${chain.template?.job.spec.benchmark ?? chain.benchmark}`
-              : chain.status === "final"
-                ? "Evaluate the accepted endpoint"
-                : chain.status === "done"
-                  ? "Review the common final results"
-                  : waiting
-                    ? "Wait for the remaining practice stages"
-                    : "Complete the missing evidence"}
+        {budgetExceeded
+          ? "Budget exceeded"
+          : warmEvidence || invalidBaseline
+            ? "Start a new comparison"
+            : invalidFinal
+              ? "Complete the final evaluations"
+              : chain.status === "stage"
+                ? `Practice on ${chain.template?.job.spec.benchmark ?? chain.benchmark}`
+                : chain.status === "final"
+                  ? "Evaluate the accepted endpoint"
+                  : chain.status === "done"
+                    ? "Review the common final results"
+                    : waiting
+                      ? "Wait for the remaining practice stages"
+                      : "Complete the missing evidence"}
       </h4>
       <p>
-        {invalidBaseline
-          ? "The frozen final baseline lacks valid evaluations for every planned task and seed. Create a new comparison with a complete baseline. The original plan and evidence remain archived."
-          : warmEvidence
-            ? "Historical warm records remain archived, but their total usage and editor isolation cannot be established. Review the blocking reasons below and create a new comparison with isolated editor evidence. A correction cannot replace these retained Runs."
-            : invalidFinal
-              ? "Attach a corrected or replacement final report with the same endpoint and frozen conditions. All earlier attempts and costs remain recorded; valid final results cannot be replaced."
-              : chain.status === "stage"
-                ? `${chain.rounds} round${chain.rounds === 1 ? "" : "s"} · ${chain.tokens.toLocaleString()} token budget. Give the command below to the host Agent to retrieve this chain's frozen inputs.`
-                : chain.status === "final"
-                  ? `${finals.length} final dataset${finals.length === 1 ? "" : "s"} remaining. Use the saved endpoint and the exact final conditions; do not feed final scores back into editing.`
-                  : chain.status === "done"
-                    ? "All required evidence has been attached. Inspect the matrix for measurement coverage and shared baseline reuse."
-                    : waiting
-                      ? "Every order and replicate must finish practice before any final evaluation starts. Continue a chain marked ready above or below."
-                      : "Wait for pending jobs or usage records, then attach a correction below. Earlier rounds and their costs remain recorded."}
+        {budgetExceeded
+          ? "The recorded charges exceed this comparison's frozen budget. Reattaching the same evidence or running more evaluations does not remove earlier costs. Start a new comparison and review its limits; this plan and its evidence remain archived."
+          : invalidBaseline
+            ? "The frozen final baseline lacks valid evaluations for every planned task and seed. Create a new comparison with a complete baseline. The original plan and evidence remain archived."
+            : warmEvidence
+              ? "Historical warm records remain archived, but their total usage and editor isolation cannot be established. Review the blocking reasons below and create a new comparison with isolated editor evidence. A correction cannot replace these retained Runs."
+              : invalidFinal
+                ? "Attach a corrected or replacement final report with the same endpoint and frozen conditions. All earlier attempts and costs remain recorded; valid final results cannot be replaced."
+                : chain.status === "stage"
+                  ? `${chain.rounds} round${chain.rounds === 1 ? "" : "s"} · ${chain.tokens.toLocaleString()} token budget. Give the command below to the host Agent to retrieve this chain's frozen inputs.`
+                  : chain.status === "final"
+                    ? `${finals.length} final dataset${finals.length === 1 ? "" : "s"} remaining. Use the saved endpoint and the exact final conditions; do not feed final scores back into editing.`
+                    : chain.status === "done"
+                      ? "All required evidence has been attached. Inspect the matrix for measurement coverage and shared baseline reuse."
+                      : waiting
+                        ? "Every order and replicate must finish practice before any final evaluation starts. Continue a chain marked ready above or below."
+                        : "Wait for pending jobs or usage records, then attach a correction below. Earlier rounds and their costs remain recorded."}
       </p>
+      {budgetExceeded && onNewComparison && (
+        <button type="button" className="btn primary" onClick={onNewComparison}>
+          New comparison
+        </button>
+      )}
       {chain.status !== "done" && (
         <>
           <Command text={curriculumNextCommand(plan.id, chain)} />
@@ -1290,6 +1314,48 @@ function NextAction({ view, chain }: { view: CurriculumView; chain: CurriculumNe
   );
 }
 
+function BudgetBlockers({ chain, rows }: { chain: CurriculumNext; rows: CurriculumEvidence[] }) {
+  const blockers = chain.budgetBlockers ?? [];
+  if (!blockers.length) return null;
+  return (
+    <section className="curriculum-budget" aria-label="Exceeded frozen budgets">
+      {blockers.map((blocker) => {
+        const evidence = rows.filter((row) => blocker.evidence.includes(row.id));
+        const partial = evidence.some((row) => row.unknownRuns.length || row.pendingJobs.length);
+        return (
+          <div key={`${blocker.kind}:${blocker.stage}`}>
+            <strong>
+              {blocker.kind === "final"
+                ? "Final reserve · all final datasets"
+                : `Stage ${(blocker.stage ?? 0) + 1} · ${blocker.stageId}`}
+            </strong>
+            <dl>
+              <div>
+                <dt>{partial ? "Known charges" : "Charged"}</dt>
+                <dd>{blocker.charged.toLocaleString()} tokens</dd>
+              </div>
+              <div>
+                <dt>Frozen limit</dt>
+                <dd>{blocker.limit.toLocaleString()} tokens</dd>
+              </div>
+              <div>
+                <dt>{partial ? "At least over" : "Over by"}</dt>
+                <dd>{blocker.excess.toLocaleString()} tokens</dd>
+              </div>
+            </dl>
+            {partial && (
+              <p>
+                Some usage or jobs are still unresolved. These known charges already exceed the
+                limit; total usage is not yet established.
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 const finalStatus = {
   not_run: { label: "Final not run", detail: "No final report attached" },
   unchanged: { label: "Baseline reused", detail: "Same starting version; no new sample or Δ" },
@@ -1301,10 +1367,12 @@ export function CurriculumDetail({
   view,
   options,
   reload,
+  onNewComparison,
 }: {
   view: CurriculumView;
   options?: CurriculumOptions;
   reload: () => void;
+  onNewComparison?: () => void;
 }) {
   const plan = view.plan;
   const [recording, setRecording] = useState(() => activeEvidenceDraft(plan.id));
@@ -1403,6 +1471,7 @@ export function CurriculumDetail({
           (row) => row.input.order === chain.order && row.input.replicate === chain.replicate,
         );
         const warmEvidence = rows.some(hasWarmEvidence);
+        const budgetExceeded = (chain.budgetBlockers ?? []).length > 0;
         const invalidBaseline = incompleteFinalBaseline(view);
         const invalidFinal = rows.some((row) => incompleteFinalEvaluation(view, row));
         const complete = rows.filter(
@@ -1412,6 +1481,7 @@ export function CurriculumDetail({
           chain.status === "blocked" &&
           !invalidBaseline &&
           !invalidFinal &&
+          !budgetExceeded &&
           rows.every(completeEvidence);
         return (
           <section
@@ -1431,15 +1501,17 @@ export function CurriculumDetail({
                 {chain.order} · replicate {chain.replicate}
               </h3>
               <span className={`curriculum-status ${waiting ? "waiting" : chain.status}`}>
-                {chain.status === "stage"
-                  ? "Ready for next stage"
-                  : chain.status === "final"
-                    ? "Ready for finals"
-                    : chain.status === "done"
-                      ? "Evidence recorded"
-                      : waiting
-                        ? "Waiting for other orders"
-                        : "Needs attention"}
+                {budgetExceeded
+                  ? "Budget exceeded"
+                  : chain.status === "stage"
+                    ? "Ready for next stage"
+                    : chain.status === "final"
+                      ? "Ready for finals"
+                      : chain.status === "done"
+                        ? "Evidence recorded"
+                        : waiting
+                          ? "Waiting for other orders"
+                          : "Needs attention"}
               </span>
             </div>
             <div className="curriculum-chain-progress">
@@ -1464,6 +1536,9 @@ export function CurriculumDetail({
                       r.input.stage === index,
                   );
                   const stage = plan.stages.find((s) => s.id === stageId);
+                  const stageExceeded = (chain.budgetBlockers ?? []).some(
+                    (blocker) => blocker.kind === "stage" && blocker.stage === index,
+                  );
                   if (!stage) return null;
                   return (
                     <li
@@ -1485,7 +1560,7 @@ export function CurriculumDetail({
                         {row
                           ? hasWarmEvidence(row)
                             ? `Needs review · ${row.accepted} accepted · total usage unknown`
-                            : `${row.complete ? "Complete" : "Incomplete"} · ${row.accepted} accepted · ${row.tokens.toLocaleString()} tokens`
+                            : `${stageExceeded ? "Budget exceeded" : row.complete ? "Complete" : "Incomplete"} · ${row.accepted} accepted · ${row.tokens.toLocaleString()} tokens`
                           : "Not run"}
                       </span>
                       {row && (
@@ -1512,7 +1587,8 @@ export function CurriculumDetail({
             <p>
               Current version: <code>{chain.parent.revision}</code>
             </p>
-            <NextAction view={view} chain={chain} />
+            <BudgetBlockers chain={chain} rows={rows} />
+            <NextAction view={view} chain={chain} onNewComparison={onNewComparison} />
             {chain.reasons.map((reason) => (
               <p key={reason} className={waiting ? "muted" : "curriculum-error"}>
                 {reason}
@@ -1530,13 +1606,25 @@ export function CurriculumDetail({
               .map((row) => {
                 const correction = correctionInputs(plan, chain, row);
                 const scope = evidenceDraftScope(plan.id, correction, row);
+                const overBudget = (chain.budgetBlockers ?? []).some((blocker) =>
+                  blocker.evidence.includes(row.id),
+                );
                 return (
                   <div key={row.id}>
-                    <p className="muted">
-                      {row.unknownRuns.length} Runs have unknown usage; {row.pendingJobs.length}{" "}
-                      jobs are pending. A correction retains all previous rounds and charged
-                      attempts.
-                    </p>
+                    {(row.unknownRuns.length > 0 || row.pendingJobs.length > 0 || !overBudget) && (
+                      <p className="muted">
+                        {row.unknownRuns.length} Runs have unknown usage; {row.pendingJobs.length}{" "}
+                        jobs are pending. A correction retains all previous rounds and charged
+                        attempts.
+                      </p>
+                    )}
+                    {overBudget && (
+                      <p className="muted">
+                        Update accounting evidence only after the underlying usage records have been
+                        corrected or resolved. Earlier attempts remain charged and the frozen limit
+                        cannot change. Submitting unchanged evidence will leave the budget exceeded.
+                      </p>
+                    )}
                     {incompleteFinalEvaluation(view, row) && (
                       <p className="muted">
                         Final evaluation coverage is incomplete. Cost accounting is{" "}
@@ -1551,7 +1639,9 @@ export function CurriculumDetail({
                     >
                       {incompleteFinalEvaluation(view, row)
                         ? "Correct final evaluation"
-                        : "Correct incomplete evidence"}
+                        : overBudget
+                          ? "Update accounting evidence"
+                          : "Correct incomplete evidence"}
                     </button>
                     {recording === scope && options && (
                       <EvidenceForm

@@ -675,6 +675,12 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   `bench_curricula` 与 `bench_curriculum_evidence` 是现有 Store 中的计划/证据文档，执行仍用 Run、Job、报告和 Gate。
   每阶段检查 V3 编辑器输入与输出包、训练来源、父子血缘、冻结判定策略及成本，只由 accept 延续版本。
   不完整记录可追加更正，保留原记录、已评审轮次和成本；不改冻结预算。
+  `CurriculumNext.budgetBlockers` 从当前有效证据推导 `{kind,stage,stageId,evidence,charged,limit,excess}`：
+  stage 绑定原顺序位置对应的冻结额度，final 按同 order/replicate 的所有有效终测记录共用预留额度；
+  superseded 成本已保留在修订中，不再重复累计。只返回已知记账超额，不写入新表或改变原计费/准入/complete。
+  未知用量、待完成作业、提前停止与评分无效仍分别说明；含历史 warm 证据的链不投影可信预算数值。
+  Web/CLI 显示超额数额和独立证据问题；同样重提不能解除超额。仅既有可修订记录可在真实用量纠正后追加记账修正，
+  完整有效记录仍冻结。新比较入口复用现有编辑器并保留草稿，原计划和证据保留。
   共同终测基线必须覆盖每个冻结 task×seed 的有效评分；历史不完整基线保持原文档，读取时阻止继续并标为 incomplete。
   Evidence.complete 表达轮次与成本完整性，终测评分覆盖单独推导；无效终测允许同端点、数据集与冻结条件下追加 supersedes
   修订，保留历次报告、执行与成本。已有完整有效终测不能换报告，防止按分数挑选。修订终测不放开训练闭合后的时间限制。

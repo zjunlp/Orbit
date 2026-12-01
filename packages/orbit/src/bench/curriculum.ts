@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync }
 import { join, relative, sep } from "node:path";
 import { type OrbitPaths, runDirs } from "../config/paths.ts";
 import {
+  type CurriculumBudgetBlocker,
   CurriculumEvidence,
   CurriculumEvidenceInput,
   CurriculumInput,
@@ -356,6 +357,42 @@ function currentEvidence(rows: CurriculumEvidence[]) {
 function hasWarmEvidence(row: CurriculumEvidence): boolean {
   return row.runs.some((run) => Boolean(run.spec.warm));
 }
+function budgetBlockersFor(
+  plan: CurriculumPlan,
+  rows: CurriculumEvidence[],
+  order: CurriculumPlan["input"]["orders"][number],
+): CurriculumBudgetBlocker[] {
+  if (rows.some(hasWarmEvidence)) return [];
+  const blockers: CurriculumBudgetBlocker[] = [];
+  for (const row of rows) {
+    if (row.input.kind !== "stage") continue;
+    const index = row.input.stage;
+    const stage = plan.input.stages.find((item) => item.id === order.stages[index]);
+    if (stage && row.tokens > stage.tokens)
+      blockers.push({
+        kind: "stage",
+        stage: index,
+        stageId: stage.id,
+        evidence: [row.id],
+        charged: row.tokens,
+        limit: stage.tokens,
+        excess: row.tokens - stage.tokens,
+      });
+  }
+  const finals = rows.filter((row) => row.input.kind === "final");
+  const charged = finals.reduce((sum, row) => sum + row.tokens, 0);
+  if (charged > plan.input.finalTokens)
+    blockers.push({
+      kind: "final",
+      stage: null,
+      stageId: null,
+      evidence: finals.map((row) => row.id),
+      charged,
+      limit: plan.input.finalTokens,
+      excess: charged - plan.input.finalTokens,
+    });
+  return blockers;
+}
 function revisionAt(
   plan: CurriculumPlan,
   rows: CurriculumEvidence[],
@@ -383,10 +420,59 @@ function nextFor(
   const warmEvidence = rows.some(hasWarmEvidence);
   const invalidBaseline = !validFinalBaselines(plan);
   const invalidFinal = rows.some((row) => row.input.kind === "final" && !validFinalEvidence(row));
+  const budgetBlockers = budgetBlockersFor(plan, rows, order);
   const blocked = invalidBaseline || warmEvidence || invalidFinal || rows.some((s) => !s.complete);
   const allClosed =
     all.filter((r) => r.input.kind === "stage" && r.complete && !hasWarmEvidence(r)).length ===
     plan.input.orders.length * plan.input.replicates * plan.input.stages.length;
+  const pendingJobs = new Set(rows.flatMap((row) => row.pendingJobs));
+  const unknownRuns = new Set(rows.flatMap((row) => row.unknownRuns));
+  const stoppedEarly = rows.some(
+    (row) => row.input.kind === "stage" && row.input.stop !== "rounds-complete",
+  );
+  const overBudget = budgetBlockers.length > 0;
+  const reasons = budgetBlockers.map(
+    (item) =>
+      `${item.kind === "stage" ? `Stage ${item.stageId} (position ${(item.stage ?? 0) + 1})` : "Final evaluations in this chain"}: ${item.charged} recorded tokens exceed the frozen ${item.limit}-token ${item.kind === "stage" ? "limit" : "shared reserve"} by ${item.excess}.`,
+  );
+  if (overBudget)
+    reasons.push(
+      "Retained costs already exceed the budget. Waiting, resubmitting unchanged evidence or adding evaluation attempts cannot remove those costs.",
+    );
+  if (invalidBaseline)
+    reasons.push(
+      "The frozen final baseline lacks valid evaluations for every planned task and seed. Create a new comparison with a complete baseline; the original plan and evidence remain archived.",
+    );
+  if (warmEvidence)
+    reasons.push(
+      "Recorded warm development usage does not provide independent editor evidence or complete costs. Create a new comparison; the original evidence remains archived.",
+    );
+  if (invalidFinal)
+    reasons.push(
+      overBudget
+        ? "A final report also lacks valid evaluations for every planned task and seed. Repairing evaluation validity does not remove earlier attempts or their charged costs."
+        : "A final report lacks valid evaluations for every planned task and seed. Attach an append-only correction with the same endpoint and frozen conditions; previous attempts and their costs remain recorded.",
+    );
+  if (pendingJobs.size)
+    reasons.push(
+      `${pendingJobs.size} declared job(s) are still pending; their costs are not complete.${overBudget ? " Known charges already exceed the budget." : " Wait for completion before correcting eligible incomplete evidence."}`,
+    );
+  if (unknownRuns.size)
+    reasons.push(
+      `${unknownRuns.size} Run(s) have unknown usage; recorded tokens are only a known lower bound.${overBudget ? " That lower bound already exceeds the budget." : " Resolve the missing usage before correcting eligible incomplete evidence."}`,
+    );
+  if (stoppedEarly)
+    reasons.push(
+      `A practice stage was recorded with an early-stop reason rather than rounds-complete.${overBudget ? " Additional rounds cannot repair the budget excess." : " An eligible correction must retain every previously assessed round and charged attempt."}`,
+    );
+  if (blocked && !reasons.length)
+    reasons.push(
+      "Round or cost accounting is incomplete. Attach an eligible correction before continuing; the original evidence remains archived.",
+    );
+  if (!blocked && !spec && !allClosed)
+    reasons.push(
+      "Wait until every order and replicate has closed its training stages before final evaluation.",
+    );
   return {
     order: order.id,
     replicate,
@@ -406,38 +492,24 @@ function nextFor(
     policy: spec?.policy ?? null,
     rounds: spec?.rounds ?? 0,
     tokens: spec?.tokens ?? plan.input.finalTokens,
-    reasons: invalidBaseline
+    budgetBlockers,
+    reasons,
+    instructions: overBudget
       ? [
-          "The frozen final baseline lacks valid evaluations for every planned task and seed. Create a new comparison with a complete baseline; the original plan and evidence remain archived.",
+          "Create a new comparison with an appropriate frozen budget if more experiments are needed; preserve this plan and its evidence.",
+          "Only if underlying usage is demonstrably incorrect, repair it and append a correction to an already eligible record. Complete valid records remain frozen; unchanged resubmission does not reduce costs.",
         ]
-      : warmEvidence
+      : spec
         ? [
-            "Recorded warm development usage does not provide independent editor evidence or complete costs. Create a new comparison; the original evidence remains archived.",
+            `Continue from exact revision ${parent.revision}; retain its exact bundle.`,
+            "Run the current parent on this stage's frozen evolve tasks using the template conditions and --expect-revision. Reuse historical evidence only when revision and conditions match.",
+            "Use the isolated orbit-evolve editor with the frozen editor model/effort and evolve-only failure export. Inspect its candidate and retain its Run.",
+            "Evaluate each candidate with the frozen stage gate/guards; only accept advances the parent. Retain rejected and insufficient candidates, failed attempts and costs.",
+            "Record the stage's editor Runs, training report selections and gate IDs after all rounds. No model call is started by this plan.",
           ]
-        : invalidFinal
-          ? [
-              "A final report lacks valid evaluations for every planned task and seed. Attach an append-only correction with the same endpoint and frozen conditions; previous attempts and their costs remain recorded.",
-            ]
-          : blocked
-            ? [
-                "Evidence stopped early, exceeded its budget, or has unknown usage. Attach a correction to the incomplete record before continuing; the original evidence remains archived.",
-              ]
-            : !spec && !allClosed
-              ? [
-                  "Wait until every order and replicate has closed its training stages before final evaluation.",
-                ]
-              : [],
-    instructions: spec
-      ? [
-          `Continue from exact revision ${parent.revision}; retain its exact bundle.`,
-          "Run the current parent on this stage's frozen evolve tasks using the template conditions and --expect-revision. Reuse historical evidence only when revision and conditions match.",
-          "Use the isolated orbit-evolve editor with the frozen editor model/effort and evolve-only failure export. Inspect its candidate and retain its Run.",
-          "Evaluate each candidate with the frozen stage gate/guards; only accept advances the parent. Retain rejected and insufficient candidates, failed attempts and costs.",
-          "Record the stage's editor Runs, training report selections and gate IDs after all rounds. No model call is started by this plan.",
-        ]
-      : [
-          "Evaluate the saved endpoint on every common frozen final dataset after all chains close. Submit exact immutable report references; final scores never feed back into editing.",
-        ],
+        : [
+            "Evaluate the saved endpoint on every common frozen final dataset after all chains close. Submit exact immutable report references; final scores never feed back into editing.",
+          ],
   };
 }
 
