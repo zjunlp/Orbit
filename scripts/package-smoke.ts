@@ -60,6 +60,13 @@ try {
   run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", tarball]);
   assert.equal(run(cli, ["--version"]).trim(), manifest.version);
   const pkg = join(temp, "node_modules/@zjunlp/orbit");
+  const nativeRunner = readFileSync(join(pkg, "dist/assets/harnessgrad/runner.py"), "utf8");
+  const nativePlan = JSON.parse(
+    run(cli, ["harnessgrad", "--project", temp, "--plan", "--", "--run-id", "package-control"]),
+  );
+  assert.equal(nativePlan.backend, "process");
+  assert.equal(nativePlan.command[3], nativeRunner);
+  assert.deepEqual(nativePlan.command.slice(4), ["--run-id", "package-control"]);
   const examples = join(pkg, "dist/bench-assets/examples");
   const adapterEntries = globSync("*/adapter.py", { cwd: join(root, "examples/bench-adapters") });
   adapterEntries.push("harbor-suites/adapter.mjs");

@@ -41,7 +41,9 @@ import {
   formatRun,
   formatRuns,
 } from "./format.ts";
+import { registerHarnessgrad } from "./harnessgrad.ts";
 import { registerPlugin } from "./plugin.ts";
+import { registerSubmission } from "./submission.ts";
 import { registerTrajectory } from "./trajectory.ts";
 
 export interface ProgramDeps {
@@ -107,6 +109,8 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .enablePositionalOptions();
   const client = () => connect(paths);
   registerTrajectory(program, client);
+  registerSubmission(program, client);
+  registerHarnessgrad(program, client);
   const print = (json: boolean | undefined, value: unknown, text: () => string) =>
     console.log(json ? JSON.stringify(value, null, 2) : text());
 

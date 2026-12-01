@@ -321,6 +321,9 @@ export function containerSpec(
     ORBIT_RUN_ID: run.id,
     ORBIT_OUTPUT: "/orbit/output",
     ORBIT_METRICS: "/orbit/metrics.jsonl",
+    ORBIT_RUN_CPUS: String(s.resources.cpus),
+    ORBIT_RUN_MEM_GB: String(s.resources.memGB),
+    ORBIT_RUN_GPUS: String(mainGpus(run).length),
     PYTHONUNBUFFERED: "1",
   };
   let user: string | null = null;

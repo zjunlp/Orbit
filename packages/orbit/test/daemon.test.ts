@@ -92,6 +92,13 @@ describe("daemon", () => {
     expect(await res.text()).toBe("fixture output");
   });
 
+  it("reads artifacts through the public client and reports a missing file", async () => {
+    const client = await tryConnect(paths);
+    expect(client).not.toBeNull();
+    expect(await (await client?.file("fixture", "a b.txt"))?.text()).toBe("fixture output");
+    await expect(client?.file("fixture", "missing")).rejects.toMatchObject({ status: 404 });
+  });
+
   it.each(["-1", "1.5", "1e21", "9007199254740992", "NaN", "Infinity", "abc"])(
     "rejects non-safe or negative integer query numbers: %s",
     async (number) => {

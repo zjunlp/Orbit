@@ -97,7 +97,7 @@ export async function cleanup(ctx: Context, run: Run): Promise<void> {
         fresh,
         "cleanup",
         run.spec.backend === "process"
-          ? "process or child containers still present; lease kept until they are gone"
+          ? "process or child Docker resources still present; lease kept until they are gone"
           : "container removal failed; lease kept until it succeeds",
       );
     }
@@ -116,7 +116,9 @@ export async function cleanup(ctx: Context, run: Run): Promise<void> {
       ctx.store.putLease(lease);
     }
     const what =
-      run.spec.backend === "process" ? "process and child containers gone" : "container removed";
+      run.spec.backend === "process"
+        ? "process and child Docker resources gone"
+        : "container removed";
     ctx.save(fresh, "cleanup", lease ? `${what}, lease released` : "done");
   });
   void ctx.measure(fresh.id);

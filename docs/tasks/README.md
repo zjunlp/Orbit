@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-harnessgrad-infra.md) HarnessGrad native RSI execution, structured submissions and artifact access
+
 - [20261128](20261128-logs-preflight-adapter-fixes.md) Log-tail callers, auth networking and adapter boundary validation
 
 - [20261123](20261123-long-run-names.md) Long Run display names

@@ -122,7 +122,11 @@ export function addRunOptions(cmd: Command): Command {
  * Pre-flight checks of `spec` on the daemon. Prints them all with --check, else only warnings and
  * failures. False when nothing should be submitted.
  */
-export async function preflight(c: OrbitClient, spec: RunSpecInput, o: RunOpts): Promise<boolean> {
+export async function preflight(
+  c: OrbitClient,
+  spec: RunSpecInput,
+  o: Pick<RunOpts, "check" | "json">,
+): Promise<boolean> {
   const r = await c.check(spec);
   if (o.check) {
     console.log(o.json ? JSON.stringify(r, null, 2) : formatDoctor(r));
@@ -160,7 +164,7 @@ export async function smokeRun(
   );
   console.error(`smoke run ${run.id} submitted; waiting for it`);
   const r = await waitUntilCleaned(c, run.id);
-  if (r.state === "succeeded") {
+  if (r.state === "succeeded" && r.cleanup === "done") {
     console.error(`smoke run ${r.id} succeeded`);
     return r.id;
   }
@@ -240,10 +244,13 @@ export async function waitAll(
   for (const id of ids) {
     const r = await waitUntilCleaned(client, id);
     done.push(r);
-    if (!json) console.log(`${r.id}  ${r.state}${r.reason ? ` (${r.reason})` : ""}`);
+    if (!json)
+      console.log(
+        `${r.id}  ${r.state}${r.reason ? ` (${r.reason})` : ""}${r.cleanup !== "done" ? `; cleanup ${r.cleanup}` : ""}`,
+      );
   }
   if (json) console.log(JSON.stringify(single ? done[0] : done, null, 2));
-  if (done.some((r) => r.state !== "succeeded")) process.exitCode = 1;
+  if (done.some((r) => r.state !== "succeeded" || r.cleanup !== "done")) process.exitCode = 1;
 }
 
 /** Expand `a=1,2 b=x,y` into the cartesian product of parameter assignments. */

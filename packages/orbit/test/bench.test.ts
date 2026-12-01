@@ -68,6 +68,31 @@ describe("docker shim", () => {
     auth: null,
   };
 
+  it("owns native runner networks and volumes without changing their restrictions", () => {
+    for (const kind of ["network", "volume"])
+      expect(rewriteDockerArgs([kind, "create", "--label", "native=true", "fixture"], cfg)).toEqual(
+        [
+          kind,
+          "create",
+          "--label",
+          "orbit.parent=r1",
+          "--label",
+          "orbit.home=abc",
+          "--label",
+          "native=true",
+          "fixture",
+        ],
+      );
+    expect(rewriteDockerArgs(["network", "create", "--internal", "isolated"], cfg)).toContain(
+      "--internal",
+    );
+    expect(rewriteDockerArgs(["network", "rm", "isolated"], cfg)).toEqual([
+      "network",
+      "rm",
+      "isolated",
+    ]);
+  });
+
   it("labels containers, maps --gpus to the lease and keeps the command intact", () => {
     const out = rewriteDockerArgs(
       ["run", "--rm", "-v", "/a:/b", "--gpus", "all", "img", "--gpus", "x"],

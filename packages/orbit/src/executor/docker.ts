@@ -689,6 +689,24 @@ export async function containersWithLabel(label: string, value: string): Promise
   return r.stdout.split("\n").filter(Boolean);
 }
 
+/** Committed native-run snapshots inherit the parent label from their container. */
+export async function imagesWithLabel(label: string, value: string): Promise<string[] | null> {
+  const r = await docker([
+    "image",
+    "ls",
+    "-q",
+    "--no-trunc",
+    "--filter",
+    `label=${label}=${value}`,
+  ]);
+  return r.code === 0 ? [...new Set(r.stdout.split("\n").filter(Boolean))] : null;
+}
+
+export async function removeImage(id: string): Promise<boolean> {
+  const r = await docker(["image", "rm", id]);
+  return r.code === 0 || /no such image/i.test(r.stderr);
+}
+
 /**
  * Empty a directory with files a container created as root, from a throwaway container of `image`
  * (no network). The directory itself is left for the caller.
