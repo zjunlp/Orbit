@@ -25,6 +25,10 @@ the held-out boundary here is that they are not given to the isolated editor.
 
 ## Freeze orders in Web
 
+The page shows separate loading and retry feedback for saved comparisons, setup inputs and the
+selected comparison. Refreshing keeps already loaded evidence and the current setup draft visible;
+a failed refresh identifies which data is still from the previous load.
+
 Select the common starting report, then the registered benchmark and practice template for each
 stage. Set the number of editing rounds and total token allowance for a visit. Select exact gate
 and guard baseline reports; Web fills an unambiguous choice automatically. Their execution conditions,
@@ -80,7 +84,7 @@ missing or incompatible records still need attention. If browser storage is unav
 form remains usable, with a notice that refresh may lose the draft. A successful submission clears
 only its unchanged draft, so a late response cannot erase newer edits. A successful attachment shows
 which chain was recorded. When submitted from the keyboard, focus returns to that chain's heading
-if you have not moved to another control or workflow while waiting.
+if you have not scrolled or moved to another control or workflow while waiting.
 
 The equivalent JSON submission is:
 

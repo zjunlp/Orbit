@@ -12,6 +12,7 @@ export function beginCompletionFocus(): CompletionFocus {
     eligible = false;
     document.removeEventListener("keydown", cancel, true);
     document.removeEventListener("pointerdown", cancel, true);
+    document.removeEventListener("wheel", cancel, true);
     document.removeEventListener("focusin", changedFocus, true);
     document.removeEventListener("visibilitychange", changedVisibility);
     window.removeEventListener("blur", cancel);
@@ -25,6 +26,7 @@ export function beginCompletionFocus(): CompletionFocus {
   if (eligible) {
     document.addEventListener("keydown", cancel, true);
     document.addEventListener("pointerdown", cancel, true);
+    document.addEventListener("wheel", cancel, { capture: true, passive: true });
     document.addEventListener("focusin", changedFocus, true);
     document.addEventListener("visibilitychange", changedVisibility);
     window.addEventListener("blur", cancel);

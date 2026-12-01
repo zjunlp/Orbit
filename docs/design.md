@@ -672,6 +672,8 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   修订，保留历次报告、执行与成本。已有完整有效终测不能换报告，防止按分数挑选。修订终测不放开训练闭合后的时间限制。
   options 同时返回每个报告完整有效的任务数；Web 终测表单只提供待录入数据集及匹配 benchmark、任务文件和端点的报告。
   options 先在 Store 查询完成且含冻结任务元数据的 Job，再解析候选及读取报告；不截断历史合格记录，不省略证据校验。
+  自动查找准入基线只在本次同步创建请求内复用第一次读到的完整候选；显式指定所有引用时不扫描全库。
+  不跨请求缓存，也不提前滤掉无效匹配：先保留原有歧义计数，再检查唯一候选的证据、分区和时间。
   原样配置按顺序跑多个 benchmark 不能冒充 RSI。终测保留原生指标、共同基线配对差、覆盖与缺项，不合成总分。
   同一 daemon 的 gate 历史和 alpha 支出共享；页面明确这些是条件性的描述比较，未建立顺序因果效果。
   CLI `orbit bench curriculum` 与 Web Evolution → Benchmark order 共用 API，支持冻结顺序、读取下一阶段和附加已有证据。

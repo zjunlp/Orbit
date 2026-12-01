@@ -226,6 +226,15 @@ export function createCurriculum(store: Store, raw: unknown, createdAt = nowIso(
       same([...order.stages].sort(), expected),
       "every order must contain each stage exactly once",
     );
+  let automatic: Snapshot[] | undefined;
+  const automaticCandidates = () =>
+    (automatic ??= store
+      .listJobs(-1)
+      .flatMap((job) =>
+        store
+          .reports(job.id)
+          .flatMap((report) => report.methods.map((m) => ({ job, report, method: m.method }))),
+      ));
   const stages = input.stages.map((s) => {
     const datasets = [
       { set: "gate", dataset: s.policy.gate },
@@ -240,16 +249,7 @@ export function createCurriculum(store: Store, raw: unknown, createdAt = nowIso(
         snapshot.job.revisions[snapshot.method]?.revision === initial.revision;
       const candidates = explicit.length
         ? explicit.filter(matches)
-        : store
-            .listJobs(-1)
-            .flatMap((job) =>
-              store
-                .reports(job.id)
-                .flatMap((report) =>
-                  report.methods.map((m) => ({ job, report, method: m.method })),
-                ),
-            )
-            .filter(matches);
+        : automaticCandidates().filter(matches);
       requireValue(
         candidates.length === 1,
         `${s.id}/${set} needs one explicit initial-revision admission report; found ${candidates.length}. Run the baseline first or select its exact report.`,

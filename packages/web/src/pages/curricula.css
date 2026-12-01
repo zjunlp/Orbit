@@ -623,3 +623,28 @@
     flex-basis: 100%;
   }
 }
+
+.curriculum-loading {
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
+  line-height: 1.6;
+}
+.curriculum-load-error {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.curriculum-load-error > span {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.curriculum-layout > div > .curriculum-loading,
+.curriculum-layout > div > .curriculum-load-error {
+  margin-bottom: 16px;
+}

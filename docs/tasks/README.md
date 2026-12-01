@@ -11,6 +11,7 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 - [20261201](20261201-scenario-version-and-evidence-drafts.md) Version-bound scenario calibration and persistent order evidence drafts
 - [20261201](20261201-scenario-evaluation-handoff.md) Preserve reviewed scenario versions through evaluation setup
 - [20261201](20261201-evolution-navigation-and-loading.md) Preserve environment setup navigation and reduce order-option loading work
+- [20261201](20261201-responsive-order-setup.md) Responsive order setup, admission lookup reuse and scroll-aware completion
 
 - [20261201](20261201-candidate-evaluation-handoff.md) Candidate evaluation handoff, bundle identity and faithful CLI copying
 

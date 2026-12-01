@@ -13,12 +13,13 @@ import {
 } from "../src/bench/curriculum.ts";
 import { evaluateGate } from "../src/bench/gates.ts";
 import { revisionOf } from "../src/bench/revision.ts";
+import { contentDigest } from "../src/bench/samples.ts";
 import { buildReport } from "../src/bench/summary.ts";
 import { splitTasks, taskSetDigest } from "../src/bench/task-sets.ts";
 import { registerCurriculum } from "../src/cli/curriculum.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import { ensureHome, orbitPaths, runDirs } from "../src/config/paths.ts";
-import type { CurriculumInput, CurriculumPlan } from "../src/contracts/curriculum.ts";
+import { CurriculumInput, type CurriculumPlan } from "../src/contracts/curriculum.ts";
 import {
   BenchJob,
   GatePolicy,
@@ -397,6 +398,7 @@ function setup() {
     run,
     input,
     initial,
+    admission,
     round,
     rescore,
     closePractice,
@@ -406,6 +408,118 @@ function setup() {
 }
 
 describe("benchmark-order curricula", () => {
+  it("reuses one automatic scan across stages and guards without changing frozen evidence or its digest", () => {
+    const f = setup();
+    const [a, b] = f.input.stages;
+    if (!a || !b) throw new Error("missing fixture stages");
+    a.policy.guard = [b.policy.gate];
+    b.policy.guard = [a.policy.gate];
+    const explicitInput = structuredClone(f.input);
+    for (const stage of explicitInput.stages)
+      stage.admission = [f.admission.b.ref, f.admission.a.ref];
+    const jobCount = f.store.listJobs(-1).length;
+    const list = vi.spyOn(f.store, "listJobs");
+    const options = vi.spyOn(f.store, "curriculumOptionJobs");
+    const reports = vi.spyOn(f.store, "reports");
+    try {
+      const explicit = createCurriculum(f.store, explicitInput);
+      expect(list).not.toHaveBeenCalled();
+      expect(options).not.toHaveBeenCalled();
+      reports.mockClear();
+      const automatic = createCurriculum(f.store, f.input);
+      expect(list).toHaveBeenCalledExactlyOnceWith(-1);
+      expect(options).not.toHaveBeenCalled();
+      expect(reports).toHaveBeenCalledTimes(jobCount + 4);
+      for (const admission of Object.values(f.admission))
+        expect(reports.mock.calls.filter(([id]) => id === admission.job.id)).toHaveLength(1);
+      expect(automatic.stages).toEqual(explicit.stages);
+      expect(automatic.finals).toEqual(explicit.finals);
+      expect(automatic.stages.map((stage) => stage.admission.map(({ set }) => set))).toEqual([
+        ["gate", "guard:0"],
+        ["gate", "guard:0"],
+      ]);
+      expect(automatic.digest).toBe(
+        contentDigest({
+          input: CurriculumInput.parse(f.input),
+          initial: explicit.initial,
+          stages: explicit.stages,
+          finals: explicit.finals,
+        }),
+      );
+    } finally {
+      list.mockRestore();
+      options.mockRestore();
+      reports.mockRestore();
+    }
+  });
+
+  it("defers the scan until the first automatic stage when earlier admission is explicit", () => {
+    const f = setup();
+    const [a, b] = f.input.stages;
+    if (!a || !b) throw new Error("missing fixture stages");
+    a.policy.guard = [b.policy.gate];
+    b.policy.guard = [a.policy.gate];
+    a.admission = [f.admission.a.ref, f.admission.b.ref];
+    const events: string[] = [];
+    const listJobs = f.store.listJobs.bind(f.store);
+    const getJob = f.store.getJob.bind(f.store);
+    const list = vi.spyOn(f.store, "listJobs").mockImplementation((limit) => {
+      events.push("scan");
+      return listJobs(limit);
+    });
+    const get = vi.spyOn(f.store, "getJob").mockImplementation((id) => {
+      events.push(`job:${id}`);
+      return getJob(id);
+    });
+    try {
+      const plan = createCurriculum(f.store, f.input);
+      expect(plan.stages).toHaveLength(2);
+      expect(list).toHaveBeenCalledExactlyOnceWith(-1);
+      expect(events.slice(0, 5)).toEqual([
+        `job:${f.input.initial.job}`,
+        `job:${f.admission.a.job.id}`,
+        `job:${f.admission.b.job.id}`,
+        `job:${a.template.job}`,
+        "scan",
+      ]);
+    } finally {
+      list.mockRestore();
+      get.mockRestore();
+    }
+  });
+
+  it.each(["running", "unfrozen"] as const)(
+    "retains a %s match in ambiguity counts and rejects it alone on a later request",
+    (invalid) => {
+      const f = setup();
+      createCurriculum(f.store, f.input);
+      const duplicate = f.job("a", "gate");
+      const taskFile = duplicate.job.taskFile;
+      if (!taskFile) throw new Error("missing fixture task file");
+      f.store.putJob({
+        ...duplicate.job,
+        ...(invalid === "running"
+          ? { state: "running" as const }
+          : { taskFile: { sha256: taskFile.sha256 } }),
+      });
+      expect(() => createCurriculum(f.store, f.input)).toThrow(/a\/gate.*found 2/);
+      f.store.deleteJob(f.admission.a.job.id);
+      expect(() => createCurriculum(f.store, f.input)).toThrow(
+        invalid === "running"
+          ? /finished, clean-source, task-file evaluations required/
+          : /admission baseline must use the frozen gate partition/,
+      );
+      expect(f.store.listCurricula()).toHaveLength(1);
+    },
+  );
+
+  it("retains every matching report revision instead of resolving ambiguity by latest report", () => {
+    const f = setup();
+    f.rescore(f.admission.a);
+    expect(() => createCurriculum(f.store, f.input)).toThrow(/a\/gate.*found 2/);
+    expect(f.store.listCurricula()).toEqual([]);
+  });
+
   it("queries only finished frozen jobs without changing option order or truncating older evidence", () => {
     const f = setup();
     vi.setSystemTime(new Date("2026-11-21T00:00:00Z"));

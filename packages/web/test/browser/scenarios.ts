@@ -304,6 +304,28 @@ try {
   checks.push(
     "A preview completing after tab remount neither announces an old result nor steals the new draft's focus",
   );
+
+  await page.setViewportSize({ width: 390, height: 500 });
+  previewGate = new Promise<void>((resolve) => {
+    releasePreview = resolve;
+  });
+  await previewButton.focus();
+  await page.keyboard.press("Enter");
+  await waitFor(() => previewsStarted === 4, "wheel preview started");
+  assert((await page.locator(".page").evaluate((element) => element.scrollTop)) > 0);
+  await page.mouse.move(300, 350);
+  await page.mouse.wheel(0, -4000);
+  await page.waitForFunction(() => document.querySelector(".page")?.scrollTop === 0);
+  await page.screenshot({ path: join(output, "wheel-reading-before-completion.png") });
+  releasePreview();
+  await waitFor(() => previewsCompleted === 4, "wheel preview completed");
+  await page.getByRole("status").filter({ hasText: "Preview ready." }).waitFor();
+  assert(!(await previewHeading.evaluate((element) => document.activeElement === element)));
+  assert.equal(await page.locator(".page").evaluate((element) => element.scrollTop), 0);
+  await page.screenshot({ path: join(output, "wheel-reading-after-completion.png") });
+  checks.push(
+    "Real wheel scrolling during a keyboard-triggered preview preserves the reading position and skips focus transfer while still announcing completion",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(

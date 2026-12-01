@@ -12,7 +12,7 @@ import type {
   Run,
 } from "@zjunlp/orbit/contracts";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { CopyButton, Empty, Link, Loading } from "../components/ui.tsx";
+import { CopyButton, Empty, Link } from "../components/ui.tsx";
 import { api } from "../lib/api.ts";
 import { beginCompletionFocus, type CompletionFocus } from "../lib/completion-focus.ts";
 import { curriculumApi } from "../lib/curriculum-api.ts";
@@ -189,20 +189,41 @@ export function Curricula() {
           </button>
         </div>
       </div>
-      {(plans.error || options.error) && (
-        <div className="curriculum-error" role="alert">
-          {plans.error || options.error}
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              plans.reload();
-              options.reload();
-            }}
-          >
-            Retry
+      {plans.loading && (
+        <p className="curriculum-loading" role="status">
+          {plans.data
+            ? "Refreshing comparisons… Saved comparisons remain available."
+            : "Loading comparisons…"}
+        </p>
+      )}
+      {plans.error && !plans.loading && (
+        <div className="curriculum-error curriculum-load-error" role="alert">
+          <span>
+            Could not {plans.data ? "refresh" : "load"} comparisons: {plans.error}
+            {plans.data && " Showing the previously loaded list."}
+          </span>
+          <button type="button" className="btn" onClick={plans.reload}>
+            Retry comparisons
           </button>
         </div>
+      )}
+      {options.error && !options.loading && (
+        <div className="curriculum-error curriculum-load-error" role="alert">
+          <span>
+            Could not {options.data ? "refresh" : "load"} comparison inputs: {options.error}
+            {options.data && " Showing the previously loaded inputs; your draft is preserved."}
+          </span>
+          <button type="button" className="btn" onClick={options.reload}>
+            Retry comparison inputs
+          </button>
+        </div>
+      )}
+      {creating && options.loading && (
+        <p className="curriculum-loading" role="status">
+          {options.data
+            ? "Refreshing comparison inputs… Your draft stays open."
+            : "Loading comparison inputs… Fetching frozen evaluation reports and gate policies for setup."}
+        </p>
       )}
       {creating && options.data && (
         <CurriculumEditor
@@ -214,9 +235,7 @@ export function Curricula() {
           }}
         />
       )}
-      {!plans.data ? (
-        <Loading />
-      ) : !plans.data.length && !creating ? (
+      {plans.data?.length === 0 && !creating && !selected && (
         <Empty title="Choose the environments, then compare their order">
           <p>
             Start each order from the same instruction bundle. Freeze the same practice budget for
@@ -256,10 +275,11 @@ export function Curricula() {
             </p>
           </details>
         </Empty>
-      ) : (
+      )}
+      {(Boolean(plans.data?.length) || selected) && (
         <div className="curriculum-layout">
           <aside className="curriculum-list">
-            {plans.data.map((plan) => (
+            {(plans.data ?? []).map((plan) => (
               <button
                 type="button"
                 key={plan.id}
@@ -276,13 +296,23 @@ export function Curricula() {
             ))}
           </aside>
           <div>
-            {view.error ? (
-              <div className="curriculum-error" role="alert">
-                {view.error}
+            {view.error && !view.loading && (
+              <div className="curriculum-error curriculum-load-error" role="alert">
+                <span>
+                  Could not {view.data ? "refresh" : "load"} this comparison: {view.error}
+                  {view.data && " Showing the previously loaded evidence."}
+                </span>
+                <button type="button" className="btn" onClick={view.reload}>
+                  Retry this comparison
+                </button>
               </div>
-            ) : selected && !view.data ? (
-              <Loading />
-            ) : view.data ? (
+            )}
+            {selected && view.loading && (
+              <p className="curriculum-loading" role="status">
+                {view.data ? "Refreshing comparison evidence…" : "Loading comparison…"}
+              </p>
+            )}
+            {view.data ? (
               <CurriculumDetail
                 key={view.data.plan.id}
                 view={view.data}
@@ -290,7 +320,8 @@ export function Curricula() {
                 reload={view.reload}
               />
             ) : (
-              plans.data.length > 0 && (
+              !selected &&
+              Boolean(plans.data?.length) && (
                 <Empty title="Select a frozen comparison">
                   <p>Each order keeps its own version continuation and stage evidence.</p>
                 </Empty>
