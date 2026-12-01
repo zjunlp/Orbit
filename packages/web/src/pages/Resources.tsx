@@ -416,46 +416,69 @@ function QueueTable({
   byId: Map<string, Run>;
 }) {
   return (
-    <table className="table">
-      <thead>
-        <tr>
-          <th style={{ width: 40 }}>#</th>
-          <th>Run</th>
-          <th>Requested</th>
-          <th>Waiting because</th>
-          <th className="r">Waiting</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((q, i) => {
-          const r = byId.get(q.id);
-          const rq = r?.spec.resources;
-          const devices = r
-            ? [
-                ...(r.spec.devices?.length ? r.spec.devices : (rq?.devices ?? [])),
-                ...r.spec.services.flatMap((s) => s.devices ?? []),
-              ]
-                .map((d) => `${d.count} ${d.class}`)
-                .join(", ")
-            : "";
-          return (
-            <tr key={q.id}>
-              <td className="faint num">{i + 1}</td>
-              <td>
-                <RunCell id={q.id} run={r} />
-              </td>
-              <td className="mono muted">
-                {rq
-                  ? `${rq.gpus} GPU${rq.gpuMemGB ? ` ≥${rq.gpuMemGB}G` : ""}${rq.gpuReservationGB ? ` · ${rq.gpuReservationGB} GiB shared/card` : ""} · ${rq.cpus} CPU · ${rq.memGB} GB${devices ? ` · ${devices}` : ""}`
-                  : "—"}
-              </td>
-              <td>{q.reason ?? "—"}</td>
-              <td className="r num muted">{r ? duration(queuedFor(r)) : "—"}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <section
+      className="resource-table-scroll"
+      aria-label="Queued resource requests"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users must be able to scroll this resource table
+      tabIndex={0}
+    >
+      <table className="table">
+        <thead>
+          <tr>
+            <th style={{ width: 40 }}>#</th>
+            <th>Run</th>
+            <th>Requested</th>
+            <th>Waiting because</th>
+            <th className="r">Waiting</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((q, i) => {
+            const r = byId.get(q.id);
+            const rq = r?.spec.resources;
+            const devices = r
+              ? [
+                  ...(r.spec.devices?.length ? r.spec.devices : (rq?.devices ?? [])),
+                  ...r.spec.services.flatMap((s) => s.devices ?? []),
+                ]
+                  .map((d) => `${d.count} ${d.class}`)
+                  .join(", ")
+              : "";
+            return (
+              <tr key={q.id}>
+                <td className="faint num">{i + 1}</td>
+                <td>
+                  <RunCell id={q.id} run={r} />
+                </td>
+                <td className="mono muted">
+                  {rq
+                    ? `${rq.gpus} GPU${rq.gpuMemGB ? ` ≥${rq.gpuMemGB}G` : ""}${rq.gpuReservationGB ? ` · ${rq.gpuReservationGB} GiB shared/card` : ""} · ${rq.cpus} CPU · ${rq.memGB} GB${devices ? ` · ${devices}` : ""}`
+                    : "—"}
+                </td>
+                <td>
+                  <div className="queue-explanation">
+                    {r?.queue?.protectedOn && (
+                      <span className="chip">Capacity protected · {r.queue.protectedOn}</span>
+                    )}
+                    <span>{q.reason ?? "—"}</span>
+                    {r?.queue?.blockedBy.map((owner) => (
+                      <Link
+                        key={`${owner.node}/${owner.runId}`}
+                        className="link"
+                        href={runPath(owner.runId)}
+                      >
+                        Waiting for {byId.get(owner.runId)?.spec.name ?? owner.runId} · {owner.node}
+                      </Link>
+                    ))}
+                  </div>
+                </td>
+                <td className="r num muted">{r ? duration(queuedFor(r)) : "—"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </section>
   );
 }
 

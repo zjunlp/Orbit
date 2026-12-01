@@ -2520,3 +2520,13 @@ a.card.phase:hover {
   padding-left: 10px;
   border-left: 1px solid var(--border);
 }
+
+.queue-explanation {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 48ch;
+  min-width: 200px;
+  overflow-wrap: anywhere;
+}

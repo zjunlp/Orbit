@@ -192,6 +192,18 @@ CLI --gpu-reserve、manifest/benchmark 覆盖与 Web 使用同一字段；共享
 （5% 核数，至少 1 核）；刚创建的租约尚未体现在实测中，故不扣除（偏向排队）。内存同时受
 `MemAvailable` 约束。只影响准入，不抢占运行中的 Run。
 
+**排队容量保护**：继续按显式 priority 降序、提交时间及 ID 排序；等待达到 `ORBIT_QUEUE_GRACE_SEC`
+（默认 300 秒，0 为立即保护）的请求，在节点具备认证、放置和主机启动条件、但当前资源不足时，
+使用现有联合分配器推算 Orbit 活动租约清理后的可容纳分配。每节点最多保护一个请求，每请求只保护一个节点；
+如果能在其他节点立即启动，则不留下保护。规划时只减去可归属当前租约的 GPU 进程用量，保留外部/未知占用；
+CPU 沿用外部占用估计，RAM 以租约预算估计可归还容量，均不是未来容量保证。
+后续请求必须在现有租约和受保护分配之外仍可容纳；其他卡、节点及不竞争的剩余容量可以继续使用。
+保护只在本轮调度内以临时分配表示，不写入 lease 表、不启动容器，也不提前释放真实租约。
+实际启动始终重新通过现有遥测和租约准入；清理、取消、恢复仍走原 Run 生命周期。daemon 重启按持久化队列重新推导保护。
+Run 的可选 `queue={protectedOn?, blockedBy:[{node,runId}]}` 记录最近一次排队解释，只有 queued 时有效，
+启动时清除；旧记录不需要迁移。CLI 显示 reason，Web Resources 展示保护节点和等待对象链接。
+这是无抢占的容量保护，不承诺预计开始时间；显式高优先级仍优先，不协调独立 daemon 的队列。
+
 **谁占着 GPU**（`resources/gpu-procs.ts`）：把 `nvidia-smi --query-compute-apps` 的每个 pid 补成
 `Gpu.processes` 的一项 `{ pid, memMiB, user, command, startedAt, container, runId }`：用户取自
 `/proc/<pid>/status` 的 uid 加上 `/etc/passwd`；启动时间 = `/proc/stat` 的 `btime` 加上

@@ -49,6 +49,7 @@ import { newId, nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
 import { allocateRoles, hostProtection } from "../resources/allocate.ts";
 import { gpuCapacity } from "../resources/gpu-capacity.ts";
+import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import { resolveAgentRef } from "../sessions/index.ts";
 import { trajectoryTokens } from "../sessions/tokens.ts";
 import { redactTrajectory, trajectorySummary } from "../sessions/trajectory.ts";
@@ -105,6 +106,8 @@ export interface RunServiceDeps {
    * node; more wait (default `ORBIT_MAX_STARTING` or 4). Heavy environments unpack images and VMs.
    */
   maxStarting?: number;
+  /** Grace before queued requests protect capacity; default 5 minutes. */
+  queueGraceMs?: number;
   /**
    * Command prefix that runs this orbit binary (`node [execArgv] <entry>`); process runs get a
    * `docker` shim calling `<prefix> __docker-shim`. Without it process runs are rejected.
@@ -815,6 +818,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     let starting = this.store
       .listRuns({ states: ["starting"], limit: 10_000 })
       .filter((r) => !r.remote).length;
+    const protections = new Map<string, Lease>();
     for (const q of queued) {
       const reasons: [string, string][] = [];
       const blocked =
@@ -824,13 +828,42 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       // until it is leased, placed or its reason saved.
       const run = this.store.getRun(q.id);
       if (run?.state !== "queued") continue;
+      const decision: NonNullable<Run["queue"]> = { blockedBy: [] };
+      let candidate: Lease | null = null;
+      const mature = Date.now() - Date.parse(run.createdAt) >= this.queueGraceMs;
+      const allocateHere = (node: string, resources: NodeResources, leases: Lease[]) => {
+        let protection = protections.get(node);
+        if (protection && this.store.getRun(protection.runId)?.state !== "queued") {
+          protections.delete(node);
+          protection = undefined;
+        }
+        const roles = roleRequests(run.spec);
+        const actual = allocateRoles(roles, resources, leases);
+        if (protection) {
+          if (!actual.ok) return actual;
+          const guarded = allocateRoles(roles, resources, [...leases, protection]);
+          if (!guarded.ok) {
+            decision.blockedBy.push({ node, runId: protection.runId });
+            return {
+              ok: false as const,
+              reason: `waiting for queued run ${protection.runId}; its needed capacity is protected`,
+            };
+          }
+          return guarded;
+        }
+        if (!actual.ok && mature && !candidate) {
+          candidate = queueReservation(run.id, roles, resources, leases);
+          if (candidate) candidate.node = node;
+        }
+        return actual;
+      };
       const localHostNet = Boolean(
         run.spec.auth && this.deps.auth?.get(run.spec.auth)?.profile.hostNetwork,
       );
       const localErr = blocked ?? (localHostNet ? preflight.hostNetworkError(run.spec) : null);
       if (localErr) reasons.push([this.node, localErr]);
       else {
-        const a = allocateRoles(roleRequests(run.spec), res, this.store.activeLeases());
+        const a = allocateHere(this.node, res, this.store.activeLeases());
         if (a.ok) {
           if (localHostNet) run.spec.hostNetwork = true;
           this.leaseLocal(run, a.roles);
@@ -850,26 +883,38 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
           reasons.push([n.name, why]);
           continue;
         }
-        const a = allocateRoles(
-          roleRequests(run.spec),
-          n.resources as NodeResources,
-          nodeLeases(n, mirrors),
-        );
+        const a = allocateHere(n.name, n.resources as NodeResources, nodeLeases(n, mirrors));
         if (!a.ok) {
           reasons.push([n.name, a.reason]);
           continue;
         }
+        delete run.queue;
         mirrors.push(this.placeRemote(run, n.name, a.roles));
         placed = true;
         break;
       }
       if (placed) continue;
-      const reason = joinReasons(reasons);
-      if (run.reason !== reason) {
+      let reason = joinReasons(reasons);
+      const claim = candidate as Lease | null;
+      if (claim) {
+        protections.set(claim.node, claim);
+        decision.protectedOn = claim.node;
+        reason += `; capacity protected on ${claim.node} while active leases clear`;
+      }
+      const nextQueue = decision.protectedOn || decision.blockedBy.length ? decision : undefined;
+      if (run.reason !== reason || JSON.stringify(run.queue) !== JSON.stringify(nextQueue)) {
         run.reason = reason;
+        run.queue = nextQueue;
         this.save(run);
       }
     }
+  }
+
+  private get queueGraceMs(): number {
+    if (this.deps.queueGraceMs !== undefined) return Math.max(0, this.deps.queueGraceMs);
+    const raw = process.env.ORBIT_QUEUE_GRACE_SEC;
+    const seconds = raw?.trim() ? Number(raw) : Number.NaN;
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : QUEUE_GRACE_MS;
   }
 
   private get maxStarting(): number {
@@ -895,6 +940,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       createdAt: nowIso(),
       releasedAt: null,
     };
+    delete run.queue;
     run.lease = lease;
     run.state = "starting";
     run.reason = null;

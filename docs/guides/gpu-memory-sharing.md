@@ -71,3 +71,25 @@ is shown explicitly. Historical multi-card totals remain unknown per card; they 
 by the card count. Whole-Run measurements that include GPU services are displayed but do not produce
 main-role GPU advice because per-role peaks are unavailable. Host RAM OOM evidence does not prove
 a CUDA memory shortage.
+
+## Waiting for larger experiments
+
+Small requests can use available capacity while larger ones wait. After a request has waited
+five minutes, Orbit protects its required capacity on one eligible node if it could fit after
+current Orbit leases finish and are cleaned up. Later requests can still use other nodes, other
+cards, or enough remaining capacity to coexist with the protected request. The same protection
+applies to CPU, RAM and exclusive devices, including multi-role requests.
+
+**Resources → Queue** shows **Capacity protected** with the node name. A request delayed by this
+protection links to the waiting experiment. `orbit resources` and `orbit show <run>` also include
+the scheduling reason. A protection is a scheduling decision, not a container or active lease;
+cancellation removes it and daemon restart derives it from the retained queue. Existing leases
+remain held until cleanup is confirmed.
+
+Set `ORBIT_QUEUE_GRACE_SEC` in the daemon's environment to change the waiting period; use `0`
+for immediate protection. Apply it when starting or restarting the daemon. Invalid or negative
+values use the five-minute default. The period counts from submission, and explicit higher
+priority still takes precedence. Orbit does not predict when running jobs or cleanup will finish.
+Unattributed GPU use remains external, and unknown capacity is not assumed to become free.
+CPU/RAM recovery estimates use existing lease budgets; actual admission always checks current
+resources. Independent daemons and unrelated external submissions are outside this queue policy.

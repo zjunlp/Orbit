@@ -35,6 +35,27 @@ const runs = ["a", "b"].map((suffix) => {
     },
   });
 });
+const waiting = ["protected-head", "waiting-small"].map((id, i) => {
+  const base = conversationRun(id);
+  return Run.parse({
+    ...base,
+    state: "queued",
+    startedAt: null,
+    endedAt: null,
+    cleanup: "pending",
+    spec: {
+      ...base.spec,
+      name: i ? "Small queued experiment" : "Large queued experiment",
+      resources: { cpus: 1, memGB: 1, gpus: 1, gpuReservationGB: i ? 2 : 18 },
+    },
+    reason: i
+      ? "waiting for queued run protected-head; its needed capacity is protected"
+      : "waiting for shared GPU memory; capacity protected on synthetic while active leases clear",
+    queue: i
+      ? { blockedBy: [{ node: "synthetic", runId: "protected-head" }] }
+      : { protectedOn: "synthetic", blockedBy: [] },
+  });
+});
 const leases = runs.map((run) =>
   Lease.parse({
     id: `lease-${run.id}`,
@@ -113,7 +134,14 @@ await page.route("**/api/v1/**", async (route) => {
     return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
   if (path.endsWith("/health")) return route.fulfill({ json: { ok: true } });
   if (path === "/api/v1/ledger")
-    return route.fulfill({ json: { resources, leases, queued: [], nodes: [] } });
+    return route.fulfill({
+      json: {
+        resources,
+        leases,
+        queued: waiting.map((run) => ({ runId: run.id, reason: run.reason })),
+        nodes: [],
+      },
+    });
   if (path === "/api/v1/runs/check") {
     preflights.push(route.request().postDataJSON());
     return route.fulfill({
@@ -122,7 +150,7 @@ await page.route("**/api/v1/**", async (route) => {
   }
   if (path === "/api/v1/runs") {
     if (route.request().method() === "POST") writes++;
-    else return route.fulfill({ json: { runs, next: null } });
+    else return route.fulfill({ json: { runs: [...runs, ...waiting], next: null } });
   }
   if (path.startsWith("/api/v1/runs/submissions/")) return route.fulfill({ json: { run: null } });
   if (path === "/api/v1/auth") return route.fulfill({ json: { profiles: [] } });
@@ -158,6 +186,29 @@ try {
     await page.screenshot({ path: join(output, `resources-mobile-${theme}.png`), fullPage: true });
   }
   checks.push("Shared GPU capacity and all holders fit mobile layouts in both themes");
+  const queue = page.getByRole("region", { name: "Queued resource requests", exact: true });
+  await queue.getByText("Capacity protected · synthetic", { exact: true }).waitFor();
+  assert.equal(
+    await queue
+      .getByRole("link", { name: "Waiting for Large queued experiment · synthetic", exact: true })
+      .getAttribute("href"),
+    "/runs/protected-head",
+  );
+  await queue.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => {
+    const region = document.querySelector('[aria-label="Queued resource requests"]');
+    return region && region.scrollLeft > 0;
+  });
+  assert(
+    await page
+      .locator(".page")
+      .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+  );
+  await page.screenshot({ path: join(output, "queue-mobile.png") });
+  checks.push(
+    "Queued requests show protection and the owning Run link; the mobile table scrolls by keyboard without widening the page",
+  );
   await page.goto(`http://127.0.0.1:${address.port}/evolution?tab=environments`);
   await page.getByRole("button", { name: "New environment", exact: true }).click();
   await page.getByText("Resources and networking", { exact: true }).click();

@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-queue-capacity-protection.md) Protect capacity for long-waiting experiments and explain queue decisions
+
 - [20261202](20261202-gpu-usage-feedback.md) Measure per-card GPU peaks and review resource sizing in Web
 
 - [20261202](20261202-gpu-memory-scheduling.md) Share GPU capacity through per-card memory reservations and live usage

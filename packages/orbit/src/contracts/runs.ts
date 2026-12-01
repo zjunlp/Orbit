@@ -924,6 +924,13 @@ export const Run = z.object({
   state: RunState,
   /** Why the run is queued or how it ended, in one line. */
   reason: z.string().nullable(),
+  /** Last scheduling decision; only meaningful while queued. Claims are not active leases. */
+  queue: z
+    .object({
+      protectedOn: z.string().optional(),
+      blockedBy: z.array(z.object({ node: z.string(), runId: z.string() })),
+    })
+    .optional(),
   exitCode: z.number().int().nullable(),
   node: z.string(),
   /** Image name or tag the run used (`spec.image`, or the tag built from its Dockerfile). */
