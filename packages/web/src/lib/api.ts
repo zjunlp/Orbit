@@ -30,6 +30,7 @@ import type {
   BenchSplitResult,
   BenchSubmissionLookup,
   BenchTaskList,
+  BenchUsage,
   CalibrationRequestInput,
   DoctorReport,
   EnvironmentByKind,
@@ -333,6 +334,8 @@ export const api = {
     req<BenchJob>("/bench/calibrations", { method: "POST", body: JSON.stringify(body) }),
   benchJob: (id: string, signal?: AbortSignal) =>
     req<BenchJobDetail>(`/bench/jobs/${enc(id)}`, { signal }),
+  benchUsage: (ids: string[], signal?: AbortSignal) =>
+    req<BenchUsage>(`/bench/usage?jobs=${ids.map(enc).join(",")}`, { signal }),
   benchReports: (id: string) =>
     req<{ reports: BenchReport[] }>(`/bench/jobs/${enc(id)}/reports`).then((r) => r.reports),
   benchTransfer: (query: TransferQuery = {}, signal?: AbortSignal) => {

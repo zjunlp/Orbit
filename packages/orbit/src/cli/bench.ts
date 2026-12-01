@@ -267,14 +267,16 @@ function formatJob(d: BenchJobDetail): string {
 
 const gb = (v: number | null | undefined) => (v == null ? "-" : String(v));
 
-function formatUsageTable(u: BenchUsage): string {
+export function formatUsageTable(u: BenchUsage): string {
   if (u.rows.length === 0) return "no finished solve runs";
   const rows = [
     [
       "TASK",
       "RUNS",
       "MEM GB peak/req",
-      "GPU GB peak/req",
+      "GPU GiB total/card",
+      "GPU GiB reserve/min",
+      "GPU RUNS",
       "CPU peak/req",
       "MIN max/limit",
       "TOKENS",
@@ -288,7 +290,9 @@ function formatUsageTable(u: BenchUsage): string {
       r.task,
       String(r.runs),
       `${gb(r.peakMemGB)}/${gb(q.memGB)}`,
-      q.gpus ? `${gb(r.peakGpuMemGB)}/${gb(q.gpuMemGB)}` : "-",
+      `${gb(r.peakGpuMemGB)}/${gb(r.peakGpuMemPerCardGB)}`,
+      q.gpus ? `${gb(q.gpuReservationGB)}/${gb(q.gpuMemGB)}` : "-",
+      r.gpuMeasuredRuns === undefined ? "-" : `${r.gpuMeasuredRuns}/${r.runs}`,
       `${gb(r.peakCpus)}/${gb(q.cpus)}`,
       `${gb(r.maxMinutes)}/${gb(q.timeoutMin)}`,
       formatTokenUsage(r.tokenUsage),
@@ -310,7 +314,7 @@ export function suggestFragment(u: BenchUsage): { tasks: Record<string, object> 
       ...r.suggest,
       evidence:
         `orbit bench usage ${u.jobs.join(" ")}: ${r.runs} run(s), peak memory ${gb(r.peakMemGB)} GB, ` +
-        `peak GPU memory ${gb(r.peakGpuMemGB)} GB, peak CPU ${gb(r.peakCpus)}, longest ${gb(r.maxMinutes)} min` +
+        `peak GPU total ${gb(r.peakGpuMemGB)} GiB, per-card peak ${gb(r.peakGpuMemPerCardGB)} GiB, peak CPU ${gb(r.peakCpus)}, longest ${gb(r.maxMinutes)} min` +
         (r.notes.length ? `; ${r.notes.join("; ")}` : ""),
     };
   }

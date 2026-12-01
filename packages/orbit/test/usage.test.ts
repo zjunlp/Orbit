@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   cgroupOf,
+  gpuMemory,
   parseGpuApps,
   parseKeyed,
   readCgroup,
@@ -19,6 +20,12 @@ const put = (file: string, text: string) => {
   writeFileSync(file, text);
 };
 const GIB = 1024 ** 3;
+
+const validApps = (csv: string) => {
+  const result = parseGpuApps(csv);
+  if (!result) throw new Error("Invalid synthetic GPU telemetry");
+  return result;
+};
 
 /** A container cgroup with memory, CPU and OOM counters. */
 function cgroup(name: string, cur: number, peak: number, usec: number, kills = 0, pids = "7\n") {
@@ -70,12 +77,10 @@ describe("usage sampling", () => {
       cpuTicks: 70,
       pids: [100, 101],
     });
-    expect(parseGpuApps("7, 1320\n8, 100\n7, 10\nbad\n")).toEqual(
-      new Map([
-        [7, 1330],
-        [8, 100],
-      ]),
-    );
+    expect(gpuMemory(validApps("7, GPU-a, 1320\n8, GPU-a, 100\n7, GPU-b, 10\n"), [7, 8])).toEqual({
+      total: 1430 / 1024,
+      perCard: 1420 / 1024,
+    });
   });
 
   it("keeps peaks, CPU rate from deltas and OOM kills without double counting", async () => {
@@ -104,5 +109,50 @@ describe("usage sampling", () => {
     const again = new UsageMeter(m.usage);
     await again.sample(t, 10_000);
     expect(again.usage).toMatchObject({ oomKills: 1, samples: 2, peakMemGB: 6 });
+  });
+});
+
+describe("per-card GPU measurement", () => {
+  it("sums unique Run processes on each card and excludes unrelated processes", () => {
+    const apps = validApps("7, GPU-a, 4096\n7, GPU-b, 6144\n8, GPU-a, 3072\n9, GPU-a, 9999\n");
+    expect(gpuMemory(apps, [7, 8, 7])).toEqual({ total: 13, perCard: 7 });
+    expect(gpuMemory(apps, [])).toBeNull();
+    expect(gpuMemory(validApps(""), [7])).toEqual({ total: 0, perCard: 0 });
+  });
+
+  it("keeps unknown telemetry distinct from zero and rejects malformed/duplicate rows", () => {
+    for (const memory of ["[N/A]", "", "Infinity", "-1"]) {
+      const apps = validApps(`7, GPU-a, ${memory}\n8, GPU-b, 1024`);
+      expect(gpuMemory(apps, [7, 8])).toBeNull();
+      expect(gpuMemory(apps, [8])).toEqual({ total: 1, perCard: 1 });
+    }
+    for (const csv of [
+      "bad",
+      "0, GPU-a, 10",
+      "7, unknown, 10",
+      "7, GPU-a, 10, extra",
+      "7, GPU-a, 10\n7, GPU-a, 20",
+    ])
+      expect(parseGpuApps(csv)).toBeNull();
+  });
+
+  it("retains independent total/card peaks through restart and failed reads", async () => {
+    const d = cgroup("gpu", GIB, GIB, 0, 0, "7\n8\n");
+    let csv = "7, GPU-a, 4096\n7, GPU-b, 5120\n8, GPU-a, 3072";
+    const read = async () => parseGpuApps(csv);
+    const t = { cgroups: [d], group: null, gpus: true };
+    const meter = new UsageMeter(null, read);
+    await meter.sample(t, 0);
+    expect(meter.usage).toMatchObject({ peakGpuMemGB: 12, peakGpuMemPerCardGB: 7 });
+    csv = "7, GPU-b, 8192";
+    await meter.sample(t, 2000);
+    expect(meter.usage).toMatchObject({ peakGpuMemGB: 12, peakGpuMemPerCardGB: 8 });
+    const restored = new UsageMeter(meter.usage, read);
+    csv = "7, GPU-b, [N/A]";
+    await restored.sample(t, 4000);
+    expect(restored.usage).toMatchObject({ peakGpuMemGB: 12, peakGpuMemPerCardGB: 8 });
+    const unknown = new UsageMeter(null, read);
+    await unknown.sample(t, 4000);
+    expect(unknown.usage).toMatchObject({ peakGpuMemGB: null, peakGpuMemPerCardGB: null });
   });
 });

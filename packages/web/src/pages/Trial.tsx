@@ -633,7 +633,8 @@ function PhaseCard(props: { label: string; run: Run | undefined; id: string | nu
           <>
             {" "}
             · peak {u.peakMemGB} GB RAM
-            {u.peakGpuMemGB !== null ? ` · ${u.peakGpuMemGB} GB GPU` : ""}
+            {u.peakGpuMemGB !== null ? ` · ${u.peakGpuMemGB} GiB GPU total` : ""}
+            {u.peakGpuMemPerCardGB != null && ` · ${u.peakGpuMemPerCardGB} GiB busiest card`}
             {u.oomKilled ? " · out of memory" : ""}
           </>
         )}

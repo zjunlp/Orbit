@@ -18,6 +18,7 @@
     "test:browser:warm-logs": "node test/browser/warm-logs.ts",
     "test:browser:task-files": "node test/browser/task-files.ts",
     "test:browser:artifacts": "node test/browser/artifacts.ts",
+    "test:browser:resource-usage": "node test/browser/resource-usage.ts",
     "test:browser:gpu-memory": "node test/browser/gpu-memory.ts",
     "test:browser:scenario-review": "node test/browser/scenario-review.ts",
     "test:browser:scenarios": "node test/browser/scenarios.ts",

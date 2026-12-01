@@ -93,25 +93,54 @@ export function readProcessGroup(pgid: number, since: number, proc = "/proc"): P
   return { rssBytes, cpuTicks, pids };
 }
 
-/** `nvidia-smi --query-compute-apps=pid,used_memory` → MiB per pid. */
-export function parseGpuApps(csv: string): Map<number, number> {
-  const out = new Map<number, number>();
+export type GpuApps = Map<number, Map<string, number | null>>;
+
+/** Unknown memory remains unknown; malformed rows invalidate the reading. */
+export function parseGpuApps(csv: string): GpuApps | null {
+  const out: GpuApps = new Map();
   for (const line of csv.split("\n")) {
-    const [pid, mem] = line.split(",").map((s) => Number(s.trim()));
-    if (pid && Number.isFinite(mem)) out.set(pid, (out.get(pid) ?? 0) + (mem as number));
+    if (!line.trim()) continue;
+    const fields = line.split(",").map((s) => s.trim());
+    const [rawPid, uuid, rawMem] = fields;
+    const pid = Number(rawPid);
+    if (fields.length !== 3 || !Number.isSafeInteger(pid) || pid <= 0 || !uuid?.startsWith("GPU-"))
+      return null;
+    const mem = rawMem ? Number(rawMem) : Number.NaN;
+    const cards = out.get(pid) ?? new Map<string, number | null>();
+    if (cards.has(uuid)) return null;
+    cards.set(uuid, Number.isFinite(mem) && mem >= 0 ? mem : null);
+    out.set(pid, cards);
   }
   return out;
 }
 
-let gpuCache: { at: number; apps: Promise<Map<number, number> | null> } | null = null;
+/** Sum our unique processes on each card before taking the busiest card. */
+export function gpuMemory(
+  apps: GpuApps,
+  pids: number[],
+): { total: number; perCard: number } | null {
+  if (pids.length === 0) return null;
+  const cards = new Map<string, number>();
+  for (const pid of new Set(pids)) {
+    for (const [uuid, mem] of apps.get(pid) ?? []) {
+      if (mem === null) return null;
+      cards.set(uuid, (cards.get(uuid) ?? 0) + mem);
+    }
+  }
+  return {
+    total: [...cards.values()].reduce((a, b) => a + b, 0) / 1024,
+    perCard: Math.max(0, ...cards.values()) / 1024,
+  };
+}
 
-/** GPU memory per host pid, shared by all samplers for two seconds; null without nvidia-smi. */
-function gpuApps(): Promise<Map<number, number> | null> {
+let gpuCache: { at: number; apps: Promise<GpuApps | null> } | null = null;
+
+function gpuApps(): Promise<GpuApps | null> {
   if (!gpuCache || Date.now() - gpuCache.at > 2000)
     gpuCache = {
       at: Date.now(),
       apps: exec("nvidia-smi", [
-        "--query-compute-apps=pid,used_memory",
+        "--query-compute-apps=pid,gpu_uuid,used_memory",
         "--format=csv,noheader,nounits",
       ]).then((r) => (r.code === 0 ? parseGpuApps(r.stdout) : null)),
     };
@@ -136,7 +165,10 @@ export class UsageMeter {
   private cpuSum = 0;
   private readonly oomSeen = new Map<string, number>();
 
-  constructor(prev: RunUsage | null) {
+  private readonly readGpuApps: () => Promise<GpuApps | null>;
+
+  constructor(prev: RunUsage | null, readGpuApps = gpuApps) {
+    this.readGpuApps = readGpuApps;
     this.usage = prev
       ? { ...prev }
       : {
@@ -145,6 +177,7 @@ export class UsageMeter {
           peakCpus: 0,
           meanCpus: 0,
           peakGpuMemGB: null,
+          peakGpuMemPerCardGB: null,
           oomKills: 0,
           oomKilled: false,
         };
@@ -193,10 +226,11 @@ export class UsageMeter {
     }
     this.last = { at: now, cpu: cpuSec };
     if (t.gpus) {
-      const apps = await gpuApps();
-      if (apps) {
-        const mib = pids.reduce((s, p) => s + (apps.get(p) ?? 0), 0);
-        u.peakGpuMemGB = round3(Math.max(u.peakGpuMemGB ?? 0, mib / 1024));
+      const apps = await this.readGpuApps();
+      const memory = apps ? gpuMemory(apps, pids) : null;
+      if (memory) {
+        u.peakGpuMemGB = round3(Math.max(u.peakGpuMemGB ?? 0, memory.total));
+        u.peakGpuMemPerCardGB = round3(Math.max(u.peakGpuMemPerCardGB ?? 0, memory.perCard));
       }
     }
   }

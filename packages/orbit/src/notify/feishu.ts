@@ -181,7 +181,7 @@ export function runCard(run: Run, metrics: Metrics | null, logTail = ""): Card {
       `**${r.gpus ? `${r.gpus} GPU` : "no GPU"}**\n${r.cpus} cpus · ${r.memGB} GB`,
       `**${u ? `${num(u.peakMemGB)} GB` : "—"}**\npeak memory`,
       r.gpus
-        ? `**${u?.peakGpuMemGB != null ? `${num(u.peakGpuMemGB)} GB` : "—"}**\npeak GPU memory`
+        ? `**${u?.peakGpuMemGB != null ? `${num(u.peakGpuMemGB)} GiB` : "—"}**\npeak total GPU memory`
         : `**${u ? num(u.peakCpus) : "—"}**\npeak cpus`,
     ]),
   ];

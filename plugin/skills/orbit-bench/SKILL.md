@@ -151,7 +151,9 @@ adapter asks for, so the adapter can keep simple defaults.
 ```
 
 - Fields: `cpus`, `memGB` (also the hard memory limit), `gpus`, `gpuMemGB` (minimum GPU memory
-  size), `timeoutMin`; `evidence`, `confidence`, `note` are for people. Unknown fields are errors.
+  size), `gpuReservationGB` (explicit shared peak in GiB per card), `timeoutMin`; `evidence`,
+  `confidence`, `note` are for people. Unknown fields are errors. Omit the reservation to keep
+  exclusive allocation; it is not a driver memory limit.
 - List only tasks that differ from `default`, and only the fields that differ.
 - `gpus: 1` only when the task really trains or infers on a GPU and would not finish on CPU;
   importing torch is not evidence. Memory: generous (too little kills the run); CPU: modest (too
@@ -183,6 +185,12 @@ Every run records peak memory, CPU and GPU memory. After jobs with real Agent me
 orbit bench usage <job>...            # peak vs request per task, suggestions, notes
 orbit bench usage <job>... --suggest  # suggested changes as a resources-file fragment
 ```
+
+Use the busiest-card peak when sizing a per-card reservation, not the sum across GPUs or that
+sum divided by the card count. The CLI and Evaluation's Resource usage view distinguish these
+measurements and show missing per-card evidence. GPU advice only raises an existing reservation
+or minimum card size; it never enables sharing or lowers a reservation. Peaks include services,
+so GPU service runs need role-specific inspection before changing the main budget.
 
 Suggestions are never applied automatically. Merge them into the resources file yourself when the
 user agrees, keep the `evidence`, and decide GPU needs from the task (a run that did not use its GPU

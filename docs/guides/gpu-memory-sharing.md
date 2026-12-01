@@ -52,3 +52,22 @@ An older worker without the sharing capability cannot accept shared requests. Mi
 memory telemetry prevents shared placement. Reservations coordinate runs within the existing
 single-daemon ledger; independently managed external work is observed through its actual memory
 use. This is not a cross-user reservation service.
+
+After experiments, use `orbit show <run>` for the total GPU peak and the busiest-card peak.
+The sampler sums a Run's processes on each card, then records the largest card separately from
+its multi-card total. Services are included. These are sampled peaks, so retain room for short
+spikes and different inputs.
+
+For benchmark jobs, use `orbit bench usage <job>...` or open **Evaluations → a job → Resource usage**.
+The Web view loads on demand, supports task search and paging, preserves loaded measurements when
+a refresh fails, and offers the exact CLI sizing command. `--suggest` prints a resource-file
+fragment; neither interface applies changes. Review the recommendation before editing the file
+and creating another evaluation.
+
+GPU advice uses the busiest-card peak plus 20% margin, rounded up to an existing memory step.
+It raises an already declared shared reservation or physical card-size minimum when needed;
+it never enables sharing or lowers a reservation from quiet samples. Per-card evidence coverage
+is shown explicitly. Historical multi-card totals remain unknown per card; they are not divided
+by the card count. Whole-Run measurements that include GPU services are displayed but do not produce
+main-role GPU advice because per-role peaks are unavailable. Host RAM OOM evidence does not prove
+a CUDA memory shortage.

@@ -198,7 +198,7 @@ CLI --gpu-reserve、manifest/benchmark 覆盖与 Web 使用同一字段；共享
 `/proc/<pid>/stat` 第 22 字段的时钟节拍（`getconf CLK_TCK`）；命令只记进程名和它跑的脚本或模块
 （`python -m vllm...`），**不记参数**（可能含 key）；容器名与 `orbit.run` 来自一次缓存的
 `docker ps`（5 s）。读不到的字段（别的 PID namespace、进程已退出、无权限）为 null，界面显示
-unknown。纯粹用于展示：准入只看显存占用。
+unknown。进程身份用于共享预留的实测归属；缺失身份保守计入外部占用，不推断为空闲。
 
 **RunSpec**：
 ```
@@ -340,7 +340,10 @@ daemon 重启时仅对仍在运行的任务重新计时。bench 的超时 issue 
 **实测用量**（`Run.usage`，`runs/usage.ts`）：执行节点每 5 s 采样一次运行中的 Run：docker Run 读容器的
 cgroup v2（`memory.peak`/`memory.current`、`cpu.stat`、`memory.events` 的 `oom_kill`）；process Run 读其进程组
 的 `/proc` RSS 与 CPU 时间，加上带 `orbit.parent` 标签的子容器的 cgroup；租到 GPU 时按这些进程的 host pid 匹配
-`nvidia-smi --query-compute-apps` 的显存。记录 `{ samples, peakMemGB, peakCpus, meanCpus, peakGpuMemGB, oomKills,
+`nvidia-smi --query-compute-apps` 的显存（pid + GPU UUID + used_memory）。同一 pid 去重，先按卡合计进程显存；
+`peakGpuMemGB` 保持所有卡合计峰值，新增可选 `peakGpuMemPerCardGB` 记录最忙卡峰值，两者分别累计并跨重启保留。
+统计包含服务容器；无法读取自身进程显存或进程列表时不记为零。旧多卡合计记录不能推断单卡峰值。
+记录 `{ samples, peakMemGB, peakCpus, meanCpus, peakGpuMemGB, peakGpuMemPerCardGB?, oomKills,
 oomKilled }`，运行中写库（不发变更事件），终态前再采一次并写一条 `usage` 事件；daemon 重启后接着累计（OOM 计数
 不重复）。`oomKilled` = 容器被标记 OOMKilled 且非 0 退出（reason 为 `out of memory (limit N GB)`）；`oomKills` 记容器
 内被杀的进程（Run 可能照常结束）。从未读到进程的极短 Run 不记 usage。远端 Run 的 usage 随镜像同步。
@@ -818,7 +821,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   verify 不能请求 Agent 或声明 `after` 阶段。显式 `passEnv` 在对应阶段优先于 adapter 的同名环境默认值，避免 Harbor 模板空值遮住凭据；变量值仍不入记录。Orbit 再加上 benchmark `env`（两个 Run）、`passEnv` 与 `priority = 1`（verify），
   `snapshot = false`，最后按 RunSpec 校验。
 - **任务资源文件**（`contracts.BenchResources`，`bench/resources.ts`）：`orbit bench add --resources <file>` 登记一个
-  JSON：`{ version: 1, default, tasks: { <task>: { cpus?, memGB?, gpus?, gpuMemGB?, timeoutMin?, evidence?, confidence?,
+  JSON：`{ version: 1, default, tasks: { <task>: { cpus?, memGB?, gpus?, gpuMemGB?, gpuReservationGB?, timeoutMin?, evidence?, confidence?,
   note? } } }`，未知字段报错，`evidence` 等只给人看。只覆盖 solve Run：任务条目 > `default` > 适配器给的值，
   `orbit bench run --timeout` 仍优先于 `timeoutMin`。在调用适配器前按 CLI > 任务条目 > `default` 解析 solve 时限，
   通过 `trial.timeoutMin` 传入，返回的 solve spec 也使用该值；都未设置时保留适配器默认值。verify 时限不受此覆盖。
@@ -826,9 +829,13 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   把每个任务解析后的值存入 `BenchJob.resources`，之后改文件不影响已提交的 job。文件由人（或其 Agent）维护，
   Orbit 从不写它。
 - **用量建议**：`orbit bench usage <job>...`（`GET /bench/usage?jobs=`）汇总 Agent 方法 solve Run 的实测峰值（oracle /
-  empty 不计），与当时的申请对比并给出建议：内存与显存 = 峰值 × 1.2 向上取到档位（2…256 GB），OOM 后至少升一档，
-  至少两次运行且有一半余量才建议调低；CPU 取峰值档位；超时 = 最长耗时 × 1.5 取整小时，超时过则至少 ×1.5；
-  GPU 数量从不建议（是否需要 GPU 是对任务的判断）。`--suggest` 输出资源文件片段（带 evidence），只打印不写回。
+  empty 不计），与当时的申请对比并给出建议：RAM = 峰值 × 1.2 向上取到档位（2…256 GiB），主机 OOM 后至少升一档，
+  至少两次运行且有一半余量才建议调低；CPU 取峰值档位；超时 = 最长耗时 × 1.5 取整小时，超时过则至少 ×1.5。
+  GPU 物理卡门槛和已显式声明的共享预留，只按单卡峰值 × 1.2 向上取档提高，不建议降低或自动启用共享；GPU 数量从不建议。
+  旧单卡且没有 GPU 服务的合计可作单卡证据，旧多卡不平均分摊；`gpuMeasuredRuns` 显示单卡证据覆盖。
+  存在 GPU 服务时，整次 Run 显存不能归为主角色需求，只展示并注明缺少角色级建议；未知记录保持未知。
+  `--suggest` 输出资源文件片段（带 evidence），只打印不写回。Web Evaluation 的 Resource usage 按需读取同一 API，
+  搜索分页查看、明确合计/单卡/预留/物理门槛，失败可重试且保留已载数据，复制同一 CLI 建议命令。
 - 提交 job 与 daemon 重启后恢复 trial 都在后台依次推进（每次调用是一个进程），不阻塞 API 与 daemon 启动。
 
 内置适配器：

@@ -866,6 +866,8 @@ export const RunUsage = z.object({
   meanCpus: z.number(),
   /** Peak GPU memory summed over the leased GPUs (null without GPUs or nvidia-smi). */
   peakGpuMemGB: z.number().nullable(),
+  /** Largest measured card total for this Run, including services; absent in old records. */
+  peakGpuMemPerCardGB: z.number().nonnegative().nullable().optional(),
   /** Processes the kernel killed for memory inside the run (the run may have continued). */
   oomKills: z.number().int().default(0),
   /** The run itself ended because it ran out of memory. */

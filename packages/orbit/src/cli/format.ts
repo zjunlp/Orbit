@@ -271,7 +271,8 @@ export function formatUsage(r: Run): string {
     `memory ${u.peakMemGB}/${res.memGB} GB peak`,
     `CPU ${u.peakCpus} peak ${u.meanCpus} mean/${res.cpus}`,
   ];
-  if (u.peakGpuMemGB !== null) parts.push(`GPU memory ${u.peakGpuMemGB} GB peak`);
+  if (u.peakGpuMemGB !== null) parts.push(`GPU memory ${u.peakGpuMemGB} GiB total peak`);
+  if (u.peakGpuMemPerCardGB != null) parts.push(`${u.peakGpuMemPerCardGB} GiB busiest-card peak`);
   if (u.oomKilled) parts.push("OUT OF MEMORY");
   else if (u.oomKills) parts.push(`${u.oomKills} killed for memory`);
   return parts.join(", ");

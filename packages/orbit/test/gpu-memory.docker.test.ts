@@ -133,11 +133,15 @@ describe.runIf(process.env.ORBIT_GPU_SHARE_E2E === "1")("real shared GPU memory 
         lease: { state: "active", roles: [{ gpuReservationGB: 2 }] },
       });
     }
-    for (const id of runs)
-      expect(await ended(id)).toMatchObject({
+    for (const id of runs) {
+      const finished = await ended(id);
+      expect(finished).toMatchObject({
         state: "succeeded",
         cleanup: "done",
         lease: { state: "released" },
       });
+      expect(finished.usage?.peakGpuMemPerCardGB).toBeGreaterThan(0);
+      expect(finished.usage?.peakGpuMemGB).toBe(finished.usage?.peakGpuMemPerCardGB);
+    }
   }, 60_000);
 });

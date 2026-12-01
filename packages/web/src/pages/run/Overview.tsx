@@ -327,7 +327,10 @@ function Spec({ run }: { run: Run }) {
               <dd>
                 {run.usage.peakMemGB} GB RAM peak · CPU {run.usage.peakCpus} peak /{" "}
                 {run.usage.meanCpus} mean
-                {run.usage.peakGpuMemGB !== null && ` · ${run.usage.peakGpuMemGB} GB GPU peak`}
+                {run.usage.peakGpuMemGB !== null &&
+                  ` · ${run.usage.peakGpuMemGB} GiB GPU total peak`}
+                {run.usage.peakGpuMemPerCardGB != null &&
+                  ` · ${run.usage.peakGpuMemPerCardGB} GiB busiest card`}
                 {run.usage.oomKilled ? (
                   <span className="chip bad"> out of memory</span>
                 ) : run.usage.oomKills ? (

@@ -1,0 +1,176 @@
+// Real Chromium; synthetic API/Run records with production advice. No GPU/Docker/model.
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+import { createServer } from "vite";
+import { usageRow } from "../../../orbit/src/bench/resources.ts";
+import { Run } from "../../../orbit/src/contracts/index.ts";
+import { fixture } from "../../../orbit/test/fixtures/gate.ts";
+import { conversationRun } from "../fixtures/conversation.ts";
+
+const output = await mkdtemp(join(tmpdir(), "orbit-resource-usage-browser-"));
+const checks: string[] = [];
+const errors: string[] = [];
+const unexpected: string[] = [];
+let requests = 0;
+let fail = true;
+const source = fixture(2).target.a;
+const requested = { gpus: 2, cpus: 1, memGB: 2, gpuMemGB: 8, gpuReservationGB: 4 };
+const rows = Array.from({ length: 8 }, (_, i) => {
+  const base = conversationRun(`usage-${i}`);
+  const run = Run.parse({
+    ...base,
+    spec: { ...base.spec, resources: requested },
+    usage: {
+      samples: 3,
+      peakMemGB: 1,
+      peakCpus: 1,
+      meanCpus: 1,
+      peakGpuMemGB: 12,
+      ...(i === 7 ? {} : { peakGpuMemPerCardGB: 6 }),
+    },
+  });
+  return usageRow(i === 7 ? "last-unmeasured-card" : `task-${i + 1}`, requested, [run]);
+});
+const server = await createServer({
+  root: fileURLToPath(new URL("../..", import.meta.url)),
+  logLevel: "error",
+  server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
+});
+await server.listen();
+const address = server.httpServer?.address();
+assert(address && typeof address === "object");
+const browser = await chromium.launch({
+  ...(process.env.ORBIT_CHROMIUM_PATH ? { executablePath: process.env.ORBIT_CHROMIUM_PATH } : {}),
+  args: ["--no-sandbox"],
+});
+const context = await browser.newContext({
+  viewport: { width: 1280, height: 1000 },
+  permissions: ["clipboard-read", "clipboard-write"],
+});
+const page = await context.newPage();
+page.setDefaultTimeout(15000);
+page.on("pageerror", (error) => errors.push(error.message));
+await page.route("**/api/v1/**", async (route) => {
+  const url = new URL(route.request().url());
+  const path = url.pathname;
+  if (route.request().method() !== "GET") {
+    unexpected.push(`${route.request().method()} ${path}`);
+    return route.fulfill({ status: 400, json: { error: "Unexpected mutation" } });
+  }
+  if (path === "/api/v1/stream")
+    return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
+  if (path.endsWith("/health")) return route.fulfill({ json: { ok: true } });
+  if (path === "/api/v1/runs") return route.fulfill({ json: { runs: [], next: null } });
+  if (path.endsWith("/reports")) return route.fulfill({ json: { reports: [] } });
+  if (path === "/api/v1/bench/usage") {
+    requests++;
+    if (fail)
+      return route.fulfill({ status: 503, json: { error: "Synthetic telemetry unavailable" } });
+    const id = url.searchParams.get("jobs");
+    return route.fulfill({ json: { jobs: [id], rows: id === "empty-usage" ? [] : rows } });
+  }
+  if (path === "/api/v1/bench/jobs/usage-fixture" || path === "/api/v1/bench/jobs/empty-usage")
+    return route.fulfill({
+      json: { job: { ...source, id: path.split("/").at(-1) }, trials: [], summary: [] },
+    });
+  unexpected.push(`${route.request().method()} ${path}`);
+  return route.fulfill({ status: 404, json: { error: "Unexpected synthetic request" } });
+});
+try {
+  const base = `http://127.0.0.1:${address.port}`;
+  await page.goto(`${base}/bench/usage-fixture`);
+  const panel = page.locator(".resource-usage");
+  await panel.waitFor();
+  assert.equal(requests, 0);
+  await panel.locator("summary").focus();
+  await page.keyboard.press("Enter");
+  await panel.getByRole("alert").filter({ hasText: "Synthetic telemetry unavailable" }).waitFor();
+  fail = false;
+  await panel.getByRole("button", { name: "Retry usage", exact: true }).click();
+  await panel.getByRole("heading", { name: "task-1", exact: true }).waitFor();
+  assert.equal(await panel.locator("article").count(), 5);
+  const task = panel.locator("article").first();
+  assert.match((await task.textContent()) ?? "", /Shared reservation \(GiB\/card\): 4 → 8/);
+  assert.equal(await task.getByText("12 GiB", { exact: true }).count(), 1);
+  assert.equal(await task.getByText("6 GiB", { exact: true }).count(), 1);
+  await panel.getByRole("button", { name: "Copy sizing command", exact: true }).click();
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    "orbit bench usage 'usage-fixture' --suggest",
+  );
+  checks.push(
+    "Usage loads on demand; failed reads retry; total/card peaks and shared-budget advice come from production logic; command copy is exact",
+  );
+  await panel.getByRole("button", { name: "Next tasks", exact: true }).click();
+  await panel.getByRole("heading", { name: "last-unmeasured-card", exact: true }).waitFor();
+  await panel
+    .getByRole("searchbox", { name: "Find a task", exact: true })
+    .fill("  LAST-UNMEASURED  ");
+  assert.equal(await panel.locator("article").count(), 1);
+  await panel.getByText("Unknown", { exact: true }).waitFor();
+  await panel.getByText("0 of 1 measured run", { exact: true }).waitFor();
+  assert.equal(await panel.getByText("Suggested changes", { exact: true }).count(), 0);
+  checks.push(
+    "All tasks are reachable, search trims and ignores case, and old multi-card totals never become invented per-card advice",
+  );
+  fail = true;
+  await panel.getByRole("button", { name: "Refresh usage", exact: true }).click();
+  await panel
+    .getByRole("alert")
+    .filter({ hasText: "Showing the last loaded measurements" })
+    .waitFor();
+  assert.equal(await panel.locator("article").count(), 1);
+  fail = false;
+  await panel.getByRole("button", { name: "Retry usage", exact: true }).click();
+  await panel.getByRole("alert").waitFor({ state: "detached" });
+  checks.push(
+    "Refresh failure retains the last measurements and search; retry recovers without any mutation",
+  );
+  await panel.getByRole("searchbox", { name: "Find a task", exact: true }).fill("task-1");
+  await page.locator(".toast").waitFor({ state: "detached" });
+  await panel.screenshot({ path: join(output, "desktop.png") });
+  for (const theme of ["light", "dark"]) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate((theme) => {
+      document.documentElement.dataset.theme = theme;
+    }, theme);
+    await panel.scrollIntoViewIfNeeded();
+    assert(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    await panel.locator("article").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(output, `mobile-${theme}.png`) });
+  }
+  checks.push("Resource measurements and advice fit both mobile themes");
+  await page.goto(`${base}/bench/empty-usage`);
+  await page.locator(".resource-usage > summary").click();
+  await page.getByText("No finished Agent solve attempts yet.", { exact: false }).waitFor();
+  assert.equal(await page.locator(".resource-usage article").count(), 0);
+  checks.push("Changing evaluation clears old evidence and shows the empty-state explanation");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(unexpected, []);
+  await writeFile(
+    join(output, "result.json"),
+    JSON.stringify(
+      {
+        evidence:
+          "Real Chromium, synthetic API and Run records, production usageRow; no GPU/Docker/model",
+        checks,
+      },
+      null,
+      2,
+    ),
+  );
+  console.log(JSON.stringify({ output, checks }));
+} catch (error) {
+  await page
+    .screenshot({ path: join(output, "failure.png"), fullPage: true })
+    .catch(() => undefined);
+  console.error(`Resource usage browser failed: ${output}`);
+  throw error;
+} finally {
+  await browser.close();
+  await server.close();
+}

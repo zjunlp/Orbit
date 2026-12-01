@@ -1211,6 +1211,9 @@ export const BenchUsageRow = z.object({
   requested: ResourceOverride,
   peakMemGB: z.number().nullable(),
   peakGpuMemGB: z.number().nullable(),
+  peakGpuMemPerCardGB: z.number().nonnegative().nullable().optional(),
+  /** Runs with per-card evidence, including unambiguous historical single-card runs. */
+  gpuMeasuredRuns: z.number().int().nonnegative().optional(),
   peakCpus: z.number().nullable(),
   meanCpus: z.number().nullable(),
   /** Longest solve run, in minutes. */
