@@ -507,6 +507,22 @@
 .curriculum-table-wrap {
   overflow-x: auto;
 }
+.curriculum-scroll-hint {
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+.curriculum-completion:not(:empty) {
+  border-left: 3px solid var(--border);
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.curriculum-completion:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 .curriculum-comparison table {
   width: 100%;
   text-align: left;
@@ -522,6 +538,18 @@
   margin-top: 7px;
   max-width: 180px;
   line-height: 1.5;
+}
+.curriculum-row-identity {
+  overflow-wrap: anywhere;
+}
+.curriculum-row-identity small {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-2);
+  font-weight: 400;
+}
+.curriculum-comparison tbody .curriculum-row-identity {
+  font-weight: 400;
 }
 .curriculum-limits {
   font-size: 13px;
@@ -546,6 +574,15 @@
   }
 }
 @media (max-width: 600px) {
+  .curriculum-comparison .curriculum-row-identity {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    min-width: 108px;
+    max-width: 108px;
+    background: var(--surface);
+    box-shadow: 1px 0 0 var(--border);
+  }
   .curriculum-heading,
   .curriculum-section-title {
     align-items: flex-start;

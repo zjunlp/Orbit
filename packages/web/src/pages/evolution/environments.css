@@ -177,6 +177,7 @@
 }
 .warm-form .preparation-field {
   gap: 7px;
+  margin: 0;
 }
 .warm-form textarea {
   font-family: var(--font-mono);

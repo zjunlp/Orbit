@@ -397,6 +397,33 @@ try {
   checks.push(
     "Final matrix distinguishes incomplete evidence and shared baselines, hiding incomplete deltas",
   );
+  const originalComparison = data.comparison;
+  const sameBenchmark = originalComparison[0];
+  assert(sameBenchmark);
+  data.comparison = [
+    ...originalComparison,
+    {
+      ...sameBenchmark,
+      dataset: "final-second-task-set",
+      status: "not_run",
+      result: null,
+      diff: null,
+    },
+  ];
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  const comparison = page.getByRole("region", { name: "Final evaluation comparison", exact: true });
+  await comparison.getByRole("rowheader").filter({ hasText: "final-second-task-set" }).waitFor();
+  const firstIdentity = comparison.getByRole("rowheader").first();
+  assert.match(await firstIdentity.innerText(), new RegExp(`Dataset:.*${sameBenchmark.dataset}`));
+  const duplicateIdentity = comparison.getByRole("rowheader").last();
+  assert.match(await duplicateIdentity.innerText(), /final-second-task-set/);
+  assert.equal(
+    await comparison.locator("tbody tr").first().locator("td").first().innerText(),
+    await comparison.locator("tbody tr").last().locator("td").first().innerText(),
+  );
+  checks.push(
+    "Same-benchmark final task sets have distinct visible dataset identities in each row header",
+  );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator(".page").evaluate((element) => {
     element.scrollTop = 0;
@@ -411,10 +438,56 @@ try {
   await page.screenshot({ path: join(output, "next-action-mobile.png"), fullPage: true });
   await page.locator(".curriculum-comparison").scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(output, "matrix-mobile.png"), fullPage: true });
+  await page.locator(".curriculum-scroll-hint").waitFor();
+  await comparison.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    () => (document.querySelector(".curriculum-table-wrap")?.scrollLeft ?? 0) > 0,
+  );
+  await comparison.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+  });
+  const identityGeometry = await firstIdentity.evaluate((element) => {
+    const wrapper = element.closest(".curriculum-table-wrap");
+    return {
+      left: element.getBoundingClientRect().left,
+      width: element.getBoundingClientRect().width,
+      wrapperLeft: wrapper?.getBoundingClientRect().left ?? -1,
+      background: getComputedStyle(element).backgroundColor,
+    };
+  });
+  assert(Math.abs(identityGeometry.left - identityGeometry.wrapperLeft) < 2);
+  assert(identityGeometry.width <= 130);
+  assert.notEqual(identityGeometry.background, "rgba(0, 0, 0, 0)");
+  for (const theme of ["dark", "light"]) {
+    await page.evaluate((theme) => {
+      document.documentElement.dataset.theme = theme;
+    }, theme);
+    await page.screenshot({
+      path: join(output, `matrix-mobile-right-${theme}.png`),
+      fullPage: true,
+    });
+  }
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "dark";
+  });
+  checks.push(
+    "At 390px the matrix is keyboard-scrollable and compact opaque row identities stay visible at the right edge in both themes",
+  );
   checks.push(
     "Setup and frozen plan stay within the page at 390px; the result table scrolls locally",
   );
   await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.waitForFunction(() => {
+    const wrapper = document.querySelector(".curriculum-table-wrap");
+    return Boolean(
+      wrapper &&
+        wrapper.scrollWidth > wrapper.clientWidth + 1 ===
+          Boolean(document.querySelector(".curriculum-scroll-hint")),
+    );
+  });
+  assert.equal(await page.locator(".curriculum-scroll-hint").count(), 0);
+  data.comparison = originalComparison;
   const continuing = data.next[0];
   assert(continuing);
   continuing.rounds = 2;
@@ -779,7 +852,8 @@ try {
         : cell,
     );
   };
-  await finalForm.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
+  await finalForm.getByRole("button", { name: "Check and attach evidence", exact: true }).focus();
+  await page.keyboard.press("Enter");
   await evidenceSeen;
   assert(await finalForm.getByLabel("Final dataset", { exact: true }).isDisabled());
   const otherChain = page.getByRole("region", { name: "b-then-a, replicate 1", exact: true });
@@ -797,6 +871,11 @@ try {
     .fill("retain-this-draft");
   releaseEvidence();
   await page.getByText("Measured", { exact: true }).waitFor();
+  assert(
+    await otherForm
+      .getByLabel("Additional Run IDs (comma or space separated)")
+      .evaluate((element) => document.activeElement === element),
+  );
   assert.equal(
     await otherForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
     "retain-this-draft",
@@ -985,8 +1064,21 @@ try {
         : cell,
     );
   };
-  await finalForm.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
+  await finalForm.getByRole("button", { name: "Check and attach evidence", exact: true }).focus();
+  await page.keyboard.press("Enter");
   await finalForm.waitFor({ state: "detached" });
+  assert(
+    await chain
+      .getByRole("heading", { level: 3 })
+      .evaluate((element) => document.activeElement === element),
+  );
+  await page
+    .getByRole("status")
+    .filter({ hasText: "Evidence recorded for a-then-b, replicate 1." })
+    .waitFor();
+  checks.push(
+    "Keyboard evidence submission focuses its chain heading and announces recording without treating it as complete scoring",
+  );
   const correctedInput = attached.at(-1);
   assert(correctedInput?.kind === "final");
   assert.equal(correctedInput.supersedes, partialFinal.id);
@@ -1048,6 +1140,11 @@ try {
   );
   releaseOldDraft();
   await oldDraftResponse;
+  assert(
+    await finalForm
+      .getByLabel("Additional Run IDs (comma or space separated)")
+      .evaluate((element) => document.activeElement === element),
+  );
   assert.equal(
     await finalForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
     "newer-same-scope",

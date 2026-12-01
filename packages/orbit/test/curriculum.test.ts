@@ -406,6 +406,99 @@ function setup() {
 }
 
 describe("benchmark-order curricula", () => {
+  it("queries only finished frozen jobs without changing option order or truncating older evidence", () => {
+    const f = setup();
+    vi.setSystemTime(new Date("2026-11-21T00:00:00Z"));
+    const first = f.job("a", "evolve");
+    vi.setSystemTime(new Date("2026-11-21T00:00:00Z"));
+    const second = f.job("b", "gate");
+    expect(first.job.createdAt).toBe(second.job.createdAt);
+    f.rescore(first);
+    // Older frozen records can lack later defaulted fields without losing their eligibility.
+    f.store.db
+      .prepare(
+        "UPDATE bench_jobs SET doc = json_remove(doc, '$.folder', '$.metrics', '$.resources') WHERE id = ?",
+      )
+      .run(first.job.id);
+    f.store.tx(() => {
+      for (let index = 0; index < 240; index++) {
+        const job = {
+          ...first.job,
+          id: `ordinary-${index}`,
+          createdAt: "2026-11-22T00:00:00Z",
+          taskFile: index % 2 ? { sha256: "a".repeat(64) } : undefined,
+        };
+        f.store.putJob(job);
+        f.store.addReport({ ...first.report, jobId: job.id });
+      }
+      for (const state of ["running", "cancelled"] as const)
+        f.store.putJob({ ...first.job, id: state, state });
+    });
+    expect(f.store.listJobs().every((job) => job.id.startsWith("ordinary-"))).toBe(true);
+    const all = f.store.listJobs(-1);
+    const eligible = all.filter((job) => job.state === "done" && job.taskFile?.frozen);
+    const previousQuery = vi
+      .spyOn(f.store, "curriculumOptionJobs")
+      .mockReturnValue(all.filter((job) => job.state === "done"));
+    const expected = curriculumOptions(f.store);
+    previousQuery.mockRestore();
+
+    const parse = vi.spyOn(BenchJob, "parse");
+    const reports = vi.spyOn(f.store, "reports");
+    const list = vi.spyOn(f.store, "listJobs");
+    try {
+      const actual = curriculumOptions(f.store);
+      expect(actual).toEqual(expected);
+      expect(actual.reports.slice(0, 3).map((option) => option.ref)).toEqual([
+        second.ref,
+        first.ref,
+        { ...first.ref, revision: 2 },
+      ]);
+      expect(actual.reports.find((option) => option.ref.job === f.input.initial.job)).toBeDefined();
+      expect(parse.mock.calls.map(([job]) => (job as BenchJob).id)).toEqual(
+        eligible.map((job) => job.id),
+      );
+      expect(reports.mock.calls.map(([id]) => id)).toEqual(eligible.map((job) => job.id));
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+      reports.mockRestore();
+      list.mockRestore();
+    }
+  });
+
+  it("still validates report matrices, plan identity, source and exact revisions after SQL selection", () => {
+    const f = setup();
+    const expected = curriculumOptions(f.store);
+    const dirty = f.job("a", "evolve");
+    if (!dirty.job.source) throw new Error("missing fixture source");
+    f.store.putJob({ ...dirty.job, source: { ...dirty.job.source, dirty: true } });
+    const approximate = f.job("a", "gate");
+    f.store.putJob({
+      ...approximate.job,
+      revisions: { candidate: { ...f.initial, approximate: true } },
+    });
+    const plan = f.job("b", "gate");
+    const matrix = f.job("b", "evolve");
+    const method = matrix.report.methods[0];
+    const entry = method?.entries[0];
+    if (!method || !entry) throw new Error("missing fixture report entries");
+    const malformedReports = [
+      { ...plan.report, planDigest: `sha256:${"c".repeat(64)}` },
+      {
+        ...matrix.report,
+        methods: [{ ...method, entries: [entry, entry, ...method.entries.slice(2)] }],
+      },
+    ];
+    // Reproduce invalid stored evidence; production reports remain immutable.
+    for (const report of malformedReports)
+      f.store.db
+        .prepare("UPDATE bench_reports SET doc = ? WHERE job_id = ? AND revision = ?")
+        .run(JSON.stringify(report), report.jobId, report.revision);
+    expect(f.store.curriculumOptionJobs()).toHaveLength(expected.reports.length + 4);
+    expect(curriculumOptions(f.store)).toEqual(expected);
+  });
+
   it("refuses to freeze an incomplete final baseline and exposes its valid coverage", () => {
     const f = setup();
     const invalid = f.rescore(f.job("a", "final", f.initial, 50, undefined, [], 2));

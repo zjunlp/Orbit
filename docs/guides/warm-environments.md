@@ -11,6 +11,13 @@ Open **Evolution → Environments**, choose **New environment**, and provide an 
 project snapshot, an initial command and resource limits. An existing Agent authentication profile
 uses Orbit's normal harness setup, installed once when the environment starts.
 
+After selecting **Create environment**, hiding the form or switching views does not cancel that
+creation. When it finishes, Orbit opens it automatically only if the original form and environment
+selection are still current. Otherwise, the **Environment created** notice links to the new Run
+without changing your selected workflow or a newly opened form. The notice stays within the current
+Evolution page; after leaving or refreshing, find the environment in the existing environment or
+Run list. No creation is automatically retried.
+
 Choose the environment to submit the next command, label a candidate, inspect individual logs and
 outputs, cancel one command, close after the current command, or stop the whole environment. Forms
 retain drafts in this browser tab when navigating away. The page displays the container ID, measured

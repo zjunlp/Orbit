@@ -78,7 +78,9 @@ Drafts are separate for each plan, order, replicate, stage, endpoint and correct
 cannot inherit the previous version's selections. Restoring a draft does not validate its evidence;
 missing or incompatible records still need attention. If browser storage is unavailable, the current
 form remains usable, with a notice that refresh may lose the draft. A successful submission clears
-only its unchanged draft, so a late response cannot erase newer edits.
+only its unchanged draft, so a late response cannot erase newer edits. A successful attachment shows
+which chain was recorded. When submitted from the keyboard, focus returns to that chain's heading
+if you have not moved to another control or workflow while waiting.
 
 The equivalent JSON submission is:
 
@@ -145,7 +147,10 @@ Create a new comparison after obtaining a complete baseline; the original record
 Cost/round accounting and final score validity are separate: a record with complete costs can still
 need score repair. A late submission from a previous form does not close a newly selected form.
 
-The comparison displays each benchmark's native score and paired endpoint-minus-initial difference.
+The comparison identifies each row by order, replicate and final dataset ID, including distinct
+final datasets from the same benchmark. On narrow screens, the row identity stays visible while
+scrolling across scores; a horizontal-scroll hint appears only when needed. The scores retain each
+benchmark's native metric and paired endpoint-minus-initial difference.
 Pairing requires the complete seed set per task. Invalid/missing samples and missing final evaluations
 remain visible. There is no sum or ranking across benchmarks.
 

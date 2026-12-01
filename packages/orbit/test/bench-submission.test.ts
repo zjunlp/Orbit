@@ -576,10 +576,30 @@ it("keeps an accepted ordinary scenario snapshot through queueing, replacement a
     disk: { path: f.root, totalGB: 20, freeGB: 20 },
   });
   f.advance.mockRestore();
-  f.bench.start();
-  await expect
-    .poll(() => f.store.trials(accepted.id).filter((trial) => trial.solveRunId).length)
-    .toBe(2);
+  // Both adapters run in real child processes, sequentially; wait for their persisted results.
+  const pending = new Set(f.store.trials(accepted.id).map((trial) => trial.id));
+  const staged = deferred();
+  const putTrial = f.store.putTrial.bind(f.store);
+  const observer = vi.spyOn(f.store, "putTrial").mockImplementation((trial) => {
+    putTrial(trial);
+    if (trial.jobId === accepted.id && trial.state !== "pending") {
+      pending.delete(trial.id);
+      if (!pending.size) staged.resolve();
+    }
+  });
+  try {
+    f.bench.start();
+    await staged.promise;
+  } finally {
+    observer.mockRestore();
+  }
+  const stagedTrials = f.store.trials(accepted.id);
+  expect(stagedTrials).toHaveLength(2);
+  for (const trial of stagedTrials)
+    expect(
+      trial,
+      JSON.stringify({ id: trial.id, issues: trial.issues, outcome: trial.outcome }),
+    ).toMatchObject({ state: "solving", solveRunId: expect.any(String) });
   const queued = f.store.listRuns();
   expect(queued).toHaveLength(2);
   for (const run of queued) {

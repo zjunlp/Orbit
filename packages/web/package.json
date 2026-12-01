@@ -12,6 +12,7 @@
     "test:browser:evolution": "node test/browser/evolution.ts",
     "test:browser:curriculum": "node test/browser/curriculum.ts",
     "test:browser:environments": "node test/browser/environments.ts",
+    "test:browser:environments-create": "node test/browser/environments-create.ts",
     "test:browser:task-files": "node test/browser/task-files.ts",
     "test:browser:artifacts": "node test/browser/artifacts.ts",
     "test:browser:scenarios": "node test/browser/scenarios.ts",

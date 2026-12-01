@@ -552,6 +552,17 @@ export class Store {
     return rows.map((r) => BenchJob.parse(JSON.parse(r.doc)));
   }
 
+  curriculumOptionJobs(): BenchJob[] {
+    const rows = this.db
+      .prepare(
+        `SELECT doc FROM bench_jobs
+         WHERE state = 'done' AND json_type(doc, '$.taskFile.frozen') = 'object'
+         ORDER BY created_at DESC, id DESC`,
+      )
+      .all() as { doc: string }[];
+    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
+  }
+
   latestScenarioCalibrationJob(name: string, digest: string): BenchJob | null {
     const row = this.db
       .prepare(

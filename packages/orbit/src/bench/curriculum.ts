@@ -161,35 +161,32 @@ function planOf(store: Store, id: string) {
 
 export function curriculumOptions(store: Store): CurriculumOptions {
   return {
-    reports: store
-      .listJobs(-1)
-      .filter((job) => job.state === "done")
-      .flatMap((job) =>
-        store.reports(job.id).flatMap((report) =>
-          report.methods
-            .filter((method) => {
-              try {
-                checkReport({ job, report, method: method.method });
-                basis(job.revisions[method.method]);
-                return Boolean(job.taskFile?.frozen);
-              } catch {
-                return false;
-              }
-            })
-            .map((method) => ({
-              ref: { job: job.id, revision: report.revision, method: method.method },
-              benchmark: gateBenchmark(job),
-              registration: job.spec.benchmark,
-              name: job.spec.name ?? job.id,
-              revision: job.revisions[method.method]?.revision ?? "unknown",
-              tasks: job.spec.tasks.length,
-              validTasks: validTaskCount({ job, report, method: method.method }),
-              taskFile: job.taskFile?.sha256 ?? null,
-              partition: job.taskFile?.frozen?.partition ?? null,
-              createdAt: report.createdAt,
-            })),
-        ),
+    reports: store.curriculumOptionJobs().flatMap((job) =>
+      store.reports(job.id).flatMap((report) =>
+        report.methods
+          .filter((method) => {
+            try {
+              checkReport({ job, report, method: method.method });
+              basis(job.revisions[method.method]);
+              return Boolean(job.taskFile?.frozen);
+            } catch {
+              return false;
+            }
+          })
+          .map((method) => ({
+            ref: { job: job.id, revision: report.revision, method: method.method },
+            benchmark: gateBenchmark(job),
+            registration: job.spec.benchmark,
+            name: job.spec.name ?? job.id,
+            revision: job.revisions[method.method]?.revision ?? "unknown",
+            tasks: job.spec.tasks.length,
+            validTasks: validTaskCount({ job, report, method: method.method }),
+            taskFile: job.taskFile?.sha256 ?? null,
+            partition: job.taskFile?.frozen?.partition ?? null,
+            createdAt: report.createdAt,
+          })),
       ),
+    ),
     policies: store
       .listGates(undefined, 500)
       .filter((g) => g.mode === "promotion")

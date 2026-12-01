@@ -107,3 +107,33 @@
     line-height: 1.35;
   }
 }
+
+.evolution-created {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.evolution-created > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+.evolution-created a,
+.evolution-created code {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.evolution-created code {
+  color: var(--text-2);
+  font: 11px var(--font-mono);
+}
+.evolution-created .btn {
+  flex: none;
+}

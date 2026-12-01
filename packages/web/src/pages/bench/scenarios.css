@@ -326,3 +326,15 @@
   min-height: 32px;
   white-space: normal;
 }
+.scenario-completion:not(:empty) {
+  border-left: 3px solid var(--border);
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.scenario-completion:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

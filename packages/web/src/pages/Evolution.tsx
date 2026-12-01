@@ -1,6 +1,8 @@
+import type { Run } from "@zjunlp/orbit/contracts";
+import { useLayoutEffect, useRef, useState } from "react";
 import { IconBranch, IconFlask, IconTerminal } from "../components/icons.tsx";
 import { TopBar } from "../components/TopBar.tsx";
-import { Link } from "../components/ui.tsx";
+import { Link, toast } from "../components/ui.tsx";
 import { useLocation } from "../lib/router.ts";
 import { ScenarioBuilder } from "./bench/ScenarioBuilder.tsx";
 import { Curricula } from "./Curricula.tsx";
@@ -30,13 +32,32 @@ const sections = [
 
 export function EvolutionPage() {
   const { query } = useLocation();
+  const [completed, setCompleted] = useState<{ id: string; name: string } | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const environmentCreated = (run: Run) => {
+    const name = run.spec.name || run.id;
+    if (!mounted.current || location.pathname !== "/evolution") {
+      toast(`Environment created: ${name} (${run.id}). Find it in Runs or Environments.`);
+      return;
+    }
+    setCompleted({ id: run.id, name });
+    setDismissed(false);
+  };
   const current = sections.find((section) => section.id === query.get("tab")) ?? sections[0];
-  const sectionHref = (tab: string) => {
+  const sectionHref = (tab: string, environment?: string) => {
     const next = new URLSearchParams({ tab });
     for (const name of ["environment", "curriculum", "calibrationRequest", "calibrationJob"]) {
       const value = query.get(name);
       if (value) next.set(name, value);
     }
+    if (environment) next.set("environment", environment);
     return `/evolution?${next}`;
   };
   return (
@@ -69,8 +90,30 @@ export function EvolutionPage() {
               </Link>
             ))}
           </nav>
+          {completed && !dismissed && (
+            <div className="evolution-created" role="status">
+              <div>
+                <strong>Environment created</strong>
+                <Link
+                  aria-label="Open created environment"
+                  href={sectionHref("environments", completed.id)}
+                >
+                  {completed.name}
+                </Link>
+                <code>{completed.id}</code>
+              </div>
+              <button
+                className="btn ghost sm"
+                type="button"
+                aria-label="Dismiss created environment"
+                onClick={() => setDismissed(true)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {current.id === "environments" ? (
-            <Environments />
+            <Environments completedRunId={completed?.id} onCreated={environmentCreated} />
           ) : current.id === "scenarios" ? (
             <ScenarioBuilder />
           ) : (

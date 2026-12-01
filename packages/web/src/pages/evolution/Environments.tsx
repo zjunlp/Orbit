@@ -1,5 +1,5 @@
 import type { Run, RunSpecInput, WarmStep } from "@zjunlp/orbit/contracts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconBox, IconSearch, IconTerminal } from "../../components/icons.tsx";
 import { CopyButton, Link, Loading, StateBadge, toast } from "../../components/ui.tsx";
 import { api, req } from "../../lib/api.ts";
@@ -62,14 +62,33 @@ export function warmSpec(draft: Draft): RunSpecInput {
   };
 }
 
-export function Environments() {
+export function Environments({
+  completedRunId,
+  onCreated,
+}: {
+  completedRunId?: string;
+  onCreated: (run: Run) => void;
+}) {
   const selected = useLocation().query.get("environment");
   const [limit, setLimit] = useState(60);
-  const list = useAsync(() => api.warmRuns(limit), [limit], { poll: true, pollMs: 5000 });
+  const list = useAsync(() => api.warmRuns(limit), [limit, completedRunId], {
+    poll: true,
+    pollMs: 5000,
+  });
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  const formToken = useRef(0);
+  const selectionContext = useRef({ selected, epoch: 0 });
+  useLayoutEffect(() => {
+    if (selectionContext.current.selected !== selected)
+      selectionContext.current = { selected, epoch: selectionContext.current.epoch + 1 };
+  }, [selected]);
+  const toggleForm = () => {
+    formToken.current += 1;
+    setCreating((value) => !value);
+  };
   const mounted = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -89,25 +108,32 @@ export function Environments() {
           <h1>Reusable environments</h1>
           <p>Start Docker once and keep the workspace ready for your next iteration.</p>
         </div>
-        <button
-          className="btn primary"
-          type="button"
-          onClick={() => setCreating((value) => !value)}
-        >
+        <button className="btn primary" type="button" onClick={toggleForm}>
           <IconTerminal size={15} />
           {creating ? "Hide form" : "New environment"}
         </button>
       </header>
       {creating && (
         <CreateEnvironment
-          onCreated={(run) => {
-            if (!mounted.current) {
-              toast("Environment created. Open Environments to continue.");
-              return;
-            }
-            list.reload();
-            setQuery({ environment: run.id });
-            setCreating(false);
+          onStart={() => {
+            const token = formToken.current;
+            const epoch = selectionContext.current.epoch;
+            return (run) => {
+              onCreated(run);
+              const query = new URLSearchParams(location.search);
+              if (
+                !mounted.current ||
+                token !== formToken.current ||
+                epoch !== selectionContext.current.epoch ||
+                location.pathname !== "/evolution" ||
+                ![null, "environments"].includes(query.get("tab")) ||
+                query.get("environment") !== selected
+              )
+                return;
+              setQuery({ environment: run.id });
+              formToken.current += 1;
+              setCreating(false);
+            };
           }}
         />
       )}
@@ -140,7 +166,7 @@ export function Environments() {
               <span aria-hidden="true">→</span> Review outputs
             </li>
           </ol>
-          <button className="btn" type="button" onClick={() => setCreating(true)}>
+          <button className="btn" type="button" onClick={toggleForm}>
             Create your first environment
           </button>
           <small>Independent benchmark evaluation stays available from Evaluations.</small>
@@ -220,11 +246,18 @@ export function Environments() {
   );
 }
 
-function CreateEnvironment({ onCreated }: { onCreated: (run: Run) => void }) {
+function CreateEnvironment({ onStart }: { onStart: () => (run: Run) => void }) {
   const [draft, setDraft] = useDraft("orbit:warm:create", freshDraft);
   const profiles = useAsync(() => api.authProfiles(), []);
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [checks, setChecks] = useState<string[]>([]);
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) =>
@@ -239,24 +272,28 @@ function CreateEnvironment({ onCreated }: { onCreated: (run: Run) => void }) {
         setBusy(true);
         setError(null);
         setChecks([]);
+        const onCreated = onStart();
         try {
           const spec = warmSpec(draft);
           const report = await req<{
             checks: { name: string; ok: boolean; detail: string; warn?: boolean }[];
           }>("/runs/check", { method: "POST", body: JSON.stringify(spec) });
-          setChecks(
-            report.checks
-              .filter((check) => !check.ok || check.warn)
-              .map((check) => `${check.name}: ${check.detail}`),
-          );
+          if (mounted.current)
+            setChecks(
+              report.checks
+                .filter((check) => !check.ok || check.warn)
+                .map((check) => `${check.name}: ${check.detail}`),
+            );
           if (report.checks.some((check) => !check.ok))
             throw new Error("Resolve the failed checks before creating this environment.");
           onCreated(await api.submit(spec));
         } catch (cause) {
-          setError((cause as Error).message);
+          const message = (cause as Error).message;
+          if (mounted.current) setError(message);
+          else toast(`Environment creation: ${message}`);
         } finally {
           submitting.current = false;
-          setBusy(false);
+          if (mounted.current) setBusy(false);
         }
       }}
     >
@@ -418,6 +455,12 @@ function CreateEnvironment({ onCreated }: { onCreated: (run: Run) => void }) {
         <button className="btn primary" disabled={busy} type="submit">
           {busy ? "Checking and creating…" : "Create environment"}
         </button>
+        {busy && (
+          <p className="muted" role="status">
+            Hiding this form or switching views does not cancel creation. The result will appear in
+            your environments.
+          </p>
+        )}
       </fieldset>
     </form>
   );

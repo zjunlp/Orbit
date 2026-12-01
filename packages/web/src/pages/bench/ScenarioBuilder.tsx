@@ -6,9 +6,10 @@ import type {
   ScenarioPreview,
   ScenarioTemplate,
 } from "@zjunlp/orbit/contracts";
-import { useEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useRef, useState } from "react";
 import { CopyButton, Link } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
+import { beginCompletionFocus, type CompletionFocus } from "../../lib/completion-focus.ts";
 import { scenariosApi } from "../../lib/scenarios.ts";
 import { useAsync } from "../../lib/use.ts";
 import { ScenarioRequestRecovery, useCalibrationRequest } from "./ScenarioRequestRecovery.tsx";
@@ -136,6 +137,12 @@ export function ScenarioBuilder() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [storageError, setStorageError] = useState(false);
+  const [notice, setNotice] = useState("");
+  const previewHeading = useRef<HTMLHeadingElement>(null);
+  const createdHeading = useRef<HTMLHeadingElement>(null);
+  const completion = useRef<{ focus: CompletionFocus; target: () => HTMLElement | null } | null>(
+    null,
+  );
   const mounted = useRef(true);
   const lock = useRef(false);
   const current = useRef<Saved>({ form, created, job });
@@ -201,9 +208,16 @@ export function ScenarioBuilder() {
     window.addEventListener("orbit-scenario-completion", restoreCompletion);
     return () => {
       mounted.current = false;
+      completion.current?.focus.cancel();
+      completion.current = null;
       window.removeEventListener("orbit-scenario-completion", restoreCompletion);
     };
   }, []);
+  useEffect(() => {
+    if (!notice || !completion.current) return;
+    completion.current.focus.finish(completion.current.target());
+    completion.current = null;
+  }, [notice]);
   useEffect(() => {
     setPoll(Boolean(job));
   }, [job]);
@@ -226,15 +240,26 @@ export function ScenarioBuilder() {
     setCreated(null);
     setJob("");
     setError(null);
+    setNotice("");
   }
-  async function perform(label: string, action: () => Promise<void>) {
+  async function perform(
+    label: string,
+    action: () => Promise<void>,
+    result?: { message: string; target: () => HTMLElement | null },
+  ) {
     if (lock.current) return;
     lock.current = true;
+    completion.current?.focus.cancel();
+    completion.current = result ? { focus: beginCompletionFocus(), target: result.target } : null;
     setBusy(label);
     setError(null);
+    setNotice("");
     try {
       await action();
+      if (mounted.current && result) setNotice(result.message);
     } catch (cause) {
+      completion.current?.focus.cancel();
+      completion.current = null;
       if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       lock.current = false;
@@ -250,63 +275,84 @@ export function ScenarioBuilder() {
     }
   }
   async function makePreview() {
-    await perform("Previewing", async () => {
-      let input: { draft: ScenarioDraft } | { template: ScenarioTemplate };
-      if (form.mode === "import") {
-        if (new TextEncoder().encode(form.json).length > 8 * 1024 * 1024)
-          throw new Error(
-            "Scenario JSON input must be at most 8 MiB; the normalized definition is limited to 4 MiB.",
-          );
-        const value = JSON.parse(form.json) as ScenarioDraft | { draft: ScenarioDraft };
-        input = { draft: "draft" in value ? value.draft : value };
-      } else
-        input = {
-          template: {
-            kind: "data-processing",
-            difficulty: form.difficulty,
-            tasks: form.tasks,
-            rows: form.rows,
-            seed: form.seed,
-            image: form.image,
-          },
-        };
-      const result = await scenariosApi.preview(input);
-      if (mounted.current) {
-        setPreview(result);
-        setCreated(null);
-        setJob("");
-      }
-    });
+    await perform(
+      "Previewing",
+      async () => {
+        let input: { draft: ScenarioDraft } | { template: ScenarioTemplate };
+        if (form.mode === "import") {
+          if (new TextEncoder().encode(form.json).length > 8 * 1024 * 1024)
+            throw new Error(
+              "Scenario JSON input must be at most 8 MiB; the normalized definition is limited to 4 MiB.",
+            );
+          const value = JSON.parse(form.json) as ScenarioDraft | { draft: ScenarioDraft };
+          input = { draft: "draft" in value ? value.draft : value };
+        } else
+          input = {
+            template: {
+              kind: "data-processing",
+              difficulty: form.difficulty,
+              tasks: form.tasks,
+              rows: form.rows,
+              seed: form.seed,
+              image: form.image,
+            },
+          };
+        const result = await scenariosApi.preview(input);
+        if (mounted.current) {
+          setPreview(result);
+          setCreated(null);
+          setJob("");
+        }
+      },
+      {
+        message: "Preview ready. Review the tasks before creating a frozen scenario.",
+        target: () => previewHeading.current,
+      },
+    );
   }
   async function create() {
     if (!preview) return;
     const expected = { form, created, job };
-    await perform("Creating", async () => {
-      const problem = scenarioFormError(form);
-      if (problem) throw new Error(problem);
-      if (setups.data?.some((item) => item.name === form.name))
-        throw new Error(
-          "This benchmark name is already registered. Choose a new name before creating the package.",
-        );
-      const result = await scenariosApi.create({
-        name: form.name,
-        directory: form.directory,
-        draft: preview.draft,
-        expectedDigest: preview.digest,
-      });
-      saveCompletion(expected, { created: result, job: "" });
-      if (mounted.current) setCreated(result);
-    });
+    await perform(
+      "Creating",
+      async () => {
+        const problem = scenarioFormError(form);
+        if (problem) throw new Error(problem);
+        if (setups.data?.some((item) => item.name === form.name))
+          throw new Error(
+            "This benchmark name is already registered. Choose a new name before creating the package.",
+          );
+        const result = await scenariosApi.create({
+          name: form.name,
+          directory: form.directory,
+          draft: preview.draft,
+          expectedDigest: preview.digest,
+        });
+        saveCompletion(expected, { created: result, job: "" });
+        if (mounted.current) setCreated(result);
+      },
+      {
+        message: "Frozen scenario created. Register this version to continue.",
+        target: () => createdHeading.current,
+      },
+    );
   }
   async function register() {
     if (!created) return;
-    await perform("Registering", async () => {
-      try {
-        await api.benchRegister(created.definition);
-      } finally {
-        window.dispatchEvent(new Event("orbit-scenario-registration"));
-      }
-    });
+    await perform(
+      "Registering",
+      async () => {
+        try {
+          await api.benchRegister(created.definition);
+        } finally {
+          window.dispatchEvent(new Event("orbit-scenario-registration"));
+        }
+      },
+      {
+        message: "Scenario registered. Review the control checks before evaluation.",
+        target: () => createdHeading.current,
+      },
+    );
   }
   function calibrate() {
     if (!created || !registered || request.request.requestId || request.request.error) return;
@@ -365,6 +411,7 @@ export function ScenarioBuilder() {
     setCreated(null);
     setJob("");
     setError(null);
+    setNotice("");
   }
   async function newVersion() {
     if (!created) return;
@@ -437,6 +484,9 @@ export function ScenarioBuilder() {
         />
       )}
       <ScenarioProgress step={step} />
+      <p className="scenario-completion" role="status" aria-live="polite">
+        {notice}
+      </p>
       {knownScenarios.length > 0 && (
         <section className="scenario-card" aria-label="Existing practice scenarios">
           <label className="scenario-existing">
@@ -650,7 +700,7 @@ export function ScenarioBuilder() {
       )}
       {preview && !created && (
         <>
-          <ScenarioPreviewPanel preview={preview} />
+          <ScenarioPreviewPanel preview={preview} headingRef={previewHeading} />
           <button
             type="button"
             className="btn primary"
@@ -664,7 +714,9 @@ export function ScenarioBuilder() {
       {created && (
         <section className="scenario-card" aria-label="Created scenario">
           <div className="scenario-heading">
-            <h3>{created.name}</h3>
+            <h3 ref={createdHeading} tabIndex={-1}>
+              {created.name}
+            </h3>
             <span className="scenario-badge">
               {registered ? "Registered" : "Created · not registered"}
             </span>
@@ -887,10 +939,18 @@ export function ScenarioProgress({ step }: { step: number }) {
   );
 }
 
-export function ScenarioPreviewPanel({ preview }: { preview: ScenarioPreview }) {
+export function ScenarioPreviewPanel({
+  preview,
+  headingRef,
+}: {
+  preview: ScenarioPreview;
+  headingRef?: Ref<HTMLHeadingElement>;
+}) {
   return (
     <section className="scenario-card" aria-label="Scenario preview">
-      <h3>Preview: {preview.draft.title}</h3>
+      <h3 ref={headingRef} tabIndex={-1}>
+        Preview: {preview.draft.title}
+      </h3>
       <div className="scenario-stats">
         <span>
           <strong>{preview.taskCount}</strong> tasks

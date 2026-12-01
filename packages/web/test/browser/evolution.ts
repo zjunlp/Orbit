@@ -23,6 +23,9 @@ const daemon = await startDaemon(paths, {
 const client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
 const checks: string[] = [];
 const errors: string[] = [];
+const cleanupErrors: unknown[] = [];
+let releaseWarmCreation = () => {};
+let releaseScenarioCreation = () => {};
 const browser = await chromium.launch({
   ...(process.env.ORBIT_CHROMIUM_PATH ? { executablePath: process.env.ORBIT_CHROMIUM_PATH } : {}),
   args: ["--no-sandbox"],
@@ -100,6 +103,59 @@ try {
   assert.equal((await client.get(id)).lease?.state, "released");
   checks.push("Closing the environment confirms cleanup before releasing its lease");
 
+  await page.getByRole("button", { name: "New environment", exact: true }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Delayed creation check");
+  let delayedRun = "";
+  const warmResponseHeld = new Promise<void>((resolve) => {
+    releaseWarmCreation = resolve;
+  });
+  await page.route("**/api/v1/runs", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch();
+    assert(response.ok(), "The real daemon must accept the warm environment");
+    const accepted = (await response.json()) as { id: string };
+    assert(accepted.id);
+    delayedRun = accepted.id;
+    await warmResponseHeld;
+    await route.fulfill({ response });
+  });
+  await page.getByRole("button", { name: "Create environment", exact: true }).click();
+  await waitUntil(async () => Boolean(delayedRun), "held real environment creation");
+  await page.locator('.evolution-sections a[data-workflow="scenarios"]').click();
+  releaseWarmCreation();
+  const completedEnvironment = page.getByRole("link", {
+    name: "Open created environment",
+    exact: true,
+  });
+  await waitUntil(async () => {
+    if (!(await completedEnvironment.count())) return false;
+    const href = await completedEnvironment.getAttribute("href");
+    return Boolean(
+      href && new URL(href, daemon.url).searchParams.get("environment") === delayedRun,
+    );
+  }, "completion link for the delayed environment");
+  assert.equal(new URL(page.url()).searchParams.get("tab"), "scenarios");
+  assert.equal(new URL(page.url()).searchParams.get("environment"), id);
+  const completedHref = await completedEnvironment.getAttribute("href");
+  assert(completedHref);
+  assert.equal(new URL(completedHref, daemon.url).searchParams.get("environment"), delayedRun);
+  await completedEnvironment.click();
+  await page.unroute("**/api/v1/runs");
+  assert.equal(new URL(page.url()).searchParams.get("environment"), delayedRun);
+  await waitUntil(
+    async () => (await client.warm(delayedRun)).warm?.steps[0]?.state === "succeeded",
+    "delayed environment initial command",
+  );
+  await page.getByRole("button", { name: "Close after current command" }).click();
+  await waitUntil(
+    async () => (await client.get(delayedRun)).cleanup === "done",
+    "delayed warm cleanup",
+  );
+  assert.equal((await client.get(delayedRun)).lease?.state, "released");
+  checks.push(
+    "A delayed real creation preserves the selected workflow and exposes its Run; explicit opening and cleanup release the lease",
+  );
+
   await page.goto(`${daemon.url}/evolution?tab=scenarios`);
   await page.getByLabel("Tasks", { exact: true }).fill("1");
   await page.getByLabel("Records per task").fill("5");
@@ -109,24 +165,20 @@ try {
   assert.equal(await page.getByLabel("Benchmark name").inputValue(), "browser-scenario");
   await page.getByRole("button", { name: "Preview tasks", exact: true }).click();
   await page.getByRole("region", { name: "Scenario preview" }).waitFor();
-  let releaseCreate: () => void = () => undefined;
-  let createdOnServer: () => void = () => undefined;
+  let createdOnServer = false;
   const responseHeld = new Promise<void>((resolve) => {
-    releaseCreate = resolve;
-  });
-  const creationObserved = new Promise<void>((resolve) => {
-    createdOnServer = resolve;
+    releaseScenarioCreation = resolve;
   });
   await page.route("**/api/v1/bench/scenarios", async (route) => {
     const response = await route.fetch();
-    createdOnServer();
+    createdOnServer = true;
     await responseHeld;
     await route.fulfill({ response });
   });
   await page.getByRole("button", { name: "Create frozen scenario", exact: true }).click();
-  await creationObserved;
+  await waitUntil(async () => createdOnServer, "held real scenario creation");
   await page.locator('.evolution-sections a[data-workflow="environments"]').click();
-  releaseCreate();
+  releaseScenarioCreation();
   await waitUntil(
     async () =>
       page.evaluate(() =>
@@ -167,7 +219,16 @@ try {
   await page.screenshot({ path: join(output, "scenario.png"), fullPage: true });
   await page.getByRole("link", { name: "Configure evaluation", exact: true }).click();
   assert.equal(new URL(page.url()).searchParams.get("benchmark"), "browser-scenario");
-  checks.push("Scenario evaluation link selects the created benchmark");
+  const reviewedScenario = await client.benchInfo("browser-scenario");
+  assert.equal(
+    new URL(page.url()).searchParams.get("scenarioDigest"),
+    reviewedScenario.registration?.config.digest,
+  );
+  await page.getByRole("region", { name: "Selected scenario version", exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Registered environment", { exact: true }).isDisabled(), true);
+  checks.push(
+    "Scenario evaluation preserves the created version and locks its reviewed environment",
+  );
 
   await page.goto(`${daemon.url}/evolution?tab=order`);
   await page.getByRole("heading", { name: "Benchmark order", exact: true }).waitFor();
@@ -193,8 +254,6 @@ try {
   }
   checks.push("All three Evolution views fit a 390px mobile viewport");
   assert.deepEqual(errors, []);
-  await writeFile(join(output, "result.json"), JSON.stringify({ checks, errors }, null, 2));
-  process.stdout.write(`${JSON.stringify({ result: "passed", checks, output })}\n`);
 } catch (error) {
   await page
     .screenshot({ path: join(output, "failure.png"), fullPage: true })
@@ -206,20 +265,56 @@ try {
   process.stderr.write(`Browser check artifacts: ${output}\n`);
   throw error;
 } finally {
-  await browser.close();
-  for (const job of await client.benchJobs()) {
-    if (job.state === "running") await client.benchCancel(job.id);
+  releaseWarmCreation();
+  releaseScenarioCreation();
+  const attemptCleanup = async (action: () => Promise<unknown>) => {
+    try {
+      await action();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+  };
+  try {
+    await attemptCleanup(() => browser.close());
+    for (const job of await client.benchJobs()) {
+      if (job.state === "running") await attemptCleanup(() => client.benchCancel(job.id));
+    }
+    for (const run of await client.list({ limit: 1000 })) {
+      if (!isTerminal(run.state)) await attemptCleanup(() => client.cancel(run.id));
+      await attemptCleanup(() =>
+        waitUntil(
+          async () => {
+            const current = await client.get(run.id);
+            return (
+              isTerminal(current.state) &&
+              current.cleanup === "done" &&
+              (!current.lease || current.lease.state === "released")
+            );
+          },
+          `confirmed cleanup and lease release ${run.id}`,
+          30,
+        ),
+      );
+    }
+  } finally {
+    await attemptCleanup(() => daemon.stop());
   }
-  for (const run of await client.list({ limit: 1000 })) {
-    if (!isTerminal(run.state)) await client.cancel(run.id);
-    await waitUntil(
-      async () => {
-        const current = await client.get(run.id);
-        return isTerminal(current.state) && current.cleanup !== "pending";
-      },
-      `cleanup ${run.id}`,
-      30,
+  if (cleanupErrors.length) {
+    await writeFile(
+      join(output, "result.json"),
+      JSON.stringify(
+        {
+          checks,
+          errors,
+          cleanupErrors: cleanupErrors.map(String),
+        },
+        null,
+        2,
+      ),
     );
   }
-  await daemon.stop();
 }
+if (cleanupErrors.length)
+  throw new AggregateError(cleanupErrors, "Private browser check resource cleanup failed");
+await writeFile(join(output, "result.json"), JSON.stringify({ checks, errors }, null, 2));
+process.stdout.write(`${JSON.stringify({ result: "passed", checks, output })}\n`);

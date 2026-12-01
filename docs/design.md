@@ -342,6 +342,8 @@ Run 仍走原来的排队、启动、取消、用量采集和 cleanup；空闲�
 CLI `orbit warm create/show/step/logs/close/cancel-step/export-bundle/exports/recover-bundle` 与 `/runs/:id/warm` API 共用 RunService。
 `RunFilter.warm` 是可选公共筛选：`GET /runs?warm=true|false` 在分页前筛选，CLI `ps --warm` 与 Web 共用它。
 Web Evolution → Environments 提供创建、串行命令、工作区复位、日志、资源占用与关闭入口；Run 与 Resources 可直接跳转。
+创建成功只在原表单与选择上下文仍有效时自动打开；切换流程后的完成结果通过 Evolution 内可关闭的瞬时链接呈现，
+不覆盖新选择或草稿。隐藏表单不取消已请求创建；页面提示不是持久化回执，实际环境仍以 Run 记录为准。
 warm 可启动多个独立 Agent 主会话，目前轨迹只选择最新主会话，不代表全部调用；warm 的 Run.tokens 保持 null，
 包括轨迹写入/重建与旧数据库派生值迁移，保留原会话与轨迹证据。正式 curriculum editor 明确拒绝 warm，
 warm 辅助 Run 的成本记 unknown，不能用部分 token 使预算判为完整；导出清单同样不把单会话 token 当 Run 总量。
@@ -669,6 +671,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   Evidence.complete 表达轮次与成本完整性，终测评分覆盖单独推导；无效终测允许同端点、数据集与冻结条件下追加 supersedes
   修订，保留历次报告、执行与成本。已有完整有效终测不能换报告，防止按分数挑选。修订终测不放开训练闭合后的时间限制。
   options 同时返回每个报告完整有效的任务数；Web 终测表单只提供待录入数据集及匹配 benchmark、任务文件和端点的报告。
+  options 先在 Store 查询完成且含冻结任务元数据的 Job，再解析候选及读取报告；不截断历史合格记录，不省略证据校验。
   原样配置按顺序跑多个 benchmark 不能冒充 RSI。终测保留原生指标、共同基线配对差、覆盖与缺项，不合成总分。
   同一 daemon 的 gate 历史和 alpha 支出共享；页面明确这些是条件性的描述比较，未建立顺序因果效果。
   CLI `orbit bench curriculum` 与 Web Evolution → Benchmark order 共用 API，支持冻结顺序、读取下一阶段和附加已有证据。

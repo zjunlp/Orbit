@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ScenarioCreated } from "@zjunlp/orbit/contracts";
+import { ScenarioCreated, ScenarioPreview } from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 
@@ -43,6 +43,31 @@ const saved = (created: ScenarioCreated) => ({
   job: "",
 });
 const first = makeScenario("registration-race");
+const preview = ScenarioPreview.parse({
+  digest: "a".repeat(64),
+  taskCount: 1,
+  inputFiles: 1,
+  checks: 1,
+  draft: {
+    version: 1,
+    title: "Keyboard practice",
+    image: "python:3.12-slim",
+    tasks: [
+      {
+        id: "one",
+        title: "Task one",
+        instruction: "Copy the input to the output.",
+        inputs: [{ path: "input.txt", content: "one" }],
+        expected: [{ path: "output.txt", content: "one" }],
+      },
+    ],
+    provenance: { kind: "authored", note: "Synthetic browser fixture" },
+  },
+});
+let previewGate: Promise<void> | null = null;
+let releasePreview = () => {};
+let previewsStarted = 0;
+let previewsCompleted = 0;
 await page.addInitScript(
   ({ key, value }) => {
     if (!sessionStorage.getItem(key)) sessionStorage.setItem(key, JSON.stringify(value));
@@ -74,6 +99,20 @@ await page.route("**/api/v1/**", async (route) => {
   }
   if (url.pathname === "/api/v1/health") return route.fulfill({ json: { ok: true } });
   if (url.pathname === "/api/v1/runs") return route.fulfill({ json: { runs: [], next: null } });
+  if (url.pathname === "/api/v1/bench/scenarios/preview") {
+    previewsStarted++;
+    await previewGate;
+    await route.fulfill({ json: preview });
+    previewsCompleted++;
+    return;
+  }
+  if (url.pathname === "/api/v1/bench/scenarios") {
+    const input = route.request().postDataJSON() as { name: string; directory: string };
+    const created = makeScenario(input.name);
+    created.directory = input.directory;
+    created.definition.path = input.directory;
+    return route.fulfill({ status: 201, json: created });
+  }
   if (url.pathname === "/api/v1/benchmarks") {
     if (route.request().method() === "POST") {
       const input = route.request().postDataJSON() as ScenarioCreated["definition"];
@@ -194,6 +233,77 @@ try {
   assert.equal(current.form.directory, "/synthetic/fresh");
   checks.push("Late registration updates available setups without replacing the user's new draft");
   await page.screenshot({ path: join(output, "retained-new-draft.png"), fullPage: true });
+
+  const previewButton = page.getByRole("button", { name: "Preview tasks", exact: true });
+  const previewHeading = page.getByRole("heading", {
+    name: "Preview: Keyboard practice",
+    exact: true,
+  });
+  await previewButton.focus();
+  await page.keyboard.press("Enter");
+  await previewHeading.waitFor();
+  await page.waitForFunction(
+    () => document.activeElement?.textContent === "Preview: Keyboard practice",
+  );
+  await page.getByRole("status").filter({ hasText: "Preview ready." }).waitFor();
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Task one");
+  checks.push(
+    "Keyboard preview focuses its result heading and the next Tab reaches task review; completion is announced politely",
+  );
+
+  await page.locator(".scenario-settings > summary").click();
+  previewGate = new Promise<void>((resolve) => {
+    releasePreview = resolve;
+  });
+  await previewButton.focus();
+  await page.keyboard.press("Enter");
+  await waitFor(() => previewsStarted === 2, "second preview started");
+  const environmentTab = page.locator('[data-workflow="environments"]');
+  await environmentTab.focus();
+  releasePreview();
+  await waitFor(() => previewsCompleted === 2, "second preview completed");
+  await page.getByRole("status").filter({ hasText: "Preview ready." }).waitFor();
+  assert(await environmentTab.evaluate((element) => document.activeElement === element));
+  checks.push("A delayed preview does not take focus after the user moves to another control");
+
+  const createButton = page.getByRole("button", { name: "Create frozen scenario", exact: true });
+  await createButton.focus();
+  await page.keyboard.press("Enter");
+  const createdHeading = page
+    .getByRole("region", { name: "Created scenario", exact: true })
+    .getByRole("heading", { name: "fresh-user-draft", exact: true });
+  await createdHeading.waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === "fresh-user-draft");
+  await page.getByRole("status").filter({ hasText: "Frozen scenario created." }).waitFor();
+  held = null;
+  await page.getByRole("button", { name: "Register benchmark", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("status").filter({ hasText: "Scenario registered." }).waitFor();
+  assert(await createdHeading.evaluate((element) => document.activeElement === element));
+  checks.push(
+    "Keyboard create and register focus the frozen scenario result without claiming calibration passed",
+  );
+
+  await page.getByRole("button", { name: "Create another scenario", exact: true }).click();
+  previewGate = new Promise<void>((resolve) => {
+    releasePreview = resolve;
+  });
+  await previewButton.focus();
+  await page.keyboard.press("Enter");
+  await waitFor(() => previewsStarted === 3, "third preview started");
+  await environmentTab.click();
+  await page.locator('[data-workflow="scenarios"]').click();
+  const nameInput = page.getByLabel("Benchmark name", { exact: true });
+  await nameInput.fill("new-context");
+  releasePreview();
+  await waitFor(() => previewsCompleted === 3, "third preview completed");
+  assert.equal(await previewHeading.count(), 0);
+  assert(await nameInput.evaluate((element) => document.activeElement === element));
+  assert.equal(await page.getByRole("status").filter({ hasText: "Preview ready." }).count(), 0);
+  checks.push(
+    "A preview completing after tab remount neither announces an old result nor steals the new draft's focus",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(
@@ -209,6 +319,7 @@ try {
   throw error;
 } finally {
   release();
+  releasePreview();
   await browser.close();
   await server.close();
 }

@@ -11,9 +11,10 @@ import type {
   GateReportRef,
   Run,
 } from "@zjunlp/orbit/contracts";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { CopyButton, Empty, Link, Loading } from "../components/ui.tsx";
 import { api } from "../lib/api.ts";
+import { beginCompletionFocus, type CompletionFocus } from "../lib/completion-focus.ts";
 import { curriculumApi } from "../lib/curriculum-api.ts";
 import { jobPath, shellQuote } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
@@ -1276,6 +1277,28 @@ export function CurriculumDetail({
 }) {
   const plan = view.plan;
   const [recording, setRecording] = useState(() => activeEvidenceDraft(plan.id));
+  const [notice, setNotice] = useState("");
+  const chainHeadings = useRef(new Map<string, HTMLHeadingElement>());
+  const matrix = useRef<HTMLElement>(null);
+  const [matrixOverflow, setMatrixOverflow] = useState(false);
+  const matrixHint = useId();
+  useEffect(() => {
+    const element = matrix.current;
+    if (!element) return;
+    const measure = () => setMatrixOverflow(element.scrollWidth > element.clientWidth + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    if (element.firstElementChild) observer.observe(element.firstElementChild);
+    return () => observer.disconnect();
+  }, []);
+  const recorded = (scope: string, chain: CurriculumNext, focus: CompletionFocus) => {
+    focus.finish(chainHeadings.current.get(`${chain.order}/${chain.replicate}`) ?? null);
+    setNotice(
+      `Evidence recorded for ${chain.order}, replicate ${chain.replicate}. Review the updated chain status.`,
+    );
+    setRecording((current) => (current === scope ? null : current));
+  };
   const drafts = useRef<EvidenceDraftCache>(new Map());
   const recordable = view.next.flatMap((chain) => {
     const rows = view.evidence.filter(
@@ -1332,6 +1355,9 @@ export function CurriculumDetail({
           </strong>
         </div>
       </section>
+      <p className="curriculum-completion" role="status" aria-live="polite">
+        {notice}
+      </p>
       <details className="curriculum-limits">
         <summary>Agent handoff and version continuation</summary>
         <p>
@@ -1363,7 +1389,14 @@ export function CurriculumDetail({
             aria-label={`${chain.order}, replicate ${chain.replicate}`}
           >
             <div className="curriculum-section-title">
-              <h3>
+              <h3
+                tabIndex={-1}
+                ref={(element) => {
+                  const key = `${chain.order}/${chain.replicate}`;
+                  if (element) chainHeadings.current.set(key, element);
+                  else chainHeadings.current.delete(key);
+                }}
+              >
                 {chain.order} · replicate {chain.replicate}
               </h3>
               <span className={`curriculum-status ${waiting ? "waiting" : chain.status}`}>
@@ -1499,9 +1532,7 @@ export function CurriculumDetail({
                         options={options}
                         repair={row}
                         onStored={reload}
-                        onSaved={() => {
-                          setRecording((current) => (current === scope ? null : current));
-                        }}
+                        onSaved={(focus) => recorded(scope, chain, focus)}
                       />
                     )}
                   </div>
@@ -1531,11 +1562,7 @@ export function CurriculumDetail({
                     chain={chain}
                     options={options}
                     onStored={reload}
-                    onSaved={() => {
-                      setRecording((current) =>
-                        current === evidenceDraftScope(plan.id, chain) ? null : current,
-                      );
-                    }}
+                    onSaved={(focus) => recorded(evidenceDraftScope(plan.id, chain), chain, focus)}
                   />
                 )}
               </>
@@ -1549,11 +1576,24 @@ export function CurriculumDetail({
           Native metrics and paired differences from the same starting configuration. Missing cells
           remain unmeasured.
         </p>
-        <div className="curriculum-table-wrap">
+        {matrixOverflow && (
+          <p className="curriculum-scroll-hint muted" id={matrixHint}>
+            Scroll horizontally to compare scores. Order and dataset stay visible on narrow screens.
+          </p>
+        )}
+        <section
+          className="curriculum-table-wrap"
+          ref={matrix}
+          aria-label="Final evaluation comparison"
+          tabIndex={matrixOverflow ? 0 : undefined}
+          aria-describedby={matrixOverflow ? matrixHint : undefined}
+        >
           <table>
             <thead>
               <tr>
-                <th>Order / replicate</th>
+                <th className="curriculum-row-identity" scope="col">
+                  Order / replicate<small>Final dataset</small>
+                </th>
                 <th>Benchmark</th>
                 <th>Status</th>
                 <th>Starting score</th>
@@ -1565,9 +1605,14 @@ export function CurriculumDetail({
             <tbody>
               {view.comparison.map((cell) => (
                 <tr key={`${cell.order}/${cell.replicate}/${cell.dataset}`}>
-                  <td>
-                    {cell.order} / {cell.replicate}
-                  </td>
+                  <th className="curriculum-row-identity" scope="row">
+                    <span>
+                      {cell.order} / {cell.replicate}
+                    </span>
+                    <small>
+                      Dataset: <code>{cell.dataset}</code>
+                    </small>
+                  </th>
                   <td>
                     {cell.benchmark}
                     <small>{cell.metric}</small>
@@ -1598,7 +1643,7 @@ export function CurriculumDetail({
               ))}
             </tbody>
           </table>
-        </div>
+        </section>
       </section>
       <details className="curriculum-limits">
         <summary>What this comparison establishes</summary>
@@ -1816,15 +1861,18 @@ function EvidenceForm({
   options: CurriculumOptions;
   scope: string;
   drafts: EvidenceDraftCache;
-  onSaved: () => void;
+  onSaved: (focus: CompletionFocus) => void;
   onStored: () => void;
   repair?: CurriculumEvidence;
 }) {
   const mounted = useRef(false);
+  const completion = useRef<CompletionFocus | null>(null);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      completion.current?.cancel();
+      completion.current = null;
     };
   }, []);
   const availableFinals = remainingCurriculumFinals(view, chain);
@@ -2013,6 +2061,8 @@ function EvidenceForm({
       className="curriculum-evidence col"
       onSubmit={async (event) => {
         event.preventDefault();
+        completion.current?.cancel();
+        completion.current = beginCompletionFocus();
         setSaving(true);
         setError(null);
         try {
@@ -2074,8 +2124,14 @@ function EvidenceForm({
           await curriculumApi.evidence(view.plan.id, input);
           clearEvidenceDraft(draft, drafts);
           onStored();
-          if (mounted.current) onSaved();
+          if (mounted.current && completion.current) {
+            const focus = completion.current;
+            completion.current = null;
+            onSaved(focus);
+          }
         } catch (err) {
+          completion.current?.cancel();
+          completion.current = null;
           if (mounted.current) setError(errorText(err));
         } finally {
           if (mounted.current) setSaving(false);
