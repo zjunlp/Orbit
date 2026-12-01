@@ -47,15 +47,17 @@ export function TaskFilePicker({
   selection,
   onChange,
   disabled,
+  frozenOnly = false,
 }: {
   benchmark: string;
   source?: BenchJob;
   selection: TaskFileSelection;
   onChange: (value: TaskFileSelection) => void;
   disabled?: boolean;
+  frozenOnly?: boolean;
 }) {
   const [mode, setMode] = useState<"manual" | "import" | "generate">(
-    selection.required ? "import" : "manual",
+    selection.required || frozenOnly ? "import" : "manual",
   );
   const [files, setFiles] = useState<File[]>([]);
   const [generated, setGenerated] = useState<BenchSplitResult | null>(null);
@@ -135,6 +137,8 @@ export function TaskFilePicker({
       const file = text[0];
       if (!file) throw new Error("Choose a task text file.");
       const manifest = manifests[0];
+      if (frozenOnly && !manifest)
+        throw new Error("Choose the task file and its split.json manifest for this candidate.");
       if (file.size > TASK_FILE_LIMIT || (manifest && manifest.size > 1024 * 1024))
         throw new Error("Task files must be at most 8 MiB; split manifests at most 1 MiB.");
       const input = await taskFileInput(
@@ -213,12 +217,12 @@ export function TaskFilePicker({
           disabled={disabled || selection.pending}
           onChange={(e) => chooseMode(e.target.value as typeof mode)}
         >
-          <option value="manual">Manual task selection</option>
+          {!frozenOnly && <option value="manual">Manual task selection</option>}
           <option value="import">Import task file and manifest</option>
           <option value="generate">Generate a frozen split</option>
         </select>
       </label>
-      {mode !== "manual" && (
+      {mode !== "manual" && !frozenOnly && (
         <button
           className="btn sm ghost"
           type="button"
@@ -231,15 +235,22 @@ export function TaskFilePicker({
       {mode === "import" && (
         <>
           <p className="muted">
-            Choose one .txt task file and, for a frozen partition, its split.json. Files are read
-            locally before submission. Original UTF-8 bytes and line endings are preserved.
+            {frozenOnly
+              ? "Choose one .txt task file and its split.json manifest."
+              : "Choose one .txt task file and, for a frozen partition, its split.json."}{" "}
+            Files are read locally before submission. Original UTF-8 bytes and line endings are
+            preserved.
           </p>
           <label className="bench-field">
-            Task file and optional split manifest
+            {frozenOnly ? "Task file and split manifest" : "Task file and optional split manifest"}
             <input
               className="input"
               type="file"
-              aria-label="Task file and optional split manifest"
+              aria-label={
+                frozenOnly
+                  ? "Task file and split manifest"
+                  : "Task file and optional split manifest"
+              }
               multiple
               accept=".txt,.json,text/plain,application/json"
               disabled={disabled || selection.pending}

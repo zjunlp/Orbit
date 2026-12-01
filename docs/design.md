@@ -146,7 +146,8 @@ CLI 的运行/试跑/等待共用 `cli/run.ts`，表格与选项解析共用 for
   HttpOnly cookie（token 比较为常数时间；凭 cookie 的写请求须同源，否则 403）。`ORBIT_HOME` 可覆盖 `~/.orbit`。
   打开数据库前独占 `<home>/daemon.lock`，记录 PID、启动时刻与 boot ID；活跃持有者阻止第二个 daemon，退出时释放，
   失效或 PID 被复用的锁可接管。锁记录原子发布，失效锁回收也串行化；CLI 用 `daemon.spawn.lock` 串行自动启动，
-  取得锁后重新检查连接。不同 home 仍可使用端口回退。
+  取得锁后重新检查连接。不同 home 仍可使用端口回退。停止调度后不再分配新租约；资源探测或放置检查
+  在停止期间返回时同样中止本轮调度，保留 queued 任务供新 daemon 恢复。
 - **事务与通知**：Store 的嵌套事务用 SAVEPOINT；Run change 事件只在最外层提交后发出，回滚丢弃相应事件。
   监听器可开始自己的事务，SSE 和 bench 不会读到未提交状态；数据库版本高于当前程序支持的 migration 时拒绝打开并提示更新。
 - **小状态与大数据分开**：`ORBIT_HOME`（默认 `~/.orbit`）只放数据库、profile、配置与 daemon 端点；Run 目录、bench
@@ -350,6 +351,8 @@ warm 辅助 Run 的成本记 unknown，不能用部分 token 使预算判为完�
 只创建 Orbit home/data 之外的新目录，输出只读 `bundle/` 与 `export.json` 收据；复制与复查沿用 method bundle digest，
 拒绝链接、源变化与摘要不符，发布失败只清理自己的临时目录。记录捕获时间，不把捕获当作步骤结束时的快照、
 独立评分、gate 判定或隔离 editor 证据；目录所有者仍可更改权限与内容。Web 保留草稿和收据，提供独立评测配置入口。
+候选链接携带目录/摘要/Run/步骤/捕获时间作为不可信配置上下文，不建立血缘或新的实体；评测草稿按完整候选身份隔离，
+明确选择 CLI Agent 与冻结任务分区，切换 benchmark 清除旧分区。浏览器存储不可用时要求重新选择，不退回默认全部任务。
 使用范围见 [暖开发环境](guides/warm-environments.md)。
 
 ## 5. HTTP API 与 Web
@@ -566,7 +569,11 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   process Run 拒绝 `install` 型 Agent。ASI 与 LongDS 的原生 runner 只启动 codex / claude-code，由 adapter 在 `capabilities.methods` 中声明，
   提交与兼容矩阵按同一声明拒绝其他 Agent（`<benchmark> does not support <agent> methods`）。
   `bundle` 目录（AGENTS.md / CLAUDE.md、skills）复制进 Agent home（`RunSpec.agentBundle`）；Agent 版本由 Run 的
-  `harness` 事件记录。`external` 必须有 adapter 解释的 `entrypoint`，可带非密钥 `config`、`model`、`effort`，
+  `harness` 事件记录。提交可选 `expectedBundleDigests`（方法名 → 原有 bundle 的 64 位十六进制 SHA-256），
+  在保存 job/任务文件前与实际修订比较；此提交约束不写入 job spec。已有修订中的 bundle digest 传入 solve 的
+  `RunSpec.agentBundleDigest`（Orbit 自有字段，须有 bundle/auth，adapter 不可声明）。MCP 合并前核验原包并为合并产物
+  计算安装摘要；安装使用同次有界读取并验证的文件字节与可执行位，排队期间变更会失败，不能在旧修订下运行新内容。
+  旧 Run 未带安装摘要时保持兼容，不回填历史；不新增 bundle store 或执行路径。`external` 必须有 adapter 解释的 `entrypoint`，可带非密钥 `config`、`model`、`effort`，
   不接受 CLI 的 auth/bundle；其 `passEnv` 只把 daemon 环境中的指定变量注入 solve，变量值不进入 Method。
   `entrypoint/config/passEnv` 仅用于 external；这些方法计入 Agent 资源用量统计。核心不实现新的 Agent 循环。
 - **Benchmark 登记**：`~/.orbit/benchmarks.json`（0600，daemon 写）存 `{ name, adapter, path, config, env, passEnv[] }`。
@@ -891,7 +898,9 @@ Web `/bench/new` 支持环境/任务选择、评测配置编辑或导入、复�
 `Authorization: Bearer <cluster token>`；token 在 `cluster.json`（0600），与本机 daemon token 无关），
 主节点 `orbit node add <url>` 登记（终端里提示输入 token，不回显；也可 `--token-stdin` 管道或 `--token-env`）（`nodes.json`，0600）。协议为明文 HTTP，只用于
 Tailscale / 内网 / SSH 隧道；cluster token 等同于在该节点运行容器的权限。节点名取 `ORBIT_NODE` 或主机名，
-`ORBIT_GPUS` 限定本 daemon 管理的 GPU（同机仿真多节点时使用）。
+`ORBIT_GPUS` 限定本 daemon 管理的 GPU（同机仿真多节点时使用）。集群协议当前为 2，HTTP 路径仍为 `/cluster/v1`；
+主节点与 worker 需同时更新；登记、心跳及实际派发前都检查协议，避免重启后的未确认派发绕过版本检查，
+也避免旧 worker 忽略安装摘要约束。
 
 **放置**（`runs/service.ts` 决定，`cluster/` 实现 `RemotePlacement`）：先本机，再按名字顺序的在线 worker；
 都不能运行时排队，原因按节点列出。以下 Run 只在提交节点运行：process 后端（含 bench 与 `auth test`）、
@@ -904,8 +913,10 @@ Tailscale / 内网 / SSH 隧道；cluster token 等同于在该节点运行容�
 不可达则重新排队，结果未知由同步循环判定。worker 以同一 ID 保存 Run（`origin` = 主节点名，钉在本节点），
 按本机规则排队和执行；密钥、passEnv 与 auth 取 worker 上的同名配置。
 
-**代码**：工作区快照、仓库外的 Dockerfile 目录、agent bundle 按目录树内容哈希（路径、类型、可执行位、
+**代码**：工作区快照、仓库外的 Dockerfile 目录、agent bundle 按目录树内容哈希（路径、类型、完整 `0o111` 可执行位、
 链接目标、文件 sha256）打包传输，worker 校验哈希后缓存在 `cache/bundles/<hash>`，已有则跳过上传。
+树哈希使用 v2 域，旧缓存保留但不命中新哈希；不迁移或改写历史 Run。解包保留文件权限、不恢复原 owner，
+避免 worker 的 umask 改变方法 bundle 摘要。
 上传时同时限制压缩字节数和解压后的 tar 字节数（含元数据）不超过 `MAX_BUNDLE_BYTES`（2 GiB），
 提取出的文件总大小也须通过同一上限的树校验；超限或上传失败会停止解包进程、取消输入流并删除临时目录。
 Dockerfile 在仓库内时用快照中的文件（gitignored 文件不在快照中）；本机运行同样如此（以快照为构建上下文，镜像与提交时的代码一致；快照中没有该 Dockerfile 时才用原文件）。Run 记录镜像名（`image`）与启动时的镜像内容 ID（`imageId`，`sha256:…`）。

@@ -16,6 +16,7 @@ import type { AgentDefinition, Run } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
 import { agentHomeDir, containerPath, type Prepared, prepareAgent } from "../harness/index.ts";
 import { installAgentTools } from "../harness/mcp.ts";
+import { copyInspectedBundle } from "../lib/bundle.ts";
 import { nowIso } from "../lib/ids.ts";
 import { copyTreeInto, readRegular, realDirs } from "../lib/safe-fs.ts";
 import type { RunContext } from "./context.ts";
@@ -209,7 +210,7 @@ export async function prepareAuth(ctx: Context, run: Run, dirs: RunDirs): Promis
   if (!def) throw new Error(`unknown Agent: ${entry.profile.harness}`);
   const h = await prepareAgent(def, entry, dirs.agent, { hostCli: (d) => agents.host(d) });
   if (run.spec.agentBundle) {
-    installBundle(run.spec.agentBundle, dirs.agent, def);
+    installBundle(run.spec.agentBundle, dirs.agent, def, run.spec.agentBundleDigest);
     ctx.store.addEvent(run.id, "bundle", `method bundle ${run.spec.agentBundle}`);
   }
   ctx.store.addEvent(
@@ -359,11 +360,17 @@ export function containerSpec(
  * Copy a method bundle into the Agent home. AGENTS.md and CLAUDE.md stand in for each other, so one
  * bundle serves every Agent; each home gets both names.
  */
-export function installBundle(bundle: string, agentDir: string, def: AgentDefinition) {
+export function installBundle(
+  bundle: string,
+  agentDir: string,
+  def: AgentDefinition,
+  expectedDigest?: string,
+) {
   const home = agentHomeDir(def, agentDir);
   mkdirSync(agentDir, { recursive: true });
   realDirs(agentDir, home);
-  copyTreeInto(realpathSync(bundle), home);
+  if (expectedDigest) copyInspectedBundle(bundle, home, expectedDigest);
+  else copyTreeInto(realpathSync(bundle), home);
   installAgentTools(def, home);
   const names = ["AGENTS.md", "CLAUDE.md"];
   for (const [from, to] of [

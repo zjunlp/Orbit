@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261201](20261201-candidate-evaluation-handoff.md) Candidate evaluation handoff, bundle identity and faithful CLI copying
+
 - [20261201](20261201-rsi-validity-recovery.md) Scenario calibration validity and final evidence recovery
 
 - [20261201](20261201-web-storage-recovery.md) Web navigation and display controls with unavailable browser storage

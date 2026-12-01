@@ -20,7 +20,7 @@ async function fileHash(file: string): Promise<string> {
 }
 
 /**
- * Hash of a directory tree: relative paths, entry types, the executable bit, symlink targets and
+ * Hash of a directory tree: relative paths, entry types, all executable bits, symlink targets and
  * file contents (not owners or times), so the same snapshot hashes the same on every node.
  */
 export async function treeHash(dir: string, maxBytes = MAX_BUNDLE_BYTES): Promise<string> {
@@ -40,13 +40,14 @@ export async function treeHash(dir: string, maxBytes = MAX_BUNDLE_BYTES): Promis
         bytes += st.size;
         if (bytes > maxBytes)
           throw new Error(`bundle exceeds ${Math.round(maxBytes / 1024 ** 2)} MiB: ${dir}`);
-        const x = st.mode & 0o100 ? "x" : "-";
+        const x = (st.mode & 0o111).toString(8);
         lines.push(`f ${JSON.stringify(r)} ${x} ${await fileHash(p)}`);
       }
     }
   };
   await walk("");
-  return createHash("sha256").update(lines.join("\n")).digest("hex");
+  // A separate domain keeps old owner-execute-only cache entries from shadowing valid trees.
+  return createHash("sha256").update("orbit-tree-v2\0").update(lines.join("\n")).digest("hex");
 }
 
 /**
@@ -102,9 +103,11 @@ export async function receiveBundle(
   const tmp = await mkdtemp(join(root, `.in-${hash.slice(0, 8)}-`));
   try {
     // Drain archive padding to EOF before tar closes the upload pipeline's stdin.
-    const child = spawn("tar", ["-xf", "-", "--ignore-zeros", "--no-same-owner", "-C", tmp], {
-      stdio: ["pipe", "ignore", "pipe"],
-    });
+    const child = spawn(
+      "tar",
+      ["-xf", "-", "--ignore-zeros", "--no-same-owner", "--same-permissions", "-C", tmp],
+      { stdio: ["pipe", "ignore", "pipe"] },
+    );
     let err = "";
     child.stderr.on("data", (d: Buffer) => {
       err = (err + d.toString()).slice(-16_384);

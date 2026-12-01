@@ -15,7 +15,8 @@ Choose the environment to submit the next command, label a candidate, inspect in
 outputs, cancel one command, close after the current command, or stop the whole environment. Forms
 retain drafts in this browser tab when navigating away. The page displays the container ID, measured
 Docker startup duration, number of subsequent commands started in that same container, and active
-resource reservation. The reused-start count is not a measured estimate of total time saved.
+resource reservation. Run details **Copy as CLI** preserves warm limits, pass-through variable names,
+pinned GPUs and the folder for a new environment. The reused-start count is not a measured estimate of total time saved.
 Search the loaded environments by name, image or Run ID, and use **Load earlier environments**
 to expand the history. Warm environments are filtered before pagination, so ordinary evaluation
 Runs do not hide them. Switching Evolution tabs retains the selected environment. Resource requests,
@@ -76,9 +77,32 @@ outside Orbit's home and data directories; existing empty or nonempty directorie
 is the intended method bundle. `--expect-digest SHA256` optionally requires the current method digest.
 
 In Web, expand **Save candidate bundle** below a successful command, enter the source subdirectory
-and destination, then save. Copy the resulting bundle directory into an Agent configuration in
-**Open evaluation setup** and select the benchmark and frozen tasks before starting. **Outputs**
-opens that command's directory directly, including when the Run-wide artifact listing is truncated.
+and destination, then save. **Open evaluation setup** carries the saved directory, digest and source
+command into a new draft. Choose a benchmark, frozen task partition with its split manifest, and CLI
+Agent configuration before starting. The bundle directory stays fixed. Native policy sample plans
+and copied evaluation/lineage links cannot silently replace the candidate setup; choose a separate
+setup when needed. Opening the link does not submit a job or make an admission decision.
+
+The candidate's evaluation settings and task-file selection are restored within this browser tab.
+If browser storage is unavailable, reselect the settings and frozen tasks after refresh; the link
+still identifies the candidate, and submission does not fall back to all tasks. Switching benchmarks
+clears the previous task selection. **Outputs** opens the command's directory directly, including
+when the Run-wide artifact listing is truncated.
+
+For CLI evaluation, use the returned `directory` as the method bundle and `bundleDigest` as the
+expected SHA-256 (64 lowercase hexadecimal characters, without a prefix):
+
+```bash
+orbit bench run BENCHMARK \
+  --method candidate=codex,auth=PROFILE,bundle=/absolute/existing/parent/candidate-c/bundle \
+  --tasks-file /absolute/frozen-split/evolve.txt \
+  --expect-bundle-digest candidate=SHA256
+```
+
+The daemon compares the digest before creating the job, then checks the recorded bundle again before
+installation. A queued job fails if the bundle changes; it does not evaluate the changed contents
+under the earlier revision. MCP tool additions are checked separately after the original candidate
+is validated. Preserve the capture and use a new candidate directory for an intentional edit.
 
 Capture requires settled commands and an idle environment, or a finished environment with confirmed
 cleanup. It rejects uncertain execution, links, an empty bundle and changes detected while copying.

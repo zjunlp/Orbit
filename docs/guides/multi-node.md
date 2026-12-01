@@ -6,6 +6,10 @@
 **主节点能连到 worker 的一个端口**（单向即可，不需要互相 SSH 或共享存储；推荐 Tailscale，或内网、SSH 隧道）。
 集群协议是明文 HTTP，不要暴露到公网。
 
+主节点与 worker 应运行同版 Orbit。当前集群协议为 2（接口路径仍为 `/cluster/v1`），
+以保留 bundle 的完整可执行权限和安装时摘要校验。升级时同时更新并重启两端 daemon；
+协议不一致时节点不会参与新任务调度。旧 bundle 缓存仍保留，新树哈希会重新上传一次。
+
 ## 1. 加入 worker
 
 在 worker 上（例：Tailscale 地址 `100.64.0.12`）：
@@ -60,6 +64,7 @@ orbit run -d weights:/models:rw -- ...                 # 指定目标与读写
 | --- | --- |
 | `node ls` 显示 offline | 查 worker daemon 是否在运行、`orbit node expose` 是否 listening、网络与端口 |
 | 远端 Run 停在 starting，原因 `queued on <node>` | worker 本机资源不够，正在它自己的队列里 |
+| `cluster protocol … expected …` 或 `upgrade Orbit on both` | 同时更新并重启主节点与 worker 的 Orbit daemon，再检查 `node ls` |
 | worker 永久下线 | `orbit node rm <name>`；其上未结束的 Run 记为 `lost` |
 | `bundle exceeds 2048 MiB` | 快照过大：把数据和权重移出仓库，改用 `orbit data` |
 

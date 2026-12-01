@@ -75,7 +75,7 @@ When repeated development commands use the same image and resources, use one bou
 
 ```sh
 orbit warm create --image python:3.12-slim --timeout 120 --idle-timeout 10 --wait -- true
-orbit warm step RUN --name candidate-a --timeout 5 --wait -- sh -c 'python /workspace/check.py'
+orbit warm step RUN --name candidate-a --request-id candidate-a --timeout 5 --wait -- sh -c 'python /workspace/check.py'
 orbit warm show RUN --json
 orbit warm close RUN
 ```
@@ -86,6 +86,21 @@ packages, Agent home and other container state persist. Keep formal benchmark ev
 ordinary isolated solve/verify path. Warm commands are development evidence, not accepted evolution
 verdicts. Idle environments still hold their lease; close them when finished. The Evolution Web page
 shows startup time, commands, outputs and resource ownership. The initial command has its own timeout.
+
+To retain a candidate, write its method files under the step's `$ORBIT_OUTPUT/bundle`, then capture
+it before continuing with another command:
+
+```sh
+orbit warm export-bundle RUN candidate-a --path bundle --out /outside/new-candidate --json
+```
+
+The destination must be new, with an existing parent outside Orbit home/data. Keep the returned
+`directory` and `bundleDigest`; the capture contains the files present now, which later commands may
+have changed since the step ended. In an independent benchmark submission use that directory as the
+method bundle and `--expect-bundle-digest METHOD=SHA256`; Orbit rejects a changed digest at submission
+and checks the recorded bytes again before installation. Web **Open evaluation setup** carries this
+candidate into a draft; choose an Agent, benchmark and frozen task partition before starting. A warm
+Run's total Agent token use remains unknown and it cannot serve as formal isolated-editor evidence.
 
 ## 3. Inside the container
 

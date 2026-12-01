@@ -4,6 +4,7 @@ import { IconDownload } from "../../components/icons.tsx";
 import { CopyButton, Link, toast } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
 import { bytes, dateTime } from "../../lib/format.ts";
+import { capturedCandidateHref } from "../bench/candidate-draft.ts";
 
 interface CaptureDraft {
   path: string;
@@ -165,11 +166,11 @@ export function CandidateExport({
               </span>
             </div>
             <p>
-              In a new evaluation, choose an Agent configuration and paste this directory into its
-              bundle field. Select the benchmark and frozen tasks before starting.
+              Configure an independent evaluation using this directory. Choose a CLI Agent,
+              benchmark and frozen task partition, then review before starting.
             </p>
             <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-              <Link className="btn primary" href="/bench/new">
+              <Link className="btn primary" href={capturedCandidateHref(result)}>
                 Open evaluation setup
               </Link>
               <button

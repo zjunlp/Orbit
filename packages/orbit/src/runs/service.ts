@@ -655,6 +655,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   /** Run one scheduling pass; concurrent calls coalesce into at most one extra pass. */
   tick(): Promise<void> {
+    if (this.stopped) return this.ticking ?? Promise.resolve();
     if (this.ticking) {
       this.tickAgain = true;
       return this.ticking;
@@ -664,8 +665,9 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         do {
           this.tickAgain = false;
           await this.schedule();
+          if (this.stopped) return;
           await this.retryCleanup();
-        } while (this.tickAgain);
+        } while (this.tickAgain && !this.stopped);
       } catch (e) {
         console.error("orbit scheduler:", e);
       } finally {
@@ -712,10 +714,12 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
    * name) that can. Runs received from a primary stay here.
    */
   private async schedule(): Promise<void> {
+    if (this.stopped) return;
     const queued = this.store.queuedRuns();
     if (queued.length === 0) return;
     // A copy: memory granted in this pass is taken off what the probe saw as available.
     const res = structuredClone(await this.resources(true));
+    if (this.stopped) return;
     const nodes = this.remoteNodes();
     const mirrors = nodes.length ? this.mirrors() : [];
     let starting = this.store
@@ -725,6 +729,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       const reasons: [string, string][] = [];
       const blocked =
         hostProtection(res, starting, this.maxStarting) ?? (await this.localBlocker(q.spec));
+      if (this.stopped) return;
       // Re-read after the awaits: a cancel may have ended the run meanwhile. No await from here on
       // until it is leased, placed or its reason saved.
       const run = this.store.getRun(q.id);

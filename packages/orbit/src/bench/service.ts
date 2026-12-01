@@ -349,10 +349,19 @@ export class BenchService {
       tasksFile,
       taskSet: expectedTaskSet,
       expectedRevisions,
+      expectedBundleDigests,
       expectedPolicyDigests,
       expectedBenchmarkDigest,
       ...spec
     } = parsed.data;
+    for (const name of Object.keys(expectedBundleDigests ?? {})) {
+      const method = spec.methods.find((item) => item.name === name);
+      if (!method) throw new UserError(`${name}: expected bundle digest has no matching method`);
+      if (!isCliMethod(method))
+        throw new UserError(`${name}: expected bundle digest requires a CLI Agent method`);
+      if (!method.bundle)
+        throw new UserError(`${name}: expected bundle digest requires a method bundle`);
+    }
     const b = this.benchmark(spec.benchmark);
     const info = await this.infoOf(b);
     const all = info.tasks;
@@ -480,6 +489,11 @@ export class BenchService {
     }
     this.checkLineage(spec);
     const revisions = await this.revisions(spec.methods);
+    for (const [name, expected] of Object.entries(expectedBundleDigests ?? {}))
+      if (revisions[name]?.basis.bundleDigest !== expected)
+        throw new UserError(
+          `${name}: expected bundle digest ${expected}, got ${revisions[name]?.basis.bundleDigest ?? "none"}; the method bundle changed since capture or review`,
+        );
     for (const [name, expected] of Object.entries(expectedRevisions ?? {}))
       if (revisions[name]?.revision !== expected)
         throw new UserError(

@@ -40,7 +40,7 @@ export function methodTypes(agents: string[]): Method["agent"][] {
 
 /** Whether a method runs an Agent CLI (any name that is not a reserved kind). */
 export function isCliAgent(agent: string): boolean {
-  return !RESERVED.includes(agent);
+  return Boolean(agent) && !RESERVED.includes(agent);
 }
 
 /** Same rule as the daemon: concrete names keep their meaning; `cli` admits every Agent CLI. */

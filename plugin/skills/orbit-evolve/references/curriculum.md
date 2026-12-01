@@ -7,7 +7,8 @@ execution, retained evidence and admission decisions, without an evolution sched
 1. Read `orbit bench curriculum next PLAN_ID --order ORDER --replicate N --json`. If there is no
    plan, use `curriculum options` and the Benchmark order Web editor, or `curriculum create FILE`,
    to freeze equal benchmark doses, a common starting revision, editor settings and common final
-   conditions. Every order visits the declared benchmarks exactly once.
+   conditions. Every order visits the declared benchmarks exactly once. Final baselines must have
+   valid scores for every frozen task and seed.
 2. Continue from the returned **exact parent** and template. Preserve its bundle. Do not restart
    each benchmark from the original version or replace the parent after a rejected edit.
 3. Obtain valid failed parent trajectories only from that stage's frozen evolve partition. Use
@@ -31,6 +32,10 @@ execution, retained evidence and admission decisions, without an evolution sched
 8. Wait until **all** orders/replicates finish training before starting endpoint final jobs. Match
    the common final task files and baseline conditions. Attach exact reports; never use final
    results to choose an edit or admission. Endpoint executions are not shared between replicates.
+   Invalid final coverage blocks a comparison even when cost accounting is complete. Repair invalid
+   final evidence with an append-only `supersedes` record under the same endpoint and frozen
+   conditions; all earlier attempts and costs remain. A valid result cannot be replaced to select a
+   better score. Missing usage still blocks cost completion.
 
 The Web comparison reports native benchmark metrics and paired differences from the common initial
 version, with invalid/missing cells left visible. An unchanged endpoint may explicitly reuse its

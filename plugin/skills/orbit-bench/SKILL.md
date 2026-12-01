@@ -54,6 +54,7 @@ orbit bench scenario create practice-ledger /outside/practice-ledger --difficult
 orbit bench add-file /outside/practice-ledger/benchmark.json --create-only
 orbit bench scenario calibrate practice-ledger --sample 3
 orbit bench scenario status JOB --json
+orbit bench scenario latest practice-ledger --json
 ```
 
 An Agent can author task instructions, input files and expected text/JSON outputs in a draft, then
@@ -62,8 +63,10 @@ training evidence, and record sources in `provenance`. Creation pins an already 
 expected outputs enter only the verifier and explicit calibration controls. Do not mount the source
 package into a solve or RSI editor. Changing inputs, references, image or grading requires a new
 package/version. Empty, incorrect and reference-output controls validate grading; reference replay
-does not independently prove that instructions are solvable. Measure learning on separate frozen
-benchmarks. Web: Evolution → Scenarios provides the same preview, registration and calibration steps.
+does not independently prove that instructions are solvable. A passed calibration requires every
+control and its independent rescore to be valid, with cleanup confirmed. Check the latest calibration
+for the current package digest; a newer failed or running calibration is not replaced by an older
+pass. Measure learning on separate frozen benchmarks. Web: Evolution → Scenarios provides the same preview, registration and calibration steps.
 
 ## 1. Study the benchmark first
 

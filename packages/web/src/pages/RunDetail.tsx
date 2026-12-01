@@ -187,8 +187,8 @@ function RunView({ run }: { run: Run }) {
         <button
           type="button"
           className="btn sm"
-          onClick={() => void copy(cliCommand(run), "Copied orbit run command")}
-          title="Copy an `orbit run` command that reproduces this spec"
+          onClick={() => void copy(cliCommand(run), "Copied launch command")}
+          title="Copy the launch command and supported CLI options"
         >
           <IconCopy size={13} /> Copy as CLI
         </button>

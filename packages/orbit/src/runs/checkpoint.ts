@@ -181,6 +181,7 @@ export function resumeSpec(
     project: undefined,
     agent: undefined,
     agentBundle: undefined,
+    agentBundleDigest: undefined,
     command: nextCommand,
     parentId: run.id,
     name: fitRunName(`Resume ${run.spec.name ?? run.id}`),

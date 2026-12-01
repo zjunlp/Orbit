@@ -1,16 +1,21 @@
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   constants,
   fstatSync,
   lstatSync,
+  mkdirSync,
   openSync,
   readdirSync,
   readSync,
   realpathSync,
+  rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
+import { realDirs } from "./safe-fs.ts";
 
 export const BUNDLE_MAX_FILES = 2000;
 export const BUNDLE_MAX_BYTES = 64 * 1024 * 1024;
@@ -114,4 +119,26 @@ export function inspectBundle(
   };
   walk(directory, 0);
   return { digest: hash.digest("hex"), files, bytes };
+}
+
+/** Install only the bytes whose digest was checked; never reopen a changing source to copy it. */
+export function copyInspectedBundle(
+  source: string,
+  destination: string,
+  expectedDigest: string,
+): void {
+  const captured: { file: string; body: Buffer; mode: number }[] = [];
+  const snapshot = inspectBundle(source, (file, body, mode) => captured.push({ file, body, mode }));
+  if (snapshot.digest !== expectedDigest)
+    throw new Error(
+      `method bundle digest changed: expected ${expectedDigest}, got ${snapshot.digest}`,
+    );
+  mkdirSync(destination, { recursive: true });
+  for (const { file, body, mode } of captured) {
+    const target = join(destination, file);
+    realDirs(destination, dirname(target));
+    rmSync(target, { recursive: true, force: true });
+    writeFileSync(target, body, { flag: "wx", mode: mode & 0o777 });
+    chmodSync(target, mode & 0o777);
+  }
 }

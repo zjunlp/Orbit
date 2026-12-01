@@ -4,13 +4,14 @@
 // without touching Docker. Real containers across nodes are an operator check (docs/guides/multi-node.md).
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type OrbitClient, tryConnect } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
-import { isTerminal, type Run } from "../src/contracts/index.ts";
+import { CLUSTER_PROTOCOL, isTerminal, NodeInfo, Run } from "../src/contracts/index.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
 import { probeNode } from "../src/resources/probe.ts";
 
@@ -102,12 +103,78 @@ describe("multi-node", () => {
       headers: { authorization: `Bearer ${worker.cluster.clusterToken()}` },
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ name: "w1", protocol: 1 });
+    expect(await res.json()).toMatchObject({ name: "w1", protocol: CLUSTER_PROTOCOL });
     // The daemon API token is not a cluster token.
     const other = await fetch(`${workerUrl}/cluster/v1/info`, {
       headers: { authorization: `Bearer ${worker.token}` },
     });
     expect(other.status).toBe(401);
+  });
+
+  it("rejects an older cluster protocol before registering or sending work to the node", async () => {
+    const res = await fetch(`${workerUrl}/cluster/v1/info`, {
+      headers: { authorization: `Bearer ${worker.cluster.clusterToken()}` },
+    });
+    const info = NodeInfo.parse(await res.json());
+    let protocol = CLUSTER_PROTOCOL - 1;
+    let workRequests = 0;
+    const legacy = createHttpServer((request, response) => {
+      if (request.url !== "/cluster/v1/info") workRequests++;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ ...info, name: "legacy", protocol }));
+    });
+    await new Promise<void>((resolve) => legacy.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = legacy.address();
+      if (!address || typeof address === "string") throw new Error("fixture listener unavailable");
+      const url = `http://127.0.0.1:${address.port}`;
+      await expect(client.nodeAdd(url, worker.cluster.clusterToken())).rejects.toThrow(
+        /cluster protocol 1, this node 2; upgrade Orbit on both/,
+      );
+      expect((await client.ledger()).nodes).toHaveLength(0);
+      protocol = CLUSTER_PROTOCOL;
+      await client.nodeAdd(url, worker.cluster.clusterToken());
+      protocol = CLUSTER_PROTOCOL - 1;
+      // Recovery dispatches unconfirmed Runs directly, without placement's heartbeat check.
+      const run = Run.parse({
+        id: "protocol-recovery-fixture",
+        node: "legacy",
+        spec: {
+          command: ["true"],
+          image: "fixture/must-not-start",
+          auth: "fixture",
+          agentBundle: "/fixture/must-not-be-packed",
+          agentBundleDigest: "a".repeat(64),
+        },
+        state: "starting",
+        reason: null,
+        exitCode: null,
+        image: null,
+        containerId: null,
+        lease: null,
+        code: null,
+        cleanup: "pending",
+        remote: true,
+        note: "",
+        createdAt: "2026-01-01T00:00:00Z",
+        startedAt: null,
+        endedAt: null,
+      });
+      expect(await primary.cluster.dispatch(run)).toMatchObject({
+        ok: false,
+        kind: "rejected",
+        message: expect.stringContaining("upgrade Orbit on both"),
+      });
+      expect(workRequests).toBe(0);
+      expect(primary.cluster.nodeStatus().find((node) => node.name === "legacy")?.online).toBe(
+        false,
+      );
+    } finally {
+      primary.cluster.removeNode("legacy");
+      await new Promise<void>((resolve, reject) =>
+        legacy.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
   });
 
   it("adds a worker by URL and token", async () => {

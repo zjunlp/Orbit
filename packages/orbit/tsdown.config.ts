@@ -1,6 +1,7 @@
 import { defineConfig } from "tsdown";
 
 export default defineConfig({
+  tsconfig: "tsconfig.build.json",
   entry: {
     cli: "src/bin.ts",
     contracts: "src/contracts/index.ts",

@@ -434,6 +434,11 @@ export const RunSpec = z
     passEnv: z.array(EnvName).default([]),
     /** Method bundle directory copied into the Agent home (AGENTS.md / CLAUDE.md, skills). */
     agentBundle: z.string().optional(),
+    /** Frozen content expected when the Agent bundle is installed, including generated tools. */
+    agentBundleDigest: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     /** Service containers started (healthy) before the run's container and removed with it. */
     services: z.array(ServiceSpec).default([]),
     /**
@@ -500,6 +505,12 @@ export const RunSpec = z
     },
   )
   .superRefine((s, ctx) => {
+    if (s.agentBundleDigest && (!s.agentBundle || !s.auth))
+      ctx.addIssue({
+        code: "custom",
+        path: ["agentBundleDigest"],
+        message: "agentBundleDigest requires agentBundle and auth",
+      });
     if (s.warm) {
       if (
         s.backend !== "docker" ||

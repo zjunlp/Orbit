@@ -686,6 +686,12 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
       "--expect-revision <revision>",
       "require one method to resolve to this exact content revision",
     )
+    .option(
+      "--expect-bundle-digest <method=sha256>",
+      "require this CLI method bundle to match its captured digest (repeatable)",
+      (value, previous: string[]) => [...previous, value],
+      [],
+    )
     .option("--expect-tasks-sha256 <hash>", "require --tasks-file to match this SHA-256")
     .option("--parent <revision>", "the method revision these methods were derived from")
     .option("--note <text>", "what changed in these methods")
@@ -702,6 +708,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
         o: {
           parent?: string;
           expectRevision?: string;
+          expectBundleDigest: string[];
           expectTasksSha256?: string;
           note?: string;
           informedBy: string[];
@@ -743,6 +750,10 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           throw new Error("give at least one --method (e.g. --method oracle)");
         if (o.expectRevision && (methods.length !== 1 || !/^[a-f0-9]{12}$/.test(o.expectRevision)))
           throw new Error("--expect-revision requires exactly one method and a 12-digit revision");
+        const expectedBundleDigests = kv(o.expectBundleDigest, "--expect-bundle-digest");
+        for (const [method, digest] of Object.entries(expectedBundleDigests))
+          if (!/^[a-f0-9]{64}$/.test(digest))
+            throw new Error(`${method}: --expect-bundle-digest requires a 64-digit SHA-256`);
         // Lineage applies to the methods under test, not to the calibration baselines.
         const lineage =
           o.parent || o.note || o.informedBy.length
@@ -773,6 +784,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
                 }
               : {}),
             methods: methods as never,
+            ...(o.expectBundleDigest.length ? { expectedBundleDigests } : {}),
             ...(o.expectRevision
               ? { expectedRevisions: { [(methods[0] as { name: string }).name]: o.expectRevision } }
               : {}),

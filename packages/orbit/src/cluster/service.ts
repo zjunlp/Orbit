@@ -274,13 +274,25 @@ export class ClusterService implements RemotePlacement {
     if (!entry) return { ok: false, kind: "rejected", message: "node is not registered" };
     this.dispatching.add(run.id);
     try {
+      const c = this.client(entry);
+      try {
+        const info = await c.info();
+        if (info.protocol !== CLUSTER_PROTOCOL) {
+          const message = `node ${info.name} speaks cluster protocol ${info.protocol}, this node ${CLUSTER_PROTOCOL}; upgrade Orbit on both`;
+          this.markOffline(entry.name, message);
+          return { ok: false, kind: "rejected", message };
+        }
+      } catch (e) {
+        const err = e as NodeError;
+        this.markOffline(entry.name, err.message);
+        return { ok: false, kind: "unreachable", message: err.message };
+      }
       let prepared: { input: RemoteSubmit; bundles: Map<string, string> };
       try {
         prepared = await this.prepare(run);
       } catch (e) {
         return { ok: false, kind: "rejected", message: (e as Error).message };
       }
-      const c = this.client(entry);
       let packing: ReturnType<typeof packBundle> | null = null;
       try {
         for (const [hash, dir] of prepared.bundles)

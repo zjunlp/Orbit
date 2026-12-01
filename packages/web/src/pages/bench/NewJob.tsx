@@ -14,10 +14,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
-import { jobPath } from "../../lib/format.ts";
+import { dateTime, jobPath } from "../../lib/format.ts";
 import { navigate, useLocation } from "../../lib/router.ts";
 import { type Async, useAsync } from "../../lib/use.ts";
 import { CompatibilityRefresh, CompatibilityStatus } from "./CompatibilityStatus.tsx";
+import {
+  candidateHref,
+  candidateIdentity,
+  candidateMethodDigests,
+  candidateQuery,
+  candidateTasksError,
+  type EvaluationCandidate,
+  persistCandidateEvaluation,
+  restoreCandidateEvaluation,
+} from "./candidate-draft.ts";
 import { jobLabel } from "./common.tsx";
 import {
   BatchSizeError,
@@ -70,6 +80,8 @@ type ReviewedPolicy = { definition: PolicyDefinition; digest: string };
 
 export function NewBenchJob() {
   const loc = useLocation();
+  const candidateInput = candidateQuery(loc.query);
+  const candidate = candidateInput.candidate;
   const from = loc.query.get("from") ?? "";
   const source = useAsync(() => (from ? api.benchJob(from) : Promise.resolve(null)), [from]);
   const benchmarks = useAsync(() => api.benchmarks(), []);
@@ -91,7 +103,24 @@ export function NewBenchJob() {
       <TopBar crumbs={[{ label: "Evaluations", href: "/bench" }, { label: "New evaluation" }]} />
       <div className="page">
         <div className="page-pad bench-launch">
-          {benchmarks.error ? (
+          {candidateInput.error ? (
+            <Empty title="Choose an evaluation draft">
+              <p role="alert">{candidateInput.error}</p>
+              <div className="row bench-wrap">
+                {candidate && (
+                  <Link className="btn primary" href={candidateHref(candidate)}>
+                    Open candidate setup
+                  </Link>
+                )}
+                <Link className="btn" href={candidateInput.originalHref}>
+                  Open setup without candidate
+                </Link>
+                <Link className="btn ghost" href="/evolution?tab=environments">
+                  Back to environments
+                </Link>
+              </div>
+            </Empty>
+          ) : benchmarks.error ? (
             <div className="callout" role="alert">
               {benchmarks.error}
             </div>
@@ -115,7 +144,8 @@ export function NewBenchJob() {
             </Empty>
           ) : (
             <NewJobForm
-              key={JSON.stringify([from, preset, subset, derive])}
+              key={JSON.stringify([from, preset, subset, derive, candidate])}
+              candidate={candidate}
               derive={derive}
               benchmarks={benchmarks.data}
               source={loadedSource}
@@ -153,6 +183,7 @@ export function NewBenchJob() {
 }
 
 function NewJobForm({
+  candidate,
   benchmarks,
   source,
   preset,
@@ -167,6 +198,7 @@ function NewJobForm({
   agents,
   derive,
 }: {
+  candidate?: EvaluationCandidate;
   derive: { parent: string; method: string; informedBy: string[] };
   benchmarks: Benchmark[];
   source?: BenchJob;
@@ -189,7 +221,10 @@ function NewJobForm({
       ? source.spec.calibration
       : undefined;
   const [stage, setStage] = useState(0);
-  const taskDraftKey = `orbit.evaluation-task-file.v1:${JSON.stringify([source?.id ?? "new", preset, subset])}`;
+  const candidateKey = candidate ? candidateIdentity(candidate) : "";
+  const [candidateDraft] = useState(() => candidate && restoreCandidateEvaluation(candidate));
+  const [candidateDraftSaved, setCandidateDraftSaved] = useState(true);
+  const taskDraftKey = `orbit.evaluation-task-file.v1:${JSON.stringify([source?.id ?? "new", preset, subset, ...(candidate ? [candidateKey] : [])])}`;
   const [taskDraft] = useState(() => {
     const query =
       typeof window === "undefined"
@@ -197,13 +232,17 @@ function NewJobForm({
         : new URLSearchParams(window.location.search);
     const marker = query.get("tasksFile") === "required";
     return restoreTaskFileDraft(taskDraftKey, {
-      benchmark: source?.spec.benchmark ?? (preset || query.get("tasksBenchmark") || ""),
+      benchmark:
+        candidateDraft?.benchmark ??
+        source?.spec.benchmark ??
+        (preset || query.get("tasksBenchmark") || ""),
       selection: {
-        required: Boolean(source?.taskFile && !subset) || marker,
+        required: Boolean(candidate || (source?.taskFile && !subset)) || marker,
         ...(marker && !source?.taskFile
           ? {
-              error:
-                "Restore the selected task file by importing it again, or explicitly switch to manual task selection.",
+              error: candidate
+                ? "Restore the frozen task file and split manifest by importing them again."
+                : "Restore the selected task file by importing it again, or explicitly switch to manual task selection.",
             }
           : {}),
       },
@@ -211,7 +250,17 @@ function NewJobForm({
   });
   const [benchmark, setBenchmark] = useState(taskDraft.benchmark);
   const [chosen, setChosen] = useState<string[] | null>(subset ?? source?.spec.tasks ?? null);
-  const [taskSelection, setTaskSelection] = useState<TaskFileSelection>(taskDraft.selection);
+  const [taskSelection, setTaskSelection] = useState<TaskFileSelection>(
+    candidate
+      ? {
+          ...taskDraft.selection,
+          required: true,
+          ...(taskDraft.selection.error
+            ? { error: "Restore the frozen task file and split manifest by importing them again." }
+            : {}),
+        }
+      : taskDraft.selection,
+  );
   const [taskDraftSaved, setTaskDraftSaved] = useState(true);
   useEffect(() => {
     setTaskDraftSaved(persistTaskFileDraft(taskDraftKey, { benchmark, selection: taskSelection }));
@@ -227,9 +276,16 @@ function NewJobForm({
   }, [taskDraftKey, benchmark, taskSelection]);
   const [search, setSearch] = useState("");
   const [legacyDrafts, setLegacyDrafts] = useState(() =>
-    source && !source.spec.samplePlan
-      ? copiedMethods(source, derive.method, derive.parent).map(methodDraft)
-      : [methodDraft({ name: "empty", agent: "empty" })],
+    candidate
+      ? [
+          methodDraft({
+            ...(candidateDraft?.method ?? { name: "candidate", agent: "" }),
+            bundle: candidate.directory,
+          }),
+        ]
+      : source && !source.spec.samplePlan
+        ? copiedMethods(source, derive.method, derive.parent).map(methodDraft)
+        : [methodDraft({ name: "empty", agent: "empty" })],
   );
   const [policyDrafts, setPolicyDrafts] = useState(() =>
     source?.spec.samplePlan
@@ -237,8 +293,10 @@ function NewJobForm({
       : [methodDraft({ name: "model", agent: "policy" })],
   );
   const [lineageTarget, setLineageTarget] = useState("");
-  const [name, setName] = useState(source ? `${jobLabel(source)} copy`.slice(0, 200) : "");
-  const [seeds, setSeeds] = useState(String(source?.spec.seeds ?? 1));
+  const [name, setName] = useState(
+    candidateDraft?.name ?? (source ? `${jobLabel(source)} copy`.slice(0, 200) : ""),
+  );
+  const [seeds, setSeeds] = useState(candidateDraft?.seeds ?? String(source?.spec.seeds ?? 1));
   const [samplePlan, setSamplePlan] = useState<SamplePlan | undefined>(source?.spec.samplePlan);
   const [planFile, setPlanFile] = useState("");
   const [batchSize, setBatchSize] = useState(String(source?.spec.batchSize ?? ""));
@@ -246,10 +304,13 @@ function NewJobForm({
   const [readingPlan, setReadingPlan] = useState(false);
   const planRead = useRef(0);
   const [timeout, setTimeout] = useState(
-    source?.spec.timeoutMin === undefined ? "" : String(source.spec.timeoutMin),
+    candidateDraft?.timeout ??
+      (source?.spec.timeoutMin === undefined ? "" : String(source.spec.timeoutMin)),
   );
-  const [folder, setFolder] = useState(source?.folder ?? "");
-  const [options, setOptions] = useState(JSON.stringify(source?.spec.options ?? {}, null, 2));
+  const [folder, setFolder] = useState(candidateDraft?.folder ?? source?.folder ?? "");
+  const [options, setOptions] = useState(
+    candidateDraft?.options ?? JSON.stringify(source?.spec.options ?? {}, null, 2),
+  );
   const [importText, setImportText] = useState("");
   const [copyNotice, setCopyNotice] = useState("");
   const [parent, setParent] = useState(derive.parent);
@@ -257,11 +318,40 @@ function NewJobForm({
   const [informedBy, setInformedBy] = useState(derive.informedBy.join(", "));
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submissionPending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [reviewedPolicies, setReviewedPolicies] = useState<Map<string, ReviewedPolicy> | null>(
     null,
   );
   const [policyBaselines, setPolicyBaselines] = useState(() => new Map<string, ReviewedPolicy>());
   const [environmentBaseline, setEnvironmentBaseline] = useState<BenchTaskList | null>(null);
+  useEffect(() => {
+    const method = legacyDrafts[0];
+    if (!candidate || !method) return;
+    setCandidateDraftSaved(
+      persistCandidateEvaluation(candidate, {
+        benchmark,
+        name,
+        seeds,
+        timeout,
+        folder,
+        options,
+        method: {
+          name: method.name,
+          agent: method.agent,
+          auth: method.auth,
+          model: method.model,
+          effort: method.effort,
+        },
+      }),
+    );
+  }, [candidate, benchmark, name, seeds, timeout, folder, options, legacyDrafts]);
   const info = useAsync(async () => {
     if (!benchmark) return null;
     const value = await api.benchInfo(benchmark);
@@ -304,8 +394,8 @@ function NewJobForm({
   const availablePolicies = calibration
     ? policies.data?.policies.filter((policy) => policy.kind === "model")
     : policies.data?.policies;
-  const drafts = planned ? policyDrafts : legacyDrafts;
-  const setDrafts = planned ? setPolicyDrafts : setLegacyDrafts;
+  const drafts = planned && !candidate ? policyDrafts : legacyDrafts;
+  const setDrafts = planned && !candidate ? setPolicyDrafts : setLegacyDrafts;
   const lineageMethods = drafts.filter((m) => m.agent !== "oracle" && m.agent !== "empty");
   const lineageMethod = lineageMethods.find((m) => m.id === lineageTarget) ?? lineageMethods[0];
   const planTasks = useMemo(() => (samplePlan ? samplePlanTasks(samplePlan) : []), [samplePlan]);
@@ -368,9 +458,22 @@ function NewJobForm({
     : definitions
       ? methodTypes(definitions.map((definition) => definition.name))
       : METHOD_TYPES;
-  const methodAllowed = capabilities
+  const supportedMethods = capabilities
     ? types.filter((a) => capabilityAllows(capabilities.methods, a))
     : types;
+  const methodAllowed = candidate ? supportedMethods.filter(isCliAgent) : supportedMethods;
+  const candidateEnvironmentError =
+    candidate &&
+    current &&
+    (planned ||
+      (capabilities && !capabilities.methods.some((agent) => agent === "cli" || isCliAgent(agent))))
+      ? "This environment does not accept CLI instruction bundles. Choose a benchmark that supports a CLI Agent; the candidate has been kept."
+      : null;
+  const candidateTaskError = candidate ? candidateTasksError(taskSelection, benchmark) : null;
+  const candidateConfigurationError =
+    candidate && (!drafts[0]?.agent || !definitions || !profiles)
+      ? "Select a CLI Agent and load its credential profiles before continuing."
+      : null;
   const copyReady = definitions !== undefined;
   const copySources =
     stage === 1 && !planned && copyReady
@@ -410,7 +513,7 @@ function NewJobForm({
     planRead.current++;
     setReadingPlan(false);
     setBenchmark(name);
-    setTaskSelection({ required: false });
+    setTaskSelection({ required: Boolean(candidate) });
     setEnvironmentBaseline(null);
     setReviewedPolicies(null);
     setPolicyBaselines(new Map());
@@ -418,9 +521,11 @@ function NewJobForm({
     setSearch("");
     setError(null);
     setCopyNotice(
-      taskSelection.required
-        ? "The task file was removed after changing environments. Select or import tasks for this environment."
-        : "",
+      candidate
+        ? "Select a frozen task partition for this environment. Your candidate and Agent settings are kept."
+        : taskSelection.required
+          ? "The task file was removed after changing environments. Select or import tasks for this environment."
+          : "",
     );
     setPlanFile("");
     setSamplePlan(source?.spec.benchmark === name ? source.spec.samplePlan : undefined);
@@ -474,6 +579,10 @@ function NewJobForm({
       if (taskError) throw new Error(taskError);
       if (!registered || !current || info.loading || info.error)
         throw new Error("Load a registered environment before continuing.");
+      if (candidateEnvironmentError || candidateTaskError)
+        throw new Error(
+          candidateEnvironmentError || candidateTaskError || "Review the candidate setup.",
+        );
       if (samplePlan && !planned)
         throw new Error("The selected environment does not support frozen sample plans.");
       if (stage === 0) {
@@ -484,7 +593,9 @@ function NewJobForm({
           evaluationSpec(fields, [{ name: "preview", agent: "empty" }], tasks, source);
         }
       } else {
+        if (candidateConfigurationError) throw new Error(candidateConfigurationError);
         const methods = buildMethods(drafts, capabilities, profiles, definitions, cells);
+        if (candidate) candidateMethodDigests(candidate, methods);
         const updated = planned ? reviewPolicies(methods) : null;
         if (updated) {
           setEnvironmentBaseline((baseline) => baseline ?? current);
@@ -506,12 +617,19 @@ function NewJobForm({
     }
   };
   const submit = async () => {
-    if (submitting) return;
+    if (submitting || submissionPending.current) return;
     try {
       const taskError = taskSelectionError(taskSelection);
       if (taskError) throw new Error(taskError);
       if (!registered || !current || info.loading || info.error)
         throw new Error("Reload the environment before starting.");
+      if (candidateEnvironmentError || candidateTaskError || candidateConfigurationError)
+        throw new Error(
+          candidateEnvironmentError ||
+            candidateTaskError ||
+            candidateConfigurationError ||
+            "Review the candidate setup.",
+        );
       if (samplePlan && !planned)
         throw new Error("The selected environment does not support frozen sample plans.");
       if (planned && !samplePlan) throw new Error("Choose a frozen sample plan.");
@@ -523,6 +641,9 @@ function NewJobForm({
           "Environment digest is unavailable. Refresh the environment before starting.",
         );
       const methods = buildMethods(drafts, capabilities, profiles, definitions, cells);
+      const expectedBundleDigests = candidate
+        ? candidateMethodDigests(candidate, methods)
+        : undefined;
       const spec = withLineage(evaluationSpec(fields, methods, tasks, source), {
         parent,
         note,
@@ -531,16 +652,22 @@ function NewJobForm({
       });
       setError(null);
       setSubmitting(true);
+      submissionPending.current = true;
       const expectedPolicyDigests = reviewedPolicies
         ? Object.fromEntries(
             Array.from(reviewedPolicies, ([name, policy]) => [name, policy.digest]),
           )
         : undefined;
       const job = await api.benchSubmit(
-        { ...spec, expectedPolicyDigests, expectedBenchmarkDigest },
+        {
+          ...spec,
+          expectedPolicyDigests,
+          expectedBenchmarkDigest,
+          ...(expectedBundleDigests ? { expectedBundleDigests } : {}),
+        },
         folder.trim(),
       );
-      navigate(jobPath(job.id));
+      if (!candidate || mounted.current) navigate(jobPath(job.id));
     } catch (e) {
       if (e instanceof BatchSizeError) {
         setError(null);
@@ -549,6 +676,7 @@ function NewJobForm({
         setError((e as Error).message);
       }
       setSubmitting(false);
+      submissionPending.current = false;
     }
   };
   const importFromText = () => {
@@ -581,6 +709,39 @@ function NewJobForm({
           </button>
         ))}
       </nav>
+      {candidate && (
+        <section className="card bench-environment-details" aria-label="Candidate for evaluation">
+          <div className="card-h">Candidate for evaluation</div>
+          <div className="card-b col" style={{ gap: 10 }}>
+            <span className="muted">
+              Captured {dateTime(candidate.capturedAt)} · Run {candidate.runId} · command{" "}
+              {candidate.requestId}
+            </span>
+            <label className="bench-field">
+              Candidate bundle directory
+              <input className="input mono" readOnly value={candidate.directory} />
+            </label>
+            <div>
+              Captured bundle digest <code>{candidate.digest}</code>
+            </div>
+            <p className="muted">
+              Choose a CLI Agent and a frozen task partition. Orbit checks the bundle against this
+              captured digest when you start and before execution.
+            </p>
+            <Link
+              href={`/evolution?tab=environments&environment=${encodeURIComponent(candidate.runId)}`}
+            >
+              Back to saved candidate
+            </Link>
+            {!candidateDraftSaved && (
+              <p className="callout" role="status">
+                Browser draft storage is unavailable. The candidate link will survive refresh, but
+                you must select the Agent settings and frozen tasks again.
+              </p>
+            )}
+          </div>
+        </section>
+      )}
       {source && (
         <div className="muted">
           Copying <Link href={jobPath(source.id)}>{jobLabel(source)}</Link>. This starts a new{" "}
@@ -651,7 +812,12 @@ function NewJobForm({
                     </button>
                   </div>
                 )}
-                {current && !info.loading && !info.error && (
+                {candidateEnvironmentError && (
+                  <p className="callout" role="alert">
+                    {candidateEnvironmentError}
+                  </p>
+                )}
+                {current && !info.loading && !info.error && !candidateEnvironmentError && (
                   <>
                     <PresetConditions capabilities={capabilities} />
                     {planned ? (
@@ -709,7 +875,13 @@ function NewJobForm({
                           selection={taskSelection}
                           onChange={setTaskSelection}
                           disabled={submitting}
+                          frozenOnly={Boolean(candidate)}
                         />
+                        {candidateTaskError && (
+                          <p className="muted" role="status">
+                            {candidateTaskError}
+                          </p>
+                        )}
                         {!taskDraftSaved && taskSelection.required && (
                           <p className="callout" role="status">
                             This task file is too large for browser draft storage or storage is
@@ -819,43 +991,51 @@ function NewJobForm({
                   <div className="card-h">Evaluation configurations</div>
                   <div className="card-b col" style={{ gap: 12 }}>
                     <p className="muted">
-                      Use an installed policy or a configured CLI agent. External policies must
-                      already be available in the environment.
+                      {candidate ? (
+                        "Choose the CLI Agent and credential profile for this candidate. Its captured bundle directory is fixed for this setup."
+                      ) : (
+                        <>
+                          Use an installed policy or a configured CLI agent. External policies must
+                          already be available in the environment.
+                        </>
+                      )}
                     </p>
-                    <label className="bench-field">
-                      Copy configurations from an evaluation
-                      <select
-                        className="input"
-                        value=""
-                        disabled={!copyReady}
-                        onChange={(e) => {
-                          const selection = copySources.find(
-                            ({ job }) => job.id === e.target.value,
-                          );
-                          if (!selection) return;
-                          const skipped = selection.skipped
-                            .map((method) => `${method.name} (${typeLabel(method.agent)})`)
-                            .join(", ");
-                          setDrafts(selection.methods.map(methodDraft));
-                          setError(null);
-                          setCopyNotice(
-                            skipped
-                              ? `Skipped ${skipped}. These configuration types are unavailable in this environment.`
-                              : "",
-                          );
-                        }}
-                      >
-                        <option value="">Choose an evaluation…</option>
-                        {copySources.map(({ job, methods, skipped }) => (
-                          <option key={job.id} value={job.id}>
-                            {jobLabel(job)} · {job.spec.benchmark}
-                            {skipped.length
-                              ? ` · ${methods.length}/${job.spec.methods.length} configurations can be copied`
-                              : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    {!candidate && (
+                      <label className="bench-field">
+                        Copy configurations from an evaluation
+                        <select
+                          className="input"
+                          value=""
+                          disabled={!copyReady}
+                          onChange={(e) => {
+                            const selection = copySources.find(
+                              ({ job }) => job.id === e.target.value,
+                            );
+                            if (!selection) return;
+                            const skipped = selection.skipped
+                              .map((method) => `${method.name} (${typeLabel(method.agent)})`)
+                              .join(", ");
+                            setDrafts(selection.methods.map(methodDraft));
+                            setError(null);
+                            setCopyNotice(
+                              skipped
+                                ? `Skipped ${skipped}. These configuration types are unavailable in this environment.`
+                                : "",
+                            );
+                          }}
+                        >
+                          <option value="">Choose an evaluation…</option>
+                          {copySources.map(({ job, methods, skipped }) => (
+                            <option key={job.id} value={job.id}>
+                              {jobLabel(job)} · {job.spec.benchmark}
+                              {skipped.length
+                                ? ` · ${methods.length}/${job.spec.methods.length} configurations can be copied`
+                                : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                     {agents.loading ? (
                       <p className="muted" role="status">
                         Loading registered Agents…
@@ -875,35 +1055,37 @@ function NewJobForm({
                         {copyNotice}
                       </div>
                     )}
-                    <details>
-                      <summary>Import configurations</summary>
-                      <div className="col" style={{ gap: 8, marginTop: 8 }}>
-                        <label className="bench-field">
-                          Configurations JSON
-                          <textarea
-                            className="input mono"
-                            rows={5}
-                            value={importText}
-                            onChange={(e) => setImportText(e.target.value)}
-                            placeholder={
-                              '[{"name":"vision","agent":"external","entrypoint":"my_policy:make_agent"}]'
-                            }
-                          />
-                        </label>
-                        <p className="muted">
-                          Import non-secret settings only. API keys belong in the daemon
-                          environment, referenced by variable name.
-                        </p>
-                        <button
-                          className="btn sm"
-                          type="button"
-                          disabled={!importText.trim()}
-                          onClick={importFromText}
-                        >
-                          Import configurations
-                        </button>
-                      </div>
-                    </details>
+                    {!candidate && (
+                      <details>
+                        <summary>Import configurations</summary>
+                        <div className="col" style={{ gap: 8, marginTop: 8 }}>
+                          <label className="bench-field">
+                            Configurations JSON
+                            <textarea
+                              className="input mono"
+                              rows={5}
+                              value={importText}
+                              onChange={(e) => setImportText(e.target.value)}
+                              placeholder={
+                                '[{"name":"vision","agent":"external","entrypoint":"my_policy:make_agent"}]'
+                              }
+                            />
+                          </label>
+                          <p className="muted">
+                            Import non-secret settings only. API keys belong in the daemon
+                            environment, referenced by variable name.
+                          </p>
+                          <button
+                            className="btn sm"
+                            type="button"
+                            disabled={!importText.trim()}
+                            onClick={importFromText}
+                          >
+                            Import configurations
+                          </button>
+                        </div>
+                      </details>
+                    )}
                     <CompatibilityRefresh loading={refreshing} onRefresh={refreshChecks} />
                     {profilesError && drafts.some((d) => isCliAgent(d.agent)) && (
                       <div className="callout">Could not load auth profiles: {profilesError}</div>
@@ -928,19 +1110,20 @@ function NewJobForm({
                   definition={definitions?.find((definition) => definition.name === draft.agent)}
                   status={status(draft)}
                   policies={planned ? availablePolicies : undefined}
+                  candidate={Boolean(candidate)}
                   originalPolicy={
                     source?.spec.methods.find((method) => method.policyRef === draft.policyRef)
                       ?.policySnapshot
                   }
                   onChange={(patch) => updateMethod(i, patch)}
                   onRemove={
-                    calibration
+                    calibration || candidate
                       ? undefined
                       : () => setDrafts((all) => all.filter((_, j) => j !== i))
                   }
                 />
               ))}
-              {!calibration && (
+              {!calibration && !candidate && (
                 <div>
                   <button
                     className="btn"
@@ -980,60 +1163,62 @@ function NewJobForm({
                     <dd>{sampleCount}</dd>
                   </dl>
                 )}
-                <fieldset className="bench-lineage">
-                  <legend>Configuration notes (optional)</legend>
-                  <p className="faint">
-                    Record the source version and supporting trials for one configuration. Changing
-                    the model, reasoning effort or optional files creates a new version; leave the
-                    source version empty to repeat the same configuration.
-                  </p>
-                  <label className="bench-field">
-                    Configuration
-                    <select
-                      className="input"
-                      value={lineageMethod?.id ?? ""}
-                      onChange={(e) => setLineageTarget(e.target.value)}
-                      disabled={!lineageMethods.length}
-                    >
-                      {!lineageMethods.length && (
-                        <option value="">Add an Agent or policy configuration first</option>
-                      )}
-                      {lineageMethods.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name || "Unnamed configuration"}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="bench-field">
-                    Based on version
-                    <input
-                      className="input mono"
-                      value={parent}
-                      placeholder="12 hex digits, from Evaluation configurations"
-                      onChange={(e) => setParent(e.target.value.trim())}
-                    />
-                  </label>
-                  <label className="bench-field">
-                    What changed
-                    <textarea
-                      className="input"
-                      rows={2}
-                      value={note}
-                      placeholder="e.g. change reasoning effort from high to xhigh"
-                      onChange={(e) => setNote(e.target.value)}
-                    />
-                  </label>
-                  <label className="bench-field">
-                    Supporting trials
-                    <input
-                      className="input mono"
-                      value={informedBy}
-                      placeholder="job.00003, …"
-                      onChange={(e) => setInformedBy(e.target.value)}
-                    />
-                  </label>
-                </fieldset>
+                {!candidate && (
+                  <fieldset className="bench-lineage">
+                    <legend>Configuration notes (optional)</legend>
+                    <p className="faint">
+                      Record the source version and supporting trials for one configuration.
+                      Changing the model, reasoning effort or optional files creates a new version;
+                      leave the source version empty to repeat the same configuration.
+                    </p>
+                    <label className="bench-field">
+                      Configuration
+                      <select
+                        className="input"
+                        value={lineageMethod?.id ?? ""}
+                        onChange={(e) => setLineageTarget(e.target.value)}
+                        disabled={!lineageMethods.length}
+                      >
+                        {!lineageMethods.length && (
+                          <option value="">Add an Agent or policy configuration first</option>
+                        )}
+                        {lineageMethods.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name || "Unnamed configuration"}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="bench-field">
+                      Based on version
+                      <input
+                        className="input mono"
+                        value={parent}
+                        placeholder="12 hex digits, from Evaluation configurations"
+                        onChange={(e) => setParent(e.target.value.trim())}
+                      />
+                    </label>
+                    <label className="bench-field">
+                      What changed
+                      <textarea
+                        className="input"
+                        rows={2}
+                        value={note}
+                        placeholder="e.g. change reasoning effort from high to xhigh"
+                        onChange={(e) => setNote(e.target.value)}
+                      />
+                    </label>
+                    <label className="bench-field">
+                      Supporting trials
+                      <input
+                        className="input mono"
+                        value={informedBy}
+                        placeholder="job.00003, …"
+                        onChange={(e) => setInformedBy(e.target.value)}
+                      />
+                    </label>
+                  </fieldset>
+                )}
                 <label className="bench-field">
                   Evaluation name
                   <input
@@ -1279,6 +1464,8 @@ function NewJobForm({
                   !registered ||
                   readingPlan ||
                   Boolean(taskSelectionError(taskSelection)) ||
+                  Boolean(candidateEnvironmentError || candidateTaskError) ||
+                  (stage === 1 && Boolean(candidateConfigurationError)) ||
                   (configuringPolicies && policies.loading) ||
                   (stage === 1 && blocked)
                 }
@@ -1293,6 +1480,9 @@ function NewJobForm({
                 disabled={
                   submitting ||
                   Boolean(taskSelectionError(taskSelection)) ||
+                  Boolean(
+                    candidateEnvironmentError || candidateTaskError || candidateConfigurationError,
+                  ) ||
                   blocked ||
                   info.loading ||
                   Boolean(info.error) ||
@@ -1424,6 +1614,7 @@ function PresetConditions({
 }
 
 function MethodEditor({
+  candidate = false,
   draft: d,
   index,
   allowed,
@@ -1436,6 +1627,7 @@ function MethodEditor({
   onChange,
   onRemove,
 }: {
+  candidate?: boolean;
   draft: MethodDraft;
   index: number;
   allowed: Method["agent"][];
@@ -1502,13 +1694,15 @@ function MethodEditor({
             </label>
           ) : (
             <label className="bench-field">
-              Type
+              {candidate ? "CLI Agent" : "Type"}
               <select
                 className="input"
+                aria-label={candidate ? "CLI Agent" : undefined}
                 value={d.agent}
                 onChange={(e) => onChange({ agent: e.target.value as Method["agent"], auth: "" })}
               >
-                {!allowed.includes(d.agent) && (
+                {candidate && !d.agent && <option value="">Select a CLI Agent</option>}
+                {d.agent && !allowed.includes(d.agent) && (
                   <option value={d.agent} disabled>
                     {typeLabel(d.agent)} ({unavailableType})
                   </option>
@@ -1589,7 +1783,7 @@ function MethodEditor({
                   placeholder="Agent default"
                 />
               </label>
-              {cli && (
+              {cli && !candidate && (
                 <label className="bench-field">
                   Prompt and skills directory
                   <input
