@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { PALETTE } from "../components/Chart.tsx";
 import { IconAlert, IconChip } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
@@ -14,7 +15,7 @@ import {
 } from "../lib/api.ts";
 import { ago, dateTime, duration, queuedFor, runPath, runTitle } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
-import { useRuns } from "../lib/runs-store.ts";
+import { reloadRuns, useRuns, useRunsState } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 
 const pct = (a: number, b: number) => (b > 0 ? Math.max(0, Math.min(100, (a / b) * 100)) : 0);
@@ -23,6 +24,16 @@ const gib = (mib: number) => (mib / 1024).toFixed(mib >= 10240 ? 0 : 1);
 export function Resources() {
   const ledger = useAsync((signal) => api.ledger(signal), [], { poll: true, pollMs: 3000 });
   const runs = useRuns();
+  const runDetails = useRunsState();
+  const [retryingDetails, setRetryingDetails] = useState(false);
+  const retryDetails = async () => {
+    setRetryingDetails(true);
+    try {
+      await reloadRuns();
+    } finally {
+      setRetryingDetails(false);
+    }
+  };
   const loc = useLocation();
   const byId = new Map(runs.map((r) => [r.id, r]));
   const d = ledger.data;
@@ -40,7 +51,7 @@ export function Resources() {
 
   const local = d.resources.node;
   const worker = d.nodes.find((n) => n.name === loc.query.get("node")) ?? null;
-  const pick = (name: string | null) => setQuery({ node: name });
+  const pick = (name: string | null) => setQuery({ node: name, queue: null, queue_page: null });
   const probedAt = worker ? worker.info?.resources.probedAt : d.resources.probedAt;
 
   return (
@@ -53,30 +64,22 @@ export function Resources() {
           Warm environments
         </Link>
         {d.nodes.length > 0 && (
-          <div className="seg" role="tablist" aria-label="Node">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!worker}
-              className={worker ? "" : "on"}
-              onClick={() => pick(null)}
-              title="This node"
+          <div className="resource-node-picker">
+            <label htmlFor="resource-node-select">Node</label>
+            <select
+              id="resource-node-select"
+              className="input"
+              value={worker?.name ?? ""}
+              onChange={(event) => pick(event.currentTarget.value || null)}
             >
-              {local}
-            </button>
-            {d.nodes.map((n) => (
-              <button
-                key={n.name}
-                type="button"
-                role="tab"
-                aria-selected={worker?.name === n.name}
-                className={worker?.name === n.name ? "on" : ""}
-                onClick={() => pick(n.name)}
-                title={`${n.url} · ${n.online ? "online" : "offline"}`}
-              >
-                <NodeDot online={n.online} /> {n.name}
-              </button>
-            ))}
+              <option value="">{local} (local)</option>
+              {d.nodes.map((node) => (
+                <option key={node.name} value={node.name}>
+                  {node.name}
+                  {node.online ? "" : " (offline)"}
+                </option>
+              ))}
+            </select>
           </div>
         )}
         <span className={ledger.error ? "warn-text" : "faint"} style={{ fontSize: 12 }}>
@@ -111,6 +114,22 @@ export function Resources() {
               </button>
             </div>
           )}
+          {runDetails.error && (
+            <div className="callout resource-queue-metadata-error" role="alert">
+              <span>
+                Run details could not be loaded. {runDetails.error} Search results and Run counts
+                may be incomplete.
+              </span>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={retryingDetails}
+                onClick={() => void retryDetails()}
+              >
+                Retry run details
+              </button>
+            </div>
+          )}
           {worker ? (
             <WorkerDetail n={worker} runs={runs} byId={byId} />
           ) : (
@@ -131,7 +150,7 @@ export function Resources() {
                     Nothing waiting. Runs that cannot get resources wait here instead of failing.
                   </div>
                 ) : (
-                  <QueueTable
+                  <ResourceQueue
                     rows={d.queued.map((q) => ({ id: q.runId, reason: q.reason }))}
                     byId={byId}
                   />
@@ -176,6 +195,9 @@ function NodeDetail({
   const leasedMem = active.reduce((a, l) => a + l.memGB, 0);
   const freeGpus = res.gpus.filter((g) => g.available && !owner.has(g.uuid)).length;
   const external = res.gpus.filter((g) => !g.available && !owner.has(g.uuid)).length;
+  const measured = res.gpus.filter((gpu) => gpu.memoryReliable && gpu.scheduling);
+  const sharing = measured.filter((gpu) => (gpu.scheduling?.freeMiB ?? 0) > 0).length;
+  const partial = measured.length !== res.gpus.length;
 
   return (
     <>
@@ -186,8 +208,24 @@ function NodeDetail({
           frac={res.gpus.length ? 1 - freeGpus / res.gpus.length : 0}
         />
         <Stat
-          v={`${res.gpus.filter((gpu) => (gpu.scheduling?.freeMiB ?? 0) > 0).length} / ${res.gpus.length}`}
-          l="GPUs with shared memory capacity"
+          v={
+            res.gpuError
+              ? "Unknown"
+              : res.gpuSharingVersion !== 1
+                ? "Unavailable"
+                : partial
+                  ? measured.length
+                    ? `${sharing} known`
+                    : "Unknown"
+                  : `${sharing} / ${res.gpus.length}`
+          }
+          l={
+            res.gpuSharingVersion !== 1
+              ? "Shared scheduling unavailable"
+              : partial
+                ? `Shared GPU memory · ${measured.length}/${res.gpus.length} measured`
+                : "GPUs with shared memory capacity"
+          }
         />
         <Stat
           v={`${leasedCpus} / ${res.cpu.count}`}
@@ -361,8 +399,9 @@ function NodeDetail({
 /** A worker as its last heartbeat reported it, with the runs this node has waiting there. */
 function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map<string, Run> }) {
   const i = n.info;
+  const metadata = useRunsState();
   const ours = runs.filter((r) => r.remote && r.node === n.name);
-  // A run placed there but still waiting in the worker's own queue.
+  // Mirrored starting state includes both worker queueing and container preparation.
   const waiting = ours.filter((r) => r.state === "starting" && !r.startedAt);
   const running = ours.filter(
     (r) => r.state === "running" || (r.state === "starting" && r.startedAt),
@@ -392,7 +431,9 @@ function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map
             <dd>{n.lastSeen ? `${ago(n.lastSeen)} (${dateTime(n.lastSeen)})` : "never"}</dd>
             <dt>Our runs there</dt>
             <dd>
-              {running.length} running · {waiting.length} waiting in its queue
+              {metadata.loaded && !metadata.error
+                ? `${running.length} running · ${waiting.length} starting or queued`
+                : "Run details unavailable"}
               {i ? ` · ${i.queued} queued there in total` : ""}
             </dd>
             <dt>Datasets</dt>
@@ -433,36 +474,106 @@ function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map
       {waiting.length > 0 && (
         <section className="card">
           <div className="card-h">
-            Our runs waiting on {n.name} <span className="sub">{waiting.length}</span>
+            Our runs starting or queued on {n.name} <span className="sub">{waiting.length}</span>
           </div>
-          <QueueTable rows={waiting.map((r) => ({ id: r.id, reason: r.reason }))} byId={byId} />
+          <ResourceQueue
+            rows={waiting.map((r) => ({ id: r.id, reason: r.reason }))}
+            byId={byId}
+            ordered={false}
+          />
         </section>
       )}
     </>
   );
 }
 
-function QueueTable({
+function ResourceQueue({
   rows,
   byId,
+  ordered = true,
 }: {
   rows: { id: string; reason: string | null }[];
   byId: Map<string, Run>;
+  ordered?: boolean;
 }) {
+  const region = useRef<HTMLElement>(null);
+  const { query } = useLocation();
+  const search = query.get("queue") ?? "";
+  const term = search.trim().toLowerCase();
+  const metadata = useRunsState();
+  const searchReady = !term || (metadata.loaded && !metadata.error);
+  const matches = rows
+    .map((row, index) => ({ ...row, position: index + 1 }))
+    .filter((row) => {
+      const run = byId.get(row.id);
+      return [row.id, run?.spec.name, run?.spec.group, row.reason].some((text) =>
+        text?.toLowerCase().includes(term),
+      );
+    });
+  const rawPage = query.get("queue_page") ?? "1";
+  const requested =
+    /^[1-9]\d*$/.test(rawPage) && Number.isSafeInteger(Number(rawPage)) ? Number(rawPage) : 1;
+  const pages = Math.max(1, Math.ceil(matches.length / 10));
+  const current = Math.min(requested, pages);
+  const visible = matches.slice((current - 1) * 10, current * 10);
+  useEffect(() => {
+    if (!searchReady || rawPage === String(current)) return;
+    if (new URLSearchParams(location.search).get("queue_page") !== rawPage) return;
+    setQuery({ queue_page: current === 1 ? null : String(current) });
+  }, [rawPage, current, searchReady]);
+  const changePage = (page: number) => {
+    setQuery({ queue_page: page === 1 ? null : String(page) });
+    region.current?.scrollIntoView({ block: "start" });
+  };
   return (
-    <section aria-label="Queued resource requests">
+    <section aria-label="Queued resource requests" ref={region}>
+      <div className="resource-queue-tools">
+        <label>
+          Find a waiting run
+          <input
+            className="input"
+            type="search"
+            placeholder="Name, ID, group or waiting reason"
+            value={search}
+            onChange={(event) =>
+              setQuery({ queue: event.currentTarget.value || null, queue_page: null })
+            }
+          />
+        </label>
+        <span className="muted" role="status">
+          {!searchReady
+            ? metadata.error
+              ? "Search results may be incomplete"
+              : "Loading run details for this search"
+            : `${matches.length} of ${rows.length} ${ordered ? "queued" : "starting or queued"} runs${matches.length ? ` · showing ${(current - 1) * 10 + 1}–${Math.min(current * 10, matches.length)}` : ""}`}
+        </span>
+        {search && (
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => setQuery({ queue: null, queue_page: null })}
+          >
+            Clear queue search
+          </button>
+        )}
+      </div>
+      {searchReady && !visible.length && (
+        <p className="card-b muted">No waiting runs match this search.</p>
+      )}
       <ol className="resource-queue">
-        {rows.map((q, i) => {
+        {visible.map((q) => {
           const run = byId.get(q.id);
           return (
-            <li key={q.id} className="queue-entry">
+            <li key={q.id} className="queue-entry" value={ordered ? q.position : undefined}>
               <div className="queue-entry-header">
-                <span className="queue-position num" title={`Queue position ${i + 1}`}>
-                  {i + 1}
-                </span>
+                {ordered && (
+                  <span className="queue-position num" title={`Queue position ${q.position}`}>
+                    {q.position}
+                  </span>
+                )}
                 <RunCell id={q.id} run={run} />
                 <span className="queue-age muted num">
-                  Waiting {run ? duration(queuedFor(run)) : "—"}
+                  {ordered ? "Waiting" : "Since submission"} {run ? duration(queuedFor(run)) : "—"}
                 </span>
               </div>
               <div className="queue-entry-content">
@@ -480,7 +591,12 @@ function QueueTable({
                     {run?.queue?.protectedOn && (
                       <span className="chip">Capacity protected · {run.queue.protectedOn}</span>
                     )}
-                    <span>{q.reason ?? "Awaiting the next scheduling decision"}</span>
+                    <span>
+                      {q.reason ??
+                        (ordered
+                          ? "Awaiting the next scheduling decision"
+                          : "Awaiting worker status")}
+                    </span>
                     {run?.queue?.blockedBy.map((owner) => (
                       <Link
                         key={`${owner.node}/${owner.runId}`}
@@ -497,6 +613,29 @@ function QueueTable({
           );
         })}
       </ol>
+      {pages > 1 && (
+        <nav className="resource-queue-pages" aria-label="Resource queue pages">
+          <button
+            type="button"
+            className="btn sm"
+            disabled={current === 1}
+            onClick={() => changePage(current - 1)}
+          >
+            Previous queued runs
+          </button>
+          <span className="muted">
+            Page {current} of {pages}
+          </span>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={current === pages}
+            onClick={() => changePage(current + 1)}
+          >
+            Next queued runs
+          </button>
+        </nav>
+      )}
     </section>
   );
 }
@@ -571,7 +710,7 @@ function RequestedResources({ run }: { run: Run }) {
   );
 }
 
-/** Worker nodes this daemon places runs on: their resources as last reported; a row opens its detail. */
+/** Worker reports are snapshots, not placement promises. */
 function Nodes({
   nodes,
   runs,
@@ -581,81 +720,125 @@ function Nodes({
   runs: Run[];
   onOpen: (name: string) => void;
 }) {
+  const metadata = useRunsState();
   return (
-    <section className="card">
-      <div className="card-h">
-        Worker nodes{" "}
-        <span className="sub">
-          {nodes.filter((n) => n.online).length} online · click a node for its detail
-        </span>
-      </div>
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Node</th>
-            <th>GPUs free</th>
-            <th className="r">CPUs leased · in use</th>
-            <th className="r">Memory</th>
-            <th className="r">Our runs</th>
-            <th>Datasets</th>
-            <th className="r">Seen</th>
-          </tr>
-        </thead>
-        <tbody>
-          {nodes.map((n) => {
-            const i = n.info;
-            const active = i?.leases.filter((l) => l.state === "active") ?? [];
-            const held = new Set(active.flatMap((l) => l.gpuIds));
-            const free = i?.resources.gpus.filter((g) => g.available && !held.has(g.uuid)).length;
-            const external = i?.resources.gpus.filter(
-              (g) => !g.available && !held.has(g.uuid),
-            ).length;
-            const ours = runs.filter(
-              (r) =>
-                r.remote && r.node === n.name && (r.state === "running" || r.state === "starting"),
-            ).length;
-            return (
-              <tr key={n.name} className="click" onClick={() => onOpen(n.name)}>
-                <td>
-                  <div className="row" style={{ gap: 8 }}>
-                    <NodeDot online={n.online} />
-                    <b>{n.name}</b>
-                    <span className="faint mono" style={{ fontSize: 11 }}>
-                      {n.url}
-                    </span>
+    <section aria-label="Worker nodes" className="col">
+      <h3 className="section-title">
+        Worker nodes · {nodes.filter((node) => node.online).length} online
+      </h3>
+      <div className="resource-nodes">
+        {nodes.map((node) => {
+          const info = node.info;
+          const active = info?.leases.filter((lease) => lease.state === "active") ?? [];
+          const held = new Set(active.flatMap((lease) => lease.gpuIds));
+          const free = info?.resources.gpus.filter(
+            (gpu) => gpu.available && !held.has(gpu.uuid),
+          ).length;
+          const reported =
+            info?.resources.gpus.filter((gpu) => gpu.memoryReliable && gpu.scheduling) ?? [];
+          const sharing = reported.filter((gpu) => (gpu.scheduling?.freeMiB ?? 0) > 0);
+          const largest = Math.max(0, ...sharing.map((gpu) => gpu.scheduling?.freeMiB ?? 0));
+          const ours = runs.filter(
+            (run) =>
+              run.remote &&
+              run.node === node.name &&
+              (run.state === "running" || run.state === "starting"),
+          ).length;
+          return (
+            <article key={node.name} className="card resource-node" aria-label={node.name}>
+              <header className="card-h">
+                <button
+                  type="button"
+                  className="resource-node-open"
+                  onClick={() => onOpen(node.name)}
+                  aria-label={`Open node ${node.name}`}
+                >
+                  <NodeDot online={node.online} /> {node.name}
+                </button>
+                <span className="chip">{node.online ? "Online" : "Offline"}</span>
+              </header>
+              <div className="card-b col">
+                <span className="mono muted resource-node-url">{node.url}</span>
+                <p
+                  className="resource-report-status muted"
+                  title={node.lastSeen ? dateTime(node.lastSeen) : undefined}
+                >
+                  {info
+                    ? `${node.online ? "Reported" : "Last report"} ${node.lastSeen ? ago(node.lastSeen) : "at an unknown time"}`
+                    : "No resource report yet"}
+                  {!node.online && info ? " · current capacity unknown" : ""}
+                </p>
+                {node.error && <p className="resource-report-status warn-text">{node.error}</p>}
+                <dl className="resource-node-values">
+                  <div className="resource-wide">
+                    <dt>GPUs free for exclusive use</dt>
+                    <dd>
+                      {info
+                        ? info.resources.gpuError
+                          ? "GPU report unavailable"
+                          : `${free} / ${info.resources.gpus.length}`
+                        : "Unknown"}
+                    </dd>
                   </div>
-                  {n.error && (
-                    <div className="faint" style={{ fontSize: 12 }}>
-                      {n.error}
-                    </div>
-                  )}
-                </td>
-                <td className="num">
-                  {i ? `${free} / ${i.resources.gpus.length}` : "—"}
-                  {external ? (
-                    <span className="faint"> · {external} busy outside Orbit</span>
-                  ) : null}
-                </td>
-                <td className="r num">
-                  {i
-                    ? `${active.reduce((a, l) => a + l.cpus, 0)} · ${i.resources.cpu.busy.toFixed(0)} / ${i.resources.cpu.count}`
-                    : "—"}
-                </td>
-                <td className="r num">
-                  {i
-                    ? `${i.resources.memory.availableGB.toFixed(0)} / ${i.resources.memory.totalGB.toFixed(0)} GB free`
-                    : "—"}
-                </td>
-                <td className="r num">{ours}</td>
-                <td className="mono muted" style={{ fontSize: 12 }}>
-                  {i?.datasets.join(", ") || "—"}
-                </td>
-                <td className="r num muted">{n.lastSeen ? ago(n.lastSeen) : "never"}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+                  <div className="resource-wide">
+                    <dt>Shared GPU capacity</dt>
+                    <dd>
+                      {!info || info.resources.gpuError ? (
+                        "Unknown"
+                      ) : info.resources.gpuSharingVersion !== 1 ? (
+                        "Shared scheduling unsupported by this report"
+                      ) : !info.resources.gpus.length ? (
+                        "No GPUs reported"
+                      ) : !reported.length ? (
+                        "GPU memory measurement unavailable"
+                      ) : (
+                        <>
+                          {sharing.length} GPU{sharing.length === 1 ? "" : "s"} with room · up to{" "}
+                          {(Math.floor(largest / 102.4) / 10).toFixed(1)} GiB per GPU
+                          {reported.length < info.resources.gpus.length && (
+                            <span className="muted">
+                              {" "}
+                              · {reported.length}/{info.resources.gpus.length} GPUs measured
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>CPUs leased / total</dt>
+                    <dd>
+                      {info
+                        ? `${active.reduce((sum, lease) => sum + lease.cpus, 0)} / ${info.resources.cpu.count} · ${info.resources.cpu.busy.toFixed(0)} in use`
+                        : "Unknown"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>RAM available / total</dt>
+                    <dd>
+                      {info
+                        ? `${info.resources.memory.availableGB.toFixed(0)} / ${info.resources.memory.totalGB.toFixed(0)} GB`
+                        : "Unknown"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Runs from this daemon</dt>
+                    <dd>{metadata.loaded && !metadata.error ? ours : "Unknown"}</dd>
+                  </div>
+                  <div>
+                    <dt>Worker queue</dt>
+                    <dd>{info ? info.queued : "Unknown"}</dd>
+                  </div>
+                  <div className="resource-wide">
+                    <dt>Datasets</dt>
+                    <dd>{info ? info.datasets.join(", ") || "None reported" : "Unknown"}</dd>
+                  </div>
+                </dl>
+              </div>
+            </article>
+          );
+        })}
+      </div>
     </section>
   );
 }

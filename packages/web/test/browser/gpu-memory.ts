@@ -9,6 +9,7 @@ import { createServer } from "vite";
 import {
   Lease,
   NodeResources,
+  NodeStatus,
   Run,
   type RunSpecInput,
 } from "../../../orbit/src/contracts/index.ts";
@@ -23,6 +24,8 @@ const preflights: RunSpecInput[] = [];
 let writes = 0;
 let failLedger = true;
 let ledgerReads = 0;
+let failRunDetails = false;
+let runDetailsGate: Promise<void> | null = null;
 const runs = ["a", "b"].map((suffix) => {
   const base = conversationRun(`shared-${suffix}`);
   return Run.parse({
@@ -88,6 +91,36 @@ waiting.push(
     reason: "waiting for GPU capacity",
   }),
 );
+const batch = Array.from({ length: 23 }, (_, index) => {
+  const number = String(index + 1).padStart(2, "0");
+  const base = conversationRun(`batch-${number}`);
+  return Run.parse({
+    ...base,
+    state: "queued",
+    startedAt: null,
+    endedAt: null,
+    cleanup: "pending",
+    spec: { ...base.spec, name: `Batch experiment ${number}`, group: "bulk-round21" },
+    reason: index === 22 ? "waiting for special device" : "waiting for CPUs",
+  });
+});
+let visibleBatch = batch;
+const remotePending = Run.parse({
+  ...conversationRun("remote-pending"),
+  remote: true,
+  node: "worker-shared",
+  state: "starting",
+  startedAt: null,
+  endedAt: null,
+  cleanup: "pending",
+  reason: null,
+  spec: {
+    image: "fixture",
+    command: ["true"],
+    name: "Remote preparation",
+    resources: { cpus: 1, memGB: 1 },
+  },
+});
 const leases = runs.map((run) =>
   Lease.parse({
     id: `lease-${run.id}`,
@@ -145,6 +178,47 @@ const resources = NodeResources.parse({
   disk: { path: "/synthetic", totalGB: 1000, freeGB: 900 },
 });
 for (const gpu of resources.gpus) gpu.scheduling = gpuCapacity(gpu, leases);
+const legacyResources = structuredClone(resources);
+delete legacyResources.gpuSharingVersion;
+for (const gpu of legacyResources.gpus) {
+  delete gpu.scheduling;
+  delete gpu.memoryReliable;
+}
+const partialResources = structuredClone(resources);
+const unknownGpu = structuredClone(resources.gpus[0]);
+assert(unknownGpu);
+unknownGpu.uuid = "GPU-unknown";
+unknownGpu.index = 1;
+unknownGpu.memoryReliable = false;
+delete unknownGpu.scheduling;
+partialResources.gpus.push(unknownGpu);
+const nodes = [
+  ["worker-shared", true, resources],
+  ["worker-offline", false, resources],
+  ["worker-legacy", true, legacyResources],
+  ["worker-partial", true, partialResources],
+  ["worker-new", false, null],
+].map(([name, online, resource]) =>
+  NodeStatus.parse({
+    name,
+    online,
+    url: `http://${name}.invalid:7717`,
+    lastSeen: resource ? resources.probedAt : null,
+    error: name === "worker-offline" ? "Synthetic worker unreachable" : null,
+    info: resource
+      ? {
+          name,
+          version: "fixture",
+          protocol: 2,
+          resources: resource,
+          leases,
+          queued: 2,
+          datasets: ["synthetic-dataset"],
+          profiles: [],
+        }
+      : null,
+  }),
+);
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   logLevel: "error",
@@ -179,8 +253,9 @@ await page.route("**/api/v1/**", async (route) => {
         queued: [
           ...waiting.map((run) => ({ runId: run.id, reason: run.reason })),
           { runId: "run-not-loaded", reason: "waiting for resource details" },
+          ...visibleBatch.map((run) => ({ runId: run.id, reason: run.reason })),
         ],
-        nodes: [],
+        nodes,
       },
     });
   }
@@ -192,7 +267,14 @@ await page.route("**/api/v1/**", async (route) => {
   }
   if (path === "/api/v1/runs") {
     if (route.request().method() === "POST") writes++;
-    else return route.fulfill({ json: { runs: [...runs, ...waiting], next: null } });
+    else {
+      if (runDetailsGate) await runDetailsGate;
+      if (failRunDetails)
+        return route.fulfill({ status: 503, json: { error: "Synthetic Run details unavailable" } });
+      return route.fulfill({
+        json: { runs: [...runs, ...waiting, ...batch, remotePending], next: null },
+      });
+    }
   }
   if (path.startsWith("/api/v1/runs/submissions/")) return route.fulfill({ json: { run: null } });
   if (path === "/api/v1/auth") return route.fulfill({ json: { profiles: [] } });
@@ -239,6 +321,129 @@ try {
   checks.push(
     "Queue shows main/service requests and additional shared-consumer budgets; missing Run details remain explicit",
   );
+  const search = queue.getByRole("searchbox", { name: "Find a waiting run", exact: true });
+  assert.equal(await queue.locator("li.queue-entry").count(), 10);
+  await queue.getByRole("button", { name: "Next queued runs", exact: true }).click();
+  await queue.getByText("Page 2 of 3", { exact: true }).waitFor();
+  assert.equal(await queue.locator(".queue-position").first().textContent(), "11");
+  await search.fill(" bAtCh ExPeriment 23 ");
+  await queue.getByText("1 of 27 queued runs · showing 1–1", { exact: true }).waitFor();
+  assert.equal(await queue.locator(".queue-position").first().textContent(), "27");
+  await queue.screenshot({ path: join(output, "queue-search.png") });
+  await page.reload();
+  await queue.getByText("1 of 27 queued runs · showing 1–1", { exact: true }).waitFor();
+  assert.equal(await search.inputValue(), " bAtCh ExPeriment 23 ");
+  await search.fill("bulk-round21");
+  await queue.getByText("23 of 27 queued runs · showing 1–10", { exact: true }).waitFor();
+  assert.equal(await queue.locator(".queue-position").first().textContent(), "5");
+  await queue.getByRole("button", { name: "Next queued runs", exact: true }).click();
+  await queue.getByRole("button", { name: "Next queued runs", exact: true }).click();
+  await queue.getByText("Page 3 of 3", { exact: true }).waitFor();
+  const gate = Promise.withResolvers<void>();
+  runDetailsGate = gate.promise;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await queue.getByText("Loading run details for this search", { exact: true }).waitFor();
+  await page
+    .getByRole("article", { name: "worker-shared", exact: true })
+    .locator("dl > div")
+    .filter({ hasText: "Runs from this daemon" })
+    .getByText("Unknown", { exact: true })
+    .waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("queue_page"), "3");
+  runDetailsGate = null;
+  gate.resolve();
+  await queue.getByText("Page 3 of 3", { exact: true }).waitFor();
+  assert.equal(await queue.locator(".queue-position").first().textContent(), "25");
+  failRunDetails = true;
+  await page.reload();
+  const detailsError = page
+    .getByRole("alert")
+    .filter({ hasText: "Run details could not be loaded." });
+  await detailsError.waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("queue_page"), "3");
+  assert.equal(
+    await queue.getByText("No waiting runs match this search.", { exact: true }).count(),
+    0,
+  );
+  failRunDetails = false;
+  await detailsError.getByRole("button", { name: "Retry run details", exact: true }).click();
+  await detailsError.waitFor({ state: "hidden" });
+  await queue.getByText("Page 3 of 3", { exact: true }).waitFor();
+  checks.push(
+    "Saved filtered pages survive delayed or failed Run-detail reads; retry uses the existing synchronized Run store and preserves original queue positions",
+  );
+  await search.fill("special device");
+  await queue.getByRole("link", { name: "Batch experiment 23", exact: true }).waitFor();
+  await search.fill("no such waiting task");
+  await queue.getByText("No waiting runs match this search.", { exact: true }).waitFor();
+  await queue.getByRole("button", { name: "Clear queue search", exact: true }).click();
+  await queue.getByRole("button", { name: "Next queued runs", exact: true }).click();
+  await queue.getByRole("button", { name: "Next queued runs", exact: true }).click();
+  await queue.getByText("Page 3 of 3", { exact: true }).waitFor();
+  visibleBatch = batch.slice(0, 7);
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  await queue.getByText("Page 2 of 2", { exact: true }).waitFor();
+  assert.equal(await queue.locator("li.queue-entry").count(), 1);
+  await page.waitForFunction(() => new URLSearchParams(location.search).get("queue_page") === "2");
+  visibleBatch = batch;
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  await queue.getByText("Page 2 of 3", { exact: true }).waitFor();
+  await queue.getByRole("button", { name: "Previous queued runs", exact: true }).click();
+  await queue.getByText("Page 1 of 3", { exact: true }).waitFor();
+  checks.push(
+    "Long queues are paged in original order; URL-backed name/group/reason search survives reload and live removals clamp pages without jumping back when jobs arrive",
+  );
+  const workers = page.getByRole("region", { name: "Worker nodes", exact: true });
+  await workers
+    .getByRole("article", { name: "worker-shared", exact: true })
+    .getByText("1 GPU with room · up to 12.7 GiB per GPU", { exact: true })
+    .waitFor();
+  await workers
+    .getByRole("article", { name: "worker-offline", exact: true })
+    .getByText(/current capacity unknown/)
+    .waitFor();
+  await workers
+    .getByRole("article", { name: "worker-legacy", exact: true })
+    .getByText("Shared scheduling unsupported by this report", { exact: true })
+    .waitFor();
+  await workers
+    .getByRole("article", { name: "worker-partial", exact: true })
+    .getByText("· 1/2 GPUs measured", { exact: true })
+    .waitFor();
+  await workers
+    .getByRole("article", { name: "worker-new", exact: true })
+    .getByText("No resource report yet", { exact: true })
+    .waitFor();
+  await workers.screenshot({ path: join(output, "worker-reports-desktop.png") });
+  await search.fill("batch-23");
+  const openWorker = workers.getByRole("button", { name: "Open node worker-shared", exact: true });
+  await openWorker.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Resources · worker-shared", exact: true }).waitFor();
+  assert(!new URL(page.url()).searchParams.has("queue"));
+  await page.getByText("Our runs starting or queued on worker-shared", { exact: false }).waitFor();
+  await queue.getByText("Awaiting worker status", { exact: true }).waitFor();
+  assert.equal(await queue.locator(".queue-position").count(), 0);
+  const nodePicker = page.getByLabel("Node", { exact: true });
+  await nodePicker.selectOption("worker-new");
+  await page.getByRole("heading", { name: "No report from worker-new yet", exact: true }).waitFor();
+  await nodePicker.selectOption("worker-legacy");
+  await page
+    .locator(".stat")
+    .filter({ hasText: "Shared scheduling unavailable" })
+    .getByText("Unavailable", { exact: true })
+    .waitFor();
+  await nodePicker.selectOption("worker-partial");
+  await page
+    .locator(".stat")
+    .filter({ hasText: "Shared GPU memory · 1/2 measured" })
+    .getByText("1 known", { exact: true })
+    .waitFor();
+  await nodePicker.selectOption("");
+  await workers.waitFor();
+  checks.push(
+    "Worker summaries distinguish shared room, offline snapshots, old protocol reports and missing measurements; keyboard/node-picker navigation resets queue filters and does not label preparation as a worker queue position",
+  );
   await queue.scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(output, "queue-desktop.png") });
   for (const width of [320, 390, 900]) {
@@ -247,7 +452,7 @@ try {
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
       }, theme);
-      for (const region of [gpu, queue, active]) {
+      for (const region of [gpu, queue, active, workers]) {
         assert(await region.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
       }
       assert(
@@ -273,6 +478,8 @@ try {
       await page.screenshot({ path: join(output, `queue-${width}-${theme}.png`) });
       await active.scrollIntoViewIfNeeded();
       await page.screenshot({ path: join(output, `leases-${width}-${theme}.png`) });
+      await workers.locator("article").first().scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(output, `workers-${width}-${theme}.png`) });
     }
   }
   checks.push(

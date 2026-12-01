@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-resource-queue-navigation.md) Search queued experiments and inspect shared worker capacity
+
 - [20261202](20261202-resource-review-ui.md) Readable resource queues and reliable refresh feedback
 
 - [20261202](20261202-queue-capacity-protection.md) Protect capacity for long-waiting experiments and explain queue decisions

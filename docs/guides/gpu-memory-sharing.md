@@ -103,3 +103,24 @@ priority still takes precedence. Orbit does not predict when running jobs or cle
 Unattributed GPU use remains external, and unknown capacity is not assumed to become free.
 CPU/RAM recovery estimates use existing lease budgets; actual admission always checks current
 resources. Independent daemons and unrelated external submissions are outside this queue policy.
+
+## Reviewing a busy queue or multiple workers
+
+Use **Find a waiting run** to search by name, ID, group or waiting reason, ignoring case and outer
+whitespace. Ten entries are displayed per page. Primary queue position badges retain the original
+positions after filtering; search and paging only change the view. The current search/page are in
+the Resources URL and survive reloads. When tasks leave, the page moves to a valid remaining page.
+Changing nodes clears that queue search and page. Delayed or failed Run-detail reads do not reset
+a saved filtered page; incomplete search results are identified, with **Retry run details** using
+the existing synchronized Run list.
+
+Worker cards show both GPUs free for exclusive use and measured shared-memory room. The largest
+per-card capacity is shown separately from the number of cards; memory from several cards is not
+added into a fictional larger card. Partial measurement coverage, old reports without shared
+scheduling support and missing reports remain explicit. Offline values are labelled as the last
+report, not current availability. Open a worker using its button or the labelled node selector;
+both support keyboard use.
+
+A remote Run reported as starting may still be queued or preparing its container. The worker view
+labels those Runs **starting or queued**, and does not assign them a claimed worker queue position.
+The worker's own total queue count remains available from its report.

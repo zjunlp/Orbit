@@ -95,6 +95,11 @@ function connect() {
   });
 }
 
+/** Retry the same synchronized list load without creating a second Run cache. */
+export function reloadRuns(): Promise<void> {
+  return load();
+}
+
 export function startRunsStore() {
   if (started) return;
   started = true;
