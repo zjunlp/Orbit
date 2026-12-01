@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-scenario-task-review.md) Review all practice tasks and edit generated definitions directly
+
 - [20261201](20261201-warm-log-windows.md) Inspect the useful part of long warm command logs
 - [20261201](20261201-curriculum-budget-guidance.md) Explain exhausted benchmark-order budgets and available next steps
 - [20261201](20261201-scenario-package-recovery.md) Recover existing scenario packages and keep active work visible

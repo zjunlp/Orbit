@@ -304,9 +304,14 @@ try {
   );
   await page.getByRole("status").filter({ hasText: "Preview ready." }).waitFor();
   await page.keyboard.press("Tab");
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Task one");
+  assert.equal(
+    await page
+      .getByRole("searchbox", { name: "Search preview tasks" })
+      .evaluate((element) => document.activeElement === element),
+    true,
+  );
   checks.push(
-    "Keyboard preview focuses its result heading and the next Tab reaches task review; completion is announced politely",
+    "Keyboard preview focuses its result heading and the next Tab reaches task search; completion is announced politely",
   );
 
   await page.locator(".scenario-settings > summary").click();

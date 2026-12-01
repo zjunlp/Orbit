@@ -373,3 +373,67 @@
 .scenario-inspection-result dd {
   overflow-wrap: anywhere;
 }
+
+.scenario-task-search,
+.scenario-task-paging,
+.scenario-edit-definition {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.scenario-task-search label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 220px;
+  font-size: 12px;
+}
+.scenario-task-search .input {
+  width: 100%;
+  min-width: 0;
+}
+.scenario-task-paging {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  justify-content: space-between;
+  padding: 12px 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.scenario-task > summary {
+  overflow-wrap: anywhere;
+}
+.scenario-task-body {
+  padding: 12px 0 0;
+}
+.scenario-task-id {
+  color: var(--text-3);
+  font-size: 12px;
+}
+.scenario-task-file {
+  padding: 12px;
+  margin-top: 10px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+.scenario-task-file pre {
+  max-height: 260px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-bottom: 0;
+}
+.scenario-edit-definition {
+  justify-content: space-between;
+  padding: 18px 0;
+  border-top: 1px solid var(--border);
+}
+.scenario-edit-definition > div {
+  flex: 1 1 240px;
+}
+.scenario-edit-definition p {
+  font-size: 12px;
+  margin: 6px 0 0;
+}

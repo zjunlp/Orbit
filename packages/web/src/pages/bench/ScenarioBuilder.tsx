@@ -15,6 +15,7 @@ import { scenariosApi } from "../../lib/scenarios.ts";
 import { useAsync } from "../../lib/use.ts";
 import { ScenarioPackageInspector } from "./ScenarioPackageInspector.tsx";
 import { ScenarioRequestRecovery, useCalibrationRequest } from "./ScenarioRequestRecovery.tsx";
+import { ScenarioTaskReview } from "./ScenarioTaskReview.tsx";
 import { calibrationMatches } from "./scenario-calibration-draft.ts";
 import { scenarioEvaluationHref } from "./scenario-evaluation-context.ts";
 import "./scenarios.css";
@@ -152,6 +153,7 @@ export function ScenarioBuilder() {
   const [storageError, setStorageError] = useState(false);
   const [notice, setNotice] = useState("");
   const previewHeading = useRef<HTMLHeadingElement>(null);
+  const definitionEditor = useRef<HTMLTextAreaElement>(null);
   const createdHeading = useRef<HTMLHeadingElement>(null);
   const completion = useRef<{ focus: CompletionFocus; target: () => HTMLElement | null } | null>(
     null,
@@ -321,6 +323,19 @@ export function ScenarioBuilder() {
         message: "Preview ready. Review the tasks before creating a frozen scenario.",
         target: () => previewHeading.current,
       },
+    );
+  }
+  function editPreview() {
+    if (lock.current || !preview || created) return;
+    completion.current?.focus.cancel();
+    completion.current = { focus: beginCompletionFocus(), target: () => definitionEditor.current };
+    update({
+      mode: "import",
+      image: preview.draft.image,
+      json: JSON.stringify(preview.draft, null, 2),
+    });
+    setNotice(
+      "Definition ready to edit. Preview the edited draft before creating a frozen scenario.",
     );
   }
   async function create() {
@@ -675,6 +690,7 @@ export function ScenarioBuilder() {
                   <label htmlFor="scenario-json">Scenario JSON</label>
                   <textarea
                     id="scenario-json"
+                    ref={definitionEditor}
                     className="input scenario-json"
                     rows={8}
                     value={form.json}
@@ -734,7 +750,12 @@ export function ScenarioBuilder() {
       )}
       {preview && !created && (
         <>
-          <ScenarioPreviewPanel preview={preview} headingRef={previewHeading} />
+          <ScenarioPreviewPanel
+            preview={preview}
+            headingRef={previewHeading}
+            onEdit={editPreview}
+            disabled={Boolean(busy)}
+          />
           <button
             type="button"
             className="btn primary"
@@ -976,10 +997,15 @@ export function ScenarioProgress({ step }: { step: number }) {
 export function ScenarioPreviewPanel({
   preview,
   headingRef,
+  onEdit,
+  disabled = false,
 }: {
   preview: ScenarioPreview;
   headingRef?: Ref<HTMLHeadingElement>;
+  onEdit?: () => void;
+  disabled?: boolean;
 }) {
+  const [definitionOpen, setDefinitionOpen] = useState(false);
   return (
     <section className="scenario-card" aria-label="Scenario preview">
       <h3 ref={headingRef} tabIndex={-1}>
@@ -1000,27 +1026,39 @@ export function ScenarioPreviewPanel({
         Only task instructions and input files enter the Agent solve. Expected output contents stay
         with the independent verifier.
       </p>
-      {preview.draft.tasks.slice(0, 3).map((task, index) => (
-        <details key={task.id} open={index === 0}>
-          <summary>{task.title}</summary>
-          <pre>{task.instruction}</pre>
-          <p>Inputs: {task.inputs.map((file) => file.path).join(", ") || "none"}</p>
-          <p>
-            Checked outputs:{" "}
-            {task.expected.map((file) => `${file.path} (${file.format})`).join(", ")}
-          </p>
-        </details>
-      ))}
-      {preview.taskCount > 3 && (
-        <p>{preview.taskCount - 3} more tasks are included in the full definition.</p>
+      <ScenarioTaskReview key={preview.digest} tasks={preview.draft.tasks} />
+      {onEdit && (
+        <div className="scenario-edit-definition">
+          <div>
+            <strong>Adapt this practice</strong>
+            <p>
+              Open the complete definition as an editable draft. Your name and destination stay in
+              place.
+            </p>
+          </div>
+          <button className="btn" type="button" disabled={disabled} onClick={onEdit}>
+            Edit this definition
+          </button>
+        </div>
       )}
-      <details>
+      <details
+        open={definitionOpen}
+        onToggle={(event) => setDefinitionOpen(event.currentTarget.open)}
+      >
         <summary>Full definition for an Agent to extend</summary>
-        <pre className="scenario-definition">{JSON.stringify(preview.draft, null, 2)}</pre>
-        <CopyButton
-          text={JSON.stringify(preview.draft, null, 2)}
-          label="Copy scenario definition"
-        />
+        {definitionOpen && (
+          <>
+            <p>
+              Includes private reference outputs. Use it for scenario authoring; keep it out of
+              solve and evolution editor inputs.
+            </p>
+            <pre className="scenario-definition">{JSON.stringify(preview.draft, null, 2)}</pre>
+            <CopyButton
+              text={JSON.stringify(preview.draft, null, 2)}
+              label="Copy scenario definition"
+            />
+          </>
+        )}
       </details>
     </section>
   );
