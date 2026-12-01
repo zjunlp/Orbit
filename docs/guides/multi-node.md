@@ -65,7 +65,7 @@ orbit run -d weights:/models:rw -- ...                 # 指定目标与读写
 | `node ls` 显示 offline | 查 worker daemon 是否在运行、`orbit node expose` 是否 listening、网络与端口 |
 | 远端 Run 停在 starting，原因 `queued on <node>` | worker 本机资源不够，正在它自己的队列里 |
 | `cluster protocol … expected …` 或 `upgrade Orbit on both` | 同时更新并重启主节点与 worker 的 Orbit daemon，再检查 `node ls` |
-| worker 永久下线 | `orbit node rm <name>`；其上未结束的 Run 记为 `lost` |
+| worker 永久下线 | `orbit node rm <name>`；其上未结束的 Run 记为 `lost`，清理与资源释放仍需确认 |
 | `bundle exceeds 2048 MiB` | 快照过大：把数据和权重移出仓库，改用 `orbit data` |
 
 bundle 缓存（`~/.orbit/cache/bundles`）不会自动清理；确认没有运行中的 Run 后可以手动删除。
@@ -108,3 +108,23 @@ unknown and their local scheduler remains responsible for enforcing it.
 
 `orbit run --check` uses the same protection rules. A resource fit is a snapshot, not a start-time
 promise: queued work may go first, and the selected worker checks again before launching.
+
+
+### Remote cleanup and cancellation
+
+Removing a worker registration does not stop its containers. A confirmed Run that disappears from
+its worker is also not evidence of cleanup. Orbit keeps `cleanup: failed` (unconfirmed) and its
+active reservation; CLI/Web explain that execution may still be using resources. The record cannot
+be deleted while cleanup is unconfirmed. An already recorded command failure retains its outcome.
+
+Reconnect the original worker with `orbit node add`, preserving its Orbit state. Mirroring resumes
+and releases the reservation only after cleanup is confirmed. A previously recorded `lost` outcome
+stays lost; later cleanup does not turn it into a successful evaluation. Available logs and outputs
+may be incomplete.
+
+`orbit cancel <id>` and **Run → Cancel on worker** can retain a cancellation request for such a lost
+Run. The request survives primary restart and is sent when the original worker is connected again.
+The Web button shows **Cancellation requested** until confirmation; this is not a promise that an
+offline container has already stopped. You can also inspect or cancel the Run directly on its worker.
+If the worker's state has been permanently lost, cleanup remains unconfirmed; no automatic force
+release or fresh execution is inferred. Older saved lost records are not retroactively rewritten.

@@ -216,8 +216,7 @@ export class ClusterService implements RemotePlacement {
     this.seen.delete(name);
     for (const s of this.deps.store.openSyncs())
       if (s.node === name) {
-        const run = this.deps.runs.get(s.runId);
-        if (run && !isTerminal(run.state) && !this.dispatching.has(s.runId))
+        if (!this.dispatching.has(s.runId))
           this.deps.runs.loseRemote(s.runId, `node ${name} was removed`);
         else this.deps.store.putSync({ ...s, done: true });
       }

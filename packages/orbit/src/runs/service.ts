@@ -655,15 +655,25 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   async cancel(id: string): Promise<Run> {
     const run = this.mustGet(id);
-    if (isTerminal(run.state)) return run;
+    const sync = run.remote ? this.store.getSync(id) : null;
+    const lostRemote =
+      run.remote && run.state === "lost" && run.cleanup !== "done" && sync?.done === false;
+    if (isTerminal(run.state) && !lostRemote) return run;
     if (run.state === "queued") {
       return this.finalize(run, "cancelled", null, "cancelled while queued");
     }
     if (run.remote) {
-      const sync = this.store.getSync(id);
-      if (sync) this.store.putSync({ ...sync, cancel: true });
-      const event = this.store.addEvent(id, "cancel", `cancel requested on ${run.node}`);
-      this.changed(run, event);
+      if (!sync?.cancel || run.stopRequested !== "cancel") {
+        run.stopRequested = "cancel";
+        this.store.tx(() => {
+          if (sync) this.store.putSync({ ...sync, cancel: true });
+          this.save(
+            run,
+            "cancel",
+            `cancel requested on ${run.node}; waiting for worker confirmation`,
+          );
+        });
+      }
       void this.remote?.cancel(run).catch(() => {});
       return this.mustGet(id);
     }

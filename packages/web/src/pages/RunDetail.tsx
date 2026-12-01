@@ -96,10 +96,13 @@ export function RunDetail({ id }: { id: string }) {
 function RunView({ run }: { run: Run }) {
   const loc = useLocation();
   const [deleting, setDeleting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const tab = (
     TABS.includes(loc.query.get("tab") as Tab) ? loc.query.get("tab") : "overview"
   ) as Tab;
   const active = isActive(run.state);
+  const lostRemote = run.remote && run.state === "lost" && run.cleanup !== "done";
+  const cancelRequested = run.stopRequested === "cancel";
   const now = useNow(1000, active);
   // Fetched once per state change for the tab counts; polled only on the tabs that show them.
   const metrics = useAsync(() => api.metrics(run.id), [run.id, run.state], {
@@ -200,23 +203,40 @@ function RunView({ run }: { run: Run }) {
             <IconLayers size={13} /> Compare group
           </Link>
         )}
-        {active && (
+        {(active || lostRemote) && (
           <button
             type="button"
             className="btn danger sm"
+            disabled={cancelling || (cancelRequested && run.remote)}
             onClick={async () => {
               const scope = run.spec.tags.batch_size
                 ? ` This stops all unfinished episodes in its ${run.spec.tags.batch_size}-episode batch. Completed evidence will still be verified.`
                 : "";
-              if (!confirm(`Cancel run ${run.id}?${scope}`)) return;
+              if (
+                !confirm(
+                  `Cancel run ${run.id}?${scope}${lostRemote ? ` This asks ${run.node} to stop any remaining execution when it is connected.` : ""}`,
+                )
+              )
+                return;
+              setCancelling(true);
               try {
                 upsertRun(await api.cancel(run.id));
               } catch (e) {
                 toast(`Cancel failed: ${(e as Error).message}`);
+              } finally {
+                setCancelling(false);
               }
             }}
           >
-            Cancel run
+            {cancelling
+              ? "Requesting cancellation…"
+              : cancelRequested
+                ? run.remote
+                  ? "Cancellation requested"
+                  : "Retry cancellation"
+                : lostRemote
+                  ? "Cancel on worker"
+                  : "Cancel run"}
           </button>
         )}
         {!active && run.cleanup === "done" && !run.spec.tags.bench && (
@@ -265,7 +285,9 @@ function RunView({ run }: { run: Run }) {
               className={`chip ${run.cleanup === "failed" ? "bad" : ""}`}
               title="Container removal and lease release"
             >
-              cleanup {run.cleanup}
+              {run.remote && run.cleanup === "failed"
+                ? "cleanup unconfirmed"
+                : `cleanup ${run.cleanup}`}
             </span>
           )}
           <span className="chip" title={gpuIds.join("\n")}>

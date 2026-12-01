@@ -1029,6 +1029,12 @@ Dockerfile 在仓库内时用快照中的文件（gitignored 文件不在快照�
 （按本地文件长度续传），并转发待发的取消。worker 上 `queued` 映射为主节点的 `starting`（原因注明）。
 worker 返回 404：已确认的 Run 记为 `lost`，未确认的重新排队。产物与文件不复制，通过主节点 API 代理读取，
 worker 不可达时返回 502。终态且 worker 已完成清理后同步结束。
+失去 worker 或已确认 Run 返回 404 不作为清理证据：`cleanup: failed` 表示无法确认，保留已有活动租约和同步行。
+原 worker 重新登记后继续收集清理状态；已记录的 `lost` 执行结果与原因不因迟到回复而恢复为运行中或成功。
+worker 未确认终态清理时，无租约或提前标成 released 的回复不能释放主节点预留。
+已有取消 API 可为尚未确认清理的远程 lost Run 保存取消意图，原 worker 重接后继续转发；
+Run.stopRequested 与已有 remote_sync.cancel 同事务持久化，迟到的运行中回复不覆盖取消意图。
+CLI/Web 展示清理未确认、保留的预留、取消等待与回到原 worker 的操作；lost 日志保留不完整语义。
 
 **已知限制**：bundle 缓存不自动回收；worker 离线期间其上的镜像 Run 保持原状态，直到它恢复或被
 `orbit node rm`（此时记为 `lost`）；worker 重启并重新附着 Run 时镜像日志可能被截断重拉，以 worker 上的

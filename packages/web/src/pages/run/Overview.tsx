@@ -50,6 +50,7 @@ export function Overview({
   return (
     <div className="page-pad">
       <Outcome run={run} />
+      <RemoteCleanup run={run} />
       <Checkpoint run={run} />
       <div className="grid-2" style={{ marginTop: 14 }}>
         <div className="col" style={{ gap: 14 }}>
@@ -121,8 +122,53 @@ function Checkpoint({ run }: { run: Run }) {
   );
 }
 
+function RemoteCleanup({ run }: { run: Run }) {
+  if (!run.remote || isActive(run.state) || run.cleanup === "done") return null;
+  return (
+    <section
+      className="callout remote-recovery"
+      aria-label="Remote cleanup"
+      style={{ marginTop: 12 }}
+    >
+      <IconAlert size={16} />
+      <div className="grow">
+        <strong>Remote cleanup is unconfirmed</strong>
+        <p>
+          This run may still be using resources on {run.node}.
+          {run.lease?.state === "active" ? " Its resource reservation remains active." : ""}
+        </p>
+        <p>
+          Reconnect the original worker to refresh this status. You can also inspect or cancel the
+          run directly on that worker.
+        </p>
+        {run.stopRequested === "cancel" && (
+          <p role="status">Cancellation requested; waiting for worker confirmation.</p>
+        )}
+        <div className="row remote-recovery-actions">
+          <Link className="btn sm" href={`/resources?node=${encodeURIComponent(run.node)}`}>
+            View worker resources
+          </Link>
+          <span className="row">
+            Inspect on worker <CopyButton text={`orbit show ${run.id}`} />
+          </span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Outcome({ run }: { run: Run }) {
   const s = run.state;
+  if (isActive(s) && run.stopRequested === "cancel")
+    return (
+      <div className="callout" role="status">
+        <IconLoader size={16} className="spin" />
+        <div className="grow">
+          <b>Cancellation requested.</b> Waiting for {run.remote ? run.node : "execution"} to stop.
+          Resources are released after cleanup is confirmed.
+        </div>
+      </div>
+    );
   if (s === "succeeded")
     return (
       <div className="callout" style={{ "--c": stateColor(s) } as React.CSSProperties}>
@@ -171,7 +217,13 @@ function Outcome({ run }: { run: Run }) {
           <> — exit code {run.exitCode}</>
         ) : null}
         <div className="muted" style={{ marginTop: 2 }}>
-          Logs, metrics and outputs collected before cleanup are kept.{" "}
+          {s === "lost"
+            ? "Available evidence is kept, but logs and outputs may be incomplete."
+            : "Logs, metrics and outputs collected before cleanup are kept."}{" "}
+          {s === "lost" &&
+            run.remote &&
+            run.cleanup === "done" &&
+            "Cleanup is marked complete; the lost outcome is retained. "}
           <Link href="?tab=logs&err=1">Jump to the first error →</Link>
         </div>
       </div>
@@ -261,7 +313,10 @@ function Lifecycle({ run, events, now }: { run: Run; events: RunEvent[]; now: nu
             bad={run.cleanup === "failed"}
             label="lease released"
           />
-          <Check ok={!isActive(run.state) && run.cleanup !== "pending"} label="logs collected" />
+          <Check
+            ok={run.state !== "lost" && !isActive(run.state) && run.cleanup !== "pending"}
+            label={run.state === "lost" ? "logs may be incomplete" : "logs collected"}
+          />
         </div>
       </div>
     </section>

@@ -2832,3 +2832,22 @@ a.card.phase:hover {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.remote-recovery {
+  align-items: flex-start;
+}
+.remote-recovery .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.remote-recovery p {
+  margin: 6px 0;
+}
+.remote-recovery-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.remote-recovery-actions .btn {
+  height: auto;
+  white-space: normal;
+}

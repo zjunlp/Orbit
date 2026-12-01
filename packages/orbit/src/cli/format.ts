@@ -3,6 +3,7 @@ import {
   type FolderStat,
   type GpuProcess,
   inFolder,
+  isTerminal,
   type Lease,
   type Ledger,
   type NodeResources,
@@ -86,6 +87,15 @@ export function formatRun(r: Run, summary?: Record<string, number>): string {
     lines.push(
       `  lease    ${r.lease.state} ${r.lease.gpuIds.join(", ") || "no GPUs"}${r.spec.services.length ? `, ${r.lease.cpus} CPU, ${r.lease.memGB} GB with services` : ""}`,
     );
+  if (r.remote && isTerminal(r.state) && r.cleanup !== "done")
+    lines.push(
+      `  warning  cleanup unconfirmed on ${r.node}; resources may still be in use. Reconnect the original worker to confirm cleanup.`,
+    );
+  if (
+    r.stopRequested === "cancel" &&
+    (r.state === "lost" ? r.cleanup !== "done" : !isTerminal(r.state))
+  )
+    lines.push(`  stopping cancellation requested${r.remote ? `; waiting for ${r.node}` : ""}`);
   if (r.usage) lines.push(`  usage    ${formatUsage(r)}`);
   lines.push(`  tokens   ${formatTokens(r.tokens)}`);
   if (r.checkpoint)
