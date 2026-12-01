@@ -162,8 +162,8 @@ const resources = NodeResources.parse({
           memMiB: 4096,
           runId: runs[0]?.id,
           user: null,
-          command: null,
-          container: null,
+          command: "python policy.py",
+          container: "orbit-shared-a-policy",
           startedAt: null,
         },
         {
@@ -325,6 +325,13 @@ try {
   checks.push("Initial resource failure has a retry action and recovers without navigating away");
   checks.push(
     "One GPU displays both shared lease owners and the production capacity projection without double-charging measured use",
+  );
+  const serviceProcess = gpu.locator(".gpuproc").filter({ hasText: "python policy.py" });
+  await serviceProcess.getByText(/orbit-shared-a-policy/).waitFor();
+  const serviceOwner = serviceProcess.getByRole("link", { name: runs[0]?.spec.name, exact: true });
+  assert.equal(await serviceOwner.getAttribute("href"), "/runs/shared-a");
+  checks.push(
+    "GPU service process shows its container and links to the parent Run alongside the shared reservation",
   );
   const queue = page.getByRole("region", { name: "Queued resource requests", exact: true });
   const active = page.getByRole("region", { name: "Active resource leases", exact: true });
@@ -533,7 +540,9 @@ try {
       }, theme);
       await cpu.scrollIntoViewIfNeeded();
       await cpu.screenshot({ path: join(output, `cpu-${width}-${theme}.png`) });
-      for (const region of [gpu, queue, active, workers, memory, startup, cpu]) {
+      await serviceProcess.scrollIntoViewIfNeeded();
+      await serviceProcess.screenshot({ path: join(output, `gpu-service-${width}-${theme}.png`) });
+      for (const region of [gpu, serviceProcess, queue, active, workers, memory, startup, cpu]) {
         assert(await region.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
       }
       assert(

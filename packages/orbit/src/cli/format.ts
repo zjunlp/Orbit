@@ -153,7 +153,9 @@ export function fmtNum(v: number): string {
 function processLine(p: GpuProcess, now: number): string {
   const started = p.startedAt ? Date.parse(p.startedAt) : null;
   const age = started !== null && Number.isFinite(started) ? duration(now - started) : "unknown";
-  const where = p.runId ? `run ${p.runId}` : (p.container ?? "no container");
+  const where = p.runId
+    ? `run ${p.runId}${p.container ? ` (${p.container})` : ""}`
+    : (p.container ?? "no container");
   return `      pid ${p.pid}  ${p.memMiB} MiB  ${p.user ?? "unknown"}  ${p.command ?? "unknown"}  ${where}  ${age}`;
 }
 

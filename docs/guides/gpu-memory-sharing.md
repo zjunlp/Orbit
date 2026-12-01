@@ -104,6 +104,18 @@ Unattributed GPU use remains external, and unknown capacity is not assumed to be
 CPU/RAM recovery estimates retain external and unknown use, crediting only measured Run usage;
 actual admission always checks current resources. See [CPU admission](cpu-scheduling.md). Independent daemons and unrelated external submissions are outside this queue policy.
 
+## Reviewing service GPU use
+
+GPU process rows show the owning Run and container name. Services and benchmark child containers
+belong to the Run identified by `orbit.parent`; main containers use `orbit.run`. Their measured
+memory is counted within the parent's reservation on that card, including independent service roles
+and consumers sharing another role's GPUs. This avoids charging both a service reservation and
+its measured usage as unrelated external memory. Unknown ownership stays conservatively charged.
+
+The existing container lookup refreshes every five seconds, so a newly started service may briefly
+remain unattributed. CLI `orbit resources` retains both the Run ID and container name; Web process
+rows link to the parent Run. Cancellation keeps the reservation until child cleanup is confirmed.
+
 ## Reviewing a busy queue or multiple workers
 
 Use **Find a waiting run** to search by name, ID, group or waiting reason, ignoring case and outer

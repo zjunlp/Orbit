@@ -95,13 +95,13 @@ async function containerMap(): Promise<Containers["byId"]> {
     "ps",
     "--no-trunc",
     "--format",
-    '{{.ID}}\t{{.Names}}\t{{.Label "orbit.run"}}',
+    '{{.ID}}\t{{.Names}}\t{{.Label "orbit.run"}}\t{{.Label "orbit.parent"}}',
   ]);
   const byId = new Map<string, { name: string; runId: string | null }>();
   if (r.code === 0)
     for (const line of r.stdout.split("\n")) {
-      const [id, name, run] = line.split("\t");
-      if (id && name) byId.set(id, { name, runId: run || null });
+      const [id, name, run, parent] = line.split("\t");
+      if (id && name) byId.set(id, { name, runId: run || parent || null });
     }
   containers = { at: Date.now(), byId };
   return byId;

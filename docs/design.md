@@ -186,6 +186,8 @@ CLI 的运行/试跑/等待共用 `cli/run.ts`，表格与选项解析共用 for
 共享 gpusOf 角色要求各消费者显式声明额外预算并累计；未声明消费者拒绝准入。
 NodeResources.gpuSharingVersion=1 表示支持该契约，旧 worker 不接收共享请求；Gpu.memoryReliable 缺失/false 禁止共享。
 Gpu.scheduling 是现有遥测与当前租约的只读容量投影，缓存只缓存遥测，读取时更新租约投影；不增加账本。
+GPU 进程归属读取 Docker 的 orbit.run，缺少时回退 orbit.parent，与现有服务/benchmark 子容器及清理标签一致；
+服务实测显存抵扣对应父 Run 的 GPU 预留，未标记、不可读或已消失的容器仍未知。CLI/Web 同时保留容器名称和父 Run。
 CLI --gpu-reserve、manifest/benchmark 覆盖与 Web 使用同一字段；共享条件参与评测摘要，旧独占摘要形状不变。
 这是调度预留，不提供 CUDA 显存硬限额、算力份额或 MIG/MPS，外部用量仍可能在探测后增长。
 
