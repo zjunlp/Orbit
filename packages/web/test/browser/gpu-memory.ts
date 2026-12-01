@@ -21,6 +21,8 @@ const errors: string[] = [];
 const unexpected: string[] = [];
 const preflights: RunSpecInput[] = [];
 let writes = 0;
+let failLedger = true;
+let ledgerReads = 0;
 const runs = ["a", "b"].map((suffix) => {
   const base = conversationRun(`shared-${suffix}`);
   return Run.parse({
@@ -30,7 +32,7 @@ const runs = ["a", "b"].map((suffix) => {
     cleanup: "pending",
     spec: {
       ...base.spec,
-      name: `Shared GPU task ${suffix.toUpperCase()}`,
+      name: `Shared GPU task ${suffix.toUpperCase()}${suffix === "b" ? ` ${"long-identifier".repeat(10)}` : ""}`,
       resources: { cpus: 1, memGB: 1, gpus: 1, gpuReservationGB: 4 },
     },
   });
@@ -56,6 +58,36 @@ const waiting = ["protected-head", "waiting-small"].map((id, i) => {
       : { protectedOn: "synthetic", blockedBy: [] },
   });
 });
+const serviceBase = conversationRun("service-gpu");
+waiting.push(
+  Run.parse({
+    ...serviceBase,
+    state: "queued",
+    startedAt: null,
+    endedAt: null,
+    cleanup: "pending",
+    spec: {
+      ...serviceBase.spec,
+      name: "Service GPU experiment",
+      resources: { cpus: 1, memGB: 1, gpus: 0 },
+      services: [
+        {
+          name: "policy-server",
+          image: "fixture",
+          role: "policy",
+          gpus: 1,
+          gpuReservationGB: 6,
+          gpuMemGB: 16,
+          gpuModels: ["Synthetic"],
+          cpus: 3,
+          memGB: 7,
+        },
+        { name: "monitor", image: "fixture", gpusOf: "policy", gpuReservationGB: 2 },
+      ],
+    },
+    reason: "waiting for GPU capacity",
+  }),
+);
 const leases = runs.map((run) =>
   Lease.parse({
     id: `lease-${run.id}`,
@@ -133,15 +165,25 @@ await page.route("**/api/v1/**", async (route) => {
   if (path === "/api/v1/stream")
     return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
   if (path.endsWith("/health")) return route.fulfill({ json: { ok: true } });
-  if (path === "/api/v1/ledger")
+  if (path === "/api/v1/ledger") {
+    ledgerReads++;
+    if (failLedger)
+      return route.fulfill({
+        status: 503,
+        json: { error: "Synthetic resource probe unavailable" },
+      });
     return route.fulfill({
       json: {
         resources,
         leases,
-        queued: waiting.map((run) => ({ runId: run.id, reason: run.reason })),
+        queued: [
+          ...waiting.map((run) => ({ runId: run.id, reason: run.reason })),
+          { runId: "run-not-loaded", reason: "waiting for resource details" },
+        ],
         nodes: [],
       },
     });
+  }
   if (path === "/api/v1/runs/check") {
     preflights.push(route.request().postDataJSON());
     return route.fulfill({
@@ -160,6 +202,10 @@ await page.route("**/api/v1/**", async (route) => {
 });
 try {
   await page.goto(`http://127.0.0.1:${address.port}/resources`);
+  await page.getByRole("heading", { name: "Could not read resources", exact: true }).waitFor();
+  assert.equal(await page.locator(".gpu").count(), 0);
+  failLedger = false;
+  await page.getByRole("button", { name: "Retry resources", exact: true }).click();
   const gpu = page.locator(".gpu");
   await gpu.getByText("shared", { exact: true }).waitFor();
   for (const run of runs)
@@ -169,45 +215,88 @@ try {
       .waitFor();
   await gpu.getByText("12.7 GiB schedulable", { exact: true }).waitFor();
   assert.equal(await gpu.getByText("4.0 GiB reserved", { exact: false }).count(), 2);
+  checks.push("Initial resource failure has a retry action and recovers without navigating away");
   checks.push(
     "One GPU displays both shared lease owners and the production capacity projection without double-charging measured use",
   );
-  for (const theme of ["light", "dark"]) {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.evaluate((theme) => {
-      document.documentElement.dataset.theme = theme;
-    }, theme);
-    await gpu.scrollIntoViewIfNeeded();
-    assert(
-      await page
-        .locator(".page")
-        .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
-    );
-    await page.screenshot({ path: join(output, `resources-mobile-${theme}.png`), fullPage: true });
-  }
-  checks.push("Shared GPU capacity and all holders fit mobile layouts in both themes");
   const queue = page.getByRole("region", { name: "Queued resource requests", exact: true });
+  const active = page.getByRole("region", { name: "Active resource leases", exact: true });
   await queue.getByText("Capacity protected · synthetic", { exact: true }).waitFor();
-  assert.equal(
-    await queue
-      .getByRole("link", { name: "Waiting for Large queued experiment · synthetic", exact: true })
-      .getAttribute("href"),
-    "/runs/protected-head",
-  );
-  await queue.focus();
-  await page.keyboard.press("ArrowRight");
-  await page.waitForFunction(() => {
-    const region = document.querySelector('[aria-label="Queued resource requests"]');
-    return region && region.scrollLeft > 0;
+  const blockingLink = queue.getByRole("link", {
+    name: "Waiting for Large queued experiment · synthetic",
+    exact: true,
   });
-  assert(
-    await page
-      .locator(".page")
-      .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
-  );
-  await page.screenshot({ path: join(output, "queue-mobile.png") });
+  assert.equal(await blockingLink.getAttribute("href"), "/runs/protected-head");
+  assert.equal(await queue.getByText("Run details unavailable", { exact: true }).count(), 2);
+  const service = queue.locator("li").filter({ hasText: "Service GPU experiment" });
+  await service.getByText("Service policy-server · policy", { exact: true }).waitFor();
+  await service.getByText("3 CPU · 7 GB RAM", { exact: true }).waitFor();
+  await service
+    .getByText("1 GPU · 6 GiB shared/card · minimum card 16 GiB", { exact: true })
+    .waitFor();
+  await service.getByText("Uses policy GPUs · +2 GiB/card budget", { exact: true }).waitFor();
+  assert.equal(await service.getByText("1 CPU · 1 GB RAM", { exact: true }).count(), 2);
   checks.push(
-    "Queued requests show protection and the owning Run link; the mobile table scrolls by keyboard without widening the page",
+    "Queue shows main/service requests and additional shared-consumer budgets; missing Run details remain explicit",
+  );
+  await queue.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, "queue-desktop.png") });
+  for (const width of [320, 390, 900]) {
+    for (const theme of ["light", "dark"]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate((theme) => {
+        document.documentElement.dataset.theme = theme;
+      }, theme);
+      for (const region of [gpu, queue, active]) {
+        assert(await region.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+      }
+      assert(
+        await page
+          .locator(".page")
+          .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+      );
+      assert.equal(await active.getByRole("cell").count(), leases.length * 6);
+      assert(
+        await active
+          .locator("td")
+          .evaluateAll((cells) =>
+            cells.every(
+              (cell) =>
+                cell.scrollHeight <= cell.clientHeight + 1 &&
+                cell.scrollWidth <= cell.clientWidth + 1,
+            ),
+          ),
+      );
+      await blockingLink.scrollIntoViewIfNeeded();
+      const bounds = await blockingLink.boundingBox();
+      assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
+      await page.screenshot({ path: join(output, `queue-${width}-${theme}.png`) });
+      await active.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(output, `leases-${width}-${theme}.png`) });
+    }
+  }
+  checks.push(
+    "320/390/900 px light/dark layouts show queue explanations and active lease fields without horizontal scrolling; long names wrap",
+  );
+  failLedger = true;
+  const previousReads = ledgerReads;
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  const refreshError = page.getByRole("alert").filter({ hasText: "Resource refresh failed." });
+  await refreshError.waitFor();
+  assert(ledgerReads > previousReads);
+  await refreshError.getByText(/Showing the last received report/).waitFor();
+  await gpu.getByText("12.7 GiB schedulable", { exact: true }).waitFor();
+  await queue.getByText("Capacity protected · synthetic", { exact: true }).waitFor();
+  await page.getByText("Refresh failed · showing last report", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await refreshError.scrollIntoViewIfNeeded();
+  assert(await refreshError.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+  await page.screenshot({ path: join(output, "refresh-failed.png") });
+  failLedger = false;
+  await refreshError.getByRole("button", { name: "Retry resources", exact: true }).click();
+  await refreshError.waitFor({ state: "hidden" });
+  checks.push(
+    "Failed refresh retains the previous capacity/queue with a dated stale-report warning; retry clears it after success",
   );
   await page.goto(`http://127.0.0.1:${address.port}/evolution?tab=environments`);
   await page.getByRole("button", { name: "New environment", exact: true }).click();

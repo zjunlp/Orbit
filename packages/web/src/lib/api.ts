@@ -264,7 +264,7 @@ export const api = {
     }),
   session: (id: string, signal?: AbortSignal) =>
     req<RunSessions>(`/runs/${enc(id)}/session`, { signal }),
-  ledger: () => req<Ledger>("/ledger"),
+  ledger: (signal?: AbortSignal) => req<Ledger>("/ledger", { signal }),
   doctor: () => req<DoctorReport>("/doctor"),
   authProfiles: () => req<{ profiles: AuthProfile[] }>("/auth").then((r) => r.profiles),
   agents: () => req<AgentList>("/agents").then((r) => r.agents),

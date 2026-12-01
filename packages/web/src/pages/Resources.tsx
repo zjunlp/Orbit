@@ -21,14 +21,19 @@ const pct = (a: number, b: number) => (b > 0 ? Math.max(0, Math.min(100, (a / b)
 const gib = (mib: number) => (mib / 1024).toFixed(mib >= 10240 ? 0 : 1);
 
 export function Resources() {
-  const ledger = useAsync(() => api.ledger(), [], { poll: true, pollMs: 3000 });
+  const ledger = useAsync((signal) => api.ledger(signal), [], { poll: true, pollMs: 3000 });
   const runs = useRuns();
   const loc = useLocation();
   const byId = new Map(runs.map((r) => [r.id, r]));
   const d = ledger.data;
   if (!d)
     return ledger.error ? (
-      <Empty title="Could not read resources">{ledger.error}</Empty>
+      <Empty title="Could not read resources">
+        <span role="alert">{ledger.error}</span>
+        <button type="button" className="btn sm" disabled={ledger.loading} onClick={ledger.reload}>
+          Retry resources
+        </button>
+      </Empty>
     ) : (
       <Loading />
     );
@@ -41,6 +46,9 @@ export function Resources() {
   return (
     <>
       <TopBar crumbs={[{ label: "Resources" }, { label: worker?.name ?? local }]}>
+        <button type="button" className="btn sm" disabled={ledger.loading} onClick={ledger.reload}>
+          Refresh resources
+        </button>
         <Link className="btn sm" href="/evolution?tab=environments">
           Warm environments
         </Link>
@@ -71,8 +79,10 @@ export function Resources() {
             ))}
           </div>
         )}
-        <span className="faint" style={{ fontSize: 12 }}>
-          {probedAt ? `probed ${ago(probedAt)}` : "no report yet"} · refreshes every 3 s
+        <span className={ledger.error ? "warn-text" : "faint"} style={{ fontSize: 12 }}>
+          {ledger.error
+            ? "Refresh failed · showing last report"
+            : `${probedAt ? `probed ${ago(probedAt)}` : "no report yet"} · refreshes every 3 s`}
         </span>
       </TopBar>
       <div className="page">
@@ -81,6 +91,26 @@ export function Resources() {
             title={worker ? `Resources · ${worker.name}` : "Resources"}
             description="GPUs, CPUs, memory, disk and devices Orbit can lease, who holds them and what is waiting."
           />
+          {ledger.error && (
+            <div className="callout resource-refresh-error" role="alert">
+              <IconAlert size={16} />
+              <div className="grow">
+                <strong>Resource refresh failed.</strong> {ledger.error}
+                <div className="muted">
+                  Showing the last received report{probedAt ? ` (${dateTime(probedAt)})` : ""}.
+                  Capacity may have changed.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={ledger.loading}
+                onClick={ledger.reload}
+              >
+                Retry resources
+              </button>
+            </div>
+          )}
           {worker ? (
             <WorkerDetail n={worker} runs={runs} byId={byId} />
           ) : (
@@ -275,11 +305,11 @@ function NodeDetail({
         ) : (
           <section
             className="resource-table-scroll"
-            aria-label="Resource allocation table"
+            aria-label="Active resource leases"
             // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll wide tables inside this region.
             tabIndex={0}
           >
-            <table className="table">
+            <table className="table resource-lease-table">
               <thead>
                 <tr>
                   <th>Run</th>
@@ -293,24 +323,28 @@ function NodeDetail({
               <tbody>
                 {active.map((l) => (
                   <tr key={l.id}>
-                    <td>
+                    <td data-label="Run" className="resource-wide">
                       <RunCell id={l.runId} run={byId.get(l.runId)} color={leaseColor.get(l.id)} />
                     </td>
-                    <td className="mono">
+                    <td className="mono resource-wide" data-label="GPUs">
                       {l.gpuIds
                         .map((u) => `#${res.gpus.find((g) => g.uuid === u)?.index ?? "?"}`)
                         .join(" ") || "—"}
                     </td>
-                    <td className="mono">
+                    <td className="mono resource-wide" data-label="Devices">
                       {l.roles
                         .flatMap((r) =>
                           (r.devices ?? []).map((d) => `${r.role}: ${d.count} ${d.class}`),
                         )
                         .join(", ") || "—"}
                     </td>
-                    <td className="r num">{l.cpus}</td>
-                    <td className="r num">{l.memGB} GB</td>
-                    <td className="r num muted">
+                    <td className="r num" data-label="CPUs">
+                      {l.cpus}
+                    </td>
+                    <td className="r num" data-label="Memory">
+                      {l.memGB} GB
+                    </td>
+                    <td className="r num muted resource-wide" data-label="Held for">
                       {duration(Date.now() - Date.parse(l.createdAt))}
                     </td>
                   </tr>
@@ -416,52 +450,38 @@ function QueueTable({
   byId: Map<string, Run>;
 }) {
   return (
-    <section
-      className="resource-table-scroll"
-      aria-label="Queued resource requests"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users must be able to scroll this resource table
-      tabIndex={0}
-    >
-      <table className="table">
-        <thead>
-          <tr>
-            <th style={{ width: 40 }}>#</th>
-            <th>Run</th>
-            <th>Requested</th>
-            <th>Waiting because</th>
-            <th className="r">Waiting</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((q, i) => {
-            const r = byId.get(q.id);
-            const rq = r?.spec.resources;
-            const devices = r
-              ? [
-                  ...(r.spec.devices?.length ? r.spec.devices : (rq?.devices ?? [])),
-                  ...r.spec.services.flatMap((s) => s.devices ?? []),
-                ]
-                  .map((d) => `${d.count} ${d.class}`)
-                  .join(", ")
-              : "";
-            return (
-              <tr key={q.id}>
-                <td className="faint num">{i + 1}</td>
-                <td>
-                  <RunCell id={q.id} run={r} />
-                </td>
-                <td className="mono muted">
-                  {rq
-                    ? `${rq.gpus} GPU${rq.gpuMemGB ? ` ≥${rq.gpuMemGB}G` : ""}${rq.gpuReservationGB ? ` · ${rq.gpuReservationGB} GiB shared/card` : ""} · ${rq.cpus} CPU · ${rq.memGB} GB${devices ? ` · ${devices}` : ""}`
-                    : "—"}
-                </td>
-                <td>
+    <section aria-label="Queued resource requests">
+      <ol className="resource-queue">
+        {rows.map((q, i) => {
+          const run = byId.get(q.id);
+          return (
+            <li key={q.id} className="queue-entry">
+              <div className="queue-entry-header">
+                <span className="queue-position num" title={`Queue position ${i + 1}`}>
+                  {i + 1}
+                </span>
+                <RunCell id={q.id} run={run} />
+                <span className="queue-age muted num">
+                  Waiting {run ? duration(queuedFor(run)) : "—"}
+                </span>
+              </div>
+              <div className="queue-entry-content">
+                <div>
+                  <h4>Requested resources</h4>
+                  {run ? (
+                    <RequestedResources run={run} />
+                  ) : (
+                    <span className="faint">Run details unavailable</span>
+                  )}
+                </div>
+                <div>
+                  <h4>Waiting because</h4>
                   <div className="queue-explanation">
-                    {r?.queue?.protectedOn && (
-                      <span className="chip">Capacity protected · {r.queue.protectedOn}</span>
+                    {run?.queue?.protectedOn && (
+                      <span className="chip">Capacity protected · {run.queue.protectedOn}</span>
                     )}
-                    <span>{q.reason ?? "—"}</span>
-                    {r?.queue?.blockedBy.map((owner) => (
+                    <span>{q.reason ?? "Awaiting the next scheduling decision"}</span>
+                    {run?.queue?.blockedBy.map((owner) => (
                       <Link
                         key={`${owner.node}/${owner.runId}`}
                         className="link"
@@ -471,14 +491,83 @@ function QueueTable({
                       </Link>
                     ))}
                   </div>
-                </td>
-                <td className="r num muted">{r ? duration(queuedFor(r)) : "—"}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
     </section>
+  );
+}
+
+/** Show each container's declared demand; allocation and shared-owner totals remain daemon-owned. */
+function RequestedResources({ run }: { run: Run }) {
+  const spec = run.spec;
+  const containers = [
+    {
+      name: "Main",
+      ...spec.resources,
+      devices: spec.devices.length ? spec.devices : spec.resources.devices,
+    },
+    ...spec.services.map((service) => ({
+      name: `Service ${service.name}${service.role ? ` · ${service.role}` : ""}`,
+      cpus: service.cpus ?? 1,
+      memGB: service.memGB ?? 1,
+      gpus: service.role ? (service.gpus ?? 0) : 0,
+      gpusOf: service.gpusOf,
+      gpuReservationGB: service.gpuReservationGB,
+      gpuMemGB: service.gpuMemGB,
+      gpuModels: service.gpuModels,
+      gpuFeatures: service.gpuFeatures,
+      devices: service.devices,
+    })),
+  ];
+  return (
+    <dl className="resource-requests">
+      {containers.map((container) => {
+        const shares = "gpusOf" in container ? container.gpusOf : undefined;
+        const features = "gpuFeatures" in container ? container.gpuFeatures : undefined;
+        const ids = "gpuIds" in container ? container.gpuIds : undefined;
+        return (
+          <div key={container.name}>
+            <dt>{container.name}</dt>
+            <dd>
+              <span>
+                {container.cpus} CPU · {container.memGB} GB RAM
+              </span>
+              {(container.gpus > 0 || shares) && (
+                <span>
+                  {shares
+                    ? `Uses ${shares} GPUs`
+                    : `${container.gpus} GPU${container.gpus === 1 ? "" : "s"}`}
+                  {container.gpuReservationGB
+                    ? shares
+                      ? ` · +${container.gpuReservationGB} GiB/card budget`
+                      : ` · ${container.gpuReservationGB} GiB shared/card`
+                    : shares
+                      ? ""
+                      : " · exclusive"}
+                  {container.gpuMemGB
+                    ? shares
+                      ? ` · +${container.gpuMemGB} GiB to card-size requirement`
+                      : ` · minimum card ${container.gpuMemGB} GiB`
+                    : ""}
+                </span>
+              )}
+              {ids?.length ? <span>Cards: {ids.join(", ")}</span> : null}
+              {container.gpuModels?.length ? (
+                <span>Models: {container.gpuModels.join(" / ")}</span>
+              ) : null}
+              {features?.length ? <span>Features: {features.join(", ")}</span> : null}
+              {container.devices?.length ? (
+                <span>{container.devices.map((d) => `${d.count} ${d.class}`).join(", ")}</span>
+              ) : null}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
   );
 }
 
@@ -616,26 +705,23 @@ function Stat({ v, l, frac, used }: { v: string; l: string; frac?: number; used?
 
 function RunCell({ id, run, color }: { id: string; run?: Run; color?: string }) {
   return (
-    <div className="row" style={{ gap: 8, minWidth: 0 }}>
+    <div className="resource-run">
       {color && (
         <span style={{ width: 8, height: 8, borderRadius: 2, background: color, flex: "none" }} />
       )}
       {run && <StateIcon state={run.state} size={12} />}
-      {run ? (
-        <Link href={`${runPath(id)}`} className="ellipsis" style={{ color: "var(--text)" }}>
-          {runTitle(run)}
-        </Link>
-      ) : (
-        <span
-          className="muted"
-          title="Not a run of this node (the worker's own, or another primary's)"
-        >
-          not ours
-        </span>
-      )}
-      <span className="faint mono" style={{ fontSize: 11 }}>
-        {id}
-      </span>
+      <div className="resource-run-identity">
+        {run ? (
+          <Link href={runPath(id)} style={{ color: "var(--text)" }}>
+            {runTitle(run)}
+          </Link>
+        ) : (
+          <span className="muted" title="This Run is not in this daemon's loaded records">
+            Run details unavailable
+          </span>
+        )}
+        <span className="faint mono">{id}</span>
+      </div>
     </div>
   );
 }

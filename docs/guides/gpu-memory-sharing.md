@@ -35,6 +35,9 @@ keep their reservation until confirmed cleanup releases their lease.
 **Resources** distinguishes cards free for exclusive requests from cards with remaining shared
 capacity. Each card lists every holder, its reservation, measured occupancy, schedulable memory
 and headroom. Values remain a recent measurement, not a promise that all future allocations fit.
+**Refresh resources** fetches a new report. If a refresh fails, the page keeps the last report with
+its timestamp and a visible warning; **Retry resources** retries without losing the current view.
+An initial read failure also provides a retry action.
 
 Benchmark resource files accept `gpuReservationGB` in defaults and task overrides:
 
@@ -81,7 +84,14 @@ cards, or enough remaining capacity to coexist with the protected request. The s
 applies to CPU, RAM and exclusive devices, including multi-role requests.
 
 **Resources → Queue** shows **Capacity protected** with the node name. A request delayed by this
-protection links to the waiting experiment. `orbit resources` and `orbit show <run>` also include
+protection links to the waiting experiment. Queue entries show the main container and every service
+separately, including an independent service's GPU request or an additional budget for its shared
+owner. These are declared requirements; GPU assignment and combined reservations are decided by
+the daemon. Services without explicit CPU/RAM values use the existing one-CPU/one-GB reservation
+defaults; these are reservations, not measured use. Queue reasons and active lease fields remain
+readable on narrow screens without horizontal scrolling. Unavailable Run details are identified explicitly.
+
+`orbit resources` and `orbit show <run>` also include
 the scheduling reason. A protection is a scheduling decision, not a container or active lease;
 cancellation removes it and daemon restart derives it from the retained queue. Existing leases
 remain held until cleanup is confirmed.

@@ -201,7 +201,8 @@ CPU 沿用外部占用估计，RAM 以租约预算估计可归还容量，均不
 保护只在本轮调度内以临时分配表示，不写入 lease 表、不启动容器，也不提前释放真实租约。
 实际启动始终重新通过现有遥测和租约准入；清理、取消、恢复仍走原 Run 生命周期。daemon 重启按持久化队列重新推导保护。
 Run 的可选 `queue={protectedOn?, blockedBy:[{node,runId}]}` 记录最近一次排队解释，只有 queued 时有效，
-启动时清除；旧记录不需要迁移。CLI 显示 reason，Web Resources 展示保护节点和等待对象链接。
+启动时清除；旧记录不需要迁移。CLI 显示 reason，Web Resources 展示保护节点、等待对象链接和各容器声明需求；
+窄屏队列与租约字段纵向呈现。资源读取失败保留上次报告并明确标识时间、失败原因与重试入口。
 这是无抢占的容量保护，不承诺预计开始时间；显式高优先级仍优先，不协调独立 daemon 的队列。
 
 **谁占着 GPU**（`resources/gpu-procs.ts`）：把 `nvidia-smi --query-compute-apps` 的每个 pid 补成
