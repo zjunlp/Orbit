@@ -1,9 +1,14 @@
 import {
   chmodSync,
+  closeSync,
+  constants,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
+  readSync,
   realpathSync,
   renameSync,
   rmdirSync,
@@ -13,9 +18,15 @@ import {
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   isTerminal,
+  type WarmBundleExportHistory,
+  type WarmBundleExportHistoryInput,
+  WarmBundleExportHistoryQuery,
   type WarmBundleExportInput,
   WarmBundleExportRequest,
   WarmBundleExportResult,
+  type WarmBundleRecoveryInput,
+  WarmBundleRecoveryRequest,
+  type WarmBundleRecoveryResult,
 } from "../contracts/index.ts";
 import { inspectBundle } from "../lib/bundle.ts";
 import { nowIso } from "../lib/ids.ts";
@@ -165,11 +176,7 @@ export function exportWarmBundle(
       throw new UserError("export output changed during publication");
     renameSync(stage, out);
     published = true;
-    ctx.save(
-      run,
-      "warm_export",
-      `captured ${requestId}/${request.path} at ${result.capturedAt}; bundle ${result.bundleDigest}; ${result.directory}; development capture, not gate or editor evidence`,
-    );
+    ctx.save(run, "warm_export", JSON.stringify(result));
     return result;
   } catch (error) {
     throw new UserError((error as Error).message);
@@ -191,5 +198,170 @@ export function exportWarmBundle(
       )
         rmdirSync(out);
     }
+  }
+}
+
+type ReadContext = Pick<RunContext, "mustGet" | "store" | "paths">;
+
+function localWarm(ctx: ReadContext, id: string) {
+  const run = ctx.mustGet(id);
+  if (!run.spec.warm || run.remote)
+    throw new UserError("candidate history and recovery require a local warm environment");
+  return run;
+}
+
+function eventReceipt(message: string, id: string): WarmBundleExportResult | null {
+  try {
+    const result = WarmBundleExportResult.safeParse(JSON.parse(message));
+    return result.success && result.data.runId === id ? result.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Events index captures; listing them never reads the exported host directories. */
+export function warmBundleExports(
+  ctx: ReadContext,
+  id: string,
+  input: WarmBundleExportHistoryInput = {},
+): WarmBundleExportHistory {
+  localWarm(ctx, id);
+  const query = WarmBundleExportHistoryQuery.parse(input);
+  const rows = ctx.store.eventsPage(id, {
+    kind: "warm_export",
+    before: query.before,
+    limit: query.limit + 1,
+  });
+  const entries = rows.slice(0, query.limit).map((event) => ({
+    seq: event.seq,
+    at: event.at,
+    message: event.message,
+    receipt: eventReceipt(event.message, id),
+  }));
+  return { entries, nextBefore: rows.length > query.limit ? (entries.at(-1)?.seq ?? null) : null };
+}
+
+function sameFile(a: ReturnType<typeof fstatSync>, b: ReturnType<typeof fstatSync>) {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mode === b.mode &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs &&
+    a.nlink === b.nlink
+  );
+}
+
+function readReceipt(file: string) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  try {
+    const before = fstatSync(fd);
+    if (!before.isFile() || before.nlink !== 1 || before.size > 32 * 1024)
+      throw new UserError(
+        "candidate receipt must be a regular file of at most 32 KiB without links",
+      );
+    if (realpathSync(`/proc/self/fd/${fd}`) !== file)
+      throw new UserError("candidate receipt path changed while opening");
+    const buffer = Buffer.alloc(before.size + 1);
+    let used = 0;
+    while (used < buffer.length) {
+      const count = readSync(fd, buffer, used, buffer.length - used, used);
+      if (!count) break;
+      used += count;
+    }
+    if (used !== before.size || !sameFile(before, fstatSync(fd)))
+      throw new UserError("candidate receipt changed while reading");
+    try {
+      const receipt = WarmBundleExportResult.parse(
+        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, used))),
+      );
+      return { receipt, stat: before };
+    } catch {
+      throw new UserError("candidate receipt is not a valid Orbit export receipt");
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function captureEvent(ctx: ReadContext, id: string, out: string, eventSeq?: number) {
+  if (eventSeq !== undefined) {
+    const event = ctx.store.eventsPage(id, {
+      kind: "warm_export",
+      before: eventSeq + 1,
+      limit: 1,
+    })[0];
+    if (!event || event.seq !== eventSeq)
+      throw new NotFoundError("candidate capture event not found");
+    const receipt = eventReceipt(event.message, id);
+    if (!receipt)
+      throw new UserError(
+        "legacy capture event has no structured receipt; recover using its directory",
+      );
+    return { seq: event.seq, receipt };
+  }
+  let before: number | undefined;
+  for (let page = 0; page < 100; page++) {
+    const events = ctx.store.eventsPage(id, { kind: "warm_export", before, limit: 100 });
+    for (const event of events) {
+      const receipt = eventReceipt(event.message, id);
+      if (receipt?.out === out) return { seq: event.seq, receipt };
+    }
+    if (events.length < 100) return null;
+    before = events.at(-1)?.seq;
+  }
+  throw new UserError("too many capture events to match this directory; select a history entry");
+}
+
+/** Validate an existing independent copy, even if its original environment later became busy or lost. */
+export function recoverWarmBundle(
+  ctx: ReadContext,
+  id: string,
+  requestId: string,
+  input: WarmBundleRecoveryInput,
+): WarmBundleRecoveryResult {
+  const request = WarmBundleRecoveryRequest.parse(input);
+  const run = localWarm(ctx, id);
+  const step = run.warm?.steps.find((item) => item.requestId === requestId);
+  if (!step) throw new NotFoundError("warm command not found");
+  if (step.state !== "succeeded")
+    throw new UserError("candidate receipt must belong to a successful warm command");
+  try {
+    const out = request.out;
+    if (resolve(out) !== out || realpathSync(out) !== out)
+      throw new UserError("candidate directory must be canonical and have no symlinks");
+    const directoryStat = lstatSync(out);
+    if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink())
+      throw new UserError("candidate directory must be a real directory");
+    for (const protectedPath of [ctx.paths.home, ctx.paths.data])
+      if (inside(realpathSync(protectedPath), out))
+        throw new UserError("recover candidates outside Orbit's home and data directories");
+    const manifest = join(out, "export.json");
+    const { receipt, stat } = readReceipt(manifest);
+    if (receipt.runId !== id || receipt.requestId !== requestId || receipt.out !== out)
+      throw new UserError("candidate receipt does not match this Run, command or directory");
+    const event = captureEvent(ctx, id, out, request.eventSeq);
+    if (event && JSON.stringify(event.receipt) !== JSON.stringify(receipt))
+      throw new UserError("candidate receipt differs from its recorded capture event");
+    const actual = inspectBundle(receipt.directory, undefined, {
+      confined: true,
+      confinedTo: out,
+      rejectLinks: true,
+    });
+    if (
+      actual.digest !== receipt.bundleDigest ||
+      actual.files !== receipt.files ||
+      actual.bytes !== receipt.bytes
+    )
+      throw new UserError(
+        "saved candidate content differs from its receipt (digest, file count or bytes)",
+      );
+    if (!sameFile(stat, lstatSync(manifest)) || !sameFile(directoryStat, lstatSync(out)))
+      throw new UserError("candidate directory or receipt changed during verification");
+    return { receipt, eventSeq: event?.seq ?? null, checkedAt: nowIso() };
+  } catch (error) {
+    if (error instanceof UserError || error instanceof NotFoundError) throw error;
+    throw new UserError(`cannot verify candidate receipt: ${(error as Error).message}`);
   }
 }

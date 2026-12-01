@@ -110,6 +110,17 @@
 .bench-environment-details {
   overflow-wrap: anywhere;
 }
+.bench-submission {
+  max-width: 880px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bench-submission .row {
+  flex-wrap: wrap;
+}
+.bench-submission .kv dd {
+  min-width: 0;
+}
 @media (max-width: 900px) {
   .bench-launch-grid {
     grid-template-columns: minmax(0, 1fr);

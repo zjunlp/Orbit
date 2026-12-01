@@ -35,6 +35,7 @@ import {
   BenchRescoreResult,
   type BenchSplitRequest,
   BenchSplitResult,
+  BenchSubmissionLookup,
   BenchTaskList,
   BenchUsage,
   type CalibrationRequestInput,
@@ -94,8 +95,12 @@ import {
   TrajectoryExportResult,
   TransferMatrix,
   TransferQuery,
+  WarmBundleExportHistory,
+  type WarmBundleExportHistoryInput,
   type WarmBundleExportInput,
   WarmBundleExportResult,
+  type WarmBundleRecoveryInput,
+  WarmBundleRecoveryResult,
   WarmLog,
   type WarmStepInput,
 } from "../contracts/index.ts";
@@ -190,6 +195,18 @@ export class OrbitClient {
     this.call(
       WarmBundleExportResult,
       `/runs/${enc(id)}/warm/steps/${enc(requestId)}/export-bundle`,
+      { method: "POST", body },
+    );
+  warmBundleExports = (id: string, query: WarmBundleExportHistoryInput = {}) => {
+    const params = new URLSearchParams();
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    if (query.before !== undefined) params.set("before", String(query.before));
+    return this.call(WarmBundleExportHistory, `/runs/${enc(id)}/warm/exports?${params}`);
+  };
+  recoverWarmBundle = (id: string, requestId: string, body: WarmBundleRecoveryInput) =>
+    this.call(
+      WarmBundleRecoveryResult,
+      `/runs/${enc(id)}/warm/steps/${enc(requestId)}/recover-bundle`,
       { method: "POST", body },
     );
   closeWarm = (id: string) => this.call(Run, `/runs/${enc(id)}/warm/close`, { method: "POST" });
@@ -316,6 +333,8 @@ export class OrbitClient {
       timeoutMs: 180_000,
     });
   benchTaskFile = (id: string) => this.call(TaskFileInput, `/bench/jobs/${enc(id)}/tasks-file`);
+  benchSubmission = (requestId: string) =>
+    this.call(BenchSubmissionLookup, `/bench/submissions/${enc(requestId)}`);
   benchSubmit = (spec: BenchJobSubmissionInput, folder?: string) =>
     this.call(BenchJob, `/bench/jobs${folderQuery(folder)}`, {
       method: "POST",

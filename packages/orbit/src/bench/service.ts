@@ -43,6 +43,9 @@ import {
   type BenchRescoreResult,
   BenchSplitRequest,
   type BenchSplitResult,
+  type BenchSubmissionIdentity,
+  type BenchSubmissionLookup,
+  BenchSubmissionRequestId,
   type BenchTask,
   type BenchTaskList,
   type BenchUsage,
@@ -143,6 +146,8 @@ export interface BenchServiceDeps {
 /** How long a cached task listing is shown before the catalog lists the tasks again. */
 const LISTING_TTL_MS = 10 * 60_000;
 
+export class BenchSubmissionConflict extends UserError {}
+
 export class BenchService {
   readonly policies: PolicyRegistry;
   readonly preparation: BenchmarkPreparation;
@@ -155,6 +160,7 @@ export class BenchService {
   /** Task listings of registered benchmarks for the catalog, refreshed in the background. */
   private readonly listings = new Map<string, Listing>();
   private listingQueue: Promise<void> = Promise.resolve();
+  private readonly submissions = new Map<string, { digest: string; promise: Promise<BenchJob> }>();
 
   constructor(deps: BenchServiceDeps) {
     this.deps = deps;
@@ -341,11 +347,58 @@ export class BenchService {
   }
 
   async submit(input: BenchJobSubmissionInput, opts: { folder?: string } = {}): Promise<BenchJob> {
+    if (input?.requestId === undefined) return this.createSubmission(input, opts);
+    const requestId = BenchSubmissionRequestId.parse(input.requestId);
+    const folder = Folder.parse(opts.folder ?? "");
+    const snapshot = structuredClone(input);
+    const body = { ...snapshot };
+    delete body.requestId;
+    const submission = { requestId, payloadDigest: contentDigest({ body, folder }) };
+    const accepted = this.acceptedSubmission(submission);
+    if (accepted) return accepted;
+    const pending = this.submissions.get(requestId);
+    if (pending) {
+      if (pending.digest !== submission.payloadDigest)
+        throw new BenchSubmissionConflict(
+          "requestId already belongs to a different evaluation request",
+        );
+      return pending.promise;
+    }
+    const promise = Promise.resolve().then(() =>
+      this.createSubmission(snapshot, { folder }, submission),
+    );
+    this.submissions.set(requestId, { digest: submission.payloadDigest, promise });
+    try {
+      return await promise;
+    } finally {
+      this.submissions.delete(requestId);
+    }
+  }
+
+  submission(requestId: string): BenchSubmissionLookup {
+    return { job: this.deps.store.jobBySubmission(BenchSubmissionRequestId.parse(requestId)) };
+  }
+
+  private acceptedSubmission(identity: BenchSubmissionIdentity): BenchJob | null {
+    const accepted = this.deps.store.jobBySubmission(identity.requestId);
+    if (accepted && accepted.submission?.payloadDigest !== identity.payloadDigest)
+      throw new BenchSubmissionConflict(
+        "requestId already belongs to a different evaluation request",
+      );
+    return accepted;
+  }
+
+  private async createSubmission(
+    input: BenchJobSubmissionInput,
+    opts: { folder?: string },
+    submission?: BenchSubmissionIdentity,
+  ): Promise<BenchJob> {
     const parsed = BenchJobSubmission.safeParse(input);
     if (!parsed.success) throw new UserError(parsed.error.issues.map((i) => i.message).join("; "));
     const folder = Folder.safeParse(opts.folder ?? "");
     if (!folder.success) throw new UserError(folder.error.issues[0]?.message ?? "invalid folder");
     const {
+      requestId: _requestId,
       tasksFile,
       taskSet: expectedTaskSet,
       expectedRevisions,
@@ -508,6 +561,7 @@ export class BenchService {
       overrides && Object.fromEntries(spec.tasks.map((task) => [task, overrides[task] ?? {}]));
     const job: BenchJob = {
       id: newId(),
+      ...(submission ? { submission } : {}),
       spec,
       taskSet,
       ...(file ? { taskFile: file.record } : {}),
@@ -529,8 +583,11 @@ export class BenchService {
     const ids: string[] = [];
     const created: Trial[] = [];
     if (tasksFile) saveJobTaskFile(this.deps.paths, job, tasksFile);
+    let accepted: BenchJob | null = null;
     try {
-      this.deps.store.tx(() => {
+      accepted = this.deps.store.tx(() => {
+        const existing = submission && this.acceptedSubmission(submission);
+        if (existing) return existing;
         this.deps.store.putJob(job);
         const slots = trialSlots(spec);
         for (const { sample, method } of slots) {
@@ -557,11 +614,16 @@ export class BenchService {
           assignSolveBatches(job, created);
           for (const trial of created) this.deps.store.putTrial(trial);
         }
+        return null;
       });
     } catch (error) {
       if (tasksFile && !this.deps.store.getJob(job.id))
         rmSync(join(this.deps.paths.bench, job.id), { recursive: true, force: true });
       throw error;
+    }
+    if (accepted) {
+      if (tasksFile) rmSync(join(this.deps.paths.bench, job.id), { recursive: true, force: true });
+      return accepted;
     }
     this.calibrations.arm(job);
     this.trials.advanceAll(ids);

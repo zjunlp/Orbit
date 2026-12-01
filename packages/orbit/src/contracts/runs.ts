@@ -351,20 +351,60 @@ export const WarmBundleExportRequest = z.strictObject({
     .optional(),
 });
 export type WarmBundleExportInput = z.input<typeof WarmBundleExportRequest>;
-export const WarmBundleExportResult = z.strictObject({
-  version: z.literal(1),
-  runId: z.string(),
-  requestId: z.string(),
-  path: z.string(),
-  out: z.string(),
-  directory: z.string(),
-  manifest: z.string(),
-  bundleDigest: z.string().regex(/^[a-f0-9]{64}$/),
-  files: z.number().int().positive(),
-  bytes: z.number().int().nonnegative(),
-  capturedAt: z.string(),
-});
+export const WarmBundleExportResult = z
+  .strictObject({
+    version: z.literal(1),
+    runId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
+    requestId: WarmStepRequest.shape.requestId,
+    path: WarmBundleExportRequest.shape.path.unwrap(),
+    out: WarmBundleExportRequest.shape.out,
+    directory: z.string().max(4104),
+    manifest: z.string().max(4108),
+    bundleDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    files: z.number().int().positive(),
+    bytes: z.number().int().nonnegative(),
+    capturedAt: z.iso.datetime(),
+  })
+  .refine(
+    (value) =>
+      value.out !== "/" &&
+      posix.normalize(value.out) === value.out &&
+      !value.out.endsWith("/") &&
+      value.directory === `${value.out}/bundle` &&
+      value.manifest === `${value.out}/export.json`,
+    "candidate receipt paths must describe one canonical export directory",
+  );
 export type WarmBundleExportResult = z.infer<typeof WarmBundleExportResult>;
+
+export const WarmBundleExportHistoryQuery = z.strictObject({
+  limit: z.number().int().min(1).max(100).default(50),
+  before: z.number().int().positive().optional(),
+});
+export type WarmBundleExportHistoryInput = z.input<typeof WarmBundleExportHistoryQuery>;
+export const WarmBundleExportHistory = z.object({
+  entries: z.array(
+    z.object({
+      seq: z.number().int().positive(),
+      at: z.string(),
+      message: z.string(),
+      receipt: WarmBundleExportResult.nullable(),
+    }),
+  ),
+  nextBefore: z.number().int().positive().nullable(),
+});
+export type WarmBundleExportHistory = z.infer<typeof WarmBundleExportHistory>;
+export const WarmBundleRecoveryRequest = z.strictObject({
+  out: WarmBundleExportRequest.shape.out,
+  eventSeq: z.number().int().positive().optional(),
+});
+export type WarmBundleRecoveryInput = z.input<typeof WarmBundleRecoveryRequest>;
+export const WarmBundleRecoveryResult = z.object({
+  receipt: WarmBundleExportResult,
+  /** Null means only the on-disk receipt could be verified; it is not recorded capture provenance. */
+  eventSeq: z.number().int().positive().nullable(),
+  checkedAt: z.iso.datetime(),
+});
+export type WarmBundleRecoveryResult = z.infer<typeof WarmBundleRecoveryResult>;
 
 export const WarmStatus = z.object({
   startupMs: z.number().nonnegative().nullable(),

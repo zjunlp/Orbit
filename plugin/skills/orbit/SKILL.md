@@ -101,6 +101,10 @@ method bundle and `--expect-bundle-digest METHOD=SHA256`; Orbit rejects a change
 and checks the recorded bytes again before installation. Web **Open evaluation setup** carries this
 candidate into a draft; choose an Agent, benchmark and frozen task partition before starting. A warm
 Run's total Agent token use remains unknown and it cannot serve as formal isolated-editor evidence.
+If capture's response was lost, use `orbit warm exports RUN --json` and
+`orbit warm recover-bundle RUN candidate-a --out /outside/new-candidate --json` to check the saved
+copy. Recovery does not repeat the command or export; it distinguishes a matching recorded capture
+from an on-disk receipt alone. Web **Saved candidates** provides the same history and recovery.
 
 ## 3. Inside the container
 
@@ -160,6 +164,12 @@ orbit bench compare <job> <job>...                       # all-valid and paired 
 orbit bench usage <job>...                               # measured peaks per task, suggestions
 orbit bench rescore <job> [-t <task>] [-m <method>]      # verify + score again, no Agent rerun
 ```
+
+For recoverable submissions, generate a UUID before running, pass `--request-id UUID`, and retain
+the exact command. Query an uncertain result with `orbit bench submission UUID --json`; retry only
+with the same UUID and unchanged inputs. Matching retries return the original retained Job, including
+after restart; changed inputs conflict. A missing lookup is not proof that the request never reached
+the daemon. Deletion or consolidation that removes the Job ends this guarantee.
 
 Each trial is a solve run plus a separate verify run. Only `valid` trials count; read the issues of
 `invalid` ones (environment or scorer failures, unusable model) instead of treating them as zeros.

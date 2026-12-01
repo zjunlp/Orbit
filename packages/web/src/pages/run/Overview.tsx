@@ -29,6 +29,7 @@ import {
 import { toLines } from "../../lib/log.ts";
 import { upsertRun } from "../../lib/runs-store.ts";
 import { useAsync } from "../../lib/use.ts";
+import { eventMessage } from "./event-message.ts";
 
 export function Overview({
   run,
@@ -231,7 +232,7 @@ function Lifecycle({ run, events, now }: { run: Run; events: RunEvent[]; now: nu
                   <span className="ic">{icon}</span>
                   <span>
                     <b style={{ fontWeight: 500 }}>{e.kind}</b>{" "}
-                    <span className="muted">{e.message}</span>
+                    <span className="muted">{eventMessage(e)}</span>
                   </span>
                   <span className="faint mono num" title={dateTime(e.at)}>
                     +{duration(Date.parse(e.at) - created)}

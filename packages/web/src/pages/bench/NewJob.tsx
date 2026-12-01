@@ -4,6 +4,7 @@ import type {
   AuthProfile,
   BenchCapabilities,
   BenchJob,
+  BenchJobSubmissionInput,
   Benchmark,
   BenchTaskList,
   Method,
@@ -15,7 +16,7 @@ import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
 import { dateTime, jobPath } from "../../lib/format.ts";
-import { navigate, useLocation } from "../../lib/router.ts";
+import { useLocation } from "../../lib/router.ts";
 import { type Async, useAsync } from "../../lib/use.ts";
 import { CompatibilityRefresh, CompatibilityStatus } from "./CompatibilityStatus.tsx";
 import {
@@ -57,6 +58,8 @@ import {
   taskSubset,
   withLineage,
 } from "./new-job.ts";
+import { SubmissionRecovery, useSubmissionFlow } from "./SubmissionRecovery.tsx";
+import { submissionQuery } from "./submission-draft.ts";
 import { TaskFilePicker, TaskFileSummary } from "./TaskFilePicker.tsx";
 import {
   persistTaskFileDraft,
@@ -80,14 +83,26 @@ type ReviewedPolicy = { definition: PolicyDefinition; digest: string };
 
 export function NewBenchJob() {
   const loc = useLocation();
+  const request = submissionQuery(loc.query);
+  const recovering = loc.query.has("requestId") || loc.query.has("requestJob");
+  const submission = useSubmissionFlow();
   const candidateInput = candidateQuery(loc.query);
   const candidate = candidateInput.candidate;
   const from = loc.query.get("from") ?? "";
-  const source = useAsync(() => (from ? api.benchJob(from) : Promise.resolve(null)), [from]);
-  const benchmarks = useAsync(() => api.benchmarks(), []);
-  const jobs = useAsync(() => api.benchJobs(), []);
-  const profiles = useAsync(() => api.authProfiles(), []);
-  const agents = useAsync(() => api.agents(), []);
+  const source = useAsync(
+    () => (from && !recovering ? api.benchJob(from) : Promise.resolve(null)),
+    [from, recovering],
+  );
+  const benchmarks = useAsync(
+    () => (recovering ? Promise.resolve([]) : api.benchmarks()),
+    [recovering],
+  );
+  const jobs = useAsync(() => (recovering ? Promise.resolve([]) : api.benchJobs()), [recovering]);
+  const profiles = useAsync(
+    () => (recovering ? Promise.resolve([]) : api.authProfiles()),
+    [recovering],
+  );
+  const agents = useAsync(() => (recovering ? Promise.resolve([]) : api.agents()), [recovering]);
   const preset = loc.query.get("benchmark") ?? "";
   const subset = taskSubset(loc.query);
   // Reuse a trial configuration while retaining its source version and supporting trials.
@@ -103,7 +118,22 @@ export function NewBenchJob() {
       <TopBar crumbs={[{ label: "Evaluations", href: "/bench" }, { label: "New evaluation" }]} />
       <div className="page">
         <div className="page-pad bench-launch">
-          {candidateInput.error ? (
+          {request.error ? (
+            <Empty title="Evaluation request cannot be recovered">
+              <p role="alert">{request.error}</p>
+              <Link className="btn" href="/bench">
+                Back to evaluations
+              </Link>
+            </Empty>
+          ) : request.requestId ? (
+            <SubmissionRecovery
+              key={request.requestId}
+              requestId={request.requestId}
+              knownJobId={request.jobId}
+              progress={submission.progress}
+              onRetry={submission.retry}
+            />
+          ) : candidateInput.error ? (
             <Empty title="Choose an evaluation draft">
               <p role="alert">{candidateInput.error}</p>
               <div className="row bench-wrap">
@@ -146,6 +176,7 @@ export function NewBenchJob() {
             <NewJobForm
               key={JSON.stringify([from, preset, subset, derive, candidate])}
               candidate={candidate}
+              onSubmit={submission.begin}
               derive={derive}
               benchmarks={benchmarks.data}
               source={loadedSource}
@@ -184,6 +215,7 @@ export function NewBenchJob() {
 
 function NewJobForm({
   candidate,
+  onSubmit,
   benchmarks,
   source,
   preset,
@@ -199,6 +231,7 @@ function NewJobForm({
   derive,
 }: {
   candidate?: EvaluationCandidate;
+  onSubmit: (spec: BenchJobSubmissionInput, folder: string) => void;
   derive: { parent: string; method: string; informedBy: string[] };
   benchmarks: Benchmark[];
   source?: BenchJob;
@@ -319,13 +352,6 @@ function NewJobForm({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submissionPending = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   const [reviewedPolicies, setReviewedPolicies] = useState<Map<string, ReviewedPolicy> | null>(
     null,
   );
@@ -616,7 +642,7 @@ function NewJobForm({
       setError((e as Error).message);
     }
   };
-  const submit = async () => {
+  const submit = () => {
     if (submitting || submissionPending.current) return;
     try {
       const taskError = taskSelectionError(taskSelection);
@@ -658,7 +684,7 @@ function NewJobForm({
             Array.from(reviewedPolicies, ([name, policy]) => [name, policy.digest]),
           )
         : undefined;
-      const job = await api.benchSubmit(
+      onSubmit(
         {
           ...spec,
           expectedPolicyDigests,
@@ -667,7 +693,6 @@ function NewJobForm({
         },
         folder.trim(),
       );
-      if (!candidate || mounted.current) navigate(jobPath(job.id));
     } catch (e) {
       if (e instanceof BatchSizeError) {
         setError(null);

@@ -146,46 +146,10 @@ export function CandidateExport({
           in this environment can continue without changing that copy.
         </p>
         {result ? (
-          <section className="warm-capture-result" aria-label="Saved candidate bundle">
-            <strong>Candidate saved</strong>
-            <span>
-              {result.files} files · {bytes(result.bytes)} · captured {dateTime(result.capturedAt)}
-            </span>
-            <div className="warm-capture-value">
-              <span>Bundle directory for evaluation</span>
-              <span className="warm-capture-copy">
-                <code>{result.directory}</code>
-                <CopyButton text={result.directory} label="bundle directory" />
-              </span>
-            </div>
-            <div className="warm-capture-value">
-              <span>Method bundle digest</span>
-              <span className="warm-capture-copy">
-                <code>{result.bundleDigest}</code>
-                <CopyButton text={result.bundleDigest} label="bundle digest" />
-              </span>
-            </div>
-            <p>
-              Configure an independent evaluation using this directory. Choose a CLI Agent,
-              benchmark and frozen task partition, then review before starting.
-            </p>
-            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-              <Link className="btn primary" href={capturedCandidateHref(result)}>
-                Open evaluation setup
-              </Link>
-              <button
-                className="btn"
-                type="button"
-                onClick={() => setDraft({ ...draft, out: "", result: undefined })}
-              >
-                Save another copy
-              </button>
-            </div>
-            <small>
-              Receipt: <code>{result.manifest}</code>. This capture records the content at the
-              displayed time; it is not an independent evaluation or promotion decision.
-            </small>
-          </section>
+          <CandidateReceipt
+            result={result}
+            onAnother={() => setDraft({ ...draft, out: "", result: undefined })}
+          />
         ) : (
           <form
             onSubmit={async (event) => {
@@ -264,18 +228,34 @@ export function CandidateExport({
                 <div className="callout" role="alert">
                   {error}
                   <p>
-                    If a previous request was interrupted, check the destination's export.json
-                    receipt before retrying. Existing directories are never overwritten.
+                    A copy may already exist if the response was interrupted. Use Recover saved copy
+                    to check that directory before trying to save again.
                   </p>
                 </div>
               )}
-              <button
-                className="btn primary"
-                type="submit"
-                disabled={Boolean(blocked) || busy || !draft.out.trim()}
-              >
-                {busy ? "Saving candidate…" : "Save independent copy"}
-              </button>
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button
+                  className="btn primary"
+                  type="submit"
+                  disabled={Boolean(blocked) || busy || !draft.out.trim()}
+                >
+                  {busy ? "Saving candidate…" : "Save independent copy"}
+                </button>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={busy || !draft.out.trim()}
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent("orbit-warm-recover", {
+                        detail: { runId: run.id, requestId: step.requestId, out: draft.out.trim() },
+                      }),
+                    )
+                  }
+                >
+                  Recover saved copy
+                </button>
+              </div>
             </fieldset>
           </form>
         )}
@@ -285,5 +265,56 @@ export function CandidateExport({
         </small>
       </div>
     </details>
+  );
+}
+
+export function CandidateReceipt({
+  result,
+  title = "Candidate saved",
+  onAnother,
+}: {
+  result: WarmBundleExportResult;
+  title?: string;
+  onAnother?: () => void;
+}) {
+  return (
+    <section className="warm-capture-result" aria-label="Saved candidate bundle">
+      <strong>{title}</strong>
+      <span>
+        {result.files} files · {bytes(result.bytes)} · captured {dateTime(result.capturedAt)}
+      </span>
+      <div className="warm-capture-value">
+        <span>Bundle directory for evaluation</span>
+        <span className="warm-capture-copy">
+          <code>{result.directory}</code>
+          <CopyButton text={result.directory} label="bundle directory" />
+        </span>
+      </div>
+      <div className="warm-capture-value">
+        <span>Method bundle digest</span>
+        <span className="warm-capture-copy">
+          <code>{result.bundleDigest}</code>
+          <CopyButton text={result.bundleDigest} label="bundle digest" />
+        </span>
+      </div>
+      <p>
+        Configure an independent evaluation using this directory. Choose a CLI Agent, benchmark and
+        frozen task partition, then review before starting.
+      </p>
+      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+        <Link className="btn primary" href={capturedCandidateHref(result)}>
+          Open evaluation setup
+        </Link>
+        {onAnother && (
+          <button className="btn" type="button" onClick={onAnother}>
+            Save another copy
+          </button>
+        )}
+      </div>
+      <small>
+        Receipt: <code>{result.manifest}</code>. This capture records the content at the displayed
+        time; it is not an independent evaluation or promotion decision.
+      </small>
+    </section>
   );
 }

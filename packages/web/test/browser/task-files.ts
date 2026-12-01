@@ -135,6 +135,7 @@ await page.route("**/api/v1/**", async (route) => {
   } else if (path.endsWith("/agents")) body = { agents: [] };
   else if (path.endsWith("/auth")) body = { profiles: [] };
   else if (path.endsWith("/compatibility")) body = { agents: [], rows: [] };
+  else if (path.includes("/bench/submissions/")) body = { job: null };
   else if (path.endsWith("/bench/jobs")) {
     if (route.request().method() === "POST") {
       submission = route.request().postDataJSON() as BenchJobSubmissionInput;
@@ -156,6 +157,7 @@ async function reviewAndSubmit() {
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
   await page.waitForURL("**/bench/submitted");
+  assert.match(submission?.requestId ?? "", /^[0-9a-f-]{36}$/i);
 }
 try {
   await open();

@@ -12,6 +12,7 @@ import {
   BenchmarkInput,
   type BenchReport,
   BenchSplitRequest,
+  BenchSubmissionRequestId,
   type BenchTask,
   BenchTaxonomy,
   type BenchUsage,
@@ -683,6 +684,10 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     .option("-n, --name <name>", "job name")
     .option("-f, --folder <path>", "file the job and its runs in a folder, e.g. rcb/noskills")
     .option(
+      "--request-id <uuid>",
+      "retry identity; reuse with identical input to recover the same retained job",
+    )
+    .option(
       "--expect-revision <revision>",
       "require one method to resolve to this exact content revision",
     )
@@ -724,6 +729,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           option: string[];
           name?: string;
           folder?: string;
+          requestId?: string;
           json?: boolean;
         },
       ) => {
@@ -772,6 +778,9 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
             : undefined;
         const job = await (await client()).benchSubmit(
           {
+            ...(o.requestId === undefined
+              ? {}
+              : { requestId: BenchSubmissionRequestId.parse(o.requestId) }),
             name: o.name,
             benchmark: name,
             tasks: taskFile?.tasks ?? o.task,
@@ -800,7 +809,8 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
         );
         print(o.json, job, () =>
           [
-            `started ${job.id}: ${job.spec.methods.length} methods × ${job.spec.samplePlan ? `${job.spec.samplePlan.items.length} planned samples` : `${job.spec.tasks.length} tasks × ${job.spec.seeds} seeds`}`,
+            `${o.requestId === undefined ? `started ${job.id}` : `evaluation ${job.id} (${job.state})`}: ${job.spec.methods.length} methods × ${job.spec.samplePlan ? `${job.spec.samplePlan.items.length} planned samples` : `${job.spec.tasks.length} tasks × ${job.spec.seeds} seeds`}`,
+            ...(job.submission ? [`request ${job.submission.requestId}`] : []),
             ...(job.policyWarnings ?? []).map((warning) => `Warning: ${warning}`),
           ].join("\n"),
         );
@@ -878,6 +888,21 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     .action(async (o: { json?: boolean }) => {
       const jobs = await (await client()).benchJobs();
       print(o.json, jobs, () => formatJobs(jobs));
+    });
+
+  bench
+    .command("submission <requestId>")
+    .description("find the retained job for an exact submission request UUID")
+    .option("--json", "print JSON")
+    .action(async (requestId: string, o: { json?: boolean }) => {
+      const result = await (await client()).benchSubmission(
+        BenchSubmissionRequestId.parse(requestId),
+      );
+      print(o.json, result, () =>
+        result.job
+          ? `${result.job.id}: ${result.job.state}`
+          : "No retained job found. The request may still be in flight or its job may have been removed.",
+      );
     });
 
   bench

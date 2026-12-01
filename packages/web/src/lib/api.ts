@@ -28,6 +28,7 @@ import type {
   BenchRescoreResult,
   BenchSplitRequest,
   BenchSplitResult,
+  BenchSubmissionLookup,
   BenchTaskList,
   CalibrationRequestInput,
   DoctorReport,
@@ -63,8 +64,12 @@ import type {
   TrajectoryExportResult,
   TransferMatrix,
   TransferQuery,
+  WarmBundleExportHistory,
+  WarmBundleExportHistoryInput,
   WarmBundleExportInput,
   WarmBundleExportResult,
+  WarmBundleRecoveryInput,
+  WarmBundleRecoveryResult,
   WarmLog,
   WarmStepInput,
 } from "@zjunlp/orbit/contracts";
@@ -185,6 +190,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  warmBundleExports: (
+    id: string,
+    query: WarmBundleExportHistoryInput = {},
+    signal?: AbortSignal,
+  ) => {
+    const params = new URLSearchParams();
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    if (query.before !== undefined) params.set("before", String(query.before));
+    return req<WarmBundleExportHistory>(`/runs/${enc(id)}/warm/exports?${params}`, { signal });
+  },
+  recoverWarmBundle: (id: string, requestId: string, input: WarmBundleRecoveryInput) =>
+    req<WarmBundleRecoveryResult>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/recover-bundle`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   closeWarm: (id: string) => req<Run>(`/runs/${enc(id)}/warm/close`, { method: "POST" }),
   cancelWarmStep: (id: string, requestId: string) =>
     req<Run>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/cancel`, { method: "POST" }),
@@ -265,6 +285,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(spec),
     }),
+  benchSubmission: (requestId: string, signal?: AbortSignal) =>
+    req<BenchSubmissionLookup>(`/bench/submissions/${enc(requestId)}`, { signal }),
   benchJobs: () => req<BenchJobList>("/bench/jobs").then((r) => r.jobs),
   agentCatalog: () => req<AgentCatalog>("/agents/catalog"),
   benchCompatibility: (benchmark?: string, signal?: AbortSignal) =>

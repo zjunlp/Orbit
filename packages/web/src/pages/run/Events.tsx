@@ -2,6 +2,7 @@ import { Empty, Loading } from "../../components/ui.tsx";
 import { api, type Run } from "../../lib/api.ts";
 import { dateTime, duration, isActive, utcOffset } from "../../lib/format.ts";
 import { useAsync } from "../../lib/use.ts";
+import { eventMessage } from "./event-message.ts";
 
 export function EventsTab({ run }: { run: Run }) {
   const ev = useAsync(() => api.events(run.id), [run.id, run.state, run.cleanup], {
@@ -41,7 +42,7 @@ export function EventsTab({ run }: { run: Run }) {
               </td>
               <td className="r mono faint">+{duration(Date.parse(e.at) - t0)}</td>
               <td className="mono">{e.kind}</td>
-              <td style={{ whiteSpace: "normal" }}>{e.message}</td>
+              <td style={{ whiteSpace: "normal" }}>{eventMessage(e)}</td>
             </tr>
           ))}
         </tbody>

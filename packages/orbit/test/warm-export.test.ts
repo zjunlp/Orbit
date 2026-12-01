@@ -292,6 +292,9 @@ it("preserves a published receipt when an event listener fails", () => {
   expect(existsSync(join(f.out, "export.json"))).toBe(true);
   expect(bundles.inspectBundle(join(f.out, "bundle"))).toEqual(bundles.inspectBundle(f.source));
   emit.mockRestore();
+  expect(f.runs.recoverWarmBundle(f.run.id, "initial", { out: f.out }).eventSeq).toBe(
+    f.store.events(f.run.id).at(-1)?.seq,
+  );
 });
 
 it("exposes export through the actual CLI and authenticated HTTP route", async () => {
@@ -329,4 +332,265 @@ it("exposes export through the actual CLI and authenticated HTTP route", async (
   );
   expect(response.status).toBe(401);
   expect(existsSync(join(f.root, "denied"))).toBe(false);
+});
+
+it("pages capture history before limiting and preserves legacy text without reading exported files", async () => {
+  const f = fixture();
+  const receipt = await f.client.exportWarmBundle(f.run.id, "initial", { out: f.out });
+  const first = f.store.events(f.run.id).at(-1)?.seq;
+  const legacy = f.store.addEvent(f.run.id, "warm_export", "Legacy text; paths are not guessed");
+  for (let i = 0; i < 120; i++) f.store.addEvent(f.run.id, "warm", `unrelated ${i}`);
+  f.store.addEvent("other-run", "warm_export", JSON.stringify(receipt));
+  const last = f.store.addEvent(f.run.id, "warm_export", "{ malformed receipt");
+  unlock(f.out);
+  rmSync(f.out, { recursive: true });
+  const page = await f.client.warmBundleExports(f.run.id, { limit: 2 });
+  expect(page.entries.map((entry) => entry.seq)).toEqual([last.seq, legacy.seq]);
+  expect(page.entries.map((entry) => entry.receipt)).toEqual([null, null]);
+  expect(page.entries[1]?.message).toBe(legacy.message);
+  expect(page.nextBefore).toBe(legacy.seq);
+  const older = await f.client.warmBundleExports(f.run.id, { limit: 2, before: legacy.seq });
+  expect(older.entries).toEqual([
+    { seq: first, at: expect.any(String), message: JSON.stringify(receipt), receipt },
+  ]);
+  expect(older.nextBefore).toBeNull();
+  await expect(f.client.warmBundleExports(f.run.id, { limit: 101 })).rejects.toThrow();
+  await expect(f.client.warmBundleExports("missing")).rejects.toThrow(/not found/);
+});
+
+it("recovers without writing state during later commands, after lost execution and after restart", async () => {
+  const f = fixture();
+  const receipt = await f.client.exportWarmBundle(f.run.id, "initial", { out: f.out });
+  const eventSeq = (await f.client.warmBundleExports(f.run.id)).entries[0]?.seq;
+  rmSync(f.source, { recursive: true });
+  for (const state of ["running", "lost", "cancelled"] as const) {
+    const run = structuredClone(f.run);
+    assert(run.warm?.steps[0]);
+    run.state = state;
+    run.cleanup = state === "running" ? "pending" : "failed";
+    run.warm.steps.push({
+      ...run.warm.steps[0],
+      requestId: "later",
+      index: 1,
+      state: state === "running" ? "running" : "lost",
+    });
+    f.store.putRun(run);
+    const before = f.store.events(run.id);
+    expect(await f.client.recoverWarmBundle(run.id, "initial", { out: f.out, eventSeq })).toEqual({
+      receipt,
+      eventSeq,
+      checkedAt: expect.any(String),
+    });
+    expect(f.store.getRun(run.id)).toEqual(run);
+    expect(f.store.events(run.id)).toEqual(before);
+  }
+  const restarted = new RunService({ store: f.store, paths: f.paths, probe: vi.fn() });
+  expect(restarted.recoverWarmBundle(f.run.id, "initial", { out: f.out }).receipt).toEqual(receipt);
+});
+
+it("recovers a published receipt when event persistence fails, without inventing history", async () => {
+  const f = fixture();
+  vi.spyOn(f.store, "addEvent").mockImplementationOnce(() => {
+    throw new Error("fixture event write failed");
+  });
+  await expect(f.client.exportWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow(
+    /event write/,
+  );
+  expect((await f.client.warmBundleExports(f.run.id)).entries).toEqual([]);
+  const recovered = await f.client.recoverWarmBundle(f.run.id, "initial", { out: f.out });
+  expect(recovered.eventSeq).toBeNull();
+  expect(recovered.receipt.bundleDigest).toBe(bundles.inspectBundle(f.source).digest);
+  expect(f.store.events(f.run.id)).toEqual([]);
+  await expect(f.client.exportWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow(
+    /already exists/,
+  );
+});
+
+it("binds a receipt to its Run, command, directory and recorded event", async () => {
+  const f = fixture();
+  const receipt = await f.client.exportWarmBundle(f.run.id, "initial", { out: f.out });
+  const eventSeq = (await f.client.warmBundleExports(f.run.id)).entries[0]?.seq;
+  chmodSync(receipt.manifest, 0o600);
+  for (const changed of [
+    { runId: "other" },
+    { requestId: "other" },
+    {
+      out: join(f.root, "other"),
+      directory: join(f.root, "other/bundle"),
+      manifest: join(f.root, "other/export.json"),
+    },
+  ]) {
+    writeFileSync(receipt.manifest, JSON.stringify({ ...receipt, ...changed }));
+    await expect(f.client.recoverWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow(
+      /does not match/,
+    );
+  }
+  writeFileSync(
+    receipt.manifest,
+    JSON.stringify({ ...receipt, capturedAt: "2025-01-01T00:00:00.000Z" }),
+  );
+  await expect(f.client.recoverWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow(
+    /recorded capture event/,
+  );
+  writeFileSync(receipt.manifest, JSON.stringify(receipt));
+  await expect(
+    f.client.recoverWarmBundle(f.run.id, "initial", { out: f.out, eventSeq: (eventSeq ?? 0) + 1 }),
+  ).rejects.toThrow(/event not found/);
+  await expect(f.client.recoverWarmBundle(f.run.id, "missing", { out: f.out })).rejects.toThrow(
+    /command not found/,
+  );
+});
+
+it.each(["bytes", "executable", "extra-file"])(
+  "refuses a saved bundle with changed %s",
+  async (change) => {
+    const f = fixture();
+    const receipt = await f.client.exportWarmBundle(f.run.id, "initial", { out: f.out });
+    const file = join(receipt.directory, "AGENTS.md");
+    if (change === "bytes") {
+      chmodSync(file, 0o600);
+      writeFileSync(file, "changed candidate");
+    }
+    if (change === "executable") chmodSync(file, 0o500);
+    if (change === "extra-file") {
+      chmodSync(receipt.directory, 0o700);
+      writeFileSync(join(receipt.directory, "extra"), "extra");
+    }
+    await expect(f.client.recoverWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow(
+      /content differs/,
+    );
+  },
+);
+
+it.each(["files", "bytes"])("checks receipt %s even without an event", async (field) => {
+  const f = fixture();
+  vi.spyOn(f.store, "addEvent").mockImplementationOnce(() => {
+    throw new Error("fixture lost event");
+  });
+  await expect(f.client.exportWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow();
+  const file = join(f.out, "export.json");
+  const receipt = JSON.parse(readFileSync(file, "utf8"));
+  chmodSync(file, 0o600);
+  writeFileSync(file, JSON.stringify({ ...receipt, [field]: receipt[field] + 1 }));
+  await expect(f.client.recoverWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow(
+    /content differs/,
+  );
+});
+
+it.each([
+  "manifest-link",
+  "manifest-hardlink",
+  "oversized",
+  "directory-link",
+  "bundle-link",
+  "bundle-hardlink",
+])("rejects unsafe recovery with %s", async (kind) => {
+  const f = fixture();
+  const receipt = await f.client.exportWarmBundle(f.run.id, "initial", { out: f.out });
+  unlock(f.out);
+  if (kind === "manifest-link") {
+    const outside = join(f.root, "outside.json");
+    writeFileSync(outside, JSON.stringify(receipt));
+    rmSync(receipt.manifest);
+    symlinkSync(outside, receipt.manifest);
+  } else if (kind === "manifest-hardlink") linkSync(receipt.manifest, join(f.root, "linked.json"));
+  else if (kind === "oversized") {
+    chmodSync(receipt.manifest, 0o600);
+    writeFileSync(receipt.manifest, " ".repeat(33 * 1024));
+  } else if (kind === "directory-link") {
+    const link = join(f.root, "linked-directory");
+    symlinkSync(f.out, link);
+    await expect(f.client.recoverWarmBundle(f.run.id, "initial", { out: link })).rejects.toThrow(
+      /canonical|symlink/,
+    );
+    return;
+  } else if (kind === "bundle-link") {
+    rmSync(receipt.directory, { recursive: true });
+    symlinkSync(f.source, receipt.directory);
+  } else linkSync(join(receipt.directory, "AGENTS.md"), join(f.root, "linked-agent"));
+  await expect(f.client.recoverWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow(
+    /link|regular|32 KiB|ELOOP/,
+  );
+});
+
+it("rejects protected paths and remote Runs, and authenticates both recovery endpoints", async () => {
+  const f = fixture();
+  await f.client.exportWarmBundle(f.run.id, "initial", { out: f.out });
+  await expect(
+    f.client.recoverWarmBundle(f.run.id, "initial", { out: `${f.out}/../candidate` }),
+  ).rejects.toThrow(/canonical/);
+  await expect(
+    f.client.recoverWarmBundle(f.run.id, "initial", { out: f.paths.home }),
+  ).rejects.toThrow(/outside Orbit/);
+  for (const [route, method] of [
+    ["exports", "GET"],
+    ["steps/initial/recover-bundle", "POST"],
+  ]) {
+    const response = await f.app.request(`/api/v1/runs/${f.run.id}/warm/${route}`, {
+      method,
+      ...(method === "POST"
+        ? { headers: { "content-type": "application/json" }, body: JSON.stringify({ out: f.out }) }
+        : {}),
+    });
+    expect(response.status).toBe(401);
+  }
+  f.store.putRun({ ...f.run, remote: true });
+  await expect(f.client.warmBundleExports(f.run.id)).rejects.toThrow(/local warm/);
+  await expect(f.client.recoverWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow(
+    /local warm/,
+  );
+});
+
+it("lists and recovers through the actual CLI parser and authenticated HTTP", async () => {
+  const f = fixture();
+  const receipt = await f.client.exportWarmBundle(f.run.id, "initial", { out: f.out });
+  for (const args of [
+    ["exports", f.run.id, "--limit", "1", "--json"],
+    ["recover-bundle", f.run.id, "initial", "--out", f.out, "--json"],
+  ]) {
+    const program = new Command();
+    const print = vi.fn();
+    registerWarm(program, async () => f.client, print);
+    await program.parseAsync(["warm", ...args], { from: "user" });
+    expect(print).toHaveBeenCalledWith(
+      true,
+      args[0] === "exports"
+        ? expect.objectContaining({ entries: [expect.objectContaining({ receipt })] })
+        : expect.objectContaining({ receipt, eventSeq: expect.any(Number) }),
+      expect.any(Function),
+    );
+  }
+});
+
+it("lists an empty history for a queued warm Run before its first command exists", async () => {
+  const f = fixture();
+  f.store.putRun({ ...f.run, state: "queued", warm: undefined });
+  expect(await f.client.warmBundleExports(f.run.id)).toEqual({ entries: [], nextBefore: null });
+});
+
+it("rejects a receipt changed while its bundle is being verified", async () => {
+  const f = fixture();
+  const receipt = await f.client.exportWarmBundle(f.run.id, "initial", { out: f.out });
+  const inspect = bundles.inspectBundle;
+  vi.spyOn(bundles, "inspectBundle").mockImplementationOnce((path, visit, options) => {
+    chmodSync(receipt.manifest, 0o600);
+    writeFileSync(
+      receipt.manifest,
+      JSON.stringify({ ...receipt, capturedAt: "2025-01-01T00:00:00.000Z" }),
+    );
+    return inspect(path, visit, options);
+  });
+  await expect(f.client.recoverWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow(
+    /changed during verification/,
+  );
+});
+
+it("does not expose invalid receipt contents in API errors", async () => {
+  const f = fixture();
+  const receipt = await f.client.exportWarmBundle(f.run.id, "initial", { out: f.out });
+  chmodSync(receipt.manifest, 0o600);
+  writeFileSync(receipt.manifest, "sensitive-fixture-value that is not JSON");
+  await expect(f.client.recoverWarmBundle(f.run.id, "initial", { out: f.out })).rejects.toThrow(
+    "candidate receipt is not a valid Orbit export receipt",
+  );
 });

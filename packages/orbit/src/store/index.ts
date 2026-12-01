@@ -139,6 +139,9 @@ const MIGRATIONS = [
   `UPDATE runs SET doc = json_set(doc, '$.tokens', NULL)
    WHERE json_type(doc, '$.spec.warm') = 'object'
      AND json_type(doc, '$.tokens') = 'object';`,
+  `CREATE UNIQUE INDEX bench_jobs_submission
+   ON bench_jobs(json_extract(doc, '$.submission.requestId'))
+   WHERE json_extract(doc, '$.submission.requestId') IS NOT NULL;`,
 ];
 
 /** Mirroring progress of a run placed on another node (primary only). */
@@ -440,6 +443,39 @@ export class Store {
     );
   }
 
+  eventsPage(runId: string, filter: { kind?: string; before?: number; limit: number }): RunEvent[] {
+    const where = ["run_id = ?"];
+    const values: (string | number)[] = [runId];
+    if (filter.kind !== undefined) {
+      where.push("kind = ?");
+      values.push(filter.kind);
+    }
+    if (filter.before !== undefined) {
+      where.push("seq < ?");
+      values.push(filter.before);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT seq, run_id, at, kind, message FROM events WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`,
+      )
+      .all(...values, filter.limit) as {
+      seq: number;
+      run_id: string;
+      at: string;
+      kind: string;
+      message: string;
+    }[];
+    return rows.map((row) =>
+      RunEvent.parse({
+        seq: row.seq,
+        runId: row.run_id,
+        at: row.at,
+        kind: row.kind,
+        message: row.message,
+      }),
+    );
+  }
+
   // remote runs
 
   putSync(s: RemoteSync): void {
@@ -499,6 +535,13 @@ export class Store {
     const row = this.db.prepare("SELECT doc FROM bench_jobs WHERE id = ?").get(id) as
       | { doc: string }
       | undefined;
+    return row ? BenchJob.parse(JSON.parse(row.doc)) : null;
+  }
+
+  jobBySubmission(requestId: string): BenchJob | null {
+    const row = this.db
+      .prepare("SELECT doc FROM bench_jobs WHERE json_extract(doc, '$.submission.requestId') = ?")
+      .get(requestId) as { doc: string } | undefined;
     return row ? BenchJob.parse(JSON.parse(row.doc)) : null;
   }
 

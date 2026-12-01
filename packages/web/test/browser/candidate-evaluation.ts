@@ -124,6 +124,15 @@ let heldSubmission: Route | undefined;
 let submissionSeen = () => {};
 let heldSplit: Route | undefined;
 let splitSeen = () => {};
+let loseSubmission = false;
+let saveLostSubmission = false;
+let conflictSubmission = false;
+const requestJobs = new Map<string, BenchJob>();
+const lookupIds: string[] = [];
+let delayedLookupId = "";
+let heldLookup: Route | undefined;
+let lookupSeen = () => {};
+const submissionFolders: string[] = [];
 const submissions: BenchJobSubmissionInput[] = [];
 const errors: string[] = [];
 const unexpected: string[] = [];
@@ -183,13 +192,33 @@ async function mock(page: Page) {
       heldSplit = route;
       splitSeen();
       return;
+    } else if (path.startsWith("/api/v1/bench/submissions/")) {
+      const requestId = path.slice("/api/v1/bench/submissions/".length);
+      lookupIds.push(requestId);
+      if (requestId === delayedLookupId) {
+        heldLookup = route;
+        lookupSeen();
+        return;
+      }
+      body = { job: requestJobs.get(requestId) ?? null };
     } else if (path.endsWith("/bench/jobs")) {
       if (route.request().method() === "POST") {
-        submissions.push(route.request().postDataJSON() as BenchJobSubmissionInput);
+        const submitted = route.request().postDataJSON() as BenchJobSubmissionInput;
+        submissions.push(submitted);
+        submissionFolders.push(url.searchParams.get("folder") ?? "");
         if (holdSubmission) {
           heldSubmission = route;
           submissionSeen();
           return;
+        }
+        if (conflictSubmission)
+          return route.fulfill({ status: 409, json: { error: "Synthetic request conflict" } });
+        if (loseSubmission) {
+          if (saveLostSubmission) {
+            assert(submitted.requestId);
+            requestJobs.set(submitted.requestId, { ...source, id: `saved-${submissions.length}` });
+          }
+          return route.abort("failed");
         }
         return route.fulfill({
           status: 400,
@@ -325,6 +354,7 @@ try {
 
   await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "Synthetic bundle digest mismatch" }).waitFor();
+  const candidateRecoveryUrl = page.url();
   assert.equal(submissions.length, 1);
   assert.deepEqual(submissions[0]?.expectedBundleDigests, {
     "checked-candidate": capture.bundleDigest,
@@ -476,6 +506,249 @@ try {
   checks.push(
     "Blocked browser storage retains the candidate URL and requires tasks and Agent selection again after refresh",
   );
+
+  holdSubmission = false;
+  const frozenCandidateBody = submissions[0];
+  await page.goto(candidateRecoveryUrl);
+  await page.getByRole("button", { name: "Retry same request", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "Synthetic bundle digest mismatch" }).waitFor();
+  assert.deepEqual(submissions.at(-1), frozenCandidateBody);
+  assert.equal(new URL(page.url()).searchParams.get("requestId"), frozenCandidateBody?.requestId);
+  await page.getByRole("link", { name: "Review original setup", exact: true }).click();
+  await page.getByText("Frozen gate partition", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.has("requestId"), false);
+  assert.equal(
+    await page.getByLabel("Candidate bundle directory", { exact: true }).inputValue(),
+    capture.directory,
+  );
+  checks.push(
+    "Candidate retry preserves the exact frozen task bytes, digest guards and request ID; reviewing its setup never submits",
+  );
+
+  loseSubmission = true;
+  const setupOrdinary = async (target = page, folder = "original/folder") => {
+    await target.goto(`${base}/bench/new?benchmark=alpha`);
+    await target.getByLabel("Task source", { exact: true }).selectOption("manual");
+    await advance(target).click();
+    await advance(target).click();
+    await target.getByLabel("Folder", { exact: true }).fill(folder);
+  };
+  const requestId = (target = page) => {
+    const id = new URL(target.url()).searchParams.get("requestId");
+    assert(id);
+    return id;
+  };
+  const recovery = (target = page) =>
+    target.getByRole("region", { name: "Evaluation request recovery", exact: true });
+
+  saveLostSubmission = true;
+  await setupOrdinary();
+  await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
+  await recovery().getByRole("alert").waitFor();
+  const savedRequest = requestId();
+  const afterSavedStart = submissions.length;
+  assert.equal(submissions.at(-1)?.requestId, savedRequest);
+  await page.reload();
+  await page.getByText("Evaluation found", { exact: true }).waitFor();
+  assert.equal(submissions.length, afterSavedStart);
+  assert.equal(lookupIds.at(-1), savedRequest);
+  const savedJob = requestJobs.get(savedRequest);
+  assert(savedJob);
+  assert.equal(
+    await page.getByRole("link", { name: "Open evaluation", exact: true }).getAttribute("href"),
+    `/bench/${savedJob.id}`,
+  );
+  await page.waitForURL((url) => url.searchParams.get("requestJob") === savedJob.id);
+  await page.screenshot({ path: join(output, "evaluation-recovered-mobile.png"), fullPage: true });
+  checks.push(
+    "A lost POST response recovers its exact durable evaluation on refresh using GET only",
+  );
+
+  requestJobs.delete(savedRequest);
+  await page.getByRole("button", { name: "Check result", exact: true }).click();
+  await page.getByText("Evaluation no longer available", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Retry same request" }).count(), 0);
+  await page.reload();
+  await page.getByText("Evaluation no longer available", { exact: true }).waitFor();
+  assert.equal(submissions.length, afterSavedStart);
+  checks.push(
+    "A previously confirmed evaluation that was deleted or consolidated cannot be resubmitted, including after refresh",
+  );
+
+  saveLostSubmission = false;
+  await setupOrdinary(page, "original/frozen-folder");
+  await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
+  await page.getByRole("button", { name: "Retry same request", exact: true }).waitFor();
+  const unknownRequest = requestId();
+  const originalBody = submissions.at(-1);
+  const originalFolder = submissionFolders.at(-1);
+  const recoveryUrl = page.url();
+  assert(originalBody);
+  await setupOrdinary(page, "later/edited-folder");
+  await page.goto(recoveryUrl);
+  await page.getByRole("button", { name: "Retry same request", exact: true }).click();
+  await recovery().getByRole("alert").waitFor();
+  assert.deepEqual(submissions.at(-1), originalBody);
+  assert.equal(submissionFolders.at(-1), originalFolder);
+  assert.equal(requestId(), unknownRequest);
+  checks.push(
+    "Explicit retry sends the original request ID, body and folder after navigating through a later edited setup",
+  );
+
+  await page.evaluate(
+    (id) => sessionStorage.removeItem(`orbit.evaluation-submission.v1:${id}`),
+    unknownRequest,
+  );
+  const beforeMissingRefresh = submissions.length;
+  await page.reload();
+  await page.getByText(/Only result lookup is available/).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Retry same request" }).count(), 0);
+  await page.getByRole("button", { name: "Check result", exact: true }).click();
+  assert.equal(submissions.length, beforeMissingRefresh);
+  assert.equal(requestId(), unknownRequest);
+  checks.push(
+    "A missing frozen request body permits lookup only and never rebuilds an empty or all-task evaluation",
+  );
+
+  for (const failure of ["blocked", "quota"] as const) {
+    const failedStorageContext = await browser.newContext();
+    await failedStorageContext.addInitScript((kind) => {
+      if (kind === "blocked")
+        Object.defineProperty(window, "sessionStorage", {
+          configurable: true,
+          get: () => {
+            throw new DOMException("Synthetic blocked storage", "SecurityError");
+          },
+        });
+      else
+        Storage.prototype.setItem = () => {
+          throw new DOMException("Synthetic quota failure", "QuotaExceededError");
+        };
+    }, failure);
+    const failedStorage = await failedStorageContext.newPage();
+    await mock(failedStorage);
+    await setupOrdinary(failedStorage);
+    await failedStorage.getByRole("button", { name: "Start evaluation", exact: true }).click();
+    await failedStorage.getByText(/You can retry the original inputs while/).waitFor();
+    const liveBody = submissions.at(-1);
+    const liveRequest = requestId(failedStorage);
+    await failedStorage.getByRole("button", { name: "Retry same request", exact: true }).click();
+    await recovery(failedStorage).getByRole("alert").waitFor();
+    assert.deepEqual(submissions.at(-1), liveBody);
+    const beforeReload: number = submissions.length;
+    await failedStorage.reload();
+    await failedStorage.getByText(/Only result lookup is available/).waitFor();
+    assert.equal(
+      await failedStorage.getByRole("button", { name: "Retry same request" }).count(),
+      0,
+    );
+    assert.equal(requestId(failedStorage), liveRequest);
+    assert.equal(submissions.length, beforeReload);
+    await failedStorageContext.close();
+    checks.push(
+      `${failure} storage permits exact in-memory retry but becomes lookup-only after refresh`,
+    );
+  }
+
+  await setupOrdinary();
+  holdSubmission = true;
+  const ordinarySeen = new Promise<void>((resolve) => {
+    submissionSeen = resolve;
+  });
+  await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
+  await ordinarySeen;
+  assert(heldSubmission);
+  const ordinaryRequest = requestId();
+  await page.evaluate(() => {
+    history.pushState(null, "", "/bench/new?benchmark=beta");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await page.getByLabel("Registered environment", { exact: true }).waitFor();
+  await heldSubmission.fulfill({ json: { ...source, id: "late-ordinary" } });
+  await page.waitForTimeout(100);
+  assert.equal(new URL(page.url()).searchParams.get("benchmark"), "beta");
+  assert.equal(new URL(page.url()).searchParams.has("requestId"), false);
+  await page.goto(`${base}/bench/new?requestId=${ordinaryRequest}`);
+  await page.getByText("Evaluation no longer available", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Retry same request" }).count(), 0);
+  checks.push(
+    "A late ordinary success cannot leave a newer setup and its receipt still prevents replay",
+  );
+
+  delayedLookupId = "00000000-0000-4000-8000-000000000010";
+  const newerLookupId = "00000000-0000-4000-8000-000000000011";
+  const sawLookup = new Promise<void>((resolve) => {
+    lookupSeen = resolve;
+  });
+  await page.goto(`${base}/bench/new?requestId=${delayedLookupId}`);
+  await sawLookup;
+  assert(heldLookup);
+  await page.evaluate((id) => {
+    history.pushState(null, "", `/bench/new?requestId=${id}`);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, newerLookupId);
+  await page.getByText(/Only result lookup is available/).waitFor();
+  await heldLookup.fulfill({ json: { job: { ...source, id: "old-lookup" } } });
+  await page.waitForTimeout(100);
+  assert.equal(requestId(), newerLookupId);
+  assert.equal(new URL(page.url()).searchParams.has("requestJob"), false);
+  assert.equal(await page.getByRole("link", { name: "Open evaluation", exact: true }).count(), 0);
+  delayedLookupId = "";
+  checks.push("A late result lookup cannot update a different request or its URL receipt");
+
+  await page.goto(`${base}${capturedCandidateHref(capture)}`);
+  await page.getByText("Frozen gate partition", { exact: true }).waitFor();
+  await advance().click();
+  await advance().click();
+  const olderCandidateSeen = new Promise<void>((resolve) => {
+    submissionSeen = resolve;
+  });
+  await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
+  await olderCandidateSeen;
+  const olderCandidateRoute = heldSubmission;
+  assert(olderCandidateRoute);
+  const olderCandidateRequest = requestId();
+  await page.getByRole("link", { name: "Review original setup", exact: true }).click();
+  await page.getByText("Frozen gate partition", { exact: true }).waitFor();
+  await advance().click();
+  await advance().click();
+  const newerCandidateSeen = new Promise<void>((resolve) => {
+    submissionSeen = resolve;
+  });
+  await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
+  await newerCandidateSeen;
+  const newerCandidateRoute = heldSubmission;
+  assert(newerCandidateRoute);
+  const newerCandidateRequest = requestId();
+  assert.notEqual(newerCandidateRequest, olderCandidateRequest);
+  await olderCandidateRoute.fulfill({ json: { ...source, id: "older-same-candidate" } });
+  await page.waitForTimeout(100);
+  assert.equal(requestId(), newerCandidateRequest);
+  assert.equal(new URL(page.url()).searchParams.has("requestJob"), false);
+  await page.getByText("Submitting evaluation", { exact: true }).waitFor();
+  await newerCandidateRoute.fulfill({ status: 400, json: { error: "Synthetic newer rejection" } });
+  await page.getByRole("alert").filter({ hasText: "Synthetic newer rejection" }).waitFor();
+  checks.push(
+    "Two explicit Starts for the same candidate keep separate IDs; an older success cannot replace the newer request",
+  );
+
+  holdSubmission = false;
+  conflictSubmission = true;
+  await setupOrdinary();
+  await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
+  await page.getByText(/The daemon rejected reuse of this request ID/).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Retry same request" }).count(), 0);
+  checks.push(
+    "A request conflict offers lookup without replacing the frozen request or generating a new key",
+  );
+  conflictSubmission = false;
+
+  const beforeInvalid = submissions.length;
+  await page.goto(`${base}/bench/new?requestId=invalid&benchmark=alpha`);
+  await page.getByText("Evaluation request cannot be recovered", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Start evaluation" }).count(), 0);
+  assert.equal(submissions.length, beforeInvalid);
+  checks.push("An invalid request link is blocked instead of silently opening a fresh evaluation");
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(

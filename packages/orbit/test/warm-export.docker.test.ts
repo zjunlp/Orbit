@@ -132,6 +132,9 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real warm candidate export", () =
     expect(JSON.parse(readFileSync(exported.manifest, "utf8"))).toEqual(exported);
     expect(inspectBundle(exported.directory)).toEqual(original);
     expect(statSync(join(exported.directory, "AGENTS.md")).mode & 0o222).toBe(0);
+    const history = await client.warmBundleExports(first.id);
+    expect(history.entries[0]?.receipt).toEqual(exported);
+    const eventSeq = history.entries[0]?.seq;
 
     const badDigest = join(root, "wrong-digest");
     await expect(
@@ -164,6 +167,10 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real warm candidate export", () =
       ],
     });
     await waitStep(first.id, 1, "running");
+    expect(await client.recoverWarmBundle(first.id, "initial", { out, eventSeq })).toMatchObject({
+      receipt: exported,
+      eventSeq,
+    });
     await expect
       .poll(() => readFileSync(join(source, "AGENTS.md"), "utf8"), { timeout: 10_000 })
       .toBe("Changed by a later step.\n");
@@ -211,6 +218,17 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real warm candidate export", () =
       lease: { state: "released" },
     });
     expect(await docker.inspectContainer(first.containerId as string)).toBeNull();
+    await daemon.stop();
+    daemon = await startDaemon(orbitPaths({ ORBIT_HOME: join(root, "home") }), {
+      port: 0,
+      tickMs: 100,
+    });
+    client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
+    expect((await client.warmBundleExports(first.id)).entries[0]?.receipt).toEqual(exported);
+    expect(await client.recoverWarmBundle(first.id, "initial", { out, eventSeq })).toMatchObject({
+      receipt: exported,
+      eventSeq,
+    });
   }, 90_000);
 
   it("rejects a candidate whose command lost its completion receipt", async () => {

@@ -1,4 +1,5 @@
 // Real Docker/native CLI installation; the adapter checks copied bytes, with no model calls.
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,7 +82,7 @@ else throw new Error('unsupported operation');
     }
   }, 90_000);
 
-  it("captures and evaluates exact bytes, rejects admission mismatch and queued source drift", async () => {
+  it("evaluates exact bytes once per request, recovers after restart and rejects queued source drift", async () => {
     const warm = await client.submit({
       name: "Candidate installation capture",
       image,
@@ -104,6 +105,7 @@ else throw new Error('unsupported operation');
     await client.closeWarm(warm.id);
     expect((await finish(warm.id)).lease?.state).toBe("released");
     const submission = {
+      requestId: randomUUID(),
       benchmark: "installation-fixture",
       methods: [
         {
@@ -126,7 +128,17 @@ else throw new Error('unsupported operation');
     ).rejects.toThrow(/bundle.*digest/i);
     expect((await client.benchJobs()).length).toBe(beforeJobs);
     expect((await client.list({ limit: 100 })).length).toBe(beforeRuns);
-    const job = await client.benchSubmit(submission);
+    const [job, duplicate] = await Promise.all([
+      client.benchSubmit(submission),
+      client.benchSubmit(submission),
+    ]);
+    expect(duplicate.id).toBe(job.id);
+    expect(job.submission?.requestId).toBe(submission.requestId);
+    expect((await client.benchSubmission(submission.requestId)).job?.id).toBe(job.id);
+    expect((await client.benchJobs()).length).toBe(beforeJobs + 1);
+    await expect(client.benchSubmit({ ...submission, seeds: 2 })).rejects.toThrow(
+      /already.*different|different.*request|different.*content/i,
+    );
     await expect
       .poll(async () => (await client.benchJob(job.id)).job.state, { timeout: 90_000 })
       .toBe("done");
@@ -147,7 +159,8 @@ else throw new Error('unsupported operation');
 
     // Pause only this disposable daemon's scheduler, then exercise real restart recovery.
     await daemon.runs.stop();
-    const queued = await client.benchSubmit(submission);
+    const queuedSubmission = { ...submission, requestId: randomUUID() };
+    const queued = await client.benchSubmit(queuedSubmission);
     await expect
       .poll(async () => (await client.benchJob(queued.id)).trials[0]?.solveRunId, {
         timeout: 15_000,
@@ -159,6 +172,10 @@ else throw new Error('unsupported operation');
     chmodSync(join(captured.directory, "AGENTS.md"), 0o600);
     writeFileSync(join(captured.directory, "AGENTS.md"), "Changed while the solve was queued.\n");
     await start();
+    expect((await client.benchSubmission(submission.requestId)).job?.id).toBe(job.id);
+    expect((await client.benchSubmit(submission)).id).toBe(job.id);
+    expect((await client.benchSubmit(queuedSubmission)).id).toBe(queued.id);
+    expect((await client.benchJobs()).length).toBe(beforeJobs + 2);
     const rejected = await finish(queuedId);
     expect(rejected.state).toBe("failed");
     expect(rejected.reason).toMatch(/bundle.*digest.*changed/i);

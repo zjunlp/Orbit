@@ -1,5 +1,11 @@
 import type { Hono } from "hono";
-import { WarmBundleExportRequest, type WarmLog, WarmStepRequest } from "../../contracts/index.ts";
+import {
+  WarmBundleExportHistoryQuery,
+  WarmBundleExportRequest,
+  WarmBundleRecoveryRequest,
+  type WarmLog,
+  WarmStepRequest,
+} from "../../contracts/index.ts";
 import { outputFile } from "../../records/index.ts";
 import type { AppDeps } from "../app.ts";
 
@@ -47,6 +53,26 @@ export function registerWarmRoutes(api: Hono, { runs }: AppDeps): void {
         WarmBundleExportRequest.parse(await c.req.json()),
       ),
       201,
+    ),
+  );
+  api.get("/runs/:id/warm/exports", (c) =>
+    c.json(
+      runs.warmBundleExports(
+        c.req.param("id"),
+        WarmBundleExportHistoryQuery.parse({
+          ...(c.req.query("limit") === undefined ? {} : { limit: Number(c.req.query("limit")) }),
+          ...(c.req.query("before") === undefined ? {} : { before: Number(c.req.query("before")) }),
+        }),
+      ),
+    ),
+  );
+  api.post("/runs/:id/warm/steps/:step/recover-bundle", async (c) =>
+    c.json(
+      runs.recoverWarmBundle(
+        c.req.param("id"),
+        c.req.param("step"),
+        WarmBundleRecoveryRequest.parse(await c.req.json()),
+      ),
     ),
   );
   api.post("/runs/:id/warm/close", (c) => c.json(runs.closeWarm(c.req.param("id"))));

@@ -151,6 +151,59 @@ export function registerWarm(
       },
     );
   warm
+    .command("exports")
+    .description(
+      "list saved candidate receipts from this Run's history without reading their files",
+    )
+    .argument("<run>")
+    .option("--limit <count>", "number of entries (1–100)", num, 50)
+    .option("--before <sequence>", "read entries older than this event sequence", num)
+    .option("--json", "print JSON")
+    .action(async (id: string, o: { limit: number; before?: number; json?: boolean }) => {
+      const result = await (await client()).warmBundleExports(id, {
+        limit: o.limit,
+        before: o.before,
+      });
+      print(o.json, result, () =>
+        [
+          ...result.entries.map((entry) =>
+            entry.receipt
+              ? `#${entry.seq} ${entry.receipt.capturedAt} · ${entry.receipt.requestId} · ${entry.receipt.directory}\n  ${entry.receipt.bundleDigest}`
+              : `#${entry.seq} ${entry.at} · legacy receipt: ${entry.message}`,
+          ),
+          ...(result.entries.length ? [] : ["No saved candidates recorded for this Run."]),
+          ...(result.nextBefore === null ? [] : [`Next page: --before ${result.nextBefore}`]),
+          "History records capture time; recover-bundle checks the existing copy before evaluation.",
+        ].join("\n"),
+      );
+    });
+  warm
+    .command("recover-bundle")
+    .description("verify an existing candidate receipt and bundle without copying or rerunning")
+    .argument("<run>")
+    .argument("<request-id>")
+    .requiredOption("--out <directory>", "existing canonical export directory on the daemon host")
+    .option("--event-seq <sequence>", "require the receipt to match this capture event", num)
+    .option("--json", "print JSON")
+    .action(
+      async (
+        id: string,
+        requestId: string,
+        o: { out: string; eventSeq?: number; json?: boolean },
+      ) => {
+        const result = await (await client()).recoverWarmBundle(id, requestId, {
+          out: o.out,
+          eventSeq: o.eventSeq,
+        });
+        print(
+          o.json,
+          result,
+          () =>
+            `${result.receipt.directory}\nBundle SHA-256: ${result.receipt.bundleDigest}\nChecked at ${result.checkedAt}. ${result.eventSeq === null ? "On-disk receipt only; no structured capture event matched." : `Matches capture event #${result.eventSeq}.`}\nDevelopment capture only; independent evaluation and admission digest checks are still required.`,
+        );
+      },
+    );
+  warm
     .command("close")
     .argument("<run>")
     .option("--json", "print JSON")

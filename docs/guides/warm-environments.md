@@ -112,9 +112,28 @@ change earlier step files, so save each candidate before continuing. This captur
 at capture time; it does not prove they are the original step-completion bytes. The host directory
 owner can still change permissions and contents.
 
-If a request is interrupted, check the destination's `export.json` before retrying: the copy may have
-been published even if the response was lost. A retry never overwrites that directory. Saving is not
-an evaluation or promotion decision; apply the relevant bundle policy and evaluate independently.
+If a save is interrupted, use **Recover saved copy** with the same export directory. The copy may
+have been published even if the response was lost. **Saved candidates** lists this Run's captures
+across refreshes; **Check saved candidate** verifies the existing files before reopening evaluation
+setup. **Recover by directory** also works when the history request failed or an older capture has
+only a text event. Recovery remains available after the environment closes or later loses its
+container. It does not copy files, execute commands or submit an evaluation.
+
+```bash
+orbit warm exports RUN_ID --limit 50 --json
+orbit warm recover-bundle RUN_ID candidate-c \
+  --out /absolute/existing/parent/candidate-c --json
+# Require a particular recorded capture when its event sequence is known:
+orbit warm recover-bundle RUN_ID candidate-c \
+  --out /absolute/existing/parent/candidate-c --event-seq EVENT_SEQUENCE
+```
+
+Recovery checks the Run and successful command, receipt, canonical paths, file digest, file count
+and bytes. It reports whether a structured capture event matched or only the on-disk receipt was
+verified. Changed or missing files cannot reuse a previous successful check. A retry of the original
+save never overwrites that directory. Saving and recovery are not evaluation or promotion decisions;
+apply the relevant bundle policy and evaluate independently. For interrupted evaluation requests,
+see [evaluation recovery](evaluation-recovery.md).
 
 ## State, isolation and evidence
 

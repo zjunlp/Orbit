@@ -7,6 +7,7 @@ import { dateTime, duration, shellQuote } from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import { CandidateExport } from "./CandidateExport.tsx";
+import { CandidateHistory } from "./CandidateHistory.tsx";
 import "./environments.css";
 
 function useDraft<T>(key: string, initial: T) {
@@ -614,6 +615,7 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
           }
         />
       )}
+      <CandidateHistory key={run.id} run={run} />
       <section className="card">
         <div className="card-h">
           Command history{" "}

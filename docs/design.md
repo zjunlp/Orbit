@@ -339,7 +339,7 @@ Run 仍走原来的排队、启动、取消、用量采集和 cleanup；空闲�
 因此它是开发与候选试验环境，不能代替正式 benchmark 的独立 solve/verify 或 V3 隔离编辑器，也不证明完整环境复位。
 首版限制本地 Docker、无 services/after/hooks/checkpoint/custom entrypoint、无外部可写挂载，保留普通 auth 注入。
 禁用覆盖 supervisor 依赖的系统路径并保证私有 PID namespace。adapter 不能声明 warm。
-CLI `orbit warm create/show/step/logs/close/cancel-step/export-bundle` 与 `/runs/:id/warm` API 共用 RunService。
+CLI `orbit warm create/show/step/logs/close/cancel-step/export-bundle/exports/recover-bundle` 与 `/runs/:id/warm` API 共用 RunService。
 `RunFilter.warm` 是可选公共筛选：`GET /runs?warm=true|false` 在分页前筛选，CLI `ps --warm` 与 Web 共用它。
 Web Evolution → Environments 提供创建、串行命令、工作区复位、日志、资源占用与关闭入口；Run 与 Resources 可直接跳转。
 warm 可启动多个独立 Agent 主会话，目前轨迹只选择最新主会话，不代表全部调用；warm 的 Run.tokens 保持 null，
@@ -353,6 +353,13 @@ warm 辅助 Run 的成本记 unknown，不能用部分 token 使预算判为完�
 独立评分、gate 判定或隔离 editor 证据；目录所有者仍可更改权限与内容。Web 保留草稿和收据，提供独立评测配置入口。
 候选链接携带目录/摘要/Run/步骤/捕获时间作为不可信配置上下文，不建立血缘或新的实体；评测草稿按完整候选身份隔离，
 明确选择 CLI Agent 与冻结任务分区，切换 benchmark 清除旧分区。浏览器存储不可用时要求重新选择，不退回默认全部任务。
+新捕获将版本化收据保存在现有 `warm_export` Run event；`GET /runs/:id/warm/exports` 按事件序号倒序分页，
+先过滤类型再分页，不读取宿主机导出目录；旧文字事件保持原样且不猜测收据。
+`POST /runs/:id/warm/steps/:requestId/recover-bundle` 接受 `{ out, eventSeq? }`，有界读取独立副本的收据并核对
+Run/成功步骤/规范路径、文件摘要、数量和字节；指定事件时必须与该事件一致，未指定时匹配已有事件。
+未匹配时只报告收据校验，不能冒充记录中的捕获来源；无复制、执行或新状态写入。
+关闭、忙碌或后来丢失的本地环境仍可检查此前副本；远程环境不在主节点读取路径。
+Web 历史与按目录恢复在刷新或响应丢失后提供同一评测入口，重新校验失败会清除旧结果链接。
 使用范围见 [暖开发环境](guides/warm-environments.md)。
 
 ## 5. HTTP API 与 Web
@@ -591,6 +598,17 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   SQL 聚合查询取得各方法计数和有效 trial 的精简指标字段，再用共享指标函数计算逐任务均值与跨任务统计，
   保留原来的浮点累加顺序与响应形状，不加载或 zod 解析完整 trial。
   取消先保存 cancelled job 并取消关联 Run，再在后台串行推进 trial；HTTP 不等待适配器评分，CLI / Web 仍显示 job 状态。已持久化 cancel 意图的 Run 不重复取消，避免更新事件反复触发同一请求。
+- **提交恢复**：`BenchJobSubmission.requestId?` 是规范化 UUID；`BenchJob.submission` 在 spec 外保存请求 ID 与
+  原始请求 JSON（去除 requestId）加规范 folder 的摘要。对象键顺序不影响身份，数组顺序、任务文件原文、准入 guards
+  和显式默认值仍属于请求；重试须发送同一输入。已有 job 优先返回，不因后来 bundle/登记变化而重新准入。
+  同 ID 不同输入返回 409；同 ID 并发请求共享准入 promise，在原 job/trial 事务内再次查询，`bench_jobs` 的部分唯一索引
+  保证一个保留 job 对应一个 ID。不新增提交表或执行路径，无 ID 的调用仍各自创建作业。
+  `GET /bench/submissions/:requestId` 经认证、禁缓存精确查询，不受最近 job 列表限制；`job:null` 只表示当前无保留记录，
+  不证明旧请求从未到达。显式删除或归并移除该 job 后，身份保证结束。
+  Web 在 POST 前将 UUID 放入 URL，保存实际请求/目录的快照；刷新只查询，不自动重提。重试使用原快照，
+  不读取后来表单值；存储不可用时当前页内存可重试，刷新后只查询。已观察到 job ID 后不再重提；
+  迟到响应不能导航离开另一请求。CLI `bench run --request-id` 与 `bench submission` 使用同一接口。
+  使用见 [提交恢复](guides/evaluation-recovery.md)。
 - **任务集划分与冻结（E1）**：`orbit bench split <benchmark> --evolve p --gate p --final p --seed n [--stratify suite] --out DIR`
   经 `POST /benchmarks/:name/split` 读取当前 supported 任务，由 daemon 在用户新目录生成 evolve/gate/final.txt 与 split.json；比例为 0–1 且和为 1。
   `bench/task-sets.ts` 以 SHA-256(seed, suite, task ID) 排序，用最大余数法确定全局任务数，suite 配额和余数调整保持总数精确；不依赖 listing 顺序或平台 PRNG。
