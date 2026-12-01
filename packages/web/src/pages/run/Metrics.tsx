@@ -3,23 +3,18 @@ import { Chart } from "../../components/Chart.tsx";
 import {
   keyMatcher,
   MetricControls,
+  type MetricSnapshot,
+  MetricsFeedback,
   type MetricView,
   sections,
 } from "../../components/MetricControls.tsx";
 import { Empty, Loading } from "../../components/ui.tsx";
-import type { Metrics } from "../../lib/api.ts";
 import { stats } from "../../lib/ema.ts";
 import { num } from "../../lib/format.ts";
+import type { Async } from "../../lib/use.ts";
 
-export function MetricsTab({
-  metrics,
-  error,
-  active,
-}: {
-  metrics: Metrics | undefined;
-  error: string | null;
-  active: boolean;
-}) {
+export function MetricsTab({ read, active }: { read: Async<MetricSnapshot>; active: boolean }) {
+  const metrics = read.data?.metrics;
   const [view, setView] = useState<MetricView>({ filter: "", smoothing: 0, logY: false });
   const [hover, setHover] = useState<Record<string, string>>({});
   // Hovering re-renders on every cursor move; keep the summary scan out of that path.
@@ -27,18 +22,34 @@ export function MetricsTab({
     () => new Map(metrics?.series.map((s) => [s.key, stats(s.points.map((p) => p[1]))])),
     [metrics],
   );
-  if (error) return <Empty title="Could not load metrics">{error}</Empty>;
-  if (!metrics) return <Loading what="Loading metrics" />;
+  if (!metrics)
+    return (
+      <div className="page-pad">
+        <MetricsFeedback read={read} />
+        {read.loading && <Loading what="Loading metrics" />}
+      </div>
+    );
   if (!metrics.series.length)
     return (
-      <Empty title={active ? "No metrics yet" : "This run recorded no metrics"}>
-        <p>
-          Append one JSON object per line to <code>$ORBIT_METRICS</code>, e.g.
-        </p>
-        <p>
-          <code>{'{"step": 100, "train/loss": 0.42, "eval/acc": 0.81}'}</code>
-        </p>
-      </Empty>
+      <div className="page-pad">
+        <MetricsFeedback read={read} />
+        <Empty
+          title={
+            read.error
+              ? "No metrics in the last successful read"
+              : active
+                ? "No metrics yet"
+                : "This run recorded no metrics"
+          }
+        >
+          <p>
+            Append one JSON object per line to <code>$ORBIT_METRICS</code>, e.g.
+          </p>
+          <p>
+            <code>{'{"step": 100, "train/loss": 0.42, "eval/acc": 0.81}'}</code>
+          </p>
+        </Empty>
+      </div>
     );
   const match = keyMatcher(view.filter);
   const series = metrics.series.filter((s) => match(s.key));
@@ -47,6 +58,10 @@ export function MetricsTab({
     <>
       <MetricControls view={view} set={(p) => setView({ ...view, ...p })} />
       <div className="page-pad" style={{ flex: 1, overflow: "auto" }}>
+        <div style={{ marginBottom: 12 }}>
+          <MetricsFeedback read={read} />
+        </div>
+        {series.length === 0 && <Empty title="No metrics match this filter" />}
         {metrics.invalidLines > 0 && (
           <div
             className="callout"
@@ -94,36 +109,38 @@ export function MetricsTab({
             </div>
           </section>
         ))}
-        <section className="card" style={{ marginTop: 8 }}>
-          <div className="card-h">Summary</div>
-          <table className="table compact">
-            <thead>
-              <tr>
-                <th>Metric</th>
-                <th className="r">Last</th>
-                <th className="r">Min</th>
-                <th className="r">Max</th>
-                <th className="r">Points</th>
-                <th className="r">Last step</th>
-              </tr>
-            </thead>
-            <tbody>
-              {series.map((s) => {
-                const st = statsByKey.get(s.key);
-                return (
-                  <tr key={s.key}>
-                    <td className="mono">{s.key}</td>
-                    <td className="r mono">{num(metrics.summary[s.key])}</td>
-                    <td className="r mono muted">{num(st?.min)}</td>
-                    <td className="r mono muted">{num(st?.max)}</td>
-                    <td className="r mono faint">{s.points.length}</td>
-                    <td className="r mono faint">{num(s.points[s.points.length - 1]?.[0])}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </section>
+        {series.length > 0 && (
+          <section className="card" style={{ marginTop: 8 }}>
+            <div className="card-h">Summary</div>
+            <table className="table compact">
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th className="r">Last</th>
+                  <th className="r">Min</th>
+                  <th className="r">Max</th>
+                  <th className="r">Points</th>
+                  <th className="r">Last step</th>
+                </tr>
+              </thead>
+              <tbody>
+                {series.map((s) => {
+                  const st = statsByKey.get(s.key);
+                  return (
+                    <tr key={s.key}>
+                      <td className="mono">{s.key}</td>
+                      <td className="r mono">{num(metrics.summary[s.key])}</td>
+                      <td className="r mono muted">{num(st?.min)}</td>
+                      <td className="r mono muted">{num(st?.max)}</td>
+                      <td className="r mono faint">{s.points.length}</td>
+                      <td className="r mono faint">{num(s.points[s.points.length - 1]?.[0])}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </section>
+        )}
       </div>
     </>
   );

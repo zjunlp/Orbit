@@ -1,4 +1,55 @@
+import type { Metrics } from "../lib/api.ts";
+import { dateTime } from "../lib/format.ts";
+import type { Async } from "../lib/use.ts";
 import { IconSearch } from "./icons.tsx";
+
+export interface MetricSnapshot {
+  metrics: Metrics;
+  receivedAt: string;
+}
+
+export function MetricsFeedback({ read }: { read: Async<MetricSnapshot> }) {
+  return (
+    <section
+      className="col"
+      aria-label="Metrics read status"
+      style={{ gap: 8, minWidth: 0, overflowWrap: "anywhere" }}
+    >
+      <div className="row" style={{ gap: 10, flexWrap: "wrap", justifyContent: "space-between" }}>
+        <span className="muted" role="status">
+          {read.loading
+            ? "Loading metrics…"
+            : read.error
+              ? read.data
+                ? "Metrics refresh failed"
+                : "Could not load metrics"
+              : read.data
+                ? `Last read ${dateTime(read.data.receivedAt)}`
+                : "Metrics not loaded"}
+        </span>
+        <button
+          type="button"
+          className="btn sm"
+          onClick={read.reload}
+          disabled={read.loading}
+          aria-busy={read.loading}
+        >
+          {read.loading ? "Refreshing metrics…" : read.error ? "Retry metrics" : "Refresh metrics"}
+        </button>
+      </div>
+      {read.error && (
+        <div className="callout col" role="alert">
+          <span>{read.error}</span>
+          <span className="muted">
+            {read.data
+              ? `Showing the last successful read from ${dateTime(read.data.receivedAt)}. Values may be out of date.`
+              : "No metrics have been read successfully yet."}
+          </span>
+        </div>
+      )}
+    </section>
+  );
+}
 
 export interface MetricView {
   filter: string;

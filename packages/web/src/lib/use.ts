@@ -13,9 +13,10 @@ export interface Async<T> {
  * The next poll is scheduled only after the current request settles, so a response slower than
  * the interval is still applied. `resetKey` hides old data immediately on resource changes.
  * Reload, dependency changes and unmount abort the previous request; late responses stay ignored.
+ * The loader receives the last successful value for the same resetKey, allowing partial refreshes.
  */
 export function useAsync<T>(
-  fn: (signal: AbortSignal) => Promise<T>,
+  fn: (signal: AbortSignal, previous: T | undefined) => Promise<T>,
   deps: unknown[],
   opts: { pollMs?: number; poll?: boolean; resetKey?: unknown } = {},
 ): Async<T> {
@@ -47,7 +48,7 @@ export function useAsync<T>(
     Promise.resolve()
       .then(() => {
         controller.signal.throwIfAborted();
-        return load(controller.signal);
+        return load(controller.signal, Object.is(result.key, key) ? result.data : undefined);
       })
       .then(
         (data) => {

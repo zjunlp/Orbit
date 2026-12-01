@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Chart, type ChartSeries, PALETTE } from "../components/Chart.tsx";
 import { IconCompare, IconLayers, IconStar } from "../components/icons.tsx";
 import { keyMatcher, MetricControls, type MetricView } from "../components/MetricControls.tsx";
@@ -8,6 +8,7 @@ import { api, HttpError, type Metrics, type Run } from "../lib/api.ts";
 import { stats } from "../lib/ema.ts";
 import {
   ago,
+  dateTime,
   duration,
   formatTokens,
   isActive,
@@ -25,6 +26,12 @@ const MAX_RUNS = 40;
 const lowerIsBetter = (k: string) =>
   /loss|err|perplex|ppl|mse|mae|rmse|time|latency|wer|cer/i.test(k);
 
+interface MetricRead {
+  metrics?: Metrics;
+  receivedAt?: string;
+  error: string | null;
+}
+
 interface Row {
   key: string;
   label: string;
@@ -37,7 +44,7 @@ interface Row {
 export function Compare() {
   const loc = useLocation();
   const all = useRuns();
-  const { loaded, runs: byId } = useRunsState();
+  const { loaded, connected, runs: byId } = useRunsState();
   const idsParam = loc.query.get("ids");
   const selectedIds = useMemo(
     () => [...new Set(idsParam?.split(",").filter(Boolean) ?? [])].slice(0, MAX_RUNS),
@@ -83,34 +90,45 @@ export function Compare() {
     { resetKey: idsParam },
   );
 
-  const [metrics, setMetrics] = useState<Record<string, Metrics>>({});
-  const runKey = runs.map((r) => `${r.id}:${r.state}`).join(",");
-  const anyActive = runs.some((r) => isActive(r.state));
-  const [tick, setTick] = useState(0);
-  // Refetch when membership or states change, and every few seconds while a run is active; the
-  // next refresh starts only after the previous one finished.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by runKey and tick
-  useEffect(() => {
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ids = runs.map((r) => r.id);
+  const runKey = JSON.stringify(runs.map((r) => [r.id, r.state, r.cleanup, r.recordSync]));
+  const collecting = runs.some(
+    (r) => isActive(r.state) || r.cleanup === "pending" || r.recordSync === "pending",
+  );
+  const metricReads = useAsync<Record<string, MetricRead>>(
+    async (signal, previous) => {
+      const ids = runs.map((r) => r.id);
+      const out: Record<string, MetricRead> = {};
+      const worker = async () => {
+        for (let id = ids.shift(); id !== undefined; id = ids.shift()) {
+          signal.throwIfAborted();
+          try {
+            const metrics = await api.metrics(id, signal);
+            out[id] = { metrics, receivedAt: new Date().toISOString(), error: null };
+          } catch (error) {
+            signal.throwIfAborted();
+            out[id] = { ...previous?.[id], error: (error as Error).message };
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, ids.length) }, worker));
+      return out;
+    },
+    [runKey, connected],
+    {
+      poll: collecting,
+      pollMs: 5000,
+      resetKey: idsParam ? `ids:${selectedIds.join(",")}` : `group:${group}`,
+    },
+  );
+  const metrics = useMemo(() => {
     const out: Record<string, Metrics> = {};
-    const worker = async () => {
-      for (let id = ids.shift(); id !== undefined; id = ids.shift()) {
-        const m = await api.metrics(id).catch(() => null);
-        if (m) out[id] = m;
-      }
-    };
-    void Promise.all(Array.from({ length: 6 }, worker)).then(() => {
-      if (!live) return;
-      setMetrics(out);
-      if (anyActive) timer = setTimeout(() => setTick((t) => t + 1), 5000);
-    });
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [runKey, tick]);
+    for (const run of runs) {
+      const value = metricReads.data?.[run.id]?.metrics;
+      if (value) out[run.id] = value;
+    }
+    return out;
+  }, [runs, metricReads.data]);
+  const metricFailures = runs.filter((run) => metricReads.data?.[run.id]?.error);
 
   const [view, setView] = useState<MetricView>({ filter: "", smoothing: 0.6, logY: false });
   const [onlyDiff, setOnlyDiff] = useState(true);
@@ -261,6 +279,66 @@ export function Compare() {
               )}
             </section>
           )}
+          {runs.length > 0 && (
+            <section
+              className="card col"
+              aria-label="Comparison metrics"
+              style={{ padding: 12, gap: 10, minWidth: 0, overflowWrap: "anywhere" }}
+            >
+              <div
+                className="row"
+                style={{ flexWrap: "wrap", justifyContent: "space-between", gap: 10 }}
+              >
+                <strong role="status">
+                  {metricReads.loading
+                    ? "Refreshing metrics…"
+                    : `Last refresh: ${runs.filter((r) => metricReads.data?.[r.id] && !metricReads.data[r.id]?.error).length} of ${runs.length} reads succeeded`}
+                </strong>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={metricReads.reload}
+                  disabled={metricReads.loading}
+                  aria-busy={metricReads.loading}
+                >
+                  {metricReads.loading
+                    ? "Refreshing metrics…"
+                    : metricFailures.length
+                      ? "Retry metrics"
+                      : "Refresh metrics"}
+                </button>
+              </div>
+              {collecting && (
+                <span className="muted">
+                  Records are still being collected; metrics update automatically.
+                </span>
+              )}
+              {metricFailures.length > 0 && (
+                <div className="callout col" role="alert">
+                  <span>
+                    Some metric reads failed. Charts and averages may be incomplete or out of date.
+                    Previously loaded values are retained.
+                  </span>
+                  <ul style={{ margin: 0, paddingLeft: 20 }}>
+                    {metricFailures.map((run) => (
+                      <li key={run.id}>
+                        <Link href={runPath(run.id)}>
+                          {runTitle(run)} · {run.id}
+                        </Link>
+                        {" — "}
+                        {metricReads.data?.[run.id]?.error}
+                        <div className="muted">
+                          {metricReads.data?.[run.id]?.receivedAt
+                            ? `Last successful read ${dateTime(metricReads.data[run.id]?.receivedAt)}`
+                            : "No successful metrics read yet"}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
           {runs.length === 0 ? (
             <Empty title="No runs to compare" />
           ) : (
@@ -347,6 +425,9 @@ export function Compare() {
                                 </>
                               )}
                             </div>
+                            {row.runs.some((run) => metricReads.data?.[run.id]?.error) && (
+                              <span className="faint">Metrics read failed</span>
+                            )}
                           </td>
                           {varying
                             .filter((p) => p !== aggKey)
@@ -401,9 +482,20 @@ export function Compare() {
                   ))}
                 </div>
               )}
-              {metricKeys.length === 0 && Object.keys(metrics).length === runs.length && (
-                <Empty title="These runs recorded no metrics" />
-              )}
+              {metricKeys.length === 0 &&
+                !metricReads.loading &&
+                metricFailures.length === 0 &&
+                runs.every((r) => metrics[r.id]) && (
+                  <Empty
+                    title={
+                      runs.some((r) => metrics[r.id]?.series.length)
+                        ? "No metrics match this filter"
+                        : collecting
+                          ? "No metrics yet"
+                          : "These runs recorded no metrics"
+                    }
+                  />
+                )}
               {!aggKey && (
                 <ConfigDiff
                   runs={runs}
@@ -481,15 +573,16 @@ function CompareChart(props: {
   const series = useMemo<ChartSeries[]>(() => {
     const out: ChartSeries[] = [];
     for (const row of rows) {
+      const label = aggregate ? row.label : `${row.label} · ${row.key}`;
       const pts = row.runs
         .map((r) => metrics[r.id]?.series.find((s) => s.key === k)?.points)
         .filter((p): p is [number, number][] => Boolean(p));
       if (!pts.length) continue;
       if (aggregate) {
         for (const [i, p] of pts.entries())
-          out.push({ label: `${row.label} #${i}`, color: row.color, points: p, faint: true });
-        out.push({ label: row.label, color: row.color, points: meanCurve(pts), emphasis: true });
-      } else out.push({ label: row.label, color: row.color, points: pts[0] as [number, number][] });
+          out.push({ label: `${label} #${i}`, color: row.color, points: p, faint: true });
+        out.push({ label, color: row.color, points: meanCurve(pts), emphasis: true });
+      } else out.push({ label, color: row.color, points: pts[0] as [number, number][] });
     }
     return out;
   }, [rows, metrics, k, aggregate]);
@@ -516,7 +609,7 @@ function CompareChart(props: {
         {(hover.step !== null ? shown : series.filter((s) => !s.faint)).slice(0, 8).map((s) => (
           <span key={s.label} style={{ "--c": s.color } as React.CSSProperties}>
             <i />
-            <span className="ellipsis" style={{ maxWidth: 180 }}>
+            <span className="ellipsis" title={s.label} style={{ maxWidth: 180 }}>
               {s.label}
             </span>
             {"value" in s && <b className="mono">{num(s.value as number)}</b>}

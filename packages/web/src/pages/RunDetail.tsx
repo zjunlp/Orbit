@@ -37,7 +37,7 @@ import {
 } from "../lib/format.ts";
 import { useHotkeys } from "../lib/hotkeys.ts";
 import { navigate, setQuery, useLocation } from "../lib/router.ts";
-import { loadRun, upsertRun, useRun } from "../lib/runs-store.ts";
+import { loadRun, upsertRun, useRun, useRunsState } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 import { ArtifactsTab } from "./run/Artifacts.tsx";
 import { DiffTab } from "./run/Diff.tsx";
@@ -99,6 +99,7 @@ export function RunDetail({ id }: { id: string }) {
 }
 
 function RunView({ run }: { run: Run }) {
+  const { connected } = useRunsState();
   const loc = useLocation();
   const [deleting, setDeleting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -113,8 +114,11 @@ function RunView({ run }: { run: Run }) {
   const now = useNow(1000, active);
   // Fetched once per state change for the tab counts; polled only on the tabs that show them.
   const metrics = useAsync(
-    () => api.metrics(run.id),
-    [run.id, run.state, run.cleanup, run.recordSync],
+    async (signal) => ({
+      metrics: await api.metrics(run.id, signal),
+      receivedAt: new Date().toISOString(),
+    }),
+    [run.id, run.state, run.cleanup, run.recordSync, connected],
     {
       poll: collecting && (tab === "overview" || tab === "metrics"),
       pollMs: 3000,
@@ -144,7 +148,7 @@ function RunView({ run }: { run: Run }) {
   }, [run.state, run.id]);
 
   const counts: Partial<Record<Tab, number | string>> = {
-    metrics: metrics.data?.series.length || undefined,
+    metrics: metrics.data?.metrics.series.length || undefined,
     artifacts: artifacts.data?.files.length || undefined,
     code: run.code?.changedFiles.length || undefined,
   };
@@ -412,12 +416,10 @@ function RunView({ run }: { run: Run }) {
       </nav>
       <div className="page" style={{ display: "flex", flexDirection: "column" }}>
         {tab === "overview" && (
-          <Overview run={run} metrics={metrics.data} now={now} onTab={(t) => go(t as Tab)} />
+          <Overview run={run} metrics={metrics} now={now} onTab={(t) => go(t as Tab)} />
         )}
         {tab === "logs" && <LogsTab run={run} />}
-        {tab === "metrics" && (
-          <MetricsTab metrics={metrics.data} error={metrics.error} active={collecting} />
-        )}
+        {tab === "metrics" && <MetricsTab read={metrics} active={collecting} />}
         {tab === "artifacts" && (
           <ArtifactsTab
             run={run}

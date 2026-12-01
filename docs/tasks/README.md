@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-metric-read-recovery.md) Retain metrics through refresh failures, reconnects and remote record collection
+
 - [20261202](20261202-live-run-read-reliability.md) Keep live Run state authoritative across delayed detail reads, comparisons and cancellation replies
 
 - [20261202](20261202-run-annotation-reliability.md) Preserve Run annotations and confirmed cleanup with reliable Web note saves

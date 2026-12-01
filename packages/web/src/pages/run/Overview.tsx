@@ -12,8 +12,9 @@ import {
   IconLoader,
   IconX,
 } from "../../components/icons.tsx";
+import { type MetricSnapshot, MetricsFeedback } from "../../components/MetricControls.tsx";
 import { CopyButton, Link, StateIcon, stateColor, toast } from "../../components/ui.tsx";
-import { api, type Metrics, type Run, type RunEvent } from "../../lib/api.ts";
+import { api, type Run, type RunEvent } from "../../lib/api.ts";
 import {
   bytes,
   dateTime,
@@ -28,7 +29,7 @@ import {
 } from "../../lib/format.ts";
 import { toLines } from "../../lib/log.ts";
 import { upsertRun } from "../../lib/runs-store.ts";
-import { useAsync } from "../../lib/use.ts";
+import { type Async, useAsync } from "../../lib/use.ts";
 import { eventMessage } from "./event-message.ts";
 
 export function Overview({
@@ -38,7 +39,7 @@ export function Overview({
   onTab,
 }: {
   run: Run;
-  metrics: Metrics | undefined;
+  metrics: Async<MetricSnapshot>;
   now: number;
   onTab: (t: string) => void;
 }) {
@@ -640,47 +641,59 @@ function Note({ run }: { run: Run }) {
 }
 
 function MetricsSummary({
-  metrics,
+  metrics: read,
   onTab,
 }: {
-  metrics: Metrics | undefined;
+  metrics: Async<MetricSnapshot>;
   onTab: (t: string) => void;
 }) {
-  if (!metrics?.series.length)
-    return (
-      <section className="card">
-        <div className="card-h">Metrics</div>
-        <div className="card-b faint">
-          <IconInfo size={13} style={{ verticalAlign: -2 }} /> No metrics. Append JSON lines like{" "}
-          <span className="mono">{'{"step": 10, "loss": 0.3}'}</span> to{" "}
-          <span className="mono">$ORBIT_METRICS</span>.
-        </div>
-      </section>
-    );
-  const series = metrics.series.slice(0, 10);
+  const metrics = read.data?.metrics;
+  const series = metrics?.series.slice(0, 10) ?? [];
   return (
-    <section className="card">
+    <section className="card" aria-label="Run metrics summary">
       <div className="card-h">
-        Metrics <span className="sub">last value</span>
+        Metrics {series.length > 0 && <span className="sub">last value</span>}
         <div className="spacer" />
-        <button type="button" className="btn ghost sm" onClick={() => onTab("metrics")}>
-          Charts →
-        </button>
+        {series.length > 0 && (
+          <button type="button" className="btn ghost sm" onClick={() => onTab("metrics")}>
+            Charts →
+          </button>
+        )}
       </div>
-      <table className="table compact">
-        <tbody>
-          {series.map((s) => (
-            <tr key={s.key} className="click" onClick={() => onTab("metrics")}>
-              <td className="mono">{s.key}</td>
-              <td className="r num mono">{num(metrics.summary[s.key])}</td>
-              <td style={{ width: 130 }}>
-                <Sparkline points={s.points} />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {metrics.series.length > 10 && (
+      <div className="card-b">
+        <MetricsFeedback read={read} />
+        {metrics && !series.length && (
+          <p className="faint">
+            <IconInfo size={13} style={{ verticalAlign: -2 }} />{" "}
+            {read.error ? "No metrics in the last successful read." : "No metrics."} Append JSON
+            lines like <span className="mono">{'{"step": 10, "loss": 0.3}'}</span> to{" "}
+            <span className="mono">$ORBIT_METRICS</span>.
+          </p>
+        )}
+      </div>
+      {metrics && series.length > 0 && (
+        <section
+          style={{ overflow: "auto" }}
+          aria-label="Metric values"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll wide tables inside this region.
+          tabIndex={0}
+        >
+          <table className="table compact">
+            <tbody>
+              {series.map((s) => (
+                <tr key={s.key} className="click" onClick={() => onTab("metrics")}>
+                  <td className="mono">{s.key}</td>
+                  <td className="r num mono">{num(metrics.summary[s.key])}</td>
+                  <td style={{ width: 130 }}>
+                    <Sparkline points={s.points} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      {metrics && metrics.series.length > 10 && (
         <div className="card-b faint">+{metrics.series.length - 10} more keys</div>
       )}
     </section>
