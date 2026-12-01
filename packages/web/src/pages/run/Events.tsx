@@ -5,8 +5,8 @@ import { useAsync } from "../../lib/use.ts";
 import { eventMessage } from "./event-message.ts";
 
 export function EventsTab({ run }: { run: Run }) {
-  const ev = useAsync(() => api.events(run.id), [run.id, run.state, run.cleanup], {
-    poll: isActive(run.state),
+  const ev = useAsync(() => api.events(run.id), [run.id, run.state, run.cleanup, run.recordSync], {
+    poll: isActive(run.state) || run.cleanup === "pending" || run.recordSync === "pending",
     pollMs: 3000,
   });
   if (!ev.data)

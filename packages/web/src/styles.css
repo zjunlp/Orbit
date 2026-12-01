@@ -2851,3 +2851,22 @@ a.card.phase:hover {
   height: auto;
   white-space: normal;
 }
+
+.record-sync {
+  margin: 0 24px 12px;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.record-sync .grow {
+  flex-basis: 240px;
+}
+.record-sync > .btn {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+}
+@media (max-width: 600px) {
+  .record-sync {
+    margin-inline: 14px;
+  }
+}

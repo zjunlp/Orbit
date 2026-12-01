@@ -101,20 +101,26 @@ function RunView({ run }: { run: Run }) {
     TABS.includes(loc.query.get("tab") as Tab) ? loc.query.get("tab") : "overview"
   ) as Tab;
   const active = isActive(run.state);
+  const recordsPending = run.recordSync === "pending";
+  const collecting = active || run.cleanup === "pending" || recordsPending;
   const lostRemote = run.remote && run.state === "lost" && run.cleanup !== "done";
   const cancelRequested = run.stopRequested === "cancel";
   const now = useNow(1000, active);
   // Fetched once per state change for the tab counts; polled only on the tabs that show them.
-  const metrics = useAsync(() => api.metrics(run.id), [run.id, run.state], {
-    poll: active && (tab === "overview" || tab === "metrics"),
-    pollMs: 3000,
-  });
+  const metrics = useAsync(
+    () => api.metrics(run.id),
+    [run.id, run.state, run.cleanup, run.recordSync],
+    {
+      poll: collecting && (tab === "overview" || tab === "metrics"),
+      pollMs: 3000,
+    },
+  );
   const artifactPath = loc.query.get("path") ?? "";
   const artifacts = useAsync(
     (signal) => api.artifacts(run.id, signal, artifactPath),
-    [run.id, run.state, artifactPath],
+    [run.id, run.state, run.cleanup, artifactPath],
     {
-      poll: active && tab === "artifacts",
+      poll: collecting && tab === "artifacts",
       pollMs: 5000,
       resetKey: `${run.id}:${artifactPath}`,
     },
@@ -239,7 +245,7 @@ function RunView({ run }: { run: Run }) {
                   : "Cancel run"}
           </button>
         )}
-        {!active && run.cleanup === "done" && !run.spec.tags.bench && (
+        {!active && !recordsPending && run.cleanup === "done" && !run.spec.tags.bench && (
           <button type="button" className="btn danger sm" onClick={() => setDeleting(true)}>
             Delete run
           </button>
@@ -346,6 +352,26 @@ function RunView({ run }: { run: Run }) {
           ))}
         </div>
       </div>
+      {run.remote && !active && run.recordSync !== "complete" && (
+        <section className="callout remote-recovery record-sync" aria-label="Remote records">
+          <div className="grow">
+            <strong>
+              {recordsPending ? "Records are still syncing" : "Record sync status is unknown"}
+            </strong>
+            <p>
+              {recordsPending
+                ? `Logs and metrics are still being collected from ${run.node}. This page updates automatically. Keep the original worker connected.`
+                : "Available logs and metrics may be incomplete."}
+              {run.cleanup === "done" &&
+                " Container cleanup is complete; record transfer does not hold its resource reservation."}
+            </p>
+            <span className="muted">Log downloads contain only the bytes collected so far.</span>
+          </div>
+          <Link className="btn sm" href={`/resources?node=${encodeURIComponent(run.node)}`}>
+            View worker resources
+          </Link>
+        </section>
+      )}
       <nav className="tabs">
         {TABS.map((t, i) => (
           <a
@@ -366,7 +392,7 @@ function RunView({ run }: { run: Run }) {
                 {counts[t]}
               </span>
             )}
-            {t === "logs" && active && (
+            {t === "logs" && collecting && (
               <span
                 className="dot pulse"
                 aria-hidden="true"
@@ -385,7 +411,7 @@ function RunView({ run }: { run: Run }) {
         )}
         {tab === "logs" && <LogsTab run={run} />}
         {tab === "metrics" && (
-          <MetricsTab metrics={metrics.data} error={metrics.error} active={active} />
+          <MetricsTab metrics={metrics.data} error={metrics.error} active={collecting} />
         )}
         {tab === "artifacts" && (
           <ArtifactsTab

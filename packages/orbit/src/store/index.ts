@@ -285,26 +285,25 @@ export class Store {
   // runs
 
   putRun(run: Run): void {
+    const { recordSync: _recordSync, ...stored } = run;
     this.db
       .prepare(
         `INSERT INTO runs (id, state, grp, created_at, doc) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET state = excluded.state, grp = excluded.grp, doc = excluded.doc`,
       )
-      .run(run.id, run.state, run.spec.group ?? null, run.createdAt, JSON.stringify(run));
+      .run(run.id, run.state, run.spec.group ?? null, run.createdAt, JSON.stringify(stored));
   }
 
   getRun(id: string): Run | null {
-    const row = this.db.prepare("SELECT doc FROM runs WHERE id = ?").get(id) as
-      | { doc: string }
-      | undefined;
-    return row ? Run.parse(JSON.parse(row.doc)) : null;
+    const row = this.db.prepare(`${RUN_VIEW} WHERE id = ?`).get(id) as RunRow | undefined;
+    return row ? runOf(row) : null;
   }
 
   runBySubmission(requestId: string): Run | null {
     const row = this.db
-      .prepare("SELECT doc FROM runs WHERE json_extract(doc, '$.submission.requestId') = ?")
-      .get(requestId) as { doc: string } | undefined;
-    return row ? Run.parse(JSON.parse(row.doc)) : null;
+      .prepare(`${RUN_VIEW} WHERE json_extract(doc, '$.submission.requestId') = ?`)
+      .get(requestId) as RunRow | undefined;
+    return row ? runOf(row) : null;
   }
 
   listRuns(filter: RunFilter = {}): Run[] {
@@ -330,10 +329,10 @@ export class Store {
       where.push("(created_at < ? OR (created_at = ? AND id < ?))");
       args.push(filter.before.createdAt, filter.before.createdAt, filter.before.id);
     }
-    const sql = `SELECT doc FROM runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    const sql = `${RUN_VIEW} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
                  ORDER BY created_at DESC, id DESC LIMIT ${Math.max(1, filter.limit ?? 500)}`;
-    const rows = this.db.prepare(sql).all(...args) as { doc: string }[];
-    return rows.map((r) => Run.parse(JSON.parse(r.doc)));
+    const rows = this.db.prepare(sql).all(...args) as unknown as RunRow[];
+    return rows.map(runOf);
   }
 
   /** Cleaned-up local runs whose directory size has not been measured. */
@@ -905,3 +904,14 @@ const syncOf = (r: SyncRow): RemoteSync => ({
   cancel: r.cancel === 1,
   done: r.done === 1,
 });
+
+const RUN_VIEW = `SELECT doc, remote_sync.done AS sync_done FROM runs
+  LEFT JOIN remote_sync ON remote_sync.run_id = runs.id`;
+type RunRow = { doc: string; sync_done: number | null };
+function runOf(row: RunRow): Run {
+  const run = Run.parse(JSON.parse(row.doc));
+  if (run.remote)
+    run.recordSync = row.sync_done === null ? "unknown" : row.sync_done ? "complete" : "pending";
+  else delete run.recordSync;
+  return run;
+}

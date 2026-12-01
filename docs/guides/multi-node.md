@@ -58,6 +58,13 @@ orbit run -d weights:/models:rw -- ...                 # 指定目标与读写
   Web Artifacts 与 `files/*` 经主节点代理读取，worker 离线时暂不可读。
 - `orbit cancel` 转发到 worker；worker 暂时不可达时，取消会在其恢复后送达。
 
+远程任务可以已经 `succeeded`、清理完成，但日志和指标仍在回传。`orbit show <id>` 与 Web 会显示
+`Records are still syncing`；此时下载只含主节点已收到的日志，暂不能删除该 Run。保持原 worker 在线即可继续同步，
+主节点重启会从已收集的文件长度续传；记录传输不会延长已经确认清理的资源预留。
+`orbit logs <id> --follow` 等到日志收齐才退出；`orbit wait` 等待的是执行与清理，不保证镜像记录已经收齐。
+API 的远程 `recordSync` 为 `pending` / `complete`，没有同步记录时为 `unknown`；旧 API 可不含此字段。
+同步完成仅指 worker 可提供的日志和指标，产物仍在 worker，lost 的执行结果与证据局限不会改变。
+
 ## 4. 故障
 
 | 现象 | 处理 |

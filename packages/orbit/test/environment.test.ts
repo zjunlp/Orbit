@@ -301,7 +301,7 @@ describe("ATIF environment alignment", () => {
     });
     expect(r.status).toBe(200);
     expect(GuiTrajectory.parse(await r.json()).steps[1]?.sessionStepIds).toEqual([2]);
-    expect(cluster.file).toHaveBeenCalledWith(remote, "gui.json");
+    expect(cluster.file).toHaveBeenCalledWith({ ...remote, recordSync: "unknown" }, "gui.json");
   });
   it("bounds and validates files and retains environment evidence when Agent conversion fails", async () => {
     const f = fixture();

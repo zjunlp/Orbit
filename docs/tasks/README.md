@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-remote-record-draining.md) Drain final remote records and keep CLI/Web updating until collected
+
 - [20261202](20261202-remote-cleanup-recovery.md) Retain remote reservations and recover cleanup after lost contact
 
 - [20261202](20261202-docker-permission-diagnostics.md) Surface Docker namespace and system diagnostics

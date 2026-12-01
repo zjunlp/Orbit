@@ -105,8 +105,12 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
       MAX_RAW_CHUNK,
       Math.max(1, Number(c.req.query("limit") ?? MAX_RAW_CHUNK) || MAX_RAW_CHUNK),
     );
-    const fh = await open(file, "r").catch(() => null);
+    const fh = await open(file, "r").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
     if (!fh) {
+      c.header("x-orbit-file-exists", "0");
       c.header("x-orbit-size", "0");
       return c.body(new Uint8Array(0));
     }
@@ -114,10 +118,11 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
       const size = (await fh.stat()).size;
       const len = Math.max(0, Math.min(limit, size - offset));
       const buf = Buffer.alloc(len);
-      if (len > 0) await fh.read(buf, 0, len, offset);
+      const bytesRead = len > 0 ? (await fh.read(buf, 0, len, offset)).bytesRead : 0;
+      c.header("x-orbit-file-exists", "1");
       c.header("x-orbit-size", String(size));
       c.header("content-type", "application/octet-stream");
-      return c.body(new Uint8Array(buf));
+      return c.body(new Uint8Array(buf.subarray(0, bytesRead)));
     } finally {
       await fh.close();
     }

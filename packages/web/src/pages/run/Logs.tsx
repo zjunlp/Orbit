@@ -58,12 +58,12 @@ function useLog(run: Run) {
   ref.current = st;
   const busy = useRef(false);
   const alive = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true;
+    return () => {
       alive.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const active = isActive(run.state);
 
   const pull = useCallback(async () => {
@@ -102,33 +102,27 @@ function useLog(run: Run) {
           nextN: s.nextN + add.length,
           error: null,
         };
+        ref.current = s;
         if (alive.current) setSt(s);
         if (!canReadMoreLogs(c)) break;
       }
     } catch (e) {
-      // Shown only until something loads; a live run's next poll retries.
+      // Preserve loaded text while subsequent polls retry a failed request.
       if (alive.current) setSt({ ...ref.current, error: (e as Error).message });
     } finally {
       busy.current = false;
     }
   }, [run.id]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pull again when the state changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: final sync/cleanup transitions need a fresh read
   useEffect(() => {
     if (visible) void pull();
-  }, [pull, run.state, visible]);
+  }, [pull, run.state, run.cleanup, run.recordSync, visible]);
   useEffect(() => {
-    if (!active || !visible) return;
-    const t = setInterval(() => void pull(), 1000);
-    return () => clearInterval(t);
-  }, [active, pull, visible]);
-  // After the run ends, keep pulling until the daemon reports EOF (logs are drained before cleanup).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: st.next re-arms the timer after each pull
-  useEffect(() => {
-    if (active || st.eof || !st.loaded || !visible) return;
-    const t = setTimeout(() => void pull(), 800);
-    return () => clearTimeout(t);
-  }, [active, st.eof, st.loaded, st.next, pull, visible]);
+    if ((!active && st.eof) || !visible) return;
+    const timer = setInterval(() => void pull(), 1000);
+    return () => clearInterval(timer);
+  }, [active, st.eof, pull, visible]);
 
   const lines = useMemo(
     () => (st.partial ? st.lines.concat(toLines(st.partial, st.nextN)) : st.lines),
@@ -161,7 +155,9 @@ export function LogsTab({ run }: { run: Run }) {
   const [filter, setFilter] = useState(false);
   const [hideSys, setHideSys] = useState(false);
   const [wrap, setWrap] = useState(false);
-  const running = isActive(run.state);
+  const running = isActive(run.state) || run.cleanup === "pending" || run.recordSync === "pending";
+  const downloadLabel =
+    run.remote && run.recordSync !== "complete" ? "Download collected log" : "Download full log";
   const [follow, setFollow] = useState(running);
   const [cur, setCur] = useState(0);
   const [seen, setSeen] = useState(0);
@@ -439,7 +435,7 @@ export function LogsTab({ run }: { run: Run }) {
         >
           <IconArrowDown size={13} /> Follow
         </button>
-        <a className="btn sm icon" href={logUrl(run.id, true)} title="Download full log">
+        <a className="btn sm icon" href={logUrl(run.id, true)} title={downloadLabel}>
           <IconDownload size={14} />
         </a>
       </div>
@@ -449,7 +445,7 @@ export function LogsTab({ run }: { run: Run }) {
           style={{ borderRadius: 0, "--c": "var(--st-cancelled)" } as React.CSSProperties}
         >
           Showing the last {bytes(log.size - log.start)} of {bytes(log.size)}.{" "}
-          <a href={logUrl(run.id, true)}>Download the full log</a>.
+          <a href={logUrl(run.id, true)}>{downloadLabel}</a>.
         </div>
       )}
       {log.dropped > 0 && (
@@ -458,7 +454,15 @@ export function LogsTab({ run }: { run: Run }) {
           style={{ borderRadius: 0, "--c": "var(--st-cancelled)" } as React.CSSProperties}
         >
           {log.dropped.toLocaleString()} older lines were dropped from this view to bound memory.{" "}
-          <a href={logUrl(run.id, true)}>Download the full log</a>.
+          <a href={logUrl(run.id, true)}>{downloadLabel}</a>.
+        </div>
+      )}
+      {log.loaded && log.error && (
+        <div className="callout" role="status">
+          Log refresh failed: {log.error}. Retrying automatically while this tab is visible.
+          <button type="button" className="btn sm" onClick={() => void log.retry()}>
+            Retry now
+          </button>
         </div>
       )}
       {!log.loaded && log.error ? (

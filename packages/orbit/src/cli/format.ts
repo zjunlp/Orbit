@@ -96,6 +96,12 @@ export function formatRun(r: Run, summary?: Record<string, number>): string {
     (r.state === "lost" ? r.cleanup !== "done" : !isTerminal(r.state))
   )
     lines.push(`  stopping cancellation requested${r.remote ? `; waiting for ${r.node}` : ""}`);
+  if (r.remote && isTerminal(r.state) && r.recordSync !== "complete")
+    lines.push(
+      r.recordSync === "pending"
+        ? `  records  records are still syncing from ${r.node}; logs and metrics may be incomplete. Keep the original worker connected.`
+        : `  records  sync status is unknown; logs and metrics may be incomplete.`,
+    );
   if (r.usage) lines.push(`  usage    ${formatUsage(r)}`);
   lines.push(`  tokens   ${formatTokens(r.tokens)}`);
   if (r.checkpoint)

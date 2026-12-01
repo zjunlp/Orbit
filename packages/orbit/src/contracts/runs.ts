@@ -947,6 +947,8 @@ export const Run = z.object({
   warm: WarmStatus.optional(),
   /** True on the primary for a run placed on another node: this record mirrors that node's run. */
   remote: z.boolean().default(false),
+  /** Read projection of the existing remote_sync row; absent on local Runs/older APIs. */
+  recordSync: z.enum(["pending", "complete", "unknown"]).optional(),
   /** On a worker: the primary node that submitted the run. */
   origin: z.string().nullable().default(null),
   note: z.string(),

@@ -1016,6 +1016,21 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return remoteRuns.applyRemote(this.context, id, remote, events);
   }
 
+  /** Close the existing mirror after final log and metric bytes have been drained. */
+  completeRemoteSync(id: string): void {
+    const run = this.mustGet(id);
+    const sync = this.store.getSync(id);
+    if (!run.remote || !sync || sync.done || !isTerminal(run.state) || run.cleanup !== "done")
+      return;
+    this.store.tx(() => {
+      this.store.putSync({ ...sync, done: true });
+      this.changed(
+        run,
+        this.store.addEvent(id, "records", `logs and metrics synced from ${run.node}`),
+      );
+    });
+  }
+
   // ---- runs from a primary (worker side) ----
 
   /**
@@ -1469,7 +1484,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   }
 
   private changed(run: Run, event?: RunEvent): void {
-    const change = { run: structuredClone(run), event };
+    const change = { run: structuredClone(run.remote ? (this.get(run.id) ?? run) : run), event };
     this.store.afterCommit(() => this.emit("change", change));
   }
 }

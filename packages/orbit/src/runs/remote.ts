@@ -160,7 +160,7 @@ export function loseRemote(ctx: Context, id: string, why: string): void {
   if (unconfirmed) run.cleanup = "failed";
   ctx.store.tx(() => {
     // Losing contact is not evidence of removal. A returning worker can still confirm cleanup.
-    if (sync) ctx.store.putSync({ ...sync, done: !unconfirmed });
+    if (sync) ctx.store.putSync({ ...sync, done: unconfirmed ? false : sync.done });
     if (changed) ctx.save(run, lost ? "lost" : "cleanup", why);
   });
   if (changed) void ctx.tick();

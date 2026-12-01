@@ -23,6 +23,7 @@
     "test:browser:scenario-review": "node test/browser/scenario-review.ts",
     "test:browser:scenarios": "node test/browser/scenarios.ts",
     "test:browser:scenario-calibration": "node test/browser/scenario-calibration.ts",
+    "test:browser:remote-records": "node test/browser/remote-records.ts",
     "test:browser:remote-cleanup": "node test/browser/remote-cleanup.ts",
     "test:browser:system-checks": "node test/browser/system-checks.ts",
     "test:browser:storage": "node test/browser/storage.ts",

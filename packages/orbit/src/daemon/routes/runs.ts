@@ -142,7 +142,7 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
       runs.dirs(run.id).log,
       offset,
       limit,
-      terminal,
+      terminal && (run.remote ? run.recordSync === "complete" : run.cleanup !== "pending"),
       run.spec.backend === "process" && !terminal ? runs.redactor(run) : undefined,
     );
     return c.json(chunk);

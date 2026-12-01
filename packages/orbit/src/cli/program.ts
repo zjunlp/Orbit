@@ -25,12 +25,7 @@ import {
   readConfig,
   writeConfig,
 } from "../config/paths.ts";
-import {
-  isTerminal,
-  type Run,
-  type RunSpecInput,
-  RunSubmissionRequestId,
-} from "../contracts/index.ts";
+import { type Run, type RunSpecInput, RunSubmissionRequestId } from "../contracts/index.ts";
 import { acquireProcessLock, ProcessLockError } from "../lib/lock.ts";
 import { VERSION } from "../lib/version.ts";
 import { registerAgent } from "./agent.ts";
@@ -349,7 +344,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .command("logs")
     .description("print run logs")
     .argument("<id>")
-    .option("-f, --follow", "keep printing until the run ends")
+    .option("-f, --follow", "keep printing until logs are fully collected")
     .option("--tail <bytes>", "start this many bytes before the end", num)
     .action(async (id: string, o: { follow?: boolean; tail?: number }) => {
       if (o.tail !== undefined && (!Number.isSafeInteger(o.tail) || o.tail <= 0))
@@ -362,14 +357,6 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
         offset = chunk.next;
         if (chunk.next > chunk.offset && chunk.next < chunk.size) continue;
         if (!o.follow || chunk.eof) break;
-        const run = await c.get(id);
-        if (isTerminal(run.state) && run.cleanup !== "pending") {
-          const last = await c.logs(id, offset);
-          process.stdout.write(last.text);
-          if (last.next >= last.size) break;
-          offset = last.next;
-          continue;
-        }
         await new Promise((r) => setTimeout(r, 1000));
       }
     });

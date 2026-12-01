@@ -121,7 +121,7 @@ it.each([false, true])("waits for new log bytes only when following: %s", async 
   const task = parse(["logs", "fixture", ...(follow ? ["--follow"] : [])]);
   await vi.advanceTimersByTimeAsync(0);
   expect(logs).toHaveBeenCalledTimes(2);
-  expect(get).toHaveBeenCalledTimes(follow ? 1 : 0);
+  expect(get).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1000);
   await task;
   expect(logs).toHaveBeenCalledTimes(follow ? 3 : 2);

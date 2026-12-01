@@ -43,10 +43,14 @@ export function Overview({
   onTab: (t: string) => void;
 }) {
   const active = isActive(run.state);
-  const events = useAsync(() => api.events(run.id), [run.id, run.state, run.cleanup], {
-    poll: active,
-    pollMs: 4000,
-  });
+  const events = useAsync(
+    () => api.events(run.id),
+    [run.id, run.state, run.cleanup, run.recordSync],
+    {
+      poll: active || run.cleanup === "pending" || run.recordSync === "pending",
+      pollMs: 4000,
+    },
+  );
   return (
     <div className="page-pad">
       <Outcome run={run} />
@@ -314,8 +318,21 @@ function Lifecycle({ run, events, now }: { run: Run; events: RunEvent[]; now: nu
             label="lease released"
           />
           <Check
-            ok={run.state !== "lost" && !isActive(run.state) && run.cleanup !== "pending"}
-            label={run.state === "lost" ? "logs may be incomplete" : "logs collected"}
+            ok={
+              run.state !== "lost" &&
+              !isActive(run.state) &&
+              run.cleanup !== "pending" &&
+              (!run.remote || run.recordSync === "complete")
+            }
+            label={
+              run.state === "lost"
+                ? "logs may be incomplete"
+                : run.recordSync === "pending"
+                  ? "logs syncing"
+                  : run.remote && run.recordSync !== "complete"
+                    ? "logs available"
+                    : "logs collected"
+            }
           />
         </div>
       </div>
@@ -625,10 +642,14 @@ function MetricsSummary({
 
 function LogPeek({ run, onTab }: { run: Run; onTab: (t: string) => void }) {
   const active = isActive(run.state);
-  const tail = useAsync(() => api.logs(run.id, -16 * 1024, 16 * 1024), [run.id, run.state], {
-    poll: active,
-    pollMs: 2000,
-  });
+  const tail = useAsync(
+    () => api.logs(run.id, -16 * 1024, 16 * 1024),
+    [run.id, run.state, run.cleanup, run.recordSync],
+    {
+      poll: active || run.cleanup === "pending" || run.recordSync === "pending",
+      pollMs: 2000,
+    },
+  );
   const lines = toLines(tail.data?.text ?? "").slice(-25);
   return (
     <section className="card">
