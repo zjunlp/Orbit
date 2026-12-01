@@ -45,7 +45,10 @@ const freshDraft = {
   initialStepTimeoutMin: 10,
   network: true,
 };
-type Draft = typeof freshDraft;
+type Draft = typeof freshDraft & {
+  gpuAllocation?: "exclusive" | "shared";
+  gpuReservationGB?: number;
+};
 
 export function warmSpec(draft: Draft): RunSpecInput {
   return {
@@ -54,7 +57,14 @@ export function warmSpec(draft: Draft): RunSpecInput {
     ...(draft.project.trim() ? { project: draft.project.trim() } : {}),
     ...(draft.auth ? { auth: draft.auth } : {}),
     command: ["/bin/sh", "-c", draft.command],
-    resources: { cpus: draft.cpus, memGB: draft.memGB, gpus: draft.gpus },
+    resources: {
+      cpus: draft.cpus,
+      memGB: draft.memGB,
+      gpus: draft.gpus,
+      ...(draft.gpus > 0 && draft.gpuAllocation === "shared"
+        ? { gpuReservationGB: draft.gpuReservationGB ?? 4 }
+        : {}),
+    },
     network: draft.network,
     timeoutMin: draft.timeoutMin,
     warm: {
@@ -308,7 +318,7 @@ function CreateEnvironment({
   onStart: (spec: RunSpecInput, check: (details: string[]) => void) => Promise<void>;
   blocked: boolean;
 }) {
-  const [draft, setDraft] = useDraft("orbit:warm:create", freshDraft);
+  const [draft, setDraft] = useDraft<Draft>("orbit:warm:create", freshDraft);
   const profiles = useAsync(() => api.authProfiles(), []);
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
@@ -475,6 +485,33 @@ function CreateEnvironment({
               step={1}
               onChange={(value) => update("gpus", value)}
             />
+            {draft.gpus > 0 && (
+              <>
+                <label className="preparation-field">
+                  GPU allocation
+                  <select
+                    className="input"
+                    aria-label="GPU allocation"
+                    value={draft.gpuAllocation ?? "exclusive"}
+                    onChange={(event) =>
+                      update("gpuAllocation", event.target.value as "exclusive" | "shared")
+                    }
+                  >
+                    <option value="exclusive">Exclusive GPU</option>
+                    <option value="shared">Share available GPU memory</option>
+                  </select>
+                </label>
+                {draft.gpuAllocation === "shared" && (
+                  <NumberField
+                    label="Peak GPU memory per card (GiB)"
+                    value={draft.gpuReservationGB ?? 4}
+                    min={0.1}
+                    max={1024}
+                    onChange={(value) => update("gpuReservationGB", value)}
+                  />
+                )}
+              </>
+            )}
             <label className="warm-network-option">
               <input
                 type="checkbox"
@@ -485,6 +522,13 @@ function CreateEnvironment({
             </label>
           </div>
         </details>
+        {draft.gpus > 0 && draft.gpuAllocation === "shared" && (
+          <p className="muted">
+            Shared placement reserves the declared peak per card, including while idle. Other
+            workloads can use the same GPU. This is a scheduling reservation, not an enforced GPU
+            memory limit.
+          </p>
+        )}
         <p className="muted">
           Resources remain reserved while idle. The image must provide a POSIX shell, timeout and
           setsid. Development state stays in this container; benchmark scores require independent

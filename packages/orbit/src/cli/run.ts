@@ -23,6 +23,7 @@ export interface RunOpts {
   dockerfile?: string;
   gpus: number;
   gpuMem?: number;
+  gpuReserve?: number;
   gpuIds?: string;
   cpus: number;
   mem: number;
@@ -70,7 +71,12 @@ export function addRunOptions(cmd: Command): Command {
     .option("--image <image>", "docker image")
     .option("--dockerfile <path>", "build the image from this Dockerfile (context: its directory)")
     .option("--gpus <n>", "number of GPUs", num, 0)
-    .option("--gpu-mem <GB>", "minimum memory per GPU", num)
+    .option("--gpu-mem <GB>", "minimum physical memory per GPU", num)
+    .option(
+      "--gpu-reserve <GiB>",
+      "share GPUs with this peak memory reservation per card (not a hard limit)",
+      num,
+    )
     .option("--gpu-ids <ids>", "pin GPUs (comma-separated UUIDs or indexes)")
     .option("--cpus <n>", "CPU limit", num, 4)
     .option("--mem <GB>", "memory limit in GB", num, 16)
@@ -215,6 +221,7 @@ export async function buildSpec(
       // Pinned GPUs without a count: one per pinned id.
       gpus: o.gpus || (gpuIds?.length ?? 0),
       gpuMemGB: o.gpuMem,
+      gpuReservationGB: o.gpuReserve,
       gpuIds,
       cpus: o.cpus,
       memGB: o.mem,

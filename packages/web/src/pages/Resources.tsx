@@ -138,8 +138,9 @@ function NodeDetail({
   byId: Map<string, Run>;
 }) {
   const active = leases.filter((l) => l.state === "active");
-  const owner = new Map<string, Lease>();
-  for (const l of active) for (const g of l.gpuIds) owner.set(g, l);
+  const owner = new Map<string, Lease[]>();
+  for (const lease of active)
+    for (const uuid of lease.gpuIds) owner.set(uuid, [...(owner.get(uuid) ?? []), lease]);
   const leaseColor = new Map(active.map((l, i) => [l.id, PALETTE[i % PALETTE.length] as string]));
   const leasedCpus = active.reduce((a, l) => a + l.cpus, 0);
   const leasedMem = active.reduce((a, l) => a + l.memGB, 0);
@@ -151,8 +152,12 @@ function NodeDetail({
       <div className="stats">
         <Stat
           v={`${freeGpus} / ${res.gpus.length}`}
-          l={`GPUs free${external ? ` · ${external} busy outside Orbit` : ""}`}
+          l={`GPUs exclusive-free${external ? ` · ${external} externally occupied` : ""}`}
           frac={res.gpus.length ? 1 - freeGpus / res.gpus.length : 0}
+        />
+        <Stat
+          v={`${res.gpus.filter((gpu) => (gpu.scheduling?.freeMiB ?? 0) > 0).length} / ${res.gpus.length}`}
+          l="GPUs with shared memory capacity"
         />
         <Stat
           v={`${leasedCpus} / ${res.cpu.count}`}
@@ -188,9 +193,8 @@ function NodeDetail({
               <GpuTile
                 key={g.uuid}
                 g={g}
-                lease={owner.get(g.uuid)}
-                run={byId.get(owner.get(g.uuid)?.runId ?? "")}
-                color={leaseColor.get(owner.get(g.uuid)?.id ?? "")}
+                leases={owner.get(g.uuid) ?? []}
+                color={leaseColor.get(owner.get(g.uuid)?.[0]?.id ?? "")}
                 byId={byId}
               />
             ))}
@@ -203,55 +207,62 @@ function NodeDetail({
         {!res.devices?.length ? (
           <div className="card-b faint">No device capabilities reported.</div>
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Class</th>
-                <th>Available</th>
-                <th>Held by</th>
-                <th>Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {res.devices.map((device) => {
-                const held = active.flatMap((lease) =>
-                  lease.roles.flatMap((role) =>
-                    (role.devices ?? [])
-                      .filter((d) => d.class === device.class)
-                      .map((d) => ({ lease, role: role.role, count: d.count, paths: d.paths })),
-                  ),
-                );
-                const used = held.reduce((n, d) => n + d.count, 0);
-                const free = device.exclusive && used ? 0 : Math.max(0, device.count - used);
-                return (
-                  <tr key={device.class}>
-                    <td className="mono">
-                      {device.class}
-                      {device.exclusive && <span className="faint"> · exclusive</span>}
-                    </td>
-                    <td className="num">
-                      {free} / {device.count}
-                    </td>
-                    <td>
-                      {held.length ? (
-                        held.map((d) => (
-                          <div key={`${d.lease.id}-${d.role}`} title={d.paths.join(", ")}>
-                            <RunCell id={d.lease.runId} run={byId.get(d.lease.runId)} />
-                            <span className="faint mono">
-                              {d.role} · {d.count} leased
-                            </span>
-                          </div>
-                        ))
-                      ) : (
-                        <span className="faint">—</span>
-                      )}
-                    </td>
-                    <td className="muted">{device.detail ?? device.paths.join(", ")}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <section
+            className="resource-table-scroll"
+            aria-label="Resource allocation table"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll wide tables inside this region.
+            tabIndex={0}
+          >
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Class</th>
+                  <th>Available</th>
+                  <th>Held by</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {res.devices.map((device) => {
+                  const held = active.flatMap((lease) =>
+                    lease.roles.flatMap((role) =>
+                      (role.devices ?? [])
+                        .filter((d) => d.class === device.class)
+                        .map((d) => ({ lease, role: role.role, count: d.count, paths: d.paths })),
+                    ),
+                  );
+                  const used = held.reduce((n, d) => n + d.count, 0);
+                  const free = device.exclusive && used ? 0 : Math.max(0, device.count - used);
+                  return (
+                    <tr key={device.class}>
+                      <td className="mono">
+                        {device.class}
+                        {device.exclusive && <span className="faint"> · exclusive</span>}
+                      </td>
+                      <td className="num">
+                        {free} / {device.count}
+                      </td>
+                      <td>
+                        {held.length ? (
+                          held.map((d) => (
+                            <div key={`${d.lease.id}-${d.role}`} title={d.paths.join(", ")}>
+                              <RunCell id={d.lease.runId} run={byId.get(d.lease.runId)} />
+                              <span className="faint mono">
+                                {d.role} · {d.count} leased
+                              </span>
+                            </div>
+                          ))
+                        ) : (
+                          <span className="faint">—</span>
+                        )}
+                      </td>
+                      <td className="muted">{device.detail ?? device.paths.join(", ")}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </section>
         )}
       </section>
 
@@ -262,42 +273,51 @@ function NodeDetail({
         {active.length === 0 ? (
           <div className="card-b faint">No active leases.</div>
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Run</th>
-                <th>GPUs</th>
-                <th>Devices</th>
-                <th className="r">CPUs</th>
-                <th className="r">Memory</th>
-                <th className="r">Held for</th>
-              </tr>
-            </thead>
-            <tbody>
-              {active.map((l) => (
-                <tr key={l.id}>
-                  <td>
-                    <RunCell id={l.runId} run={byId.get(l.runId)} color={leaseColor.get(l.id)} />
-                  </td>
-                  <td className="mono">
-                    {l.gpuIds
-                      .map((u) => `#${res.gpus.find((g) => g.uuid === u)?.index ?? "?"}`)
-                      .join(" ") || "—"}
-                  </td>
-                  <td className="mono">
-                    {l.roles
-                      .flatMap((r) =>
-                        (r.devices ?? []).map((d) => `${r.role}: ${d.count} ${d.class}`),
-                      )
-                      .join(", ") || "—"}
-                  </td>
-                  <td className="r num">{l.cpus}</td>
-                  <td className="r num">{l.memGB} GB</td>
-                  <td className="r num muted">{duration(Date.now() - Date.parse(l.createdAt))}</td>
+          <section
+            className="resource-table-scroll"
+            aria-label="Resource allocation table"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll wide tables inside this region.
+            tabIndex={0}
+          >
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Run</th>
+                  <th>GPUs</th>
+                  <th>Devices</th>
+                  <th className="r">CPUs</th>
+                  <th className="r">Memory</th>
+                  <th className="r">Held for</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {active.map((l) => (
+                  <tr key={l.id}>
+                    <td>
+                      <RunCell id={l.runId} run={byId.get(l.runId)} color={leaseColor.get(l.id)} />
+                    </td>
+                    <td className="mono">
+                      {l.gpuIds
+                        .map((u) => `#${res.gpus.find((g) => g.uuid === u)?.index ?? "?"}`)
+                        .join(" ") || "—"}
+                    </td>
+                    <td className="mono">
+                      {l.roles
+                        .flatMap((r) =>
+                          (r.devices ?? []).map((d) => `${r.role}: ${d.count} ${d.class}`),
+                        )
+                        .join(", ") || "—"}
+                    </td>
+                    <td className="r num">{l.cpus}</td>
+                    <td className="r num">{l.memGB} GB</td>
+                    <td className="r num muted">
+                      {duration(Date.now() - Date.parse(l.createdAt))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
         )}
       </section>
     </>
@@ -426,7 +446,7 @@ function QueueTable({
               </td>
               <td className="mono muted">
                 {rq
-                  ? `${rq.gpus} GPU${rq.gpuMemGB ? ` ≥${rq.gpuMemGB}G` : ""} · ${rq.cpus} CPU · ${rq.memGB} GB${devices ? ` · ${devices}` : ""}`
+                  ? `${rq.gpus} GPU${rq.gpuMemGB ? ` ≥${rq.gpuMemGB}G` : ""}${rq.gpuReservationGB ? ` · ${rq.gpuReservationGB} GiB shared/card` : ""} · ${rq.cpus} CPU · ${rq.memGB} GB${devices ? ` · ${devices}` : ""}`
                   : "—"}
               </td>
               <td>{q.reason ?? "—"}</td>
@@ -646,22 +666,28 @@ function GpuProcessRow({ p, run, now }: { p: GpuProcess; run?: Run; now: number 
 
 function GpuTile({
   g,
-  lease,
-  run,
+  leases,
   color,
   byId,
 }: {
   g: Gpu;
-  lease?: Lease;
-  run?: Run;
+  leases: Lease[];
   color?: string;
   /** Runs of this node, to link the processes that belong to one. */
   byId: Map<string, Run>;
 }) {
   const now = Date.now();
-  const external = !lease && !g.available;
-  const status = lease ? "leased" : external ? "busy (external)" : "free";
-  const c = lease ? color : external ? "var(--st-cancelled)" : "var(--st-succeeded)";
+  const external = !leases.length && !g.available;
+  const capacity = g.scheduling;
+  const shared = Boolean(leases.length && capacity?.shared.length && !capacity.exclusive.length);
+  const status = leases.length
+    ? shared
+      ? "shared"
+      : "exclusive"
+    : external
+      ? "external use"
+      : "free";
+  const c = leases.length ? color : external ? "var(--st-cancelled)" : "var(--st-succeeded)";
   return (
     <div className="gpu" style={{ "--c": c } as React.CSSProperties}>
       <div className="row" style={{ gap: 10 }}>
@@ -712,8 +738,22 @@ function GpuTile({
         </div>
       </div>
       <div style={{ fontSize: 12, minHeight: 18 }}>
-        {lease ? (
-          <RunCell id={lease.runId} run={run} />
+        {leases.length ? (
+          <div className="col gpu-lease-holders" style={{ gap: 6 }}>
+            {leases.map((lease) => {
+              const reservation = capacity?.shared.find((item) => item.runId === lease.runId);
+              return (
+                <div key={lease.id}>
+                  <RunCell id={lease.runId} run={byId.get(lease.runId)} />
+                  <span className="faint">
+                    {reservation
+                      ? ` · ${gib(reservation.reservedMiB)} GiB reserved`
+                      : " · exclusive"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
         ) : external ? (
           <span className="faint">
             used by a process Orbit does not own ({gib(g.externalMemMiB)} GiB)
@@ -722,6 +762,30 @@ function GpuTile({
           <span className="faint">available</span>
         )}
       </div>
+      {capacity && (
+        <div className="col" style={{ gap: 4, fontSize: 12 }}>
+          <div
+            className="row"
+            style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+          >
+            <span>Shared memory capacity</span>
+            <strong>
+              {g.memoryReliable
+                ? `${(Math.floor(capacity.freeMiB / 102.4) / 10).toFixed(1)} GiB schedulable`
+                : "Measurement unavailable"}
+            </strong>
+          </div>
+          <span className="faint">
+            {gib(capacity.reservedMiB)} GiB reserved · {gib(capacity.headroomMiB)} GiB headroom
+          </span>
+          {capacity.exclusive.length > 0 && (
+            <span className="faint">An exclusive lease prevents shared placement.</span>
+          )}
+          <span className="faint">
+            Reservations guide scheduling; they do not enforce a GPU memory limit.
+          </span>
+        </div>
+      )}
       {g.processes.length > 0 && (
         <div className="col gpuprocs">
           {g.processes.map((p) => (

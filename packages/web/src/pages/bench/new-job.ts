@@ -444,6 +444,7 @@ function resourceValues(resources?: ResourceOverride): Record<string, string> {
     ["memGB", "Memory", " GB"],
     ["gpus", "GPU count", ""],
     ["gpuMemGB", "GPU memory", " GB"],
+    ["gpuReservationGB", "Shared GPU reservation", " GiB per card"],
     ["timeoutMin", "Timeout", " min"],
   ] as const;
   return Object.fromEntries(
@@ -457,7 +458,14 @@ function resourceValues(resources?: ResourceOverride): Record<string, string> {
 export function policyResourceValues(
   service: Pick<
     ServiceSpec,
-    "cpus" | "memGB" | "gpus" | "gpuMemGB" | "gpuModels" | "gpuFeatures" | "gpusOf"
+    | "cpus"
+    | "memGB"
+    | "gpus"
+    | "gpuMemGB"
+    | "gpuReservationGB"
+    | "gpuModels"
+    | "gpuFeatures"
+    | "gpusOf"
   >,
 ): Record<string, string> {
   return {

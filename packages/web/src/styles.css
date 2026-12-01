@@ -1791,6 +1791,12 @@ mark.cur {
 }
 
 /* ---- resources ---- */
+.resource-table-scroll {
+  max-width: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
 .gpus {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
@@ -1816,11 +1822,17 @@ mark.cur {
   border-top: 1px solid var(--border);
 }
 .gpuproc {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
   min-width: 0;
+}
+.gpuproc .row {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.gpuproc .mono {
+  overflow-wrap: anywhere;
 }
 .stat {
   display: flex;

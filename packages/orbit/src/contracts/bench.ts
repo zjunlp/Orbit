@@ -838,6 +838,7 @@ export const TaskResources = z.strictObject({
   memGB: z.number().positive().optional(),
   gpus: z.number().int().min(0).optional(),
   gpuMemGB: z.number().positive().optional(),
+  gpuReservationGB: z.number().positive().optional(),
   timeoutMin: z.number().positive().optional(),
   evidence: z.string().optional(),
   confidence: z.string().optional(),
@@ -863,6 +864,7 @@ export const ResourceOverride = TaskResources.pick({
   memGB: true,
   gpus: true,
   gpuMemGB: true,
+  gpuReservationGB: true,
   timeoutMin: true,
 });
 export type ResourceOverride = z.infer<typeof ResourceOverride>;

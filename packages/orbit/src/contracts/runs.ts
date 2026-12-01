@@ -160,6 +160,8 @@ export const ServiceSpec = z
     gpus: z.number().int().min(0).optional(),
     /** Per-GPU budget; with gpusOf it is added to the owner's budget. */
     gpuMemGB: z.number().positive().optional(),
+    /** Shared per-card peak reservation; with gpusOf, added to that owner. */
+    gpuReservationGB: z.number().positive().optional(),
     /** Acceptable GPU models of this service's role, any of them (see `ResourceRequest.gpuModels`). */
     gpuModels: z.array(z.string().trim().min(1).max(40)).max(16).optional(),
     /**
@@ -257,6 +259,7 @@ export interface RoleRequest {
   role: string;
   gpus: number;
   gpuMemGB?: number;
+  gpuReservationGB?: number;
   gpuIds?: string[];
   devices?: DeviceRequest[];
   gpuFeatures?: string[];
@@ -556,6 +559,32 @@ export const RunSpec = z
     },
   )
   .superRefine((s, ctx) => {
+    if (s.resources.gpuReservationGB && s.resources.gpus === 0)
+      ctx.addIssue({
+        code: "custom",
+        path: ["resources", "gpuReservationGB"],
+        message: "gpuReservationGB requires at least one GPU",
+      });
+    for (const service of s.services) {
+      if (service.gpuReservationGB && !service.gpusOf && (!service.role || !service.gpus))
+        ctx.addIssue({
+          code: "custom",
+          path: ["services"],
+          message: "A service GPU reservation requires its own GPU role or gpusOf",
+        });
+      if (service.gpusOf) {
+        const ownerReservation =
+          service.gpusOf === "main"
+            ? s.resources.gpuReservationGB
+            : s.services.find((item) => item.role === service.gpusOf)?.gpuReservationGB;
+        if (ownerReservation && !service.gpuReservationGB)
+          ctx.addIssue({
+            code: "custom",
+            path: ["services"],
+            message: `Shared GPU owner ${service.gpusOf} requires an explicit gpuReservationGB for service ${service.name}`,
+          });
+      }
+    }
     if (s.agentBundleDigest && (!s.agentBundle || !s.auth))
       ctx.addIssue({
         code: "custom",
@@ -743,6 +772,7 @@ export function roleRequests(
       devices: s.devices?.length ? s.devices : s.resources.devices,
       gpus: s.resources.gpus,
       ...(s.resources.gpuMemGB ? { gpuMemGB: s.resources.gpuMemGB } : {}),
+      ...(s.resources.gpuReservationGB ? { gpuReservationGB: s.resources.gpuReservationGB } : {}),
       ...(s.resources.gpuIds ? { gpuIds: s.resources.gpuIds } : {}),
       ...(s.resources.gpuModels?.length ? { gpuModels: s.resources.gpuModels } : {}),
       cpus:
@@ -759,15 +789,18 @@ export function roleRequests(
         devices: x.devices,
         gpus: x.gpus ?? 0,
         ...(x.gpuMemGB ? { gpuMemGB: x.gpuMemGB } : {}),
+        ...(x.gpuReservationGB ? { gpuReservationGB: x.gpuReservationGB } : {}),
         ...(x.gpuFeatures ? { gpuFeatures: x.gpuFeatures } : {}),
         ...(x.gpuModels?.length ? { gpuModels: x.gpuModels } : {}),
         cpus: x.cpus ?? 1,
         memGB: x.memGB ?? 1,
       });
   for (const service of s.services) {
-    if (!service.gpusOf || !service.gpuMemGB) continue;
+    if (!service.gpusOf) continue;
     const owner = roles.find((role) => role.role === service.gpusOf);
-    if (owner) owner.gpuMemGB = (owner.gpuMemGB ?? 0) + service.gpuMemGB;
+    if (owner && service.gpuMemGB) owner.gpuMemGB = (owner.gpuMemGB ?? 0) + service.gpuMemGB;
+    if (owner?.gpuReservationGB && service.gpuReservationGB)
+      owner.gpuReservationGB += service.gpuReservationGB;
   }
   return roles;
 }

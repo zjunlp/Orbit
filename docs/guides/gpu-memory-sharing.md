@@ -1,0 +1,54 @@
+# Share GPUs by declared memory demand
+
+A card with existing memory use can still run an experiment when its remaining memory is enough.
+Declare the expected peak per card to use shared scheduling:
+
+```sh
+orbit run --image YOUR_LOCAL_IMAGE --gpus 1 --gpu-reserve 8 --cpus 2 --mem 8 -- python evaluate.py
+orbit run --image YOUR_LOCAL_IMAGE --gpus 2 --gpu-reserve 8 --gpu-mem 24 -- python distributed.py
+orbit resources
+```
+
+`--gpu-reserve` is in GiB per card; two GPUs reserve that amount on each distinct card. Estimate
+weights, activations, temporary buffers and CUDA context use, with room above measured peaks.
+`--gpu-mem` remains a minimum physical card-size filter. With no reservation a request remains
+exclusive, including older saved requests and leases. Shared requests cannot use a card held by
+an exclusive lease; exclusive requests cannot use a card held by a shared lease.
+
+The allocator filters by physical capacity, model and pinning, then checks live memory use and
+active reservations. It keeps at least 1 GiB or 5% of the card as headroom. A lease's unobserved
+startup reservation remains charged; attributable usage is not charged twice. Usage exceeding a
+reservation is charged at its measured value. Unknown process owners remain conservatively charged.
+Fitting shared requests prefer the tightest remaining capacity to reduce fragmentation; all roles
+still receive their required distinct cards together.
+
+Reservations affect scheduling, not the CUDA allocator: the container can see its leased GPU and
+there is no driver-enforced per-process memory cap or compute share. External usage may grow after
+a probe. Configure application memory bounds where available. Orbit does not change MIG/MPS,
+preempt existing processes or alter unrelated workloads.
+
+In **Evolution → Environments → New environment → Resources and networking**, request GPUs and
+choose **Share available GPU memory**. Set **Peak GPU memory per card (GiB)**. Draft refresh and
+recoverable creation retain the same reservation; **Copy as CLI** includes it. Idle warm environments
+keep their reservation until confirmed cleanup releases their lease.
+
+**Resources** distinguishes cards free for exclusive requests from cards with remaining shared
+capacity. Each card lists every holder, its reservation, measured occupancy, schedulable memory
+and headroom. Values remain a recent measurement, not a promise that all future allocations fit.
+
+Benchmark resource files accept `gpuReservationGB` in defaults and task overrides:
+
+```json
+{"version":1,"default":{"gpus":1,"gpuReservationGB":8},"tasks":{}}
+```
+
+Manifest/native Run specs use `resources.gpuReservationGB`. A service's independent GPU role can
+also declare `gpuReservationGB`. For `gpusOf`, every consumer of a shared owner must declare its
+additional per-card reservation; Orbit sums these into the owner's lease. This does not add GPUs.
+New shared budgets participate in frozen evaluation conditions; historical exclusive condition
+shapes are preserved. Performance comparisons should retain their allocation conditions.
+
+An older worker without the sharing capability cannot accept shared requests. Missing or invalid
+memory telemetry prevents shared placement. Reservations coordinate runs within the existing
+single-daemon ledger; independently managed external work is observed through its actual memory
+use. This is not a cross-user reservation service.

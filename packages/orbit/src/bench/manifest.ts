@@ -55,6 +55,7 @@ const ManifestRun = z
       memGB: z.number().positive().optional(),
       gpus: z.number().int().min(0).optional(),
       gpuMemGB: z.number().positive().optional(),
+      gpuReservationGB: z.number().positive().optional(),
     }),
     network: z.boolean(),
     root: z.boolean(),

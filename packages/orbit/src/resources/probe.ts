@@ -20,12 +20,13 @@ interface RawGpu {
   name: string;
   memTotalMiB: number;
   memUsedMiB: number;
+  memoryReliable: boolean;
   utilPct: number | null;
 }
 
 function num(s: string | undefined): number | null {
   const n = Number(s?.trim());
-  return s === undefined || Number.isNaN(n) ? null : n;
+  return s === undefined || s.trim() === "" || !Number.isFinite(n) ? null : n;
 }
 
 /** Parse `nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu`. */
@@ -47,6 +48,8 @@ export function parseGpuCsv(csv: string): RawGpu[] {
         name: name ?? "",
         memTotalMiB: memTotal,
         memUsedMiB: num(used) ?? 0,
+        memoryReliable:
+          memTotal > 0 && num(used) !== null && Number(used) >= 0 && Number(used) <= memTotal,
         utilPct: num(util),
       };
     });
@@ -285,6 +288,7 @@ export async function probeNode(
   return {
     node: opts.node ?? hostname(),
     probedAt: new Date().toISOString(),
+    gpuSharingVersion: 1,
     gpus: filterGpus(gpu.gpus, opts.gpus ?? null),
     gpuError: gpu.error,
     devices,

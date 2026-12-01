@@ -327,8 +327,9 @@ function Condition({ title, condition }: { title: string; condition: TransferCon
             {condition.budgets.map((b) => (
               <li key={JSON.stringify(b)}>
                 {b.tasks} tasks · CPU {b.cpus ?? "?"} · memory {b.memGB ?? "?"} GB · GPU{" "}
-                {b.gpus ?? "?"} · GPU memory {b.gpuMemGB ?? "?"} GB · timeout {b.timeoutMin ?? "?"}{" "}
-                min
+                {b.gpus ?? "?"} · GPU memory {b.gpuMemGB ?? "?"} GB
+                {b.gpuReservationGB ? ` · shared reservation ${b.gpuReservationGB} GiB/card` : ""} ·
+                timeout {b.timeoutMin ?? "?"} min
               </li>
             ))}
           </ul>

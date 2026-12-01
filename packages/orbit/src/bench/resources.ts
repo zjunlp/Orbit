@@ -33,7 +33,7 @@ export function loadResources(file: string): BenchResources {
   return r.data;
 }
 
-const FIELDS = ["cpus", "memGB", "gpus", "gpuMemGB", "timeoutMin"] as const;
+const FIELDS = ["cpus", "memGB", "gpus", "gpuMemGB", "gpuReservationGB", "timeoutMin"] as const;
 
 /** The overrides for one task: its entry over `default`, without the human-only fields. */
 export function taskOverride(r: BenchResources, task: string): ResourceOverride {
@@ -188,10 +188,17 @@ export function usageRows(
   }
   return [...runs.keys()].sort().map((task) => {
     const s = requested.get(task) as Run["spec"];
-    const { cpus, memGB, gpus, gpuMemGB } = s.resources;
+    const { cpus, memGB, gpus, gpuMemGB, gpuReservationGB } = s.resources;
     const row = usageRow(
       task,
-      { cpus, memGB, gpus, ...(gpuMemGB ? { gpuMemGB } : {}), timeoutMin: s.timeoutMin },
+      {
+        cpus,
+        memGB,
+        gpus,
+        ...(gpuMemGB ? { gpuMemGB } : {}),
+        ...(gpuReservationGB ? { gpuReservationGB } : {}),
+        timeoutMin: s.timeoutMin,
+      },
       runs.get(task) ?? [],
       sharedRunIds,
     );

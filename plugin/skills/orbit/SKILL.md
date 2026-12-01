@@ -26,13 +26,15 @@ Pick the smallest request that fits; runs that cannot get resources **wait in th
 | Flag | How to estimate |
 | --- | --- |
 | `--gpus N` | 0 for CPU-only work. 1 unless the code actually uses multiple GPUs (DDP, `device_map`, tensor parallel). |
-| `--gpu-mem GB` | Minimum memory per GPU. Rough guide: fp16/bf16 inference ≈ 2 × params(B) GB + activations; full fine-tuning with Adam ≈ 16–20 × params(B) GB unless sharded/LoRA. |
+| `--gpu-reserve GiB` | Expected peak memory per card, with headroom; explicitly enables shared GPU scheduling. A card with existing use can fit when measured remaining capacity and all reservations allow it. This is not a driver memory cap. |
+| `--gpu-mem GB` | Minimum physical card size; alone this keeps exclusive allocation. Rough guide: fp16/bf16 inference ≈ 2 × params(B) GB + activations; full fine-tuning with Adam ≈ 16–20 × params(B) GB unless sharded/LoRA. |
 | `--cpus N` | Data loader workers + 1–2. Default 4. |
 | `--mem GB` | Host RAM: dataset held in memory + model loading peak (≈ weights size) + headroom. Default 16. |
 | `--timeout MIN` | Set one for anything that could hang. |
 
 Run `orbit resources` first to see free GPUs, their memory, active leases and the queue, on this
 machine and on any worker nodes. State the estimate and its reasoning briefly to the user.
+Use `--gpu-reserve` when you can estimate the per-card peak and shared compute is acceptable. Otherwise keep exclusive allocation. Web Resources shows all lease holders, reservations and schedulable memory; do not bypass a queued reservation.
 Every finished run records its measured peak memory, CPU and GPU memory (`usage` in `orbit show`):
 size the next run of the same job from it instead of guessing again. A run killed for memory says
 `out of memory` — raise `--mem` rather than changing the code.

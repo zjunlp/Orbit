@@ -7,6 +7,7 @@ import type {
   RoleAllocation,
 } from "../contracts/index.ts";
 import type { RoleRequest } from "../contracts/runs.ts";
+import { gpuCapacity, gpuHeadroomMiB } from "./gpu-capacity.ts";
 
 /** Keep this fraction of host memory out of leases for the OS and the daemon. */
 export const MEM_LEASABLE_FRACTION = 0.9;
@@ -47,6 +48,9 @@ export function infeasible(
         role.gpuModels?.length ? `of ${role.gpuModels.join(" / ")}` : "",
         models.length ? `matching ${models.join(" / ")}` : "",
         role.gpuMemGB ? `with at least ${role.gpuMemGB} GB` : "",
+        role.gpuReservationGB
+          ? `with capacity for a ${role.gpuReservationGB} GiB shared reservation plus headroom`
+          : "",
         role.gpuIds?.length ? `matching ${role.gpuIds.join(" / ")}` : "",
       ]
         .filter(Boolean)
@@ -80,8 +84,15 @@ export function infeasible(
  * Cards report a little less than their nominal size (an 80 GB H100 shows 81559 MiB), so a request
  * in nominal GB matches within 3%.
  */
-function gpuMemFits(g: { memTotalMiB: number }, req: Pick<ResourceRequest, "gpuMemGB">): boolean {
-  return !req.gpuMemGB || g.memTotalMiB >= req.gpuMemGB * 1024 * 0.97;
+function gpuMemFits(
+  g: { memTotalMiB: number },
+  req: Pick<ResourceRequest, "gpuMemGB" | "gpuReservationGB">,
+): boolean {
+  return (
+    (!req.gpuMemGB || g.memTotalMiB >= req.gpuMemGB * 1024 * 0.97) &&
+    (!req.gpuReservationGB ||
+      Math.ceil(req.gpuReservationGB * 1024) <= g.memTotalMiB - gpuHeadroomMiB(g.memTotalMiB))
+  );
 }
 
 function matchesId(g: { uuid: string; index: number }, ids: string[]): boolean {
@@ -114,11 +125,32 @@ export function allocate(req: ResourceRequest, r: NodeResources, leases: Lease[]
 
   const leased = new Set(leases.flatMap((l) => l.gpuIds));
   const free = r.gpus
-    .filter((g) => !leased.has(g.uuid) && g.available)
+    .filter((g) =>
+      req.gpuReservationGB
+        ? gpuCapacity(g, leases).freeMiB >= Math.ceil(req.gpuReservationGB * 1024)
+        : !leased.has(g.uuid) && g.available,
+    )
     .filter((g) => gpuMemFits(g, req))
     .filter((g) => !req.gpuIds?.length || matchesId(g, req.gpuIds))
-    .sort((a, b) => a.memUsedMiB - b.memUsedMiB || a.index - b.index);
+    .sort((a, b) =>
+      req.gpuReservationGB
+        ? gpuCapacity(a, leases).freeMiB - gpuCapacity(b, leases).freeMiB || a.index - b.index
+        : a.memUsedMiB - b.memUsedMiB || a.index - b.index,
+    );
   if (free.length < req.gpus) {
+    if (req.gpuReservationGB)
+      return {
+        ok: false,
+        reason: sharedGpuReason(
+          "main",
+          req.gpus,
+          req.gpuReservationGB,
+          r.gpus.filter(
+            (g) => gpuMemFits(g, req) && (!req.gpuIds?.length || matchesId(g, req.gpuIds)),
+          ),
+          leases,
+        ),
+      };
     const external = r.gpus.filter((g) => !leased.has(g.uuid) && !g.available).length;
     const why = external > 0 ? `, ${external} busy outside Orbit` : "";
     return { ok: false, reason: `waiting for GPUs (${free.length}/${req.gpus} free${why})` };
@@ -222,15 +254,47 @@ export function gpuCapabilityWarnings(roles: RoleRequest[]): string[] {
   });
 }
 
-function gpuCandidates(roles: RoleRequest[], cards: NodeResources["gpus"]): string[][] {
+function sharedGpuReason(
+  role: string,
+  needed: number,
+  reservation: number,
+  cards: NodeResources["gpus"],
+  leases: Lease[],
+): string {
+  const details = cards.map((g) => {
+    const capacity = gpuCapacity(g, leases);
+    return `gpu${g.index}: ${!g.memoryReliable ? "memory measurement unavailable" : capacity.exclusive.length ? "exclusive lease" : `${(capacity.freeMiB / 1024).toFixed(1)} GiB schedulable`}`;
+  });
+  return `waiting for GPU memory (role ${role}: ${needed} card(s) × ${reservation} GiB reserved${details.length ? `; ${details.join("; ")}` : "; no matching cards"})`;
+}
+
+function gpuCandidates(
+  roles: RoleRequest[],
+  cards: NodeResources["gpus"],
+  leases?: Lease[],
+): string[][] {
   return roles.map((role) => {
     const { models } = gpuFeatures(role);
+    const held = new Set(
+      (leases ?? []).filter((lease) => lease.state === "active").flatMap((lease) => lease.gpuIds),
+    );
     return cards
+      .filter(
+        (g) =>
+          !leases ||
+          (role.gpuReservationGB
+            ? gpuCapacity(g, leases).freeMiB >= Math.ceil(role.gpuReservationGB * 1024)
+            : !held.has(g.uuid) && g.available),
+      )
       .filter((g) => gpuMemFits(g, role))
       .filter((g) => !role.gpuIds?.length || matchesId(g, role.gpuIds))
       .filter((g) => models.every((name) => g.name.toLowerCase().includes(name)))
       .filter((g) => modelMatches(g.name, role.gpuModels))
-      .sort((a, b) => a.memUsedMiB - b.memUsedMiB || a.index - b.index)
+      .sort((a, b) =>
+        role.gpuReservationGB && leases
+          ? gpuCapacity(a, leases).freeMiB - gpuCapacity(b, leases).freeMiB || a.index - b.index
+          : a.memUsedMiB - b.memUsedMiB || a.index - b.index,
+      )
       .map((g) => g.uuid);
   });
 }
@@ -283,7 +347,7 @@ export type RoleAllocationResult =
   | { ok: false; reason: string };
 
 /**
- * Allocate all roles together, without sharing cards. Matching may move an earlier unrestricted
+ * Allocate all roles together on distinct cards within this run. Matching may move an earlier unrestricted
  * role to another card so it cannot strand a later role requiring a specific model or GPU ID.
  */
 export function allocateRoles(
@@ -292,6 +356,7 @@ export function allocateRoles(
   leases: Lease[],
 ): RoleAllocationResult {
   const total = roles.reduce((n, x) => n + x.gpus, 0);
+  const shared = roles.some((role) => role.gpuReservationGB);
   const warnings = gpuCapabilityWarnings(roles);
   const waiting = (reason: string): RoleAllocationResult => ({
     ok: false,
@@ -299,7 +364,7 @@ export function allocateRoles(
   });
   const whole = allocate(
     {
-      gpus: total,
+      gpus: shared ? 0 : total,
       cpus: roles.reduce((n, x) => n + x.cpus, 0),
       memGB: roles.reduce((n, x) => n + x.memGB, 0),
       devices: roles.flatMap((x) => x.devices ?? []),
@@ -314,14 +379,26 @@ export function allocateRoles(
   )
     return waiting(whole.reason);
 
-  const leased = new Set(leases.flatMap((l) => l.gpuIds));
-  const candidates = gpuCandidates(
-    roles,
-    r.gpus.filter((g) => !leased.has(g.uuid) && g.available),
-  );
+  const candidates = gpuCandidates(roles, r.gpus, leases);
   const shortage = (i: number, free: number) => {
     const role = roles[i] as RoleRequest;
     const { models } = gpuFeatures(role);
+    if (role.gpuReservationGB)
+      return waiting(
+        sharedGpuReason(
+          role.role,
+          role.gpus,
+          role.gpuReservationGB,
+          r.gpus.filter(
+            (g) =>
+              gpuMemFits(g, role) &&
+              (!role.gpuIds?.length || matchesId(g, role.gpuIds)) &&
+              models.every((name) => g.name.toLowerCase().includes(name)) &&
+              modelMatches(g.name, role.gpuModels),
+          ),
+          leases,
+        ),
+      );
     return waiting(
       `waiting for GPUs (role ${role.role}: ${models.length ? `needs ${models.join(", ")}, ` : ""}${role.gpuModels?.length ? `one of ${role.gpuModels.join(" / ")}, ` : ""}${free}/${role.gpus} matching cards free)`,
     );
@@ -345,6 +422,7 @@ export function allocateRoles(
       role: role.role,
       devices: devices.devices,
       gpuIds: match.gpuIds[i] ?? [],
+      ...(role.gpuReservationGB ? { gpuReservationGB: role.gpuReservationGB } : {}),
       cpus: role.cpus,
       memGB: role.memGB,
     });

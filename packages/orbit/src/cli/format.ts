@@ -142,17 +142,32 @@ function processLine(p: GpuProcess, now: number): string {
 }
 
 function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
-  const owner = new Map(leases.flatMap((x) => x.gpuIds.map((g) => [g, x.runId] as const)));
+  const owners = (uuid: string) =>
+    leases.filter((lease) => lease.state === "active" && lease.gpuIds.includes(uuid));
   const lines = [head];
   if (r.gpuError) lines.push(`gpus: unavailable (${r.gpuError})`);
   const now = Date.now();
   for (const g of r.gpus) {
-    const run = owner.get(g.uuid);
-    const state = run ? `run ${run}` : g.available ? "free" : "busy (external)";
+    const held = owners(g.uuid);
+    const state = held.length
+      ? `${held.length === 1 ? "run" : "runs"} ${held.map((lease) => lease.runId).join(", ")}`
+      : g.available
+        ? "free"
+        : "busy (external)";
     const util = g.utilPct === null ? "-" : `${g.utilPct}%`;
     lines.push(
       `  gpu${g.index} ${g.name}  ${g.memUsedMiB}/${g.memTotalMiB} MiB  util ${util.padStart(4)}  ${state}`,
     );
+    if (g.scheduling) {
+      const capacity = g.scheduling;
+      lines.push(
+        `      shared memory: ${(Math.floor(capacity.freeMiB / 102.4) / 10).toFixed(1)} GiB schedulable; ${(capacity.reservedMiB / 1024).toFixed(1)} GiB reserved; ${(capacity.headroomMiB / 1024).toFixed(1)} GiB headroom${!g.memoryReliable ? "; measurement unavailable" : ""}`,
+      );
+      for (const item of capacity.shared)
+        lines.push(
+          `      run ${item.runId} role ${item.role}: ${(item.reservedMiB / 1024).toFixed(1)} GiB reserved, ${(item.usedMiB / 1024).toFixed(1)} GiB attributed use`,
+        );
+    }
     for (const p of g.processes) lines.push(processLine(p, now));
   }
   for (const d of r.devices ?? []) {

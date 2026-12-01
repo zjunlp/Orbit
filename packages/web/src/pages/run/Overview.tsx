@@ -310,8 +310,11 @@ function Spec({ run }: { run: Run }) {
           <dd className="mono">{s.snapshot && s.project ? workdir : "image default"}</dd>
           <dt>Resources</dt>
           <dd>
-            {s.resources.gpus} GPU{s.resources.gpuMemGB ? ` (≥${s.resources.gpuMemGB} GB)` : ""} ·{" "}
-            {s.resources.cpus} CPU · {s.resources.memGB} GB RAM
+            {s.resources.gpus} GPU{s.resources.gpuMemGB ? ` (≥${s.resources.gpuMemGB} GB)` : ""}
+            {s.resources.gpuReservationGB
+              ? ` · ${s.resources.gpuReservationGB} GiB shared reservation/card`
+              : ""}{" "}
+            · {s.resources.cpus} CPU · {s.resources.memGB} GB RAM
             {run.lease?.gpuIds.length ? (
               <div className="mono faint" style={{ fontSize: 11 }}>
                 {run.lease.gpuIds.join(", ")}

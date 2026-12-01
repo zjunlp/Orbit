@@ -48,6 +48,11 @@ export function remoteBlocker(spec: RunSpec, node: RemoteNode): string | null {
   if (spec.resources.node && spec.resources.node !== node.name)
     return `pinned to ${spec.resources.node}`;
   if (!node.resources) return "not reachable yet";
+  if (
+    roleRequests(spec).some((role) => role.gpuReservationGB) &&
+    node.resources.gpuSharingVersion !== 1
+  )
+    return "shared GPU reservations require an updated worker";
   if (spec.backend === "process") return "process runs stay on the submitting node";
   if (spec.warm) return "warm environments stay on the submitting node";
   if (spec.checkpoint) return "checkpoint runs stay on the submitting node";

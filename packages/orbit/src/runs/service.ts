@@ -48,6 +48,7 @@ import { contentDigest } from "../lib/content-digest.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
 import { allocateRoles, hostProtection } from "../resources/allocate.ts";
+import { gpuCapacity } from "../resources/gpu-capacity.ts";
 import { resolveAgentRef } from "../sessions/index.ts";
 import { trajectoryTokens } from "../sessions/tokens.ts";
 import { redactTrajectory, trajectorySummary } from "../sessions/trajectory.ts";
@@ -341,11 +342,16 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   }
 
   async resources(force = false): Promise<NodeResources> {
-    if (!force && this.cached && Date.now() - this.cached.at < PROBE_TTL_MS)
-      return this.cached.value;
-    const value = await this.probeFn();
-    this.cached = { at: Date.now(), value };
-    return value;
+    if (force || !this.cached || Date.now() - this.cached.at >= PROBE_TTL_MS) {
+      const value = await this.probeFn();
+      this.cached = { at: Date.now(), value };
+    }
+    const value = this.cached.value;
+    const leases = this.store.activeLeases();
+    return {
+      ...value,
+      gpus: value.gpus.map((gpu) => ({ ...gpu, scheduling: gpuCapacity(gpu, leases) })),
+    };
   }
 
   get(id: string): Run | null {

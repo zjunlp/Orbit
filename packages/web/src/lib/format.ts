@@ -146,6 +146,7 @@ export function cliCommand(r: Run): string {
   const res = s.resources;
   if (res.gpus) a.push("--gpus", String(res.gpus));
   if (res.gpuMemGB) a.push("--gpu-mem", String(res.gpuMemGB));
+  if (res.gpuReservationGB) a.push("--gpu-reserve", String(res.gpuReservationGB));
   if (res.gpuIds?.length) a.push("--gpu-ids", res.gpuIds.join(","));
   a.push("--cpus", String(res.cpus), "--mem", String(res.memGB));
   for (const m of s.mounts) {

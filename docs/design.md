@@ -167,18 +167,27 @@ CLI 的运行/试跑/等待共用 `cli/run.ts`，表格与选项解析共用 for
 
 ## 4. 核心契约（R1 目标，字段以 `contracts/` 为准）
 
-**ResourceRequest**：`{ gpus, gpuMemGB?, gpuIds?, cpus, memGB, node? }`。Agent 按任务估算后提交；
+**ResourceRequest**：`{ gpus, gpuMemGB?, gpuReservationGB?, gpuIds?, cpus, memGB, node? }`。Agent 按任务估算后提交；
 没有可满足要求的节点时预检拒绝，符合条件的设备暂时被占用时排队。
 `gpuMemGB` 按每张卡总显存筛选。共享服务的显存预算由 `roleRequests` 加到 `gpusOf` 指定的拥有者，
 不增加 GPU 数量；拥有者和各独立角色分别检查容量、型号与指定卡，避免把主角色的门槛套到其他角色。
 预检与实际分配共用 GPU 筛选及联合匹配，确认独立角色能同时获得不同的卡；预检使用全部探测到的卡，
-实际分配排除忙碌与已租用的卡，区分硬件无法满足和暂时等待。
+实际分配区分硬件无法满足和暂时等待。未声明 gpuReservationGB 的请求与旧租约保持独占；
+显式 gpuReservationGB 是每卡共享峰值预留，按剩余实测容量和现有角色租约判定，仍分别获得不同卡。
+每卡保留 max(1 GiB, 5%) 余量。持有者计费为 max(预留, 可归属实测)，未归属的实测显存另外扣除，
+启动尚未体现在驱动中的预留不能释放；未知归属保守处理。共享候选按最紧凑可容纳容量排序后使用原联合匹配。
+`RoleAllocation.gpuReservationGB?` 随原租约持久化，没有该字段的角色/不完整旧角色仍阻止共享。
+共享 gpusOf 角色要求各消费者显式声明额外预算并累计；未声明消费者拒绝准入。
+NodeResources.gpuSharingVersion=1 表示支持该契约，旧 worker 不接收共享请求；Gpu.memoryReliable 缺失/false 禁止共享。
+Gpu.scheduling 是现有遥测与当前租约的只读容量投影，缓存只缓存遥测，读取时更新租约投影；不增加账本。
+CLI --gpu-reserve、manifest/benchmark 覆盖与 Web 使用同一字段；共享条件参与评测摘要，旧独占摘要形状不变。
+这是调度预留，不提供 CUDA 显存硬限额、算力份额或 MIG/MPS，外部用量仍可能在探测后增长。
 
 **Lease**：`{ id, runId, node, gpuIds, cpus, memGB, state: active|released }`。
 只有确认容器已清理才释放。
 
 **资源可用性**：可用 = 探测到的硬件 − Orbit 活动租约 − 外部占用。外部进程占用显存超过阈值
-（默认 1 GiB）的 GPU 视为不可用；外部进程退出后自动变为可用。CPU 的外部占用 = 实测使用中的 CPU
+（默认 1 GiB）的 GPU 不能供独占请求使用；显式共享请求按上述容量判定。外部进程退出后自动更新。CPU 的外部占用 = 实测使用中的 CPU
 （`/proc/stat`，上升立即生效、下降按 30 s 时间常数衰减）− 已创建满 60 s 的租约 − 噪声余量
 （5% 核数，至少 1 核）；刚创建的租约尚未体现在实测中，故不扣除（偏向排队）。内存同时受
 `MemAvailable` 约束。只影响准入，不抢占运行中的 Run。

@@ -100,3 +100,9 @@ describe("resource probe parsing", () => {
     expect(m).toEqual({ totalGB: 16, availableGB: 8 });
   });
 });
+
+it("keeps missing or invalid GPU memory measurements unusable for sharing", () => {
+  for (const used of ["[N/A]", "", "Infinity", "-1", "24577"])
+    expect(parseGpuCsv(`0, GPU-test, Synthetic, 24576, ${used}, 0`)[0]?.memoryReliable).toBe(false);
+  expect(parseGpuCsv("0, GPU-test, Synthetic, 24576, 4096, 0")[0]?.memoryReliable).toBe(true);
+});
