@@ -129,3 +129,21 @@ it("reads filtered transfer evidence with cancellation through the daemon API", 
   expect(init.signal).toBe(signal);
   expect(init.method ?? "GET").toBe("GET");
 });
+
+it("requests warm filtering before pagination and retains the cursor and false filter", async () => {
+  const cursor = { id: "warm/old", createdAt: "2026-10-15T00:00:00.000Z" };
+  const fetch = vi
+    .fn()
+    .mockImplementation(async () => new Response(JSON.stringify({ runs: [], next: cursor })));
+  vi.stubGlobal("fetch", fetch);
+  expect(await api.warmRuns(20, cursor)).toEqual({ runs: [], next: cursor });
+  const warm = new URL(fetch.mock.calls[0]?.[0], "http://orbit.test");
+  expect(warm.pathname).toBe("/api/v1/runs");
+  expect(warm.searchParams.get("warm")).toBe("true");
+  expect(warm.searchParams.get("limit")).toBe("20");
+  expect(JSON.parse(warm.searchParams.get("before") ?? "null")).toEqual(cursor);
+  await api.runsPage(20, undefined, { warm: false });
+  expect(new URL(fetch.mock.calls[1]?.[0], "http://orbit.test").searchParams.get("warm")).toBe(
+    "false",
+  );
+});

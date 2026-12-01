@@ -1,91 +1,21 @@
-import type { CurriculumView } from "@zjunlp/orbit/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import { fixture, parent } from "../../orbit/test/fixtures/gate.ts";
-import { CurriculumDetail, correctionInputs } from "../src/pages/Curricula.tsx";
+import { parent } from "../../orbit/test/fixtures/gate.ts";
+import {
+  CurriculumDetail,
+  CurriculumEditor,
+  clearSubmittedCurriculumDraft,
+  correctionInputs,
+  curriculumNextCommand,
+} from "../src/pages/Curricula.tsx";
+
+import { curriculumViewFixture as view } from "./fixtures/curriculum.ts";
 
 vi.mock("../src/lib/router.ts", () => ({
   useLocation: () => ({ query: new URLSearchParams() }),
   setQuery: vi.fn(),
   onLinkClick: vi.fn(),
 }));
-
-function view(): CurriculumView {
-  const f = fixture(4);
-  const snapshot = { job: f.target.a, report: f.target.ra, method: "candidate" };
-  const ref = { job: f.target.a.id, revision: 1, method: "candidate" };
-  const stage = {
-    id: "a",
-    template: ref,
-    admission: [ref],
-    policy: f.policy,
-    rounds: 1,
-    tokens: 10000,
-  };
-  return {
-    plan: {
-      id: "plan",
-      createdAt: "2026-11-20T00:00:00Z",
-      digest: "fixture",
-      initial: parent,
-      input: {
-        name: "Order comparison",
-        initial: ref,
-        stages: [stage, { ...stage, id: "b" }],
-        orders: [
-          { id: "ab", stages: ["a", "b"] },
-          { id: "ba", stages: ["b", "a"] },
-        ],
-        replicates: 1,
-        finals: [{ id: "final", baseline: ref }],
-        finalTokens: 10000,
-        editor: { model: "fixture", effort: "medium", tokens: 1000 },
-      },
-      stages: ["a", "b"].map((id) => ({
-        id,
-        evidence: snapshot,
-        admission: [{ set: "gate", evidence: snapshot }],
-      })),
-      finals: [{ id: "final", evidence: snapshot }],
-    },
-    evidence: [],
-    superseded: [],
-    next: [
-      {
-        order: "ab",
-        replicate: 1,
-        status: "stage",
-        parent,
-        stage: 0,
-        benchmark: "fixture",
-        template: snapshot,
-        policy: f.policy,
-        rounds: 1,
-        tokens: 10000,
-        reasons: [],
-        instructions: ["Continue from the accepted parent."],
-      },
-    ],
-    comparison: [
-      {
-        order: "ab",
-        replicate: 1,
-        dataset: "final",
-        benchmark: "fixture",
-        metric: "score",
-        endpoint: parent.revision,
-        status: "not_run",
-        baseline: null,
-        result: null,
-        diff: null,
-        pairedTasks: 0,
-        plannedTasks: 4,
-        evidence: null,
-      },
-    ],
-    notes: ["This is an observational comparison, not a causal order effect."],
-  };
-}
 
 it("keeps unexecuted stages and final cells explicitly unmeasured", () => {
   const html = renderToStaticMarkup(<CurriculumDetail view={view()} reload={() => {}} />);
@@ -159,4 +89,80 @@ it("uses canonical benchmark identity when repairing a stage registered under an
   expect(correction.benchmark).toBe("canonical-benchmark");
   expect(correction.template?.job.spec.benchmark).toBe("friendly-alias");
   expect(correction.policy).toEqual(stage.policy);
+});
+
+it("scopes the copyable host command to the chosen order and replicate", () => {
+  expect(curriculumNextCommand("plan", { order: "b-then-a", replicate: 3 })).toBe(
+    "orbit bench curriculum next plan --order b-then-a --replicate 3 --json",
+  );
+  const html = renderToStaticMarkup(<CurriculumDetail view={view()} reload={() => {}} />);
+  expect(html).toContain("orbit bench curriculum next plan --order ab --replicate 1 --json");
+  expect(html).toContain("Copy command");
+  expect(html).toContain("Frozen source reports");
+  expect(html).toMatch(/href="\/bench\/[^"]+\?report=1"/);
+  expect(html).toContain("starts no Runs");
+  expect(html).not.toContain('href="/bench/new');
+});
+
+it("distinguishes waiting on other orders from incomplete chain evidence", () => {
+  const data = view();
+  const chain = data.next[0];
+  if (!chain) throw new Error("fixture chain missing");
+  chain.status = "blocked";
+  chain.stage = null;
+  chain.reasons = ["Wait until every order has closed its training stages."];
+  const html = renderToStaticMarkup(<CurriculumDetail view={data} reload={() => {}} />);
+  expect(html).toContain("Waiting for other orders");
+  expect(html).toContain("before any final evaluation starts");
+  expect(html).not.toContain("Needs attention");
+  expect(html).not.toContain("Evaluate the accepted endpoint");
+});
+
+it("marks provisional scores and shared baselines without displaying an incomplete delta", () => {
+  const data = view();
+  const cell = data.comparison[0];
+  if (!cell) throw new Error("fixture final missing");
+  const stat = { tasks: 4, trials: 4, se: 1, mean: 123.45, ci: [1, 2] as [number, number] };
+  data.comparison = [
+    { ...cell, status: "incomplete", result: { ...stat, mean: 50 }, diff: stat },
+    { ...cell, order: "ba", status: "unchanged" },
+  ];
+  const html = renderToStaticMarkup(<CurriculumDetail view={data} reload={() => {}} />);
+  expect(html).toContain("Incomplete evidence");
+  expect(html).toContain("Provisional");
+  expect(html).toContain("Baseline reused");
+  expect(html).toContain("Shared baseline");
+  expect(html).not.toContain("123.45");
+});
+
+it("offers numbered setup navigation and an explicit reservation summary before freezing", () => {
+  const html = renderToStaticMarkup(
+    <CurriculumEditor options={{ reports: [], policies: [] }} onSaved={() => {}} />,
+  );
+  expect(html).toContain('aria-label="Comparison setup"');
+  expect(html).toContain('href="#curriculum-practice"');
+  expect(html).toContain("Maximum reserved tokens");
+  expect(html).toContain((1200000).toLocaleString());
+  expect(html).toContain("Editor usage belongs within the stage budget");
+  expect(html).toContain("daemon validates the full policy");
+});
+
+it("does not erase a newer comparison draft when an earlier freeze finishes", () => {
+  const prefix = "orbit.curriculum-draft.v1:";
+  const submitted = { name: "Earlier comparison", model: "fixture-editor" };
+  const values = new Map(
+    Object.entries(submitted).map(([key, value]) => [prefix + key, JSON.stringify(value)]),
+  );
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+  };
+  values.set(`${prefix}name`, JSON.stringify("Newer comparison"));
+  expect(clearSubmittedCurriculumDraft(submitted, storage)).toBe(false);
+  expect(values.get(`${prefix}model`)).toBe(JSON.stringify("fixture-editor"));
+  values.set(`${prefix}name`, JSON.stringify(submitted.name));
+  expect(clearSubmittedCurriculumDraft(submitted, storage)).toBe(true);
+  expect(values.size).toBe(0);
 });

@@ -64,6 +64,20 @@ export function readScenario(benchmark: { path: string; config: Record<string, s
   return { draft, digest, runtimePath };
 }
 
+export function registeredScenarioDraft(
+  bench: Pick<BenchService, "benchmark">,
+  name: string,
+): ScenarioPreview {
+  const benchmark = bench.benchmark(name);
+  if (benchmark.adapter !== "scenario")
+    throw new UserError("Choose a registered scenario benchmark");
+  try {
+    return previewScenario({ draft: readScenario(benchmark).draft });
+  } catch (error) {
+    throw new UserError(`Cannot reopen this frozen scenario: ${(error as Error).message}`);
+  }
+}
+
 export async function pinScenarioImage(image: string): Promise<string> {
   const result = await exec("docker", ["image", "inspect", "--format", "{{.Id}}", image]);
   const id = result.stdout.trim();

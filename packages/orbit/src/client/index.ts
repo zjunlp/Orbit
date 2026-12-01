@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { type DaemonInfo, readDaemonInfo } from "../config/daemon-info.ts";
 import type { OrbitPaths } from "../config/paths.ts";
-import type { RunCursor } from "../contracts/index.ts";
 import {
   AgentCatalog,
   AgentDefinition,
@@ -78,11 +77,11 @@ import {
   Run,
   RunDeletion,
   RunEvents,
+  type RunFilter,
   RunList,
   type RunResumeInput,
   RunSessions,
   type RunSpecInput,
-  type RunState,
   ScenarioCalibration,
   type ScenarioCalibrationRequest,
   ScenarioCreated,
@@ -135,6 +134,8 @@ export class OrbitClient {
     return schema.parse(body);
   }
 
+  scenarioDraft = (name: string) =>
+    this.call(ScenarioPreview, `/bench/scenarios/${enc(name)}/draft`);
   scenarioPreview = (body: ScenarioPreviewRequest) =>
     this.call(ScenarioPreview, "/bench/scenarios/preview", { method: "POST", body });
   scenarioCreate = (body: ScenarioCreateRequest) =>
@@ -162,30 +163,15 @@ export class OrbitClient {
   /** Pre-flight checks of a run without submitting it. */
   check = (spec: RunSpecInput) =>
     this.call(DoctorReport, "/runs/check", { method: "POST", body: spec, timeoutMs: 120_000 });
-  list = (
-    q: {
-      states?: RunState[];
-      group?: string;
-      folder?: string;
-      limit?: number;
-      before?: RunCursor;
-    } = {},
-  ) => this.listPage(q).then((r) => r.runs);
-  listPage = (
-    q: {
-      states?: RunState[];
-      group?: string;
-      folder?: string;
-      limit?: number;
-      before?: RunCursor;
-    } = {},
-  ) => {
+  list = (q: RunFilter = {}) => this.listPage(q).then((r) => r.runs);
+  listPage = (q: RunFilter = {}) => {
     const p = new URLSearchParams();
     if (q.states?.length) p.set("state", q.states.join(","));
     if (q.group) p.set("group", q.group);
     if (q.folder) p.set("folder", q.folder);
     if (q.limit) p.set("limit", String(q.limit));
     if (q.before) p.set("before", JSON.stringify(q.before));
+    if (q.warm !== undefined) p.set("warm", String(q.warm));
     return this.call(RunList, `/runs?${p}`);
   };
   get = (id: string) => this.call(Run, `/runs/${enc(id)}`);

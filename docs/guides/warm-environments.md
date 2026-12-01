@@ -16,6 +16,9 @@ outputs, cancel one command, close after the current command, or stop the whole 
 retain drafts in this browser tab when navigating away. The page displays the container ID, measured
 Docker startup duration, number of subsequent commands started in that same container, and active
 resource reservation. The reused-start count is not a measured estimate of total time saved.
+Search the loaded environments by name, image or Run ID, and use **Load earlier environments**
+to expand the history. Warm environments are filtered before pagination, so ordinary evaluation
+Runs do not hide them. Switching Evolution tabs retains the selected environment.
 
 ## CLI
 
@@ -30,6 +33,8 @@ orbit warm step RUN_ID --name candidate-a --request-id candidate-a \
 orbit warm step RUN_ID --name candidate-b --request-id candidate-b \
   --reset-workspace --timeout 10 --wait -- sh -c 'test ! -f candidate.txt'
 
+orbit ps --warm
+orbit ps --warm -a
 orbit warm show RUN_ID --json
 orbit warm logs RUN_ID candidate-b
 orbit warm cancel-step RUN_ID candidate-b
@@ -80,10 +85,12 @@ and standard file utilities. Agent auth and read-only data mounts are supported.
 checkpoints, external writable mounts, custom entrypoints, live project mounts, remote placement and
 mounts over `/proc`, `/sys`, `/dev`, `/workspace` or Orbit control paths are rejected.
 
-If the host's `codex` command is a shell wrapper that refers to host-only paths, point
-`ORBIT_CODEX_DIR` at the installed native Codex binary before starting the daemon. A wrapper that
-works on the host may not work when mounted into a container. This uses the existing harness override;
-it does not change global shell configuration.
+Codex discovery skips host-only shell wrappers and searches subsequent PATH entries and supported
+npm installations for the native binary. If automatic discovery cannot find a compatible installation,
+point `ORBIT_CODEX_DIR` at the installed native Codex binary before starting the daemon. Explicit
+script overrides are still accepted, but their interpreter and dependencies must exist in the image.
+Discovery diagnostics are available through the normal Agent checks; no shell configuration changes
+are required.
 
 The container starts once; starting a new environment still incurs Docker startup. Changing its
 image, resources, mount or network configuration requires a new environment. This feature does not

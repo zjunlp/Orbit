@@ -86,6 +86,14 @@ try {
   checks.push(
     "Warm environment creation, draft refresh and second command reuse the same real container",
   );
+  await page.locator('.evolution-sections a[data-workflow="scenarios"]').click();
+  await page.locator('.evolution-sections a[data-workflow="environments"]').click();
+  assert.equal(new URL(page.url()).searchParams.get("environment"), id);
+  await page.getByLabel("Command", { exact: true }).waitFor();
+  checks.push("Switching workflows retains the selected environment and its command draft");
+  await page.locator(".page").evaluate((element) => {
+    element.scrollTop = 0;
+  });
   await page.screenshot({ path: join(output, "environment.png"), fullPage: true });
   await page.getByRole("button", { name: "Close after current command" }).click();
   await waitUntil(async () => (await client.get(id)).cleanup === "done", "warm cleanup");
@@ -117,7 +125,7 @@ try {
   });
   await page.getByRole("button", { name: "Create frozen scenario", exact: true }).click();
   await creationObserved;
-  await page.locator('.evolution-sections a[href="/evolution?tab=environments"]').click();
+  await page.locator('.evolution-sections a[data-workflow="environments"]').click();
   releaseCreate();
   await waitUntil(
     async () =>
@@ -129,7 +137,7 @@ try {
     "creation receipt survives leaving the scenario view",
   );
   await page.unroute("**/api/v1/bench/scenarios");
-  await page.locator('.evolution-sections a[href="/evolution?tab=scenarios"]').click();
+  await page.locator('.evolution-sections a[data-workflow="scenarios"]').click();
   await page.getByRole("button", { name: "Register benchmark", exact: true }).click();
   checks.push(
     "Leaving the view while real scenario creation completes preserves its registration receipt",

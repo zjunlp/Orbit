@@ -1,4 +1,8 @@
-import type { ScenarioCalibration, ScenarioPreview } from "@zjunlp/orbit/contracts";
+import type {
+  ScenarioCalibration,
+  ScenarioCreated,
+  ScenarioPreview,
+} from "@zjunlp/orbit/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import {
@@ -6,7 +10,9 @@ import {
   ScenarioBuilder,
   ScenarioCalibrationPanel,
   ScenarioPreviewPanel,
+  ScenarioProgress,
   scenarioFormError,
+  scenarioVersionDraft,
 } from "../src/pages/bench/ScenarioBuilder.tsx";
 
 vi.mock("../src/lib/router.ts", () => ({ onLinkClick: vi.fn() }));
@@ -51,6 +57,8 @@ it("offers a practical generator without requiring JSON authoring", () => {
   expect(html).toContain("Preview tasks");
   expect(html).toContain("parent directory must exist");
   expect(html).toContain("Import Agent definition");
+  expect(html).toContain("Scenario progress");
+  expect(html).toContain('aria-current="step"');
   expect(scenarioFormError({ name: "practice", directory: "/tmp/new" })).toBeNull();
   expect(scenarioFormError({ name: "../bad", directory: "/tmp/new" })).not.toBeNull();
   expect(scenarioFormError({ name: "practice", directory: "relative" })).not.toBeNull();
@@ -77,8 +85,62 @@ it("previews tasks and explains what the solver and verifier receive", () => {
   } as unknown as ScenarioPreview;
   const html = renderToStaticMarkup(<ScenarioPreviewPanel preview={preview} />);
   expect(html).toContain("Use the latest revision");
-  expect(html).toContain("1 tasks");
+  expect(html).toContain("</strong> tasks");
   expect(html).toContain("independent verifier");
+});
+
+it("copies a frozen version into a new draft while retaining its parent and source references", () => {
+  const preview = {
+    draft: {
+      title: "Practice",
+      image: "sha256:image",
+      tasks: [],
+      provenance: { kind: "template", note: "Authored fixture", sources: ["source-fixture"] },
+    },
+  } as unknown as ScenarioPreview;
+  const parent = {
+    name: "practice-v2",
+    directory: "/tmp/practice",
+    digest: "parent-digest",
+  } as ScenarioCreated;
+  const form = scenarioVersionDraft(preview, parent, ["practice-v2", "practice-v3"]);
+  expect(form.name).toBe("practice-v4");
+  expect(form.directory).toBe("/tmp/practice-v4");
+  expect(form.mode).toBe("import");
+  expect(JSON.parse(form.json).provenance).toEqual({
+    kind: "authored",
+    note: "Authored fixture",
+    sources: ["source-fixture"],
+    parentDigest: "parent-digest",
+  });
+  expect(preview.draft.provenance.kind).toBe("template");
+  expect(preview.draft.provenance.parentDigest).toBeUndefined();
+});
+
+it("keeps calibration as the current step until sampled checks pass", () => {
+  const checking = renderToStaticMarkup(<ScenarioProgress step={2} />);
+  expect(checking).toMatch(/aria-current="step"[^>]*>.*?Register &amp; check/);
+  const ready = renderToStaticMarkup(<ScenarioProgress step={3} />);
+  expect(ready).toMatch(/aria-current="step"[^>]*>.*?Use scenario/);
+});
+
+it("keeps the imported JSON control label separate from its reference contents", () => {
+  vi.stubGlobal("sessionStorage", {
+    getItem: () =>
+      JSON.stringify({
+        form: { mode: "import", name: "practice", json: '{"title":"Existing version"}' },
+        created: null,
+        job: "",
+      }),
+  });
+  try {
+    const html = renderToStaticMarkup(<ScenarioBuilder />);
+    expect(html).toContain('<label for="scenario-json">Scenario JSON</label>');
+    expect(html).toContain('<textarea id="scenario-json"');
+    expect(html).toContain("Import JSON file");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("keeps incomplete checks pending and describes passed checks as sampled", () => {

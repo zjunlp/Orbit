@@ -1,0 +1,135 @@
+// Filesystem discovery fixtures; ELF headers are synthetic unless a test uses process.execPath.
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { AgentRegistry, locateCodex } from "../src/harness/registry.ts";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+function temp() {
+  const root = mkdtempSync(join(tmpdir(), "orbit-codex-discovery-"));
+  roots.push(root);
+  return root;
+}
+function file(path: string, content: string | Buffer, mode = 0o755) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content, { mode });
+  return path;
+}
+const elf = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+function info(env: NodeJS.ProcessEnv) {
+  const registry = new AgentRegistry("/nonexistent/orbit-codex-discovery.json", env);
+  const def = registry.get("codex");
+  if (!def) throw new Error("Codex definition is missing");
+  return registry.info(def);
+}
+
+it("skips an automatic shell wrapper and finds a later native PATH entry without executing the wrapper", async () => {
+  const root = temp();
+  const marker = join(root, "wrapper-executed");
+  file(join(root, "wrapped", "codex"), `#!/bin/sh\ntouch '${marker}'\nexit 9\n`);
+  const native = file(join(root, "native", "codex"), elf);
+  const env = { PATH: `${join(root, "wrapped")}:${join(root, "native")}` };
+  expect(locateCodex(env)?.hostBin).toBe(native);
+  expect(existsSync(marker)).toBe(false);
+  rmSync(native);
+  symlinkSync(process.execPath, native);
+  expect((await info(env)).available).toBe(true);
+  expect(existsSync(marker)).toBe(false);
+});
+
+it("reports a wrapper-only install without probing the script", async () => {
+  const root = temp();
+  const marker = join(root, "wrapper-executed");
+  file(join(root, "codex"), `#!/bin/sh\ntouch '${marker}'\necho codex-cli\n`);
+  const result = await info({ PATH: root });
+  expect(result.available).toBe(false);
+  expect(result.detail).toContain("script wrapper");
+  expect(result.detail).toContain("ORBIT_CODEX_DIR");
+  expect(existsSync(marker)).toBe(false);
+});
+
+it("discovers the supported npm platform vendor after a wrapper and accepts its explicit directory override", () => {
+  const root = temp();
+  file(join(root, "wrapped", "codex"), "#!/bin/sh\nexit 1\n");
+  const pkg = join(root, "npm", "lib", "node_modules", "@openai", "codex");
+  const script = file(
+    join(pkg, "bin", "codex.js"),
+    "#!/usr/bin/env node\nthrow new Error('do not execute');\n",
+  );
+  const bin = join(root, "npm", "bin");
+  mkdirSync(bin, { recursive: true });
+  symlinkSync(script, join(bin, "codex"));
+  const vendor = join(
+    pkg,
+    "node_modules",
+    "@openai",
+    "codex-linux-x64",
+    "vendor",
+    "x86_64-unknown-linux-musl",
+  );
+  const native = file(join(vendor, "bin", "codex"), elf);
+  file(
+    join(vendor, "codex-package.json"),
+    JSON.stringify({ entrypoint: "bin/codex", pathDir: "path" }),
+    0o644,
+  );
+  const expected = {
+    source: vendor,
+    hostBin: native,
+    pathDirs: ["/opt/orbit/codex/bin", "/opt/orbit/codex/path"],
+  };
+  expect(locateCodex({ PATH: `${join(root, "wrapped")}:${bin}` })).toMatchObject(expected);
+  expect(locateCodex({ PATH: "", ORBIT_CODEX_DIR: vendor })).toMatchObject(expected);
+  expect(locateCodex({ PATH: "", ORBIT_CODEX_DIR: script })).toMatchObject(expected);
+});
+
+it("keeps an explicit executable script override and describes the container dependency boundary", async () => {
+  const root = temp();
+  const script = file(join(root, "fixture-codex"), "#!/bin/sh\necho 'codex-cli fixture'\n");
+  file(join(root, "codex"), elf);
+  const env = { PATH: root, ORBIT_CODEX_DIR: script };
+  expect(locateCodex(env)?.source).toBe(script);
+  const result = await info(env);
+  expect(result).toMatchObject({ available: true, version: "codex-cli fixture" });
+  expect(result.detail).toContain("explicit script override");
+});
+
+it("fails closed on unreadable metadata, nonexecutable binaries and invalid explicit overrides", async () => {
+  const root = temp();
+  const native = file(join(root, "bin", "codex"), elf);
+  const meta = file(join(root, "codex-package.json"), "{broken", 0o644);
+  expect(locateCodex({ PATH: "", ORBIT_CODEX_DIR: root })).toBeNull();
+  writeFileSync(meta, JSON.stringify({ entrypoint: "bin/codex" }));
+  chmodSync(native, 0o644);
+  expect(locateCodex({ PATH: join(root, "bin") })).toBeNull();
+  const broken = await info({ PATH: "", ORBIT_CODEX_DIR: root });
+  expect(broken.available).toBe(false);
+  expect(broken.detail).toContain("not a usable executable");
+  expect(
+    (await info({ PATH: join(root, "bin"), ORBIT_CODEX_DIR: join(root, "missing") })).available,
+  ).toBe(false);
+  chmodSync(native, 0o755);
+  writeFileSync(meta, JSON.stringify({ entrypoint: "../outside" }));
+  expect(locateCodex({ PATH: "", ORBIT_CODEX_DIR: root })).toBeNull();
+});
+
+it("reports a failing explicit version probe as unavailable instead of an installed unknown version", async () => {
+  const root = temp();
+  const script = file(join(root, "fixture-codex"), "#!/bin/sh\nexit 7\n");
+  const result = await info({ PATH: "", ORBIT_CODEX_DIR: script });
+  expect(result.available).toBe(false);
+  expect(result.version).toBeNull();
+  expect(result.detail).toContain("failed --version (exit 7)");
+});

@@ -3,6 +3,7 @@ import {
   calibrateScenario,
   createScenario,
   previewScenario,
+  registeredScenarioDraft,
   scenarioCalibration,
 } from "../../bench/scenarios.ts";
 import type { AppDeps } from "../app.ts";
@@ -12,6 +13,10 @@ export function registerScenarioRoutes(api: Hono, deps: AppDeps): void {
   api.post("/bench/scenarios", async (c) =>
     c.json(await createScenario(deps.paths, await c.req.json()), 201),
   );
+  api.get("/bench/scenarios/:name/draft", (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(registeredScenarioDraft(deps.bench, c.req.param("name")));
+  });
   api.post("/bench/scenarios/:name/calibrate", async (c) =>
     c.json(await calibrateScenario(deps.bench, c.req.param("name"), await c.req.json()), 201),
   );

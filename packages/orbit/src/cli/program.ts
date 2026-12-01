@@ -216,6 +216,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .command("ps")
     .description("list runs (active by default)")
     .option("-a, --all", "include finished runs")
+    .option("--warm", "only reusable development environments")
     .option("-g, --group <group>", "only this group")
     .option("-f, --folder <path>", "only this folder and its subfolders")
     .option("-l, --limit <n>", "max runs", num, 50)
@@ -223,6 +224,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .action(
       async (o: {
         all?: boolean;
+        warm?: boolean;
         group?: string;
         folder?: string;
         limit: number;
@@ -232,6 +234,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
           o.all || o.group || o.folder ? undefined : (["queued", "starting", "running"] as const);
         const runs = await (await client()).list({
           states: states ? [...states] : undefined,
+          warm: o.warm,
           group: o.group,
           folder: o.folder,
           limit: o.limit,

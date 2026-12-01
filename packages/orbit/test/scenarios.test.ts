@@ -10,6 +10,7 @@ import {
   createScenario,
   previewScenario,
   readScenario,
+  registeredScenarioDraft,
   scenarioCalibration,
 } from "../src/bench/scenarios.ts";
 import { scenarioInput } from "../src/cli/scenarios.ts";
@@ -18,6 +19,7 @@ import {
   AdapterSpecResponse,
   AdapterTasksResponse,
   type BenchJobDetail,
+  Benchmark,
   BenchmarkInput,
   ScoreResult,
 } from "../src/contracts/index.ts";
@@ -382,5 +384,37 @@ it("does not label a calibration passed when controls pass incorrectly, are miss
   if (failedCleanup) failedCleanup.outcome.cleanup = "failed";
   expect(scenarioCalibration({ ...detail, trials } as unknown as BenchJobDetail).passed).toBe(
     false,
+  );
+});
+
+it("reopens only intact scenario registrations without changing the frozen source", async () => {
+  const created = await create();
+  const original = readFileSync(join(created.directory, "scenario.json"), "utf8");
+  const benchmark = { ...created.definition, name: created.name };
+  const bench = {
+    benchmark: () =>
+      Benchmark.parse({
+        ...benchmark,
+        createdAt: "2026-12-01T00:00:00Z",
+        updatedAt: "2026-12-01T00:00:00Z",
+      }),
+  };
+  const reopened = registeredScenarioDraft(bench, created.name);
+  expect(reopened.digest).toBe(created.digest);
+  expect(reopened.draft.image).toBe(image);
+  expect(reopened.draft.tasks[0]?.expected).toEqual(example().tasks[0]?.expected);
+  expect(readFileSync(join(created.directory, "scenario.json"), "utf8")).toBe(original);
+  expect(() =>
+    registeredScenarioDraft(
+      { benchmark: () => ({ ...bench.benchmark(), adapter: "manifest" }) },
+      created.name,
+    ),
+  ).toThrow("registered scenario");
+  writeFileSync(
+    join(created.directory, "scenario.json"),
+    original.replace("Join and reconcile", "Changed and reconcile"),
+  );
+  expect(() => registeredScenarioDraft(bench, created.name)).toThrow(
+    "Cannot reopen this frozen scenario",
   );
 });

@@ -82,6 +82,29 @@ export function scenarioFormError(form: Pick<Form, "name" | "directory">): strin
   return null;
 }
 
+export function scenarioVersionDraft(
+  source: ScenarioPreview,
+  parent: ScenarioCreated,
+  names: string[],
+): Form {
+  let version = 2;
+  const base = parent.name.replace(/-v\d+$/, "").slice(0, 57);
+  while (names.includes(`${base}-v${version}`)) version++;
+  const name = `${base}-v${version}`;
+  const draft: ScenarioDraft = {
+    ...source.draft,
+    provenance: { ...source.draft.provenance, kind: "authored", parentDigest: parent.digest },
+  };
+  return {
+    ...DEFAULT_FORM,
+    mode: "import",
+    name,
+    directory: `${parent.directory}-v${version}`,
+    image: source.draft.image,
+    json: JSON.stringify(draft, null, 2),
+  };
+}
+
 export function ScenarioBuilder() {
   const [initial] = useState(restored);
   const [form, setForm] = useState(initial.form);
@@ -141,7 +164,7 @@ export function ScenarioBuilder() {
   function update(change: Partial<Form>) {
     if (lock.current) return;
     setForm((value) => ({ ...value, ...change }));
-    setPreview(null);
+    if (Object.keys(change).some((key) => key !== "name" && key !== "directory")) setPreview(null);
     setCreated(null);
     setJob("");
     setError(null);
@@ -203,6 +226,10 @@ export function ScenarioBuilder() {
     await perform("Creating", async () => {
       const problem = scenarioFormError(form);
       if (problem) throw new Error(problem);
+      if (setups.data?.some((item) => item.name === form.name))
+        throw new Error(
+          "This benchmark name is already registered. Choose a new name before creating the package.",
+        );
       const result = await scenariosApi.create({
         name: form.name,
         directory: form.directory,
@@ -268,15 +295,51 @@ export function ScenarioBuilder() {
     });
   }
 
+  function startAnother() {
+    if (lock.current) return;
+    setForm({ ...DEFAULT_FORM });
+    setPreview(null);
+    setCreated(null);
+    setJob("");
+    setError(null);
+  }
+  async function newVersion() {
+    if (!created) return;
+    await perform("Loading version", async () => {
+      const source = await scenariosApi.draft(created.name);
+      if (source.digest !== created.digest)
+        throw new Error("The registered version changed. Reopen it before creating a new version.");
+      if (mounted.current) {
+        setForm(
+          scenarioVersionDraft(
+            source,
+            created,
+            knownScenarios.map((item) => item.name),
+          ),
+        );
+        setPreview(null);
+        setCreated(null);
+        setJob("");
+      }
+    });
+  }
+  const passed = calibration.data?.phase === "done" && calibration.data.passed;
+  const step = created ? (passed ? 3 : 2) : preview ? 1 : 0;
+
   return (
     <div className="scenario-builder">
-      <header>
-        <h2>Create a practice scenario</h2>
-        <p>
-          Build new file-processing tasks, check their grading, then use them in an RSI round. Your
-          draft stays in this browser tab when you refresh or switch views.
-        </p>
+      <header className="scenario-heading">
+        <div>
+          <h2>Practice scenarios</h2>
+          <p>Create file-processing tasks with independent grading for your next RSI round.</p>
+        </div>
+        {created && (
+          <button type="button" className="btn" disabled={Boolean(busy)} onClick={startAnother}>
+            Create another scenario
+          </button>
+        )}
       </header>
+      <ScenarioProgress step={step} />
       {knownScenarios.length > 0 && (
         <section className="scenario-card" aria-label="Existing practice scenarios">
           <label className="scenario-existing">
@@ -295,147 +358,187 @@ export function ScenarioBuilder() {
               ))}
             </select>
           </label>
-          <p>
-            Reload the frozen definition and its latest available calibration, or create a new
-            scenario below.
-          </p>
         </section>
       )}
-      <nav className="scenario-choice" aria-label="Scenario source">
-        <button
-          className="btn"
-          type="button"
-          disabled={Boolean(busy)}
-          aria-pressed={form.mode === "template"}
-          onClick={() => update({ mode: "template" })}
-        >
-          Generate tasks
-        </button>
-        <button
-          className="btn"
-          type="button"
-          disabled={Boolean(busy)}
-          aria-pressed={form.mode === "import"}
-          onClick={() => update({ mode: "import" })}
-        >
-          Import Agent definition
-        </button>
-      </nav>
-      <fieldset className="scenario-form" disabled={Boolean(busy)}>
-        <legend>1. Describe the practice</legend>
-        {form.mode === "template" ? (
-          <>
-            <label>
-              Practice skill
-              <select
-                className="input"
-                value={form.difficulty}
-                onChange={(event) =>
-                  update({ difficulty: event.target.value as Form["difficulty"] })
-                }
-              >
-                <option value="filter">Filter records by multiple conditions</option>
-                <option value="deduplicate">Resolve updates before filtering</option>
-                <option value="aggregate">Resolve updates and aggregate a ledger</option>
-              </select>
-            </label>
+      {!created && (
+        <details className="scenario-settings" open={!preview}>
+          <summary>
+            {preview ? "Practice settings · edit draft" : "Describe your practice tasks"}
+            <small>Draft saved in this browser tab</small>
+          </summary>
+          <nav className="scenario-choice" aria-label="Scenario source">
+            <button
+              className="btn"
+              type="button"
+              disabled={Boolean(busy)}
+              aria-pressed={form.mode === "template"}
+              onClick={() => update({ mode: "template" })}
+            >
+              <strong>Generate tasks</strong>
+              <small>Choose a skill and task size</small>
+            </button>
+            <button
+              className="btn"
+              type="button"
+              disabled={Boolean(busy)}
+              aria-pressed={form.mode === "import"}
+              onClick={() => update({ mode: "import" })}
+            >
+              <strong>Import Agent definition</strong>
+              <small>Use a JSON file or paste a draft</small>
+            </button>
+          </nav>
+          <fieldset className="scenario-form" disabled={Boolean(busy)}>
+            <legend>{form.mode === "template" ? "Task generator" : "Import a definition"}</legend>
+            {form.mode === "template" ? (
+              <>
+                <label>
+                  Practice skill
+                  <select
+                    className="input"
+                    value={form.difficulty}
+                    onChange={(event) =>
+                      update({ difficulty: event.target.value as Form["difficulty"] })
+                    }
+                  >
+                    <option value="filter">Filter records by multiple conditions</option>
+                    <option value="deduplicate">Resolve updates before filtering</option>
+                    <option value="aggregate">Resolve updates and aggregate a ledger</option>
+                  </select>
+                </label>
+                <div className="scenario-fields">
+                  <label>
+                    Tasks
+                    <input
+                      className="input"
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={form.tasks}
+                      onChange={(event) => update({ tasks: Number(event.target.value) })}
+                    />
+                  </label>
+                  <label>
+                    Records per task
+                    <input
+                      className="input"
+                      type="number"
+                      min={5}
+                      max={200}
+                      value={form.rows}
+                      onChange={(event) => update({ rows: Number(event.target.value) })}
+                    />
+                  </label>
+                  <label>
+                    Generation seed
+                    <input
+                      className="input"
+                      type="number"
+                      min={0}
+                      max={2147483647}
+                      value={form.seed}
+                      onChange={(event) => update({ seed: Number(event.target.value) })}
+                    />
+                  </label>
+                </div>
+                <details className="scenario-runtime">
+                  <summary>
+                    Runtime image <code>{form.image}</code>
+                  </summary>
+                  <label>
+                    Docker image with Python 3
+                    <input
+                      className="input"
+                      value={form.image}
+                      onChange={(event) => update({ image: event.target.value })}
+                      spellCheck={false}
+                    />
+                  </label>
+                  <p>
+                    The image must already be available on the daemon machine. Creation pins its
+                    exact image ID; calibration checks that it runs.
+                  </p>
+                </details>
+              </>
+            ) : (
+              <>
+                <p>
+                  Edit a new draft here, then preview and save it in a new directory. Previously
+                  created versions keep their own calibration evidence.
+                </p>
+                <label>
+                  Import JSON file
+                  <input
+                    className="input"
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      event.target.value = "";
+                      if (!file) return;
+                      void perform("Reading definition", async () => {
+                        if (file.size > 8 * 1024 * 1024)
+                          throw new Error("Choose a JSON file smaller than 8 MiB.");
+                        const json = await file.text();
+                        if (mounted.current) {
+                          setForm((value) => ({ ...value, json }));
+                          setPreview(null);
+                          setError(null);
+                        }
+                      });
+                    }}
+                  />
+                </label>
+                <div className="scenario-json-field">
+                  <label htmlFor="scenario-json">Scenario JSON</label>
+                  <textarea
+                    id="scenario-json"
+                    className="input scenario-json"
+                    rows={8}
+                    value={form.json}
+                    onChange={(event) => update({ json: event.target.value })}
+                    spellCheck={false}
+                    placeholder="Paste a draft from orbit bench scenario preview --json, or a definition authored by your Agent."
+                  />
+                </div>
+                <p>
+                  Definitions contain task instructions, input files and expected text or JSON
+                  outputs. The built-in adapter runs them with independent grading.
+                </p>
+              </>
+            )}
+            <div className="scenario-section-label">Save as a new version</div>
             <div className="scenario-fields">
               <label>
-                Tasks
+                Benchmark name
                 <input
                   className="input"
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={form.tasks}
-                  onChange={(event) => update({ tasks: Number(event.target.value) })}
+                  value={form.name}
+                  onChange={(event) => update({ name: event.target.value })}
+                  maxLength={64}
                 />
               </label>
               <label>
-                Records per task
+                New directory on the daemon machine
                 <input
                   className="input"
-                  type="number"
-                  min={5}
-                  max={200}
-                  value={form.rows}
-                  onChange={(event) => update({ rows: Number(event.target.value) })}
-                />
-              </label>
-              <label>
-                Generation seed
-                <input
-                  className="input"
-                  type="number"
-                  min={0}
-                  max={2147483647}
-                  value={form.seed}
-                  onChange={(event) => update({ seed: Number(event.target.value) })}
+                  value={form.directory}
+                  onChange={(event) => update({ directory: event.target.value })}
+                  placeholder="/data/my-practice/scenario-v1"
+                  spellCheck={false}
                 />
               </label>
             </div>
-            <label>
-              Docker image with Python 3
-              <input
-                className="input"
-                value={form.image}
-                onChange={(event) => update({ image: event.target.value })}
-                spellCheck={false}
-              />
-            </label>
             <p>
-              The image must already be available on the daemon machine. Creation pins its exact
-              image ID; calibration checks that it runs.
+              The parent directory must exist. Each version uses a new directory; existing files are
+              kept.
             </p>
-          </>
-        ) : (
-          <>
-            <label>
-              Scenario JSON
-              <textarea
-                className="input scenario-json"
-                rows={12}
-                value={form.json}
-                onChange={(event) => update({ json: event.target.value })}
-                spellCheck={false}
-                placeholder="Paste a draft from orbit bench scenario preview --json, or a definition authored by your Agent."
-              />
-            </label>
-            <p>
-              Definitions contain task instructions, input files and expected text or JSON outputs.
-              The built-in adapter runs them with independent grading.
-            </p>
-          </>
-        )}
-        <div className="scenario-fields">
-          <label>
-            Benchmark name
-            <input
-              className="input"
-              value={form.name}
-              onChange={(event) => update({ name: event.target.value })}
-              maxLength={64}
-            />
-          </label>
-          <label>
-            New directory on the daemon machine
-            <input
-              className="input"
-              value={form.directory}
-              onChange={(event) => update({ directory: event.target.value })}
-              placeholder="/data/my-practice/scenario-v1"
-              spellCheck={false}
-            />
-          </label>
-        </div>
-        <p>
-          The parent directory must exist. Each version uses a new directory; existing files are
-          kept.
-        </p>
-        <button type="button" className="btn primary" onClick={() => void makePreview()}>
-          {busy === "Previewing" ? "Previewing…" : "Preview tasks"}
-        </button>
-      </fieldset>
+            <button type="button" className="btn primary" onClick={() => void makePreview()}>
+              {busy === "Previewing" ? "Previewing…" : "Preview tasks"}
+            </button>
+          </fieldset>
+        </details>
+      )}
       {storageError && (
         <p className="callout" role="status">
           This browser could not save the draft. Keep this page open or copy your definition before
@@ -462,20 +565,38 @@ export function ScenarioBuilder() {
       )}
       {created && (
         <section className="scenario-card" aria-label="Created scenario">
-          <h3>2. Register and check {created.name}</h3>
-          <p>The scenario package is frozen. Registration makes it available in New evaluation.</p>
-          <dl className="scenario-facts">
-            <dt>Directory</dt>
-            <dd>{created.directory}</dd>
-            <dt>Version</dt>
-            <dd>
-              <code>{created.digest}</code>
-            </dd>
-            <dt>Runtime image</dt>
-            <dd>
-              <code>{created.image}</code>
-            </dd>
-          </dl>
+          <div className="scenario-heading">
+            <h3>{created.name}</h3>
+            <span className="scenario-badge">
+              {registered ? "Registered" : "Created · not registered"}
+            </span>
+          </div>
+          <p>
+            {!registered
+              ? "Next: register this frozen version to make it available for evaluation."
+              : passed
+                ? "Controls passed for the sampled tasks. This version is ready for a practice evaluation."
+                : job
+                  ? "Follow the control checks below before using the scores."
+                  : "Next: check the grader with empty, wrong and reference outputs."}
+          </p>
+          <details className="scenario-version">
+            <summary>
+              Frozen version <code>{created.digest.slice(0, 12)}</code>
+            </summary>
+            <dl className="scenario-facts">
+              <dt>Directory</dt>
+              <dd>{created.directory}</dd>
+              <dt>Version</dt>
+              <dd>
+                <code>{created.digest}</code>
+              </dd>
+              <dt>Runtime image</dt>
+              <dd>
+                <code>{created.image}</code>
+              </dd>
+            </dl>
+          </details>
           {setups.error && (
             <p className="callout" role="alert">
               {setups.error}{" "}
@@ -488,6 +609,22 @@ export function ScenarioBuilder() {
             <p className="callout" role="alert">
               This name belongs to another setup. Choose a new name and directory to create a
               separate version.
+              <button
+                type="button"
+                className="btn"
+                disabled={Boolean(busy)}
+                onClick={() => {
+                  setCreated(null);
+                  setJob("");
+                  setForm((value) => ({
+                    ...value,
+                    name: `${value.name.slice(0, 60)}-new`,
+                    directory: `${value.directory}-new`,
+                  }));
+                }}
+              >
+                Edit draft for a different name
+              </button>
             </p>
           )}
           {!registered ? (
@@ -501,10 +638,9 @@ export function ScenarioBuilder() {
             </button>
           ) : (
             <div className="scenario-choice">
-              <span className="scenario-registered">Registered</span>
               <button
                 type="button"
-                className="btn primary"
+                className={job ? "btn" : "btn primary"}
                 disabled={Boolean(busy || (job && calibration.data?.phase !== "done"))}
                 onClick={() => void calibrate()}
               >
@@ -532,6 +668,25 @@ export function ScenarioBuilder() {
             <pre>{created.nextSteps.join("\n")}</pre>
             <CopyButton text={created.nextSteps.join("\n")} label="Copy scenario commands" />
           </details>
+          {registered && (
+            <div className="scenario-version-action">
+              <div>
+                <strong>Continue improving this scenario</strong>
+                <p>
+                  Start an editable copy with a new name and directory. This frozen version stays
+                  available.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                disabled={Boolean(busy)}
+                onClick={() => void newVersion()}
+              >
+                {busy === "Loading version" ? "Loading version…" : "Create a new version"}
+              </button>
+            </div>
+          )}
         </section>
       )}
       {job && (
@@ -553,14 +708,14 @@ export function ScenarioBuilder() {
       )}
       {created && registered && (
         <section className="scenario-card">
-          <h3>3. Use this scenario</h3>
+          <h3>Use this scenario</h3>
           <p>
             {calibration.data?.passed
               ? "The sampled controls passed. Choose an Agent configuration for a practice evaluation."
               : "Complete calibration before relying on these scores. You can prepare an evaluation while the checks run."}
           </p>
           <Link
-            className="btn primary"
+            className={passed ? "btn primary" : "btn"}
             href={`/bench/new?benchmark=${encodeURIComponent(created.name)}`}
           >
             Configure evaluation
@@ -575,14 +730,40 @@ export function ScenarioBuilder() {
   );
 }
 
+export function ScenarioProgress({ step }: { step: number }) {
+  return (
+    <ol className="scenario-progress" aria-label="Scenario progress">
+      {["Define tasks", "Review & create", "Register & check", "Use scenario"].map(
+        (label, index) => (
+          <li
+            key={label}
+            aria-current={index === step ? "step" : undefined}
+            className={index < step ? "complete" : ""}
+          >
+            <span aria-hidden="true">{index < step ? "✓" : index + 1}</span>
+            <strong>{label}</strong>
+          </li>
+        ),
+      )}
+    </ol>
+  );
+}
+
 export function ScenarioPreviewPanel({ preview }: { preview: ScenarioPreview }) {
   return (
     <section className="scenario-card" aria-label="Scenario preview">
       <h3>Preview: {preview.draft.title}</h3>
-      <p>
-        {preview.taskCount} tasks · {preview.inputFiles} input files · {preview.checks} output
-        checks
-      </p>
+      <div className="scenario-stats">
+        <span>
+          <strong>{preview.taskCount}</strong> tasks
+        </span>
+        <span>
+          <strong>{preview.inputFiles}</strong> input files
+        </span>
+        <span>
+          <strong>{preview.checks}</strong> output checks
+        </span>
+      </div>
       <p>
         Only task instructions and input files enter the Agent solve. Expected output contents stay
         with the independent verifier.
@@ -632,7 +813,9 @@ export function ScenarioCalibrationPanel({ result }: { result: ScenarioCalibrati
       <ul className="scenario-checks">
         {result.checks.map((check) => (
           <li key={check.name}>
-            <strong>
+            <strong
+              className={`scenario-check-status ${result.phase === "running" && check.result !== "passed" ? "pending" : check.result}`}
+            >
               {result.phase === "running" && check.result !== "passed" ? "pending" : check.result}
             </strong>
             <span>

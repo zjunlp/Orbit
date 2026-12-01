@@ -54,6 +54,7 @@ import type {
   RunCursor,
   RunDeletion,
   RunEvent,
+  RunFilter,
   RunList,
   RunSessions,
   RunSpecInput,
@@ -153,8 +154,12 @@ const enc = encodeURIComponent;
 export const api = {
   health: () => req<{ ok: boolean }>("/health"),
   runs: (limit = 1000) => api.runsPage(limit).then((r) => r.runs),
-  runsPage: (limit = 1000, before?: RunCursor) =>
-    req<RunList>(`/runs?limit=${limit}${before ? `&before=${enc(JSON.stringify(before))}` : ""}`),
+  runsPage: (limit = 1000, before?: RunCursor, filter: Pick<RunFilter, "warm"> = {}) =>
+    req<RunList>(
+      `/runs?limit=${limit}${before ? `&before=${enc(JSON.stringify(before))}` : ""}${filter.warm === undefined ? "" : `&warm=${filter.warm}`}`,
+    ),
+  warmRuns: (limit = 100, before?: RunCursor): Promise<RunList> =>
+    api.runsPage(limit, before, { warm: true }),
   allRuns: async (): Promise<Run[]> => {
     const runs: Run[] = [];
     let before: RunCursor | undefined;

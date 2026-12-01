@@ -1,3 +1,4 @@
+import { IconBranch, IconFlask, IconTerminal } from "../components/icons.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { Link } from "../components/ui.tsx";
 import { useLocation } from "../lib/router.ts";
@@ -10,19 +11,34 @@ const sections = [
   {
     id: "environments",
     label: "Environments",
+    icon: IconTerminal,
     description: "Keep a container ready between iterations.",
   },
-  { id: "scenarios", label: "Scenarios", description: "Create and calibrate new practice tasks." },
+  {
+    id: "scenarios",
+    label: "Scenarios",
+    icon: IconFlask,
+    description: "Create and calibrate practice tasks.",
+  },
   {
     id: "order",
     label: "Benchmark order",
-    description: "Plan different learning sequences and compare their evidence.",
+    icon: IconBranch,
+    description: "Compare learning sequences and their evidence.",
   },
 ] as const;
 
 export function EvolutionPage() {
   const { query } = useLocation();
   const current = sections.find((section) => section.id === query.get("tab")) ?? sections[0];
+  const sectionHref = (tab: string) => {
+    const next = new URLSearchParams({ tab });
+    for (const name of ["environment", "curriculum"]) {
+      const value = query.get(name);
+      if (value) next.set(name, value);
+    }
+    return `/evolution?${next}`;
+  };
   return (
     <>
       <TopBar crumbs={[{ label: "Evolution" }, { label: current.label }]}>
@@ -39,11 +55,17 @@ export function EvolutionPage() {
             {sections.map((section) => (
               <Link
                 key={section.id}
-                href={`/evolution?tab=${section.id}`}
+                href={sectionHref(section.id)}
+                data-workflow={section.id}
                 aria-current={section.id === current.id ? "page" : undefined}
               >
-                <strong>{section.label}</strong>
-                <span>{section.description}</span>
+                <span className="evolution-tab-icon">
+                  <section.icon size={19} />
+                </span>
+                <span className="evolution-tab-copy">
+                  <strong>{section.label}</strong>
+                  <span>{section.description}</span>
+                </span>
               </Link>
             ))}
           </nav>

@@ -814,6 +814,17 @@ export type Run = z.infer<typeof Run>;
 
 export const RunCursor = z.object({ createdAt: z.string().min(1), id: z.string().min(1) });
 export type RunCursor = z.infer<typeof RunCursor>;
+export const RunFilter = z.object({
+  before: RunCursor.optional(),
+  states: z.array(RunState).optional(),
+  group: z.string().optional(),
+  /** This folder and its subfolders. */
+  folder: z.string().optional(),
+  limit: z.number().int().nonnegative().optional(),
+  /** Omit for all runs; true selects warm environments and false excludes them. */
+  warm: z.boolean().optional(),
+});
+export type RunFilter = z.infer<typeof RunFilter>;
 export const RunList = z.object({ runs: z.array(Run), next: RunCursor.nullable().default(null) });
 export type RunList = z.infer<typeof RunList>;
 

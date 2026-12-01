@@ -1,5 +1,86 @@
 .scenario-builder {
   max-width: 980px;
+  min-width: 0;
+}
+.scenario-heading,
+.scenario-version-action {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.scenario-heading h2,
+.scenario-heading h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.scenario-heading p {
+  margin: 8px 0 0;
+}
+.scenario-heading > div {
+  flex: 1 1 260px;
+}
+.scenario-progress {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  list-style: none;
+  padding: 0;
+  margin: 24px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--surface);
+}
+.scenario-progress li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 14px 12px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.scenario-progress li + li {
+  border-left: 1px solid var(--border);
+}
+.scenario-progress li[aria-current="step"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.scenario-progress li.complete {
+  color: var(--st-succeeded);
+}
+.scenario-progress li > span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.scenario-settings {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  background: var(--surface);
+}
+.scenario-settings > summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.scenario-settings > summary small {
+  display: block;
+  color: var(--text-3);
+  font-weight: 400;
+  margin: 6px 0 0 18px;
+}
+.scenario-badge {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--radius);
+  padding: 5px 8px;
+  font-size: 12px;
 }
 .scenario-builder p {
   color: var(--text-2);
@@ -17,6 +98,28 @@
   gap: 10px;
   margin: 16px 0;
 }
+.scenario-settings .scenario-choice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.scenario-settings .scenario-choice .btn {
+  display: grid;
+  height: auto;
+  gap: 6px;
+  white-space: normal;
+  text-align: left;
+  padding: 14px;
+  min-height: 70px;
+  background: var(--surface-2);
+}
+.scenario-settings .scenario-choice .btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.scenario-settings .scenario-choice small {
+  color: var(--text-2);
+  font-weight: 400;
+}
 .scenario-form,
 .scenario-card {
   border: 1px solid var(--border);
@@ -28,6 +131,75 @@
 .scenario-form legend {
   font-weight: 600;
   padding: 0 8px;
+}
+.scenario-settings .scenario-form {
+  border: 0;
+  padding: 0;
+  margin: 20px 0 0;
+}
+.scenario-settings .scenario-form legend {
+  padding: 0;
+  margin-bottom: 16px;
+}
+.scenario-section-label {
+  font-weight: 600;
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+  margin: 20px 0 16px;
+}
+.scenario-runtime {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+}
+.scenario-runtime summary {
+  cursor: pointer;
+  color: var(--text-2);
+}
+.scenario-runtime summary code {
+  margin-left: 6px;
+  overflow-wrap: anywhere;
+}
+.scenario-runtime[open] summary {
+  margin-bottom: 16px;
+}
+.scenario-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin: 16px 0;
+}
+.scenario-stats > span {
+  color: var(--text-2);
+}
+.scenario-stats strong {
+  color: var(--text);
+  font-size: 20px;
+  margin-right: 3px;
+}
+.scenario-version-action {
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+  margin-top: 12px;
+}
+.scenario-version-action > div {
+  flex: 1 1 240px;
+}
+.scenario-version-action p {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.scenario-check-status {
+  font-size: 12px;
+}
+.scenario-check-status.passed {
+  color: var(--st-succeeded);
+}
+.scenario-check-status.failed {
+  color: var(--st-failed);
+}
+.scenario-check-status.pending {
+  color: var(--text-3);
 }
 .scenario-form label {
   display: grid;
@@ -47,6 +219,12 @@
 .scenario-json {
   resize: vertical;
   font-family: var(--font-mono, monospace);
+}
+.scenario-json-field {
+  margin-bottom: 16px;
+}
+.scenario-json-field label {
+  margin-bottom: 8px;
 }
 .scenario-existing {
   display: grid;
@@ -97,6 +275,28 @@
   margin-top: 4px;
 }
 @media (max-width: 560px) {
+  .scenario-settings {
+    padding: 14px;
+  }
+  .scenario-progress {
+    grid-template-columns: 1fr 1fr;
+  }
+  .scenario-progress li:nth-child(3) {
+    border-left: 0;
+  }
+  .scenario-progress li:nth-child(n + 3) {
+    border-top: 1px solid var(--border);
+  }
+  .scenario-progress li {
+    padding: 12px 9px;
+  }
+  .scenario-settings .scenario-choice {
+    grid-template-columns: 1fr;
+  }
+  .scenario-settings .scenario-choice .btn {
+    min-height: 0;
+    padding: 12px;
+  }
   .scenario-form,
   .scenario-card {
     padding: 14px;

@@ -35,7 +35,11 @@ datasets, final token reserve, and the editor model, effort and token reservatio
 policies and order arrangement survive refresh in the current browser session.
 
 Freezing creates an immutable plan. It does not begin a Run. A changed plan needs a new comparison.
-The page shows unrun stages explicitly and offers the next-step command for the host Agent.
+The page shows unrun stages explicitly and offers a copyable next-step command for each order and
+replicate. Its five configuration sections show readiness and total planned token allowance. Remove
+accidentally added stages, orders or finals before freezing. Saved policies show their gate and guard
+requirements, and frozen template links open the exact report revision. On mobile, the same progress,
+next actions and result matrix remain available.
 
 ## Follow the plan from the host Agent
 

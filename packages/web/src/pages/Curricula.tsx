@@ -9,10 +9,11 @@ import type {
   GatePolicy,
   GateReportRef,
 } from "@zjunlp/orbit/contracts";
-import { useEffect, useState } from "react";
-import { Empty, Link, Loading } from "../components/ui.tsx";
+import { useEffect, useRef, useState } from "react";
+import { CopyButton, Empty, Link, Loading } from "../components/ui.tsx";
 import { api } from "../lib/api.ts";
 import { curriculumApi } from "../lib/curriculum-api.ts";
+import { jobPath, shellQuote } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
 import { useAsync } from "../lib/use.ts";
 import "./curricula.css";
@@ -23,6 +24,80 @@ const fmt = (n: number | null | undefined) =>
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 type ReportOption = CurriculumOptions["reports"][number];
 const draftPrefix = "orbit.curriculum-draft.v1:";
+function nextDraftId(prefix: string, used: string[]) {
+  let number = used.length + 1;
+  while (used.includes(`${prefix}-${number}`)) number++;
+  return `${prefix}-${number}`;
+}
+export function clearSubmittedCurriculumDraft(
+  submitted: Record<string, unknown>,
+  storage: Pick<Storage, "getItem" | "removeItem">,
+): boolean {
+  const entries = Object.entries(submitted);
+  if (
+    !entries.every(([key, value]) => storage.getItem(draftPrefix + key) === JSON.stringify(value))
+  )
+    return false;
+  for (const [key] of entries) storage.removeItem(draftPrefix + key);
+  return true;
+}
+export function curriculumNextCommand(
+  plan: string,
+  chain?: Pick<CurriculumNext, "order" | "replicate">,
+) {
+  return shellQuote([
+    "orbit",
+    "bench",
+    "curriculum",
+    "next",
+    plan,
+    ...(chain ? ["--order", chain.order, "--replicate", String(chain.replicate)] : []),
+    "--json",
+  ]);
+}
+
+type PolicyPreview = Pick<GatePolicy, "gate" | "guard" | "final"> &
+  Partial<Pick<GatePolicy, "metric" | "alpha" | "min_paired_tasks" | "min_coverage">>;
+function parsedPolicy(text: string): PolicyPreview | null {
+  try {
+    const value = JSON.parse(text) as Partial<GatePolicy>;
+    const dataset = (item: GatePolicy["gate"] | undefined) =>
+      typeof item?.benchmark === "string" &&
+      typeof item.tasks?.file === "string" &&
+      typeof item.tasks.sha256 === "string";
+    if (
+      !value ||
+      typeof value !== "object" ||
+      !value.gate ||
+      !dataset(value.gate) ||
+      (value.guard !== undefined && (!Array.isArray(value.guard) || !value.guard.every(dataset))) ||
+      (value.final !== undefined && !Array.isArray(value.final))
+    )
+      return null;
+    if (
+      [value.alpha, value.min_paired_tasks, value.min_coverage].some(
+        (number) =>
+          number !== undefined && (typeof number !== "number" || !Number.isFinite(number)),
+      )
+    )
+      return null;
+    if (value.metric !== undefined && typeof value.metric !== "string") return null;
+    return { ...value, gate: value.gate, guard: value.guard ?? [], final: value.final ?? [] };
+  } catch {
+    return null;
+  }
+}
+
+function Command({ text }: { text: string }) {
+  return (
+    <div className="curriculum-command">
+      <pre>
+        <code>{text}</code>
+      </pre>
+      <CopyButton text={text} label="Copy command" />
+    </div>
+  );
+}
 function draftShape(value: unknown, example: unknown): boolean {
   if (Array.isArray(example))
     return (
@@ -118,6 +193,7 @@ export function Curricula() {
       {creating && options.data && (
         <CurriculumEditor
           options={options.data}
+          onStored={plans.reload}
           onSaved={(plan) => {
             plans.reload();
             choose(plan.id);
@@ -243,25 +319,25 @@ type StageDraft = {
   tokens: number;
 };
 function admissionDatasets(text: string): GatePolicy["gate"][] {
-  try {
-    const policy = JSON.parse(text) as GatePolicy;
-    const datasets = [policy.gate, ...(Array.isArray(policy.guard) ? policy.guard : [])];
-    return datasets.every(
-      (d) => typeof d?.benchmark === "string" && typeof d?.tasks?.sha256 === "string",
-    )
-      ? datasets
-      : [];
-  } catch {
-    return [];
-  }
+  const policy = parsedPolicy(text);
+  return policy ? [policy.gate, ...policy.guard] : [];
 }
-function CurriculumEditor({
+export function CurriculumEditor({
   options,
   onSaved,
+  onStored,
 }: {
   options: CurriculumOptions;
   onSaved: (plan: CurriculumPlan) => void;
+  onStored?: () => void;
 }) {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const benchmarks = useAsync(() => api.benchmarks(), []);
   const [name, setName] = useDraft("name", "Benchmark order comparison");
   const [initial, setInitial] = useDraft("initial", "");
@@ -299,6 +375,68 @@ function CurriculumEditor({
   const [error, setError] = useState<string | null>(null);
   const base = options.reports.find((r) => refKey(r.ref) === initial);
   const compatible = options.reports.filter((r) => r.revision === base?.revision);
+  const practiceReady = stages.filter((stage) => {
+    const report = compatible.find((r) => refKey(r.ref) === stage.report);
+    const policy = parsedPolicy(stage.policy);
+    return (
+      report?.partition === "evolve" &&
+      report.registration === stage.registration &&
+      policy?.gate.benchmark === report.benchmark &&
+      !policy.final.length &&
+      admissionDatasets(stage.policy).every((dataset, i) => {
+        const candidates = compatible.filter(
+          (r) =>
+            r.partition === "gate" &&
+            r.benchmark === dataset.benchmark &&
+            r.taskFile === dataset.tasks.sha256,
+        );
+        return stage.admission[i]
+          ? candidates.some((r) => refKey(r.ref) === stage.admission[i])
+          : candidates.length === 1;
+      })
+    );
+  }).length;
+  const finalsReady = finalRefs.filter((item) =>
+    compatible.some((r) => r.partition === "final" && refKey(r.ref) === item.ref),
+  ).length;
+  const uniqueOrders =
+    new Set(orders.map((order) => order.stages.join("/"))).size === orders.length;
+  const setup = [
+    {
+      id: "baseline",
+      label: "Starting version",
+      ready: Boolean(base),
+      detail: base ? "Selected" : "Choose a report",
+    },
+    {
+      id: "practice",
+      label: "Practice",
+      ready: practiceReady === stages.length,
+      detail: `${practiceReady} / ${stages.length} configured`,
+    },
+    {
+      id: "orders",
+      label: "Orders",
+      ready: uniqueOrders,
+      detail: uniqueOrders ? `${orders.length} distinct orders` : "Duplicate orders",
+    },
+    {
+      id: "finals",
+      label: "Final tasks",
+      ready: finalsReady === finalRefs.length,
+      detail: `${finalsReady} / ${finalRefs.length} selected`,
+    },
+    {
+      id: "editor",
+      label: "Editor & budget",
+      ready: Boolean(model.trim()),
+      detail: model.trim() || "Choose a model",
+    },
+  ];
+  const reservedTokens =
+    (stages.reduce((sum, stage) => sum + stage.tokens, 0) + finalTokens) *
+    orders.length *
+    replicates;
   const update = (id: string, changes: Partial<StageDraft>) =>
     setStages((old) => old.map((s) => (s.id === id ? { ...s, ...changes } : s)));
   function reorder(order: number, position: number, delta: number) {
@@ -323,6 +461,18 @@ function CurriculumEditor({
         e.preventDefault();
         setError(null);
         setSaving(true);
+        const submitted = {
+          name,
+          initial,
+          stages,
+          orders,
+          replicates,
+          finals: finalRefs,
+          finalTokens,
+          model,
+          effort,
+          editorTokens,
+        };
         try {
           if (!base) throw new Error("Choose a starting report.");
           const find = (key: string) => {
@@ -363,375 +513,527 @@ function CurriculumEditor({
             editor: { model, effort, tokens: editorTokens },
           };
           const result = await curriculumApi.create(input);
+          onStored?.();
           try {
-            for (const key of Object.keys(sessionStorage))
-              if (key.startsWith(draftPrefix)) sessionStorage.removeItem(key);
+            clearSubmittedCurriculumDraft(submitted, sessionStorage);
           } catch {
             /* Draft persistence is optional. */
           }
-          onSaved(result);
+          if (mounted.current) onSaved(result);
         } catch (err) {
-          setError(errorText(err));
+          if (mounted.current) setError(errorText(err));
         } finally {
-          setSaving(false);
+          if (mounted.current) setSaving(false);
         }
       }}
     >
-      <div>
-        <h2>Freeze a fair order comparison</h2>
-        <p className="muted">
-          Each order uses every stage once. Stage budgets, starting bundle and final tasks stay
-          identical. Freezing saves the plan; the host Agent executes it.
-        </p>
-      </div>
-      <label className="curriculum-field">
-        <span>Name</span>
-        <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={160} />
-      </label>
-      <ReportSelect
-        label="Common starting configuration"
-        reports={options.reports.filter((r) => r.partition === "evolve")}
-        value={initial}
-        onChange={(value) => {
-          setInitial(value);
-          setStages((old) => old.map((s) => ({ ...s, report: "" })));
-          setFinalRefs([{ id: "final-1", ref: "" }]);
-        }}
-      />
-      {!options.reports.some((r) => r.partition === "evolve") && (
-        <div className="curriculum-help">
-          No evolve reports yet. <Link href="/bench/new">Create baseline evaluations</Link> with the
-          frozen evolve task files, then reopen this editor. Existing evaluations without a frozen
-          E1 split cannot be used as practice templates.
+      <fieldset className="curriculum-editor-fields" disabled={saving}>
+        <div>
+          <h2>Freeze a fair order comparison</h2>
+          <p className="muted">
+            Each order uses every stage once. Stage budgets, starting bundle and final tasks stay
+            identical. Freezing saves the plan; the host Agent executes it.
+          </p>
         </div>
-      )}
-      <div className="curriculum-section-title">
-        <h3>Practice environments</h3>
-        <button
-          type="button"
-          className="btn"
-          disabled={stages.length >= 12}
-          onClick={() => {
-            const id = `stage-${stages.length + 1}`;
-            setStages([
-              ...stages,
-              {
-                id,
-                registration: "",
-                report: "",
-                policy: "",
-                admission: [""],
-                rounds: 1,
-                tokens: 200000,
-              },
-            ]);
-            setOrders(orders.map((o) => ({ ...o, stages: [...o.stages, id] })));
-          }}
-        >
-          Add benchmark
-        </button>
-      </div>
-      {stages.map((stage) => (
-        <fieldset key={stage.id} className="curriculum-stage-editor">
-          <legend>Stage {stage.id.toUpperCase()}</legend>
+        <nav className="curriculum-setup-nav" aria-label="Comparison setup">
+          {setup.map((step, index) => (
+            <a key={step.id} href={`#curriculum-${step.id}`} className={step.ready ? "ready" : ""}>
+              <span className="curriculum-step-number">{index + 1}</span>
+              <span>
+                <strong>{step.label}</strong>
+                <small>{step.detail}</small>
+              </span>
+            </a>
+          ))}
+        </nav>
+        <p className="muted curriculum-freeze-note">
+          This tracks selected inputs. The daemon validates the full policy, evidence and conditions
+          when you freeze.
+        </p>
+        <section className="curriculum-setup-section" id="curriculum-baseline">
+          <div className="curriculum-section-title">
+            <h3>1. Choose the shared starting version</h3>
+          </div>
+          <p className="muted">
+            Every order starts from this exact instruction bundle. Reports below are filtered to the
+            same revision.
+          </p>
+          <label className="curriculum-field">
+            <span>Name</span>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+              maxLength={160}
+            />
+          </label>
+          <ReportSelect
+            label="Common starting configuration"
+            reports={options.reports.filter((r) => r.partition === "evolve")}
+            value={initial}
+            onChange={(value) => {
+              setInitial(value);
+              setStages((old) => old.map((s) => ({ ...s, report: "", admission: [""] })));
+              setFinalRefs([{ id: "final-1", ref: "" }]);
+            }}
+          />
+          {!options.reports.some((r) => r.partition === "evolve") && (
+            <div className="curriculum-help">
+              No evolve reports yet. <Link href="/bench/new">Create baseline evaluations</Link> with
+              the frozen evolve task files, then reopen this editor. Existing evaluations without a
+              frozen E1 split cannot be used as practice templates.
+            </div>
+          )}
+        </section>
+        <section className="curriculum-setup-section" id="curriculum-practice">
+          <div className="curriculum-section-title">
+            <h3>2. Set each benchmark's practice budget</h3>
+            <button
+              type="button"
+              className="btn"
+              disabled={stages.length >= 12}
+              onClick={() => {
+                const id = nextDraftId(
+                  "stage",
+                  stages.map((stage) => stage.id),
+                );
+                setStages([
+                  ...stages,
+                  {
+                    id,
+                    registration: "",
+                    report: "",
+                    policy: "",
+                    admission: [""],
+                    rounds: 1,
+                    tokens: 200000,
+                  },
+                ]);
+                setOrders(orders.map((o) => ({ ...o, stages: [...o.stages, id] })));
+              }}
+            >
+              Add benchmark
+            </button>
+          </div>
+          <p className="muted">
+            Choose a saved evolve report and reuse an admission policy. Each benchmark keeps the
+            same budget in every order.
+          </p>
+          {stages.map((stage) => {
+            const policy = parsedPolicy(stage.policy);
+            const savedPolicy = options.policies.find(
+              (item) => JSON.stringify(item.policy) === JSON.stringify(policy),
+            );
+            return (
+              <fieldset key={stage.id} className="curriculum-stage-editor">
+                <legend>Stage {stage.id.toUpperCase()}</legend>
+                {stages.length > 2 && (
+                  <button
+                    type="button"
+                    className="btn ghost sm curriculum-remove"
+                    aria-label={`Remove benchmark ${stage.id}`}
+                    onClick={() => {
+                      setStages(stages.filter((item) => item.id !== stage.id));
+                      setOrders(
+                        orders.map((order) => ({
+                          ...order,
+                          stages: order.stages.filter((id) => id !== stage.id),
+                        })),
+                      );
+                    }}
+                  >
+                    Remove benchmark
+                  </button>
+                )}
+                <div className="curriculum-fields">
+                  <label className="curriculum-field">
+                    <span>Registered benchmark</span>
+                    <select
+                      required
+                      value={stage.registration}
+                      onChange={(e) => {
+                        const registration = e.target.value;
+                        const report = compatible.find(
+                          (r) => r.registration === registration && r.partition === "evolve",
+                        );
+                        const policy = options.policies.find(
+                          (p) => p.policy.gate.benchmark === report?.benchmark,
+                        );
+                        update(stage.id, {
+                          registration,
+                          report: report ? refKey(report.ref) : "",
+                          policy: policy ? JSON.stringify(policy.policy, null, 2) : "",
+                          admission: [""],
+                        });
+                      }}
+                    >
+                      <option value="">Choose benchmark</option>
+                      {benchmarks.data?.map((b) => (
+                        <option key={b.name} value={b.name}>
+                          {b.labels?.identity?.name ?? b.name} ({b.name})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <ReportSelect
+                    label="Practice template at the starting version"
+                    reports={compatible.filter(
+                      (r) => r.registration === stage.registration && r.partition === "evolve",
+                    )}
+                    value={stage.report}
+                    onChange={(report) => update(stage.id, { report })}
+                  />
+                </div>
+                <div className="curriculum-fields">
+                  <label className="curriculum-field">
+                    <span>Rounds per visit</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      required
+                      value={stage.rounds}
+                      onChange={(e) => update(stage.id, { rounds: Number(e.target.value) })}
+                    />
+                  </label>
+                  <label className="curriculum-field">
+                    <span>Total token budget per visit</span>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={stage.tokens}
+                      onChange={(e) => update(stage.id, { tokens: Number(e.target.value) })}
+                    />
+                  </label>
+                </div>
+                <label className="curriculum-field">
+                  <span>Reuse a saved admission policy</span>
+                  <select
+                    value={savedPolicy?.id ?? ""}
+                    onChange={(e) => {
+                      const policy = options.policies.find((p) => p.id === e.target.value);
+                      if (policy)
+                        update(stage.id, {
+                          policy: JSON.stringify(policy.policy, null, 2),
+                          admission: [""],
+                        });
+                    }}
+                  >
+                    <option value="">
+                      {policy ? "Custom admission policy" : "Choose a saved policy"}
+                    </option>
+                    {options.policies
+                      .filter(
+                        (p) =>
+                          p.policy.gate.benchmark ===
+                          options.reports.find((r) => refKey(r.ref) === stage.report)?.benchmark,
+                      )
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.policy.gate.benchmark} · {p.id}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                {policy && (
+                  <div className="curriculum-policy-summary">
+                    <strong>
+                      {policy.gate.benchmark} · {policy.metric ?? "default metric"}
+                    </strong>
+                    <span>
+                      Paired task minimum: {policy.min_paired_tasks ?? "policy default"} · coverage:{" "}
+                      {policy.min_coverage === undefined
+                        ? "policy default"
+                        : `${Math.round(policy.min_coverage * 100)}%`}{" "}
+                      · α {policy.alpha ?? "policy default"}
+                    </span>
+                    <span>
+                      {policy.guard.length
+                        ? `${policy.guard.length} guard dataset${policy.guard.length === 1 ? "" : "s"}`
+                        : "No guard datasets"}{" "}
+                      · bundle changes only
+                    </span>
+                  </div>
+                )}
+                <details open={!stage.policy}>
+                  <summary>
+                    {stage.policy ? "Inspect frozen policy JSON" : "Add the stage admission policy"}
+                  </summary>
+                  <p className="muted">
+                    Use the benchmark's gate partition and optional guards from the declared
+                    environments. Final tasks remain separate.
+                  </p>
+                  <textarea
+                    aria-label={`Stage ${stage.id} admission policy JSON`}
+                    rows={7}
+                    value={stage.policy}
+                    onChange={(e) => update(stage.id, { policy: e.target.value })}
+                    placeholder={
+                      '{"version":1,"gate":{"benchmark":"identity","tasks":{"file":"gate.txt","sha256":"..."}}}'
+                    }
+                    required
+                  />
+                </details>
+                {admissionDatasets(stage.policy).map((dataset, i) => {
+                  const candidates = compatible.filter(
+                    (r) =>
+                      r.partition === "gate" &&
+                      r.benchmark === dataset.benchmark &&
+                      r.taskFile === dataset.tasks.sha256,
+                  );
+                  const value =
+                    stage.admission[i] ||
+                    (candidates.length === 1 && candidates[0] ? refKey(candidates[0].ref) : "");
+                  return (
+                    <div key={`${dataset.benchmark}/${dataset.tasks.sha256}`}>
+                      <ReportSelect
+                        label={`${i ? "Guard" : "Admission"} baseline · ${dataset.benchmark}`}
+                        reports={candidates}
+                        value={value}
+                        onChange={(ref) => {
+                          const admission = [...stage.admission];
+                          admission[i] = ref;
+                          update(stage.id, { admission });
+                        }}
+                      />
+                      {!candidates.length && (
+                        <p className="muted">
+                          Run the common starting configuration on this frozen gate partition before
+                          saving the comparison.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </fieldset>
+            );
+          })}
+        </section>
+        <section className="curriculum-setup-section" id="curriculum-orders">
+          <div className="curriculum-section-title">
+            <h3>3. Arrange the orders</h3>
+            <button
+              type="button"
+              className="btn"
+              disabled={orders.length >= 12}
+              onClick={() => {
+                const id = nextDraftId(
+                  "order",
+                  orders.flatMap((order) => [order.id, order.key]),
+                );
+                setOrders([
+                  ...orders,
+                  {
+                    key: id,
+                    id,
+                    stages: [...(orders[0]?.stages ?? [])].reverse(),
+                  },
+                ]);
+              }}
+            >
+              Add reversed copy
+            </button>
+          </div>
+          <p className="muted">
+            Move benchmarks earlier or later. Each order must visit every benchmark once.
+          </p>
+          <div className="curriculum-orders">
+            {orders.map((order, i) => (
+              <div key={order.key} className="curriculum-order">
+                <label className="curriculum-field">
+                  <span>Order name</span>
+                  <input
+                    required
+                    pattern="[a-z0-9][a-z0-9-]{0,63}"
+                    value={order.id}
+                    onChange={(e) =>
+                      setOrders(orders.map((o, j) => (j === i ? { ...o, id: e.target.value } : o)))
+                    }
+                  />
+                </label>
+                <ol>
+                  {order.stages.map((id, position) => (
+                    <li key={id}>
+                      <span>
+                        {position + 1}.{" "}
+                        {stages.find((s) => s.id === id)?.registration ||
+                          `Stage ${id.toUpperCase()}`}
+                      </span>
+                      <div>
+                        <button
+                          type="button"
+                          className="btn"
+                          aria-label={`Move stage ${id} earlier in ${order.id}`}
+                          disabled={position === 0}
+                          onClick={() => reorder(i, position, -1)}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          aria-label={`Move stage ${id} later in ${order.id}`}
+                          disabled={position === order.stages.length - 1}
+                          onClick={() => reorder(i, position, 1)}
+                        >
+                          ↓
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+                {orders.length > 2 && (
+                  <button
+                    type="button"
+                    className="btn ghost sm curriculum-remove"
+                    aria-label={`Remove order ${order.id}`}
+                    onClick={() => setOrders(orders.filter((item) => item.key !== order.key))}
+                  >
+                    Remove order
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          {!uniqueOrders && (
+            <p className="curriculum-error">
+              Two orders have the same sequence. Reorder a benchmark before freezing.
+            </p>
+          )}
           <div className="curriculum-fields">
             <label className="curriculum-field">
-              <span>Registered benchmark</span>
-              <select
+              <span>Replicates per order</span>
+              <input
+                type="number"
+                min={1}
+                max={20}
                 required
-                value={stage.registration}
-                onChange={(e) => {
-                  const registration = e.target.value;
-                  const report = compatible.find(
-                    (r) => r.registration === registration && r.partition === "evolve",
-                  );
-                  const policy = options.policies.find(
-                    (p) => p.policy.gate.benchmark === report?.benchmark,
-                  );
-                  update(stage.id, {
-                    registration,
-                    report: report ? refKey(report.ref) : "",
-                    policy: policy ? JSON.stringify(policy.policy, null, 2) : "",
-                  });
-                }}
-              >
-                <option value="">Choose benchmark</option>
-                {benchmarks.data?.map((b) => (
-                  <option key={b.name} value={b.name}>
-                    {b.labels?.identity?.name ?? b.name} ({b.name})
-                  </option>
+                value={replicates}
+                onChange={(e) => setReplicates(Number(e.target.value))}
+              />
+            </label>
+            <label className="curriculum-field">
+              <span>Final token reserve per replicate</span>
+              <input
+                type="number"
+                min={1}
+                required
+                value={finalTokens}
+                onChange={(e) => setFinalTokens(Number(e.target.value))}
+              />
+            </label>
+          </div>
+        </section>
+        <section className="curriculum-setup-section" id="curriculum-finals">
+          <div className="curriculum-section-title">
+            <h3>4. Choose common final evaluations</h3>
+            <button
+              type="button"
+              className="btn"
+              disabled={finalRefs.length >= 12}
+              onClick={() =>
+                setFinalRefs([
+                  ...finalRefs,
+                  {
+                    id: nextDraftId(
+                      "final",
+                      finalRefs.map((item) => item.id),
+                    ),
+                    ref: "",
+                  },
+                ])
+              }
+            >
+              Add final dataset
+            </button>
+          </div>
+          <p className="muted">
+            Final tasks stay out of the editor and run only after every order finishes practice.
+            These baseline scores may already be visible to the operator.
+          </p>
+          {finalRefs.map((item, i) => (
+            <div key={item.id} className="curriculum-final-editor">
+              <ReportSelect
+                label={`Held-out baseline ${i + 1}`}
+                reports={compatible.filter((r) => r.partition === "final")}
+                value={item.ref}
+                onChange={(value) =>
+                  setFinalRefs(finalRefs.map((r, j) => (i === j ? { ...r, ref: value } : r)))
+                }
+              />
+              {finalRefs.length > 1 && (
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  aria-label={`Remove final dataset ${i + 1}`}
+                  onClick={() => setFinalRefs(finalRefs.filter((ref) => ref.id !== item.id))}
+                >
+                  Remove dataset
+                </button>
+              )}
+            </div>
+          ))}
+        </section>
+        <section className="curriculum-setup-section" id="curriculum-editor">
+          <h3>5. Use the same editor for every order</h3>
+          <div className="curriculum-fields">
+            <label className="curriculum-field">
+              <span>Editor model</span>
+              <input
+                required
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder="Exact model used by the isolated editor"
+              />
+            </label>
+            <label className="curriculum-field">
+              <span>Reasoning effort</span>
+              <select value={effort} onChange={(e) => setEffort(e.target.value)}>
+                {["minimal", "low", "medium", "high", "xhigh"].map((v) => (
+                  <option key={v}>{v}</option>
                 ))}
               </select>
             </label>
-            <ReportSelect
-              label="Practice template at the starting version"
-              reports={compatible.filter(
-                (r) => r.registration === stage.registration && r.partition === "evolve",
-              )}
-              value={stage.report}
-              onChange={(report) => update(stage.id, { report })}
-            />
-          </div>
-          <div className="curriculum-fields">
             <label className="curriculum-field">
-              <span>Rounds per visit</span>
+              <span>Editor token reservation per round</span>
               <input
                 type="number"
-                min={1}
-                max={100}
                 required
-                value={stage.rounds}
-                onChange={(e) => update(stage.id, { rounds: Number(e.target.value) })}
-              />
-            </label>
-            <label className="curriculum-field">
-              <span>Total token budget per visit</span>
-              <input
-                type="number"
                 min={1}
-                required
-                value={stage.tokens}
-                onChange={(e) => update(stage.id, { tokens: Number(e.target.value) })}
+                value={editorTokens}
+                onChange={(e) => setEditorTokens(Number(e.target.value))}
               />
             </label>
           </div>
-          <label className="curriculum-field">
-            <span>Reuse a saved admission policy</span>
-            <select
-              value=""
-              onChange={(e) => {
-                const policy = options.policies.find((p) => p.id === e.target.value);
-                if (policy) update(stage.id, { policy: JSON.stringify(policy.policy, null, 2) });
-              }}
-            >
-              <option value="">Choose policy, or paste one below</option>
-              {options.policies
-                .filter(
-                  (p) =>
-                    p.policy.gate.benchmark ===
-                    options.reports.find((r) => refKey(r.ref) === stage.report)?.benchmark,
-                )
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.policy.gate.benchmark} · {p.id}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <details open={!stage.policy}>
-            <summary>
-              {stage.policy ? "Inspect frozen policy JSON" : "Add the stage admission policy"}
-            </summary>
-            <p className="muted">
-              Use the benchmark's gate partition and optional guards from the declared environments.
-              Final tasks remain separate.
-            </p>
-            <textarea
-              aria-label={`Stage ${stage.id} admission policy JSON`}
-              rows={7}
-              value={stage.policy}
-              onChange={(e) => update(stage.id, { policy: e.target.value })}
-              placeholder={
-                '{"version":1,"gate":{"benchmark":"identity","tasks":{"file":"gate.txt","sha256":"..."}}}'
-              }
-              required
-            />
-          </details>
-          {admissionDatasets(stage.policy).map((dataset, i) => {
-            const candidates = compatible.filter(
-              (r) =>
-                r.partition === "gate" &&
-                r.benchmark === dataset.benchmark &&
-                r.taskFile === dataset.tasks.sha256,
-            );
-            const value =
-              stage.admission[i] ||
-              (candidates.length === 1 && candidates[0] ? refKey(candidates[0].ref) : "");
-            return (
-              <div key={`${dataset.benchmark}/${dataset.tasks.sha256}`}>
-                <ReportSelect
-                  label={`${i ? "Guard" : "Admission"} baseline · ${dataset.benchmark}`}
-                  reports={candidates}
-                  value={value}
-                  onChange={(ref) => {
-                    const admission = [...stage.admission];
-                    admission[i] = ref;
-                    update(stage.id, { admission });
-                  }}
-                />
-                {!candidates.length && (
-                  <p className="muted">
-                    Run the common starting configuration on this frozen gate partition before
-                    saving the comparison.
-                  </p>
-                )}
-              </div>
-            );
-          })}
-        </fieldset>
-      ))}
-      <div className="curriculum-section-title">
-        <h3>Orders to compare</h3>
-        <button
-          type="button"
-          className="btn"
-          disabled={orders.length >= 12}
-          onClick={() =>
-            setOrders([
-              ...orders,
-              {
-                key: `order-${orders.length + 1}`,
-                id: `order-${orders.length + 1}`,
-                stages: [...(orders[0]?.stages ?? [])].reverse(),
-              },
-            ])
-          }
-        >
-          Add reversed copy
-        </button>
-      </div>
-      <div className="curriculum-orders">
-        {orders.map((order, i) => (
-          <div key={order.key} className="curriculum-order">
-            <label className="curriculum-field">
-              <span>Order name</span>
-              <input
-                required
-                pattern="[a-z0-9][a-z0-9-]{0,63}"
-                value={order.id}
-                onChange={(e) =>
-                  setOrders(orders.map((o, j) => (j === i ? { ...o, id: e.target.value } : o)))
-                }
-              />
-            </label>
-            <ol>
-              {order.stages.map((id, position) => (
-                <li key={id}>
-                  <span>
-                    {position + 1}.{" "}
-                    {stages.find((s) => s.id === id)?.registration || `Stage ${id.toUpperCase()}`}
-                  </span>
-                  <div>
-                    <button
-                      type="button"
-                      className="btn"
-                      aria-label={`Move stage ${id} earlier in ${order.id}`}
-                      disabled={position === 0}
-                      onClick={() => reorder(i, position, -1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      aria-label={`Move stage ${id} later in ${order.id}`}
-                      disabled={position === order.stages.length - 1}
-                      onClick={() => reorder(i, position, 1)}
-                    >
-                      ↓
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ol>
+        </section>
+        <div className="curriculum-freeze-summary">
+          <div>
+            <span className="muted">Maximum reserved tokens</span>
+            <strong>{reservedTokens.toLocaleString()}</strong>
+            <small>
+              {orders.length} orders × {replicates} replicates · {stages.length} practice benchmarks
+            </small>
           </div>
-        ))}
-      </div>
-      <div className="curriculum-fields">
-        <label className="curriculum-field">
-          <span>Replicates per order</span>
-          <input
-            type="number"
-            min={1}
-            max={20}
-            required
-            value={replicates}
-            onChange={(e) => setReplicates(Number(e.target.value))}
-          />
-        </label>
-        <label className="curriculum-field">
-          <span>Final token reserve per replicate</span>
-          <input
-            type="number"
-            min={1}
-            required
-            value={finalTokens}
-            onChange={(e) => setFinalTokens(Number(e.target.value))}
-          />
-        </label>
-      </div>
-      <div className="curriculum-section-title">
-        <h3>Common final evaluations</h3>
-        <button
-          type="button"
-          className="btn"
-          disabled={finalRefs.length >= 12}
-          onClick={() =>
-            setFinalRefs([...finalRefs, { id: `final-${finalRefs.length + 1}`, ref: "" }])
-          }
-        >
-          Add final dataset
-        </button>
-      </div>
-      {finalRefs.map((item, i) => (
-        <ReportSelect
-          key={item.id}
-          label={`Held-out baseline ${i + 1}`}
-          reports={compatible.filter((r) => r.partition === "final")}
-          value={item.ref}
-          onChange={(value) =>
-            setFinalRefs(finalRefs.map((r, j) => (i === j ? { ...r, ref: value } : r)))
-          }
-        />
-      ))}
-      <h3>Same editor for every order</h3>
-      <div className="curriculum-fields">
-        <label className="curriculum-field">
-          <span>Editor model</span>
-          <input
-            required
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            placeholder="Exact model used by the isolated editor"
-          />
-        </label>
-        <label className="curriculum-field">
-          <span>Reasoning effort</span>
-          <select value={effort} onChange={(e) => setEffort(e.target.value)}>
-            {["minimal", "low", "medium", "high", "xhigh"].map((v) => (
-              <option key={v}>{v}</option>
-            ))}
-          </select>
-        </label>
-        <label className="curriculum-field">
-          <span>Editor token reservation per round</span>
-          <input
-            type="number"
-            required
-            min={1}
-            value={editorTokens}
-            onChange={(e) => setEditorTokens(Number(e.target.value))}
-          />
-        </label>
-      </div>
-      <p className="muted">
-        Maximum reserved tokens:{" "}
-        {(
-          (stages.reduce((s, stage) => s + stage.tokens, 0) + finalTokens) *
-          orders.length *
-          replicates
-        ).toLocaleString()}
-        . Historical baseline costs are separate. The host must check reservations before submitting
-        each Run.
-      </p>
-      {error && (
-        <div className="curriculum-error" role="alert">
-          {error}
+          <p className="muted">
+            Includes each stage's total budget and the final reserve. Editor usage belongs within
+            the stage budget. Historical baselines are separate; the host checks reservations before
+            each Run.
+          </p>
         </div>
-      )}
-      <button type="submit" className="btn primary" disabled={saving || !base}>
-        {saving ? "Freezing…" : "Freeze comparison"}
-      </button>
+        {error && (
+          <div className="curriculum-error" role="alert">
+            {error}
+          </div>
+        )}
+        <button type="submit" className="btn primary" disabled={saving || !base}>
+          {saving ? "Freezing…" : "Freeze comparison"}
+        </button>
+        <p className="muted curriculum-freeze-note">
+          Saving validates and freezes the selected evidence and conditions. It does not start any
+          Agent or evaluation.
+        </p>
+      </fieldset>
     </form>
   );
 }
@@ -759,6 +1061,104 @@ export function correctionInputs(
   };
 }
 
+function NextAction({ view, chain }: { view: CurriculumView; chain: CurriculumNext }) {
+  const plan = view.plan;
+  const rows = view.evidence.filter(
+    (row) => row.input.order === chain.order && row.input.replicate === chain.replicate,
+  );
+  const incomplete = rows.some((row) => !row.complete);
+  const waiting = chain.status === "blocked" && !incomplete;
+  const stageId = plan.input.orders.find((order) => order.id === chain.order)?.stages[
+    chain.stage ?? -1
+  ];
+  const stage = plan.stages.find((item) => item.id === stageId);
+  const finals = plan.finals.filter(
+    (item) =>
+      !rows.some(
+        (row) => row.input.kind === "final" && row.input.dataset === item.id && row.complete,
+      ),
+  );
+  return (
+    <div className={`curriculum-next-action ${waiting ? "waiting" : chain.status}`}>
+      <span className="curriculum-eyebrow">Next action</span>
+      <h4>
+        {chain.status === "stage"
+          ? `Practice on ${chain.template?.job.spec.benchmark ?? chain.benchmark}`
+          : chain.status === "final"
+            ? "Evaluate the accepted endpoint"
+            : chain.status === "done"
+              ? "Review the common final results"
+              : waiting
+                ? "Wait for the remaining practice stages"
+                : "Complete the missing evidence"}
+      </h4>
+      <p>
+        {chain.status === "stage"
+          ? `${chain.rounds} round${chain.rounds === 1 ? "" : "s"} · ${chain.tokens.toLocaleString()} token budget. Give the command below to the host Agent to retrieve this chain's frozen inputs.`
+          : chain.status === "final"
+            ? `${finals.length} final dataset${finals.length === 1 ? "" : "s"} remaining. Use the saved endpoint and the exact final conditions; do not feed final scores back into editing.`
+            : chain.status === "done"
+              ? "All required evidence has been attached. Inspect the matrix for measurement coverage and shared baseline reuse."
+              : waiting
+                ? "Every order and replicate must finish practice before any final evaluation starts. Continue a chain marked ready above or below."
+                : "Wait for pending jobs or usage records, then attach a correction below. Earlier rounds and their costs remain recorded."}
+      </p>
+      {chain.status !== "done" && (
+        <>
+          <Command text={curriculumNextCommand(plan.id, chain)} />
+          <small className="muted">
+            Reads the frozen plan and current state; starts no Runs. Pass evolve-only exports to the
+            isolated editor.
+          </small>
+        </>
+      )}
+      {chain.status === "stage" && stage && (
+        <div className="curriculum-source-links">
+          <span className="muted">Frozen source reports</span>
+          <Link href={`${jobPath(stage.evidence.job.id)}?report=${stage.evidence.report.revision}`}>
+            Practice · {stage.evidence.method} · r{stage.evidence.report.revision}
+          </Link>
+          {stage.admission.map(({ set, evidence }) => (
+            <Link key={set} href={`${jobPath(evidence.job.id)}?report=${evidence.report.revision}`}>
+              {set === "gate" ? "Admission" : "Guard"} · {evidence.job.spec.benchmark} · r
+              {evidence.report.revision}
+            </Link>
+          ))}
+        </div>
+      )}
+      {chain.status === "final" && (
+        <div className="curriculum-source-links">
+          {finals.map((item) => (
+            <Link
+              key={item.id}
+              href={`${jobPath(item.evidence.job.id)}?report=${item.evidence.report.revision}`}
+            >
+              Final template · {item.evidence.job.spec.benchmark} · r{item.evidence.report.revision}
+            </Link>
+          ))}
+        </div>
+      )}
+      {(chain.status === "stage" || chain.status === "final") && (
+        <details>
+          <summary>Execution checklist</summary>
+          <ol className="curriculum-steps">
+            {chain.instructions.map((instruction) => (
+              <li key={instruction}>{instruction}</li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </div>
+  );
+}
+
+const finalStatus = {
+  not_run: { label: "Final not run", detail: "No final report attached" },
+  unchanged: { label: "Baseline reused", detail: "Same starting version; no new sample or Δ" },
+  measured: { label: "Measured", detail: "Complete paired task evidence" },
+  incomplete: { label: "Incomplete evidence", detail: "Usage, budget or paired tasks need review" },
+} as const;
+
 export function CurriculumDetail({
   view,
   options,
@@ -770,6 +1170,13 @@ export function CurriculumDetail({
 }) {
   const [recording, setRecording] = useState<string | null>(null);
   const plan = view.plan;
+  const completedStages = view.evidence.filter(
+    (row) => row.input.kind === "stage" && row.complete,
+  ).length;
+  const plannedStages = plan.input.orders.length * plan.input.replicates * plan.input.stages.length;
+  const completedFinals = view.comparison.filter(
+    (cell) => cell.status === "measured" || cell.status === "unchanged",
+  ).length;
   return (
     <div className="col curriculum-detail">
       <div>
@@ -779,173 +1186,206 @@ export function CurriculumDetail({
           <code>{plan.initial.revision}</code>
         </p>
       </div>
-      <div className="curriculum-help">
-        The Agent follows this plan outside the daemon.{" "}
-        <code>orbit bench curriculum next {plan.id} --json</code>
+      <section className="curriculum-overview" aria-label="Comparison progress">
+        <div>
+          <span>Orders × replicates</span>
+          <strong>
+            {plan.input.orders.length} × {plan.input.replicates}
+          </strong>
+        </div>
+        <div>
+          <span>Practice evidence complete</span>
+          <strong>
+            {completedStages} / {plannedStages}
+          </strong>
+        </div>
+        <div>
+          <span>Final evidence complete</span>
+          <strong>
+            {completedFinals} / {view.comparison.length}
+          </strong>
+        </div>
+      </section>
+      <details className="curriculum-limits">
+        <summary>Agent handoff and version continuation</summary>
         <p>
-          Only accepted changes continue into the next benchmark. A stage with rejected changes
-          still records a real attempt; missing editor or lineage evidence cannot mark it complete.
+          The host Agent follows the plan. Only accepted changes continue into the next benchmark. A
+          stage with rejected changes still records an attempt; missing editor or lineage evidence
+          cannot mark it complete.
         </p>
-      </div>
-      {view.next.map((chain) => (
-        <section className="card curriculum-chain" key={`${chain.order}/${chain.replicate}`}>
-          <div className="curriculum-section-title">
-            <h3>
-              {chain.order} · replicate {chain.replicate}
-            </h3>
-            <span className={`curriculum-status ${chain.status}`}>
-              {chain.status === "stage"
-                ? "Ready for next stage"
-                : chain.status === "final"
-                  ? "Ready for finals"
-                  : chain.status === "done"
-                    ? "Evidence recorded"
-                    : "Needs attention"}
-            </span>
-          </div>
-          <ol className="curriculum-timeline">
-            {plan.input.orders
-              .find((o) => o.id === chain.order)
-              ?.stages.map((stageId, index) => {
-                const row = view.evidence.find(
-                  (r) =>
-                    r.input.kind === "stage" &&
-                    r.input.order === chain.order &&
-                    r.input.replicate === chain.replicate &&
-                    r.input.stage === index,
-                );
-                const stage = plan.stages.find((s) => s.id === stageId);
-                if (!stage) return null;
+        <Command text={curriculumNextCommand(plan.id)} />
+      </details>
+      {view.next.map((chain) => {
+        const rows = view.evidence.filter(
+          (row) => row.input.order === chain.order && row.input.replicate === chain.replicate,
+        );
+        const complete = rows.filter((row) => row.input.kind === "stage" && row.complete).length;
+        const waiting = chain.status === "blocked" && rows.every((row) => row.complete);
+        return (
+          <section
+            className="card curriculum-chain"
+            key={`${chain.order}/${chain.replicate}`}
+            aria-label={`${chain.order}, replicate ${chain.replicate}`}
+          >
+            <div className="curriculum-section-title">
+              <h3>
+                {chain.order} · replicate {chain.replicate}
+              </h3>
+              <span className={`curriculum-status ${waiting ? "waiting" : chain.status}`}>
+                {chain.status === "stage"
+                  ? "Ready for next stage"
+                  : chain.status === "final"
+                    ? "Ready for finals"
+                    : chain.status === "done"
+                      ? "Evidence recorded"
+                      : waiting
+                        ? "Waiting for other orders"
+                        : "Needs attention"}
+              </span>
+            </div>
+            <div className="curriculum-chain-progress">
+              <progress
+                value={complete}
+                max={plan.input.stages.length}
+                aria-label={`${chain.order} replicate ${chain.replicate} completed practice stages`}
+              />
+              <span>
+                {complete} / {plan.input.stages.length} practice stages complete
+              </span>
+            </div>
+            <ol className="curriculum-timeline">
+              {plan.input.orders
+                .find((o) => o.id === chain.order)
+                ?.stages.map((stageId, index) => {
+                  const row = view.evidence.find(
+                    (r) =>
+                      r.input.kind === "stage" &&
+                      r.input.order === chain.order &&
+                      r.input.replicate === chain.replicate &&
+                      r.input.stage === index,
+                  );
+                  const stage = plan.stages.find((s) => s.id === stageId);
+                  if (!stage) return null;
+                  return (
+                    <li
+                      key={stageId}
+                      className={
+                        row
+                          ? row.complete
+                            ? "completed"
+                            : "incomplete"
+                          : index === chain.stage
+                            ? "current"
+                            : ""
+                      }
+                    >
+                      <strong>
+                        {index + 1}. {stage.evidence.job.spec.benchmark}
+                      </strong>
+                      <span>
+                        {row
+                          ? `${row.complete ? "Complete" : "Incomplete"} · ${row.accepted} accepted · ${row.tokens.toLocaleString()} tokens`
+                          : "Not run"}
+                      </span>
+                      {row && (
+                        <>
+                          <code>
+                            {row.parent} → {row.endpoint}
+                          </code>
+                          <span>
+                            {row.gates.map((g) => (
+                              <Link
+                                key={g.id}
+                                href={`/configurations/gates/${encodeURIComponent(g.id)}`}
+                              >
+                                {g.verdict.decision} ↗{" "}
+                              </Link>
+                            ))}
+                          </span>
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
+            </ol>
+            <p>
+              Current version: <code>{chain.parent.revision}</code>
+            </p>
+            <NextAction view={view} chain={chain} />
+            {chain.reasons.map((reason) => (
+              <p key={reason} className={waiting ? "muted" : "curriculum-error"}>
+                {reason}
+              </p>
+            ))}
+            {view.evidence
+              .filter(
+                (r) =>
+                  !r.complete &&
+                  r.input.order === chain.order &&
+                  r.input.replicate === chain.replicate,
+              )
+              .map((row) => {
+                const correction = correctionInputs(plan, chain, row);
                 return (
-                  <li
-                    key={stageId}
-                    className={
-                      row
-                        ? row.complete
-                          ? "completed"
-                          : "incomplete"
-                        : index === chain.stage
-                          ? "current"
-                          : ""
-                    }
-                  >
-                    <strong>
-                      {index + 1}. {stage.evidence.job.spec.benchmark}
-                    </strong>
-                    <span>
-                      {row
-                        ? `${row.accepted} accepted · ${row.tokens.toLocaleString()} tokens`
-                        : "Not run"}
-                    </span>
-                    {row && (
-                      <>
-                        <code>
-                          {row.parent} → {row.endpoint}
-                        </code>
-                        <span>
-                          {row.gates.map((g) => (
-                            <Link
-                              key={g.id}
-                              href={`/configurations/gates/${encodeURIComponent(g.id)}`}
-                            >
-                              {g.verdict.decision} ↗{" "}
-                            </Link>
-                          ))}
-                        </span>
-                      </>
+                  <div key={row.id}>
+                    <p className="muted">
+                      {row.unknownRuns.length} Runs have unknown usage; {row.pendingJobs.length}{" "}
+                      jobs are pending. A correction retains all previous rounds and charged
+                      attempts.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setRecording(recording === row.id ? null : row.id)}
+                    >
+                      Correct incomplete evidence
+                    </button>
+                    {recording === row.id && options && (
+                      <EvidenceForm
+                        view={view}
+                        chain={correction}
+                        options={options}
+                        repair={row}
+                        onSaved={() => {
+                          setRecording(null);
+                          reload();
+                        }}
+                      />
                     )}
-                  </li>
+                  </div>
                 );
               })}
-          </ol>
-          <p>
-            Current version: <code>{chain.parent.revision}</code>
-          </p>
-          {chain.reasons.map((reason) => (
-            <p key={reason} className="curriculum-error">
-              {reason}
-            </p>
-          ))}
-          {view.evidence
-            .filter(
-              (r) =>
-                !r.complete &&
-                r.input.order === chain.order &&
-                r.input.replicate === chain.replicate,
-            )
-            .map((row) => {
-              const correction = correctionInputs(plan, chain, row);
-              return (
-                <div key={row.id}>
-                  <p className="muted">
-                    {row.unknownRuns.length} Runs have unknown usage; {row.pendingJobs.length} jobs
-                    are pending. A correction retains all previous rounds and charged attempts.
-                  </p>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setRecording(recording === row.id ? null : row.id)}
-                  >
-                    Correct incomplete evidence
-                  </button>
-                  {recording === row.id && options && (
-                    <EvidenceForm
-                      view={view}
-                      chain={correction}
-                      options={options}
-                      repair={row}
-                      onSaved={() => {
-                        setRecording(null);
-                        reload();
-                      }}
-                    />
-                  )}
-                </div>
-              );
-            })}
-          {chain.status === "stage" && (
-            <details>
-              <summary>Next stage instructions</summary>
-              <ol className="curriculum-steps">
-                {chain.instructions.map((s) => (
-                  <li key={s}>{s}</li>
-                ))}
-              </ol>
-              <p>
-                {chain.rounds} rounds · {chain.tokens.toLocaleString()} stage tokens
-              </p>
-            </details>
-          )}
-          {(chain.status === "stage" || chain.status === "final") && options && (
-            <>
-              <button
-                type="button"
-                className="btn"
-                onClick={() =>
-                  setRecording(
-                    recording === `${chain.order}/${chain.replicate}`
-                      ? null
-                      : `${chain.order}/${chain.replicate}`,
-                  )
-                }
-              >
-                Attach existing {chain.status === "stage" ? "stage" : "final"} evidence
-              </button>
-              {recording === `${chain.order}/${chain.replicate}` && (
-                <EvidenceForm
-                  view={view}
-                  chain={chain}
-                  options={options}
-                  onSaved={() => {
-                    setRecording(null);
-                    reload();
-                  }}
-                />
-              )}
-            </>
-          )}
-        </section>
-      ))}
+            {(chain.status === "stage" || chain.status === "final") && options && (
+              <>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() =>
+                    setRecording(
+                      recording === `${chain.order}/${chain.replicate}`
+                        ? null
+                        : `${chain.order}/${chain.replicate}`,
+                    )
+                  }
+                >
+                  Attach existing {chain.status === "stage" ? "stage" : "final"} evidence
+                </button>
+                {recording === `${chain.order}/${chain.replicate}` && (
+                  <EvidenceForm
+                    view={view}
+                    chain={chain}
+                    options={options}
+                    onSaved={() => {
+                      setRecording(null);
+                      reload();
+                    }}
+                  />
+                )}
+              </>
+            )}
+          </section>
+        );
+      })}
       <section className="card curriculum-comparison">
         <h3>Common final tasks</h3>
         <p className="muted">
@@ -975,15 +1415,27 @@ export function CurriculumDetail({
                     {cell.benchmark}
                     <small>{cell.metric}</small>
                   </td>
-                  <td>{cell.status.replaceAll("_", " ")}</td>
-                  <td>{fmt(cell.baseline?.mean)}</td>
-                  <td>{fmt(cell.result?.mean)}</td>
                   <td>
-                    {fmt(cell.diff?.mean)}
-                    {cell.diff?.ci && <small>[{cell.diff.ci.map(fmt).join(", ")}]</small>}
+                    <span className={`curriculum-status ${cell.status}`}>
+                      {finalStatus[cell.status].label}
+                    </span>
+                    <small>{finalStatus[cell.status].detail}</small>
+                  </td>
+                  <td>{fmt(cell.baseline?.mean)}</td>
+                  <td>
+                    {fmt(cell.result?.mean)}
+                    {cell.status === "incomplete" && cell.result && <small>Provisional</small>}
                   </td>
                   <td>
-                    {cell.pairedTasks} / {cell.plannedTasks}
+                    {cell.status === "measured" ? fmt(cell.diff?.mean) : "—"}
+                    {cell.status === "measured" && cell.diff?.ci && (
+                      <small>[{cell.diff.ci.map(fmt).join(", ")}]</small>
+                    )}
+                  </td>
+                  <td>
+                    {cell.status === "unchanged"
+                      ? "Shared baseline"
+                      : `${cell.pairedTasks} / ${cell.plannedTasks}`}
                   </td>
                 </tr>
               ))}

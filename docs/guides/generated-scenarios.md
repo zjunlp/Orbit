@@ -84,6 +84,20 @@ Web 的 **Import Agent definition** 接受相同 JSON。源输入发生变化会
 每个场景最多 100 题，每题最多 32 个输入、16 个输出检查，文本字段有界，整个定义按 UTF-8 限制在 4 MiB 内。
 模板生成最多 50 题，每题最多 200 条记录。
 
+## 从已有场景创建新版本
+
+打开已登记场景，点击 **Create new version**。Web 取回并验证冻结定义，复制到可编辑草稿，
+保留来源并写入父版本摘要，建议未使用的新名称和目录。修改任务后重新预览、创建、登记和校准；
+原场景及其评测保留。文件导入也接受完整预览 JSON。
+
+```sh
+orbit bench scenario draft ledger-practice > /data/my-practice/ledger-v2-draft.json
+orbit bench scenario preview /data/my-practice/ledger-v2-draft.json --json
+```
+
+取回的定义包含私有参考输出，适合场景编写，不应作为 solve 或进化编辑器的输入。
+API 在返回前校验冻结内容与可信运行时；已有源包损坏或漂移时拒绝复制。
+
 ## 冻结、隔离与评分
 
 源包包含 `scenario.json`、可信 `runtime.py`、`benchmark.json` 和说明文件。

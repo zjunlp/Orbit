@@ -14,9 +14,8 @@ import {
   Lease,
   type MethodSummary,
   Run,
-  type RunCursor,
   RunEvent,
-  type RunState,
+  type RunFilter,
   Trial,
 } from "../contracts/index.ts";
 import { aggregate, resolveMetrics, taskMeans } from "../contracts/metrics.ts";
@@ -152,14 +151,7 @@ export interface RemoteSync {
   done: boolean;
 }
 
-export interface RunFilter {
-  before?: RunCursor;
-  states?: RunState[];
-  group?: string;
-  /** This folder and its subfolders. */
-  folder?: string;
-  limit?: number;
-}
+export type { RunFilter } from "../contracts/index.ts";
 
 const FOLDER = "COALESCE(json_extract(doc, '$.folder'), '')";
 /** `folder` or inside it, as SQL on `FOLDER` with two parameters. */
@@ -312,6 +304,10 @@ export class Store {
     if (filter.folder) {
       where.push(IN_FOLDER);
       args.push(filter.folder, filter.folder, filter.folder);
+    }
+    if (filter.warm !== undefined) {
+      where.push("COALESCE(json_type(doc, '$.spec.warm') = 'object', 0) = ?");
+      args.push(filter.warm ? 1 : 0);
     }
     if (filter.before) {
       where.push("(created_at < ? OR (created_at = ? AND id < ?))");

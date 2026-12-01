@@ -10,6 +10,8 @@ import type {
 import { req } from "./api.ts";
 
 export const scenariosApi = {
+  draft: (name: string) =>
+    req<ScenarioPreview>(`/bench/scenarios/${encodeURIComponent(name)}/draft`),
   preview: (body: ScenarioPreviewRequest) =>
     req<ScenarioPreview>("/bench/scenarios/preview", {
       method: "POST",

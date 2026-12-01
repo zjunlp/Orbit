@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261201](20261201-rsi-usability.md) RSI native discovery, environment history and guided Web workflows
+
 - [20261130](20261130-rsi-workflows.md) RSI warm environments, generated scenarios and benchmark-order workflows
 
 - [20261128](20261128-logs-preflight-adapter-fixes.md) Log-tail callers, auth networking and adapter boundary validation

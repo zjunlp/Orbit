@@ -60,6 +60,18 @@ describe.runIf(process.env.ORBIT_SCENARIO_E2E === "1")("real Docker scenario lif
     });
     expect(created.image).toMatch(/^sha256:[a-f0-9]{64}$/);
     await client.benchmarkPut(created.definition, { createOnly: true });
+    const reopened = await client.scenarioDraft(created.name);
+    expect(reopened.digest).toBe(created.digest);
+    expect(reopened.draft.tasks).toEqual(preview.draft.tasks);
+    const unauthenticated = await fetch(
+      `${daemon.url}/api/v1/bench/scenarios/${created.name}/draft`,
+    );
+    expect(unauthenticated.status).toBe(401);
+    const response = await fetch(`${daemon.url}/api/v1/bench/scenarios/${created.name}/draft`, {
+      headers: { authorization: `Bearer ${daemon.token}` },
+    });
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({ digest: created.digest });
     const job = await client.scenarioCalibrate(created.name, { sample: 1 });
     await expect
       .poll(async () => (await client.scenarioCalibration(job.id)).phase, {

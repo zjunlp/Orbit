@@ -1,10 +1,12 @@
 import type { Run, RunSpecInput, WarmStep } from "@zjunlp/orbit/contracts";
 import { useEffect, useRef, useState } from "react";
-import { Link, toast } from "../../components/ui.tsx";
+import { IconBox, IconSearch, IconTerminal } from "../../components/icons.tsx";
+import { CopyButton, Link, Loading, StateBadge, toast } from "../../components/ui.tsx";
 import { api, req } from "../../lib/api.ts";
-import { dateTime, duration } from "../../lib/format.ts";
+import { dateTime, duration, shellQuote } from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
+import "./environments.css";
 
 function useDraft<T>(key: string, initial: T) {
   const [draft, setDraft] = useState<T>(() => {
@@ -60,30 +62,47 @@ export function warmSpec(draft: Draft): RunSpecInput {
 
 export function Environments() {
   const selected = useLocation().query.get("environment");
-  const list = useAsync(() => api.runs(300), [], { poll: true, pollMs: 5000 });
-  const environments = (list.data ?? []).filter((run) => Boolean(run.spec.warm));
+  const [limit, setLimit] = useState(60);
+  const list = useAsync(() => api.warmRuns(limit), [limit], { poll: true, pollMs: 5000 });
+  const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const environments = list.data?.runs ?? [];
+  const visible = environments.filter((run) =>
+    `${run.spec.name ?? ""} ${run.id} ${run.spec.image ?? ""}`
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
+  );
+  const selectedRun = environments.find((run) => run.id === selected);
   return (
-    <div className="col" style={{ gap: 16 }}>
-      <div className="row" style={{ justifyContent: "space-between", gap: 12 }}>
+    <div className="warm-page col">
+      <header className="page-header warm-heading">
         <div>
-          <h2 style={{ margin: 0 }}>Reusable development environments</h2>
-          <p className="muted">
-            Keep one Docker container running across iterations and candidate commands. Each
-            environment runs one command at a time.
-          </p>
+          <h1>Reusable environments</h1>
+          <p>Start Docker once and keep the workspace ready for your next iteration.</p>
         </div>
         <button
           className="btn primary"
           type="button"
           onClick={() => setCreating((value) => !value)}
         >
+          <IconTerminal size={15} />
           {creating ? "Hide form" : "New environment"}
         </button>
-      </div>
+      </header>
       {creating && (
         <CreateEnvironment
           onCreated={(run) => {
+            if (!mounted.current) {
+              toast("Environment created. Open Environments to continue.");
+              return;
+            }
             list.reload();
             setQuery({ environment: run.id });
             setCreating(false);
@@ -93,36 +112,107 @@ export function Environments() {
       {list.error && (
         <div className="callout" role="alert">
           {list.error}
+          <button className="btn sm" type="button" onClick={list.reload}>
+            Retry
+          </button>
         </div>
       )}
-      <section className="card">
-        <div className="card-b">
-          <label className="preparation-field">
-            Environment
-            <select
-              className="input"
-              value={selected ?? ""}
-              onChange={(event) => setQuery({ environment: event.target.value || null })}
-            >
-              <option value="">Choose an environment</option>
-              {selected && !environments.some((run) => run.id === selected) && (
-                <option value={selected}>{selected}</option>
+      {!list.data && list.loading ? (
+        <Loading what="Loading environments" />
+      ) : environments.length === 0 && !selected && !creating && !list.error ? (
+        <section className="warm-empty">
+          <div className="warm-empty-icon">
+            <IconBox size={27} />
+          </div>
+          <h2>A workspace for repeated experiments</h2>
+          <p>
+            Keep dependencies and working files between commands. Label each candidate, review its
+            output, and continue in the same container.
+          </p>
+          <ol className="warm-empty-flow" aria-label="Environment workflow">
+            <li>Start once</li>
+            <li>
+              <span aria-hidden="true">→</span> Run candidates
+            </li>
+            <li>
+              <span aria-hidden="true">→</span> Review outputs
+            </li>
+          </ol>
+          <button className="btn" type="button" onClick={() => setCreating(true)}>
+            Create your first environment
+          </button>
+          <small>Independent benchmark evaluation stays available from Evaluations.</small>
+        </section>
+      ) : (
+        environments.length > 0 && (
+          <details className="warm-library card" open={!selected}>
+            <summary>
+              <span>
+                <strong>{selected ? "Switch environment" : "Your environments"}</strong>
+                <span className="muted">
+                  {selectedRun?.spec.name ??
+                    (selected ? selected : `${environments.length} loaded`)}
+                </span>
+              </span>
+            </summary>
+            <div className="card-b">
+              <label className="warm-search">
+                <IconSearch size={15} />
+                <input
+                  className="input"
+                  aria-label="Search loaded environments"
+                  placeholder="Search by name, image or Run ID"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+              </label>
+              <div className="warm-environment-grid">
+                {visible.map((run) => (
+                  <button
+                    key={run.id}
+                    type="button"
+                    className={`warm-environment-item${selected === run.id ? " selected" : ""}`}
+                    aria-pressed={selected === run.id}
+                    onClick={() => setQuery({ environment: run.id })}
+                  >
+                    <div className="warm-environment-title">
+                      <IconBox size={16} />
+                      <strong>{run.spec.name ?? run.id}</strong>
+                      <StateBadge state={run.state} />
+                    </div>
+                    <span className="warm-environment-image" title={run.spec.image}>
+                      {run.spec.image ?? run.image ?? "Docker environment"}
+                    </span>
+                    <div className="warm-environment-meta">
+                      <span>{run.warm?.steps.length ?? 0} commands</span>
+                      <span>
+                        {run.spec.resources.cpus} CPU · {run.spec.resources.memGB} GB
+                      </span>
+                    </div>
+                    <code>{run.id}</code>
+                  </button>
+                ))}
+              </div>
+              {!visible.length && (
+                <p className="muted">
+                  No match in the loaded environments. Clear the search or load earlier
+                  environments.
+                </p>
               )}
-              {environments.map((run) => (
-                <option key={run.id} value={run.id}>
-                  {run.spec.name ?? run.id} · {run.state} · {run.id}
-                </option>
-              ))}
-            </select>
-          </label>
-          {!list.loading && !environments.length && (
-            <p className="muted">
-              Create an environment to reuse Docker startup across development commands. Independent
-              benchmark evaluations still use their own Runs.
-            </p>
-          )}
-        </div>
-      </section>
+              {list.data?.next && (
+                <button
+                  className="btn sm"
+                  type="button"
+                  disabled={list.loading}
+                  onClick={() => setLimit((current) => current + 60)}
+                >
+                  {list.loading ? "Loading…" : "Load earlier environments"}
+                </button>
+              )}
+            </div>
+          </details>
+        )
+      )}
       {selected && <EnvironmentDetail key={selected} id={selected} onChange={list.reload} />}
     </div>
   );
@@ -139,7 +229,7 @@ function CreateEnvironment({ onCreated }: { onCreated: (run: Run) => void }) {
     setDraft({ ...draft, [key]: value });
   return (
     <form
-      className="card"
+      className="card warm-form"
       onSubmit={async (event) => {
         event.preventDefault();
         if (submitting.current) return;
@@ -168,7 +258,9 @@ function CreateEnvironment({ onCreated }: { onCreated: (run: Run) => void }) {
         }
       }}
     >
-      <div className="card-h">Create a warm environment</div>
+      <div className="card-h">
+        <IconTerminal size={16} /> Create a warm environment
+      </div>
       <fieldset
         className="card-b col"
         disabled={busy}
@@ -220,6 +312,20 @@ function CreateEnvironment({ onCreated }: { onCreated: (run: Run) => void }) {
             </select>
           </label>
         </div>
+        {profiles.error && (
+          <p className="callout" role="alert">
+            Could not load Agent profiles: {profiles.error}{" "}
+            <button className="btn sm" type="button" onClick={profiles.reload}>
+              Retry profiles
+            </button>
+          </p>
+        )}
+        {!profiles.loading && !profiles.error && !profiles.data?.length && (
+          <p className="muted">
+            To run an Agent here, <Link href="/agents">set up its credentials</Link> first. Shell
+            commands can run without a profile.
+          </p>
+        )}
         <label className="preparation-field">
           Initial command
           <textarea
@@ -280,9 +386,8 @@ function CreateEnvironment({ onCreated }: { onCreated: (run: Run) => void }) {
               step={1}
               onChange={(value) => update("gpus", value)}
             />
-            <label>
+            <label className="warm-network-option">
               <input
-                className="input"
                 type="checkbox"
                 checked={draft.network}
                 onChange={(e) => update("network", e.target.checked)}
@@ -390,42 +495,56 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
     !run.stopRequested;
   return (
     <div className="col" style={{ gap: 16 }}>
-      <section className="card">
-        <div className="card-h">{run.spec.name ?? run.id}</div>
+      <section className="card warm-detail-card">
+        <div className="card-h">
+          <IconBox size={17} /> {run.spec.name ?? run.id}
+        </div>
         <div className="card-b col" style={{ gap: 10 }}>
           <div className="row" style={{ gap: 18, flexWrap: "wrap" }}>
-            <strong>
-              {run.state}
-              {run.warm?.closing ? " · closing" : ""}
-            </strong>
+            <StateBadge state={run.state} large />
+            {run.warm?.closing && <span className="muted">Closing after this command</span>}
             <span>Lease: {run.lease?.state ?? "pending"}</span>
             <Link href={`/runs/${encodeURIComponent(run.id)}`}>Run details and artifacts</Link>
           </div>
           {run.reason && <p>{run.reason}</p>}
-          <div className="grid-2">
+          <div className="warm-metrics">
             <div>
-              <span className="muted">Same Docker container</span>
-              <br />
-              <code>{run.containerId?.slice(0, 16) ?? "Waiting for startup"}</code>
+              <span>Docker startup</span>
+              <strong>
+                {run.warm?.startupMs == null ? "—" : `${(run.warm.startupMs / 1000).toFixed(2)} s`}
+              </strong>
+              <small>Measured for this container</small>
             </div>
             <div>
-              <span className="muted">Measured Docker startup</span>
-              <br />
-              {run.warm?.startupMs == null
-                ? "Not measured yet"
-                : `${(run.warm.startupMs / 1000).toFixed(2)} s`}
+              <span>Reused starts</span>
+              <strong>
+                {Math.max(0, (run.warm?.steps.filter((step) => step.startedAt).length ?? 0) - 1)}
+              </strong>
+              <small>Commands after the initial start</small>
+            </div>
+            <div>
+              <span>Reserved resources</span>
+              <strong>
+                {run.spec.resources.cpus} <small>CPU</small> · {run.spec.resources.memGB}{" "}
+                <small>GB</small>
+              </strong>
+              <small>{run.spec.resources.gpus} GPU · held while idle</small>
             </div>
           </div>
-          <p className="muted">
-            {Math.max(0, (run.warm?.steps.filter((step) => step.startedAt).length ?? 0) - 1)}{" "}
-            additional commands started without creating another container. This counts reused
-            starts; it does not estimate total time saved.
-          </p>
-          <p className="muted">
-            {run.spec.resources.cpus} CPU · {run.spec.resources.memGB} GB ·{" "}
-            {run.spec.resources.gpus} GPU reserved until cleanup. Lifetime {run.spec.timeoutMin}{" "}
-            min; idle limit {run.spec.warm?.idleTimeoutMin} min.
-          </p>
+          <div className="warm-runtime-meta">
+            <span>
+              Container <code>{run.containerId?.slice(0, 16) ?? "Waiting for startup"}</code>
+            </span>
+            <span>
+              Lifetime {run.spec.timeoutMin} min · idle limit {run.spec.warm?.idleTimeoutMin} min
+            </span>
+          </div>
+          {ready && !runningStep && !stepLimitReached && (
+            <p className="warm-ready">
+              <span className="dot" style={{ background: "var(--st-succeeded)" }} /> Ready for the
+              next command
+            </p>
+          )}
           {alive && (
             <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
               <button
@@ -465,22 +584,28 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
         />
       )}
       <section className="card">
-        <div className="card-h">Iterations and candidates</div>
+        <div className="card-h">
+          Command history{" "}
+          <span className="sub">Latest first · {run.warm?.steps.length ?? 0} commands</span>
+        </div>
         <div className="card-b col" style={{ gap: 14 }}>
           <p className="muted">
             Workspace reset restores only /workspace to its initial snapshot. Installed packages,
             /tmp and other container state persist. Background command processes are stopped between
             steps.
           </p>
-          {(run.warm?.steps ?? []).map((step) => (
-            <Step
-              key={step.requestId}
-              run={run}
-              step={step}
-              onCancel={() => void act(() => api.cancelWarmStep(id, step.requestId))}
-              busy={busy}
-            />
-          ))}
+          {(run.warm?.steps ?? [])
+            .slice()
+            .reverse()
+            .map((step) => (
+              <Step
+                key={step.requestId}
+                run={run}
+                step={step}
+                onCancel={() => void act(() => api.cancelWarmStep(id, step.requestId))}
+                busy={busy}
+              />
+            ))}
           {!run.warm?.steps.length && (
             <p className="muted">The initial command will appear when the container starts.</p>
           )}
@@ -565,7 +690,7 @@ function CommandForm({
   const [error, setError] = useState<string | null>(null);
   return (
     <form
-      className="card"
+      className="card warm-form"
       onSubmit={async (event) => {
         event.preventDefault();
         if (submitting.current) return;
@@ -695,23 +820,24 @@ function Step({
       )
     : null;
   return (
-    <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+    <article className="warm-step">
       <div className="row" style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
         <strong>
           {step.index + 1}. {step.name ?? step.requestId}
         </strong>
-        <span>
-          {step.state}
-          {seconds === null ? "" : ` · ${duration(seconds * 1000)}`}
+        <span className="warm-step-status">
+          <StateBadge state={step.state === "pending" ? "queued" : step.state} />
+          {seconds === null ? "" : duration(seconds * 1000)}
         </span>
       </div>
       <p className="muted">
         {step.resetWorkspace ? "Reset workspace" : "Continue workspace"} · timeout {step.timeoutMin}{" "}
         min · {dateTime(step.submittedAt)}
       </p>
-      <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-        {step.command.join(" ")}
-      </pre>
+      <div className="warm-command-preview">
+        <pre>{shellQuote(step.command)}</pre>
+        <CopyButton text={shellQuote(step.command)} label="command" title="Copy command" />
+      </div>
       {step.reason && <p>{step.reason}</p>}
       <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
         <StepLog runId={run.id} step={step} />
@@ -724,7 +850,7 @@ function Step({
           </button>
         )}
       </div>
-    </div>
+    </article>
   );
 }
 

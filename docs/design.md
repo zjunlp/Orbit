@@ -339,6 +339,7 @@ Run 仍走原来的排队、启动、取消、用量采集和 cleanup；空闲�
 首版限制本地 Docker、无 services/after/hooks/checkpoint/custom entrypoint、无外部可写挂载，保留普通 auth 注入。
 禁用覆盖 supervisor 依赖的系统路径并保证私有 PID namespace。adapter 不能声明 warm。
 CLI `orbit warm create/show/step/logs/close/cancel-step` 与 `/runs/:id/warm` API 共用 RunService。
+`RunFilter.warm` 是可选公共筛选：`GET /runs?warm=true|false` 在分页前筛选，CLI `ps --warm` 与 Web 共用它。
 Web Evolution → Environments 提供创建、串行命令、工作区复位、日志、资源占用与关闭入口；Run 与 Resources 可直接跳转。
 使用范围见 [暖开发环境](guides/warm-environments.md)。
 
@@ -484,6 +485,9 @@ CLI：`orbit agent ls|show|add|rm|check`。`orbit doctor` 为每个定义报告�
 **Harness**：`RunSpec.auth = <profile>` 时，`prepareAgent` 按定义准备那次 Run：`host` 定义把宿主 CLI 只读挂载进容器
 （codex 为静态 musl 二进制，挂到 `/opt/orbit/codex`；Claude Code 原生二进制需 glibc，挂到 `/opt/orbit/claude`），
 `install` 定义在执行前跑安装脚本，`image` 定义依赖任务镜像。按镜像的 `PATH` 追加这些目录，并在事件中记录版本。
+Codex 自动发现会跳过宿主 shell 包装器，继续检查 PATH 中的原生 ELF 或受支持 npm 安装的 vendor 二进制；
+不执行或解析任意包装脚本。显式 `ORBIT_CODEX_DIR` 覆盖保留，依赖解释器的覆盖需由调用者保证容器兼容。
+原生版本探测失败时标为不可用并返回诊断，不能将失败探测视为安装成功。
 Agent 的 home 放在 `/orbit/agent/<name>`，会话轨迹随 Run 记录保留。
 容器本身就是沙箱：容器内 codex 用 `--dangerously-bypass-approvals-and-sandbox`，claude 用
 `--dangerously-skip-permissions`；其他 Agent 的免确认参数写在各自定义里。profile 的 `hostNetwork` 由执行节点在本地租约分配或 worker 接收时生效，
@@ -1943,7 +1947,10 @@ worker 只产生资源与 benchmark 定义文件；daemon 在 Run 成功且 clea
 `contracts/scenarios.ts` 定义声明式场景：任务指令、输入文件、期望 text/JSON 产物、来源和版本。
 `bench/scenario-template.ts` 提供可按 seed 复现的过滤、更新去重和聚合任务；Agent 也能提交自行编写的声明。
 `scenario` 是内置可信 adapter，沿用统一 adapter 协议与独立 solve/verify；生成内容不作为宿主可执行 adapter。
-CLI `bench scenario preview/create/calibrate/status` 与 Web Evolution → Scenarios 共用 HTTP API。
+CLI `bench scenario preview/create/draft/calibrate/status` 与 Web Evolution → Scenarios 共用 HTTP API。
+认证后的 `GET /bench/scenarios/:name/draft` 校验登记的冻结内容、镜像及可信 runtime 后返回完整定义，
+包含私有参考，使用 `Cache-Control: no-store`。Web 新版本复制它并记 `provenance.parentDigest`，
+仍需预览、使用新名称和新目录创建及登记，不覆盖原版本。
 预览不写文件；创建在新目录写出冻结包，将已存在本地镜像解析为不可变 image ID，随后显式 create-only 登记。
 摘要覆盖任务、参考、运行镜像和可信评分器版本；变化须创建新版本，排队执行使用受控 staging 输入。
 源包包含私有期望输出，仅公开输入挂入 Agent solve，verify 离线独立检查产物；只接受声明路径下的普通文件。

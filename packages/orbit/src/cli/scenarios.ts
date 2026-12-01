@@ -53,6 +53,14 @@ export function registerScenarioCommands(
   const scenario = bench
     .command("scenario")
     .description("Build and calibrate declarative practice scenarios");
+  scenario
+    .command("draft <name>")
+    .description(
+      "Export a registered scenario definition as JSON, including private reference outputs",
+    )
+    .action(async (name: string) => {
+      print(true, await (await client()).scenarioDraft(name), () => "");
+    });
   templateOptions(
     scenario
       .command("preview [file]")
