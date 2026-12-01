@@ -165,6 +165,7 @@ export const CurriculumOptions = z.strictObject({
       benchmark: z.string(),
       registration: z.string(),
       name: z.string(),
+      metric: z.string().min(1),
       revision: z.string(),
       tasks: z.number().int(),
       validTasks: z.number().int().nonnegative(),

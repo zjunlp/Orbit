@@ -78,7 +78,8 @@ function parsedPolicy(text: string): PolicyPreview | null {
     const dataset = (item: GatePolicy["gate"] | undefined) =>
       typeof item?.benchmark === "string" &&
       typeof item.tasks?.file === "string" &&
-      typeof item.tasks.sha256 === "string";
+      typeof item.tasks.sha256 === "string" &&
+      (item.metric === undefined || typeof item.metric === "string");
     if (
       !value ||
       typeof value !== "object" ||
@@ -355,6 +356,7 @@ function ReportSelect({
   required?: boolean;
   disabled?: boolean;
 }) {
+  const selected = reports.find((report) => refKey(report.ref) === value);
   return (
     <label className="curriculum-field">
       <span>{label}</span>
@@ -366,21 +368,41 @@ function ReportSelect({
         disabled={disabled}
       >
         <option value="">Select a saved report</option>
-        {value && !reports.some((report) => refKey(report.ref) === value) && (
+        {value && !selected && (
           <option value={value} disabled>
             {value} · not in current matching reports
           </option>
         )}
         {reports.map((r) => (
           <option key={refKey(r.ref)} value={refKey(r.ref)}>
-            {r.registration} · {r.name} · {r.ref.method} · r{r.ref.revision} · {r.validTasks}/
-            {r.tasks} valid tasks
+            {r.registration} · {r.name} · {r.ref.method} · {r.metric} · r{r.ref.revision} ·{" "}
+            {r.validTasks}/{r.tasks} valid tasks
           </option>
         ))}
       </select>
+      {selected && (
+        <small className="muted">
+          Metric: <code>{selected.metric}</code>
+        </small>
+      )}
     </label>
   );
 }
+
+export function curriculumAdmissionReports(
+  reports: ReportOption[],
+  dataset: GatePolicy["gate"],
+  policyMetric = "score",
+) {
+  return reports.filter(
+    (report) =>
+      report.partition === "gate" &&
+      report.benchmark === dataset.benchmark &&
+      report.taskFile === dataset.tasks.sha256 &&
+      report.metric === (dataset.metric ?? policyMetric),
+  );
+}
+
 type StageDraft = {
   id: string;
   registration: string;
@@ -456,12 +478,7 @@ export function CurriculumEditor({
       policy?.gate.benchmark === report.benchmark &&
       !policy.final.length &&
       admissionDatasets(stage.policy).every((dataset, i) => {
-        const candidates = compatible.filter(
-          (r) =>
-            r.partition === "gate" &&
-            r.benchmark === dataset.benchmark &&
-            r.taskFile === dataset.tasks.sha256,
-        );
+        const candidates = curriculumAdmissionReports(compatible, dataset, policy.metric);
         return stage.admission[i]
           ? candidates.some((r) => refKey(r.ref) === stage.admission[i])
           : candidates.length === 1;
@@ -561,18 +578,17 @@ export function CurriculumEditor({
               id: s.id,
               template: find(s.report),
               admission: admissionDatasets(s.policy).map((dataset, i) => {
-                const candidates = compatible.filter(
-                  (r) =>
-                    r.partition === "gate" &&
-                    r.benchmark === dataset.benchmark &&
-                    r.taskFile === dataset.tasks.sha256,
+                const candidates = curriculumAdmissionReports(
+                  compatible,
+                  dataset,
+                  parsedPolicy(s.policy)?.metric,
                 );
                 const key =
                   s.admission[i] ||
                   (candidates.length === 1 && candidates[0] ? refKey(candidates[0].ref) : "");
-                if (!key)
+                if (!candidates.some((report) => refKey(report.ref) === key))
                   throw new Error(
-                    `Choose the ${dataset.benchmark} admission baseline for stage ${s.id}.`,
+                    `Choose the ${dataset.benchmark} admission baseline for stage ${s.id} using metric ${dataset.metric ?? parsedPolicy(s.policy)?.metric ?? "score"}.`,
                   );
                 return find(key);
               }),
@@ -813,7 +829,7 @@ export function CurriculumEditor({
                 {policy && (
                   <div className="curriculum-policy-summary">
                     <strong>
-                      {policy.gate.benchmark} · {policy.metric ?? "default metric"}
+                      {policy.gate.benchmark} · {policy.gate.metric ?? policy.metric ?? "score"}
                     </strong>
                     <span>
                       Paired task minimum: {policy.min_paired_tasks ?? "policy default"} · coverage:{" "}
@@ -850,11 +866,10 @@ export function CurriculumEditor({
                   />
                 </details>
                 {admissionDatasets(stage.policy).map((dataset, i) => {
-                  const candidates = compatible.filter(
-                    (r) =>
-                      r.partition === "gate" &&
-                      r.benchmark === dataset.benchmark &&
-                      r.taskFile === dataset.tasks.sha256,
+                  const candidates = curriculumAdmissionReports(
+                    compatible,
+                    dataset,
+                    policy?.metric,
                   );
                   const value =
                     stage.admission[i] ||
@@ -871,12 +886,11 @@ export function CurriculumEditor({
                           update(stage.id, { admission });
                         }}
                       />
-                      {!candidates.length && (
-                        <p className="muted">
-                          Run the common starting configuration on this frozen gate partition before
-                          saving the comparison.
-                        </p>
-                      )}
+                      <p className="muted">
+                        Required metric: <code>{dataset.metric ?? policy?.metric ?? "score"}</code>.
+                        {!candidates.length &&
+                          " Run the common starting configuration on this frozen gate partition using that metric before saving the comparison."}
+                      </p>
                     </div>
                   );
                 })}
@@ -1187,7 +1201,23 @@ export function curriculumFinalReports(
       report.partition === "final" &&
       report.revision === chain.parent.revision &&
       report.benchmark === cell?.benchmark &&
-      report.taskFile === frozen?.evidence.job.taskFile?.sha256,
+      report.taskFile === frozen?.evidence.job.taskFile?.sha256 &&
+      report.metric === frozen?.evidence.report.metric,
+  );
+}
+
+export function curriculumTrainingReports(
+  chain: CurriculumNext,
+  options: CurriculumOptions,
+  parent: string | null,
+) {
+  return options.reports.filter(
+    (report) =>
+      report.partition === "evolve" &&
+      report.benchmark === chain.benchmark &&
+      report.revision === parent &&
+      report.taskFile === chain.template?.job.taskFile?.sha256 &&
+      report.metric === chain.template?.report.metric,
   );
 }
 
@@ -2166,7 +2196,11 @@ function EvidenceForm({
     const editor = editorOptions.find((run) => run.id === round.editorRun);
     const gate = gateOptions.find((record) => record.id === round.gate);
     return [
-      ...(!context.training ? ["Choose a currently available evolve report."] : []),
+      ...(!curriculumTrainingReports(chain, options, context.parent).some(
+        (report) => refKey(report.ref) === round.training,
+      )
+        ? ["Choose an evolve report matching the frozen task file, metric and parent revision."]
+        : []),
       ...(editor
         ? curriculumEditorIssues(editor, context)
         : ["The selected editor Run has not been checked. Find it by ID or choose another Run."]),
@@ -2334,15 +2368,15 @@ function EvidenceForm({
                   <ReportSelect
                     label="Evolve report used by this editor"
                     required={false}
-                    reports={options.reports.filter(
-                      (report) =>
-                        report.partition === "evolve" &&
-                        report.benchmark === chain.benchmark &&
-                        report.revision === context.parent,
-                    )}
+                    reports={curriculumTrainingReports(chain, options, context.parent)}
                     value={round.training}
                     onChange={(value) => changeRound(index, "training", value)}
                   />
+                  <p className="muted">
+                    Frozen practice metric:{" "}
+                    <code>{chain.template?.report.metric ?? "Unavailable"}</code>. Reports must
+                    match the frozen evolve task file and this round's parent.
+                  </p>
                   <label className="curriculum-field">
                     <span>Isolated editor Run</span>
                     <select
@@ -2518,8 +2552,13 @@ function EvidenceForm({
               </p>
             )}
             <p className="muted">
-              Reports are filtered by benchmark, frozen task file and endpoint. The daemon checks
-              all execution conditions and preserves earlier attempts and costs.
+              Frozen final metric:{" "}
+              <code>
+                {view.plan.finals.find((final) => final.id === dataset)?.evidence.report.metric ??
+                  "Unavailable"}
+              </code>
+              . Reports are filtered by benchmark, frozen task file, metric and endpoint. The daemon
+              checks all execution conditions and preserves earlier attempts and costs.
             </p>
             {repair?.input.kind === "final" && (
               <p className="muted">

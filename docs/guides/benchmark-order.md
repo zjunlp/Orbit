@@ -34,6 +34,14 @@ stage. Set the number of editing rounds and total token allowance for a visit. S
 and guard baseline reports; Web fills an unambiguous choice automatically. Their execution conditions,
 including resource overrides, are frozen along with the practice templates.
 
+Every report choice shows its recorded metric, also displayed below the selected report. Admission
+baselines must match the dataset's metric override, or the policy metric (`score` when omitted).
+The page shows **Required metric** beside each gate/guard baseline; reports on the same task file
+using another metric are excluded. Multiple matching reports still need an explicit choice.
+Changing a policy can make a saved selection incompatible. It remains visible as **not in current
+matching reports** until you choose a matching report; the page does not replace your choice silently.
+These filters do not replace the daemon's full conditions and provenance checks.
+
 Move stages up or down to construct each order, or add a reversed copy. Every order must visit every
 declared benchmark exactly once with the same per-benchmark dose. Set replicates, shared final
 datasets, final token reserve, and the editor model, effort and token reservation. Draft fields,
@@ -76,7 +84,8 @@ For each round:
    execution; they cannot interrupt a model call at an exact token count.
 
 In Web, **Attach existing stage evidence** selects the editor Runs, evolve reports and saved gate
-records. If an older record is missing from the recent list, use **Find editor Run by ID** or
+records. Evolve reports must match the frozen practice metric and task file for that round's parent
+revision. If an older record is missing from the recent list, use **Find editor Run by ID** or
 **Find gate record by ID**, review its identity and select **Use**. Basic mismatches appear immediately;
 the daemon still checks complete provenance, conditions and budgets when recording evidence.
 Add failed auxiliary jobs/Runs to cost accounting. Evidence drafts retain these IDs and round
@@ -156,7 +165,8 @@ replicates. An unchanged endpoint may explicitly reuse the initial baseline, sho
 with no difference interval or extra independent sample.
 
 The final form lists only datasets still awaiting evidence, and reports matching the frozen benchmark,
-task file and endpoint. If a final report has invalid or missing evaluations, its evidence stays visible
+task file, metric and endpoint. The form shows the frozen final metric; selecting a new report never
+changes that metric. If a final report has invalid or missing evaluations, its evidence stays visible
 and the chain needs review. Use **Correct final evaluation**, or submit a final input with
 `"supersedes": "PREVIOUS_EVIDENCE_ID"`, to attach repaired or rerun evidence for that same dataset and
 endpoint. Previous attempts and costs remain included, and the original budget still applies. This

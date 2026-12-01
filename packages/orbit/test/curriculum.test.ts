@@ -130,6 +130,7 @@ function setup() {
     parent?: string,
     informedBy: string[] = [],
     seeds = 1,
+    metric = "score",
   ) {
     const split = splits[name];
     if (!split) throw new Error("missing split");
@@ -152,6 +153,7 @@ function setup() {
         ],
         lineage: parent ? { candidate: { parent, informedBy } } : {},
       },
+      metrics: metric === "score" ? [] : [{ name: metric, label: metric, primary: true }],
       revisions: { candidate: revision },
       taskSet: taskSetDigest(tasks),
       taskFile: {
@@ -192,6 +194,7 @@ function setup() {
             cleanup: "done",
             score,
             maxScore: 100,
+            metrics: { [metric]: score },
             issues: [],
           }),
           createdAt: execution.createdAt,
@@ -408,6 +411,32 @@ function setup() {
 }
 
 describe("benchmark-order curricula", () => {
+  it("carries each immutable report metric through options, HTTP client and CLI", async () => {
+    const f = setup();
+    const accuracy = f.job("a", "gate", f.initial, 70, undefined, [], 1, "accuracy");
+    const options = curriculumOptions(f.store);
+    expect(options.reports.find((report) => report.ref.job === f.admission.a.job.id)).toMatchObject(
+      { metric: "score" },
+    );
+    expect(options.reports.find((report) => report.ref.job === accuracy.job.id)).toMatchObject({
+      metric: "accuracy",
+      validTasks: 6,
+    });
+    expect(await f.client.curriculum.options()).toEqual(options);
+    const program = new Command();
+    const printed = vi.fn();
+    registerCurriculum(program, async () => f.client, printed);
+    await program.parseAsync(["node", "fixture", "curriculum", "options"]);
+    expect(printed.mock.calls[0]?.[1]).toEqual(options);
+    const a = f.input.stages[0];
+    if (!a) throw new Error("fixture stage missing");
+    a.admission = [accuracy.ref];
+    expect(() => createCurriculum(f.store, f.input)).toThrow(/needs one explicit.*found 0/);
+    a.policy.gate.metric = "accuracy";
+    const plan = createCurriculum(f.store, f.input);
+    expect(plan.stages[0]?.admission[0]?.evidence.report.metric).toBe("accuracy");
+  });
+
   it("reuses one automatic scan across stages and guards without changing frozen evidence or its digest", () => {
     const f = setup();
     const [a, b] = f.input.stages;

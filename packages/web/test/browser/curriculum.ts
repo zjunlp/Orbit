@@ -36,6 +36,7 @@ for (const id of ["a", "b"]) {
       benchmark,
       registration,
       name: `${registration} ${partition} baseline`,
+      metric: "score",
       revision: data.plan.initial.revision,
       tasks: 40,
       validTasks: 40,
@@ -52,11 +53,22 @@ for (const id of ["a", "b"]) {
     },
   });
 }
+options.reports.push(
+  ...options.reports.map((report) => ({
+    ...report,
+    ref: { ...report.ref, job: `${report.ref.job}-accuracy` },
+    metric: "accuracy",
+  })),
+);
 data.plan.stages = ["a", "b"].map((id) => {
   const snapshot = structuredClone(firstStage);
   snapshot.id = id;
   snapshot.evidence.job.id = `practice-${id}-evolve`;
   snapshot.evidence.job.spec.benchmark = `practice-${id}`;
+  snapshot.evidence.job.taskFile = {
+    ...snapshot.evidence.job.taskFile,
+    sha256: id.repeat(64),
+  };
   const admission = structuredClone(snapshot.evidence);
   admission.job.id = `practice-${id}-gate`;
   snapshot.admission = [{ set: "gate", evidence: admission }];
@@ -262,6 +274,88 @@ try {
   assert.equal(
     await page.getByLabel("Reuse a saved admission policy").nth(1).inputValue(),
     "policy-b",
+  );
+  const admissionA = page.getByLabel("Admission baseline · canonical-a", { exact: true });
+  assert.equal(await admissionA.inputValue(), key("practice-a-gate"));
+  assert.equal(
+    await admissionA.locator(`option[value="${key("practice-a-gate-accuracy")}"]`).count(),
+    0,
+  );
+  assert.match(await admissionA.locator("option:checked").innerText(), / · score · /);
+  await admissionA.selectOption(key("practice-a-gate"));
+  const policyA = options.policies[0]?.policy;
+  assert(policyA);
+  await page.getByText("Inspect frozen policy JSON", { exact: true }).first().click();
+  const policyInput = page.getByLabel("Stage a admission policy JSON", { exact: true });
+  await policyInput.fill(JSON.stringify({ ...policyA, metric: "accuracy" }));
+  assert.equal(await admissionA.inputValue(), key("practice-a-gate"));
+  await admissionA.locator("option:checked:disabled").waitFor({ state: "attached" });
+  assert(
+    await admissionA
+      .locator("option:checked")
+      .evaluate((option) => (option as HTMLOptionElement).disabled),
+  );
+  assert.match(
+    await admissionA.locator("option:checked").innerText(),
+    /not in current matching reports/,
+  );
+  await admissionA.selectOption(key("practice-a-gate-accuracy"));
+  assert.match(await admissionA.locator("..").innerText(), /Metric: accuracy/);
+  assert.match(await admissionA.locator("../..").innerText(), /Required metric: accuracy/);
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((value) => {
+        document.documentElement.dataset.theme = value;
+      }, theme);
+      assert(
+        await page
+          .locator(".page")
+          .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+      );
+      await admissionA
+        .locator("../..")
+        .screenshot({ path: join(output, `admission-metric-${width}-${theme}.png`) });
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await policyInput.fill(
+    JSON.stringify({ ...policyA, metric: "accuracy", gate: { ...policyA.gate, metric: "score" } }),
+  );
+  await admissionA.locator("option:checked:disabled").waitFor({ state: "attached" });
+  assert(
+    await admissionA
+      .locator("option:checked")
+      .evaluate((option) => (option as HTMLOptionElement).disabled),
+  );
+  assert.match(await admissionA.locator("../..").innerText(), /Required metric: score/);
+  assert.match(
+    await page.locator(".curriculum-policy-summary").first().innerText(),
+    /canonical-a · score/,
+  );
+  await page.getByLabel("Reuse a saved admission policy").nth(0).selectOption("policy-a");
+  assert.equal(await admissionA.inputValue(), key("practice-a-gate"));
+  checks.push(
+    "Admission choices use the policy metric and dataset override; stale selections remain visible and require an explicit replacement, including mobile light/dark review",
+  );
+  const duplicateGate = options.reports.find((report) => report.ref.job === "practice-a-gate");
+  assert(duplicateGate);
+  options.reports.push({
+    ...duplicateGate,
+    ref: { ...duplicateGate.ref, job: "second-score-gate" },
+  });
+  const refreshed = page.waitForResponse((response) =>
+    response.url().endsWith("/bench/curricula/options"),
+  );
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await refreshed;
+  await admissionA
+    .locator(`option[value="${key("second-score-gate")}"]`)
+    .waitFor({ state: "attached" });
+  assert.equal(await admissionA.inputValue(), "");
+  await admissionA.selectOption(key("practice-a-gate"));
+  checks.push(
+    "Multiple reports with the same required metric remain an explicit choice rather than silently selecting one",
   );
   await page.getByLabel("Held-out baseline 1").selectOption(key("practice-a-final"));
   await page.getByLabel("Editor model", { exact: true }).fill("fixture-editor");
@@ -505,6 +599,17 @@ try {
   await round
     .getByLabel("Evolve report used by this editor")
     .selectOption(key("practice-b-evolve"));
+  assert.equal(
+    await round
+      .getByLabel("Evolve report used by this editor")
+      .locator(`option[value="${key("practice-b-evolve-accuracy")}"]`)
+      .count(),
+    0,
+  );
+  assert.match(await round.innerText(), /Frozen practice metric: score/);
+  checks.push(
+    "Evolve evidence choices retain the frozen practice metric instead of offering another metric on the same parent and tasks",
+  );
   assert.equal(await round.getByLabel("Isolated editor Run").locator("option").count(), 1);
   assert.equal(await round.getByLabel("Saved admission verdict").locator("option").count(), 1);
   await round.getByText("Find editor Run by ID", { exact: true }).click();
@@ -622,7 +727,9 @@ try {
   await form.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
   await form
     .getByRole("alert")
-    .filter({ hasText: "Choose a currently available evolve report" })
+    .filter({
+      hasText: "Choose an evolve report matching the frozen task file, metric and parent revision",
+    })
     .waitFor();
   assert.equal(attached.length, beforeUnverified);
   options.reports.push(removedReport);
@@ -743,6 +850,7 @@ try {
     invalidOption,
     { ...finalA.result, ref: { ...finalA.result.ref, job: "wrong-task-file" }, taskFile: "wrong" },
     { ...finalA.result, ref: { ...finalA.result.ref, job: "wrong-endpoint" }, revision: "wrong" },
+    { ...finalA.result, ref: { ...finalA.result.ref, job: "wrong-metric" }, metric: "accuracy" },
   );
   data.plan.input.finals = finalOptions.map((final) => ({
     id: final.id,
@@ -798,7 +906,8 @@ try {
   assert(
     !offered.includes(key("endpoint-b")) &&
       !offered.includes(key("wrong-task-file")) &&
-      !offered.includes(key("wrong-endpoint")),
+      !offered.includes(key("wrong-endpoint")) &&
+      !offered.includes(key("wrong-metric")),
   );
   await finalForm
     .getByLabel("Endpoint's final report", { exact: true })

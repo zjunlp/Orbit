@@ -179,6 +179,7 @@ export function curriculumOptions(store: Store): CurriculumOptions {
             benchmark: gateBenchmark(job),
             registration: job.spec.benchmark,
             name: job.spec.name ?? job.id,
+            metric: report.metric,
             revision: job.revisions[method.method]?.revision ?? "unknown",
             tasks: job.spec.tasks.length,
             validTasks: validTaskCount({ job, report, method: method.method }),

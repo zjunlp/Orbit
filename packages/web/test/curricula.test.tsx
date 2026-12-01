@@ -11,11 +11,13 @@ import {
   CurriculumEditor,
   clearSubmittedCurriculumDraft,
   correctionInputs,
+  curriculumAdmissionReports,
   curriculumEditorIssues,
   curriculumFinalReports,
   curriculumGateIssues,
   curriculumNextCommand,
   curriculumRoundParents,
+  curriculumTrainingReports,
   remainingCurriculumFinals,
   updateCurriculumRound,
 } from "../src/pages/Curricula.tsx";
@@ -205,6 +207,7 @@ it("offers remaining final datasets and filters reports by canonical benchmark, 
     benchmark: cell.benchmark,
     registration: "alias",
     name: "Endpoint final",
+    metric: "score",
     revision: chain.parent.revision,
     tasks: 4,
     validTasks: 3,
@@ -219,10 +222,62 @@ it("offers remaining final datasets and filters reports by canonical benchmark, 
       { ...report, benchmark: "other" },
       { ...report, taskFile: "different" },
       { ...report, revision: "different" },
+      { ...report, metric: "accuracy" },
     ],
   };
   expect(curriculumFinalReports(data, chain, options, final.id)).toEqual([report]);
   expect(curriculumFinalReports(data, chain, options, "unknown")).toEqual([]);
+});
+
+it("uses default, policy and per-dataset admission metrics without collapsing ambiguous matches", () => {
+  const context = evidenceContext();
+  const gate = context.policy.gate;
+  const score = { ...context.training, partition: "gate" as const, taskFile: gate.tasks.sha256 };
+  const accuracy = { ...score, metric: "accuracy", ref: { ...score.ref, job: "accuracy" } };
+  const duplicate = { ...accuracy, ref: { ...accuracy.ref, job: "second-accuracy" } };
+  const reports = [
+    score,
+    accuracy,
+    duplicate,
+    { ...accuracy, partition: "evolve" as const },
+    { ...accuracy, benchmark: "other" },
+    { ...accuracy, taskFile: "other" },
+  ];
+  expect(curriculumAdmissionReports(reports, gate)).toEqual([score]);
+  expect(curriculumAdmissionReports(reports, gate, "accuracy")).toEqual([accuracy, duplicate]);
+  expect(curriculumAdmissionReports(reports, { ...gate, metric: "score" }, "accuracy")).toEqual([
+    score,
+  ]);
+  expect(curriculumAdmissionReports(reports, { ...gate, metric: "missing" })).toEqual([]);
+});
+
+it("matches evolve evidence to the frozen metric and task file for each continuing parent", () => {
+  const data = view();
+  const chain = data.next[0];
+  if (!chain?.template?.job.taskFile) throw new Error("fixture template missing");
+  chain.template.report.metric = "accuracy";
+  const current = {
+    ...evidenceContext().training,
+    revision: "next-parent",
+    taskFile: chain.template.job.taskFile.sha256,
+    metric: "accuracy",
+  };
+  const options = {
+    policies: [],
+    reports: [
+      current,
+      { ...current, metric: "score" },
+      { ...current, taskFile: "other" },
+      { ...current, benchmark: "other" },
+      { ...current, revision: "previous-parent" },
+      { ...current, partition: "gate" as const },
+    ],
+  };
+  expect(curriculumTrainingReports(chain, options, "next-parent")).toEqual([current]);
+  expect(curriculumTrainingReports(chain, options, null)).toEqual([]);
+  expect(curriculumTrainingReports({ ...chain, template: null }, options, "next-parent")).toEqual(
+    [],
+  );
 });
 
 it("keeps unexecuted stages and final cells explicitly unmeasured", () => {
@@ -443,6 +498,7 @@ function evidenceContext() {
       benchmark: "fixture",
       registration: "friendly-alias",
       name: "Old evolve report",
+      metric: "score",
       revision: parent.revision,
       tasks: 4,
       validTasks: 4,
