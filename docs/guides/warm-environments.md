@@ -31,10 +31,51 @@ active reservations and released leases are displayed separately from execution 
 temporary status error retains the command draft and last known details; retry the status before
 submitting another command or capturing a candidate.
 
+## Recover an interrupted creation
+
+Web assigns a request UUID before creating the environment. Keep the recovery link if its response
+is interrupted. **Check result** queries that exact request; refreshing the page only checks and
+never creates a Run automatically. **Retry same request** sends the frozen original input and
+folder, even if the form has since changed. Finding a Run offers **Open environment** without
+switching your current selection automatically.
+
+The original request is saved in this browser tab when storage is available. If saving fails, it
+can still be retried from memory on the current page; after refresh, a missing body permits lookup
+only. Once any Run ID has been observed, the recovery page does not resubmit it, including if that
+Run later disappears or its receipt cannot be verified. A missing lookup result does not prove the
+original request never reached the daemon. **Review setup for a separate request** deliberately
+opens another creation; check an uncertain earlier result before doing so.
+
+CLI creation also accepts `--request-id REQUEST_UUID`. Generate one UUID first, keep the exact
+command and query an uncertain result with:
+
+```bash
+orbit submission REQUEST_UUID --json
+```
+
+Matching repeated or concurrent requests return the original retained Run, including after daemon
+restart. Reusing the UUID with different input or original folder is a conflict; explicit defaults,
+omitted fields and array order remain part of the input. Later moving a Run to another folder does
+not change its submission identity. If the original inputs are unavailable, use lookup instead of
+reconstructing them from the current form or normalized Run specification. Deleting the Run ends
+this retention guarantee.
+
+The same optional flag is supported by a single `orbit run`. It is incompatible with `--check` or
+`--smoke`, and is not a sweep or checkpoint-resume identity. The daemon still validates new requests;
+an already accepted matching request is recovered before checking changed source files or resources.
+
+HTTP clients use `{ "requestId": "REQUEST_UUID", "spec": { ... } }` on the existing `POST /runs`
+and `GET /runs/submissions/:requestId`, which returns `{ run }` or `{ run: null }` without caching.
+The original folder remains the `folder` query parameter. Requests without an identity retain the
+ordinary flat Run specification. Keyed clients never fall back to that format: older daemons reject
+the envelope instead of silently ignoring its identity. Creation UUIDs are distinct from command
+request IDs scoped to an existing warm Run.
+
 ## CLI
 
 ```bash
-orbit warm create --image python:3.12-slim --no-project \
+create_request=$(node -p 'crypto.randomUUID()')
+orbit warm create --request-id "$create_request" --image python:3.12-slim --no-project \
   --cpus 2 --mem 4 --timeout 120 --idle-timeout 10 --initial-timeout 5 --wait \
   -- sh -c 'echo ready'
 

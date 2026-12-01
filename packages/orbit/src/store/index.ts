@@ -142,6 +142,9 @@ const MIGRATIONS = [
   `CREATE UNIQUE INDEX bench_jobs_submission
    ON bench_jobs(json_extract(doc, '$.submission.requestId'))
    WHERE json_extract(doc, '$.submission.requestId') IS NOT NULL;`,
+  `CREATE UNIQUE INDEX runs_submission
+   ON runs(json_extract(doc, '$.submission.requestId'))
+   WHERE json_extract(doc, '$.submission.requestId') IS NOT NULL;`,
 ];
 
 /** Mirroring progress of a run placed on another node (primary only). */
@@ -294,6 +297,13 @@ export class Store {
     const row = this.db.prepare("SELECT doc FROM runs WHERE id = ?").get(id) as
       | { doc: string }
       | undefined;
+    return row ? Run.parse(JSON.parse(row.doc)) : null;
+  }
+
+  runBySubmission(requestId: string): Run | null {
+    const row = this.db
+      .prepare("SELECT doc FROM runs WHERE json_extract(doc, '$.submission.requestId') = ?")
+      .get(requestId) as { doc: string } | undefined;
     return row ? Run.parse(JSON.parse(row.doc)) : null;
   }
 

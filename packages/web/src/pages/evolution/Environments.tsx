@@ -2,12 +2,14 @@ import type { Run, RunSpecInput, WarmStep } from "@zjunlp/orbit/contracts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconBox, IconSearch, IconTerminal } from "../../components/icons.tsx";
 import { CopyButton, Link, Loading, StateBadge, toast } from "../../components/ui.tsx";
-import { api, req } from "../../lib/api.ts";
+import { api } from "../../lib/api.ts";
 import { dateTime, duration, shellQuote } from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import { CandidateExport } from "./CandidateExport.tsx";
 import { CandidateHistory } from "./CandidateHistory.tsx";
+import { useWarmCreation, WarmCreationRecovery } from "./WarmCreationRecovery.tsx";
+import { warmCreationHref } from "./warm-creation-draft.ts";
 import "./environments.css";
 
 function useDraft<T>(key: string, initial: T) {
@@ -77,6 +79,8 @@ export function Environments({
   });
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  const [previousRequest, setPreviousRequest] = useState<string | null>(null);
+  const [resolvedRequest, setResolvedRequest] = useState<string | null>(null);
   const formToken = useRef(0);
   const selectionContext = useRef({ selected, epoch: 0 });
   useLayoutEffect(() => {
@@ -94,6 +98,40 @@ export function Environments({
       mounted.current = false;
     };
   }, []);
+  const creation = useWarmCreation((requestId) => {
+    const token = formToken.current;
+    const epoch = selectionContext.current.epoch;
+    const current = () => {
+      const query = new URLSearchParams(location.search);
+      return (
+        mounted.current &&
+        token === formToken.current &&
+        epoch === selectionContext.current.epoch &&
+        location.pathname === "/evolution" &&
+        [null, "environments"].includes(query.get("tab")) &&
+        query.get("environment") === selected &&
+        query.get("warmRequest") === requestId
+      );
+    };
+    return {
+      current,
+      created: (run) => {
+        onCreated(run);
+        if (!current()) return;
+        setResolvedRequest(requestId);
+        setQuery({ environment: run.id });
+        formToken.current += 1;
+        setCreating(false);
+      },
+    };
+  });
+  const separateSetup = () => {
+    if (creation.request.requestId)
+      setPreviousRequest(warmCreationHref(creation.request.requestId, creation.request.runId));
+    setQuery({ warmRequest: null, warmRun: null }, { replace: false });
+    formToken.current += 1;
+    setCreating(true);
+  };
   const environments = list.data?.runs ?? [];
   const visible = environments.filter((run) =>
     `${run.spec.name ?? ""} ${run.id} ${run.spec.image ?? ""}`
@@ -108,33 +146,49 @@ export function Environments({
           <h1>Reusable environments</h1>
           <p>Start Docker once and keep the workspace ready for your next iteration.</p>
         </div>
-        <button className="btn primary" type="button" onClick={toggleForm}>
+        <button
+          className="btn primary"
+          type="button"
+          onClick={() =>
+            !creating && resolvedRequest && resolvedRequest === creation.request.requestId
+              ? separateSetup()
+              : toggleForm()
+          }
+        >
           <IconTerminal size={15} />
           {creating ? "Hide form" : "New environment"}
         </button>
       </header>
+      {creation.request.error && (
+        <p className="callout" role="alert">
+          {creation.request.error}{" "}
+          <button className="btn" type="button" onClick={separateSetup}>
+            Open a separate setup
+          </button>
+        </p>
+      )}
+      {creation.request.requestId && (
+        <WarmCreationRecovery
+          key={creation.request.requestId}
+          requestId={creation.request.requestId}
+          knownRunId={creation.request.runId}
+          progress={creation.progress}
+          onRetry={creation.retry}
+          onSeparate={separateSetup}
+          onResolved={setResolvedRequest}
+        />
+      )}
+      {previousRequest && (
+        <p className="muted">
+          <Link href={previousRequest}>Check the previous creation request</Link> before starting
+          another environment.
+        </p>
+      )}
       {creating && (
         <CreateEnvironment
-          onStart={() => {
-            const token = formToken.current;
-            const epoch = selectionContext.current.epoch;
-            return (run) => {
-              onCreated(run);
-              const query = new URLSearchParams(location.search);
-              if (
-                !mounted.current ||
-                token !== formToken.current ||
-                epoch !== selectionContext.current.epoch ||
-                location.pathname !== "/evolution" ||
-                ![null, "environments"].includes(query.get("tab")) ||
-                query.get("environment") !== selected
-              )
-                return;
-              setQuery({ environment: run.id });
-              formToken.current += 1;
-              setCreating(false);
-            };
-          }}
+          key={formToken.current}
+          blocked={Boolean(creation.request.requestId || creation.request.error)}
+          onStart={creation.begin}
         />
       )}
       {list.error && (
@@ -246,7 +300,13 @@ export function Environments({
   );
 }
 
-function CreateEnvironment({ onStart }: { onStart: () => (run: Run) => void }) {
+function CreateEnvironment({
+  onStart,
+  blocked,
+}: {
+  onStart: (spec: RunSpecInput, check: (details: string[]) => void) => Promise<void>;
+  blocked: boolean;
+}) {
   const [draft, setDraft] = useDraft("orbit:warm:create", freshDraft);
   const profiles = useAsync(() => api.authProfiles(), []);
   const [busy, setBusy] = useState(false);
@@ -267,26 +327,15 @@ function CreateEnvironment({ onStart }: { onStart: () => (run: Run) => void }) {
       className="card warm-form"
       onSubmit={async (event) => {
         event.preventDefault();
-        if (submitting.current) return;
+        if (submitting.current || blocked) return;
         submitting.current = true;
         setBusy(true);
         setError(null);
         setChecks([]);
-        const onCreated = onStart();
         try {
-          const spec = warmSpec(draft);
-          const report = await req<{
-            checks: { name: string; ok: boolean; detail: string; warn?: boolean }[];
-          }>("/runs/check", { method: "POST", body: JSON.stringify(spec) });
-          if (mounted.current)
-            setChecks(
-              report.checks
-                .filter((check) => !check.ok || check.warn)
-                .map((check) => `${check.name}: ${check.detail}`),
-            );
-          if (report.checks.some((check) => !check.ok))
-            throw new Error("Resolve the failed checks before creating this environment.");
-          onCreated(await api.submit(spec));
+          await onStart(warmSpec(draft), (details) => {
+            if (mounted.current) setChecks(details);
+          });
         } catch (cause) {
           const message = (cause as Error).message;
           if (mounted.current) setError(message);
@@ -452,7 +501,13 @@ function CreateEnvironment({ onStart }: { onStart: () => (run: Run) => void }) {
             {error}
           </div>
         )}
-        <button className="btn primary" disabled={busy} type="submit">
+        {blocked && !busy && (
+          <p className="muted">
+            An existing creation request is retained above. Check it or explicitly open a separate
+            setup; these edits will not change its retry inputs.
+          </p>
+        )}
+        <button className="btn primary" disabled={busy || blocked} type="submit">
           {busy ? "Checking and creating…" : "Create environment"}
         </button>
         {busy && (

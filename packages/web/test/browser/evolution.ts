@@ -69,6 +69,8 @@ try {
   );
   const first = await client.warm(id);
   assert(first.containerId);
+  assert(first.submission);
+  assert.equal((await client.runSubmission(first.submission.requestId)).run?.id, id);
   await page
     .getByLabel("Command", { exact: true })
     .fill('cat /workspace/marker > "$ORBIT_OUTPUT/observed.txt"');
@@ -104,44 +106,55 @@ try {
   checks.push("Closing the environment confirms cleanup before releasing its lease");
 
   await page.getByRole("button", { name: "New environment", exact: true }).click();
-  await page.getByLabel("Name", { exact: true }).fill("Delayed creation check");
+  await page.getByLabel("Name", { exact: true }).fill("Lost response recovery check");
   let delayedRun = "";
+  let creationPosts = 0;
+  let creationResponseLost = false;
   const warmResponseHeld = new Promise<void>((resolve) => {
     releaseWarmCreation = resolve;
   });
   await page.route("**/api/v1/runs", async (route) => {
     if (route.request().method() !== "POST") return route.continue();
+    creationPosts++;
     const response = await route.fetch();
     assert(response.ok(), "The real daemon must accept the warm environment");
     const accepted = (await response.json()) as { id: string };
     assert(accepted.id);
     delayedRun = accepted.id;
     await warmResponseHeld;
-    await route.fulfill({ response });
+    await route.abort("failed");
+    creationResponseLost = true;
   });
   await page.getByRole("button", { name: "Create environment", exact: true }).click();
   await waitUntil(async () => Boolean(delayedRun), "held real environment creation");
   await page.locator('.evolution-sections a[data-workflow="scenarios"]').click();
   releaseWarmCreation();
-  const completedEnvironment = page.getByRole("link", {
-    name: "Open created environment",
-    exact: true,
-  });
-  await waitUntil(async () => {
-    if (!(await completedEnvironment.count())) return false;
-    const href = await completedEnvironment.getAttribute("href");
-    return Boolean(
-      href && new URL(href, daemon.url).searchParams.get("environment") === delayedRun,
-    );
-  }, "completion link for the delayed environment");
+  await waitUntil(async () => creationResponseLost, "lost creation response");
   assert.equal(new URL(page.url()).searchParams.get("tab"), "scenarios");
   assert.equal(new URL(page.url()).searchParams.get("environment"), id);
-  const completedHref = await completedEnvironment.getAttribute("href");
-  assert(completedHref);
-  assert.equal(new URL(completedHref, daemon.url).searchParams.get("environment"), delayedRun);
-  await completedEnvironment.click();
+  const recoveryRequest = new URL(page.url()).searchParams.get("warmRequest");
+  assert(recoveryRequest);
+  const receipt = await client.runSubmission(recoveryRequest);
+  assert.equal(receipt.run?.id, delayedRun);
+  await page.locator('.evolution-sections a[data-workflow="environments"]').click();
+  const recovery = page.getByRole("region", { name: "Environment request recovery" });
+  const recoveredEnvironment = recovery.getByRole("link", {
+    name: "Open environment",
+    exact: true,
+  });
+  await recoveredEnvironment.waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("environment"), id);
+  await page.reload();
+  await recoveredEnvironment.waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("environment"), id);
+  const recoveredHref = await recoveredEnvironment.getAttribute("href");
+  assert(recoveredHref);
+  assert.equal(new URL(recoveredHref, daemon.url).searchParams.get("environment"), delayedRun);
+  await recoveredEnvironment.click();
   await page.unroute("**/api/v1/runs");
   assert.equal(new URL(page.url()).searchParams.get("environment"), delayedRun);
+  assert.equal((await client.list({ limit: 1000 })).length, 2);
+  assert.equal(creationPosts, 1);
   await waitUntil(
     async () => (await client.warm(delayedRun)).warm?.steps[0]?.state === "succeeded",
     "delayed environment initial command",
@@ -153,7 +166,7 @@ try {
   );
   assert.equal((await client.get(delayedRun)).lease?.state, "released");
   checks.push(
-    "A delayed real creation preserves the selected workflow and exposes its Run; explicit opening and cleanup release the lease",
+    "A lost real creation response survives workflow changes and refresh, recovers the same Run without another POST, and cleans up after explicit opening",
   );
 
   await page.goto(`${daemon.url}/evolution?tab=scenarios`);

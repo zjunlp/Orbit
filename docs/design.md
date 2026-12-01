@@ -202,13 +202,21 @@ unknown。纯粹用于展示：准入只看显存占用。
 
 Run 的展示名长度上限为 512。自动生成的名称在上限内原样保留。超长的 benchmark Run 名称保留方法名、样本编号和运行阶段，并缩短展示的任务部分。完整任务 ID 保存在 `params.task`。
 
-**Run**：`{ id, spec, state, exitCode?, node, remote, origin?, leaseId?, containerId?, code{commit, dirty, diffRef},
+**Run**：`{ id, submission?, spec, state, exitCode?, node, remote, origin?, leaseId?, containerId?, code{commit, dirty, diffRef},
 createdAt/startedAt/endedAt, cleanup: pending|done|failed, usage?, trajectory, tokens }`
 
 - `state`: `queued → starting → running → succeeded | failed | cancelled | lost`。
 - `trajectory`：`{ schema, steps, completeness, importer: { name, version } } | null`，仅存摘要；完整 ATIF 和媒体留在 Run 文件中（§9.8）。旧记录默认 null。
 - `tokens`：`{ input, cachedInput, cacheWrite, output, reasoning, calls, costUsd?, source: "session" } | null`；由 ATIF 记账，未知字段为 null，费用只保留 CLI 自报值（§9.8）。旧记录默认 null。
 - 执行结果（state/exitCode）、清理状态（cleanup）、评测有效性（bench 中）是三个独立字段。
+- **Run 创建身份**：`POST /runs` 可用 `{requestId: UUID, spec: RunSpecInput}` 封装，原始无身份 flat spec 保持兼容；
+  顶层 `Run.submission={requestId,payloadDigest}` 保存在现有 Run 文档，不进入 spec。摘要绑定原始 spec JSON 与初始 folder；
+  键顺序无关，数组顺序及显式默认值仍参与。受理前先查已保留身份及并发请求，再走同一准备/保存/调度路径；
+  同身份不同输入拒绝，事务内二次查找与唯一索引兜底。接受后重试不重做源码、认证或资源预检。
+  `GET /runs/submissions/:requestId` 仅精确查找且禁缓存；找不到不证明请求未到达，删除 Run 后保证结束，无额外账本。
+  移动 folder 不改变原请求摘要；主节点镜像更新保留本地提交身份，worker 继续按原有 Run ID 协议工作，不传播 UUID。
+  `OrbitClient` 先确认查询协议，再提交原封装核对输入；旧 daemon 因缺少顶层 command 拒绝封装，不回退为 flat 请求。
+  Web 冻结原封装与 folder，刷新只查询；缺少原文只允许查找，任何已观察到的 Run ID 都阻止再次创建。
 - `remote`：主节点上的镜像记录，Run 实际在 `node` 上执行；`origin`：worker 上替主节点执行的 Run 的主节点名（§8）。
 - mount 二选一：`source`（本机绝对路径）或 `dataset`（命名数据集，在执行节点解析为本地路径）；
   `target` 为绝对路径、互不重复、不含 `..`，且不能落在 `/orbit` 下（有 project 时也不能落在 `/workspace` 下）。

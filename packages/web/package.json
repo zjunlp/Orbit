@@ -14,6 +14,7 @@
     "test:browser:curriculum-loading": "node test/browser/curriculum-loading.ts",
     "test:browser:environments": "node test/browser/environments.ts",
     "test:browser:environments-create": "node test/browser/environments-create.ts",
+    "test:browser:warm-creation": "node test/browser/warm-creation.ts",
     "test:browser:task-files": "node test/browser/task-files.ts",
     "test:browser:artifacts": "node test/browser/artifacts.ts",
     "test:browser:scenarios": "node test/browser/scenarios.ts",

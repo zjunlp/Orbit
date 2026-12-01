@@ -53,7 +53,14 @@ export function EvolutionPage() {
   const current = sections.find((section) => section.id === query.get("tab")) ?? sections[0];
   const sectionHref = (tab: string, environment?: string) => {
     const next = new URLSearchParams({ tab });
-    for (const name of ["environment", "curriculum", "calibrationRequest", "calibrationJob"]) {
+    for (const name of [
+      "environment",
+      "curriculum",
+      "calibrationRequest",
+      "calibrationJob",
+      "warmRequest",
+      "warmRun",
+    ]) {
       const value = query.get(name);
       if (value) next.set(name, value);
     }

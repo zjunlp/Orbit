@@ -220,6 +220,7 @@ it("propagates the revision digest to Run installation and refuses later directo
   const job = await f.client.benchSubmit(f.input);
   let submitted: RunSpecInput | undefined;
   vi.spyOn(f.runs, "submit").mockImplementation(async (spec) => {
+    if ("requestId" in spec) throw new Error("Internal trial unexpectedly keyed");
     submitted = spec;
     throw new Error("Explicit fixture stops before Run execution");
   });

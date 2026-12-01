@@ -23,6 +23,7 @@ import {
   readLog,
   readMetrics,
 } from "../../records/index.ts";
+import { RunSubmissionConflict } from "../../runs/service.ts";
 import { alignEnvironment } from "../../sessions/environment.ts";
 import { loadTranscript, projectTranscript } from "../../sessions/index.ts";
 import type { AppDeps } from "../app.ts";
@@ -71,9 +72,20 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
           : null,
     });
   });
-  api.post("/runs", async (c) =>
-    c.json(await runs.submit(await c.req.json(), { folder: c.req.query("folder") }), 201),
-  );
+  api.post("/runs", async (c) => {
+    c.header("cache-control", "no-store");
+    try {
+      return c.json(await runs.submit(await c.req.json(), { folder: c.req.query("folder") }), 201);
+    } catch (error) {
+      if (error instanceof RunSubmissionConflict) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+  });
+
+  api.get("/runs/submissions/:requestId", (c) => {
+    c.header("cache-control", "no-store");
+    return c.json(runs.submission(c.req.param("requestId")));
+  });
 
   api.post("/runs/check", async (c) => c.json(await runs.check(await c.req.json())));
 

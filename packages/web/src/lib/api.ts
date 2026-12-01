@@ -58,7 +58,8 @@ import type {
   RunFilter,
   RunList,
   RunSessions,
-  RunSpecInput,
+  RunSubmissionInput,
+  RunSubmissionLookup,
   TaskFileInput,
   TrajectoryExportInput,
   TrajectoryExportResult,
@@ -179,7 +180,13 @@ export const api = {
     return runs;
   },
   run: (id: string, signal?: AbortSignal) => req<Run>(`/runs/${enc(id)}`, { signal }),
-  submit: (spec: RunSpecInput) => req<Run>("/runs", { method: "POST", body: JSON.stringify(spec) }),
+  submit: (input: RunSubmissionInput, folder = "") =>
+    req<Run>(`/runs${folder ? `?folder=${enc(folder)}` : ""}`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  runSubmission: (requestId: string, signal?: AbortSignal) =>
+    req<RunSubmissionLookup>(`/runs/submissions/${enc(requestId)}`, { signal, cache: "no-store" }),
   warm: (id: string, signal?: AbortSignal) => req<Run>(`/runs/${enc(id)}/warm`, { signal }),
   warmLog: (id: string, requestId: string, signal?: AbortSignal) =>
     req<WarmLog>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/log`, { signal }),

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { Run, type RunSpecInput } from "@zjunlp/orbit/contracts";
 import { chromium, type Page, type Route } from "playwright-core";
 import { createServer } from "vite";
+import { contentDigest } from "../../../orbit/src/lib/content-digest.ts";
 import { conversationRun } from "../fixtures/conversation.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-environments-create-browser-"));
@@ -86,9 +87,17 @@ async function fixture(
       return route.fulfill({ json: { checks: [] } });
     }
     if (path === "/api/v1/runs" && request.method() === "POST") {
-      const spec = request.postDataJSON() as RunSpecInput;
+      const { spec, requestId } = request.postDataJSON() as {
+        spec: RunSpecInput;
+        requestId: string;
+      };
+      assert(requestId && spec.warm);
       submissions.push(spec);
       created = environment(id, spec);
+      created.submission = {
+        requestId,
+        payloadDigest: contentDigest({ spec, folder: url.searchParams.get("folder") ?? "" }),
+      };
       rows.unshift(created);
       if (options.hold !== "check") {
         held = route;
@@ -99,6 +108,12 @@ async function fixture(
     if (path === "/api/v1/runs") {
       if (url.searchParams.get("warm") === "true") listReads++;
       return route.fulfill({ json: { runs: rows, next: null } });
+    }
+    if (path.startsWith("/api/v1/runs/submissions/")) {
+      const requestId = path.split("/").at(-1);
+      return route.fulfill({
+        json: { run: rows.find((run) => run.submission?.requestId === requestId) ?? null },
+      });
     }
     if (path === "/api/v1/auth") return route.fulfill({ json: { profiles: [] } });
     if (path === "/api/v1/benchmarks") return route.fulfill({ json: { benchmarks: [] } });
@@ -360,7 +375,7 @@ try {
     await f.page.locator(".toast").filter({ hasText: "Resolve the failed checks" }).waitFor();
     await retained(f.page);
     assert.equal(f.submissions.length, 0);
-    assert.equal(await f.page.getByRole("alert").count(), 0);
+    assert.equal(await f.page.locator(".warm-form").getByRole("alert").count(), 0);
     checks.push(
       "Failed preflight after hiding prevents POST and leaves the new form free of stale errors",
     );

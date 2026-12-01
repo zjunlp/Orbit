@@ -4,7 +4,7 @@ import type { OrbitClient } from "../client/index.ts";
 import { isTerminal, type Run } from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
 import { num } from "./options.ts";
-import { addRunOptions, buildSpec, preflight, type RunOpts } from "./run.ts";
+import { addRunOptions, buildSpec, preflight, type RunOpts, runRequestId } from "./run.ts";
 
 function summary(run: Run): string {
   const steps = run.warm?.steps ?? [];
@@ -41,6 +41,7 @@ export function registerWarm(
   addRunOptions(
     warm.command("create").argument("[command...]", "initial command; defaults to true"),
   )
+    .option("--request-id <uuid>", "recover this exact environment creation across retries")
     .option("--idle-timeout <min>", "close after this many idle minutes", num, 10)
     .option("--initial-timeout <min>", "initial command timeout", num, 10)
     .option("--max-steps <n>", "maximum serial commands", num, 64)
@@ -49,6 +50,7 @@ export function registerWarm(
         command: string[],
         o: RunOpts & { idleTimeout: number; maxSteps: number; initialTimeout: number },
       ) => {
+        const requestId = runRequestId(o);
         if (o.smoke)
           throw new Error(
             "warm create does not support --smoke; check the image in an ordinary Run first",
@@ -63,8 +65,8 @@ export function registerWarm(
             initialStepTimeoutMin: o.initialTimeout,
           },
         };
-        if (!(await preflight(c, spec, o))) return;
-        const submitted = await c.submit(spec, o.folder);
+        if (!requestId && !(await preflight(c, spec, o))) return;
+        const submitted = await c.submit(requestId ? { requestId, spec } : spec, o.folder);
         const run = o.wait ? await waitStep(c, submitted.id, "initial") : submitted;
         print(o.json, run, () => summary(run));
       },

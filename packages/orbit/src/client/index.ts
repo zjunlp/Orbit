@@ -48,6 +48,7 @@ import {
   type EnvironmentKind,
   EnvironmentTrajectory,
   ExposeStatus,
+  Folder,
   FolderExportResult,
   FolderList,
   FolderMoveResult,
@@ -83,6 +84,10 @@ import {
   type RunResumeInput,
   RunSessions,
   type RunSpecInput,
+  RunSubmissionEnvelope,
+  type RunSubmissionInput,
+  RunSubmissionLookup,
+  RunSubmissionRequestId,
   ScenarioCalibration,
   type ScenarioCalibrationRequest,
   ScenarioCreated,
@@ -104,9 +109,35 @@ import {
   WarmLog,
   type WarmStepInput,
 } from "../contracts/index.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import { curriculumClient } from "./curriculum.ts";
 
 const Ok = z.object({ ok: z.boolean() });
+const SubmissionEnvelope = RunSubmissionEnvelope.extend({ spec: z.unknown() });
+
+export class RunSubmissionProtocolError extends Error {
+  readonly runId?: string;
+  readonly run?: Run;
+  constructor(value: unknown, requestId: string) {
+    const observed = z
+      .object({
+        id: z
+          .string()
+          .min(1)
+          .max(128)
+          .regex(/^[a-zA-Z0-9_-]+$/),
+      })
+      .safeParse(value);
+    const parsed = Run.safeParse(value);
+    super(
+      observed.success
+        ? `Run ${observed.data.id} was returned without a valid identity for request ${requestId}. Inspect this Run before any new submission.`
+        : `The response for request ${requestId} was invalid. Its Run may have been created; look up this request before any new submission.`,
+    );
+    this.runId = observed.success ? observed.data.id : undefined;
+    this.run = parsed.success ? parsed.data : undefined;
+  }
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -165,12 +196,44 @@ export class OrbitClient {
   reconcile = () => this.call(ReconcileReport, "/reconcile", { method: "POST" });
   ledger = () => this.call(Ledger, "/ledger");
 
-  submit = (spec: RunSpecInput, folder?: string) =>
-    this.call(Run, `/runs${folderQuery(folder)}`, {
+  submit = async (input: RunSubmissionInput, folder?: string) => {
+    const envelope =
+      input?.requestId === undefined ? null : SubmissionEnvelope.parse(structuredClone(input));
+    if (!envelope)
+      return this.call(Run, `/runs${folderQuery(folder)}`, {
+        method: "POST",
+        body: input,
+        timeoutMs: 600_000,
+      });
+    await this.runSubmission(envelope.requestId);
+    const body = await this.call(z.unknown(), `/runs${folderQuery(folder)}`, {
       method: "POST",
-      body: spec,
+      body: envelope,
       timeoutMs: 600_000,
     });
+    const parsed = Run.safeParse(body);
+    if (
+      !parsed.success ||
+      parsed.data.submission?.requestId !== envelope.requestId ||
+      parsed.data.submission.payloadDigest !==
+        contentDigest({ spec: envelope.spec, folder: Folder.parse(folder ?? "") })
+    )
+      throw new RunSubmissionProtocolError(body, envelope.requestId);
+    return parsed.data;
+  };
+  runSubmission = async (requestId: string): Promise<RunSubmissionLookup> => {
+    const id = RunSubmissionRequestId.parse(requestId);
+    const body = await this.call(z.unknown(), `/runs/submissions/${enc(id)}`);
+    const parsed = RunSubmissionLookup.safeParse(body);
+    if (!parsed.success)
+      throw new RunSubmissionProtocolError(
+        body && typeof body === "object" && "run" in body ? body.run : undefined,
+        id,
+      );
+    if (parsed.data.run && parsed.data.run.submission?.requestId !== id)
+      throw new RunSubmissionProtocolError(parsed.data.run, id);
+    return parsed.data;
+  };
   /** Pre-flight checks of a run without submitting it. */
   check = (spec: RunSpecInput) =>
     this.call(DoctorReport, "/runs/check", { method: "POST", body: spec, timeoutMs: 120_000 });

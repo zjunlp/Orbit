@@ -6,6 +6,7 @@ import {
   isTerminal,
   type Run,
   type RunSpecInput,
+  RunSubmissionRequestId,
   runDisplayName,
 } from "../contracts/index.ts";
 import { exec } from "../lib/exec.ts";
@@ -46,6 +47,14 @@ export interface RunOpts {
   check?: boolean;
   smoke?: string;
   smokeTimeout: number;
+  requestId?: string;
+}
+
+export function runRequestId(o: RunOpts): string | undefined {
+  if (o.requestId === undefined) return undefined;
+  if (o.check || o.smoke !== undefined)
+    throw new Error("--request-id cannot be combined with --check or --smoke");
+  return RunSubmissionRequestId.parse(o.requestId);
 }
 
 export function addRunOptions(cmd: Command): Command {

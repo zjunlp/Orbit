@@ -626,6 +626,23 @@ export const RunSpec = z
 export type RunSpec = z.infer<typeof RunSpec>;
 export type RunSpecInput = z.input<typeof RunSpec>;
 
+export const RunSubmissionRequestId = z.uuid().transform((value) => value.toLowerCase());
+export const RunSubmissionIdentity = z.strictObject({
+  requestId: RunSubmissionRequestId,
+  payloadDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+});
+export type RunSubmissionIdentity = z.infer<typeof RunSubmissionIdentity>;
+/** Older daemons reject this envelope instead of silently discarding its retry identity. */
+export const RunSubmissionEnvelope = z.strictObject({
+  requestId: RunSubmissionRequestId,
+  spec: RunSpec,
+});
+export const RunSubmission = z.union([
+  RunSubmissionEnvelope,
+  RunSpec.and(z.object({ requestId: z.never().optional() })),
+]);
+export type RunSubmissionInput = z.input<typeof RunSubmission>;
+
 /** Why a run's services, networks and dependencies do not fit together, or null. */
 function servicesProblem(s: {
   volumes: string[];
@@ -856,6 +873,7 @@ export type RunTrajectory = z.infer<typeof RunTrajectory>;
 
 export const Run = z.object({
   id: z.string(),
+  submission: RunSubmissionIdentity.optional(),
   spec: RunSpec,
   state: RunState,
   /** Why the run is queued or how it ended, in one line. */
@@ -907,6 +925,9 @@ export const Run = z.object({
   endedAt: z.string().nullable(),
 });
 export type Run = z.infer<typeof Run>;
+
+export const RunSubmissionLookup = z.strictObject({ run: Run.nullable() });
+export type RunSubmissionLookup = z.infer<typeof RunSubmissionLookup>;
 
 export const RunCursor = z.object({ createdAt: z.string().min(1), id: z.string().min(1) });
 export type RunCursor = z.infer<typeof RunCursor>;

@@ -74,14 +74,20 @@ orbit sweep --image python:3.12-slim --gpus 1 -g lr-sweep \
 When repeated development commands use the same image and resources, use one bounded warm Run:
 
 ```sh
-orbit warm create --image python:3.12-slim --timeout 120 --idle-timeout 10 --wait -- true
+create_request=$(node -p 'crypto.randomUUID()')
+orbit warm create --request-id "$create_request" --image python:3.12-slim --timeout 120 --idle-timeout 10 --wait -- true
 orbit warm step RUN --name candidate-a --request-id candidate-a --timeout 5 --wait -- sh -c 'python /workspace/check.py'
 orbit warm show RUN --json
 orbit warm close RUN
 ```
 
-Commands run serially in the same container. Keep a request ID when retrying a submission whose
-response was lost. `--reset-workspace` restores only `/workspace` to the initial snapshot; installed
+Keep the creation UUID and exact command. If its response is uncertain, query
+`orbit submission UUID --json`; an unchanged retry with that UUID returns the retained Run. A missing
+lookup is not proof of failure. Use lookup if the original inputs are unavailable, and never silently
+switch to a new UUID or an unkeyed submission. Run deletion ends retention. The creation UUID is
+separate from the per-command request ID below; `--request-id` cannot combine with `--check` or `--smoke`.
+Commands run serially in the same container. Keep the same step request ID and command when retrying
+an uncertain command submission. `--reset-workspace` restores only `/workspace` to the initial snapshot; installed
 packages, Agent home and other container state persist. Keep formal benchmark evaluation on its
 ordinary isolated solve/verify path. Warm commands are development evidence, not accepted evolution
 verdicts. Idle environments still hold their lease; close them when finished. The Evolution Web page

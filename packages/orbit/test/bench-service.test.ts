@@ -677,6 +677,7 @@ process.stdin.on("end", () => {
     });
     await expect.poll(() => f.store.trials(job.id)[0]?.state).toBe("solving");
     const spec = f.submit.mock.calls[0]?.[0];
+    if (spec && "requestId" in spec) throw new Error("Internal trial unexpectedly keyed");
     const effective = cli ?? taskTimeout ?? defaults;
     expect(spec?.timeoutMin).toBe(
       effective ?? (adapter === "harbor" ? 10 : adapter === "external" ? 17 : undefined),
@@ -736,7 +737,9 @@ it("verifies a recovered last turn and keeps the verifier's own timeout", async 
   });
   f.bench.start();
   await expect.poll(() => f.store.getTrial(f.trial.id)?.state).toBe("verifying");
-  expect(f.submit.mock.calls[0]?.[0].timeoutMin).toBe(7);
+  const input = f.submit.mock.calls[0]?.[0];
+  if (input && "requestId" in input) throw new Error("Internal trial unexpectedly keyed");
+  expect(input?.timeoutMin).toBe(7);
 });
 
 it.each([

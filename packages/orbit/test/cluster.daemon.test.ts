@@ -3,6 +3,7 @@
 // on the worker; this checks registration, authentication, code transfer, placement and mirroring
 // without touching Docker. Real containers across nodes are an operator check (docs/guides/multi-node.md).
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
@@ -245,17 +246,25 @@ describe("multi-node", () => {
   });
 
   it("sends the code snapshot, places the run on the worker and mirrors its outcome", async () => {
-    const r = await client.submit({
-      command: ["python", "train.py"],
-      image: "orbit-test/none:1",
-      project: repo,
-      resources: { node: "w1", cpus: 1, memGB: 1 },
-    });
+    const input = {
+      requestId: randomUUID(),
+      spec: {
+        command: ["python", "train.py"],
+        image: "orbit-test/none:1",
+        project: repo,
+        resources: { node: "w1", cpus: 1, memGB: 1 },
+      },
+    };
+    const r = await client.submit(input);
     const done = await until(
       () => client.get(r.id),
       (x: Run) => isTerminal(x.state) && x.cleanup !== "pending",
     );
     expect(done).toMatchObject({ remote: true, node: "w1", state: "failed", origin: null });
+    expect(done.submission).toEqual(r.submission);
+    expect(done.submission?.requestId).toBe(input.requestId);
+    expect((await client.runSubmission(input.requestId)).run?.id).toBe(r.id);
+    expect((await client.submit(input)).id).toBe(r.id);
     expect(done.reason).toMatch(/image|pull|fake docker/);
     expect(done.lease?.state).not.toBe("active");
     const events = (await client.events(r.id)).map((e) => e.kind);
@@ -265,6 +274,7 @@ describe("multi-node", () => {
     // The worker holds the same run, marked with its origin, and the code bundle it received.
     const w = worker.runs.get(r.id);
     expect(w).toMatchObject({ origin: "p0", node: "w1", remote: false });
+    expect(w?.submission).toBeUndefined();
     expect(done.code?.commit).toBeTruthy();
     expect(w?.code?.commit).toBe(done.code?.commit);
     expect(existsSync(join(wPaths.runs, r.id, "workspace", "train.py"))).toBe(true);

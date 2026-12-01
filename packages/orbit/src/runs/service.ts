@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { z } from "zod";
 import type { AuthStore } from "../auth/index.ts";
 import { type OrbitPaths, type RunDirs, runDirs } from "../config/paths.ts";
 import type { AtifSource, AtifTrajectory } from "../contracts/index.ts";
@@ -25,6 +26,11 @@ import {
   RunSpec,
   type RunSpecInput,
   type RunState,
+  RunSubmissionEnvelope,
+  type RunSubmissionIdentity,
+  type RunSubmissionInput,
+  type RunSubmissionLookup,
+  RunSubmissionRequestId,
   roleRequests,
   type ServiceSpec,
   type WarmBundleExportHistory,
@@ -38,6 +44,7 @@ import {
 import * as docker from "../executor/docker.ts";
 import type { Prepared } from "../harness/index.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
 import { allocateRoles, hostProtection } from "../resources/allocate.ts";
@@ -50,7 +57,7 @@ import { snapshotProject } from "../workspace/snapshot.ts";
 import * as checkpoint from "./checkpoint.ts";
 import * as cleanup from "./cleanup.ts";
 import type { RunContext } from "./context.ts";
-import { NotFoundError, UserError } from "./errors.ts";
+import { NotFoundError, RunSubmissionConflict, UserError } from "./errors.ts";
 import { type Control, containerName, DOCKER_RETRY_MS } from "./execution.ts";
 import * as launch from "./launch.ts";
 import * as phases from "./phases.ts";
@@ -75,7 +82,7 @@ import * as warm from "./warm.ts";
 import { exportWarmBundle, recoverWarmBundle, warmBundleExports } from "./warm-export.ts";
 import * as watch from "./watch.ts";
 
-export { NotFoundError, UserError } from "./errors.ts";
+export { NotFoundError, RunSubmissionConflict, UserError } from "./errors.ts";
 export { installBundle } from "./launch.ts";
 
 export interface RunServiceDeps {
@@ -112,6 +119,7 @@ export interface RunChange {
 }
 
 const PROBE_TTL_MS = 2000;
+const SubmissionEnvelope = RunSubmissionEnvelope.extend({ spec: z.unknown() });
 /** Group of the runs created by `testAuth`. */
 export const AUTH_TEST_GROUP = "auth-test";
 
@@ -137,6 +145,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   private readonly samplers = new Map<string, UsageSampler>();
   /** Runs from a primary still being received (see `submitRemote`). */
   private readonly receiving = new Map<string, Promise<Run>>();
+  private readonly submissions = new Map<string, { digest: string; promise: Promise<Run> }>();
   private readonly gpuMode = docker.gpuModeProbe();
   private cached: { at: number; value: NodeResources } | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -418,8 +427,51 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   }
 
   async submit(
-    input: RunSpecInput,
+    input: RunSubmissionInput,
     opts: { folder?: string; restoreFrom?: Run } = {},
+  ): Promise<Run> {
+    if (input?.requestId === undefined) return this.createSubmission(input, opts);
+    if (opts.restoreFrom) throw new UserError("requestId cannot be used with checkpoint restore");
+    const envelope = SubmissionEnvelope.parse(structuredClone(input));
+    const folder = Folder.parse(opts.folder ?? "");
+    const submission = {
+      requestId: envelope.requestId,
+      payloadDigest: contentDigest({ spec: envelope.spec, folder }),
+    };
+    const accepted = this.acceptedSubmission(submission);
+    if (accepted) return accepted;
+    const pending = this.submissions.get(submission.requestId);
+    if (pending) {
+      if (pending.digest !== submission.payloadDigest)
+        throw new RunSubmissionConflict("requestId already belongs to a different Run request");
+      return pending.promise;
+    }
+    const promise = Promise.resolve().then(() =>
+      this.createSubmission(envelope.spec, { folder }, submission),
+    );
+    this.submissions.set(submission.requestId, { digest: submission.payloadDigest, promise });
+    try {
+      return await promise;
+    } finally {
+      this.submissions.delete(submission.requestId);
+    }
+  }
+
+  submission(requestId: string): RunSubmissionLookup {
+    return { run: this.store.runBySubmission(RunSubmissionRequestId.parse(requestId)) };
+  }
+
+  private acceptedSubmission(identity: RunSubmissionIdentity): Run | null {
+    const accepted = this.store.runBySubmission(identity.requestId);
+    if (accepted && accepted.submission?.payloadDigest !== identity.payloadDigest)
+      throw new RunSubmissionConflict("requestId already belongs to a different Run request");
+    return accepted;
+  }
+
+  private async createSubmission(
+    input: unknown,
+    opts: { folder?: string; restoreFrom?: Run },
+    submission?: RunSubmissionIdentity,
   ): Promise<Run> {
     const spec = RunSpec.parse(input);
     const folder = Folder.safeParse(opts.folder ?? "");
@@ -444,6 +496,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     }
     const run: Run = {
       id,
+      ...(submission ? { submission } : {}),
       spec,
       state: "queued",
       reason: null,
@@ -481,13 +534,28 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         throw new UserError(`checkpoint restore failed: ${(e as Error).message}`);
       }
     }
-    this.save(
-      run,
-      "submitted",
-      code
-        ? `snapshot ${code.commit?.slice(0, 8) ?? "(no commit)"}${code.dirty ? " +dirty" : ""}, ${code.fileCount} files`
-        : "no snapshot",
-    );
+    let accepted: Run | null = null;
+    try {
+      accepted = this.store.tx(() => {
+        const existing = submission && this.acceptedSubmission(submission);
+        if (existing) return existing;
+        this.save(
+          run,
+          "submitted",
+          code
+            ? `snapshot ${code.commit?.slice(0, 8) ?? "(no commit)"}${code.dirty ? " +dirty" : ""}, ${code.fileCount} files`
+            : "no snapshot",
+        );
+        return null;
+      });
+    } catch (error) {
+      if (!this.store.getRun(id)) rmSync(dirs.root, { recursive: true, force: true });
+      throw error;
+    }
+    if (accepted) {
+      rmSync(dirs.root, { recursive: true, force: true });
+      return accepted;
+    }
     if (code?.skippedSubmodules.length) {
       const event = this.store.addEvent(
         run.id,

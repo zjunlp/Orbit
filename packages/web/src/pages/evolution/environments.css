@@ -499,3 +499,12 @@
     padding: 12px;
   }
 }
+.warm-creation-recovery,
+.warm-creation-recovery dd {
+  min-width: 0;
+}
+.warm-creation-recovery code,
+.warm-creation-recovery dd {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
