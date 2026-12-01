@@ -498,6 +498,9 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   `-g` 实验组、bench job（显示为 job 行：benchmark、trial 进度、各配置均分；展开为 trial 行，每行 solve → verify
   状态、分数、有效性，点击进入 trial 页）。顶部按 All / Experiments / Benchmarks 筛选。首次加载及 SSE 重连时逐页加载全部 Run；
   加载期间的 SSE 更新和删除覆盖快照，加载途中断线重连会再取一遍，文件夹计数与筛选不再受 1000 条上限影响。
+  单个 Run 的补读也进入同一 store；仅在请求期间没有收到该 Run 的更新、删除或替换列表时应用响应，
+  明确删除即使发生在该 Run 首次入缓存前也有效。页面卸载或换选项中止旧读取；相关详情、Trial 不保留可复活删除记录的本地副本。
+  迟到的取消响应与 Notes 一样，只在提交时的 Run 快照仍为当前值时应用。
 - **Trial**（`/bench/<job>/trials/<trial>`）：页头只有一个结论（进行中的状态、评测无效/未知、二元 benchmark 的完成与否；标量只显示分数）、
   issues、非正常的 execution / cleanup，以及与分数不重复的指标；solve → verify 时间线、实测用量和历次评分收在 Execution details
   （有回放视图时默认折叠）。标签由 adapter 的 `review` 决定，按证据形态而不是 benchmark 名称（`lib/review.ts` 的 `reviewTabs`）：
@@ -517,6 +520,8 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   Metrics（uPlot，平滑、同步十字线）、Artifacts、Code（相对快照 commit 的 diff）、
   Trajectory（ATIF 逐步复盘，另保留提交者会话）、Events。
 - **Compare**：`?ids=` / `?group=`，按 seed 聚合 mean ± std、相对基线的变化、曲线叠加、配置差异。
+  显式 ID 去重后最多选择 40 个，缺失 Run 最多 6 个并发补读；显示已加载覆盖率、未找到/读取失败原因并可重试缺失项，保留已有对比。
+  Run 详情页的初次读取失败与未找到也可原地重试；加载中不重复提交。
 - **Resources**：GPU 卡片（Orbit 租约 / 外部占用 / 空闲、显存与利用率，以及占用显存的每个进程：用户、
   命令、PID、容器或 Run、已运行多久）、租约与队列、worker 节点表（§8）。
 - **Bench**：job 列表、job 详情（分数矩阵，格子进入 trial 页）、配置对比（§7）。Merge retries 对话框提供来源 ID 和选项解释，

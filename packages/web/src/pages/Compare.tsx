@@ -4,7 +4,7 @@ import { IconCompare, IconLayers, IconStar } from "../components/icons.tsx";
 import { keyMatcher, MetricControls, type MetricView } from "../components/MetricControls.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { Empty, Link, Loading, StateBadge, StateIcon } from "../components/ui.tsx";
-import { api, type Metrics, type Run } from "../lib/api.ts";
+import { api, HttpError, type Metrics, type Run } from "../lib/api.ts";
 import { stats } from "../lib/ema.ts";
 import {
   ago,
@@ -18,7 +18,8 @@ import {
   shellQuote,
 } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
-import { upsertRun, useRuns, useRunsState } from "../lib/runs-store.ts";
+import { loadRun, useRuns, useRunsState } from "../lib/runs-store.ts";
+import { useAsync } from "../lib/use.ts";
 
 const MAX_RUNS = 40;
 const lowerIsBetter = (k: string) =>
@@ -38,6 +39,10 @@ export function Compare() {
   const all = useRuns();
   const { loaded, runs: byId } = useRunsState();
   const idsParam = loc.query.get("ids");
+  const selectedIds = useMemo(
+    () => [...new Set(idsParam?.split(",").filter(Boolean) ?? [])].slice(0, MAX_RUNS),
+    [idsParam],
+  );
   const group = loc.query.get("group");
   const baseId = loc.query.get("base");
   // Seeds are averaged by default when they vary; ?agg=none shows every run.
@@ -46,22 +51,37 @@ export function Compare() {
   const runs = useMemo(() => {
     let list: Run[] = [];
     if (idsParam) {
-      const ids = idsParam.split(",").filter(Boolean);
-      list = ids.map((id) => byId.get(id)).filter((r): r is Run => Boolean(r));
+      list = selectedIds.map((id) => byId.get(id)).filter((r): r is Run => Boolean(r));
     } else if (group) list = all.filter((r) => r.spec.group === group).reverse();
     return list.slice(0, MAX_RUNS);
-  }, [all, byId, idsParam, group]);
+  }, [all, byId, idsParam, selectedIds, group]);
 
-  // Runs older than the live list's window are fetched once by id.
-  const [tried] = useState(() => new Set<string>());
-  useEffect(() => {
-    if (!loaded || !idsParam) return;
-    for (const id of idsParam.split(",").filter(Boolean).slice(0, MAX_RUNS)) {
-      if (byId.has(id) || tried.has(id)) continue;
-      tried.add(id);
-      api.run(id).then(upsertRun, () => undefined);
-    }
-  }, [loaded, idsParam, byId, tried]);
+  const missing = selectedIds.filter((id) => !byId.has(id));
+  const lookup = useAsync(
+    async (signal) => {
+      const failures: Record<string, string> = {};
+      if (!loaded) return failures;
+      const queue = [...missing];
+      const worker = async () => {
+        for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+          signal.throwIfAborted();
+          try {
+            if (!(await loadRun(id, signal))) failures[id] = "Run no longer available";
+          } catch (error) {
+            signal.throwIfAborted();
+            failures[id] =
+              error instanceof HttpError && error.status === 404
+                ? "Run not found"
+                : (error as Error).message;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
+      return failures;
+    },
+    [loaded, idsParam],
+    { resetKey: idsParam },
+  );
 
   const [metrics, setMetrics] = useState<Record<string, Metrics>>({});
   const runKey = runs.map((r) => `${r.id}:${r.state}`).join(",");
@@ -199,6 +219,48 @@ export function Compare() {
       </MetricControls>
       <div className="page">
         <div className="page-pad col" style={{ gap: 16 }}>
+          {missing.length > 0 && (
+            <section
+              className="callout col"
+              aria-label="Selected Run availability"
+              style={{ minWidth: 0, overflowWrap: "anywhere" }}
+            >
+              <div
+                className="row"
+                style={{ flexWrap: "wrap", justifyContent: "space-between", gap: 10 }}
+              >
+                <strong role="status">
+                  {lookup.loading
+                    ? `Loading ${missing.length} selected runs…`
+                    : `${missing.length} selected run${missing.length === 1 ? "" : "s"} unavailable`}
+                </strong>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={lookup.loading}
+                  aria-busy={lookup.loading}
+                  onClick={lookup.reload}
+                >
+                  {lookup.loading ? "Loading selected runs…" : "Retry missing runs"}
+                </button>
+              </div>
+              <span className="muted">
+                {runs.length} of {selectedIds.length} selected runs loaded. Available runs stay in
+                the comparison.
+              </span>
+              {!lookup.loading && (
+                <ul style={{ margin: 0, paddingLeft: 20 }}>
+                  {missing.map((id) => (
+                    <li key={id}>
+                      <Link href={runPath(id)}>{id}</Link>
+                      {" — "}
+                      {lookup.data?.[id] ?? "Run no longer available"}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
           {runs.length === 0 ? (
             <Empty title="No runs to compare" />
           ) : (

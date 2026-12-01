@@ -37,7 +37,7 @@ import {
 } from "../lib/format.ts";
 import { useHotkeys } from "../lib/hotkeys.ts";
 import { navigate, setQuery, useLocation } from "../lib/router.ts";
-import { upsertRun, useRun } from "../lib/runs-store.ts";
+import { loadRun, upsertRun, useRun } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 import { ArtifactsTab } from "./run/Artifacts.tsx";
 import { DiffTab } from "./run/Diff.tsx";
@@ -60,33 +60,38 @@ const TAB_LABEL: Record<Tab, string> = {
 };
 
 export function RunDetail({ id }: { id: string }) {
-  const live = useRun(id);
-  const [fetched, setFetched] = useState<Run | null>(null);
-  const [failure, setFailure] = useState<{ notFound: boolean; message: string } | null>(null);
-  const run = live ?? fetched;
-
-  useEffect(() => {
-    if (live) return;
-    api.run(id).then(
-      (r) => {
-        setFetched(r);
-        upsertRun(r);
-      },
-      (e: Error) =>
-        setFailure({ notFound: e instanceof HttpError && e.status === 404, message: e.message }),
-    );
-  }, [id, live]);
+  const run = useRun(id);
+  const lookup = useAsync(
+    async (signal) => {
+      if (run) return;
+      try {
+        await loadRun(id, signal);
+      } catch (error) {
+        if (!(error instanceof HttpError && error.status === 404)) throw error;
+      }
+    },
+    [id, !!run],
+    { resetKey: id },
+  );
 
   if (!run)
     return (
       <>
         <TopBar crumbs={[{ label: "Runs", href: "/runs" }, { label: id }]} />
-        {failure ? (
-          <Empty title={failure.notFound ? "Run not found" : "Could not load run"}>
-            {failure.notFound ? id : failure.message}
-          </Empty>
-        ) : (
+        {lookup.loading ? (
           <Loading what="Loading run" />
+        ) : (
+          <Empty title={lookup.error ? "Could not load run" : "Run not found"}>
+            <div
+              className="col"
+              style={{ gap: 12, alignItems: "center", overflowWrap: "anywhere" }}
+            >
+              <span role={lookup.error ? "alert" : undefined}>{lookup.error ?? id}</span>
+              <button type="button" className="btn sm" onClick={lookup.reload}>
+                Retry run
+              </button>
+            </div>
+          </Empty>
         )}
       </>
     );
@@ -226,7 +231,7 @@ function RunView({ run }: { run: Run }) {
                 return;
               setCancelling(true);
               try {
-                upsertRun(await api.cancel(run.id));
+                upsertRun(await api.cancel(run.id), run);
               } catch (e) {
                 toast(`Cancel failed: ${(e as Error).message}`);
               } finally {

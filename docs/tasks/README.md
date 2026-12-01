@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-live-run-read-reliability.md) Keep live Run state authoritative across delayed detail reads, comparisons and cancellation replies
+
 - [20261202](20261202-run-annotation-reliability.md) Preserve Run annotations and confirmed cleanup with reliable Web note saves
 
 - [20261202](20261202-resource-refresh-coalescing.md) Share concurrent hardware probes and keep resource refresh state visible
