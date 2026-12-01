@@ -87,22 +87,22 @@ export const scenarioAdapter: AdapterHandlers = {
           scope:
             "Generated/authored practice; reference-output replay does not establish task solvability or held-out improvement",
         },
-      },
-      identity: {
-        id: `scenario-${req.benchmark.name.toLowerCase().slice(0, 55)}`,
-        name: draft.title,
-        version: digest,
-      },
-      taxonomy: {
-        domains: ["software"],
-        taskTypes: ["information-processing"],
-        targets: ["tool-use", "instruction-following"],
-        modalities: ["text", "structured-data"],
-        interfaces: ["terminal", "file-edit"],
-        platforms: ["software-system"],
-        world: ["controlled"],
-        scoringEvidence: ["artifact"],
-        scoringMethods: ["rule-check"],
+        identity: {
+          id: `scenario-${digest.slice(0, 55)}`,
+          name: draft.title,
+          version: digest,
+        },
+        taxonomy: {
+          domains: ["software"],
+          taskTypes: ["information-processing"],
+          targets: ["tool-use", "instruction-following"],
+          modalities: ["text", "structured-data"],
+          interfaces: ["terminal", "file-edit"],
+          platforms: ["software-system"],
+          world: ["controlled"],
+          scoringEvidence: ["artifact"],
+          scoringMethods: ["rule-check"],
+        },
       },
     };
   },

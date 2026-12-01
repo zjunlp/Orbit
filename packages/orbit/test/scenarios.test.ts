@@ -6,6 +6,7 @@ import { Command } from "commander";
 import { Hono } from "hono";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { handle } from "../src/bench/adapter.ts";
+import { catalogEntry } from "../src/bench/catalog.ts";
 import { scenarioAdapter } from "../src/bench/scenario-adapter.ts";
 import { SCENARIO_RUNTIME } from "../src/bench/scenario-runtime.ts";
 import {
@@ -16,6 +17,8 @@ import {
   registeredScenarioDraft,
   scenarioCalibration,
 } from "../src/bench/scenarios.ts";
+import { planDigest } from "../src/bench/summary.ts";
+import { resolveTaskFile, splitTasks, taskBenchmark } from "../src/bench/task-sets.ts";
 import { registerScenarioCommands, scenarioInput } from "../src/cli/scenarios.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import {
@@ -36,6 +39,7 @@ import type { AppDeps } from "../src/daemon/app.ts";
 import { errorResponse } from "../src/daemon/http.ts";
 import { registerScenarioRoutes } from "../src/daemon/routes/scenarios.ts";
 import { Store } from "../src/store/index.ts";
+import { fixture as gateFixture } from "./fixtures/gate.ts";
 
 let root: string;
 const image = `sha256:${"a".repeat(64)}`;
@@ -202,6 +206,141 @@ it("creates immutable registered inputs and refuses drift, overwrite and symlink
       async () => image,
     ),
   ).rejects.toThrow("symlink");
+});
+
+function scenarioListing(created: Awaited<ReturnType<typeof create>>, name = created.name) {
+  const benchmark = Benchmark.parse({
+    ...created.definition,
+    name,
+    createdAt: "2026-12-02T00:00:00Z",
+    updatedAt: "2026-12-02T00:00:00Z",
+  });
+  const listing = AdapterTasksResponse.parse(
+    handle(scenarioAdapter, { protocol: 1, op: "tasks", benchmark }),
+  );
+  return { benchmark, listing };
+}
+
+it("retains scenario identity, frozen version and taxonomy across the actual adapter contract", async () => {
+  const created = await create();
+  const { benchmark, listing } = scenarioListing(created);
+  expect(listing.capabilities?.identity).toMatchObject({
+    name: example().title,
+    version: created.digest,
+  });
+  expect(listing.capabilities?.taxonomy).toMatchObject({
+    domains: ["software"],
+    taskTypes: ["information-processing"],
+    interfaces: ["terminal", "file-edit"],
+    scoringMethods: ["rule-check"],
+  });
+  const entry = catalogEntry(
+    benchmark,
+    { at: benchmark.createdAt, data: listing, error: null, refreshing: false },
+    [],
+    [],
+  );
+  expect(entry.identitySource).toBe("adapter");
+  expect(entry.identity.version).toBe(created.digest);
+  expect(entry.taxonomy?.domains).toEqual(["software"]);
+  expect(taskBenchmark(benchmark, listing, null).identity).toEqual({
+    id: entry.identity.id,
+    version: created.digest,
+    variant: null,
+  });
+});
+
+it("groups aliases of one immutable scenario and distinguishes definitions regardless of registration names", async () => {
+  const created = await create();
+  const names = ["practice", "Practice", `${"a".repeat(55)}-v1`, `${"a".repeat(55)}-v2`];
+  const identities = names.map(
+    (name) => scenarioListing(created, name).listing.capabilities?.identity,
+  );
+  expect(identities.every(Boolean)).toBe(true);
+  expect(new Set(identities.map((identity) => identity?.id)).size).toBe(1);
+  const draft = example();
+  draft.description = "A distinct immutable scenario definition";
+  const other = await createScenario(
+    paths(),
+    {
+      name: names[2],
+      directory: join(root, "other-scenario"),
+      draft,
+      expectedDigest: previewScenario({ draft }).digest,
+    },
+    async () => image,
+  );
+  const original = identities[0];
+  const changed = scenarioListing(other, names[3]).listing.capabilities?.identity;
+  expect(changed?.id).not.toBe(original?.id);
+  expect(changed?.version).not.toBe(original?.version);
+  expect(scenarioListing(created).listing.capabilities?.identity).toEqual(original);
+});
+
+it("uses frozen scenario versions for gate provenance without inventing a Git commit", async () => {
+  const created = await create();
+  const { benchmark, listing } = scenarioListing(created);
+  const scenarioId = listing.capabilities?.identity?.id;
+  expect(scenarioId).toBeTruthy();
+  const fixture = gateFixture();
+  fixture.policy.gate.benchmark = scenarioId as string;
+  for (const job of fixture.evidence.jobs) {
+    job.spec.benchmark = benchmark.name;
+    job.benchmarkSnapshot = benchmark;
+    job.source = null;
+    job.capabilities = listing.capabilities;
+    const report = fixture.evidence.reports.find((item) => item.jobId === job.id);
+    if (report) report.planDigest = planDigest(job);
+  }
+  expect(fixture.check().checks.find((check) => check.kind === "conditions")?.status).toBe("pass");
+  for (const job of fixture.evidence.jobs)
+    if (job.capabilities) job.capabilities = { ...job.capabilities, identity: undefined };
+  fixture.policy.gate.benchmark = benchmark.name;
+  expect(fixture.check().checks.find((check) => check.kind === "conditions")?.status).toBe(
+    "insufficient",
+  );
+});
+
+it("keeps old split evidence immutable and requires a new split after missing metadata is repaired", async () => {
+  const created = await create();
+  const { benchmark, listing } = scenarioListing(created);
+  const legacy = structuredClone(listing);
+  if (legacy.capabilities) {
+    delete legacy.capabilities.identity;
+    delete legacy.capabilities.taxonomy;
+  }
+  const frozen = splitTasks(
+    listing.tasks,
+    { evolve: 1, gate: 0, final: 0, seed: 1, out: "/unused" },
+    taskBenchmark(benchmark, legacy, null),
+  );
+  const saved = JSON.stringify(frozen);
+  const input = {
+    content: frozen.content.evolve,
+    sha256: frozen.manifest.files.evolve.sha256,
+    frozen: { partition: "evolve" as const, manifest: frozen.manifest },
+  };
+  expect(() =>
+    resolveTaskFile(input, [], listing.tasks, taskBenchmark(benchmark, listing, null)),
+  ).toThrow("identity, version or settings differ");
+  expect(JSON.stringify(frozen)).toBe(saved);
+  const fresh = splitTasks(
+    listing.tasks,
+    { evolve: 1, gate: 0, final: 0, seed: 1, out: "/unused" },
+    taskBenchmark(benchmark, listing, null),
+  );
+  expect(
+    resolveTaskFile(
+      {
+        content: fresh.content.evolve,
+        sha256: fresh.manifest.files.evolve.sha256,
+        frozen: { partition: "evolve", manifest: fresh.manifest },
+      },
+      [],
+      listing.tasks,
+      taskBenchmark(benchmark, listing, null),
+    ).record.frozen?.manifest.benchmark.identity.version,
+  ).toBe(created.digest);
 });
 
 it("only mounts public inputs to CLI solves and returns standard Orbit contracts", async () => {

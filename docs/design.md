@@ -2117,6 +2117,10 @@ worker 只产生资源与 benchmark 定义文件；daemon 在 Run 成功且 clea
 `contracts/scenarios.ts` 定义声明式场景：任务指令、输入文件、期望 text/JSON 产物、来源和版本。
 `bench/scenario-template.ts` 提供可按 seed 复现的过滤、更新去重和聚合任务；Agent 也能提交自行编写的声明。
 `scenario` 是内置可信 adapter，沿用统一 adapter 协议与独立 solve/verify；生成内容不作为宿主可执行 adapter。
+adapter 通过 `capabilities.identity/taxonomy` 声明冻结版本与分类，不能放在协议顶层。场景 ID 为
+`scenario-` 加冻结内容摘要的前 55 个十六进制字符，完整摘要作为 `identity.version`；相同内容的登记别名归为一个场景，
+名称大小写、长度与源目录不改变该身份，定义或可信 runtime 变化则产生新身份。已有 Job 与 split 证据不回写；
+旧任务划分若缺少版本/分类元数据，仍由原有冻结检查拒绝与新元数据混用，需重新划分并生成用于新比较的基线证据。
 CLI `bench scenario preview/create/inspect/draft/calibrate/status` 与 Web Evolution → Scenarios 共用 HTTP API。
 认证后的 `GET /bench/scenarios/:name/draft` 校验登记的冻结内容、镜像及可信 runtime 后返回完整定义，
 包含私有参考，使用 `Cache-Control: no-store`。Web 新版本复制它并记 `provenance.parentDigest`，
