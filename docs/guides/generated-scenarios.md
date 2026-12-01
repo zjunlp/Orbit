@@ -12,6 +12,8 @@ Web 提供过滤记录、先处理重复更新再过滤、更新处理后分组�
 在新标签页可通过 **Continue an existing scenario** 选择已有登记，复核冻结定义并恢复当前版本的最新校准结果。历史作业数量不会截断此查询；
 较新的运行中、失败或取消校准会如实展示，不退回旧的通过记录。旧浏览器会话在查询完成前不会显示缓存的通过状态。
 通过 **Refresh calibration** 查看 CLI 或其他页面后来发起的校准。
+Web 校准绑定当前已确认的版本摘要；同名登记后来被替换为其他版本时，开始检查会拒绝，要求重新打开该场景。
+校准结果也按作业保存的版本核对，不会把另一个版本的通过状态显示在当前版本下。
 
 1. 填写练习类型、规模、镜像、benchmark 名称和新目录，点击 **Preview tasks**。
 2. 检查任务说明、输入文件和输出检查，点击 **Create frozen scenario**。
@@ -123,6 +125,22 @@ Agent 在 `$ORBIT_OUTPUT` 写答案。verify 是独立、离线的普通 Run，�
 ## 校准及使用边界
 
 场景校准使用已有 Job、Trial、Run、租约和重评流程，不新增运行状态机。
+Web 在发起校准前保存请求编号。响应丢失后可以查询原请求，并用同一版本与抽样数重试；刷新页面只查询，
+不会自动再启动一套校准。请求正文未能保存在浏览器时，当前页仍可重试，刷新后只保留查询。
+已确认的作业后来被删除或归并移除时，不会自动重提。明确要重新校准才创建新请求。
+
+CLI 可先生成并保存 UUID（例如 `node -p 'crypto.randomUUID()'`），使用创建结果中的版本摘要：
+
+```sh
+orbit bench scenario calibrate ledger-practice --sample 3 \
+  --expected-digest SCENARIO_DIGEST --request-id REQUEST_UUID
+orbit bench submission REQUEST_UUID --json
+```
+
+同一编号重试必须保持 benchmark、sample 和摘要不变；不同内容会冲突。带 `--request-id` 必须同时传
+`--expected-digest`。已有请求在 daemon 重启或同名登记变化后仍返回原作业，不再次运行；首次请求版本不符则拒绝。
+该保证持续到作业被删除或归并移除。没有请求编号的 CLI 调用仍每次新建作业。
+
 默认抽取前三题，每题运行 empty、wrong、oracle 三种对照，各重复两次，再从保存输出重评。
 `--sample` 可选择 1–10 题，始终不超过场景实际题数。Web 可查看逐项结果，并跳转到真实作业证据。
 

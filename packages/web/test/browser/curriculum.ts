@@ -130,6 +130,7 @@ const gateSeen = new Promise<void>((resolve) => {
 const attached: CurriculumEvidenceInput[] = [];
 let holdEvidence: { seen: () => void; gate: Promise<void> } | null = null;
 let evidenceStored: (() => void) | null = null;
+let missingSavedEvidence = false;
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   logLevel: "error",
@@ -151,7 +152,7 @@ page.setDefaultTimeout(15000);
 const errors: string[] = [];
 const unexpected: string[] = [];
 page.on("pageerror", (error) => errors.push(error.message));
-await page.route("**/api/v1/**", async (route) => {
+await context.route("**/api/v1/**", async (route) => {
   const path = new URL(route.request().url()).pathname;
   let body: unknown;
   if (path === "/api/v1/stream") {
@@ -160,7 +161,16 @@ await page.route("**/api/v1/**", async (route) => {
   }
   if (path === "/api/v1/runs") body = { runs: recentRuns, next: null };
   else if (path === "/api/v1/bench/gates") body = { records: recentGates };
-  else if (path === `/api/v1/runs/${oldEditor.id}`) body = oldEditor;
+  else if (
+    missingSavedEvidence &&
+    (path === `/api/v1/runs/${oldEditor.id}` || path === `/api/v1/bench/gates/${rejectedGate.id}`)
+  ) {
+    await route.fulfill({
+      status: 404,
+      json: { error: "Saved fixture evidence no longer available" },
+    });
+    return;
+  } else if (path === `/api/v1/runs/${oldEditor.id}`) body = oldEditor;
   else if (path === `/api/v1/runs/${nextEditor.id}`) body = nextEditor;
   else if (path === "/api/v1/runs/wrong-parent")
     body = {
@@ -199,6 +209,8 @@ await page.route("**/api/v1/**", async (route) => {
     };
   else if (path === "/api/v1/bench/curricula/options") body = options;
   else if (path === "/api/v1/bench/curricula/plan") body = data;
+  else if (path === "/api/v1/bench/curricula/other-plan")
+    body = { ...data, plan: { ...data.plan, id: "other-plan" } };
   else if (path === "/api/v1/bench/curricula") {
     if (route.request().method() === "POST") {
       frozen = route.request().postDataJSON() as CurriculumPlan["input"];
@@ -473,6 +485,84 @@ try {
     "Changing an earlier verdict revokes incompatible later-round selections and lookup results",
   );
   await form.getByLabel("Stage closure").selectOption("user-stop");
+  await form.getByText("Additional failed attempts and costs", { exact: true }).click();
+  await form
+    .getByLabel("Additional Run IDs (comma or space separated)")
+    .fill("draft-run-a, draft-run-b");
+  await form.getByLabel("Additional job IDs, including failed smoke/retries").fill("draft-job-a");
+  const otherStage = page.getByRole("region", { name: "b-then-a, replicate 1", exact: true });
+  await otherStage
+    .getByRole("button", { name: "Attach existing stage evidence", exact: true })
+    .click();
+  await otherStage.getByLabel("Stage closure").selectOption("no-change");
+  await chain.getByRole("button", { name: "Attach existing stage evidence", exact: true }).click();
+  assert.equal(await form.getByLabel("Stage closure").inputValue(), "user-stop");
+  assert.equal(await round.getByLabel("Isolated editor Run").inputValue(), oldEditor.id);
+  assert.equal(await round.getByLabel("Saved admission verdict").inputValue(), rejectedGate.id);
+  assert.equal(
+    await form.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "draft-run-a, draft-run-b",
+  );
+  await page.reload();
+  await form.getByLabel("Stage closure").waitFor();
+  await round
+    .locator(`option[value="${oldEditor.id}"]`)
+    .filter({ hasText: "succeeded" })
+    .waitFor({ state: "attached" });
+  assert.equal(await form.getByLabel("Stage closure").inputValue(), "user-stop");
+  assert.equal(
+    await form.getByLabel("Additional job IDs, including failed smoke/retries").inputValue(),
+    "draft-job-a",
+  );
+  assert.equal(await form.getByRole("group", { name: "Round 2", exact: true }).count(), 1);
+  checks.push(
+    "Stage rounds, closure and extra cost IDs survive A → B → A and refresh; older selected evidence is checked again by ID",
+  );
+
+  const removedReport = options.reports.find((item) => item.ref.job === "practice-b-evolve");
+  assert(removedReport);
+  options.reports = options.reports.filter((item) => item !== removedReport);
+  missingSavedEvidence = true;
+  await page.reload();
+  await form
+    .getByText(/not verified: Saved fixture evidence/)
+    .first()
+    .waitFor();
+  assert.equal(
+    await round.getByLabel("Evolve report used by this editor").inputValue(),
+    key("practice-b-evolve"),
+  );
+  assert.equal(await round.getByLabel("Isolated editor Run").inputValue(), oldEditor.id);
+  assert.equal(await round.getByLabel("Saved admission verdict").inputValue(), rejectedGate.id);
+  assert.match(
+    await round
+      .getByLabel("Evolve report used by this editor")
+      .locator("option:checked")
+      .innerText(),
+    /not in current matching reports/,
+  );
+  assert.match(
+    await round.getByLabel("Isolated editor Run").locator("option:checked").innerText(),
+    /not verified/,
+  );
+  const beforeUnverified = attached.length;
+  await form.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
+  await form
+    .getByRole("alert")
+    .filter({ hasText: "Choose a currently available evolve report" })
+    .waitFor();
+  assert.equal(attached.length, beforeUnverified);
+  options.reports.push(removedReport);
+  missingSavedEvidence = false;
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await form.getByRole("button", { name: "Recheck saved IDs", exact: true }).click();
+  await round
+    .locator(`option[value="${oldEditor.id}"]`)
+    .filter({ hasText: "succeeded" })
+    .waitFor({ state: "attached" });
+  checks.push(
+    "Unavailable restored report, editor and gate IDs remain visible and cannot silently become default or verified selections",
+  );
   await form.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
   await form.waitFor({ state: "detached" });
   const submittedEvidence = attached[0];
@@ -484,6 +574,23 @@ try {
       gate: rejectedGate.id,
     },
   ]);
+  await chain.getByRole("button", { name: "Attach existing stage evidence", exact: true }).click();
+  assert.equal(await round.getByLabel("Isolated editor Run").inputValue(), "");
+  assert.equal(
+    await form.getByLabel("Additional job IDs, including failed smoke/retries").inputValue(),
+    "",
+  );
+  await page.reload();
+  await round.getByLabel("Isolated editor Run").waitFor();
+  assert.equal(await round.getByLabel("Isolated editor Run").inputValue(), "");
+  assert.equal(
+    await form.getByLabel("Additional job IDs, including failed smoke/retries").inputValue(),
+    "",
+  );
+  await chain.getByRole("button", { name: "Attach existing stage evidence", exact: true }).click();
+  checks.push(
+    "Successful submission clears the exact draft from memory and storage; reopening and refresh do not resurrect it under React StrictMode",
+  );
   continuing.status = "blocked";
   continuing.parent = { ...continuing.parent, revision: oldGate.verdict.inputs.child };
   data.evidence = [
@@ -716,6 +823,116 @@ try {
   checks.push(
     "Final form defaults to remaining datasets and filters benchmark, task file and endpoint.",
   );
+  await finalForm
+    .getByLabel("Endpoint's final report", { exact: true })
+    .selectOption(key("endpoint-b"));
+  await finalForm.getByText("Additional failed attempts and costs", { exact: true }).click();
+  await finalForm
+    .getByLabel("Additional job IDs, including failed smoke/retries")
+    .fill("final-draft-job");
+  await otherChain
+    .getByRole("button", { name: "Attach existing final evidence", exact: true })
+    .click();
+  assert.equal(
+    await otherForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "retain-this-draft",
+  );
+  await chain.getByRole("button", { name: "Attach existing final evidence", exact: true }).click();
+  await page.reload();
+  await finalForm.getByLabel("Final dataset", { exact: true }).waitFor();
+  assert.equal(
+    await finalForm.getByLabel("Final dataset", { exact: true }).inputValue(),
+    finalB.id,
+  );
+  assert.equal(
+    await finalForm.getByLabel("Endpoint's final report", { exact: true }).inputValue(),
+    key("endpoint-b"),
+  );
+  assert.equal(
+    await finalForm.getByLabel("Additional job IDs, including failed smoke/retries").inputValue(),
+    "final-draft-job",
+  );
+  checks.push(
+    "Final dataset, report and cost draft selections survive chain switching and refresh",
+  );
+
+  await page.evaluate(() => {
+    const scope = sessionStorage.getItem("orbit.curriculum-evidence-active.v1:plan");
+    if (!scope) throw new Error("Missing active fixture draft");
+    const key = `orbit.curriculum-evidence.v1:${scope}`;
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    saved.value.dataset = "unavailable-dataset";
+    saved.value.report = "unavailable-report";
+    sessionStorage.setItem(key, JSON.stringify(saved));
+  });
+  await page.reload();
+  await finalForm.getByText(/The saved dataset is no longer available/).waitFor();
+  assert.equal(
+    await finalForm.getByLabel("Final dataset", { exact: true }).inputValue(),
+    "unavailable-dataset",
+  );
+  assert.equal(
+    await finalForm.getByLabel("Endpoint's final report", { exact: true }).inputValue(),
+    "unavailable-report",
+  );
+  const beforeUnavailable = attached.length;
+  await finalForm.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
+  assert.equal(attached.length, beforeUnavailable);
+  await finalForm.getByLabel("Final dataset", { exact: true }).selectOption(finalB.id);
+  assert.equal(
+    await finalForm.getByLabel("Endpoint's final report", { exact: true }).inputValue(),
+    "",
+  );
+  await finalForm
+    .getByLabel("Endpoint's final report", { exact: true })
+    .selectOption(key("endpoint-b"));
+  checks.push(
+    "Unavailable saved dataset and report IDs remain explicit; choosing a new dataset clears its old report",
+  );
+
+  const originalPlanUrl = page.url();
+  await page.goto(`http://127.0.0.1:${address.port}/evolution?tab=order&curriculum=other-plan`);
+  await chain.getByRole("button", { name: "Attach existing final evidence", exact: true }).click();
+  assert.equal(
+    await finalForm.getByLabel("Additional job IDs, including failed smoke/retries").inputValue(),
+    "",
+  );
+  assert.equal(
+    await finalForm.getByLabel("Endpoint's final report", { exact: true }).inputValue(),
+    "",
+  );
+  await page.goto(originalPlanUrl);
+  await finalForm.getByLabel("Final dataset", { exact: true }).waitFor();
+  assert.equal(
+    await finalForm.getByLabel("Additional job IDs, including failed smoke/retries").inputValue(),
+    "final-draft-job",
+  );
+  const endpointChain = data.next[0];
+  assert(endpointChain);
+  const savedEndpoint = endpointChain.parent;
+  endpointChain.parent = { ...savedEndpoint, revision: "different-endpoint" };
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await finalForm.waitFor({ state: "detached" });
+  await chain.getByRole("button", { name: "Attach existing final evidence", exact: true }).click();
+  assert.equal(
+    await finalForm.getByLabel("Additional job IDs, including failed smoke/retries").inputValue(),
+    "",
+  );
+  assert.equal(
+    await finalForm.getByLabel("Endpoint's final report", { exact: true }).inputValue(),
+    "",
+  );
+  endpointChain.parent = savedEndpoint;
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await finalForm.waitFor({ state: "detached" });
+  await chain.getByRole("button", { name: "Attach existing final evidence", exact: true }).click();
+  assert.equal(
+    await finalForm.getByLabel("Additional job IDs, including failed smoke/retries").inputValue(),
+    "final-draft-job",
+  );
+  checks.push(
+    "A different plan or endpoint cannot inherit an old evidence draft; the original scope remains recoverable",
+  );
 
   const partialFinal: CurriculumEvidence = {
     ...storedFinal,
@@ -803,6 +1020,170 @@ try {
   assert(await finalForm.getByLabel("Endpoint's final report", { exact: true }).isDisabled());
   assert(await finalForm.getByLabel("Final dataset", { exact: true }).isDisabled());
   checks.push("Accounting-only repair locks an already valid final report and dataset.");
+  await finalForm.getByText("Additional failed attempts and costs", { exact: true }).click();
+  await finalForm
+    .getByLabel("Additional Run IDs (comma or space separated)")
+    .fill("before-request");
+  let releaseOldDraft = () => {};
+  let oldDraftObserved = () => {};
+  const oldDraftSeen = new Promise<void>((resolve) => {
+    oldDraftObserved = resolve;
+  });
+  holdEvidence = {
+    seen: oldDraftObserved,
+    gate: new Promise<void>((resolve) => {
+      releaseOldDraft = resolve;
+    }),
+  };
+  await finalForm.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
+  await oldDraftSeen;
+  await chain.getByRole("button", { name: "Correct incomplete evidence", exact: true }).click();
+  await chain.getByRole("button", { name: "Correct incomplete evidence", exact: true }).click();
+  await finalForm.getByText("Additional failed attempts and costs", { exact: true }).click();
+  await finalForm
+    .getByLabel("Additional Run IDs (comma or space separated)")
+    .fill("newer-same-scope");
+  const oldDraftResponse = page.waitForResponse((response) =>
+    response.url().endsWith("/plan/evidence"),
+  );
+  releaseOldDraft();
+  await oldDraftResponse;
+  assert.equal(
+    await finalForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "newer-same-scope",
+  );
+  await page.reload();
+  await finalForm.getByLabel("Final dataset", { exact: true }).waitFor();
+  assert.equal(
+    await finalForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "newer-same-scope",
+  );
+  assert.deepEqual(attached.at(-1)?.extraRuns, ["before-request"]);
+  checks.push(
+    "A late successful POST cannot clear a reopened and edited draft in the same scope, including after refresh",
+  );
+
+  const accountingRecord = data.evidence[0];
+  assert(accountingRecord);
+  data.evidence = [{ ...accountingRecord, id: "another-accounting-record" }];
+  data.comparison = data.comparison.map((cell) =>
+    cell.evidence === accountingRecord.id
+      ? { ...cell, evidence: "another-accounting-record" }
+      : cell,
+  );
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await finalForm.waitFor({ state: "detached" });
+  await chain.getByRole("button", { name: "Correct incomplete evidence", exact: true }).click();
+  assert.equal(
+    await finalForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "",
+  );
+  data.evidence = [accountingRecord];
+  data.comparison = data.comparison.map((cell) =>
+    cell.evidence === "another-accounting-record"
+      ? { ...cell, evidence: accountingRecord.id }
+      : cell,
+  );
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await finalForm.waitFor({ state: "detached" });
+  await chain.getByRole("button", { name: "Correct incomplete evidence", exact: true }).click();
+  assert.equal(
+    await finalForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "newer-same-scope",
+  );
+  checks.push(
+    "Correction drafts are isolated by superseded evidence ID and retain their original record's locked inputs",
+  );
+
+  await finalForm.getByText("Additional failed attempts and costs", { exact: true }).click();
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith("orbit.curriculum-evidence.v1:") && !JSON.parse(value).unsaved)
+        throw new DOMException("Synthetic quota failure", "QuotaExceededError");
+      original.call(this, key, value);
+    };
+  });
+  await finalForm
+    .getByLabel("Additional Run IDs (comma or space separated)")
+    .fill("new-cost-exceeded-quota");
+  await finalForm.getByText(/Browser draft storage is unavailable/).waitFor();
+  assert.equal(
+    await finalForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "new-cost-exceeded-quota",
+  );
+  await page.reload();
+  await finalForm.getByText(/Previous unsaved edits could not be recovered/).waitFor();
+  assert.equal(
+    await finalForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "",
+  );
+  await finalForm.getByText("Additional failed attempts and costs", { exact: true }).click();
+  await finalForm
+    .getByLabel("Additional Run IDs (comma or space separated)")
+    .fill("re-entered-cost");
+  assert.equal(
+    await finalForm.getByText(/Previous unsaved edits could not be recovered/).count(),
+    0,
+  );
+  checks.push(
+    "A later quota failure cannot resurrect an older saved cost draft; refresh explicitly requests re-entry",
+  );
+
+  const blocked = await context.newPage();
+  blocked.setDefaultTimeout(15000);
+  blocked.on("pageerror", (error) => errors.push(error.message));
+  await blocked.addInitScript(() =>
+    Object.defineProperty(window, "sessionStorage", {
+      configurable: true,
+      get: () => {
+        throw new DOMException("Synthetic blocked storage", "SecurityError");
+      },
+    }),
+  );
+  await blocked.goto(originalPlanUrl);
+  const blockedChain = blocked.getByRole("region", { name: "a-then-b, replicate 1", exact: true });
+  const blockedForm = blockedChain.locator(".curriculum-evidence");
+  await blockedChain
+    .getByRole("button", { name: "Correct incomplete evidence", exact: true })
+    .click();
+  await blockedForm.getByText(/Browser draft storage is unavailable/).waitFor();
+  await blockedForm.getByText("Additional failed attempts and costs", { exact: true }).click();
+  await blockedForm
+    .getByLabel("Additional Run IDs (comma or space separated)")
+    .fill("blocked-live-draft");
+  await blocked
+    .getByRole("region", { name: "b-then-a, replicate 1", exact: true })
+    .getByRole("button", { name: "Attach existing final evidence", exact: true })
+    .click();
+  await blockedChain
+    .getByRole("button", { name: "Correct incomplete evidence", exact: true })
+    .click();
+  assert.equal(
+    await blockedForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "blocked-live-draft",
+  );
+  await blocked.reload();
+  await blockedChain
+    .getByRole("button", { name: "Correct incomplete evidence", exact: true })
+    .click();
+  await blockedForm.getByText(/Browser draft storage is unavailable/).waitFor();
+  assert.equal(
+    await blockedForm.getByLabel("Additional Run IDs (comma or space separated)").inputValue(),
+    "",
+  );
+  await blockedForm.getByText("Additional failed attempts and costs", { exact: true }).click();
+  await blockedForm
+    .getByLabel("Additional Run IDs (comma or space separated)")
+    .fill("blocked-after-refresh");
+  await blockedForm.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
+  await blockedForm.waitFor({ state: "detached" });
+  assert.deepEqual(attached.at(-1)?.extraRuns, ["blocked-after-refresh"]);
+  assert.equal(attached.at(-1)?.supersedes, accountingRecord.id);
+  await blocked.close();
+  checks.push(
+    "Blocked browser storage preserves switching within the page, warns about refresh loss, and still permits explicit evidence submission",
+  );
   data.comparison = data.comparison.map((cell) => ({
     ...cell,
     status: "incomplete",

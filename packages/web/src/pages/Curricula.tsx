@@ -18,6 +18,17 @@ import { curriculumApi } from "../lib/curriculum-api.ts";
 import { jobPath, shellQuote } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
 import { useAsync } from "../lib/use.ts";
+import {
+  activeEvidenceDraft,
+  clearEvidenceDraft,
+  type EvidenceDraft,
+  type EvidenceDraftCache,
+  type EvidenceRound,
+  evidenceDraftScope,
+  loadEvidenceDraft,
+  rememberActiveEvidenceDraft,
+  saveEvidenceDraft,
+} from "./curriculum-evidence-draft.ts";
 import "./curricula.css";
 
 const refKey = (r: GateReportRef) => `${r.job}@${r.revision}:${r.method}`;
@@ -271,7 +282,12 @@ export function Curricula() {
             ) : selected && !view.data ? (
               <Loading />
             ) : view.data ? (
-              <CurriculumDetail view={view.data} options={options.data} reload={view.reload} />
+              <CurriculumDetail
+                key={view.data.plan.id}
+                view={view.data}
+                options={options.data}
+                reload={view.reload}
+              />
             ) : (
               plans.data.length > 0 && (
                 <Empty title="Select a frozen comparison">
@@ -312,6 +328,11 @@ function ReportSelect({
         disabled={disabled}
       >
         <option value="">Select a saved report</option>
+        {value && !reports.some((report) => refKey(report.ref) === value) && (
+          <option value={value} disabled>
+            {value} · not in current matching reports
+          </option>
+        )}
         {reports.map((r) => (
           <option key={refKey(r.ref)} value={refKey(r.ref)}>
             {r.registration} · {r.name} · {r.ref.method} · r{r.ref.revision} · {r.validTasks}/
@@ -1253,8 +1274,28 @@ export function CurriculumDetail({
   options?: CurriculumOptions;
   reload: () => void;
 }) {
-  const [recording, setRecording] = useState<string | null>(null);
   const plan = view.plan;
+  const [recording, setRecording] = useState(() => activeEvidenceDraft(plan.id));
+  const drafts = useRef<EvidenceDraftCache>(new Map());
+  const recordable = view.next.flatMap((chain) => {
+    const rows = view.evidence.filter(
+      (row) => row.input.order === chain.order && row.input.replicate === chain.replicate,
+    );
+    if (rows.some(hasWarmEvidence) || incompleteFinalBaseline(view)) return [];
+    return [
+      ...(chain.status === "stage" || chain.status === "final"
+        ? [evidenceDraftScope(plan.id, chain)]
+        : []),
+      ...rows
+        .filter((row) => !row.complete || incompleteFinalEvaluation(view, row))
+        .map((row) => evidenceDraftScope(plan.id, correctionInputs(plan, chain, row), row)),
+    ];
+  });
+  const availableRecording = recording !== null && recordable.includes(recording);
+  useEffect(() => {
+    if (recording !== null && !availableRecording) setRecording(null);
+    rememberActiveEvidenceDraft(plan.id, availableRecording ? recording : null);
+  }, [plan.id, recording, availableRecording]);
   const completedStages = view.evidence.filter(
     (row) => row.input.kind === "stage" && completeEvidence(row),
   ).length;
@@ -1424,6 +1465,7 @@ export function CurriculumDetail({
               )
               .map((row) => {
                 const correction = correctionInputs(plan, chain, row);
+                const scope = evidenceDraftScope(plan.id, correction, row);
                 return (
                   <div key={row.id}>
                     <p className="muted">
@@ -1441,22 +1483,24 @@ export function CurriculumDetail({
                     <button
                       type="button"
                       className="btn"
-                      onClick={() => setRecording(recording === row.id ? null : row.id)}
+                      onClick={() => setRecording(recording === scope ? null : scope)}
                     >
                       {incompleteFinalEvaluation(view, row)
                         ? "Correct final evaluation"
                         : "Correct incomplete evidence"}
                     </button>
-                    {recording === row.id && options && (
+                    {recording === scope && options && (
                       <EvidenceForm
-                        key={row.id}
+                        key={scope}
+                        scope={scope}
+                        drafts={drafts.current}
                         view={view}
                         chain={correction}
                         options={options}
                         repair={row}
                         onStored={reload}
                         onSaved={() => {
-                          setRecording((current) => (current === row.id ? null : current));
+                          setRecording((current) => (current === scope ? null : current));
                         }}
                       />
                     )}
@@ -1470,24 +1514,26 @@ export function CurriculumDetail({
                   className="btn"
                   onClick={() =>
                     setRecording(
-                      recording === `${chain.order}/${chain.replicate}`
+                      recording === evidenceDraftScope(plan.id, chain)
                         ? null
-                        : `${chain.order}/${chain.replicate}`,
+                        : evidenceDraftScope(plan.id, chain),
                     )
                   }
                 >
                   Attach existing {chain.status === "stage" ? "stage" : "final"} evidence
                 </button>
-                {recording === `${chain.order}/${chain.replicate}` && (
+                {recording === evidenceDraftScope(plan.id, chain) && (
                   <EvidenceForm
-                    key={`${plan.id}/${chain.order}/${chain.replicate}/${chain.stage}/${chain.parent.revision}`}
+                    key={evidenceDraftScope(plan.id, chain)}
+                    scope={evidenceDraftScope(plan.id, chain)}
+                    drafts={drafts.current}
                     view={view}
                     chain={chain}
                     options={options}
                     onStored={reload}
                     onSaved={() => {
                       setRecording((current) =>
-                        current === `${chain.order}/${chain.replicate}` ? null : current,
+                        current === evidenceDraftScope(plan.id, chain) ? null : current,
                       );
                     }}
                   />
@@ -1567,7 +1613,6 @@ export function CurriculumDetail({
   );
 }
 
-type EvidenceRound = { key: string; editorRun: string; training: string; gate: string };
 type RoundContext = {
   parent: string | null;
   benchmark: string | null;
@@ -1760,6 +1805,8 @@ function EvidenceForm({
   view,
   chain,
   options,
+  scope,
+  drafts,
   onSaved,
   onStored,
   repair,
@@ -1767,6 +1814,8 @@ function EvidenceForm({
   view: CurriculumView;
   chain: CurriculumNext;
   options: CurriculumOptions;
+  scope: string;
+  drafts: EvidenceDraftCache;
   onSaved: () => void;
   onStored: () => void;
   repair?: CurriculumEvidence;
@@ -1780,41 +1829,61 @@ function EvidenceForm({
   }, []);
   const availableFinals = remainingCurriculumFinals(view, chain);
   const finalRepair = repair?.input.kind === "final" ? repair.input : null;
-  const availableFinalIds = availableFinals.map((final) => final.id).join("/");
   const replaceFinal = repair ? incompleteFinalEvaluation(view, repair) : false;
-  const [rounds, setRounds] = useState<EvidenceRound[]>(
-    repair?.input.kind === "stage"
-      ? repair.input.rounds.map((r, i) => ({
-          key: `round-${i + 1}`,
-          editorRun: r.editorRun,
-          training: r.training[0] ? refKey(r.training[0]) : "",
-          gate: r.gate,
-        }))
-      : [{ key: "round-1", editorRun: "", training: "", gate: "" }],
+  const [draft, setDraft] = useState(() =>
+    loadEvidenceDraft(
+      scope,
+      {
+        rounds:
+          repair?.input.kind === "stage"
+            ? repair.input.rounds.map((r, i) => ({
+                key: `round-${i + 1}`,
+                editorRun: r.editorRun,
+                training: r.training[0] ? refKey(r.training[0]) : "",
+                gate: r.gate,
+              }))
+            : [{ key: "round-1", editorRun: "", training: "", gate: "" }],
+        dataset: finalRepair?.dataset ?? availableFinals[0]?.id ?? "",
+        report: finalRepair ? refKey(finalRepair.report) : "",
+        stop: repair?.input.kind === "stage" ? repair.input.stop : "rounds-complete",
+        extraRuns: repair?.input.extraRuns.join(", ") ?? "",
+        extraJobs: repair?.input.extraJobs.join(", ") ?? "",
+      },
+      drafts,
+    ),
   );
-  const [dataset, setDataset] = useState(
-    repair?.input.kind === "final" ? repair.input.dataset : (availableFinals[0]?.id ?? ""),
-  );
-  const [report, setReport] = useState(
-    repair?.input.kind === "final" ? refKey(repair.input.report) : "",
-  );
-  useEffect(() => {
-    if (repair || availableFinalIds.split("/").includes(dataset)) return;
-    setDataset(availableFinalIds.split("/")[0] ?? "");
-    setReport("");
-  }, [repair, availableFinalIds, dataset]);
-  const [stop, setStop] = useState<
-    "rounds-complete" | "budget" | "editor-failed" | "no-change" | "user-stop"
-  >(repair?.input.kind === "stage" ? repair.input.stop : "rounds-complete");
-  const [extraRuns, setExtraRuns] = useState(repair?.input.extraRuns.join(", ") ?? "");
-  const [extraJobs, setExtraJobs] = useState(repair?.input.extraJobs.join(", ") ?? "");
+  const { rounds, dataset, report, stop, extraRuns, extraJobs } = draft.entry.value;
+  const latestDraft = useRef(draft);
+  const updateDraft = <K extends keyof EvidenceDraft>(
+    field: K,
+    value: EvidenceDraft[K] | ((current: EvidenceDraft[K]) => EvidenceDraft[K]),
+  ) => {
+    const current = latestDraft.current.entry.value;
+    const next = saveEvidenceDraft(
+      scope,
+      {
+        ...current,
+        [field]: typeof value === "function" ? value(current[field]) : value,
+      },
+      drafts,
+    );
+    latestDraft.current = next;
+    setDraft(next);
+  };
+  const setRounds = (value: EvidenceRound[] | ((current: EvidenceRound[]) => EvidenceRound[])) =>
+    updateDraft("rounds", value);
+  const setDataset = (value: string) => updateDraft("dataset", value);
+  const setReport = (value: string) => updateDraft("report", value);
+  const setStop = (value: EvidenceDraft["stop"]) => updateDraft("stop", value);
+  const setExtraRuns = (value: string) => updateDraft("extraRuns", value);
+  const setExtraJobs = (value: string) => updateDraft("extraJobs", value);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const editors = useAsync(() => api.runs(), []);
   const gates = useAsync(() => api.benchGates(), []);
   const [foundEditors, setFoundEditors] = useState<Run[]>([]);
   const [foundGates, setFoundGates] = useState<GateRecordSummary[]>([]);
-  const editorOptions = [
+  const knownEditors = [
     ...new Map(
       [...(repair?.runs ?? []), ...(editors.data ?? []), ...foundEditors].map((run) => [
         run.id,
@@ -1822,7 +1891,7 @@ function EvidenceForm({
       ]),
     ).values(),
   ];
-  const gateOptions = [
+  const knownGates = [
     ...new Map(
       [...(repair?.gates ?? []), ...(gates.data ?? []), ...foundGates].map((gate) => [
         gate.id,
@@ -1830,6 +1899,60 @@ function EvidenceForm({
       ]),
     ).values(),
   ];
+  const missingEditors = [
+    ...new Set(
+      rounds
+        .map((round) => round.editorRun)
+        .filter((id) => id && !knownEditors.some((run) => run.id === id)),
+    ),
+  ];
+  const missingGates = [
+    ...new Set(
+      rounds
+        .map((round) => round.gate)
+        .filter((id) => id && !knownGates.some((gate) => gate.id === id)),
+    ),
+  ];
+  const lookupKey = JSON.stringify([missingEditors, missingGates]);
+  const restoredRecords = useAsync(
+    async (signal) => {
+      const [runs, gates] = await Promise.all([
+        Promise.all(
+          missingEditors.map(async (id) => {
+            try {
+              return { id, value: await api.run(id, signal) };
+            } catch (error) {
+              return { id, error: errorText(error) };
+            }
+          }),
+        ),
+        Promise.all(
+          missingGates.map(async (id) => {
+            try {
+              return { id, value: await api.benchGateRecord(id) };
+            } catch (error) {
+              return { id, error: errorText(error) };
+            }
+          }),
+        ),
+      ]);
+      return { runs, gates };
+    },
+    [lookupKey],
+    { resetKey: lookupKey },
+  );
+  const editorOptions = [
+    ...knownEditors,
+    ...(restoredRecords.data?.runs.flatMap((item) => (item.value ? [item.value] : [])) ?? []),
+  ];
+  const gateOptions = [
+    ...knownGates,
+    ...(restoredRecords.data?.gates.flatMap((item) => (item.value ? [item.value] : [])) ?? []),
+  ];
+  const finalDatasets = finalRepair
+    ? view.plan.input.finals.filter((final) => final.id === finalRepair.dataset)
+    : availableFinals;
+  const matchingFinalReports = curriculumFinalReports(view, chain, options, dataset);
   const initialParent = repair?.input.kind === "stage" ? repair.parent : chain.parent.revision;
   const baseContext = {
     benchmark: chain.benchmark,
@@ -1852,6 +1975,39 @@ function EvidenceForm({
     if (!r) throw new Error("Choose a saved report.");
     return r.ref;
   };
+  const roundContext = (index: number): RoundContext => {
+    const round = rounds[index];
+    const training = options.reports.find((report) => refKey(report.ref) === round?.training);
+    const previous = repair?.input.kind === "stage" ? repair.input.rounds[index] : undefined;
+    return {
+      ...baseContext,
+      parent: parents[index] ?? null,
+      training,
+      trainingJobs:
+        previous?.training[0] && refKey(previous.training[0]) === round?.training
+          ? previous.training.map((report) => report.job)
+          : training
+            ? [training.ref.job]
+            : [],
+    };
+  };
+  const roundIssues = (round: EvidenceRound, index: number): string[] => {
+    if (repair?.input.kind === "stage" && repair.input.rounds[index]) return [];
+    const context = roundContext(index);
+    const editor = editorOptions.find((run) => run.id === round.editorRun);
+    const gate = gateOptions.find((record) => record.id === round.gate);
+    return [
+      ...(!context.training ? ["Choose a currently available evolve report."] : []),
+      ...(editor
+        ? curriculumEditorIssues(editor, context)
+        : ["The selected editor Run has not been checked. Find it by ID or choose another Run."]),
+      ...(gate
+        ? curriculumGateIssues(gate, context)
+        : [
+            "The selected gate record has not been checked. Find it by ID or choose another record.",
+          ]),
+    ];
+  };
   return (
     <form
       className="curriculum-evidence col"
@@ -1860,6 +2016,23 @@ function EvidenceForm({
         setSaving(true);
         setError(null);
         try {
+          if (chain.status === "final") {
+            if (!finalDatasets.some((final) => final.id === dataset))
+              throw new Error("Choose a remaining final dataset for this chain.");
+            if (
+              (!finalRepair || replaceFinal) &&
+              !matchingFinalReports.some((item) => refKey(item.ref) === report)
+            )
+              throw new Error(
+                "Choose a currently matching final report; a restored selection is not verified evidence.",
+              );
+          } else {
+            for (const [index, round] of rounds.entries()) {
+              if (!round.editorRun && !round.training && !round.gate) continue;
+              const issues = roundIssues(round, index);
+              if (issues.length) throw new Error(`Round ${index + 1}: ${issues.join(" ")}`);
+            }
+          }
           const common = {
             order: chain.order,
             replicate: chain.replicate,
@@ -1899,6 +2072,7 @@ function EvidenceForm({
                       : find(report),
                 };
           await curriculumApi.evidence(view.plan.id, input);
+          clearEvidenceDraft(draft, drafts);
           onStored();
           if (mounted.current) onSaved();
         } catch (err) {
@@ -1913,6 +2087,13 @@ function EvidenceForm({
         disabled={saving}
         style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
       >
+        <p className="muted curriculum-draft-note" role="status">
+          {draft.storageAvailable
+            ? "Draft kept for this chain and version. Restored selections still require current evidence checks."
+            : "Browser draft storage is unavailable. You can continue in this page; refresh may lose these inputs."}
+          {draft.lostEdits &&
+            " Previous unsaved edits could not be recovered. Re-enter all required evidence and additional costs before attaching."}
+        </p>
         {chain.status === "stage" ? (
           <>
             <p className="muted">
@@ -1927,23 +2108,35 @@ function EvidenceForm({
                 {editors.error ?? gates.error}
               </div>
             )}
+            {(missingEditors.length > 0 || missingGates.length > 0) && (
+              <div className="muted" role="status">
+                {restoredRecords.loading
+                  ? "Checking saved evidence IDs…"
+                  : "Saved selections are checked against the current chain; full validation remains with the daemon."}
+                {restoredRecords.data &&
+                  [...restoredRecords.data.runs, ...restoredRecords.data.gates]
+                    .filter((item) => item.error)
+                    .map((item) => (
+                      <p key={item.id}>
+                        {item.id} · not verified: {item.error}
+                      </p>
+                    ))}
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={restoredRecords.loading}
+                  onClick={restoredRecords.reload}
+                >
+                  Recheck saved IDs
+                </button>
+              </div>
+            )}
             {rounds.map((round, index) => {
               const previous =
                 repair?.input.kind === "stage" ? repair.input.rounds[index] : undefined;
-              const training = options.reports.find(
-                (report) => refKey(report.ref) === round.training,
-              );
-              const context: RoundContext = {
-                ...baseContext,
-                parent: parents[index] ?? null,
-                training,
-                trainingJobs:
-                  previous?.training[0] && refKey(previous.training[0]) === round.training
-                    ? previous.training.map((report) => report.job)
-                    : training
-                      ? [training.ref.job]
-                      : [],
-              };
+              const context = roundContext(index);
+              const issues =
+                round.training || round.editorRun || round.gate ? roundIssues(round, index) : [];
               const contextKey = JSON.stringify([
                 context.parent,
                 context.benchmark,
@@ -1981,7 +2174,7 @@ function EvidenceForm({
                     >
                       <option value="">Choose an editor Run</option>
                       {round.editorRun && !selectedEditor && (
-                        <option value={round.editorRun}>{round.editorRun} · saved selection</option>
+                        <option value={round.editorRun}>{round.editorRun} · not verified</option>
                       )}
                       {editorOptions
                         .filter((r) => r.spec.tags["evolve-parent"])
@@ -2029,7 +2222,7 @@ function EvidenceForm({
                     >
                       <option value="">Choose a gate record</option>
                       {round.gate && !selectedGate && (
-                        <option value={round.gate}>{round.gate} · saved selection</option>
+                        <option value={round.gate}>{round.gate} · not verified</option>
                       )}
                       {gateOptions
                         .filter(
@@ -2076,6 +2269,11 @@ function EvidenceForm({
                       }}
                     />
                   )}
+                  {issues.length > 0 && (
+                    <p className="curriculum-error" role="status">
+                      {[...new Set(issues)].join(" ")}
+                    </p>
+                  )}
                 </fieldset>
               );
             })}
@@ -2116,10 +2314,12 @@ function EvidenceForm({
                   setReport("");
                 }}
               >
-                {(finalRepair
-                  ? view.plan.input.finals.filter((final) => final.id === finalRepair.dataset)
-                  : availableFinals
-                ).map((f) => (
+                {dataset && !finalDatasets.some((final) => final.id === dataset) && (
+                  <option value={dataset} disabled>
+                    {dataset} · unavailable for this chain
+                  </option>
+                )}
+                {finalDatasets.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.id} ·{" "}
                     {view.plan.finals.find((s) => s.id === f.id)?.evidence.job.spec.benchmark}
@@ -2129,11 +2329,17 @@ function EvidenceForm({
             </label>
             <ReportSelect
               label="Endpoint's final report"
-              reports={curriculumFinalReports(view, chain, options, dataset)}
+              reports={matchingFinalReports}
               value={report}
               disabled={repair?.input.kind === "final" && !replaceFinal}
               onChange={setReport}
             />
+            {dataset && !finalDatasets.some((final) => final.id === dataset) && (
+              <p className="curriculum-error" role="status">
+                The saved dataset is no longer available for this chain. Choose a remaining dataset;
+                its report must be selected again.
+              </p>
+            )}
             <p className="muted">
               Reports are filtered by benchmark, frozen task file and endpoint. The daemon checks
               all execution conditions and preserves earlier attempts and costs.

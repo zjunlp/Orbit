@@ -52,10 +52,16 @@ For a new file-processing practice benchmark, use the trusted declarative scenar
 orbit bench scenario preview --difficulty aggregate --tasks 6 --seed 1 --json
 orbit bench scenario create practice-ledger /outside/practice-ledger --difficulty aggregate --tasks 6 --seed 1
 orbit bench add-file /outside/practice-ledger/benchmark.json --create-only
-orbit bench scenario calibrate practice-ledger --sample 3
+orbit bench scenario calibrate practice-ledger --sample 3 --expected-digest SCENARIO_DIGEST
 orbit bench scenario status JOB --json
 orbit bench scenario latest practice-ledger --json
 ```
+
+Use the digest returned by creation. For recoverable calibration, generate and retain a UUID, then
+add `--request-id UUID` with `--expected-digest`. Query an uncertain result with
+`orbit bench submission UUID --json`; retry the same name, sample and digest under that UUID.
+The original retained Job survives restart and later registration changes; new requests reject a
+changed scenario version. Explicit deletion or consolidation that removes the Job ends recovery.
 
 An Agent can author task instructions, input files and expected text/JSON outputs in a draft, then
 use `preview FILE --json` and `create NAME DIRECTORY --file FILE`. Derive practice only from authorized

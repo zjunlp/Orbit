@@ -310,3 +310,19 @@
     gap: 0;
   }
 }
+
+.scenario-request {
+  overflow-wrap: anywhere;
+}
+.scenario-request-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.scenario-request .scenario-choice .btn {
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  white-space: normal;
+}

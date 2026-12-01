@@ -72,7 +72,15 @@ In Web, **Attach existing stage evidence** selects the editor Runs, evolve repor
 records. If an older record is missing from the recent list, use **Find editor Run by ID** or
 **Find gate record by ID**, review its identity and select **Use**. Basic mismatches appear immediately;
 the daemon still checks complete provenance, conditions and budgets when recording evidence.
-Add failed auxiliary jobs/Runs to cost accounting. The equivalent JSON submission is:
+Add failed auxiliary jobs/Runs to cost accounting. Evidence drafts retain these IDs and round
+selections when switching chains, leaving the page or refreshing within the same browser tab.
+Drafts are separate for each plan, order, replicate, stage, endpoint and correction. A new endpoint
+cannot inherit the previous version's selections. Restoring a draft does not validate its evidence;
+missing or incompatible records still need attention. If browser storage is unavailable, the current
+form remains usable, with a notice that refresh may lose the draft. A successful submission clears
+only its unchanged draft, so a late response cannot erase newer edits.
+
+The equivalent JSON submission is:
 
 ```json
 {

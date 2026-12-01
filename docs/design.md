@@ -673,6 +673,9 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   同一 daemon 的 gate 历史和 alpha 支出共享；页面明确这些是条件性的描述比较，未建立顺序因果效果。
   CLI `orbit bench curriculum` 与 Web Evolution → Benchmark order 共用 API，支持冻结顺序、读取下一阶段和附加已有证据。
   Web 最近证据列表另支持按完整 Run/Gate ID 查询并显式选用；检查基础 parent/模型/任务关联，完整策略、产物、来源与预算仍由 daemon 验证。
+  证据表单草稿按 plan/order/replicate/阶段/父版本端点/supersedes 隔离保存，仅保留输入和选择 ID。
+  切链与刷新可恢复当前有效表单；重新读取实际证据，缺失或不兼容引用不能当作已核验。
+  成功响应只清除与提交快照一致的草稿；迟到响应不关闭或清除新的编辑，存储不可用不阻碍当前页操作。
   [使用指南](guides/benchmark-order.md)。
 - **迁移证据矩阵（V5）**：`GET /bench/transfer` 从已有 E3 不可变记录生成只读投影，不新增实体、回填报告或发起评测。可同时按完整 `parentBundle` / `childBundle` SHA-256 筛选；CLI 为 `orbit bench transfer --parent-bundle … --child-bundle … [--json]`。
   行按精确父/子 bundle，列按 benchmark 身份/版本、Agent/模型与 basis（除 bundle）、冻结执行条件/资源、指标、任务文件/任务集和 gate/guard/final 用途区分；不兼容的父子证据单独列出且无差值。A/A、相同包和无法确定精确包摘要的记录列为排除项。
@@ -2011,6 +2014,12 @@ CLI `bench scenario preview/create/draft/calibrate/status` 与 Web Evolution →
 历史评分快照不因清理重试而改写；普通 benchmark 的可选重评语义不变。参考输出重放证明评分接线，不能独立证明任务可解或能力提高。
 `GET /bench/scenarios/:name/calibration` 按当前已验证场景摘要查询既有 job 表的最新校准，先过滤版本和对照标记再取最新；返回摘要与 nullable 结果，使用 no-store。
 无匹配显示未校准，新运行中/失败记录不能回退成旧的通过记录；Web 恢复旧会话时先核验此结果，不另建校准状态库。
+校准请求支持 `expectedDigest` 与 `requestId`，有请求 ID 必须给预期版本。版本不符在创建 Job/Run 前拒绝。
+场景专用请求以操作种类、benchmark 名、规范 sample 与预期摘要绑定身份，复用 BenchService 的同一提交协调、
+事务与 `BenchJob.submission`。先恢复已接受请求，再解析当前登记；普通评测请求与场景校准的同 ID 输入互不混用。
+状态响应的 `digest` 取自 Job 冻结登记快照；旧记录缺少合法摘要时为 null，Web 不将其显示为当前版本通过。
+Web 在 URL 保存校准请求 ID，冻结实际版本/sample；刷新只查询、重试复用原请求。已知 Job 消失不自动重提，
+迟到响应不切换其他场景；新的再次校准需显式发起新请求。CLI `calibrate --expected-digest --request-id` 使用同一契约。
 新场景用于练习，改进须在独立冻结任务上衡量。Web 保留草稿，输入改变撤销旧预览，登记和校准显示当前版本及证据。
 登记请求在切页后完成会刷新当前登记列表，不覆盖新的草稿；按名称、目录与摘要核对登记身份，冲突不当作成功。
 [自建场景指南](guides/generated-scenarios.md)。

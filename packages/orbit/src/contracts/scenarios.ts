@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BenchmarkInput, CalibrationCheck } from "./bench.ts";
+import { BenchmarkInput, BenchSubmissionRequestId, CalibrationCheck } from "./bench.ts";
 import { ProfileName } from "./common.ts";
 
 const Digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -127,13 +127,21 @@ export const ScenarioCreated = z.object({
   nextSteps: z.array(z.string()),
 });
 export type ScenarioCreated = z.infer<typeof ScenarioCreated>;
-export const ScenarioCalibrationRequest = z.strictObject({
-  sample: z.number().int().min(1).max(10).default(3),
-});
+export const ScenarioCalibrationRequest = z
+  .strictObject({
+    sample: z.number().int().min(1).max(10).default(3),
+    expectedDigest: Digest.optional(),
+    requestId: BenchSubmissionRequestId.optional(),
+  })
+  .refine((request) => !request.requestId || Boolean(request.expectedDigest), {
+    path: ["expectedDigest"],
+    message: "expectedDigest is required with requestId to bind the reviewed scenario version",
+  });
 export type ScenarioCalibrationRequest = z.input<typeof ScenarioCalibrationRequest>;
 export const ScenarioCalibration = z.object({
   job: z.string(),
   benchmark: z.string(),
+  digest: Digest.nullable(),
   phase: z.enum(["running", "done"]),
   checks: z.array(CalibrationCheck),
   passed: z.boolean(),

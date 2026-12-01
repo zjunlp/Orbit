@@ -465,6 +465,14 @@
   margin-top: 16px;
   gap: 14px;
 }
+.curriculum-draft-note {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border-radius: var(--radius);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .curriculum-lookup {
   padding: 12px;
   border: 1px solid var(--border);

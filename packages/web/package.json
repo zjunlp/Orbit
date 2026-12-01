@@ -15,6 +15,7 @@
     "test:browser:task-files": "node test/browser/task-files.ts",
     "test:browser:artifacts": "node test/browser/artifacts.ts",
     "test:browser:scenarios": "node test/browser/scenarios.ts",
+    "test:browser:scenario-calibration": "node test/browser/scenario-calibration.ts",
     "test:browser:storage": "node test/browser/storage.ts",
     "test:browser:candidate-evaluation": "node test/browser/candidate-evaluation.ts",
     "test:browser:candidate-recovery": "node test/browser/candidate-recovery.ts"

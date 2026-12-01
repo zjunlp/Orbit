@@ -43,7 +43,7 @@ import {
   type BenchRescoreResult,
   BenchSplitRequest,
   type BenchSplitResult,
-  type BenchSubmissionIdentity,
+  BenchSubmissionIdentity,
   type BenchSubmissionLookup,
   BenchSubmissionRequestId,
   type BenchTask,
@@ -354,6 +354,17 @@ export class BenchService {
     const body = { ...snapshot };
     delete body.requestId;
     const submission = { requestId, payloadDigest: contentDigest({ body, folder }) };
+    return this.submitPrepared(submission, () => snapshot, { folder });
+  }
+
+  /** Domain requests bind their identity before resolving mutable registration or source inputs. */
+  async submitPrepared(
+    identity: BenchSubmissionIdentity,
+    prepare: () => BenchJobSubmissionInput,
+    opts: { folder?: string } = {},
+  ): Promise<BenchJob> {
+    const submission = BenchSubmissionIdentity.parse(identity);
+    const { requestId } = submission;
     const accepted = this.acceptedSubmission(submission);
     if (accepted) return accepted;
     const pending = this.submissions.get(requestId);
@@ -365,7 +376,7 @@ export class BenchService {
       return pending.promise;
     }
     const promise = Promise.resolve().then(() =>
-      this.createSubmission(snapshot, { folder }, submission),
+      this.createSubmission(prepare(), opts, submission),
     );
     this.submissions.set(requestId, { digest: submission.payloadDigest, promise });
     try {

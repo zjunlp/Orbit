@@ -3,7 +3,13 @@ import { lstatSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { OrbitPaths } from "../config/paths.ts";
-import type { BenchJobDetail, BenchmarkInput, CalibrationCheck } from "../contracts/bench.ts";
+import type {
+  BenchJobDetail,
+  BenchJobSubmissionInput,
+  BenchmarkInput,
+  CalibrationCheck,
+} from "../contracts/bench.ts";
+import { ProfileName } from "../contracts/common.ts";
 import type { Run } from "../contracts/runs.ts";
 import {
   type ScenarioCalibration,
@@ -17,6 +23,7 @@ import {
 } from "../contracts/scenarios.ts";
 import { exec } from "../lib/exec.ts";
 import { UserError } from "../runs/errors.ts";
+import { contentDigest } from "./samples.ts";
 import { SCENARIO_RUNTIME, SCENARIO_RUNTIME_VERSION } from "./scenario-runtime.ts";
 import { generateScenario } from "./scenario-template.ts";
 import type { BenchService } from "./service.ts";
@@ -148,7 +155,7 @@ export async function createScenario(
   const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
   const nextSteps = [
     `orbit bench add-file ${quote(join(directory, "benchmark.json"))} --create-only`,
-    `orbit bench scenario calibrate ${quote(request.name)}`,
+    `orbit bench scenario calibrate ${quote(request.name)} --expected-digest ${digest}`,
     `orbit bench run ${quote(request.name)} -m mine=codex,auth=<profile>`,
   ];
   const files: Record<string, string> = {
@@ -186,24 +193,41 @@ export async function createScenario(
 
 export async function calibrateScenario(bench: BenchService, name: string, value: unknown) {
   const input = ScenarioCalibrationRequest.parse(value);
-  const benchmark = bench.benchmark(name);
-  if (benchmark.adapter !== "scenario")
-    throw new UserError("Choose a registered scenario benchmark");
-  const { draft } = readScenario(benchmark);
-  return bench.submit({
-    name: `scenario calibration ${name}`,
-    benchmark: name,
-    tasks: draft.tasks.slice(0, input.sample).map((task) => task.id),
-    methods: [
-      { name: "empty", agent: "empty" },
-      { name: "wrong", agent: "empty" },
-      { name: "oracle", agent: "oracle" },
-    ],
-    options: { scenarioControl: "v1" },
-    seeds: 2,
-    calibration: { noOracle: [], rescore: true },
-    timeoutMin: 2,
-  });
+  const benchmarkName = ProfileName.parse(name);
+  const prepare = (): BenchJobSubmissionInput => {
+    const benchmark = bench.benchmark(benchmarkName);
+    if (benchmark.adapter !== "scenario")
+      throw new UserError("Choose a registered scenario benchmark");
+    const { draft, digest } = readScenario(benchmark);
+    if (input.expectedDigest && input.expectedDigest !== digest)
+      throw new UserError("Scenario changed since review. Reopen this version before calibrating.");
+    return {
+      name: `scenario calibration ${benchmarkName}`,
+      benchmark: benchmarkName,
+      tasks: draft.tasks.slice(0, input.sample).map((task) => task.id),
+      methods: [
+        { name: "empty", agent: "empty" },
+        { name: "wrong", agent: "empty" },
+        { name: "oracle", agent: "oracle" },
+      ],
+      options: { scenarioControl: "v1" },
+      seeds: 2,
+      calibration: { noOracle: [], rescore: true },
+      timeoutMin: 2,
+    };
+  };
+  if (!input.requestId) return bench.submit(prepare());
+  return bench.submitPrepared(
+    {
+      requestId: input.requestId,
+      payloadDigest: contentDigest({
+        operation: "scenario-calibration",
+        benchmark: benchmarkName,
+        request: { sample: input.sample, expectedDigest: input.expectedDigest },
+      }),
+    },
+    prepare,
+  );
 }
 
 function scenarioRescoreCheck(
@@ -347,9 +371,11 @@ export function scenarioCalibration(
     },
   ];
   const done = calibration?.phase === "done" && !rescoring.pending;
+  const digest = job.benchmarkSnapshot.config.digest;
   return {
     job: job.id,
     benchmark: job.spec.benchmark,
+    digest: digest && /^[a-f0-9]{64}$/.test(digest) ? digest : null,
     phase: done ? "done" : "running",
     checks,
     passed: Boolean(

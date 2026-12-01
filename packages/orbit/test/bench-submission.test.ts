@@ -12,11 +12,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { type ServerType, serve } from "@hono/node-server";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
 import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { createScenario, previewScenario } from "../src/bench/scenarios.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { TrialMachine } from "../src/bench/trials.ts";
 import { registerBench } from "../src/cli/bench.ts";
@@ -90,7 +92,15 @@ console.log(JSON.stringify({tasks:['one','two'].map(id=>({id,title:null,supporte
   async function boot() {
     const store = new Store(paths.db);
     const runs = new RunService({ store, paths, auth, agents, probe: vi.fn() });
-    const bench = new BenchService({ store, paths, runs, registry, auth, agents });
+    const bench = new BenchService({
+      store,
+      paths,
+      runs,
+      registry,
+      auth,
+      agents,
+      self: [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))],
+    });
     bench.stop();
     const app = createApp({
       token: "fixture-token",
@@ -105,7 +115,7 @@ console.log(JSON.stringify({tasks:['one','two'].map(id=>({id,title:null,supporte
     } as AppDeps);
     const committed = deferred();
     const release = deferred();
-    let withhold = false;
+    let withhold: string | null = null;
     const server = await new Promise<ServerType>((resolve) => {
       const listener = serve(
         {
@@ -116,9 +126,9 @@ console.log(JSON.stringify({tasks:['one','two'].map(id=>({id,title:null,supporte
             if (
               withhold &&
               request.method === "POST" &&
-              new URL(request.url).pathname.endsWith("/bench/jobs")
+              new URL(request.url).pathname.endsWith(withhold)
             ) {
-              withhold = false;
+              withhold = null;
               committed.resolve();
               await release.promise;
             }
@@ -154,8 +164,8 @@ console.log(JSON.stringify({tasks:['one','two'].map(id=>({id,title:null,supporte
       stop,
       committed,
       release,
-      withholdResponse: () => {
-        withhold = true;
+      withholdResponse: (path = "/bench/jobs") => {
+        withhold = path;
       },
     };
   }
@@ -441,5 +451,193 @@ it("passes request IDs through the CLI and exposes an exact recovery command", a
   await expect(
     invoke(["bench", "run", "fixture", "-m", "empty", "--request-id", ""]),
   ).rejects.toThrow();
+  expect(f.store.listJobs()).toHaveLength(1);
+});
+
+async function scenarioFixture() {
+  const f = await fixture();
+  const preview = previewScenario({
+    template: { kind: "data-processing", tasks: 2, rows: 5 },
+  });
+  const created = await createScenario(
+    f.paths,
+    {
+      name: "scenario-fixture",
+      directory: join(f.root, "scenario"),
+      draft: preview.draft,
+      expectedDigest: preview.digest,
+    },
+    async () => `sha256:${"a".repeat(64)}`,
+  );
+  f.registry.put(created.definition);
+  const request = { requestId: randomUUID(), sample: 3, expectedDigest: created.digest };
+  const path = `/bench/scenarios/${created.name}/calibrate`;
+  const calibrate = (body: unknown, name = created.name, signal?: AbortSignal) =>
+    fetch(`${f.url}/api/v1/bench/scenarios/${name}/calibrate`, {
+      method: "POST",
+      headers: { authorization: "Bearer fixture-token", "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+  return { ...f, created, request, path, calibrate };
+}
+
+it("rejects unreviewed scenario versions before admission and keeps legacy calibration requests compatible", async () => {
+  const f = await scenarioFixture();
+  expect((await fetch(`${f.url}/api/v1${f.path}`, { method: "POST", body: "{}" })).status).toBe(
+    401,
+  );
+  for (const request of [
+    { ...f.request, expectedDigest: "b".repeat(64) },
+    { expectedDigest: "b".repeat(64) },
+    { requestId: f.request.requestId },
+    { ...f.request, requestId: "" },
+    { ...f.request, expectedDigest: "invalid" },
+  ])
+    expect((await f.calibrate(request)).status).toBe(400);
+  expect(f.store.listJobs()).toHaveLength(0);
+  expect(f.store.listRuns()).toHaveLength(0);
+  expect(await f.client.benchSubmission(f.request.requestId)).toEqual({ job: null });
+  const first = await f.calibrate(f.request);
+  expect(first.status).toBe(201);
+  expect(first.headers.get("cache-control")).toBe("no-store");
+  const [legacy, repeated] = await Promise.all([
+    f.client.scenarioCalibrate(f.created.name),
+    f.client.scenarioCalibrate(f.created.name),
+  ]);
+  expect(legacy.id).not.toBe(repeated.id);
+  expect(legacy.submission).toBeUndefined();
+  expect(repeated.submission).toBeUndefined();
+});
+
+it("coalesces scenario requests before reading mutable inputs and binds the complete calibration request", async () => {
+  const f = await scenarioFixture();
+  const entered = deferred();
+  const release = deferred();
+  cleanups.push(release.resolve);
+  const info = f.bench.infoOf.bind(f.bench);
+  const listing = vi.spyOn(f.bench, "infoOf").mockImplementation(async (benchmark) => {
+    entered.resolve();
+    await release.promise;
+    return info(benchmark);
+  });
+  const first = f.client.scenarioCalibrate(f.created.name, f.request);
+  await entered.promise;
+  const duplicates = Array.from({ length: 4 }, () =>
+    f.client.scenarioCalibrate(f.created.name, f.request),
+  );
+  for (const request of [
+    { ...f.request, sample: 4 },
+    { ...f.request, expectedDigest: "b".repeat(64) },
+  ])
+    expect((await f.calibrate(request)).status).toBe(409);
+  expect((await f.calibrate(f.request, "different-name")).status).toBe(409);
+  expect(await f.client.benchSubmission(f.request.requestId)).toEqual({ job: null });
+  f.registry.remove(f.created.name);
+  release.resolve();
+  const jobs = await Promise.all([first, ...duplicates]);
+  expect(new Set(jobs.map((job) => job.id)).size).toBe(1);
+  expect(listing).toHaveBeenCalledTimes(1);
+  const job = jobs[0];
+  if (!job) throw new Error("missing accepted scenario job");
+  expect(job.spec.tasks).toHaveLength(2);
+  expect(job.benchmarkSnapshot?.config.digest).toBe(f.created.digest);
+  expect(f.store.trials(job.id)).toHaveLength(12);
+  expect(f.store.listJobs()).toHaveLength(1);
+  expect(f.store.listRuns()).toHaveLength(0);
+  expect((await f.client.scenarioCalibrate(f.created.name, f.request)).id).toBe(job.id);
+  expect(
+    (
+      await f.client.scenarioCalibrate(f.created.name, {
+        expectedDigest: f.request.expectedDigest,
+        requestId: f.request.requestId.toUpperCase(),
+      })
+    ).id,
+  ).toBe(job.id);
+});
+
+it("recovers a lost scenario response across restart without revalidating its changed registration or source", async () => {
+  const f = await scenarioFixture();
+  f.withholdResponse(f.path);
+  const abort = new AbortController();
+  const lost = f
+    .calibrate(f.request, f.created.name, abort.signal)
+    .catch((error: unknown) => error);
+  await f.committed.promise;
+  const accepted = f.store.listJobs()[0];
+  if (!accepted) throw new Error("missing committed scenario job");
+  abort.abort();
+  expect(await lost).toBeInstanceOf(Error);
+  f.release.resolve();
+  await f.stop();
+  writeFileSync(join(f.created.directory, "scenario.json"), "{}");
+  f.registry.put({ ...f.created.definition, adapter: "manifest", config: {} });
+  const restarted = await f.boot();
+  expect((await restarted.client.benchSubmission(f.request.requestId)).job?.id).toBe(accepted.id);
+  expect((await restarted.client.scenarioCalibrate(f.created.name, f.request)).id).toBe(
+    accepted.id,
+  );
+  const calibration = await restarted.client.scenarioCalibration(accepted.id);
+  expect(calibration).toMatchObject({ digest: f.created.digest, phase: "running", passed: false });
+  const response = await fetch(
+    `${restarted.url}/api/v1/bench/scenarios/calibrations/${accepted.id}`,
+    { headers: { authorization: "Bearer fixture-token" } },
+  );
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(
+    (await fetch(`${restarted.url}/api/v1/bench/scenarios/calibrations/${accepted.id}`)).status,
+  ).toBe(401);
+  expect(restarted.store.listJobs()).toHaveLength(1);
+  expect(restarted.store.trials(accepted.id)).toHaveLength(12);
+  expect(restarted.store.listRuns()).toHaveLength(0);
+});
+
+it("does not accept a generic evaluation request as the same scenario calibration or the reverse", async () => {
+  const f = await scenarioFixture();
+  const scenario = await f.client.scenarioCalibrate(f.created.name, f.request);
+  expect((await post(f.url, { ...scenario.spec, requestId: f.request.requestId })).status).toBe(
+    409,
+  );
+  const genericId = randomUUID();
+  const generic = await f.client.benchSubmit({ ...scenario.spec, requestId: genericId });
+  expect((await f.calibrate({ ...f.request, requestId: genericId })).status).toBe(409);
+  expect(f.store.listJobs()).toHaveLength(2);
+  expect((await f.client.benchSubmission(genericId)).job?.id).toBe(generic.id);
+});
+
+it("sends reviewed scenario versions and retry IDs through the CLI without silently dropping invalid guards", async () => {
+  const f = await scenarioFixture();
+  async function invoke(args: string[]) {
+    const command = new Command();
+    const print = vi.fn();
+    registerBench(command, async () => f.client, print);
+    await command.parseAsync(["bench", "scenario", ...args], { from: "user" });
+    return print;
+  }
+  const args = [
+    "calibrate",
+    f.created.name,
+    "--expected-digest",
+    f.created.digest,
+    "--request-id",
+    f.request.requestId,
+    "--json",
+  ];
+  await invoke(args);
+  const repeated = await invoke(args);
+  expect(f.store.listJobs()).toHaveLength(1);
+  const render = repeated.mock.calls[0]?.[2];
+  if (typeof render !== "function") throw new Error("missing CLI formatter");
+  expect(render()).toContain(`Request: ${f.request.requestId}`);
+  for (const invalid of [
+    ["--request-id", f.request.requestId],
+    ["--expected-digest", f.created.digest, "--request-id", ""],
+    ["--expected-digest", ""],
+  ])
+    await expect(invoke(["calibrate", f.created.name, ...invalid])).rejects.toThrow();
+  const status = await invoke(["status", f.store.listJobs()[0]?.id as string]);
+  const renderStatus = status.mock.calls[0]?.[2];
+  if (typeof renderStatus !== "function") throw new Error("missing CLI formatter");
+  expect(renderStatus()).toContain(`Version: ${f.created.digest}`);
   expect(f.store.listJobs()).toHaveLength(1);
 });

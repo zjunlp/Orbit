@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import {
+  ScenarioCalibrationRequest,
   ScenarioDraft,
   type ScenarioPreviewRequest,
   ScenarioTemplate,
@@ -99,16 +100,21 @@ export function registerScenarioCommands(
     .command("calibrate <name>")
     .description("Run empty, wrong-output and reference controls twice, then rescore")
     .option("--sample <count>", "number of tasks to check (1–10)", "3")
+    .option("--expected-digest <sha256>", "reviewed scenario version digest")
+    .option("--request-id <uuid>", "retry identity; requires --expected-digest")
     .option("--json", "print JSON")
     .action(async (name, options) => {
-      const job = await (await client()).scenarioCalibrate(name, {
+      const request = ScenarioCalibrationRequest.parse({
         sample: Number(options.sample),
+        expectedDigest: options.expectedDigest,
+        requestId: options.requestId,
       });
+      const job = await (await client()).scenarioCalibrate(name, request);
       print(
         options.json,
         job,
         () =>
-          `Calibration submitted: ${job.id}\nFollow: orbit bench scenario status ${job.id}\nEvidence: orbit bench show ${job.id}`,
+          `Calibration: ${job.id} (${job.state})\n${job.submission ? `Request: ${job.submission.requestId}\n` : ""}Follow: orbit bench scenario status ${job.id}\nEvidence: orbit bench show ${job.id}`,
       );
     });
   scenario
@@ -133,6 +139,7 @@ export function registerScenarioCommands(
       print(options.json, result, () =>
         [
           `${result.benchmark}: ${result.phase === "running" ? "running" : result.passed ? "passed" : "failed"}`,
+          `Version: ${result.digest ?? "unknown"}`,
           ...result.checks.map((check) => `${check.result}: ${check.name} — ${check.detail}`),
         ].join("\n"),
       );

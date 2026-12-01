@@ -159,6 +159,9 @@ it("rejects unsafe paths, duplicate identities, malformed references and UTF-8 o
 
 it("creates immutable registered inputs and refuses drift, overwrite and symlink sources", async () => {
   const created = await create();
+  const calibrate = `orbit bench scenario calibrate 'fixture' --expected-digest ${created.digest}`;
+  expect(created.nextSteps).toContain(calibrate);
+  expect(readFileSync(join(created.directory, "README.md"), "utf8")).toContain(calibrate);
   expect(BenchmarkInput.parse(created.definition).adapter).toBe("scenario");
   expect(created.image).toBe(image);
   expect(
@@ -628,6 +631,17 @@ it.each([
     ).toMatchObject({ result: "failed", detail: expect.stringContaining(reason) });
   },
 );
+
+it("reports the frozen scenario version and distinguishes a missing legacy digest", () => {
+  const fixture = calibrationFixture();
+  expect(fixture.report().digest).toBe("a".repeat(64));
+  const snapshot = fixture.detail.job.benchmarkSnapshot;
+  if (!snapshot) throw new Error("missing fixture benchmark snapshot");
+  snapshot.config = {};
+  expect(fixture.report().digest).toBeNull();
+  snapshot.config = { digest: "legacy-invalid-digest" };
+  expect(fixture.report().digest).toBeNull();
+});
 
 it("keeps ordinary optional-rescore calibration semantics unchanged", () => {
   const fixture = calibrationFixture();

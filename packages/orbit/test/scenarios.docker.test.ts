@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,14 +13,18 @@ describe.runIf(process.env.ORBIT_SCENARIO_E2E === "1")("real Docker scenario lif
   let client: OrbitClient;
   let root: string;
 
-  beforeAll(async () => {
-    root = mkdtempSync(join(tmpdir(), "orbit-scenario-real-"));
+  const start = async () => {
     daemon = await startDaemon(orbitPaths({ ORBIT_HOME: join(root, "home") }), {
       port: 0,
       tickMs: 100,
       self: [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))],
     });
     client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
+  };
+
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), "orbit-scenario-real-"));
+    await start();
     const doctor = await client.doctor();
     expect(
       doctor.checks
@@ -105,7 +110,25 @@ describe.runIf(process.env.ORBIT_SCENARIO_E2E === "1")("real Docker scenario lif
       }),
     ).rejects.toThrow("already exists");
     expect(readFileSync(join(created.directory, "scenario.json"))).toEqual(originalSource);
-    const job = await client.scenarioCalibrate(created.name, { sample: 1 });
+    const calibrationInput = { sample: 1, expectedDigest: created.digest, requestId: randomUUID() };
+    await expect(
+      client.scenarioCalibrate(created.name, {
+        ...calibrationInput,
+        expectedDigest: "0".repeat(64),
+      }),
+    ).rejects.toThrow(/version|digest|changed/i);
+    expect(await client.benchJobs()).toHaveLength(0);
+    expect(await client.list({ limit: 1000 })).toHaveLength(0);
+    const [job, duplicate] = await Promise.all([
+      client.scenarioCalibrate(created.name, calibrationInput),
+      client.scenarioCalibrate(created.name, calibrationInput),
+    ]);
+    expect(duplicate.id).toBe(job.id);
+    expect((await client.benchSubmission(calibrationInput.requestId)).job?.id).toBe(job.id);
+    expect(await client.benchJobs()).toHaveLength(1);
+    await expect(
+      client.scenarioCalibrate(created.name, { ...calibrationInput, sample: 2 }),
+    ).rejects.toThrow(/different.*request|different.*content/i);
     expect((await client.scenarioLatestCalibration(created.name)).latest?.job).toBe(job.id);
     await expect
       .poll(async () => (await client.scenarioCalibration(job.id)).phase, {
@@ -119,7 +142,7 @@ describe.runIf(process.env.ORBIT_SCENARIO_E2E === "1")("real Docker scenario lif
     expect(
       result,
       JSON.stringify(detail.trials.map((trial) => ({ id: trial.id, outcome: trial.outcome }))),
-    ).toMatchObject({ passed: true, phase: "done" });
+    ).toMatchObject({ passed: true, phase: "done", digest: created.digest });
     expect(result.checks.find((check) => check.name === "wrong outputs are rejected")?.result).toBe(
       "passed",
     );
@@ -136,6 +159,35 @@ describe.runIf(process.env.ORBIT_SCENARIO_E2E === "1")("real Docker scenario lif
       });
       expect(trial.history.length).toBeGreaterThanOrEqual(1);
     }
+    const completedRuns = await client.list({ limit: 1000 });
+    const replacement = await client.scenarioCreate({
+      name: created.name,
+      directory: join(root, "replacement"),
+      draft: derived.draft,
+      expectedDigest: derived.digest,
+    });
+    expect(replacement.digest).not.toBe(created.digest);
+    await client.benchmarkPut(replacement.definition);
+    await daemon.stop();
+    await start();
+    expect((await client.scenarioCalibrate(created.name, calibrationInput)).id).toBe(job.id);
+    expect((await client.benchSubmission(calibrationInput.requestId)).job?.id).toBe(job.id);
+    expect(await client.scenarioCalibration(job.id)).toMatchObject({
+      passed: true,
+      digest: created.digest,
+    });
+    expect(await client.scenarioLatestCalibration(created.name)).toEqual({
+      benchmark: created.name,
+      digest: replacement.digest,
+      latest: null,
+    });
+    await expect(
+      client.scenarioCalibrate(created.name, { ...calibrationInput, requestId: randomUUID() }),
+    ).rejects.toThrow(/version|digest|changed/i);
+    expect(await client.benchJobs()).toHaveLength(1);
+    expect((await client.list({ limit: 1000 })).map((run) => run.id).sort()).toEqual(
+      completedRuns.map((run) => run.id).sort(),
+    );
     for (const run of await client.list({ limit: 1000 })) {
       expect(run.cleanup).toBe("done");
       expect(run.lease?.state).toBe("released");

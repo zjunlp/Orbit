@@ -16,7 +16,15 @@ import {
   scenarioVersionDraft,
 } from "../src/pages/bench/ScenarioBuilder.tsx";
 
-vi.mock("../src/lib/router.ts", () => ({ onLinkClick: vi.fn() }));
+vi.mock("../src/lib/router.ts", () => ({
+  onLinkClick: vi.fn(),
+  useLocation: () => ({
+    path: "/evolution",
+    query: new URLSearchParams("tab=scenarios"),
+    hash: "",
+  }),
+  setQuery: vi.fn(),
+}));
 
 it("retains asynchronous completion after unmount without overwriting a newer draft", () => {
   const key = "orbit.scenario-builder.v1";
@@ -65,6 +73,7 @@ it("restores authoritative calibration without accepting a stale version or over
       passed: false,
       checks: [],
       benchmark: "practice",
+      digest: "v1",
     } as ScenarioCalibration,
   };
   expect(latestScenarioJob(history, expected, expected)).toBe("new-failed");
@@ -180,6 +189,7 @@ it("keeps incomplete checks pending and describes passed checks as sampled", () 
   const result: ScenarioCalibration = {
     job: "job",
     benchmark: "practice",
+    digest: "a".repeat(64),
     phase: "running",
     passed: false,
     checks: [
