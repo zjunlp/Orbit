@@ -17,7 +17,7 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Command, Option } from "commander";
-import { type OrbitClient, tryConnect } from "../client/index.ts";
+import { ApiError, type OrbitClient, tryConnect } from "../client/index.ts";
 import {
   ensureHome,
   type OrbitPaths,
@@ -351,8 +351,30 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
         throw new Error("--tail must be a positive integer");
       const c = await client();
       let offset = o.tail ? -o.tail : 0;
+      let revision: string | undefined;
       for (;;) {
-        const chunk = await c.logs(id, offset);
+        let chunk: Awaited<ReturnType<OrbitClient["logs"]>>;
+        try {
+          chunk = await c.logs(id, offset, undefined, revision);
+        } catch (error) {
+          if (!o.follow || !(error instanceof ApiError) || error.status !== 409) throw error;
+          await new Promise((r) => setTimeout(r, 1000));
+          continue;
+        }
+        const replaced =
+          chunk.reset ||
+          offset > chunk.size ||
+          (revision !== undefined && chunk.revision !== undefined && revision !== chunk.revision);
+        revision = chunk.revision;
+        if (replaced) {
+          process.stderr.write(
+            "[orbit] Log was replaced or shortened; replaying the current log.\n",
+          );
+          if (!chunk.reset) {
+            offset = 0;
+            continue;
+          }
+        }
         if (chunk.text) process.stdout.write(chunk.text);
         offset = chunk.next;
         if (chunk.next > chunk.offset && chunk.next < chunk.size) continue;

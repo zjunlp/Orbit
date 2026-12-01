@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createProgram } from "../src/cli/program.ts";
-import { OrbitClient, tryConnect } from "../src/client/index.ts";
+import { ApiError, OrbitClient, tryConnect } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import type { Run } from "../src/contracts/index.ts";
 
@@ -51,3 +51,59 @@ it("follows an ended Run through empty mirror polls until the final bytes and EO
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it.each(["revision", "legacy", "conflict"])(
+  "replays replaced logs after %s replies",
+  async (mode) => {
+    const home = mkdtempSync(join(tmpdir(), "orbit-logs-cli-"));
+    vi.useFakeTimers();
+    try {
+      const client = new OrbitClient({ url: "http://unused", token: "fixture", pid: 0 });
+      vi.mocked(tryConnect).mockResolvedValue(client);
+      const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      const warning = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      const revision = mode === "legacy" ? undefined : "a".repeat(64);
+      const logs = vi.spyOn(client, "logs").mockResolvedValueOnce({
+        text: "older\n",
+        offset: 0,
+        next: 6,
+        size: 6,
+        eof: false,
+        revision,
+      });
+      if (mode === "conflict")
+        logs.mockRejectedValueOnce(new ApiError(409, "Log changed during recovery"));
+      if (mode === "legacy")
+        logs.mockResolvedValueOnce({
+          text: "",
+          offset: 4,
+          next: 4,
+          size: 4,
+          eof: true,
+        });
+      logs.mockResolvedValueOnce({
+        text: "new\n",
+        offset: 0,
+        next: 4,
+        size: 4,
+        eof: true,
+        ...(mode !== "legacy" ? { revision: "b".repeat(64), reset: true } : {}),
+      });
+      const command = createProgram(
+        { runDaemon: vi.fn() },
+        orbitPaths({ ORBIT_HOME: home }),
+      ).parseAsync(["logs", "fixture", "--follow"], { from: "user" });
+      await vi.advanceTimersByTimeAsync(3000);
+      await command;
+      expect(write.mock.calls.map((call) => call[0]).join("")).toBe("older\nnew\n");
+      expect(warning).toHaveBeenCalledTimes(1);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("replaying the current log"));
+      expect(logs.mock.calls[1]).toEqual(["fixture", 6, undefined, revision]);
+      if (mode === "legacy") expect(logs.mock.calls[2]?.[1]).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);

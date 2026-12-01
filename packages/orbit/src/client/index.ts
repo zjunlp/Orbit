@@ -295,8 +295,11 @@ export class OrbitClient {
     });
   events = (id: string, after = 0) =>
     this.call(RunEvents, `/runs/${enc(id)}/events?after=${after}`).then((r) => r.events);
-  logs = (id: string, offset: number, limit = 256 * 1024) =>
-    this.call(LogChunk, `/runs/${enc(id)}/logs?offset=${offset}&limit=${limit}`);
+  logs = (id: string, offset: number, limit = 256 * 1024, revision?: string) =>
+    this.call(
+      LogChunk,
+      `/runs/${enc(id)}/logs?offset=${offset}&limit=${limit}${revision ? `&revision=${enc(revision)}` : ""}`,
+    );
   metrics = (id: string) => this.call(Metrics, `/runs/${enc(id)}/metrics`);
   artifacts = (id: string, path?: string) =>
     this.call(Artifacts, `/runs/${enc(id)}/artifacts${path ? `?path=${enc(path)}` : ""}`);

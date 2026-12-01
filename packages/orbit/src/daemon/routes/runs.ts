@@ -10,6 +10,7 @@ import {
   AtifSource,
   EnvironmentKind,
   isTerminal,
+  LogRevision,
   type Run,
   RunFilter,
   type RunList,
@@ -138,14 +139,20 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
     const limit = num(c.req.query("limit"), 256 * 1024);
     // Process runs write straight to the log; it is redacted in place only when they end.
     const terminal = isTerminal(run.state);
-    const chunk = await readLog(
-      runs.dirs(run.id).log,
-      offset,
-      limit,
-      terminal && (run.remote ? run.recordSync === "complete" : run.cleanup !== "pending"),
-      run.spec.backend === "process" && !terminal ? runs.redactor(run) : undefined,
-    );
-    return c.json(chunk);
+    const expectedRevision = LogRevision.optional().parse(c.req.query("revision"));
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const generation = runs.logGeneration(run.id);
+      const chunk = await readLog(
+        runs.dirs(run.id).log,
+        offset,
+        limit,
+        terminal && (run.remote ? run.recordSync === "complete" : run.cleanup !== "pending"),
+        run.spec.backend === "process" && !terminal ? runs.redactor(run) : undefined,
+        { expectedRevision, generation },
+      );
+      if (generation === runs.logGeneration(run.id)) return c.json(chunk);
+    }
+    return c.json({ error: "Log changed during recovery; retry the read." }, 409);
   });
 
   /** The whole combined log as plain text (for download). */

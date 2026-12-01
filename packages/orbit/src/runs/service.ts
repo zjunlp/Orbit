@@ -445,6 +445,10 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return this.store.listRuns(filter);
   }
 
+  logGeneration(id: string): number {
+    return this.store.eventsPage(id, { kind: "recovered", limit: 1 })[0]?.seq ?? 0;
+  }
+
   events(id: string, afterSeq = 0): RunEvent[] {
     return this.store.events(id, afterSeq);
   }

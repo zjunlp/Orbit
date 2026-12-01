@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { type FileHandle, lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
@@ -18,14 +19,30 @@ export async function readLog(
   limit: number,
   terminal: boolean,
   redactor?: Redactor,
+  cursor: { expectedRevision?: string; generation?: number } = {},
 ): Promise<LogChunk> {
-  const size = (await stat(file).catch(() => null))?.size ?? 0;
-  if (!size) return { offset: 0, next: 0, size, text: "", eof: terminal };
-  const fh = await open(file, "r");
+  const fh = await open(file, "r").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
   try {
-    return await readLogHandle(fh, size, offset, limit, terminal, redactor);
+    const source = await fh?.stat({ bigint: true });
+    if (source && !source.isFile()) throw new Error("log source must be a regular file");
+    const revision = createHash("sha256")
+      .update(
+        `${cursor.generation ?? 0}:${source ? `${source.dev}:${source.ino}:${source.birthtimeNs}` : "missing"}`,
+      )
+      .digest("hex");
+    const size = Number(source?.size ?? 0);
+    const reset =
+      (cursor.expectedRevision !== undefined && cursor.expectedRevision !== revision) ||
+      offset > size;
+    if (!fh || size === 0)
+      return { offset: 0, next: 0, size, text: "", eof: terminal, revision, reset };
+    const chunk = await readLogHandle(fh, size, reset ? 0 : offset, limit, terminal, redactor);
+    return { ...chunk, revision, reset };
   } finally {
-    await fh.close();
+    await fh?.close();
   }
 }
 
@@ -48,7 +65,7 @@ async function readLogHandle(
     const { bytesRead } = await fh.read(buf, 0, buf.length, readStart);
     // Never split a UTF-8 sequence: trim a partial trailing character, and skip a partial leading one.
     let from = start - readStart;
-    let to = Math.min(end - readStart, bytesRead);
+    let to = Math.max(from, Math.min(end - readStart, bytesRead));
     if (offset < 0 && start > 0) {
       const nl = buf.indexOf(10, from);
       if (nl >= 0 && nl < to - 1) from = nl + 1;

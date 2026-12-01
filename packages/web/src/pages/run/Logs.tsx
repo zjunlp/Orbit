@@ -38,6 +38,8 @@ interface LogState {
   /** Number of the next complete line. */
   nextN: number;
   error: string | null;
+  revision?: string;
+  resets: number;
 }
 
 function useLog(run: Run) {
@@ -53,6 +55,7 @@ function useLog(run: Run) {
     dropped: 0,
     nextN: 1,
     error: null,
+    resets: 0,
   });
   const ref = useRef(st);
   ref.current = st;
@@ -74,11 +77,37 @@ function useLog(run: Run) {
       // First fetch: learn the size; skip the head of very large logs.
       if (!s.loaded) {
         const probe = await api.logs(run.id, 0, 1);
+        if (!alive.current) return;
         const start = probe.size > MAX_BYTES ? probe.size - MAX_BYTES : 0;
-        s = { ...s, next: start, start, size: probe.size };
+        s = { ...s, next: start, start, size: probe.size, revision: probe.revision };
       }
       for (let i = 0; i < 64 && alive.current && document.visibilityState !== "hidden"; i++) {
-        const c = await api.logs(run.id, s.next, CHUNK);
+        const c = await api.logs(run.id, s.next, CHUNK, s.revision);
+        if (!alive.current) return;
+        if (
+          c.reset ||
+          c.size < s.next ||
+          (s.revision !== undefined && c.revision !== undefined && s.revision !== c.revision)
+        ) {
+          const start = Math.max(0, c.size - MAX_BYTES);
+          s = {
+            lines: [],
+            partial: "",
+            next: start,
+            size: c.size,
+            start,
+            eof: false,
+            loaded: true,
+            dropped: 0,
+            nextN: 1,
+            error: null,
+            revision: c.revision,
+            resets: s.resets + (s.loaded && s.size > 0 ? 1 : 0),
+          };
+          ref.current = s;
+          setSt(s);
+          continue;
+        }
         let text = s.partial + c.text;
         // When starting mid-file, drop the first (partial) line.
         if (s.start > 0 && s.next === s.start && s.lines.length === 0)
@@ -96,6 +125,7 @@ function useLog(run: Run) {
           partial,
           next: c.next,
           size: c.size,
+          revision: c.revision,
           eof: c.eof,
           loaded: true,
           dropped: s.dropped + Math.max(0, over),
@@ -180,10 +210,10 @@ export function LogsTab({ run }: { run: Run }) {
   }, [q, regex, caseSens]);
   const badRegex = Boolean(q) && !re;
 
-  // Lines only grow (plus a changing trailing partial line and a dropped head), so a poll scans
-  // just the lines after the last complete one already searched.
-  const searched = useRef<{ re: RegExp | null; upTo: number; out: number[] }>({
+  // Within one source, only scan new complete lines and the changing partial line.
+  const searched = useRef<{ re: RegExp | null; resets: number; upTo: number; out: number[] }>({
     re: null,
+    resets: 0,
     upTo: 0,
     out: [],
   });
@@ -191,13 +221,19 @@ export function LogsTab({ run }: { run: Run }) {
     if (!re) return [];
     const c = searched.current;
     const first = log.lines[0]?.n ?? 0;
-    const prev = c.re === re ? c.out.filter((n) => n >= first && n <= c.upTo) : [];
-    const from = c.re === re ? c.upTo : 0;
+    const sameSource = c.re === re && c.resets === log.resets;
+    const prev = sameSource ? c.out.filter((n) => n >= first && n <= c.upTo) : [];
+    const from = sameSource ? c.upTo : 0;
     const out = prev;
     for (const l of log.lines) if (l.n > from && hasMatch(re, l.plain)) out.push(l.n);
-    searched.current = { re, upTo: log.nextN - 1, out: out.filter((n) => n < log.nextN) };
+    searched.current = {
+      re,
+      resets: log.resets,
+      upTo: log.nextN - 1,
+      out: out.filter((n) => n < log.nextN),
+    };
     return out;
-  }, [log.lines, log.nextN, re]);
+  }, [log.lines, log.nextN, log.resets, re]);
 
   const shown = useMemo(() => {
     let ls = log.lines;
@@ -253,6 +289,15 @@ export function LogsTab({ run }: { run: Run }) {
       setSeen(shown.length);
     }
   }, [follow, shown.length, v]);
+
+  useEffect(() => {
+    if (log.resets === 0) return;
+    setCur(0);
+    setSeen(0);
+    jumpedHash.current = true;
+    jumpedErr.current = true;
+    setQuery({ err: null }, { hash: "" });
+  }, [log.resets]);
 
   // Deep links: #L10-L20 and ?err=1 (from Overview).
   useEffect(() => {
@@ -455,6 +500,12 @@ export function LogsTab({ run }: { run: Run }) {
         >
           {log.dropped.toLocaleString()} older lines were dropped from this view to bound memory.{" "}
           <a href={logUrl(run.id, true)}>{downloadLabel}</a>.
+        </div>
+      )}
+      {log.resets > 0 && (
+        <div className="callout" role="status">
+          Log was replaced or shortened. Showing the current version; previous line selection was
+          cleared.
         </div>
       )}
       {log.loaded && log.error && (

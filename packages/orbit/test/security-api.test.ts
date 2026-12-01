@@ -51,6 +51,7 @@ const runs = Object.assign(new EventEmitter(), {
   get: (id: string) => (id === run.id ? run : null),
   dirs: () => dirs,
   redactor: () => new Redactor([secret]),
+  logGeneration: () => 0,
 }) as unknown as RunService;
 const app = createApp({ token, runs, paths, webDir: null, startedAt: run.createdAt } as AppDeps);
 const worker = createWorkerApp({
@@ -263,6 +264,7 @@ it("serves the log tail from a negative offset and rejects a fractional one", as
       get: (id: string) => (id === done.id ? done : null),
       dirs: () => doneDirs,
       redactor: () => new Redactor([secret]),
+      logGeneration: () => 0,
     }) as unknown as RunService,
     paths,
     webDir: null,

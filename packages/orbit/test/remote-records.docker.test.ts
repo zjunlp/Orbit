@@ -152,5 +152,74 @@ describe.runIf(process.env.ORBIT_REMOTE_RECORDS_E2E === "1")(
       );
       expect((await workerClient.list()).filter((run) => run.id === runId)).toHaveLength(1);
     }, 90_000);
+    it("replays the source after worker recovery even when the mirrored log has regrown", async () => {
+      runId = (
+        await client.submit({
+          image,
+          name: "Log source recovery fixture",
+          network: false,
+          timeoutMin: 2,
+          resources: { node: "records-worker", gpus: 0, cpus: 1, memGB: 0.25 },
+          command: [
+            "python3",
+            "-u",
+            "-c",
+            "import time\nfor i in range(150):\n print(f'LOG_RECOVERY_{i:03d} 中文 🧪', flush=True)\n time.sleep(0.1)",
+          ],
+        })
+      ).id;
+      const deadline = Date.now() + 35_000;
+      for (;;) {
+        const chunk = await workerClient
+          .logs(runId, 0)
+          .catch((error: Error & { status?: number }) => {
+            if (error.status === 404) return null;
+            throw error;
+          });
+        if (chunk?.text.includes("LOG_RECOVERY_000")) break;
+        if (Date.now() > deadline) throw new Error("Docker log source did not start");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      await primary.cluster.syncAll();
+      const first = await client.logs(runId, 0);
+      expect(first.text).toContain("LOG_RECOVERY_000");
+      expect(first.eof).toBe(false);
+      const container = (await workerClient.get(runId)).containerId;
+      expect(container).toBeTruthy();
+      await worker.stop();
+      expect((await inspectContainer(container as string))?.running).toBe(true);
+      worker = await startDaemon(
+        orbitPaths({
+          ORBIT_HOME: join(root, "worker"),
+          ORBIT_NODE: "records-worker",
+          ORBIT_GPUS: "none",
+        }),
+        options,
+      );
+      workerClient = endpoint(worker);
+      const done = await until(workerClient, runId);
+      expect(done.state).toBe("succeeded");
+      expect(done.containerId).toBe(container);
+      expect((await workerClient.events(runId)).some((event) => event.kind === "recovered")).toBe(
+        true,
+      );
+      await primary.cluster.syncAll();
+      const replay = await client.logs(runId, first.next, undefined, first.revision);
+      expect(replay.size).toBeGreaterThan(first.size);
+      expect(replay).toMatchObject({ offset: 0, reset: true, eof: true });
+      expect(replay.revision).not.toBe(first.revision);
+      expect(replay.text).toContain("LOG_RECOVERY_000 中文 🧪");
+      expect(replay.text).toContain("LOG_RECOVERY_149 中文 🧪");
+      expect(replay.text.match(/LOG_RECOVERY_000/g)).toHaveLength(1);
+      expect(await digest(primary.runs.dirs(runId).log)).toBe(
+        await digest(worker.runs.dirs(runId).log),
+      );
+      expect(await client.get(runId)).toMatchObject({
+        recordSync: "complete",
+        cleanup: "done",
+        lease: { state: "released" },
+      });
+      expect(await inspectContainer(container as string)).toBeNull();
+    }, 90_000);
   },
 );

@@ -233,8 +233,10 @@ export const api = {
     req<Run>(`/runs/${enc(id)}/note`, { method: "PUT", body: JSON.stringify({ note }) }),
   events: (id: string) =>
     req<{ events: RunEvent[] }>(`/runs/${enc(id)}/events`).then((r) => r.events),
-  logs: (id: string, offset: number, limit = 1024 * 1024) =>
-    req<LogChunk>(`/runs/${enc(id)}/logs?offset=${offset}&limit=${limit}`),
+  logs: (id: string, offset: number, limit = 1024 * 1024, revision?: string) =>
+    req<LogChunk>(
+      `/runs/${enc(id)}/logs?offset=${offset}&limit=${limit}${revision ? `&revision=${enc(revision)}` : ""}`,
+    ),
   metrics: (id: string) => req<Metrics>(`/runs/${enc(id)}/metrics`),
   artifacts: (id: string, signal?: AbortSignal, path?: string) =>
     req<Artifacts>(`/runs/${enc(id)}/artifacts${path ? `?path=${enc(path)}` : ""}`, { signal }),

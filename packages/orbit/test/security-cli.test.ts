@@ -134,7 +134,7 @@ it("passes negative offsets for logs --tail and rejects non-positive values", as
     .spyOn(client, "logs")
     .mockResolvedValue({ offset: 20, next: 30, size: 30, text: "tail line\n", eof: true });
   await parse(["logs", "fixture", "--tail", "128"]);
-  expect(logs).toHaveBeenCalledWith("fixture", -128);
+  expect(logs).toHaveBeenCalledWith("fixture", -128, undefined, undefined);
   expect(write).toHaveBeenCalledWith("tail line\n");
   logs.mockClear();
   for (const bad of ["0", "-5", "1.5"])

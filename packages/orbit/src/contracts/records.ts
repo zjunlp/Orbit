@@ -11,6 +11,8 @@ export type RunEvent = z.infer<typeof RunEvent>;
 
 export const RunEvents = z.object({ events: z.array(RunEvent) });
 
+export const LogRevision = z.string().regex(/^[a-f0-9]{64}$/);
+
 /** A chunk of the combined stdout/stderr log. Offsets are byte offsets in the log file. */
 export const LogChunk = z.object({
   offset: z.number().int(),
@@ -20,6 +22,10 @@ export const LogChunk = z.object({
   text: z.string(),
   /** True when the log source is terminal and `next` reached the end of the log. */
   eof: z.boolean(),
+  /** Opaque source identity plus recovery generation; stable across append-only reads. */
+  revision: LogRevision.optional(),
+  /** The requested source/offset was replaced or shortened; this chunk starts a new read. */
+  reset: z.boolean().optional(),
 });
 export type LogChunk = z.infer<typeof LogChunk>;
 
