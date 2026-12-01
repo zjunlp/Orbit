@@ -487,7 +487,13 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   图片按相对路径取同一 Run 的文件。bench 的 solve / verify Run 页面包屑为 `Bench / job / trial / phase`，带 “← Trial”。
   Runs 页选中整个 job 行可删除该 job。
 - **Run 详情**：Overview（生命周期时间线、清理核对、笔记、指标迷你图、日志尾）、Logs（虚拟列表、ANSI、
-  搜索、跟随）、Metrics（uPlot，平滑、同步十字线）、Artifacts、Code（相对快照 commit 的 diff）、
+  搜索、跟随）；预览首次只读取最后 48 MiB 源窗口，持续缓冲另受 100,000 行（含半行）、
+  8,388,608 个 UTF-16 code units（raw + plain + 半行双份）和单行 16,384 code units 上限约束。
+  老行从头移除但不重编号；超长行保留末尾并标记省略，保留常规 ANSI 显示、跨块 CR 重绘及 Unicode 字符边界。
+  保留的片段复制为独立字符串，避免切片引用大响应；这限制文本负载，不代表整个 JS 堆的固定大小。
+  预览提示说明搜索只覆盖保留文本、文件头被跳过时行号相对窗口，并提供完整/已收集日志下载。
+  暂停跟随的新行提示按保留行号计算，淘汰旧行后搜索索引仍在有效范围。
+  Metrics（uPlot，平滑、同步十字线）、Artifacts、Code（相对快照 commit 的 diff）、
   Trajectory（ATIF 逐步复盘，另保留提交者会话）、Events。
 - **Compare**：`?ids=` / `?group=`，按 seed 聚合 mean ± std、相对基线的变化、曲线叠加、配置差异。
 - **Resources**：GPU 卡片（Orbit 租约 / 外部占用 / 空闲、显存与利用率，以及占用显存的每个进程：用户、

@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-bounded-log-previews.md) Bound continuous log previews and explain omitted text
+
 - [20261202](20261202-log-source-recovery.md) Recover log cursors, search and line selection after source replacement
 
 - [20261202](20261202-remote-record-draining.md) Drain final remote records and keep CLI/Web updating until collected
