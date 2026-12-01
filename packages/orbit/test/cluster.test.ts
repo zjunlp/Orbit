@@ -28,7 +28,13 @@ import { type Lease, type NodeResources, type Run, RunSpec } from "../src/contra
 import { inspectBundle } from "../src/lib/bundle.ts";
 import { allocate } from "../src/resources/allocate.ts";
 import { filterGpus } from "../src/resources/probe.ts";
-import { joinReasons, nodeLeases, type RemoteNode, remoteBlocker } from "../src/runs/placement.ts";
+import {
+  joinReasons,
+  nodeLeases,
+  type RemoteNode,
+  remoteBlocker,
+  remoteStartBlocker,
+} from "../src/runs/placement.ts";
 import { packBundle, receiveBundle, treeHash } from "../src/workspace/bundle.ts";
 import { DatasetRegistry } from "../src/workspace/datasets.ts";
 
@@ -401,4 +407,33 @@ it("does not explain away worker CPU use with an aged lease the worker never rep
   expect(
     allocate(spec({ resources: { gpus: 0, cpus: 2, memGB: 1 } }).resources, n.resources, leases).ok,
   ).toBe(false);
+});
+
+it("counts unreported preparation once, with explicit legacy and offline behavior", () => {
+  const n = worker();
+  if (!n.resources) throw new Error("missing fixture resources");
+  n.resources.admission = { starting: 1, maxStarting: 2, reason: null };
+  const mirror = (id: string, state: Run["state"] = "starting", node = n.name) =>
+    ({
+      id,
+      state,
+      node,
+      lease: { runId: id, state: "active" },
+    }) as Run;
+  const known = mirror("known");
+  n.leases = [known.lease as Lease];
+  const others = [
+    known,
+    mirror("running", "running"),
+    mirror("cleanup", "failed"),
+    mirror("other", "starting", "elsewhere"),
+  ];
+  expect(remoteStartBlocker(n, others)).toBeNull();
+  expect(remoteStartBlocker(n, [...others, mirror("new")])).toContain("at most 2 start at once");
+  delete n.resources.admission;
+  expect(remoteStartBlocker(n, [...others, mirror("new")])).toBeNull();
+  n.resources.disk.freeGB = 2;
+  expect(remoteStartBlocker(n, [])).toContain("under 5 GB");
+  n.online = false;
+  expect(remoteStartBlocker(n, [])).toBe("offline");
 });

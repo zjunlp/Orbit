@@ -91,3 +91,20 @@ yet observed in container use, and do not explain away the worker's CPU load mer
 A remote Run that has ended but still holds an active lease during cleanup remains charged until
 release is confirmed. Worker admission remains authoritative; old reports without RAM attribution
 are treated conservatively. Resources distinguishes system-available RAM from schedulable capacity.
+
+
+### Startup capacity
+
+Resources and `orbit resources` show each updated node's current environment preparation count,
+its concurrent-start limit and any waiting reason. Image pulls, builds and service readiness are
+part of preparation; running commands no longer occupy a startup slot. CPU/RAM/GPU reservations
+still apply separately.
+
+The primary skips workers whose data disk is below 5 GB or whose reported startup limit is full,
+and considers other eligible workers. Dispatches not in the last worker lease report also count
+until the worker reports them or confirms they are running. Existing execution is not interrupted.
+Old workers without startup counts still receive the disk check; their startup limit is explicitly
+unknown and their local scheduler remains responsible for enforcing it.
+
+`orbit run --check` uses the same protection rules. A resource fit is a snapshot, not a start-time
+promise: queued work may go first, and the selected worker checks again before launching.

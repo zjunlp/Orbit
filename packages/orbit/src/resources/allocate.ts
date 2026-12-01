@@ -483,8 +483,8 @@ export const MIN_FREE_DISK_GB = 5;
  */
 export function hostProtection(
   r: NodeResources,
-  starting: number,
-  maxStarting: number,
+  starting = r.admission?.starting ?? 0,
+  maxStarting = r.admission?.maxStarting ?? Number.POSITIVE_INFINITY,
 ): string | null {
   if (r.disk.totalGB > 0 && r.disk.freeGB < MIN_FREE_DISK_GB)
     return `host protection: the data disk has ${r.disk.freeGB} GB free (under ${MIN_FREE_DISK_GB} GB)`;

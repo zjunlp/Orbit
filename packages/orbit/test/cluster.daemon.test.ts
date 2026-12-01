@@ -216,7 +216,7 @@ describe("multi-node", () => {
     expect(byName["mount /d"]?.detail).toMatch(/dataset only-here \(ro\) on p0:/);
     expect(byName.image).toMatchObject({ ok: true, warn: true });
     expect(byName.output?.detail).toContain(pPaths.runs);
-    expect(byName.placement?.detail).toMatch(/^starts now on p0/);
+    expect(byName.placement?.detail).toMatch(/^resources fit on p0/);
 
     const pinned = await client.check({
       ...base,

@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
-import { Lease, NodeResources, Run, type RunSpec } from "../src/contracts/index.ts";
+import {
+  type DoctorCheck,
+  Lease,
+  NodeResources,
+  Run,
+  type RunSpec,
+} from "../src/contracts/index.ts";
+import type { RemoteNode } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 
@@ -17,7 +24,7 @@ afterEach(async () => {
   }
   vi.restoreAllMocks();
 });
-function fixture() {
+function fixture(maxStarting = 4) {
   const home = mkdtempSync(join(tmpdir(), "orbit-queue-fairness-"));
   const paths = orbitPaths({ ORBIT_HOME: home, ORBIT_NODE: "fixture" });
   ensureHome(paths);
@@ -68,9 +75,10 @@ function fixture() {
         releasedAt: null,
       }),
     );
-  const runs = new RunService({ store, paths, probe: async () => resources });
+  const runs = new RunService({ store, paths, probe: async () => resources, maxStarting });
   const internal = runs as unknown as {
     launch(id: string): Promise<void>;
+    startCheck(spec: RunSpec, here: boolean, candidates: RemoteNode[]): Promise<DoctorCheck>;
     localBlocker(spec: RunSpec): Promise<string | null>;
   };
   const launch = vi.spyOn(internal, "launch").mockResolvedValue();
@@ -241,6 +249,7 @@ it("rebuilds protection from existing queue timestamps after service restart", a
   const again = new RunService({ store: f.store, paths: f.paths, probe: async () => f.resources });
   const internal = again as unknown as {
     launch(id: string): Promise<void>;
+    startCheck(spec: RunSpec, here: boolean, candidates: RemoteNode[]): Promise<DoctorCheck>;
     localBlocker(spec: RunSpec): Promise<string | null>;
   };
   vi.spyOn(internal, "launch").mockResolvedValue();
@@ -409,4 +418,136 @@ it("retains remote reservations after execution ends until cleanup is confirmed"
   f.store.putRun(ending);
   await f.runs.tick();
   expect(f.runs.get("after-cleanup")?.state).toBe("starting");
+});
+
+it("preflight waits for the same local startup limit as admission", async () => {
+  const f = fixture(1);
+  queue(f, "preparing", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  await f.runs.tick();
+  const next = queue(f, "next-preparation", 0, 0, {
+    resources: { gpus: 0, cpus: 1, memGB: 1 },
+  });
+  const check = await f.internal.startCheck(next.spec, true, []);
+  expect(check).toMatchObject({ ok: true, warn: true });
+  expect(check.detail).toContain("at most 1 start at once");
+  await f.runs.tick();
+  expect(f.runs.get(next.id)?.state).toBe("queued");
+});
+
+it("preflight waits on a nearly full disk even when CPU, RAM and GPUs fit", async () => {
+  const f = fixture();
+  f.resources.disk.freeGB = 4;
+  const next = queue(f, "disk-wait", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  const check = await f.internal.startCheck(next.spec, true, []);
+  expect(check).toMatchObject({ ok: true, warn: true });
+  expect(check.detail).toContain("under 5 GB");
+  await f.runs.tick();
+  expect(f.runs.get(next.id)?.state).toBe("queued");
+});
+
+it("skips a worker with a nearly full disk in preflight and actual placement", async () => {
+  const f = fixture();
+  vi.mocked(f.internal.localBlocker).mockResolvedValue("remote only");
+  const resources = structuredClone(f.resources);
+  resources.disk.freeGB = 4;
+  const workers = [
+    { name: "a-full", resources, leases: [], profiles: [], datasets: [], online: true },
+    {
+      name: "b-ready",
+      resources: structuredClone(f.resources),
+      leases: [],
+      profiles: [],
+      datasets: [],
+      online: true,
+    },
+  ];
+  f.runs.setRemote({
+    nodes: () => workers,
+    dispatch: async () => ({ ok: true }),
+    cancel: async () => {},
+  });
+  const next = queue(f, "remote-disk-wait", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  const check = await f.internal.startCheck(next.spec, false, workers);
+  expect(check.detail).toContain("b-ready");
+  await f.runs.tick();
+  expect(f.runs.get(next.id)?.node).toBe("b-ready");
+});
+
+it("honors worker startup limits and unreported dispatches across scheduling passes", async () => {
+  const f = fixture();
+  vi.mocked(f.internal.localBlocker).mockResolvedValue("remote only");
+  const resources = Object.assign(structuredClone(f.resources), {
+    admission: { starting: 0, maxStarting: 1, reason: null },
+  });
+  const worker = {
+    name: "worker",
+    resources,
+    leases: [],
+    profiles: [],
+    datasets: [],
+    online: true,
+  };
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  f.runs.setRemote({ nodes: () => [worker], dispatch, cancel: async () => {} });
+  queue(f, "first-startup", 0, 1000, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  const later = queue(f, "later-startup", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  await f.runs.tick();
+  expect(f.runs.get(later.id)?.state).toBe("queued");
+  await f.runs.tick();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  const check = await f.internal.startCheck(later.spec, false, [worker]);
+  expect(check).toMatchObject({ ok: true, warn: true });
+  expect(check.detail).toContain("at most 1 start at once");
+});
+
+it("updates startup capacity from current local state even when hardware telemetry is cached", async () => {
+  const f = fixture(1);
+  expect((await f.runs.resources()).admission).toEqual({
+    starting: 0,
+    maxStarting: 1,
+    reason: null,
+  });
+  queue(f, "local-preparation", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  await f.runs.tick();
+  expect((await f.runs.resources()).admission).toMatchObject({ starting: 1, maxStarting: 1 });
+  const run = f.runs.get("local-preparation");
+  if (!run) throw new Error("missing fixture run");
+  f.store.putRun({ ...run, state: "running" });
+  expect((await f.runs.resources()).admission).toEqual({
+    starting: 0,
+    maxStarting: 1,
+    reason: null,
+  });
+});
+
+it("places on another worker while the first prepares environments, without counting remote work as local startup", async () => {
+  const f = fixture(1);
+  vi.mocked(f.internal.localBlocker).mockResolvedValue("remote only");
+  const worker = (name: string, starting: number) => ({
+    name,
+    online: true,
+    leases: [],
+    profiles: [],
+    datasets: [],
+    resources: Object.assign(structuredClone(f.resources), {
+      admission: { starting, maxStarting: 1, reason: null },
+    }),
+  });
+  const workers = [worker("a-busy", 1), worker("b-ready", 0)];
+  f.runs.setRemote({
+    nodes: () => workers,
+    dispatch: async () => ({ ok: true }),
+    cancel: async () => {},
+  });
+  const first = queue(f, "remote-preparation", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  expect((await f.internal.startCheck(first.spec, false, workers)).detail).toContain("b-ready");
+  await f.runs.tick();
+  const placed = f.runs.get(first.id);
+  expect(placed?.node).toBe("b-ready");
+  expect((await f.runs.resources()).admission?.starting).toBe(0);
+  if (!placed) throw new Error("missing fixture run");
+  f.store.putRun({ ...placed, state: "running" });
+  const next = queue(f, "after-preparation", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  await f.runs.tick();
+  expect(f.runs.get(next.id)).toMatchObject({ node: "b-ready", state: "starting" });
 });

@@ -93,6 +93,14 @@ export const NodeResources = z.object({
   probedAt: z.string(),
   /** Node understands per-card memory reservations; absent on older workers. */
   gpuSharingVersion: z.literal(1).optional(),
+  /** Current local startup protection; absent in older worker reports. */
+  admission: z
+    .object({
+      starting: z.number().int().nonnegative(),
+      maxStarting: z.number().int().positive(),
+      reason: z.string().nullable(),
+    })
+    .optional(),
   gpus: z.array(Gpu),
   gpuError: z.string().nullable(),
   devices: z.array(NodeDevice).default([]),

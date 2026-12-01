@@ -70,6 +70,7 @@ import {
   type RemoteNode,
   type RemotePlacement,
   remoteBlocker,
+  remoteStartBlocker,
 } from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import { SECRET_NAME } from "./process.ts";
@@ -360,8 +361,11 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     }
     const value = this.cached.value;
     const leases = this.store.activeLeases();
+    const starting = this.localStarting;
+    const maxStarting = this.maxStarting;
     return {
       ...value,
+      admission: { starting, maxStarting, reason: hostProtection(value, starting, maxStarting) },
       memory: { ...value.memory, scheduling: memoryCapacity(value.memory, leases) },
       gpus: value.gpus.map((gpu) => ({ ...gpu, scheduling: gpuCapacity(gpu, leases) })),
     };
@@ -824,9 +828,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     if (this.stopped) return;
     const nodes = this.remoteNodes();
     const mirrors = nodes.length ? this.mirrors() : [];
-    let starting = this.store
-      .listRuns({ states: ["starting"], limit: 10_000 })
-      .filter((r) => !r.remote).length;
+    let starting = this.localStarting;
     const protections = new Map<string, Lease>();
     for (const q of queued) {
       const reasons: [string, string][] = [];
@@ -886,7 +888,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         const why =
           this.refusal(`${run.id}@${n.name}`) ??
           remoteBlocker(run.spec, n) ??
-          (n.online ? null : "offline");
+          remoteStartBlocker(n, mirrors);
         if (why) {
           reasons.push([n.name, why]);
           continue;
@@ -923,6 +925,11 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     const raw = process.env.ORBIT_QUEUE_GRACE_SEC;
     const seconds = raw?.trim() ? Number(raw) : Number.NaN;
     return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : QUEUE_GRACE_MS;
+  }
+
+  private get localStarting(): number {
+    return this.store.listRuns({ states: ["starting"], limit: 10_000 }).filter((r) => !r.remote)
+      .length;
   }
 
   private get maxStarting(): number {
@@ -963,7 +970,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   // ---- runs on other nodes (primary side) ----
 
-  /** Non-terminal runs this node placed on workers. */
+  /** Remote Runs with active predicted reservations still awaiting synchronization. */
   private mirrors(): Run[] {
     return remoteRuns.mirrors(this.context);
   }

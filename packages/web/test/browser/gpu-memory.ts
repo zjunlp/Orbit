@@ -13,13 +13,14 @@ import {
   Run,
   type RunSpecInput,
 } from "../../../orbit/src/contracts/index.ts";
-import { memoryCapacity } from "../../../orbit/src/resources/allocate.ts";
+import { hostProtection, memoryCapacity } from "../../../orbit/src/resources/allocate.ts";
 import { gpuCapacity } from "../../../orbit/src/resources/gpu-capacity.ts";
 import { conversationRun } from "../fixtures/conversation.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-gpu-memory-browser-"));
 const checks: string[] = [];
 const errors: string[] = [];
+const browserFailures: string[] = [];
 const unexpected: string[] = [];
 const preflights: RunSpecInput[] = [];
 let writes = 0;
@@ -180,7 +181,9 @@ const resources = NodeResources.parse({
 });
 for (const gpu of resources.gpus) gpu.scheduling = gpuCapacity(gpu, leases);
 resources.memory.scheduling = memoryCapacity(resources.memory, leases);
+resources.admission = { starting: 4, maxStarting: 4, reason: hostProtection(resources, 4, 4) };
 const legacyResources = structuredClone(resources);
+delete legacyResources.admission;
 delete legacyResources.memory.scheduling;
 delete legacyResources.memory.usedByRunGB;
 delete legacyResources.gpuSharingVersion;
@@ -243,6 +246,12 @@ const browser = await chromium.launch({
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 page.setDefaultTimeout(15000);
 page.on("pageerror", (error) => errors.push(error.message));
+page.on("console", (message) => {
+  if (message.type() === "error") browserFailures.push(message.text());
+});
+page.on("requestfailed", (request) =>
+  browserFailures.push(`${request.url()}: ${request.failure()?.errorText}`),
+);
 await page.route("**/api/v1/**", async (route) => {
   const path = new URL(route.request().url()).pathname;
   if (path === "/api/v1/stream")
@@ -336,6 +345,13 @@ try {
   await memory.getByText("1.25 GB", { exact: true }).waitFor();
   checks.push(
     "RAM admission shows system availability separately from existing unobserved reservations, using the production capacity calculation",
+  );
+  const startup = page.getByRole("region", { name: "Startup capacity", exact: true });
+  await startup.getByText("4 / 4 starting", { exact: true }).waitFor();
+  await startup.getByText("New starts are waiting", { exact: true }).waitFor();
+  await startup.getByText(/at most 4 start at once/).waitFor();
+  checks.push(
+    "Resource reports explain concurrent startup protection separately from GPU/RAM capacity",
   );
   const search = queue.getByRole("searchbox", { name: "Find a waiting run", exact: true });
   assert.equal(await queue.locator("li.queue-entry").count(), 10);
@@ -450,6 +466,7 @@ try {
     .getByText("Unavailable", { exact: true })
     .waitFor();
   assert.equal(await memory.count(), 0);
+  await startup.getByText("Startup capacity not reported by this node.", { exact: true }).waitFor();
   await nodePicker.selectOption("worker-partial");
   await page
     .locator(".stat")
@@ -496,7 +513,7 @@ try {
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
       }, theme);
-      for (const region of [gpu, queue, active, workers, memory]) {
+      for (const region of [gpu, queue, active, workers, memory, startup]) {
         assert(await region.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
       }
       assert(
@@ -516,6 +533,8 @@ try {
             ),
           ),
       );
+      await startup.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(output, `startup-${width}-${theme}.png`) });
       await blockingLink.scrollIntoViewIfNeeded();
       const bounds = await blockingLink.boundingBox();
       assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
@@ -593,6 +612,14 @@ try {
   );
   console.log(JSON.stringify({ output, checks }));
 } catch (error) {
+  await writeFile(
+    join(output, "failure.json"),
+    JSON.stringify(
+      { error: String(error), url: page.url(), errors, unexpected, browserFailures, checks },
+      null,
+      2,
+    ),
+  );
   await page
     .screenshot({ path: join(output, "failure.png"), fullPage: true })
     .catch(() => undefined);

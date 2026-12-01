@@ -206,6 +206,11 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
       `        ${(Math.floor(memory.freeGB * 100) / 100).toFixed(2)} GB schedulable; ${memory.pendingGB.toFixed(2)} GB reserved ahead; container readings for ${memory.measuredRuns}/${memory.totalRuns} active runs`,
     );
   lines.push(`disk    ${r.disk.freeGB}/${r.disk.totalGB} GB free (${r.disk.path})`);
+  lines.push(
+    r.admission
+      ? `startup ${r.admission.starting}/${r.admission.maxStarting} preparing; ${r.admission.reason ?? "startup slots available"}`
+      : "startup capacity not reported by this node",
+  );
   return lines;
 }
 

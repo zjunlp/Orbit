@@ -252,6 +252,33 @@ function NodeDetail({
         <Stat v={String(queued)} l="runs queued" />
       </div>
 
+      <section className="card" aria-label="Startup capacity">
+        <div className="card-h">Environment preparation</div>
+        <div className="card-b col" style={{ gap: 8 }}>
+          {res.admission ? (
+            <>
+              <div className="row" style={{ flexWrap: "wrap", gap: 12 }}>
+                <strong className="num">
+                  {res.admission.starting} / {res.admission.maxStarting} starting
+                </strong>
+                <span className={res.admission.reason ? "warn-text" : "muted"}>
+                  {res.admission.reason ? "New starts are waiting" : "Startup slots available"}
+                </span>
+              </div>
+              {res.admission.reason && (
+                <p className="resource-report-status warn-text">{res.admission.reason}</p>
+              )}
+              <span className="muted" style={{ fontSize: 12 }}>
+                Preparation includes image pulls, builds and service readiness. Each run also needs
+                enough CPU, RAM and GPU capacity.
+              </span>
+            </>
+          ) : (
+            <span className="muted">Startup capacity not reported by this node.</span>
+          )}
+        </div>
+      </section>
+
       {memory && (
         <section className="card" aria-label="RAM scheduling">
           <div className="card-h">Memory capacity</div>
@@ -863,6 +890,24 @@ function Nodes({
                       {info?.resources.memory.scheduling
                         ? `${(Math.floor(info.resources.memory.scheduling.freeGB * 100) / 100).toFixed(2)} GB · ${info.resources.memory.scheduling.pendingGB.toFixed(2)} GB reserved ahead`
                         : "Capacity not reported"}
+                    </dd>
+                  </div>
+                  <div className="resource-wide">
+                    <dt>Environment preparation</dt>
+                    <dd>
+                      {info?.resources.admission ? (
+                        <>
+                          {info.resources.admission.starting} /{" "}
+                          {info.resources.admission.maxStarting} starting
+                          {info.resources.admission.reason && (
+                            <p className="resource-report-status warn-text">
+                              {info.resources.admission.reason}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        "Startup capacity not reported"
+                      )}
                     </dd>
                   </div>
                   <div>
