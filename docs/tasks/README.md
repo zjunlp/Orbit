@@ -7,6 +7,7 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261201](20261201-scenario-package-recovery.md) Recover existing scenario packages and keep active work visible
 - [20261201](20261201-rsi-request-recovery.md) Saved candidate recovery and evaluation request identity
 - [20261201](20261201-scenario-version-and-evidence-drafts.md) Version-bound scenario calibration and persistent order evidence drafts
 - [20261201](20261201-scenario-evaluation-handoff.md) Preserve reviewed scenario versions through evaluation setup

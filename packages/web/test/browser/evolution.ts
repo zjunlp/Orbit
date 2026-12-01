@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { OrbitClient } from "../../../orbit/src/client/index.ts";
 import { orbitPaths } from "../../../orbit/src/config/paths.ts";
-import { isTerminal } from "../../../orbit/src/contracts/index.ts";
+import { isTerminal, type ScenarioCreated } from "../../../orbit/src/contracts/index.ts";
 import { startDaemon } from "../../../orbit/src/daemon/server.ts";
 
 if (process.env.ORBIT_E2E !== "1") throw new Error("Set ORBIT_E2E=1 to run real Docker checks.");
@@ -71,6 +71,11 @@ try {
   assert(first.containerId);
   assert(first.submission);
   assert.equal((await client.runSubmission(first.submission.requestId)).run?.id, id);
+  await waitUntil(
+    () =>
+      page.locator(".warm-creation-details").evaluate((element) => !element.hasAttribute("open")),
+    "confirmed selected environment receipt is compact",
+  );
   await page
     .getByLabel("Command", { exact: true })
     .fill('cat /workspace/marker > "$ORBIT_OUTPUT/observed.txt"');
@@ -178,34 +183,61 @@ try {
   assert.equal(await page.getByLabel("Benchmark name").inputValue(), "browser-scenario");
   await page.getByRole("button", { name: "Preview tasks", exact: true }).click();
   await page.getByRole("region", { name: "Scenario preview" }).waitFor();
-  let createdOnServer = false;
+  let publishedScenario: ScenarioCreated | null = null;
+  let scenarioPosts = 0;
+  let scenarioResponseLost = false;
   const responseHeld = new Promise<void>((resolve) => {
     releaseScenarioCreation = resolve;
   });
   await page.route("**/api/v1/bench/scenarios", async (route) => {
+    scenarioPosts++;
     const response = await route.fetch();
-    createdOnServer = true;
+    assert(response.ok(), "The real daemon must publish the scenario package");
+    publishedScenario = (await response.json()) as ScenarioCreated;
     await responseHeld;
-    await route.fulfill({ response });
+    await route.abort("failed");
+    scenarioResponseLost = true;
   });
   await page.getByRole("button", { name: "Create frozen scenario", exact: true }).click();
-  await waitUntil(async () => createdOnServer, "held real scenario creation");
+  await waitUntil(async () => Boolean(publishedScenario), "held real scenario creation");
+  const packageFiles = ["benchmark.json", "scenario.json", "runtime.py", "README.md"];
+  const originalFiles = await Promise.all(
+    packageFiles.map((file) => readFile(join(root, "scenario", file))),
+  );
   await page.locator('.evolution-sections a[data-workflow="environments"]').click();
   releaseScenarioCreation();
-  await waitUntil(
-    async () =>
-      page.evaluate(() =>
-        Object.values(sessionStorage).some((value) =>
-          value.includes('"created":{"name":"browser-scenario"'),
-        ),
-      ),
-    "creation receipt survives leaving the scenario view",
-  );
+  await waitUntil(async () => scenarioResponseLost, "lost real scenario creation response");
   await page.unroute("**/api/v1/bench/scenarios");
   await page.locator('.evolution-sections a[data-workflow="scenarios"]').click();
+  await page.reload();
+  assert.equal(
+    await page.getByRole("button", { name: "Register benchmark", exact: true }).count(),
+    0,
+  );
+  await page.locator("summary").filter({ hasText: "Check existing directory" }).click();
+  await page
+    .getByLabel("Existing scenario directory", { exact: true })
+    .fill(join(root, "scenario"));
+  await page.getByRole("button", { name: "Inspect directory", exact: true }).click();
+  const inspection = page.getByRole("region", { name: "Inspected scenario package", exact: true });
+  await inspection.waitFor();
+  const packageResult = await client.scenarioInspect({ directory: join(root, "scenario") });
+  assert(publishedScenario);
+  assert.equal(packageResult.scenario.digest, (publishedScenario as ScenarioCreated).digest);
+  assert.equal(packageResult.scenario.name, "browser-scenario");
+  assert.equal((await client.benchmarks()).length, 0);
+  assert.equal((await client.benchJobs()).length, 0);
+  await page.screenshot({ path: join(output, "scenario-recovery.png"), fullPage: true });
+  await inspection.getByRole("button", { name: "Use this package", exact: true }).click();
+  assert.equal((await client.benchmarks()).length, 0);
+  assert.equal(scenarioPosts, 1);
+  assert.deepEqual(
+    await Promise.all(packageFiles.map((file) => readFile(join(root, "scenario", file)))),
+    originalFiles,
+  );
   await page.getByRole("button", { name: "Register benchmark", exact: true }).click();
   checks.push(
-    "Leaving the view while real scenario creation completes preserves its registration receipt",
+    "A published scenario with a lost creation response is recovered after refresh through read-only inspection and explicit adoption, without changing its files or creating another package",
   );
   await page.getByRole("button", { name: "Run calibration", exact: true }).click();
   await waitUntil(

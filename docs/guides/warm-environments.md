@@ -38,6 +38,9 @@ is interrupted. **Check result** queries that exact request; refreshing the page
 never creates a Run automatically. **Retry same request** sends the frozen original input and
 folder, even if the form has since changed. Finding a Run offers **Open environment** without
 switching your current selection automatically.
+Once the matching Run is selected and its receipt is confirmed, the recovery card becomes a compact
+**Creation confirmed** row. Expand **Request details** to inspect the original inputs or copy its
+recovery link. Missing or unverified results remain expanded.
 
 The original request is saved in this browser tab when storage is available. If saving fails, it
 can still be retried from memory on the current page; after refresh, a missing body permits lookup

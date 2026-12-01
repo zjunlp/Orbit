@@ -2013,11 +2013,17 @@ worker 只产生资源与 benchmark 定义文件；daemon 在 Run 成功且 clea
 `contracts/scenarios.ts` 定义声明式场景：任务指令、输入文件、期望 text/JSON 产物、来源和版本。
 `bench/scenario-template.ts` 提供可按 seed 复现的过滤、更新去重和聚合任务；Agent 也能提交自行编写的声明。
 `scenario` 是内置可信 adapter，沿用统一 adapter 协议与独立 solve/verify；生成内容不作为宿主可执行 adapter。
-CLI `bench scenario preview/create/draft/calibrate/status` 与 Web Evolution → Scenarios 共用 HTTP API。
+CLI `bench scenario preview/create/inspect/draft/calibrate/status` 与 Web Evolution → Scenarios 共用 HTTP API。
 认证后的 `GET /bench/scenarios/:name/draft` 校验登记的冻结内容、镜像及可信 runtime 后返回完整定义，
 包含私有参考，使用 `Cache-Control: no-store`。Web 新版本复制它并记 `provenance.parentDigest`，
 仍需预览、使用新名称和新目录创建及登记，不覆盖原版本。
 预览不写文件；创建在新目录写出冻结包，将已存在本地镜像解析为不可变 image ID，随后显式 create-only 登记。
+认证后的 `POST /bench/scenarios/inspect` 接受 `{directory}`，只读检查一个已有目录并返回
+`{scenario: ScenarioCreated, preview: ScenarioPreview}`，禁缓存；其内容是实际文件包，不是原创建请求的成功回执。
+检查定义的内置 adapter、实际路径、配置及冻结摘要，并复用场景 schema、固定 image ID 和可信 runtime 校验。
+固定文件通过有界 descriptor 读取；检查入口拒绝目录/祖先符号链接、Orbit home/data 内目录及链接文件，
+不读取 README 作为依据、不调用 Docker 或 adapter、不写文件、不登记或创建作业。已有包不能被 Create 覆盖。
+Web 先展示实际包的名称、目录、版本和任务概况，明确采用后才进入原有登记/校准流程；新草稿和切页不接受迟到结果。
 摘要覆盖任务、参考、运行镜像和可信评分器版本；变化须创建新版本，排队执行使用受控 staging 输入。
 源包包含私有期望输出，仅公开输入挂入 Agent solve，verify 离线独立检查产物；只接受声明路径下的普通文件。
 

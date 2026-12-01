@@ -211,6 +211,69 @@ async function fixture(initialMode: Mode, blockedStorage = false) {
 
 try {
   {
+    const f = await fixture("normal");
+    const id = await f.start();
+    await f.page.getByRole("link", { name: "Open created environment", exact: true }).waitFor();
+    const details = f.recovery.locator(".warm-creation-details");
+    await f.page.waitForFunction(() => {
+      const details = document.querySelector<HTMLDetailsElement>(".warm-creation-details");
+      return details && !details.open && details.textContent?.includes("Creation confirmed");
+    });
+    const bounds = await f.recovery.boundingBox();
+    assert(bounds && bounds.height < 100);
+    for (const theme of ["light", "dark"]) {
+      await f.page.evaluate((theme) => {
+        document.documentElement.dataset.theme = theme;
+      }, theme);
+      await f.page.setViewportSize({ width: 390, height: 844 });
+      await f.recovery.scrollIntoViewIfNeeded();
+      assert(
+        await f.page
+          .locator(".page")
+          .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+      );
+      await f.page.screenshot({
+        path: join(output, `confirmed-mobile-${theme}.png`),
+        fullPage: true,
+      });
+    }
+    const summary = f.recovery.getByText("Creation confirmed", { exact: false }).first();
+    await summary.focus();
+    await f.page.keyboard.press("Enter");
+    await f.recovery.getByRole("button", { name: "recovery link", exact: true }).waitFor();
+    assert(await details.evaluate((element) => (element as HTMLDetailsElement).open));
+    await f.recovery.getByRole("button", { name: "Check result", exact: true }).click();
+    await f.recovery.getByRole("link", { name: "Open environment", exact: true }).waitFor();
+    assert(await details.evaluate((element) => (element as HTMLDetailsElement).open));
+    f.accepted.delete(id);
+    await f.recovery.getByRole("button", { name: "Check result", exact: true }).click();
+    await f.recovery.getByText("Recorded Run not found", { exact: true }).waitFor();
+    assert(await details.evaluate((element) => (element as HTMLDetailsElement).open));
+    checks.push(
+      "Confirmed selected creation is compact on mobile in both themes; keyboard expansion persists through lookup and a missing retained Run is always expanded",
+    );
+    await f.context.close();
+  }
+  {
+    const f = await fixture("lost");
+    await f.start();
+    const open = f.recovery.getByRole("link", { name: "Open environment", exact: true });
+    await open.waitFor();
+    await open.focus();
+    await f.page.keyboard.press("Enter");
+    await f.page.locator(".warm-detail-card").waitFor();
+    assert(await open.evaluate((element) => document.activeElement === element));
+    assert(
+      await f.recovery
+        .locator(".warm-creation-details")
+        .evaluate((element) => (element as HTMLDetailsElement).open),
+    );
+    checks.push(
+      "Keyboard opening a recovered environment keeps its focused control visible instead of collapsing it",
+    );
+    await f.context.close();
+  }
+  {
     const f = await fixture("held-check", true);
     const id = await f.start();
     await waitFor(() => f.preflights() === 1);
@@ -431,6 +494,8 @@ try {
     await f.recovery.getByRole("button", { name: "Retry same request", exact: true }).click();
     await waitFor(() => f.submissions.length === 2);
     f.release();
+    await f.page.getByRole("link", { name: "Open created environment", exact: true }).waitFor();
+    await f.recovery.locator(".warm-creation-details > summary").click();
     await f.recovery.getByRole("link", { name: "Open environment", exact: true }).waitFor();
     assert.equal(f.accepted.size, 1);
     assert.equal(f.submissions.length, 2);

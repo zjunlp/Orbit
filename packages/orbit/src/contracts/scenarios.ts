@@ -127,6 +127,15 @@ export const ScenarioCreated = z.object({
   nextSteps: z.array(z.string()),
 });
 export type ScenarioCreated = z.infer<typeof ScenarioCreated>;
+export const ScenarioInspectRequest = z.strictObject({
+  directory: z.string().min(1).max(4096),
+});
+export type ScenarioInspectRequest = z.infer<typeof ScenarioInspectRequest>;
+export const ScenarioInspection = z.strictObject({
+  scenario: ScenarioCreated,
+  preview: ScenarioPreview,
+});
+export type ScenarioInspection = z.infer<typeof ScenarioInspection>;
 export const ScenarioCalibrationRequest = z
   .strictObject({
     sample: z.number().int().min(1).max(10).default(3),

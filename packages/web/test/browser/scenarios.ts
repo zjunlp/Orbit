@@ -4,7 +4,12 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ScenarioCreated, ScenarioPreview } from "@zjunlp/orbit/contracts";
+import {
+  type ScenarioCalibration,
+  ScenarioCreated,
+  type ScenarioInspection,
+  ScenarioPreview,
+} from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 
@@ -75,6 +80,19 @@ await page.addInitScript(
   { key, value: saved(first) },
 );
 const registrations = new Map<string, ScenarioCreated["definition"]>();
+const packages = new Map<string, ScenarioInspection>();
+const latestCalibrations = new Map<string, ScenarioCalibration>();
+let loseCreateResponse = false;
+let createRequests = 0;
+let inspectionRequests = 0;
+let inspectionsCompleted = 0;
+let inspectionGate: Promise<void> | null = null;
+let releaseInspection = () => {};
+const holdInspection = () => {
+  inspectionGate = new Promise<void>((resolve) => {
+    releaseInspection = resolve;
+  });
+};
 const errors: string[] = [];
 const unexpected: string[] = [];
 const checks: string[] = [];
@@ -99,6 +117,20 @@ await page.route("**/api/v1/**", async (route) => {
   }
   if (url.pathname === "/api/v1/health") return route.fulfill({ json: { ok: true } });
   if (url.pathname === "/api/v1/runs") return route.fulfill({ json: { runs: [], next: null } });
+  if (url.pathname === "/api/v1/bench/scenarios/inspect") {
+    const { directory } = route.request().postDataJSON() as { directory: string };
+    const result = structuredClone(packages.get(directory));
+    inspectionRequests++;
+    await inspectionGate;
+    if (result) await route.fulfill({ json: result });
+    else
+      await route.fulfill({
+        status: 400,
+        json: { error: "No scenario package at this directory" },
+      });
+    inspectionsCompleted++;
+    return;
+  }
   if (url.pathname === "/api/v1/bench/scenarios/preview") {
     previewsStarted++;
     await previewGate;
@@ -107,10 +139,16 @@ await page.route("**/api/v1/**", async (route) => {
     return;
   }
   if (url.pathname === "/api/v1/bench/scenarios") {
+    createRequests++;
     const input = route.request().postDataJSON() as { name: string; directory: string };
     const created = makeScenario(input.name);
     created.directory = input.directory;
     created.definition.path = input.directory;
+    packages.set(created.directory, {
+      scenario: created,
+      preview: { ...preview, draft: { ...preview.draft, image: created.image } },
+    });
+    if (loseCreateResponse) return route.abort("failed");
     return route.fulfill({ status: 201, json: created });
   }
   if (url.pathname === "/api/v1/benchmarks") {
@@ -141,8 +179,19 @@ await page.route("**/api/v1/**", async (route) => {
     const definition = registrations.get(benchmark);
     assert(definition);
     return route.fulfill({
-      json: { benchmark, digest: definition.config?.digest, latest: null },
+      json: {
+        benchmark,
+        digest: definition.config?.digest,
+        latest: latestCalibrations.get(benchmark) ?? null,
+      },
     });
+  }
+  if (url.pathname.startsWith("/api/v1/bench/scenarios/calibrations/")) {
+    const result = [...latestCalibrations.values()].find((item) =>
+      url.pathname.endsWith(`/${item.job}`),
+    );
+    assert(result);
+    return route.fulfill({ json: result });
   }
   unexpected.push(`${route.request().method()} ${url.pathname}`);
   return route.fulfill({ status: 404, json: { error: "Unexpected synthetic request" } });
@@ -167,6 +216,14 @@ const leaveAndReturn = async () => {
   await page.locator('[data-workflow="scenarios"]').click();
   await waitFor(() => listReads > priorReads, "newly mounted registration lookup");
   await page.getByRole("button", { name: "Register benchmark", exact: true }).waitFor();
+};
+const openInspector = async () => {
+  if (
+    !(await page
+      .locator(".scenario-inspection")
+      .evaluate((element) => (element as HTMLDetailsElement).open))
+  )
+    await page.getByText("Check existing directory", { exact: true }).click();
 };
 try {
   holdRegistration();
@@ -326,6 +383,193 @@ try {
   checks.push(
     "Real wheel scrolling during a keyboard-triggered preview preserves the reading position and skips focus transfer while still announcing completion",
   );
+
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await seed(makeScenario("inspection-start"));
+  await page.getByRole("button", { name: "Create another scenario", exact: true }).click();
+  await page.getByLabel("Benchmark name", { exact: true }).fill("response-lost");
+  await page
+    .getByLabel("New directory on the daemon machine", { exact: true })
+    .fill("/synthetic/response-lost");
+  previewGate = null;
+  await previewButton.click();
+  await previewHeading.waitFor();
+  const createsBeforeLoss = createRequests;
+  loseCreateResponse = true;
+  await createButton.click();
+  await page.getByRole("alert").filter({ hasText: "Failed to fetch" }).waitFor();
+  assert(packages.has("/synthetic/response-lost"));
+  await page.reload();
+  await openInspector();
+  const inspectionInput = page.getByLabel("Existing scenario directory", { exact: true });
+  assert.equal(await inspectionInput.inputValue(), "/synthetic/response-lost");
+  const inspect = page.getByRole("button", { name: "Inspect directory", exact: true });
+  const inspected = page.getByRole("region", { name: "Inspected scenario package", exact: true });
+  const usePackage = page.getByRole("button", { name: "Use this package", exact: true });
+  await inspect.click();
+  await inspected.waitFor();
+  assert.equal(
+    await page.getByRole("region", { name: "Created scenario", exact: true }).count(),
+    0,
+  );
+  assert(!registrations.has("response-lost"));
+  assert.equal(createRequests, createsBeforeLoss + 1);
+  assert((await inspected.innerText()).includes("not confirmation of an earlier creation"));
+  assert(!(await inspected.innerText()).includes("Copy the input to the output"));
+  await usePackage.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("region", { name: "Created scenario", exact: true }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === "response-lost");
+  assert(!registrations.has("response-lost"));
+  const adopted = await page.evaluate(
+    (key) => JSON.parse(sessionStorage.getItem(key) ?? "null"),
+    key,
+  );
+  assert.equal(adopted.form.mode, "import");
+  assert.deepEqual(
+    JSON.parse(adopted.form.json),
+    packages.get("/synthetic/response-lost")?.preview.draft,
+  );
+  await page.reload();
+  await page.getByRole("button", { name: "Register benchmark", exact: true }).click();
+  await page.getByRole("button", { name: "Run calibration", exact: true }).waitFor();
+  checks.push(
+    "A lost Create response retains original inputs across refresh; inspection alone changes nothing and explicit keyboard adoption restores actual pinned contents before separate registration",
+  );
+
+  latestCalibrations.set("response-lost", {
+    benchmark: "response-lost",
+    digest: "a".repeat(64),
+    job: "calibration-retained",
+    phase: "done",
+    passed: true,
+    checks: [],
+  });
+  await page.reload();
+  await page.getByText("Sampled calibration passed", { exact: true }).waitFor();
+  await openInspector();
+  await inspect.click();
+  await usePackage.click();
+  await page.getByText("Sampled calibration passed", { exact: true }).waitFor();
+  assert.equal(
+    await page
+      .getByRole("link", { name: "Open calibration evidence", exact: true })
+      .getAttribute("href"),
+    "/bench/calibration-retained",
+  );
+  checks.push(
+    "Adopting the same package rechecks latest calibration and retains access to its existing evidence without getting stuck in a loading state",
+  );
+
+  await page.getByRole("button", { name: "Create another scenario", exact: true }).click();
+  await openInspector();
+  await inspectionInput.fill("/synthetic/response-lost");
+  holdInspection();
+  const beforeEdit = inspectionRequests;
+  await inspect.click();
+  await waitFor(() => inspectionRequests > beforeEdit, "inspection before new draft edit");
+  await page.getByLabel("Benchmark name", { exact: true }).fill("newer-draft");
+  releaseInspection();
+  await waitFor(
+    () => inspectionsCompleted === inspectionRequests,
+    "discarded edited-draft inspection",
+  );
+  assert.equal(await inspected.count(), 0);
+  assert.equal(
+    await page.getByLabel("Benchmark name", { exact: true }).inputValue(),
+    "newer-draft",
+  );
+  checks.push("A pending inspection cannot offer adoption after the current setup is edited");
+
+  holdInspection();
+  const beforePath = inspectionRequests;
+  await inspect.click();
+  await waitFor(() => inspectionRequests > beforePath, "inspection before directory edit");
+  await inspectionInput.fill("/synthetic/missing");
+  releaseInspection();
+  await waitFor(
+    () => inspectionsCompleted === inspectionRequests,
+    "discarded prior-directory inspection",
+  );
+  assert.equal(await inspected.count(), 0);
+  inspectionGate = null;
+  await inspect.click();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "does not prove an earlier creation failed" })
+    .waitFor();
+  checks.push(
+    "Changing the inspected directory discards its prior response; a missing package is not described as a failed creation",
+  );
+
+  await inspectionInput.fill("/synthetic/response-lost");
+  holdInspection();
+  const beforeLeave = inspectionRequests;
+  await inspect.click();
+  await waitFor(() => inspectionRequests > beforeLeave, "inspection before navigation");
+  await environmentTab.click();
+  await page.locator('[data-workflow="scenarios"]').click();
+  await page.getByLabel("Benchmark name", { exact: true }).fill("after-remount");
+  releaseInspection();
+  await waitFor(
+    () => inspectionsCompleted === inspectionRequests,
+    "unmounted inspection completed",
+  );
+  assert.equal(await inspected.count(), 0);
+  assert.equal(
+    await page.getByLabel("Benchmark name", { exact: true }).inputValue(),
+    "after-remount",
+  );
+  checks.push(
+    "An inspection completing after navigation cannot replace or offer adoption into a remounted draft",
+  );
+
+  inspectionGate = null;
+  const mixed = structuredClone(packages.get("/synthetic/response-lost"));
+  assert(mixed);
+  mixed.preview.digest = "b".repeat(64);
+  packages.set("/synthetic/mixed", mixed);
+  await openInspector();
+  await inspectionInput.fill("/synthetic/mixed");
+  await inspect.click();
+  await page.getByRole("alert").filter({ hasText: "inconsistent package identities" }).waitFor();
+  assert.equal(await usePackage.count(), 0);
+  checks.push("Mixed package and preview identities are rejected before adoption");
+
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "orbit.scenario-builder.v1")
+        throw new DOMException("Storage unavailable", "QuotaExceededError");
+      original.call(this, key, value);
+    };
+  });
+  await inspectionInput.fill("/synthetic/response-lost");
+  await inspect.click();
+  await inspected.waitFor();
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => {
+      document.documentElement.dataset.theme = theme;
+    }, theme);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await inspected.scrollIntoViewIfNeeded();
+    assert(
+      await page
+        .locator(".page")
+        .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+    );
+    await page.screenshot({ path: join(output, `inspection-mobile-${theme}.png`), fullPage: true });
+  }
+  await usePackage.click();
+  await page.getByRole("button", { name: "Run calibration", exact: true }).waitFor();
+  await page
+    .getByRole("status")
+    .filter({ hasText: "This browser could not save the draft" })
+    .waitFor();
+  assert.equal(createRequests, createsBeforeLoss + 1);
+  checks.push(
+    "Inspection and explicit adoption work with storage unavailable and resume an exact existing registration; mobile light/dark layout has no internal horizontal overflow",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(
@@ -342,6 +586,7 @@ try {
 } finally {
   release();
   releasePreview();
+  releaseInspection();
   await browser.close();
   await server.close();
 }

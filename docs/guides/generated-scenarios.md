@@ -8,7 +8,7 @@ Agent 可以根据练习中的能力缺口生成任务说明、输入文件和�
 
 Web 提供过滤记录、先处理重复更新再过滤、更新处理后分组汇总三种练习。
 任务数、每题记录数和生成种子可配置。相同配置生成相同任务，换种子生成另一组输入。
-表单在当前浏览器标签页的 sessionStorage 中保存；刷新或切换 Evolution 标签不会丢失草稿。
+浏览器存储可用时，表单保存在当前标签页的 sessionStorage 中，刷新或切换 Evolution 标签可恢复草稿。
 在新标签页可通过 **Continue an existing scenario** 选择已有登记，复核冻结定义并恢复当前版本的最新校准结果。历史作业数量不会截断此查询；
 较新的运行中、失败或取消校准会如实展示，不退回旧的通过记录。旧浏览器会话在查询完成前不会显示缓存的通过状态。
 通过 **Refresh calibration** 查看 CLI 或其他页面后来发起的校准。
@@ -49,6 +49,34 @@ orbit bench show JOB
 创建只写出场景包，不登记、不启动作业。登记只验证任务枚举和配置，不能替代校准。
 登记期间切页，响应返回后当前页面会刷新登记状态；新草稿不会被旧响应覆盖。
 同名但目录或摘要不同的登记仍显示冲突，不能当作当前场景已登记。
+
+## 找回已有目录中的场景包
+
+如果创建响应中断，先检查原目录；重复创建不会覆盖它。在 Web 展开 **Check existing directory**，
+填写 **Existing scenario directory** 后点击 **Inspect directory**。检查结果展示实际名称、目录、版本和任务概况；
+点击 **Use this package** 才会采用该包，再通过原有 **Register benchmark** 和 **Run calibration** 继续。
+采用的编辑来源是检查到的实际定义，不是先前模板；检查本身不会替换当前草稿。修改目录或草稿会撤销旧检查结果，
+切页后的迟到结果也不会接管新页面。浏览器没有保存创建回执时，同样可以从已知目录重新检查。
+
+也可以在 CLI 检查另一个尚未登记的场景包：
+
+```sh
+orbit bench scenario inspect /data/my-practice/ledger-v1 --json
+```
+
+检查返回目录中实际包的名称、冻结摘要、镜像和任务预览。它只读固定的定义、任务和可信评分器文件，
+不启动 Docker、不执行包内程序、不修改文件或登记。镜像当前是否可用留到后续运行检查。
+返回成功表示当前包通过一致性检查，不证明它来自某次创建请求，也不证明已校准。
+
+确认实际名称和版本后，继续显式登记与校准：
+
+```sh
+orbit bench add-file /data/my-practice/ledger-v1/benchmark.json --create-only
+orbit bench scenario calibrate ledger-practice --expected-digest SCENARIO_DIGEST
+```
+
+定义所指目录、文件内容或冻结摘要不一致时会拒绝检查；不通过修改旧包来绕过。相同名称已指向其他包时，
+登记仍会冲突。检查结果中的完整预览包含私有参考输出，供场景编写使用，不应传入 solve 或进化编辑器。
 
 ## 让 Agent 编写新场景
 

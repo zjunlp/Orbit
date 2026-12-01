@@ -1,6 +1,7 @@
 import type {
   ScenarioCalibration,
   ScenarioCreated,
+  ScenarioInspection,
   ScenarioPreview,
 } from "@zjunlp/orbit/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -13,8 +14,10 @@ import {
   ScenarioPreviewPanel,
   ScenarioProgress,
   scenarioFormError,
+  scenarioPackageForm,
   scenarioVersionDraft,
 } from "../src/pages/bench/ScenarioBuilder.tsx";
+import { scenarioInspectionIssue } from "../src/pages/bench/ScenarioPackageInspector.tsx";
 
 vi.mock("../src/lib/router.ts", () => ({
   onLinkClick: vi.fn(),
@@ -25,6 +28,68 @@ vi.mock("../src/lib/router.ts", () => ({
   }),
   setQuery: vi.fn(),
 }));
+
+it("adopts the inspected package's actual contents and rejects mixed package identities", () => {
+  const digest = "a".repeat(64);
+  const inspection = {
+    scenario: {
+      name: "recovered-practice",
+      directory: "/tmp/recovered",
+      digest,
+      image: "sha256:pinned",
+      definition: {
+        name: "recovered-practice",
+        path: "/tmp/recovered",
+        adapter: "scenario",
+        config: { digest },
+      },
+      files: [],
+      nextSteps: [],
+    },
+    preview: {
+      digest,
+      taskCount: 1,
+      inputFiles: 1,
+      checks: 1,
+      draft: {
+        title: "Actual package",
+        image: "sha256:pinned",
+        tasks: [],
+        provenance: { kind: "authored", note: "Recovered fixture" },
+      },
+    },
+  } as unknown as ScenarioInspection;
+  expect(scenarioInspectionIssue(inspection)).toBeNull();
+  const form = scenarioPackageForm(inspection);
+  expect(form.mode).toBe("import");
+  expect(form.name).toBe(inspection.scenario.name);
+  expect(form.directory).toBe(inspection.scenario.directory);
+  expect(JSON.parse(form.json)).toEqual(inspection.preview.draft);
+  for (const edit of [
+    (value: ScenarioInspection) => {
+      value.preview.digest = "b".repeat(64);
+    },
+    (value: ScenarioInspection) => {
+      value.preview.draft.image = "another-image";
+    },
+    (value: ScenarioInspection) => {
+      value.scenario.definition.name = "another-name";
+    },
+    (value: ScenarioInspection) => {
+      value.scenario.definition.path = "/tmp/another";
+    },
+    (value: ScenarioInspection) => {
+      value.scenario.definition.adapter = "another-adapter";
+    },
+    (value: ScenarioInspection) => {
+      value.scenario.definition.config = { digest: "b".repeat(64) };
+    },
+  ]) {
+    const mixed = structuredClone(inspection);
+    edit(mixed);
+    expect(scenarioInspectionIssue(mixed)).toContain("inconsistent package identities");
+  }
+});
 
 it("retains asynchronous completion after unmount without overwriting a newer draft", () => {
   const key = "orbit.scenario-builder.v1";

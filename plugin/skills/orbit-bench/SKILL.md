@@ -57,6 +57,13 @@ orbit bench scenario status JOB --json
 orbit bench scenario latest practice-ledger --json
 ```
 
+If creation's response is lost, inspect the original directory with
+`orbit bench scenario inspect DIRECTORY --json`. This reads and verifies the existing frozen package
+without Docker, package execution, file changes or registration. Review its actual name, path and
+digest before the separate create-only registration; inspection does not prove which request created
+it or that calibration passed. Never overwrite an existing package to recover it. The returned
+preview includes private references and must not enter a solve or RSI editor.
+
 Use the digest returned by creation. For recoverable calibration, generate and retain a UUID, then
 add `--request-id UUID` with `--expected-digest`. Query an uncertain result with
 `orbit bench submission UUID --json`; retry the same name, sample and digest under that UUID.

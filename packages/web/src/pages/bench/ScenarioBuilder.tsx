@@ -2,6 +2,7 @@ import type {
   ScenarioCalibration,
   ScenarioCreated,
   ScenarioDraft,
+  ScenarioInspection,
   ScenarioLatestCalibration,
   ScenarioPreview,
   ScenarioTemplate,
@@ -12,6 +13,7 @@ import { api } from "../../lib/api.ts";
 import { beginCompletionFocus, type CompletionFocus } from "../../lib/completion-focus.ts";
 import { scenariosApi } from "../../lib/scenarios.ts";
 import { useAsync } from "../../lib/use.ts";
+import { ScenarioPackageInspector } from "./ScenarioPackageInspector.tsx";
 import { ScenarioRequestRecovery, useCalibrationRequest } from "./ScenarioRequestRecovery.tsx";
 import { calibrationMatches } from "./scenario-calibration-draft.ts";
 import { scenarioEvaluationHref } from "./scenario-evaluation-context.ts";
@@ -125,6 +127,17 @@ export function scenarioVersionDraft(
     directory: `${parent.directory}-v${version}`,
     image: source.draft.image,
     json: JSON.stringify(draft, null, 2),
+  };
+}
+
+export function scenarioPackageForm(inspection: ScenarioInspection): Form {
+  return {
+    ...DEFAULT_FORM,
+    mode: "import",
+    name: inspection.scenario.name,
+    directory: inspection.scenario.directory,
+    image: inspection.preview.draft.image,
+    json: JSON.stringify(inspection.preview.draft, null, 2),
   };
 }
 
@@ -337,6 +350,21 @@ export function ScenarioBuilder() {
       },
     );
   }
+  function useExistingPackage(inspection: ScenarioInspection) {
+    if (lock.current) return;
+    completion.current?.focus.cancel();
+    completion.current = { focus: beginCompletionFocus(), target: () => createdHeading.current };
+    request.clear();
+    setForm(scenarioPackageForm(inspection));
+    setPreview(inspection.preview);
+    setCreated(inspection.scenario);
+    setJob("");
+    history.reload();
+    setError(null);
+    setNotice(
+      "Existing package selected. Review its registration and calibration before evaluation.",
+    );
+  }
   async function register() {
     if (!created) return;
     await perform(
@@ -487,6 +515,12 @@ export function ScenarioBuilder() {
       <p className="scenario-completion" role="status" aria-live="polite">
         {notice}
       </p>
+      <ScenarioPackageInspector
+        directory={form.directory}
+        scope={JSON.stringify({ form, created: created?.digest, directory: created?.directory })}
+        busy={Boolean(busy)}
+        onUse={useExistingPackage}
+      />
       {knownScenarios.length > 0 && (
         <section className="scenario-card" aria-label="Existing practice scenarios">
           <label className="scenario-existing">

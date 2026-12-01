@@ -62,6 +62,28 @@ export function registerScenarioCommands(
     .action(async (name: string) => {
       print(true, await (await client()).scenarioDraft(name), () => "");
     });
+  scenario
+    .command("inspect <directory>")
+    .description(
+      "Read an existing scenario package without executing or registering it; JSON includes private references",
+    )
+    .option("--json", "print JSON")
+    .action(async (directory: string, options: { json?: boolean }) => {
+      const result = await (await client()).scenarioInspect({ directory: resolve(directory) });
+      const { scenario: found, preview } = result;
+      print(options.json, result, () =>
+        [
+          `Scenario package: ${found.name}`,
+          `Directory: ${found.directory}`,
+          `Frozen image: ${found.image}`,
+          `Digest: ${found.digest}`,
+          `${preview.taskCount} tasks · ${preview.inputFiles} input files · ${preview.checks} output checks`,
+          "This is the package currently at this directory, not confirmation of an earlier creation request.",
+          "No files, registrations or Runs were created or changed. Review it before registering:",
+          ...found.nextSteps,
+        ].join("\n"),
+      );
+    });
   templateOptions(
     scenario
       .command("preview [file]")

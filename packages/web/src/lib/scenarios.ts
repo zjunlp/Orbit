@@ -4,6 +4,8 @@ import type {
   ScenarioCalibrationRequest,
   ScenarioCreated,
   ScenarioCreateRequest,
+  ScenarioInspection,
+  ScenarioInspectRequest,
   ScenarioLatestCalibration,
   ScenarioPreview,
   ScenarioPreviewRequest,
@@ -11,6 +13,13 @@ import type {
 import { req } from "./api.ts";
 
 export const scenariosApi = {
+  inspect: (body: ScenarioInspectRequest, signal?: AbortSignal) =>
+    req<ScenarioInspection>("/bench/scenarios/inspect", {
+      method: "POST",
+      body: JSON.stringify(body),
+      signal,
+      cache: "no-store",
+    }),
   latestCalibration: (name: string, signal?: AbortSignal) =>
     req<ScenarioLatestCalibration>(`/bench/scenarios/${encodeURIComponent(name)}/calibration`, {
       signal,

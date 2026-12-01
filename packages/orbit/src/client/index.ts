@@ -92,6 +92,8 @@ import {
   type ScenarioCalibrationRequest,
   ScenarioCreated,
   type ScenarioCreateRequest,
+  ScenarioInspection,
+  type ScenarioInspectRequest,
   ScenarioLatestCalibration,
   ScenarioPreview,
   type ScenarioPreviewRequest,
@@ -180,6 +182,8 @@ export class OrbitClient {
     this.call(ScenarioPreview, "/bench/scenarios/preview", { method: "POST", body });
   scenarioCreate = (body: ScenarioCreateRequest) =>
     this.call(ScenarioCreated, "/bench/scenarios", { method: "POST", body });
+  scenarioInspect = (body: ScenarioInspectRequest) =>
+    this.call(ScenarioInspection, "/bench/scenarios/inspect", { method: "POST", body });
   scenarioCalibrate = (name: string, body: ScenarioCalibrationRequest = {}) =>
     this.call(BenchJob, `/bench/scenarios/${enc(name)}/calibrate`, { method: "POST", body });
   scenarioCalibration = (job: string) =>

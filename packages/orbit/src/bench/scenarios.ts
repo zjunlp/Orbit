@@ -1,13 +1,21 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
 import { lstat, mkdir, mkdtemp, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { OrbitPaths } from "../config/paths.ts";
-import type {
-  BenchJobDetail,
-  BenchJobSubmissionInput,
+import {
+  type BenchJobDetail,
+  type BenchJobSubmissionInput,
   BenchmarkInput,
-  CalibrationCheck,
+  type CalibrationCheck,
 } from "../contracts/bench.ts";
 import { ProfileName } from "../contracts/common.ts";
 import type { Run } from "../contracts/runs.ts";
@@ -17,6 +25,8 @@ import {
   type ScenarioCreated,
   ScenarioCreateRequest,
   ScenarioDraft,
+  type ScenarioInspection,
+  ScenarioInspectRequest,
   type ScenarioLatestCalibration,
   type ScenarioPreview,
   ScenarioPreviewRequest,
@@ -47,14 +57,65 @@ export function previewScenario(value: unknown): ScenarioPreview {
   };
 }
 
-export function readScenario(benchmark: { path: string; config: Record<string, string> }) {
+function sameScenarioFile(a: ReturnType<typeof fstatSync>, b: ReturnType<typeof fstatSync>) {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mode === b.mode &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs &&
+    a.nlink === b.nlink
+  );
+}
+
+function readScenarioFile(file: string, maxBytes: number, rejectLinks = false): Buffer {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  try {
+    const before = fstatSync(fd);
+    if (!before.isFile() || before.size > maxBytes || (rejectLinks && before.nlink !== 1))
+      throw new Error(
+        `${basename(file)} must be a regular file of at most ${maxBytes} bytes${rejectLinks ? " without links" : ""}`,
+      );
+    if (realpathSync(`/proc/self/fd/${fd}`) !== file)
+      throw new Error(`${basename(file)} changed location while opening`);
+    const buffer = Buffer.alloc(before.size + 1);
+    let used = 0;
+    while (used < buffer.length) {
+      const count = readSync(fd, buffer, used, buffer.length - used, used);
+      if (!count) break;
+      used += count;
+    }
+    if (
+      used !== before.size ||
+      !sameScenarioFile(before, fstatSync(fd)) ||
+      !sameScenarioFile(before, lstatSync(file)) ||
+      realpathSync(`/proc/self/fd/${fd}`) !== file
+    )
+      throw new Error(`${basename(file)} changed while reading`);
+    return buffer.subarray(0, used);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function readScenario(
+  benchmark: { path: string; config: Record<string, string> },
+  options: { rejectLinks?: boolean } = {},
+) {
   if (Object.keys(benchmark.config).some((key) => key !== "digest"))
     throw new Error("scenario adapter accepts only its frozen digest");
-  const file = join(benchmark.path, SCENARIO_FILE);
-  const stat = lstatSync(file);
-  if (!stat.isFile() || stat.size > 4 * 1024 * 1024)
-    throw new Error("scenario.json must be a regular file of at most 4 MiB");
-  const draft = ScenarioDraft.parse(JSON.parse(readFileSync(file, "utf8")));
+  const directory = realpathSync(benchmark.path);
+  if (options.rejectLinks && directory !== resolve(benchmark.path))
+    throw new Error("Scenario directory changed to a symlink while inspecting");
+  const file = join(directory, SCENARIO_FILE);
+  const draft = ScenarioDraft.parse(
+    JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(
+        readScenarioFile(file, 4 * 1024 * 1024, options.rejectLinks),
+      ),
+    ),
+  );
   const digest = scenarioDigest(draft);
   if (benchmark.config.digest !== digest)
     throw new Error(
@@ -62,15 +123,89 @@ export function readScenario(benchmark: { path: string; config: Record<string, s
     );
   if (!/^sha256:[a-f0-9]{64}$/.test(draft.image))
     throw new Error("Scenario runtime must be pinned to a local immutable Docker image ID");
-  const runtimePath = join(benchmark.path, "runtime.py");
-  const runtimeStat = lstatSync(runtimePath);
-  if (
-    !runtimeStat.isFile() ||
-    runtimeStat.size > 65536 ||
-    createHash("sha256").update(readFileSync(runtimePath)).digest("hex") !== SCENARIO_RUNTIME_DIGEST
-  )
+  const runtimePath = join(directory, "runtime.py");
+  const runtime = readScenarioFile(runtimePath, 65536, options.rejectLinks);
+  if (createHash("sha256").update(runtime).digest("hex") !== SCENARIO_RUNTIME_DIGEST)
     throw new Error("Scenario grader is not the trusted runtime for this Orbit version");
+  if (options.rejectLinks && realpathSync(benchmark.path) !== directory)
+    throw new Error("Scenario directory changed while inspecting");
   return { draft, digest, runtimePath };
+}
+
+function scenarioCommands(name: string, directory: string, digest: string): string[] {
+  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  return [
+    `orbit bench add-file ${quote(join(directory, "benchmark.json"))} --create-only`,
+    `orbit bench scenario calibrate ${quote(name)} --expected-digest ${digest}`,
+    `orbit bench run ${quote(name)} -m mine=codex,auth=<profile>`,
+  ];
+}
+
+export function inspectScenario(
+  paths: Pick<OrbitPaths, "home" | "data">,
+  value: unknown,
+): ScenarioInspection {
+  const request = ScenarioInspectRequest.parse(value);
+  try {
+    if (!isAbsolute(request.directory) || request.directory.includes("\0"))
+      throw new Error("Choose an existing absolute scenario directory on the daemon machine");
+    const directory = resolve(request.directory);
+    let ancestor = directory;
+    while (true) {
+      const stat = lstatSync(ancestor);
+      if (stat.isSymbolicLink() || !stat.isDirectory())
+        throw new Error(
+          "Scenario directory and its ancestors must be real directories without symlinks",
+        );
+      if (dirname(ancestor) === ancestor) break;
+      ancestor = dirname(ancestor);
+    }
+    if (realpathSync(directory) !== directory)
+      throw new Error("Scenario directory changed while opening");
+    for (const root of [paths.home, paths.data]) {
+      const actual = (() => {
+        try {
+          return realpathSync(root);
+        } catch {
+          return resolve(root);
+        }
+      })();
+      if (directory === actual || directory.startsWith(actual + sep))
+        throw new Error("Scenario source packages must be outside Orbit home and data directories");
+    }
+    const definition = BenchmarkInput.strict().parse(
+      JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(
+          readScenarioFile(join(directory, "benchmark.json"), 65536, true),
+        ),
+      ),
+    );
+    if (definition.adapter !== "scenario")
+      throw new Error(
+        "Only declarative scenario packages can be inspected; no adapter is executed",
+      );
+    if (definition.path !== directory)
+      throw new Error("benchmark.json path does not match the inspected directory");
+    if (Object.keys(definition.env).length || definition.passEnv.length || definition.resources)
+      throw new Error(
+        "Scenario packages must not supply environment, secret names or external resource overrides",
+      );
+    const { draft, digest } = readScenario(definition, { rejectLinks: true });
+    return {
+      scenario: {
+        name: definition.name,
+        directory,
+        digest,
+        image: draft.image,
+        files: [SCENARIO_FILE, "runtime.py", "benchmark.json"],
+        definition,
+        nextSteps: scenarioCommands(definition.name, directory, digest),
+      },
+      preview: previewScenario({ draft }),
+    };
+  } catch (error) {
+    throw new UserError(`Cannot inspect this scenario package: ${(error as Error).message}`);
+  }
 }
 
 export function registeredScenarioDraft(
@@ -152,12 +287,7 @@ export async function createScenario(
     env: {},
     passEnv: [],
   } satisfies BenchmarkInput;
-  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-  const nextSteps = [
-    `orbit bench add-file ${quote(join(directory, "benchmark.json"))} --create-only`,
-    `orbit bench scenario calibrate ${quote(request.name)} --expected-digest ${digest}`,
-    `orbit bench run ${quote(request.name)} -m mine=codex,auth=<profile>`,
-  ];
+  const nextSteps = scenarioCommands(request.name, directory, digest);
   const files: Record<string, string> = {
     [SCENARIO_FILE]: `${JSON.stringify(draft)}\n`,
     "runtime.py": SCENARIO_RUNTIME,

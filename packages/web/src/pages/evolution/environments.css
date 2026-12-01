@@ -508,3 +508,21 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.warm-creation-details > summary {
+  cursor: pointer;
+  display: list-item;
+  list-style-position: inside;
+  overflow-wrap: anywhere;
+}
+.warm-creation-details > summary[aria-disabled="true"] {
+  cursor: default;
+  list-style: none;
+}
+.warm-creation-details > summary small {
+  margin-left: 12px;
+  color: var(--text-3);
+  font-weight: 400;
+}
+.warm-creation-details:not([open]) > summary {
+  border-bottom: 0;
+}
