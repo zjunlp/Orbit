@@ -119,7 +119,7 @@ export function shortId(id: string): string {
 /** Shell-quote argv for copyable commands. */
 export function shellQuote(args: string[]): string {
   return args
-    .map((a) => (/^[\w@%+=:,./{}-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`))
+    .map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`))
     .join(" ");
 }
 

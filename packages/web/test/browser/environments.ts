@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Run } from "@zjunlp/orbit/contracts";
+import { Run, type WarmStepInput } from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { conversationRun } from "../fixtures/conversation.ts";
@@ -78,6 +78,12 @@ const errors: string[] = [];
 const unexpected: string[] = [];
 const checks: string[] = [];
 let failStatus = false;
+const submittedCommands: WarmStepInput[] = [];
+let rejectCommand = true;
+let releaseCommand: () => void = () => undefined;
+const commandHeld = new Promise<void>((resolve) => {
+  releaseCommand = resolve;
+});
 let releaseCapture: () => void = () => undefined;
 let sawCapture: () => void = () => undefined;
 const captureSeen = new Promise<void>((resolve) => {
@@ -108,6 +114,22 @@ await page.route("**/api/v1/**", async (route) => {
     if (failStatus) {
       await route.fulfill({ status: 503, json: { error: "Synthetic temporary status failure" } });
       return;
+    }
+    body = selected;
+  } else if (
+    path === `/api/v1/runs/${selected.id}/warm/steps` &&
+    route.request().method() === "POST"
+  ) {
+    const input = route.request().postDataJSON() as WarmStepInput;
+    submittedCommands.push(input);
+    assert(!("previous" in input), "Restorable browser drafts must not enter the command request");
+    if (rejectCommand) {
+      await commandHeld;
+      rejectCommand = false;
+      return route.fulfill({
+        status: 503,
+        json: { error: "Synthetic command response unavailable" },
+      });
     }
     body = selected;
   } else if (path === `/api/v1/runs/${selected.id}/warm/steps/initial/export-bundle`) {
@@ -266,12 +288,19 @@ try {
   await page.getByText("Save candidate bundle", { exact: true }).click();
   await page.getByRole("region", { name: "Saved candidate bundle", exact: true }).waitFor();
   await page.getByText("/synthetic/candidate-one/bundle", { exact: true }).waitFor();
-  assert.equal(
-    await page
-      .getByRole("link", { name: "Open evaluation setup", exact: true })
-      .getAttribute("href"),
-    "/bench/new",
-  );
+  const candidateHref = await page
+    .getByRole("link", { name: "Open evaluation setup", exact: true })
+    .getAttribute("href");
+  assert(candidateHref);
+  const candidateUrl = new URL(candidateHref, page.url());
+  assert.equal(candidateUrl.pathname, "/bench/new");
+  assert.deepEqual(Object.fromEntries(candidateUrl.searchParams), {
+    candidateBundle: "/synthetic/candidate-one/bundle",
+    candidateDigest: "c".repeat(64),
+    candidateRun: selected.id,
+    candidateStep: "initial",
+    candidateCapturedAt: "2026-12-01T00:00:00.000Z",
+  });
   await page.reload();
   await page.getByText("Save candidate bundle", { exact: true }).click();
   await page.getByRole("region", { name: "Saved candidate bundle", exact: true }).waitFor();
@@ -309,6 +338,186 @@ try {
     await page.screenshot({ path: join(output, `candidate-mobile-${theme}.png`), fullPage: true });
   }
   checks.push("Desktop and 390px mobile layouts remain usable in both light and dark themes");
+
+  selected.state = "running";
+  selected.cleanup = "pending";
+  selected.containerId = `synthetic-container-${selected.id}`;
+  selected.lease.state = "active";
+  selected.warm.closing = false;
+  const baseStep = selected.warm.steps[0];
+  assert(baseStep);
+  const script = 'printf "candidate\\n"\nprintf "%s" "$ORBIT_OUTPUT"';
+  selected.warm.steps.push(
+    {
+      ...baseStep,
+      requestId: "cli-history",
+      index: 1,
+      name: "CLI candidate ".repeat(14),
+      command: ["python3", "-c", "print('{one,two}')"],
+      resetWorkspace: true,
+      timeoutMin: 0.02,
+      state: "failed",
+      exitCode: 124,
+      reason: "step timeout",
+      output: "warm/0001",
+    },
+    {
+      ...baseStep,
+      requestId: "web-history",
+      index: 2,
+      name: "Web candidate",
+      command: ["/bin/sh", "-c", script],
+      timeoutMin: 0.15,
+      state: "cancelled",
+      exitCode: 130,
+      output: "warm/0002",
+    },
+  );
+  await page.reload();
+  await command.fill("echo unsent candidate");
+  await page.getByLabel("Label", { exact: true }).fill("Unsubmitted candidate");
+  const storedDraft = () =>
+    page.evaluate(
+      (id) => JSON.parse(sessionStorage.getItem(`orbit:warm:command:${id}`) ?? "null"),
+      selected.id,
+    );
+  const original = await storedDraft();
+  await page.getByText("Use a previous command", { exact: true }).click();
+  const history = page.getByLabel("Previous command", { exact: true });
+  const load = page.getByRole("button", { name: "Load into editor", exact: true });
+  const restore = page.getByRole("button", { name: "Restore previous draft", exact: true });
+  const runCommand = page.getByRole("button", {
+    name: "Run command in this container",
+    exact: true,
+  });
+  await history.selectOption("cli-history");
+  assert.equal(
+    await command.inputValue(),
+    original.command,
+    "Selection alone preserves the editor",
+  );
+  await load.click();
+  assert.match(await command.inputValue(), /^exec python3 -c /);
+  assert.equal(await page.getByLabel("Command timeout (minutes)").inputValue(), "0.02");
+  assert(await page.getByRole("checkbox", { name: /Restore \/workspace/ }).isChecked());
+  assert(await runCommand.isEnabled());
+  assert(await command.evaluate((element) => element === document.activeElement));
+  assert.equal(submittedCommands.length, 0);
+  const loaded = await storedDraft();
+  assert.deepEqual(loaded.previous, original);
+  assert.notEqual(loaded.requestId, "cli-history");
+  assert.notEqual(loaded.requestId, original.requestId);
+  await page.reload();
+  await restore.click();
+  assert.deepEqual(
+    await storedDraft(),
+    original,
+    "Refresh retains the exact earlier draft and retry identity",
+  );
+  await page.getByText("Use a previous command", { exact: true }).click();
+  await history.selectOption("web-history");
+  await load.click();
+  assert.equal(
+    await command.inputValue(),
+    script,
+    "Web shell wrappers open as editable script text",
+  );
+  assert.equal(await page.getByLabel("Command timeout (minutes)").inputValue(), "0.15");
+  assert(!(await page.getByRole("checkbox", { name: /Restore \/workspace/ }).isChecked()));
+  assert.equal(submittedCommands.length, 0);
+  checks.push(
+    "History selection and loading never submit; CLI timeout/reset settings and Web script text survive editing, with a refresh-safe original draft and new request identity",
+  );
+
+  for (const width of [320, 390, 900]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((value) => {
+        document.documentElement.dataset.theme = value;
+      }, theme);
+      await history.selectOption("cli-history");
+      await load.click();
+      await page.locator(".warm-command-history").scrollIntoViewIfNeeded();
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      for (const selector of [".warm-command-source", ".warm-command-restore"])
+        assert(
+          await page
+            .locator(selector)
+            .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+        );
+      await page.screenshot({
+        path: join(output, `command-reuse-${width}-${theme}.png`),
+        fullPage: true,
+      });
+      await restore.click();
+    }
+  }
+  checks.push(
+    "Long history labels, load/restore controls and the editor fit 320/390/900px light and dark layouts",
+  );
+
+  await history.selectOption("web-history");
+  await load.click();
+  const timeout = page.getByLabel("Command timeout (minutes)");
+  await timeout.fill("0");
+  assert(await runCommand.isDisabled());
+  await timeout.fill("60.5");
+  assert(await runCommand.isDisabled());
+  await timeout.fill("0.15");
+  assert(await runCommand.isEnabled());
+  const retryDraft = await storedDraft();
+  await runCommand.click();
+  await page.getByRole("button", { name: "Submitting…", exact: true }).waitFor();
+  assert(await load.isDisabled());
+  assert(await restore.isDisabled());
+  releaseCommand();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "Synthetic command response unavailable" })
+    .waitFor();
+  assert.equal((await storedDraft()).requestId, retryDraft.requestId);
+  assert(await restore.isEnabled());
+  await runCommand.click();
+  await page.waitForFunction(() => document.querySelector(".warm-command-restore") === null);
+  assert.equal(submittedCommands.length, 2);
+  assert.deepEqual(
+    submittedCommands[0],
+    submittedCommands[1],
+    "Retry preserves the same complete command request",
+  );
+  assert.deepEqual(submittedCommands[0]?.command, ["/bin/sh", "-c", script]);
+  assert.equal(submittedCommands[0]?.timeoutMin, 0.15);
+  assert(!(await storedDraft()).previous);
+  assert.notEqual((await storedDraft()).requestId, retryDraft.requestId);
+  checks.push(
+    "A busy submission locks history replacement; a failed response retains the draft and request ID; accepted retry clears the backup without sending it to the daemon",
+  );
+
+  await page.addInitScript(() => {
+    const get = Storage.prototype.getItem,
+      set = Storage.prototype.setItem;
+    Storage.prototype.getItem = function (key) {
+      if (key.startsWith("orbit:warm:command:"))
+        throw new DOMException("Synthetic blocked storage", "SecurityError");
+      return get.call(this, key);
+    };
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith("orbit:warm:command:"))
+        throw new DOMException("Synthetic blocked storage", "SecurityError");
+      return set.call(this, key, value);
+    };
+  });
+  await page.reload();
+  await command.fill("echo in-memory draft");
+  await page.getByText("Use a previous command", { exact: true }).click();
+  await load.click();
+  await restore.click();
+  assert.equal(await command.inputValue(), "echo in-memory draft");
+  assert.equal(submittedCommands.length, 2);
+  checks.push(
+    "Unavailable browser storage still permits loading and restoring a draft in memory without executing it",
+  );
+
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(
@@ -324,6 +533,7 @@ try {
   console.error(`Environment fixture browser check failed: ${output}`);
   throw error;
 } finally {
+  releaseCommand();
   await context.close();
   await browser.close();
   await server.close();

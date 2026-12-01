@@ -578,7 +578,7 @@ function NumberField({
   value: number;
   min: number;
   max: number;
-  step?: number;
+  step?: number | "any";
   onChange: (value: number) => void;
 }) {
   return (
@@ -743,6 +743,7 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
       {alive && (
         <CommandForm
           id={id}
+          steps={run.warm?.steps ?? []}
           enabled={ready && !runningStep && !stepLimitReached}
           onSubmitted={refresh}
           busyReason={
@@ -792,12 +793,30 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
   );
 }
 
-interface CommandDraft {
+interface CommandFields {
   name: string;
   command: string;
   resetWorkspace: boolean;
   timeoutMin: number;
   requestId: string;
+}
+
+type CommandDraft = CommandFields & { previous?: CommandFields };
+
+export function warmCommandDraft(step: WarmStep, current: CommandDraft): CommandDraft {
+  const { previous: _previous, ...previous } = current;
+  const command =
+    step.command.length === 3 && step.command[0] === "/bin/sh" && step.command[1] === "-c"
+      ? (step.command[2] as string)
+      : `exec ${shellQuote(step.command)}`;
+  return {
+    name: step.name ?? "",
+    command,
+    resetWorkspace: step.resetWorkspace,
+    timeoutMin: step.timeoutMin,
+    requestId: crypto.randomUUID(),
+    previous,
+  };
 }
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem">;
@@ -812,7 +831,8 @@ export function persistWarmCompletion(
     const target = storage ?? sessionStorage;
     const saved = JSON.parse(target.getItem(key) ?? "null") as CommandDraft | null;
     if (saved?.requestId !== requestId) return false;
-    target.setItem(key, JSON.stringify({ ...saved, requestId: nextRequestId }));
+    const { previous: _previous, ...fields } = saved;
+    target.setItem(key, JSON.stringify({ ...fields, requestId: nextRequestId }));
     return true;
   } catch {
     return false;
@@ -845,6 +865,7 @@ export function currentWarmDraft(
 
 function CommandForm({
   id,
+  steps,
   enabled,
   onSubmitted,
   busyReason,
@@ -853,9 +874,10 @@ function CommandForm({
   enabled: boolean;
   onSubmitted: () => void;
   busyReason: string;
+  steps: WarmStep[];
 }) {
   const storageKey = `orbit:warm:command:${id}`;
-  const [draft, setDraft] = useDraft(storageKey, {
+  const [draft, setDraft] = useDraft<CommandDraft>(storageKey, {
     name: "",
     command: "",
     resetWorkspace: false,
@@ -865,29 +887,36 @@ function CommandForm({
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  const [source, setSource] = useState<string | null>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const history = steps.filter((step) => ["succeeded", "failed", "cancelled"].includes(step.state));
+  const selected = history.find((step) => step.requestId === source) ?? history.at(-1);
+  const invalidTimeout =
+    !Number.isFinite(draft.timeoutMin) || draft.timeoutMin <= 0 || draft.timeoutMin > 60;
   return (
     <form
       className="card warm-form"
       onSubmit={async (event) => {
         event.preventDefault();
-        if (!enabled || submitting.current) return;
+        if (!enabled || submitting.current || invalidTimeout || !draft.command.trim()) return;
         submitting.current = true;
         setBusy(true);
         setError(null);
         try {
           const submitted = currentWarmDraft(storageKey, draft);
+          const { previous: _previous, ...fields } = submitted;
           await api.warmStep(id, {
-            ...submitted,
+            ...fields,
             name: submitted.name.trim() || undefined,
             command: ["/bin/sh", "-c", submitted.command],
           });
           const nextRequestId = crypto.randomUUID();
           persistWarmCompletion(storageKey, submitted.requestId, nextRequestId);
-          setDraft((current) =>
-            current.requestId === draft.requestId
-              ? { ...current, requestId: nextRequestId }
-              : current,
-          );
+          setDraft((current) => {
+            if (current.requestId !== draft.requestId) return current;
+            const { previous: _previous, ...fields } = current;
+            return { ...fields, requestId: nextRequestId };
+          });
           onSubmitted();
         } catch (cause) {
           setError((cause as Error).message);
@@ -903,6 +932,60 @@ function CommandForm({
         disabled={busy}
         style={{ gap: 12, border: 0, margin: 0, minWidth: 0 }}
       >
+        {selected && (
+          <details className="warm-command-history">
+            <summary>Use a previous command</summary>
+            <div className="warm-command-source">
+              <label className="preparation-field">
+                Previous command
+                <select
+                  className="input"
+                  aria-label="Previous command"
+                  value={selected.requestId}
+                  onChange={(event) => setSource(event.target.value)}
+                >
+                  {history.toReversed().map((step) => (
+                    <option key={step.requestId} value={step.requestId}>
+                      {step.index + 1}. {step.name ?? step.requestId} · {step.state}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => {
+                  setDraft(warmCommandDraft(selected, currentWarmDraft(storageKey, draft)));
+                  setError(null);
+                  editor.current?.focus();
+                }}
+              >
+                Load into editor
+              </button>
+            </div>
+            <p className="muted">
+              Copies the command, label, timeout and workspace reset choice into a new request.
+              Loading does not execute it.
+            </p>
+          </details>
+        )}
+        {draft.previous && (
+          <div className="warm-command-restore" role="status">
+            <p className="muted">Review the loaded command and its settings before running.</p>
+            <button
+              className="btn sm"
+              type="button"
+              onClick={() => {
+                if (!draft.previous) return;
+                setDraft(draft.previous);
+                setError(null);
+                editor.current?.focus();
+              }}
+            >
+              Restore previous draft
+            </button>
+          </div>
+        )}
         <div className="grid-2">
           <label className="preparation-field">
             Label
@@ -919,8 +1002,9 @@ function CommandForm({
           <NumberField
             label="Command timeout (minutes)"
             value={draft.timeoutMin}
-            min={0.1}
+            min={0}
             max={60}
+            step="any"
             onChange={(timeoutMin) =>
               setDraft({ ...draft, timeoutMin, requestId: crypto.randomUUID() })
             }
@@ -932,6 +1016,7 @@ function CommandForm({
             className="input"
             required
             aria-label="Command"
+            ref={editor}
             rows={4}
             spellCheck={false}
             value={draft.command}
@@ -959,6 +1044,9 @@ function CommandForm({
           Each step has a separate log and $ORBIT_OUTPUT directory. Unchecked reset continues the
           previous workspace.
         </p>
+        {invalidTimeout && (
+          <p className="callout">Timeout must be greater than 0 and at most 60 minutes.</p>
+        )}
         {busyReason && <p className="muted">{busyReason}</p>}
         {error && (
           <div className="callout" role="alert">
@@ -969,7 +1057,7 @@ function CommandForm({
         <button
           type="submit"
           className="btn primary"
-          disabled={!enabled || busy || !draft.command.trim()}
+          disabled={!enabled || busy || invalidTimeout || !draft.command.trim()}
         >
           {busy ? "Submitting…" : "Run command in this container"}
         </button>

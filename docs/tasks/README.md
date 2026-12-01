@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-warm-command-reuse.md) Reuse historical warm commands with editable settings and restorable drafts
+
 - [20261202](20261202-service-gpu-ownership.md) Attribute service/benchmark child GPU memory to the parent Run
 
 - [20261202](20261202-measured-cpu-admission.md) Attribute CPU capacity to recent Run measurements and expose idle/unknown usage

@@ -31,6 +31,25 @@ active reservations and released leases are displayed separately from execution 
 temporary status error retains the command draft and last known details; retry the status before
 submitting another command or capturing a candidate.
 
+## Edit a previous command
+
+In **Next iteration or candidate**, open **Use a previous command** and choose a completed,
+failed or cancelled step. **Load into editor** copies its command, label, timeout and workspace
+reset choice. Web shell commands reopen as editable script text; other argument arrays are
+quoted for the shell, including empty arguments and literal braces. Short CLI timeouts are
+preserved, with any positive value up to 60 minutes accepted by the editor.
+
+Loading creates a fresh request identity without executing anything. Review the command and
+settings, then choose **Run command in this container**. While a submission is pending, loading
+and restoration are disabled. Retrying a failed response keeps that same request identity.
+
+**Restore previous draft** restores the fields and request identity from immediately before the
+last load. The editor retains one prior draft until the new request is accepted. Both drafts are
+scoped to this environment and survive navigation or refresh in the same browser tab when storage
+is available; without storage, restoration remains available on the current page. Loading another
+history entry replaces this one-level backup. The backup is local to the browser and is not sent
+to the daemon.
+
 ## Recover an interrupted creation
 
 Web assigns a request UUID before creating the environment. Keep the recovery link if its response

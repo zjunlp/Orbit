@@ -415,6 +415,9 @@ Web 默认显示末尾，可翻到开头/前后窗口并暂停跟随；CLI logs 
 CLI `orbit warm create/show/step/logs/close/cancel-step/export-bundle/exports/recover-bundle` 与 `/runs/:id/warm` API 共用 RunService。
 `RunFilter.warm` 是可选公共筛选：`GET /runs?warm=true|false` 在分页前筛选，CLI `ps --warm` 与 Web 共用它。
 Web Evolution → Environments 提供创建、串行命令、工作区复位、日志、资源占用与关闭入口；Run 与 Resources 可直接跳转。
+Web 的命令编辑器可载入同环境已完成、失败或取消的历史命令，保留参数、期限和复位选项；加载只创建新的草稿请求身份，
+仍需显式提交。原草稿与其幂等键以单层备份随环境草稿保存，接受请求后清除；备份不进入 API 请求，存储不可用时仅在当前页恢复。
+Web 创建的 `/bin/sh -c` 命令恢复为脚本文本，其他 argv 使用 shell 引用保持空参数、引号与字面量花括号。
 创建成功只在原表单与选择上下文仍有效时自动打开；切换流程后的完成结果通过 Evolution 内可关闭的瞬时链接呈现，
 不覆盖新选择或草稿。隐藏表单不取消已请求创建；页面提示不是持久化回执，实际环境仍以 Run 记录为准。
 warm 可启动多个独立 Agent 主会话，目前轨迹只选择最新主会话，不代表全部调用；warm 的 Run.tokens 保持 null，
