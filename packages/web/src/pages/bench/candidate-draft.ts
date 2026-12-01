@@ -87,14 +87,15 @@ export interface CandidateEvaluationDraft {
   folder: string;
   options: string;
 }
-const draftKey = (candidate: EvaluationCandidate) =>
-  `orbit.candidate-evaluation.v1:${candidateIdentity(candidate)}`;
+const draftKey = (candidate: EvaluationCandidate, context = "") =>
+  `orbit.candidate-evaluation.v1:${candidateIdentity(candidate)}${context ? `:${context}` : ""}`;
 export function restoreCandidateEvaluation(
   candidate: EvaluationCandidate,
   storage?: Pick<Storage, "getItem">,
+  context = "",
 ): CandidateEvaluationDraft | undefined {
   try {
-    const raw = (storage ?? sessionStorage).getItem(draftKey(candidate));
+    const raw = (storage ?? sessionStorage).getItem(draftKey(candidate, context));
     if (!raw) return;
     const value = JSON.parse(raw) as CandidateEvaluationDraft;
     if (
@@ -136,9 +137,10 @@ export function persistCandidateEvaluation(
   candidate: EvaluationCandidate,
   draft: CandidateEvaluationDraft,
   storage?: Pick<Storage, "setItem">,
+  context = "",
 ): boolean {
   try {
-    (storage ?? sessionStorage).setItem(draftKey(candidate), JSON.stringify(draft));
+    (storage ?? sessionStorage).setItem(draftKey(candidate, context), JSON.stringify(draft));
     return true;
   } catch {
     return false;

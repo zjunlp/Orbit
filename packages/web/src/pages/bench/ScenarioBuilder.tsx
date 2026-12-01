@@ -13,6 +13,7 @@ import { scenariosApi } from "../../lib/scenarios.ts";
 import { useAsync } from "../../lib/use.ts";
 import { ScenarioRequestRecovery, useCalibrationRequest } from "./ScenarioRequestRecovery.tsx";
 import { calibrationMatches } from "./scenario-calibration-draft.ts";
+import { scenarioEvaluationHref } from "./scenario-evaluation-context.ts";
 import "./scenarios.css";
 
 const STORAGE = "orbit.scenario-builder.v1";
@@ -853,7 +854,7 @@ export function ScenarioBuilder() {
           </p>
           <Link
             className={passed ? "btn primary" : "btn"}
-            href={`/bench/new?benchmark=${encodeURIComponent(created.name)}`}
+            href={scenarioEvaluationHref({ benchmark: created.name, digest: created.digest })}
           >
             Configure evaluation
           </Link>

@@ -113,6 +113,23 @@ it("handles unavailable storage and rejects restored non-CLI methods", () => {
     }),
   ).toBeUndefined();
 });
+it("does not reuse an unrestricted or different-scenario candidate draft for a pinned version", () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+  };
+  const first = JSON.stringify(["scenario", "a".repeat(64)]);
+  const second = JSON.stringify(["scenario", "b".repeat(64)]);
+  persistCandidateEvaluation(candidate, draft, storage);
+  expect(restoreCandidateEvaluation(candidate, storage, first)).toBeUndefined();
+  persistCandidateEvaluation(candidate, { ...draft, name: "Pinned evaluation" }, storage, first);
+  expect(restoreCandidateEvaluation(candidate, storage, first)?.name).toBe("Pinned evaluation");
+  expect(restoreCandidateEvaluation(candidate, storage, second)).toBeUndefined();
+  expect(restoreCandidateEvaluation(candidate, storage)?.name).toBe(draft.name);
+});
 it("requires a frozen partition for the chosen benchmark", () => {
   const input = {
     frozen: { partition: "gate", manifest: { benchmark: { registration: "scenario" } } },

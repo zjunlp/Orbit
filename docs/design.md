@@ -2020,6 +2020,11 @@ CLI `bench scenario preview/create/draft/calibrate/status` 与 Web Evolution →
 状态响应的 `digest` 取自 Job 冻结登记快照；旧记录缺少合法摘要时为 null，Web 不将其显示为当前版本通过。
 Web 在 URL 保存校准请求 ID，冻结实际版本/sample；刷新只查询、重试复用原请求。已知 Job 消失不自动重提，
 迟到响应不切换其他场景；新的再次校准需显式发起新请求。CLI `calibrate --expected-digest --request-id` 使用同一契约。
+场景页的评测入口携带 `benchmark` 与 `scenarioDigest`；Web 将名称/摘要作为不可信但必须满足的用户选择，
+核对当前 registration 的 name/内置 scenario adapter/config.digest、可信任务能力中的 scenarioDigest，缺失或变化时阻止继续。
+普通场景评测也传既有 `expectedBenchmarkDigest`（注册及有效资源配置的 review digest，不是场景内容摘要），
+覆盖读取页面后登记变化的准入检查。候选与任务草稿作用域包含场景版本，复制上下文冲突需显式选择；
+退出场景约束必须使用普通设置入口。已有请求恢复仍优先使用原 payload/guards，不根据新 URL 或登记重新构造。
 新场景用于练习，改进须在独立冻结任务上衡量。Web 保留草稿，输入改变撤销旧预览，登记和校准显示当前版本及证据。
 登记请求在切页后完成会刷新当前登记列表，不覆盖新的草稿；按名称、目录与摘要核对登记身份，冲突不当作成功。
 [自建场景指南](guides/generated-scenarios.md)。

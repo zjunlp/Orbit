@@ -44,7 +44,7 @@ function deferred() {
   return { promise, resolve };
 }
 async function fixture() {
-  vi.spyOn(TrialMachine.prototype, "advanceAll").mockImplementation(() => {});
+  const advance = vi.spyOn(TrialMachine.prototype, "advanceAll").mockImplementation(() => {});
   const root = mkdtempSync(join(tmpdir(), "orbit-bench-submission-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const paths = orbitPaths({ ORBIT_HOME: join(root, "home") });
@@ -172,6 +172,7 @@ console.log(JSON.stringify({tasks:['one','two'].map(id=>({id,title:null,supporte
   return {
     root,
     paths,
+    advance,
     hold,
     calls,
     registry,
@@ -481,6 +482,136 @@ async function scenarioFixture() {
     });
   return { ...f, created, request, path, calibrate };
 }
+
+async function replaceScenario(f: Awaited<ReturnType<typeof scenarioFixture>>) {
+  const preview = previewScenario({
+    template: { kind: "data-processing", tasks: 2, rows: 5, seed: 2 },
+  });
+  const replacement = await createScenario(
+    f.paths,
+    {
+      name: f.created.name,
+      directory: join(f.root, "scenario-replacement"),
+      draft: preview.draft,
+      expectedDigest: preview.digest,
+    },
+    async () => `sha256:${"b".repeat(64)}`, // Explicit image-resolution fixture; no Docker is used.
+  );
+  await f.client.benchmarkPut(replacement.definition);
+  return replacement;
+}
+
+it("binds ordinary scenario evaluation to the reviewed benchmark digest before writing Jobs or Runs", async () => {
+  const f = await scenarioFixture();
+  const reviewed = await f.client.benchInfo(f.created.name);
+  expect(reviewed.capabilities?.conditions.scenarioDigest).toBe(f.created.digest);
+  expect(reviewed.benchmarkDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
+  expect(reviewed.benchmarkDigest).not.toBe(`sha256:${f.created.digest}`);
+  const submission: BenchJobSubmissionInput = {
+    requestId: randomUUID(),
+    benchmark: f.created.name,
+    methods: [{ name: "practice", agent: "empty" }],
+    expectedBenchmarkDigest: reviewed.benchmarkDigest,
+  };
+  for (const wrongKind of [f.created.digest, `sha256:${f.created.digest}`]) {
+    expect((await post(f.url, { ...submission, expectedBenchmarkDigest: wrongKind })).status).toBe(
+      400,
+    );
+    expect(f.store.listJobs()).toHaveLength(0);
+    expect(f.store.listRuns()).toHaveLength(0);
+  }
+  const replacement = await replaceScenario(f);
+  const current = await f.client.benchInfo(f.created.name);
+  expect(current.capabilities?.conditions.scenarioDigest).toBe(replacement.digest);
+  expect(current.benchmarkDigest).not.toBe(reviewed.benchmarkDigest);
+  const rejected = await post(f.url, submission);
+  expect(rejected.status).toBe(400);
+  expect(await rejected.json()).toMatchObject({
+    error: expect.stringMatching(/environment changed since review/),
+  });
+  expect(f.store.listJobs()).toHaveLength(0);
+  expect(f.store.openTrials()).toHaveLength(0);
+  expect(f.store.listRuns()).toHaveLength(0);
+  expect(await f.client.benchSubmission(submission.requestId as string)).toEqual({ job: null });
+  const accepted = await f.client.benchSubmit({
+    ...submission,
+    expectedBenchmarkDigest: current.benchmarkDigest,
+  });
+  expect(accepted.benchmarkSnapshot?.config.digest).toBe(replacement.digest);
+  expect(accepted.spec).not.toHaveProperty("expectedBenchmarkDigest");
+  expect(accepted.spec.options.scenarioControl).toBeUndefined();
+  expect(f.store.trials(accepted.id)).toHaveLength(2);
+  expect(f.store.listRuns()).toHaveLength(0);
+});
+
+it("keeps an accepted ordinary scenario snapshot through queueing, replacement and request recovery", async () => {
+  const f = await scenarioFixture();
+  const reviewed = await f.client.benchInfo(f.created.name);
+  const requestId = randomUUID();
+  const submission: BenchJobSubmissionInput = {
+    requestId,
+    benchmark: f.created.name,
+    methods: [{ name: "practice", agent: "empty" }],
+    expectedBenchmarkDigest: reviewed.benchmarkDigest,
+  };
+  const accepted = await f.client.benchSubmit(submission);
+  expect(accepted.benchmarkSnapshot).toEqual(reviewed.registration);
+  expect(f.store.trials(accepted.id).every((trial) => trial.state === "pending")).toBe(true);
+  const replacement = await replaceScenario(f);
+  expect(replacement.digest).not.toBe(f.created.digest);
+  expect((await f.client.benchSubmit(submission)).id).toBe(accepted.id);
+  expect((await post(f.url, { ...submission, requestId: randomUUID() })).status).toBe(400);
+  expect(f.store.listJobs()).toHaveLength(1);
+
+  // Real adapter staging and Run admission, with a stopped scheduler and explicit capacity fixture.
+  await f.runs.stop();
+  vi.spyOn(f.runs, "resources").mockResolvedValue({
+    node: f.runs.nodeName,
+    probedAt: new Date().toISOString(),
+    gpus: [],
+    gpuError: null,
+    devices: [],
+    cpu: { count: 4, load1: 0, busy: 0 },
+    memory: { totalGB: 8, availableGB: 8 },
+    disk: { path: f.root, totalGB: 20, freeGB: 20 },
+  });
+  f.advance.mockRestore();
+  f.bench.start();
+  await expect
+    .poll(() => f.store.trials(accepted.id).filter((trial) => trial.solveRunId).length)
+    .toBe(2);
+  const queued = f.store.listRuns();
+  expect(queued).toHaveLength(2);
+  for (const run of queued) {
+    expect(run).toMatchObject({ state: "queued", containerId: null, lease: null });
+    expect(run.spec.image).toBe(f.created.image);
+    const payload = run.spec.mounts.find(
+      (mount) => mount.target === "/scenario/private.json",
+    )?.source;
+    if (!payload) throw new Error("missing frozen scenario staging payload");
+    expect(JSON.parse(readFileSync(payload, "utf8")).scenarioDigest).toBe(f.created.digest);
+  }
+  expect(f.store.getJob(accepted.id)?.benchmarkSnapshot).toEqual(reviewed.registration);
+  await f.stop();
+  const restarted = await f.boot();
+  const recovered = await restarted.client.benchSubmit(submission);
+  expect(recovered.id).toBe(accepted.id);
+  expect(recovered.benchmarkSnapshot).toEqual(reviewed.registration);
+  expect((await restarted.client.benchSubmission(requestId)).job?.id).toBe(accepted.id);
+  expect(restarted.store.listJobs()).toHaveLength(1);
+  expect(restarted.store.listRuns()).toEqual(queued);
+  expect((await post(restarted.url, { ...submission, requestId: randomUUID() })).status).toBe(400);
+  expect(
+    (
+      await post(restarted.url, {
+        ...submission,
+        expectedBenchmarkDigest: `sha256:${"c".repeat(64)}`,
+      })
+    ).status,
+  ).toBe(409);
+  expect(restarted.store.listJobs()).toHaveLength(1);
+  expect(restarted.store.listRuns()).toEqual(queued);
+});
 
 it("rejects unreviewed scenario versions before admission and keeps legacy calibration requests compatible", async () => {
   const f = await scenarioFixture();

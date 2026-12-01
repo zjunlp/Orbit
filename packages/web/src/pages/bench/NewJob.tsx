@@ -59,6 +59,13 @@ import {
   withLineage,
 } from "./new-job.ts";
 import { SubmissionRecovery, useSubmissionFlow } from "./SubmissionRecovery.tsx";
+import {
+  type ScenarioEvaluationContext,
+  scenarioEvaluationHref,
+  scenarioEvaluationIdentity,
+  scenarioEvaluationIssue,
+  scenarioEvaluationQuery,
+} from "./scenario-evaluation-context.ts";
 import { submissionQuery } from "./submission-draft.ts";
 import { TaskFilePicker, TaskFileSummary } from "./TaskFilePicker.tsx";
 import {
@@ -86,6 +93,8 @@ export function NewBenchJob() {
   const request = submissionQuery(loc.query);
   const recovering = loc.query.has("requestId") || loc.query.has("requestJob");
   const submission = useSubmissionFlow();
+  const scenarioInput = scenarioEvaluationQuery(loc.query);
+  const scenario = scenarioInput.context;
   const candidateInput = candidateQuery(loc.query);
   const candidate = candidateInput.candidate;
   const from = loc.query.get("from") ?? "";
@@ -133,12 +142,26 @@ export function NewBenchJob() {
               progress={submission.progress}
               onRetry={submission.retry}
             />
+          ) : scenarioInput.error ? (
+            <Empty title="Scenario version cannot be identified">
+              <p role="alert">{scenarioInput.error}</p>
+              <Link className="btn" href={scenarioInput.ordinaryHref}>
+                Open ordinary setup
+              </Link>
+            </Empty>
           ) : candidateInput.error ? (
             <Empty title="Choose an evaluation draft">
               <p role="alert">{candidateInput.error}</p>
               <div className="row bench-wrap">
                 {candidate && (
-                  <Link className="btn primary" href={candidateHref(candidate)}>
+                  <Link
+                    className="btn primary"
+                    href={
+                      scenario
+                        ? scenarioEvaluationHref(scenario, candidateHref(candidate))
+                        : candidateHref(candidate)
+                    }
+                  >
                     Open candidate setup
                   </Link>
                 )}
@@ -165,6 +188,21 @@ export function NewBenchJob() {
             </Empty>
           ) : from && !loadedSource ? (
             <Loading what="Loading evaluation configuration" />
+          ) : scenario && loadedSource && loadedSource.spec.benchmark !== scenario.benchmark ? (
+            <Empty title="Choose the evaluation environment">
+              <p role="alert">
+                The copied evaluation uses {loadedSource.spec.benchmark}, while this scenario link
+                is fixed to {scenario.benchmark}. Choose which setup to open.
+              </p>
+              <div className="row bench-wrap">
+                <Link className="btn primary" href={scenarioEvaluationHref(scenario)}>
+                  Open scenario setup
+                </Link>
+                <Link className="btn" href={scenarioInput.ordinaryHref}>
+                  Open ordinary setup
+                </Link>
+              </div>
+            </Empty>
           ) : !benchmarks.data.length ? (
             <Empty title="No registered environments">
               <p>Prepare an environment and register its adapter first:</p>
@@ -174,8 +212,10 @@ export function NewBenchJob() {
             </Empty>
           ) : (
             <NewJobForm
-              key={JSON.stringify([from, preset, subset, derive, candidate])}
+              key={JSON.stringify([from, preset, subset, derive, candidate, scenario])}
               candidate={candidate}
+              scenario={scenario}
+              ordinaryHref={scenarioInput.ordinaryHref}
               onSubmit={submission.begin}
               derive={derive}
               benchmarks={benchmarks.data}
@@ -215,6 +255,8 @@ export function NewBenchJob() {
 
 function NewJobForm({
   candidate,
+  scenario,
+  ordinaryHref,
   onSubmit,
   benchmarks,
   source,
@@ -231,6 +273,8 @@ function NewJobForm({
   derive,
 }: {
   candidate?: EvaluationCandidate;
+  scenario?: ScenarioEvaluationContext;
+  ordinaryHref: string;
   onSubmit: (spec: BenchJobSubmissionInput, folder: string) => void;
   derive: { parent: string; method: string; informedBy: string[] };
   benchmarks: Benchmark[];
@@ -255,17 +299,21 @@ function NewJobForm({
       : undefined;
   const [stage, setStage] = useState(0);
   const candidateKey = candidate ? candidateIdentity(candidate) : "";
-  const [candidateDraft] = useState(() => candidate && restoreCandidateEvaluation(candidate));
+  const scenarioKey = scenarioEvaluationIdentity(scenario);
+  const [candidateDraft] = useState(
+    () => candidate && restoreCandidateEvaluation(candidate, undefined, scenarioKey),
+  );
   const [candidateDraftSaved, setCandidateDraftSaved] = useState(true);
-  const taskDraftKey = `orbit.evaluation-task-file.v1:${JSON.stringify([source?.id ?? "new", preset, subset, ...(candidate ? [candidateKey] : [])])}`;
+  const taskDraftKey = `orbit.evaluation-task-file.v1:${JSON.stringify([source?.id ?? "new", preset, subset, ...(candidate ? [candidateKey] : []), ...(scenarioKey ? [scenarioKey] : [])])}`;
   const [taskDraft] = useState(() => {
     const query =
       typeof window === "undefined"
         ? new URLSearchParams()
         : new URLSearchParams(window.location.search);
     const marker = query.get("tasksFile") === "required";
-    return restoreTaskFileDraft(taskDraftKey, {
+    const restored = restoreTaskFileDraft(taskDraftKey, {
       benchmark:
+        scenario?.benchmark ??
         candidateDraft?.benchmark ??
         source?.spec.benchmark ??
         (preset || query.get("tasksBenchmark") || ""),
@@ -280,6 +328,16 @@ function NewJobForm({
           : {}),
       },
     });
+    if (scenario && restored.benchmark !== scenario.benchmark)
+      return {
+        benchmark: scenario.benchmark,
+        selection: {
+          required: true,
+          error:
+            "The saved tasks belong to another environment. Choose tasks for this scenario version.",
+        },
+      };
+    return restored;
   });
   const [benchmark, setBenchmark] = useState(taskDraft.benchmark);
   const [chosen, setChosen] = useState<string[] | null>(subset ?? source?.spec.tasks ?? null);
@@ -361,23 +419,28 @@ function NewJobForm({
     const method = legacyDrafts[0];
     if (!candidate || !method) return;
     setCandidateDraftSaved(
-      persistCandidateEvaluation(candidate, {
-        benchmark,
-        name,
-        seeds,
-        timeout,
-        folder,
-        options,
-        method: {
-          name: method.name,
-          agent: method.agent,
-          auth: method.auth,
-          model: method.model,
-          effort: method.effort,
+      persistCandidateEvaluation(
+        candidate,
+        {
+          benchmark,
+          name,
+          seeds,
+          timeout,
+          folder,
+          options,
+          method: {
+            name: method.name,
+            agent: method.agent,
+            auth: method.auth,
+            model: method.model,
+            effort: method.effort,
+          },
         },
-      }),
+        undefined,
+        scenarioKey,
+      ),
     );
-  }, [candidate, benchmark, name, seeds, timeout, folder, options, legacyDrafts]);
+  }, [candidate, benchmark, name, seeds, timeout, folder, options, legacyDrafts, scenarioKey]);
   const info = useAsync(async () => {
     if (!benchmark) return null;
     const value = await api.benchInfo(benchmark);
@@ -401,6 +464,7 @@ function NewJobForm({
   const reviewedRegistration = current?.registration ?? registered;
   const tasks = current?.tasks ?? [];
   const capabilities = current?.capabilities;
+  const scenarioIssue = scenarioEvaluationIssue(scenario, benchmark, current);
   const planned = Boolean(capabilities?.embodied);
   const batch = capabilities?.embodied?.batch;
   const calibrationBudget = calibration?.budgetMin;
@@ -536,6 +600,7 @@ function NewJobForm({
       />
     );
   const selectBenchmark = (name: string) => {
+    if (scenario && name !== scenario.benchmark) return;
     planRead.current++;
     setReadingPlan(false);
     setBenchmark(name);
@@ -605,6 +670,7 @@ function NewJobForm({
       if (taskError) throw new Error(taskError);
       if (!registered || !current || info.loading || info.error)
         throw new Error("Load a registered environment before continuing.");
+      if (scenarioIssue) throw new Error(scenarioIssue);
       if (candidateEnvironmentError || candidateTaskError)
         throw new Error(
           candidateEnvironmentError || candidateTaskError || "Review the candidate setup.",
@@ -649,6 +715,7 @@ function NewJobForm({
       if (taskError) throw new Error(taskError);
       if (!registered || !current || info.loading || info.error)
         throw new Error("Reload the environment before starting.");
+      if (scenarioIssue) throw new Error(scenarioIssue);
       if (candidateEnvironmentError || candidateTaskError || candidateConfigurationError)
         throw new Error(
           candidateEnvironmentError ||
@@ -661,8 +728,8 @@ function NewJobForm({
       if (planned && !samplePlan) throw new Error("Choose a frozen sample plan.");
       if (planned && !reviewedPolicies)
         throw new Error("Review the selected policies before starting.");
-      const expectedBenchmarkDigest = planned ? current.benchmarkDigest : undefined;
-      if (planned && !expectedBenchmarkDigest)
+      const expectedBenchmarkDigest = planned || scenario ? current.benchmarkDigest : undefined;
+      if ((planned || scenario) && !expectedBenchmarkDigest)
         throw new Error(
           "Environment digest is unavailable. Refresh the environment before starting.",
         );
@@ -717,6 +784,31 @@ function NewJobForm({
 
   return (
     <>
+      {scenario && (
+        <section className="card bench-scenario-context" aria-label="Selected scenario version">
+          <div className="col" style={{ gap: 6 }}>
+            <strong>Scenario version · {scenario.benchmark}</strong>
+            <code>{scenario.digest}</code>
+            <p>
+              This setup keeps the scenario version selected in the builder. Opening ordinary setup
+              explicitly removes this version constraint.
+            </p>
+            {scenarioIssue && !info.loading && (
+              <p className="callout" role="alert">
+                {scenarioIssue}
+              </p>
+            )}
+          </div>
+          <div className="row bench-wrap">
+            <button className="btn sm" type="button" disabled={info.loading} onClick={info.reload}>
+              {info.loading ? "Checking scenario…" : "Recheck scenario version"}
+            </button>
+            <Link className="btn sm ghost" href={ordinaryHref}>
+              Open ordinary setup
+            </Link>
+          </div>
+        </section>
+      )}
       <nav className="bench-launch-steps" aria-label="Evaluation setup steps">
         {STEPS.map((label, i) => (
           <button
@@ -805,6 +897,7 @@ function NewJobForm({
                     className="input"
                     aria-label="Registered environment"
                     value={benchmark}
+                    disabled={Boolean(scenario)}
                     onChange={(e) => selectBenchmark(e.target.value)}
                   >
                     <option value="">Select an environment</option>
@@ -1486,6 +1579,7 @@ function NewJobForm({
                   !current ||
                   info.loading ||
                   Boolean(info.error) ||
+                  Boolean(scenarioIssue) ||
                   !registered ||
                   readingPlan ||
                   Boolean(taskSelectionError(taskSelection)) ||
@@ -1504,6 +1598,7 @@ function NewJobForm({
                 className="btn primary"
                 disabled={
                   submitting ||
+                  Boolean(scenarioIssue) ||
                   Boolean(taskSelectionError(taskSelection)) ||
                   Boolean(
                     candidateEnvironmentError || candidateTaskError || candidateConfigurationError,

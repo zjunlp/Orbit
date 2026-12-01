@@ -145,6 +145,16 @@ try {
   checks.push(
     "Registration completing after tab return refreshes the current page without a duplicate submission",
   );
+  const evaluationHref = await page
+    .getByRole("link", { name: "Configure evaluation", exact: true })
+    .getAttribute("href");
+  assert(evaluationHref);
+  const evaluationQuery = new URL(evaluationHref, page.url()).searchParams;
+  assert.equal(evaluationQuery.get("benchmark"), first.name);
+  assert.equal(evaluationQuery.get("scenarioDigest"), first.digest);
+  checks.push(
+    "Configure evaluation carries the registered scenario's exact name and content digest",
+  );
 
   held = null;
   await seed(makeScenario("same-name-conflict"));

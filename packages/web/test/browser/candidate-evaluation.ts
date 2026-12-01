@@ -14,6 +14,7 @@ import { chromium, type Page, type Route } from "playwright-core";
 import { createServer } from "vite";
 import { splitTasks } from "../../../orbit/src/bench/task-sets.ts";
 import { candidateHref, capturedCandidateHref } from "../../src/pages/bench/candidate-draft.ts";
+import { scenarioEvaluationHref } from "../../src/pages/bench/scenario-evaluation-context.ts";
 import { conversationRun } from "../fixtures/conversation.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-candidate-evaluation-browser-"));
@@ -98,6 +99,17 @@ const caps = {
   scoreKind: "binary" as const,
   rescore: "evidence" as const,
 };
+const scenario = { benchmark: "scenario", digest: "d".repeat(64) };
+const secondScenario = { ...scenario, digest: "e".repeat(64) };
+const scenarioReview = `sha256:${"f".repeat(64)}`;
+const secondReview = `sha256:${"9".repeat(64)}`;
+let currentScenario = scenario.digest;
+let currentScenarioReview = scenarioReview;
+let missingScenarioReview = false;
+let holdScenarioInfo = false;
+let heldScenarioInfo: Route | undefined;
+let heldScenarioBody: unknown;
+let scenarioInfoSeen = () => {};
 const source: BenchJob = {
   id: "source",
   spec: {
@@ -170,8 +182,29 @@ async function mock(page: Page) {
     else if (path.endsWith("/runs")) body = { runs: [run], next: null };
     else if (path === `/api/v1/runs/${run.id}/warm`) body = run;
     else if (path.endsWith("/benchmarks"))
-      body = { benchmarks: ["alpha", "beta", "native-policy", "undeclared"].map(registration) };
-    else if (path.endsWith("/tasks"))
+      body = {
+        benchmarks: ["alpha", "beta", "native-policy", "undeclared", "scenario"].map(registration),
+      };
+    else if (path.endsWith("/benchmarks/scenario/tasks")) {
+      body = {
+        tasks,
+        metrics: [],
+        capabilities: { ...caps, conditions: { scenarioDigest: currentScenario } },
+        registration: {
+          ...registration("scenario"),
+          adapter: "scenario",
+          config: { digest: currentScenario },
+        },
+        ...(missingScenarioReview ? {} : { benchmarkDigest: currentScenarioReview }),
+      };
+      if (holdScenarioInfo) {
+        holdScenarioInfo = false;
+        heldScenarioInfo = route;
+        heldScenarioBody = body;
+        scenarioInfoSeen();
+        return;
+      }
+    } else if (path.endsWith("/tasks"))
       body = {
         tasks,
         metrics: [],
@@ -213,6 +246,15 @@ async function mock(page: Page) {
         }
         if (conflictSubmission)
           return route.fulfill({ status: 409, json: { error: "Synthetic request conflict" } });
+        if (
+          submitted.benchmark === "scenario" &&
+          submitted.expectedBenchmarkDigest &&
+          submitted.expectedBenchmarkDigest !== currentScenarioReview
+        )
+          return route.fulfill({
+            status: 400,
+            json: { error: "Synthetic environment changed since review" },
+          });
         if (loseSubmission) {
           if (saveLostSubmission) {
             assert(submitted.requestId);
@@ -749,6 +791,252 @@ try {
   assert.equal(await page.getByRole("button", { name: "Start evaluation" }).count(), 0);
   assert.equal(submissions.length, beforeInvalid);
   checks.push("An invalid request link is blocked instead of silently opening a fresh evaluation");
+
+  const beforeScenario = submissions.length;
+  currentScenario = secondScenario.digest;
+  currentScenarioReview = secondReview;
+  await page.goto(`${base}${scenarioEvaluationHref(scenario)}`);
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "cannot be verified as the selected scenario version" })
+    .waitFor();
+  assert(await advance().isDisabled());
+  assert(await page.getByLabel("Registered environment", { exact: true }).isDisabled());
+  assert.equal(
+    await page.getByLabel("Registered environment", { exact: true }).inputValue(),
+    scenario.benchmark,
+  );
+  assert.equal(submissions.length, beforeScenario);
+  currentScenario = scenario.digest;
+  currentScenarioReview = scenarioReview;
+  missingScenarioReview = true;
+  await page.getByRole("button", { name: "Recheck scenario version", exact: true }).click();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "environment review digest is unavailable" })
+    .waitFor();
+  assert(await advance().isDisabled());
+  missingScenarioReview = false;
+  await page.getByRole("button", { name: "Recheck scenario version", exact: true }).click();
+  await page.getByRole("button", { name: "Recheck scenario version", exact: true }).waitFor();
+  await advance().click();
+  await advance().click();
+  await page.locator(".page").evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await page.screenshot({ path: join(output, "scenario-version-mobile.png"), fullPage: true });
+  const scenarioOverflow = await page.locator(".page").evaluate((element) =>
+    [...element.querySelectorAll("*")]
+      .filter(
+        (item) => item.getBoundingClientRect().right > element.getBoundingClientRect().right + 1,
+      )
+      .slice(0, 12)
+      .map((item) => `${item.tagName}.${item.className}: ${item.textContent?.slice(0, 70)}`),
+  );
+  assert(
+    await page
+      .locator(".page")
+      .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+    `${output}: ${JSON.stringify(scenarioOverflow)}`,
+  );
+  checks.push(
+    "A scenario handoff fixes its registration name and blocks changed versions or missing environment review digests, including at 390px",
+  );
+
+  currentScenario = secondScenario.digest;
+  currentScenarioReview = secondReview;
+  await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
+  await recovery()
+    .getByRole("alert")
+    .filter({ hasText: "environment changed since review" })
+    .waitFor();
+  const scenarioBody = submissions.at(-1);
+  assert(scenarioBody);
+  assert.equal(scenarioBody.benchmark, scenario.benchmark);
+  assert.equal(scenarioBody.expectedBenchmarkDigest, scenarioReview);
+  const scenarioRequest = requestId();
+  const beforeScenarioRefresh = submissions.length;
+  await page.reload();
+  await recovery().getByRole("button", { name: "Retry same request", exact: true }).waitFor();
+  assert.equal(submissions.length, beforeScenarioRefresh);
+  assert.equal(requestId(), scenarioRequest);
+  await recovery().getByRole("button", { name: "Retry same request", exact: true }).click();
+  await recovery()
+    .getByRole("alert")
+    .filter({ hasText: "environment changed since review" })
+    .waitFor();
+  assert.deepEqual(submissions.at(-1), scenarioBody);
+  await page.getByRole("link", { name: "Review original setup", exact: true }).click();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "cannot be verified as the selected scenario version" })
+    .waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("scenarioDigest"), scenario.digest);
+  await page.getByRole("link", { name: "Open ordinary setup", exact: true }).click();
+  await page.getByLabel("Registered environment", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.has("scenarioDigest"), false);
+  assert(await page.getByLabel("Registered environment", { exact: true }).isEnabled());
+  checks.push(
+    "Ordinary scenario evaluations send the reviewed environment guard; drift rejection and exact retry preserve D1 until explicit opt-out",
+  );
+
+  currentScenario = scenario.digest;
+  currentScenarioReview = scenarioReview;
+  holdScenarioInfo = true;
+  const sawScenarioInfo = new Promise<void>((resolve) => {
+    scenarioInfoSeen = resolve;
+  });
+  await page.goto(`${base}${scenarioEvaluationHref(scenario)}`);
+  await sawScenarioInfo;
+  assert(heldScenarioInfo);
+  currentScenario = secondScenario.digest;
+  currentScenarioReview = secondReview;
+  await page.evaluate((href) => {
+    history.pushState(null, "", href);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, scenarioEvaluationHref(secondScenario));
+  await advance().click();
+  await heldScenarioInfo.fulfill({ json: heldScenarioBody });
+  await advance().click();
+  assert.equal(new URL(page.url()).searchParams.get("scenarioDigest"), secondScenario.digest);
+  assert.equal(
+    await page.getByRole("alert").filter({ hasText: "selected scenario version" }).count(),
+    0,
+  );
+  await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
+  await recovery().getByRole("alert").waitFor();
+  assert.equal(submissions.at(-1)?.expectedBenchmarkDigest, secondReview);
+  checks.push(
+    "A delayed D1 info response cannot overwrite D2 context or its submitted guard under the same registration name",
+  );
+
+  currentScenario = scenario.digest;
+  currentScenarioReview = scenarioReview;
+  const candidateScenarioHref = scenarioEvaluationHref(scenario, capturedCandidateHref(capture));
+  await page.goto(`${base}${candidateScenarioHref}&from=source&parent=123456789012`);
+  await page.getByRole("alert").filter({ hasText: "cannot be combined" }).waitFor();
+  const pinnedCandidateLink = await page
+    .getByRole("link", { name: "Open candidate setup", exact: true })
+    .getAttribute("href");
+  assert(pinnedCandidateLink);
+  assert.equal(
+    new URL(pinnedCandidateLink, base).searchParams.get("scenarioDigest"),
+    scenario.digest,
+  );
+  await page.getByRole("link", { name: "Open candidate setup", exact: true }).click();
+  await page.getByLabel("Registered environment", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByLabel("Registered environment", { exact: true }).inputValue(),
+    "scenario",
+  );
+  await importTasks(page, "scenario");
+  await advance().click();
+  assert.equal(await page.getByLabel("CLI Agent", { exact: true }).inputValue(), "");
+  await chooseAgent();
+  await page.getByLabel("Name", { exact: true }).fill("pinned-candidate");
+  await page.reload();
+  await page.getByText("Frozen gate partition", { exact: true }).waitFor();
+  await advance().click();
+  assert.equal(await page.getByLabel("Name", { exact: true }).inputValue(), "pinned-candidate");
+  currentScenario = secondScenario.digest;
+  currentScenarioReview = secondReview;
+  await page.goto(
+    `${base}${scenarioEvaluationHref(secondScenario, capturedCandidateHref(capture))}`,
+  );
+  await page.getByLabel("Task source", { exact: true }).waitFor();
+  assert.equal(await page.getByText("Frozen gate partition", { exact: true }).count(), 0);
+  assert(await advance().isDisabled());
+  await importTasks(page, "scenario");
+  await advance().click();
+  assert.equal(await page.getByLabel("CLI Agent", { exact: true }).inputValue(), "");
+  assert.equal(await page.getByLabel("Name", { exact: true }).inputValue(), "candidate");
+  checks.push(
+    "Choosing a candidate from a conflict retains the scenario constraint; candidate and task drafts are isolated across scenario versions",
+  );
+
+  currentScenario = scenario.digest;
+  currentScenarioReview = scenarioReview;
+  await page.goto(`${base}${candidateScenarioHref}`);
+  await page.getByText("Frozen gate partition", { exact: true }).waitFor();
+  await advance().click();
+  await advance().click();
+  saveLostSubmission = true;
+  await page.getByRole("button", { name: "Start evaluation", exact: true }).click();
+  await recovery().getByRole("alert").waitFor();
+  const boundCandidateBody = submissions.at(-1);
+  assert(boundCandidateBody);
+  assert.deepEqual(boundCandidateBody.expectedBundleDigests, {
+    "pinned-candidate": capture.bundleDigest,
+  });
+  assert.equal(boundCandidateBody.expectedBenchmarkDigest, scenarioReview);
+  const boundCandidateRequest = requestId();
+  const beforeBoundRefresh = submissions.length;
+  currentScenario = secondScenario.digest;
+  currentScenarioReview = secondReview;
+  await page.reload();
+  await page.getByText("Evaluation found", { exact: true }).waitFor();
+  assert.equal(submissions.length, beforeBoundRefresh);
+  await page.goto(`${base}/bench/new?requestId=${boundCandidateRequest}&scenarioDigest=invalid`);
+  await page.getByText("Evaluation found", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByText("Scenario version cannot be identified", { exact: true }).count(),
+    0,
+  );
+  checks.push(
+    "Candidate submissions preserve both bundle and environment guards; accepted-request lookup takes priority over changed or invalid scenario links",
+  );
+  saveLostSubmission = false;
+
+  currentScenario = scenario.digest;
+  currentScenarioReview = scenarioReview;
+  await page.goto(`${base}${scenarioEvaluationHref(scenario)}&from=source`);
+  await page.getByRole("alert").filter({ hasText: "copied evaluation uses alpha" }).waitFor();
+  await page.getByRole("link", { name: "Open scenario setup", exact: true }).click();
+  await page.getByLabel("Registered environment", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByLabel("Registered environment", { exact: true }).inputValue(),
+    "scenario",
+  );
+  assert.equal(new URL(page.url()).searchParams.has("from"), false);
+  assert.equal(new URL(page.url()).searchParams.get("scenarioDigest"), scenario.digest);
+  checks.push(
+    "A copied evaluation from another environment cannot override the pinned scenario name without an explicit context choice",
+  );
+
+  const constrainedStorage = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await constrainedStorage.addInitScript(() =>
+    Object.defineProperty(window, "sessionStorage", {
+      configurable: true,
+      get: () => {
+        throw new DOMException("Synthetic blocked storage", "SecurityError");
+      },
+    }),
+  );
+  const constrained = await constrainedStorage.newPage();
+  await mock(constrained);
+  await constrained.goto(`${base}${scenarioEvaluationHref(scenario)}`);
+  await constrained.getByLabel("Registered environment", { exact: true }).waitFor();
+  assert(await constrained.getByLabel("Registered environment", { exact: true }).isDisabled());
+  currentScenario = secondScenario.digest;
+  currentScenarioReview = secondReview;
+  await constrained.reload();
+  await constrained
+    .getByRole("alert")
+    .filter({ hasText: "cannot be verified as the selected scenario version" })
+    .waitFor();
+  assert.equal(new URL(constrained.url()).searchParams.get("scenarioDigest"), scenario.digest);
+  assert(await advance(constrained).isDisabled());
+  await constrainedStorage.close();
+  checks.push(
+    "The scenario version constraint survives blocked storage and refresh, and still blocks same-name replacement",
+  );
+
+  await page.goto(`${base}/bench/new?benchmark=scenario&scenarioDigest=invalid`);
+  await page.getByText("Scenario version cannot be identified", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Continue", exact: true }).count(), 0);
+  checks.push(
+    "Malformed scenario contexts require explicit opt-out instead of silently opening unrestricted setup",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(
