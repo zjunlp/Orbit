@@ -315,3 +315,21 @@ it("uses the registered node alias and protects on only one worker", async () =>
   });
   expect(f.runs.get("younger")?.queue).toBeUndefined();
 });
+
+it("does not protect unmeasured GPU capacity or block independent CPU work", async () => {
+  const f = fixture();
+  const gpu = f.resources.gpus[0];
+  if (!gpu) throw new Error("missing fixture GPU");
+  gpu.memoryReliable = false;
+  gpu.available = false;
+  gpu.memUsedMiB = 0;
+  gpu.externalMemMiB = 0;
+  gpu.processes = [];
+  queue(f, "unmeasured-gpu", 0, 600_000, { resources: { gpus: 1, cpus: 4, memGB: 1 } });
+  queue(f, "cpu-work", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  await f.runs.tick();
+  expect(f.runs.get("unmeasured-gpu")?.state).toBe("queued");
+  expect(f.runs.get("unmeasured-gpu")?.queue?.protectedOn).toBeUndefined();
+  expect(f.runs.get("unmeasured-gpu")?.reason).toContain("memory measurement unavailable");
+  expect(f.runs.get("cpu-work")?.state).toBe("starting");
+});

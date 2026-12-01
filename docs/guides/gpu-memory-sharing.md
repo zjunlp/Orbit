@@ -124,3 +124,15 @@ both support keyboard use.
 A remote Run reported as starting may still be queued or preparing its container. The worker view
 labels those Runs **starting or queued**, and does not assign them a claimed worker queue position.
 The worker's own total queue count remains available from its report.
+
+
+## Partial or unavailable GPU measurements
+
+A compute-process list may explain only part of the whole card's memory use. Orbit retains the
+larger observed occupancy when deciding whether an exclusive request can start. An explicit shared
+reservation can still run when the remaining measured capacity is sufficient.
+
+If the driver reports unavailable or invalid memory use, new GPU placements wait for a valid report.
+Resources and `orbit resources` show unknown memory rather than an idle card or an inferred external
+owner. Existing leases remain held until normal cleanup; CPU-only work can continue. Queue capacity
+protection does not assume an unreadable GPU will become available after current leases clear.

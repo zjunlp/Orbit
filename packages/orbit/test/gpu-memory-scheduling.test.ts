@@ -4,6 +4,7 @@ import { Command } from "commander";
 import { describe, expect, it } from "vitest";
 import { applyOverride, taskOverride } from "../src/bench/resources.ts";
 import { executionBudget } from "../src/bench/summary.ts";
+import { formatLedger } from "../src/cli/format.ts";
 import { addRunOptions, buildSpec, type RunOpts } from "../src/cli/run.ts";
 import {
   BenchJobSpec,
@@ -17,6 +18,8 @@ import {
 } from "../src/contracts/index.ts";
 import { allocate, allocateRoles, infeasible } from "../src/resources/allocate.ts";
 import { gpuCapacity, gpuHeadroomMiB } from "../src/resources/gpu-capacity.ts";
+import { parseComputeApps } from "../src/resources/gpu-procs.ts";
+import { classifyGpus, parseGpuCsv } from "../src/resources/probe.ts";
 import { remoteBlocker } from "../src/runs/placement.ts";
 
 const card = (index = 0, usedGiB = 4, totalGiB = 24) =>
@@ -243,4 +246,53 @@ it("does not send shared requests to workers that cannot retain reservations", (
   expect(remoteBlocker(spec, worker)).toBe("shared GPU reservations require an updated worker");
   old.gpuSharingVersion = 1;
   expect(remoteBlocker(spec, worker)).toBeNull();
+});
+
+it("keeps remaining memory usable for sharing without misclassifying partial process reports as exclusive-free", () => {
+  const resources = node(
+    classifyGpus(
+      parseGpuCsv("0, GPU-test, Synthetic, 24576, 8192, 0"),
+      parseComputeApps("GPU-test, 11, 256"),
+    ),
+  );
+  expect(allocate(request({ gpuReservationGB: undefined }), resources, []).ok).toBe(false);
+  expect(allocate(request(), resources, [])).toEqual({ ok: true, gpuIds: ["GPU-test"] });
+  expect(allocate(request({ gpuReservationGB: 16 }), resources, []).ok).toBe(false);
+});
+
+it("rejects an explicitly invalid memory reading even if a report claims the GPU is available", () => {
+  const gpu = card(0, 0);
+  gpu.memoryReliable = false;
+  const spec = RunSpec.parse({ image: "fixture", command: ["true"], resources: { gpus: 1 } });
+  expect(allocate(spec.resources, node([gpu]), [])).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining("memory measurement unavailable"),
+  });
+  expect(allocateRoles(roleRequests(spec), node([gpu]), []).ok).toBe(false);
+  const modelSpec = RunSpec.parse({
+    image: "fixture",
+    command: ["true"],
+    resources: { gpus: 0 },
+    services: [
+      { name: "helper", image: "fixture", role: "helper", gpus: 1, gpuModels: ["Synthetic"] },
+    ],
+  });
+  expect(allocateRoles(roleRequests(modelSpec), node([gpu]), [])).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining("memory measurement unavailable"),
+  });
+  // Legacy worker reports without the flag retain their explicit exclusive availability.
+  delete gpu.memoryReliable;
+  expect(allocateRoles(roleRequests(spec), node([gpu]), []).ok).toBe(true);
+});
+
+it("reports unknown memory separately from idle or external use in the CLI", () => {
+  const gpu = card(0, 0);
+  gpu.memoryReliable = false;
+  gpu.available = false;
+  const output = formatLedger({ resources: node([gpu]), leases: [], queued: [], nodes: [] });
+  expect(output).toContain("unknown/24576 MiB");
+  expect(output).toContain("memory measurement unavailable");
+  expect(output).not.toContain("busy (external");
+  expect(output).not.toContain("  free");
 });

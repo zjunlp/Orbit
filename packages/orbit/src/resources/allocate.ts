@@ -128,7 +128,7 @@ export function allocate(req: ResourceRequest, r: NodeResources, leases: Lease[]
     .filter((g) =>
       req.gpuReservationGB
         ? gpuCapacity(g, leases).freeMiB >= Math.ceil(req.gpuReservationGB * 1024)
-        : !leased.has(g.uuid) && g.available,
+        : !leased.has(g.uuid) && g.available && g.memoryReliable !== false,
     )
     .filter((g) => gpuMemFits(g, req))
     .filter((g) => !req.gpuIds?.length || matchesId(g, req.gpuIds))
@@ -151,8 +151,11 @@ export function allocate(req: ResourceRequest, r: NodeResources, leases: Lease[]
           leases,
         ),
       };
-    const external = r.gpus.filter((g) => !leased.has(g.uuid) && !g.available).length;
-    const why = external > 0 ? `, ${external} busy outside Orbit` : "";
+    const external = r.gpus.filter(
+      (g) => !leased.has(g.uuid) && !g.available && g.memoryReliable !== false,
+    ).length;
+    const unknown = r.gpus.filter((g) => g.memoryReliable === false).length;
+    const why = `${external > 0 ? `, ${external} busy outside Orbit` : ""}${unknown > 0 ? `, ${unknown} memory measurement unavailable` : ""}`;
     return { ok: false, reason: `waiting for GPUs (${free.length}/${req.gpus} free${why})` };
   }
   return { ok: true, gpuIds: free.slice(0, req.gpus).map((g) => g.uuid) };
@@ -284,7 +287,7 @@ function gpuCandidates(
           !leases ||
           (role.gpuReservationGB
             ? gpuCapacity(g, leases).freeMiB >= Math.ceil(role.gpuReservationGB * 1024)
-            : !held.has(g.uuid) && g.available),
+            : !held.has(g.uuid) && g.available && g.memoryReliable !== false),
       )
       .filter((g) => gpuMemFits(g, role))
       .filter((g) => !role.gpuIds?.length || matchesId(g, role.gpuIds))
@@ -399,8 +402,10 @@ export function allocateRoles(
           leases,
         ),
       );
+    const matching = new Set(gpuCandidates([role], r.gpus)[0]);
+    const unknown = r.gpus.filter((g) => matching.has(g.uuid) && g.memoryReliable === false).length;
     return waiting(
-      `waiting for GPUs (role ${role.role}: ${models.length ? `needs ${models.join(", ")}, ` : ""}${role.gpuModels?.length ? `one of ${role.gpuModels.join(" / ")}, ` : ""}${free}/${role.gpus} matching cards free)`,
+      `waiting for GPUs (role ${role.role}: ${models.length ? `needs ${models.join(", ")}, ` : ""}${role.gpuModels?.length ? `one of ${role.gpuModels.join(" / ")}, ` : ""}${free}/${role.gpus} matching cards free${unknown ? `; ${unknown} memory measurement unavailable` : ""})`,
     );
   };
   for (const [i, role] of roles.entries())

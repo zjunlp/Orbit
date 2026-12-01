@@ -119,6 +119,11 @@ describe.runIf(process.env.ORBIT_GPU_SHARE_E2E === "1")("real shared GPU memory 
     const gpu = ledger.resources.gpus.find((card) => card.uuid === uuid);
     expect(gpu?.scheduling?.shared.map((item) => item.runId).sort()).toEqual([...runs].sort());
     expect(gpu?.scheduling?.reservedMiB).toBe(4096);
+    expect(gpu?.memoryReliable).toBe(true);
+    expect(gpu?.externalMemMiB).toBeGreaterThanOrEqual(gpu?.memUsedMiB ?? Infinity);
+    expect(gpu?.externalMemMiB).toBeGreaterThanOrEqual(
+      gpu?.processes.reduce((sum, process) => sum + process.memMiB, 0) ?? Infinity,
+    );
     await daemon.stop();
     daemon = await startDaemon(orbitPaths({ ORBIT_HOME: join(root, "home") }), {
       port: 0,

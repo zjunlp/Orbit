@@ -193,8 +193,13 @@ function NodeDetail({
   const leaseColor = new Map(active.map((l, i) => [l.id, PALETTE[i % PALETTE.length] as string]));
   const leasedCpus = active.reduce((a, l) => a + l.cpus, 0);
   const leasedMem = active.reduce((a, l) => a + l.memGB, 0);
-  const freeGpus = res.gpus.filter((g) => g.available && !owner.has(g.uuid)).length;
-  const external = res.gpus.filter((g) => !g.available && !owner.has(g.uuid)).length;
+  const freeGpus = res.gpus.filter(
+    (g) => g.available && g.memoryReliable !== false && !owner.has(g.uuid),
+  ).length;
+  const external = res.gpus.filter(
+    (g) => !g.available && g.memoryReliable !== false && !owner.has(g.uuid),
+  ).length;
+  const unknown = res.gpus.filter((g) => g.memoryReliable === false).length;
   const measured = res.gpus.filter((gpu) => gpu.memoryReliable && gpu.scheduling);
   const sharing = measured.filter((gpu) => (gpu.scheduling?.freeMiB ?? 0) > 0).length;
   const partial = measured.length !== res.gpus.length;
@@ -204,7 +209,7 @@ function NodeDetail({
       <div className="stats">
         <Stat
           v={`${freeGpus} / ${res.gpus.length}`}
-          l={`GPUs exclusive-free${external ? ` · ${external} externally occupied` : ""}`}
+          l={`GPUs exclusive-free${external ? ` · ${external} externally occupied` : ""}${unknown ? ` · ${unknown} unknown` : ""}`}
           frac={res.gpus.length ? 1 - freeGpus / res.gpus.length : 0}
         />
         <Stat
@@ -732,7 +737,7 @@ function Nodes({
           const active = info?.leases.filter((lease) => lease.state === "active") ?? [];
           const held = new Set(active.flatMap((lease) => lease.gpuIds));
           const free = info?.resources.gpus.filter(
-            (gpu) => gpu.available && !held.has(gpu.uuid),
+            (gpu) => gpu.available && gpu.memoryReliable !== false && !held.has(gpu.uuid),
           ).length;
           const reported =
             info?.resources.gpus.filter((gpu) => gpu.memoryReliable && gpu.scheduling) ?? [];
@@ -969,17 +974,24 @@ function GpuTile({
   byId: Map<string, Run>;
 }) {
   const now = Date.now();
-  const external = !leases.length && !g.available;
+  const unknown = g.memoryReliable === false;
+  const external = !leases.length && !g.available && !unknown;
   const capacity = g.scheduling;
   const shared = Boolean(leases.length && capacity?.shared.length && !capacity.exclusive.length);
   const status = leases.length
     ? shared
       ? "shared"
       : "exclusive"
-    : external
-      ? "external use"
-      : "free";
-  const c = leases.length ? color : external ? "var(--st-cancelled)" : "var(--st-succeeded)";
+    : unknown
+      ? "unknown"
+      : external
+        ? "external use"
+        : "free";
+  const c = leases.length
+    ? color
+    : external || unknown
+      ? "var(--st-cancelled)"
+      : "var(--st-succeeded)";
   return (
     <div className="gpu" style={{ "--c": c } as React.CSSProperties}>
       <div className="row" style={{ gap: 10 }}>
@@ -1000,27 +1012,34 @@ function GpuTile({
         <div className="row muted" style={{ fontSize: 12, justifyContent: "space-between" }}>
           <span>memory</span>
           <span className="num">
-            {gib(g.memUsedMiB)} / {gib(g.memTotalMiB)} GiB
+            {unknown ? "Unknown" : gib(g.memUsedMiB)} / {gib(g.memTotalMiB)} GiB
           </span>
         </div>
-        <div className="bar">
-          <span
-            style={
-              {
-                width: `${pct(g.memUsedMiB - g.externalMemMiB, g.memTotalMiB)}%`,
-                "--c": color ?? "var(--accent)",
-              } as React.CSSProperties
-            }
-          />
-          <span
-            style={
-              {
-                width: `${pct(g.externalMemMiB, g.memTotalMiB)}%`,
-                "--c": "var(--st-cancelled)",
-              } as React.CSSProperties
-            }
-          />
-        </div>
+        {!unknown && (
+          <div className="bar">
+            <span
+              style={
+                {
+                  width: `${pct(g.memUsedMiB - g.externalMemMiB, g.memTotalMiB)}%`,
+                  "--c": color ?? "var(--accent)",
+                } as React.CSSProperties
+              }
+            />
+            <span
+              style={
+                {
+                  width: `${pct(g.externalMemMiB, g.memTotalMiB)}%`,
+                  "--c": "var(--st-cancelled)",
+                } as React.CSSProperties
+              }
+            />
+          </div>
+        )}
+        {unknown && (
+          <span className="faint" style={{ fontSize: 12 }}>
+            GPU memory measurement unavailable; new placements wait.
+          </span>
+        )}
         <div className="row muted" style={{ fontSize: 12, justifyContent: "space-between" }}>
           <span>utilization</span>
           <span className="num">{g.utilPct === null ? "—" : `${g.utilPct}%`}</span>
@@ -1048,10 +1067,10 @@ function GpuTile({
           </div>
         ) : external ? (
           <span className="faint">
-            used by a process Orbit does not own ({gib(g.externalMemMiB)} GiB)
+            external or unattributed memory use ({gib(g.externalMemMiB)} GiB)
           </span>
         ) : (
-          <span className="faint">available</span>
+          <span className="faint">{unknown ? "Availability unknown" : "available"}</span>
         )}
       </div>
       {capacity && (

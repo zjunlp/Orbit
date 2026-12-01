@@ -37,7 +37,7 @@ export function queueReservation(
     gpu.processes = gpu.processes.filter((process) => !process.runId || !owners.has(process.runId));
     gpu.memUsedMiB = remaining;
     gpu.externalMemMiB = remaining;
-    gpu.available = remaining < EXTERNAL_BUSY_MIB;
+    gpu.available = gpu.memoryReliable !== false && remaining < EXTERNAL_BUSY_MIB;
   }
   const allocation = allocateRoles(roles, after, []);
   if (!allocation.ok) return null;

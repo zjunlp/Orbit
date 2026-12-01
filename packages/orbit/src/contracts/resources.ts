@@ -37,7 +37,7 @@ export const Gpu = z.object({
   /** False when the driver could not report a usable memory measurement. */
   memoryReliable: z.boolean().optional(),
   utilPct: z.number().nullable(),
-  /** Memory used on the GPU by any process; the allocator treats leased GPUs separately. */
+  /** Whole-card or process-reported occupancy, including unattributed use; leases are accounted separately. */
   externalMemMiB: z.number(),
   available: z.boolean(),
   /** Compute processes on this GPU, largest first (empty when the driver does not list them). */

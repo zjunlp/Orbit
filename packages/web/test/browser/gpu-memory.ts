@@ -190,6 +190,11 @@ assert(unknownGpu);
 unknownGpu.uuid = "GPU-unknown";
 unknownGpu.index = 1;
 unknownGpu.memoryReliable = false;
+unknownGpu.memUsedMiB = 0;
+unknownGpu.externalMemMiB = 0;
+unknownGpu.processes = [];
+unknownGpu.utilPct = null;
+unknownGpu.available = false;
 delete unknownGpu.scheduling;
 partialResources.gpus.push(unknownGpu);
 const nodes = [
@@ -439,6 +444,33 @@ try {
     .filter({ hasText: "Shared GPU memory · 1/2 measured" })
     .getByText("1 known", { exact: true })
     .waitFor();
+  const unknownTile = page.locator(".gpu").filter({ hasText: "GPU-unknown" });
+  await unknownTile.getByText("unknown", { exact: true }).waitFor();
+  await unknownTile.getByText("Unknown / 24 GiB", { exact: true }).waitFor();
+  await unknownTile
+    .getByText("GPU memory measurement unavailable; new placements wait.", { exact: true })
+    .waitFor();
+  assert.equal(await unknownTile.getByText("free", { exact: true }).count(), 0);
+  assert.equal(await unknownTile.getByText("external use", { exact: true }).count(), 0);
+  await page.setViewportSize({ width: 320, height: 820 });
+  assert(await unknownTile.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+  await unknownTile.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, "unknown-memory-320.png") });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const ownedCard = nodes.find((node) => node.name === "worker-partial")?.info?.resources.gpus[0];
+  assert(ownedCard);
+  ownedCard.memoryReliable = false;
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  const ownedTile = page.locator(".gpu").filter({ hasText: "GPU-fixture" });
+  await ownedTile.getByText("Unknown / 24 GiB", { exact: true }).waitFor();
+  await ownedTile.getByText("shared", { exact: true }).waitFor();
+  assert.equal(await ownedTile.locator(".gpu-lease-holders > div").count(), 2);
+  await ownedTile.getByText("Measurement unavailable", { exact: true }).waitFor();
+  assert.equal(await ownedTile.getByText(/GiB schedulable/).count(), 0);
+  ownedCard.memoryReliable = true;
+  checks.push(
+    "Invalid GPU memory reports retain ownership and show unknown capacity without an idle bar or an invented external owner",
+  );
   await nodePicker.selectOption("");
   await workers.waitFor();
   checks.push(

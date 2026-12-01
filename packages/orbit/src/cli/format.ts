@@ -151,12 +151,14 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
     const held = owners(g.uuid);
     const state = held.length
       ? `${held.length === 1 ? "run" : "runs"} ${held.map((lease) => lease.runId).join(", ")}`
-      : g.available
-        ? "free"
-        : "busy (external)";
+      : g.memoryReliable === false
+        ? "memory measurement unavailable"
+        : g.available
+          ? "free"
+          : "busy (external or unattributed)";
     const util = g.utilPct === null ? "-" : `${g.utilPct}%`;
     lines.push(
-      `  gpu${g.index} ${g.name}  ${g.memUsedMiB}/${g.memTotalMiB} MiB  util ${util.padStart(4)}  ${state}`,
+      `  gpu${g.index} ${g.name}  ${g.memoryReliable === false ? "unknown" : g.memUsedMiB}/${g.memTotalMiB} MiB  util ${util.padStart(4)}  ${state}`,
     );
     if (g.scheduling) {
       const capacity = g.scheduling;
