@@ -98,6 +98,19 @@ it("passes cancellation through conversation and Trial reads, including raw file
   expect(fetch).toHaveBeenCalledTimes(7);
 });
 
+it("encodes artifact directory scope while preserving cancellation", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValue(new Response(JSON.stringify({ files: [], truncated: false })));
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  await api.artifacts("run/name", signal, "warm/0002/output/some folder");
+  expect(fetch.mock.calls[0]?.[0]).toBe(
+    "/api/v1/runs/run%2Fname/artifacts?path=warm%2F0002%2Foutput%2Fsome%20folder",
+  );
+  expect(fetch.mock.calls[0]?.[1].signal).toBe(signal);
+});
+
 it("propagates aborted response-body reads without wrapping them as HTTP failures", async () => {
   const aborted = new DOMException("Cancelled body", "AbortError");
   vi.stubGlobal(

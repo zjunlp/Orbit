@@ -94,6 +94,8 @@ import {
   TrajectoryExportResult,
   TransferMatrix,
   TransferQuery,
+  type WarmBundleExportInput,
+  WarmBundleExportResult,
   WarmLog,
   type WarmStepInput,
 } from "../contracts/index.ts";
@@ -184,6 +186,12 @@ export class OrbitClient {
     this.call(WarmLog, `/runs/${enc(id)}/warm/steps/${enc(requestId)}/log`);
   warmStep = (id: string, body: WarmStepInput) =>
     this.call(Run, `/runs/${enc(id)}/warm/steps`, { method: "POST", body });
+  exportWarmBundle = (id: string, requestId: string, body: WarmBundleExportInput) =>
+    this.call(
+      WarmBundleExportResult,
+      `/runs/${enc(id)}/warm/steps/${enc(requestId)}/export-bundle`,
+      { method: "POST", body },
+    );
   closeWarm = (id: string) => this.call(Run, `/runs/${enc(id)}/warm/close`, { method: "POST" });
   cancelWarmStep = (id: string, requestId: string) =>
     this.call(Run, `/runs/${enc(id)}/warm/steps/${enc(requestId)}/cancel`, { method: "POST" });
@@ -201,7 +209,8 @@ export class OrbitClient {
   logs = (id: string, offset: number, limit = 256 * 1024) =>
     this.call(LogChunk, `/runs/${enc(id)}/logs?offset=${offset}&limit=${limit}`);
   metrics = (id: string) => this.call(Metrics, `/runs/${enc(id)}/metrics`);
-  artifacts = (id: string) => this.call(Artifacts, `/runs/${enc(id)}/artifacts`);
+  artifacts = (id: string, path?: string) =>
+    this.call(Artifacts, `/runs/${enc(id)}/artifacts${path ? `?path=${enc(path)}` : ""}`);
   diff = (id: string) => this.call(CodeDiff, `/runs/${enc(id)}/diff`);
   deleteRuns = (ids: string[]) =>
     this.call(RunDeletion, "/runs/delete", { method: "POST", body: { ids }, timeoutMs: 600_000 });

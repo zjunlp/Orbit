@@ -348,3 +348,90 @@
 .warm-detail-card > .card-h > svg {
   flex: none;
 }
+
+.warm-capture {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.warm-capture > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  cursor: pointer;
+  color: var(--text-2);
+  font-weight: 500;
+}
+.warm-capture[open] > summary {
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+}
+.warm-capture-body,
+.warm-capture-fields,
+.warm-capture-result {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.warm-capture-body {
+  padding: 16px;
+}
+.warm-capture-body p {
+  margin: 0;
+  color: var(--text-2);
+  line-height: 1.65;
+}
+.warm-capture-body small {
+  color: var(--text-3);
+  line-height: 1.65;
+}
+.warm-capture label,
+.warm-capture-value {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+.warm-capture fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.warm-capture-fields > .btn {
+  align-self: flex-start;
+}
+.warm-capture-fields details > label {
+  margin-top: 12px;
+}
+.warm-capture-result > strong {
+  color: var(--st-succeeded);
+}
+.warm-capture-result > span {
+  color: var(--text-3);
+  font-size: 12px;
+}
+.warm-capture code {
+  overflow-wrap: anywhere;
+}
+.warm-capture-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.warm-capture-copy code {
+  flex: 1;
+}
+@media (max-width: 700px) {
+  .warm-capture-copy {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .warm-capture-copy > .btn {
+    align-self: flex-end;
+  }
+}

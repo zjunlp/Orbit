@@ -38,6 +38,23 @@ export type Metrics = z.infer<typeof Metrics>;
 
 /** `path` is relative to the output root and always uses `/`, whatever host listed it. */
 export const Artifact = z.object({ path: z.string(), bytes: z.number().int(), mtime: z.string() });
+export const ArtifactQuery = z.object({
+  path: z
+    .string()
+    .max(4096)
+    .refine(
+      (path) =>
+        path === "" ||
+        (!path.startsWith("/") &&
+          !/^[a-z]:/i.test(path) &&
+          !path.includes("\\") &&
+          !path.includes("\0") &&
+          path.split("/").every((part) => part !== "" && part !== "." && part !== "..")),
+      "Artifact path must be a relative directory using '/' without empty, '.' or '..' segments.",
+    )
+    .optional(),
+});
+export type ArtifactQuery = z.infer<typeof ArtifactQuery>;
 export const Artifacts = z.object({ files: z.array(Artifact), truncated: z.boolean() });
 export type Artifacts = z.infer<typeof Artifacts>;
 

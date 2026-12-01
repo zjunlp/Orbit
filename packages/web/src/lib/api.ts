@@ -63,6 +63,8 @@ import type {
   TrajectoryExportResult,
   TransferMatrix,
   TransferQuery,
+  WarmBundleExportInput,
+  WarmBundleExportResult,
   WarmLog,
   WarmStepInput,
 } from "@zjunlp/orbit/contracts";
@@ -178,6 +180,11 @@ export const api = {
     req<WarmLog>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/log`, { signal }),
   warmStep: (id: string, input: WarmStepInput) =>
     req<Run>(`/runs/${enc(id)}/warm/steps`, { method: "POST", body: JSON.stringify(input) }),
+  exportWarmBundle: (id: string, requestId: string, input: WarmBundleExportInput) =>
+    req<WarmBundleExportResult>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/export-bundle`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   closeWarm: (id: string) => req<Run>(`/runs/${enc(id)}/warm/close`, { method: "POST" }),
   cancelWarmStep: (id: string, requestId: string) =>
     req<Run>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/cancel`, { method: "POST" }),
@@ -193,8 +200,8 @@ export const api = {
   logs: (id: string, offset: number, limit = 1024 * 1024) =>
     req<LogChunk>(`/runs/${enc(id)}/logs?offset=${offset}&limit=${limit}`),
   metrics: (id: string) => req<Metrics>(`/runs/${enc(id)}/metrics`),
-  artifacts: (id: string, signal?: AbortSignal) =>
-    req<Artifacts>(`/runs/${enc(id)}/artifacts`, { signal }),
+  artifacts: (id: string, signal?: AbortSignal, path?: string) =>
+    req<Artifacts>(`/runs/${enc(id)}/artifacts${path ? `?path=${enc(path)}` : ""}`, { signal }),
   diff: (id: string) => req<{ patch: string; truncated: boolean }>(`/runs/${enc(id)}/diff`),
   environment: <K extends EnvironmentKind>(
     id: string,

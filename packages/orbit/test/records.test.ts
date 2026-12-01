@@ -9,9 +9,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { Redactor } from "../src/lib/redact.ts";
 import {
   downsample,
@@ -119,6 +121,67 @@ describe("records", () => {
     expect(listed.truncated).toBe(false);
     expect(listed.files.map((f) => f.path).sort()).toEqual(["reports/2026/run.csv", "top.json"]);
     expect(listed.files.every((f) => !f.path.includes("\\"))).toBe(true);
+  });
+
+  it("scopes traversal before the file limit and keeps paths relative to the Run output", async () => {
+    const root = join(dir, "many-artifacts");
+    mkdirSync(join(root, "warm/0000/output"), { recursive: true });
+    mkdirSync(join(root, "warm/0001/output/nested"), { recursive: true });
+    for (let i = 0; i < 2001; i++) writeFileSync(join(root, "warm/0000/output", `${i}.txt`), "old");
+    writeFileSync(join(root, "warm/0001/output/nested/result.txt"), "new");
+    const all = await listArtifacts(root);
+    expect(all.files).toHaveLength(2000);
+    expect(all.truncated).toBe(true);
+    const scoped = await listArtifacts(root, "warm/0001/output");
+    expect(scoped.truncated).toBe(false);
+    expect(scoped.files.map((file) => file.path)).toEqual(["warm/0001/output/nested/result.txt"]);
+    expect((await listArtifacts(root, "warm/0000/output")).truncated).toBe(true);
+    expect(await listArtifacts(root, "warm/0002/output")).toEqual({ files: [], truncated: false });
+  });
+
+  it.each(["../outside", "/etc", "a/../b", "a//b", "a/./b", "a/", "a\\b", "C:/data", "a\0b"])(
+    "rejects unsafe artifact directory query %j",
+    async (path) => {
+      await expect(listArtifacts(dir, path)).rejects.toThrow(/Artifact path/);
+    },
+  );
+
+  it("refuses directory symlinks including parent components and ignores unselected links", async () => {
+    const root = join(dir, "directory-links");
+    const outside = join(dir, "directory-private");
+    mkdirSync(root);
+    mkdirSync(join(outside, "nested"), { recursive: true });
+    writeFileSync(join(outside, "nested/private.txt"), "private fixture");
+    symlinkSync(outside, join(root, "escape"));
+    await expect(listArtifacts(root, "escape")).rejects.toThrow(/symbolic link/);
+    await expect(listArtifacts(root, "escape/nested")).rejects.toThrow(/symbolic link/);
+    expect(await listArtifacts(root)).toEqual({ files: [], truncated: false });
+  });
+
+  it("reads the verified directory descriptor after its original path becomes an outside link", async () => {
+    const root = join(dir, "directory-swap");
+    const outside = join(dir, "directory-swap-private");
+    mkdirSync(join(root, "sub"), { recursive: true });
+    mkdirSync(outside);
+    writeFileSync(join(root, "sub/public.txt"), "public fixture");
+    writeFileSync(join(outside, "private.txt"), "private fixture");
+    const original = fs.open;
+    const spy = vi.spyOn(fs, "open").mockImplementation(async (path, flags, mode) => {
+      const handle = await original(path, flags, mode);
+      if (String(path).endsWith("/sub")) {
+        renameSync(join(root, "sub"), join(root, "moved"));
+        symlinkSync(outside, join(root, "sub"));
+      }
+      return handle;
+    });
+    syncBuiltinESMExports();
+    try {
+      const listed = await listArtifacts(root, "sub");
+      expect(listed.files.map((file) => file.path)).toEqual(["sub/public.txt"]);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   it("refuses symlinks outside the output root and serves a verified descriptor after a directory swap", async () => {

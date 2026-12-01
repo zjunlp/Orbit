@@ -1,9 +1,9 @@
 import { constants, createReadStream } from "node:fs";
-import { lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { type FileHandle, lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
-import type { Artifacts, LogChunk, Metrics } from "../contracts/index.ts";
+import { ArtifactQuery, type Artifacts, type LogChunk, type Metrics } from "../contracts/index.ts";
 import type { Redactor } from "../lib/redact.ts";
 
 export const MAX_LOG_CHUNK = 1024 * 1024;
@@ -123,33 +123,81 @@ export function downsample<T>(points: T[], max: number): T[] {
   return out;
 }
 
-export async function listArtifacts(dir: string): Promise<Artifacts> {
+export async function listArtifacts(dir: string, path = ""): Promise<Artifacts> {
+  ArtifactQuery.parse({ path });
   const files: Artifacts["files"] = [];
   let truncated = false;
-  async function walk(d: string): Promise<void> {
-    const entries = await readdir(d, { withFileTypes: true }).catch(() => []);
+  let visited = 0;
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  const descriptorPath = (handle: FileHandle) => `/proc/self/fd/${handle.fd}`;
+  const openDirectory = async (directory: string): Promise<FileHandle | null> => {
+    try {
+      return await open(directory, flags);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw new URIError("artifact directory is unavailable or contains a symbolic link");
+    }
+  };
+  const root = await openDirectory(dir);
+  if (!root) return { files, truncated };
+  let scope = root;
+  let rootPath = "";
+  const confined = async (handle: FileHandle) => {
+    const real = await realpath(descriptorPath(handle));
+    return real === rootPath || real.startsWith(rootPath + sep);
+  };
+  async function walk(handle: FileHandle, prefix: string, depth: number): Promise<void> {
+    if (!(await confined(handle))) throw new URIError("artifact directory moved outside its root");
+    const directory = descriptorPath(handle);
+    const entries = await readdir(directory, { withFileTypes: true });
     for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (files.length >= MAX_ARTIFACTS) {
+      if (++visited > 20_000 || depth > 64) {
         truncated = true;
         return;
       }
-      const p = join(d, e.name);
-      if (e.isDirectory()) await walk(p);
-      else if (e.isFile()) {
+      const p = join(directory, e.name);
+      const relativePath = prefix ? `${prefix}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        const child = await openDirectory(p);
+        if (!child) continue;
+        try {
+          await walk(child, relativePath, depth + 1);
+        } finally {
+          await child.close();
+        }
+        if (truncated) return;
+      } else if (e.isFile()) {
         // A running job may remove or rename a file between readdir and stat.
-        const st = await stat(p).catch(() => null);
-        // Artifact paths are a portable contract: always POSIX separators, whatever the host.
-        if (st)
+        const st = await lstat(p).catch(() => null);
+        if (st?.isFile()) {
+          if (files.length >= MAX_ARTIFACTS) {
+            truncated = true;
+            return;
+          }
           files.push({
-            path: relative(dir, p).split(sep).join("/"),
+            path: relativePath,
             bytes: st.size,
             mtime: st.mtime.toISOString(),
           });
+        }
       }
     }
   }
-  await walk(dir);
-  return { files, truncated };
+  try {
+    rootPath = await realpath(descriptorPath(root));
+    for (const part of path ? path.split("/") : []) {
+      const next = await openDirectory(join(descriptorPath(scope), part));
+      if (!next) return { files, truncated };
+      if (scope !== root) await scope.close();
+      scope = next;
+      if (!(await confined(scope))) throw new URIError("artifact path escapes its output root");
+    }
+    await walk(scope, path, 0);
+    return { files, truncated };
+  } finally {
+    if (scope !== root) await scope.close();
+    await root.close();
+  }
 }
 
 /** Resolve a user-supplied relative path inside `dir`, or null if it escapes. */

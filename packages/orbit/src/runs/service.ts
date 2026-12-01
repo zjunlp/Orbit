@@ -27,6 +27,8 @@ import {
   type RunState,
   roleRequests,
   type ServiceSpec,
+  type WarmBundleExportInput,
+  type WarmBundleExportResult,
   type WarmStepInput,
 } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
@@ -66,6 +68,7 @@ import * as services from "./services.ts";
 import { runTrajectory } from "./trajectory.ts";
 import type { Targets, UsageSampler } from "./usage.ts";
 import * as warm from "./warm.ts";
+import { exportWarmBundle } from "./warm-export.ts";
 import * as watch from "./watch.ts";
 
 export { NotFoundError, UserError } from "./errors.ts";
@@ -499,6 +502,15 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   warmStep(id: string, input: WarmStepInput): Run {
     return warm.submitWarmStep(this.context, id, input);
+  }
+
+  exportWarmBundle(
+    id: string,
+    requestId: string,
+    input: WarmBundleExportInput,
+  ): WarmBundleExportResult {
+    if (this.deleting.has(id)) throw new UserError("run is being deleted");
+    return exportWarmBundle(this.context, id, requestId, input);
   }
 
   closeWarm(id: string): Run {

@@ -41,7 +41,24 @@ function environment(index: number): Run {
 }
 const rows = Array.from({ length: 130 }, (_, i) => environment(i));
 const selected = rows[95];
-assert(selected);
+assert(selected?.warm);
+selected.warm.steps = [
+  {
+    requestId: "initial",
+    index: 0,
+    name: "Candidate one",
+    command: ["true"],
+    resetWorkspace: false,
+    timeoutMin: 1,
+    state: "succeeded",
+    submittedAt: selected.createdAt,
+    startedAt: selected.createdAt,
+    endedAt: selected.createdAt,
+    exitCode: 0,
+    reason: null,
+    output: "warm/0000",
+  },
+];
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   logLevel: "error",
@@ -61,6 +78,14 @@ const errors: string[] = [];
 const unexpected: string[] = [];
 const checks: string[] = [];
 let failStatus = false;
+let releaseCapture: () => void = () => undefined;
+let sawCapture: () => void = () => undefined;
+const captureSeen = new Promise<void>((resolve) => {
+  sawCapture = resolve;
+});
+const captureHeld = new Promise<void>((resolve) => {
+  releaseCapture = resolve;
+});
 page.on("pageerror", (error) => errors.push(error.message));
 await page.route("**/api/v1/**", async (route) => {
   const url = new URL(route.request().url());
@@ -85,6 +110,36 @@ await page.route("**/api/v1/**", async (route) => {
       return;
     }
     body = selected;
+  } else if (path === `/api/v1/runs/${selected.id}/warm/steps/initial/export-bundle`) {
+    const input = route.request().postDataJSON() as {
+      path: string;
+      out: string;
+      expectedDigest?: string;
+    };
+    if (input.out === "/synthetic/existing") {
+      await route.fulfill({
+        status: 400,
+        json: { error: "The output directory already exists. Choose a new directory." },
+      });
+      return;
+    }
+    assert.equal(input.path, "bundle");
+    assert.equal(input.expectedDigest, "c".repeat(64));
+    body = {
+      version: 1,
+      runId: selected.id,
+      requestId: "initial",
+      path: input.path,
+      out: input.out,
+      directory: `${input.out}/bundle`,
+      manifest: `${input.out}/export.json`,
+      bundleDigest: "c".repeat(64),
+      files: 1,
+      bytes: 128,
+      capturedAt: "2026-12-01T00:00:00.000Z",
+    };
+    sawCapture();
+    await captureHeld;
   } else if (path === "/api/v1/benchmarks") body = { benchmarks: [] };
   else {
     unexpected.push(`${route.request().method()} ${path}`);
@@ -122,10 +177,18 @@ try {
   await page.getByRole("button", { name: /Fixture environment-095/ }).click();
   const command = page.getByRole("textbox", { name: "Command", exact: true });
   await command.fill("echo retained-draft");
+  await page.getByText("Save candidate bundle", { exact: true }).click();
+  await page
+    .getByLabel("Candidate destination directory", { exact: true })
+    .fill("/synthetic/status-check");
+  const saveCandidate = page.getByRole("button", { name: "Save independent copy", exact: true });
+  assert.equal(await saveCandidate.isEnabled(), true);
   await page.getByText("Reserved resources", { exact: true }).waitFor();
   failStatus = true;
   await page.getByRole("alert").filter({ hasText: "Status update failed" }).waitFor();
   assert.equal(await command.inputValue(), "echo retained-draft");
+  assert.equal(await saveCandidate.isDisabled(), true);
+  await page.getByText("Refresh the environment status before saving a candidate.").waitFor();
   assert.equal(
     await page
       .getByRole("button", { name: "Run command in this container", exact: true })
@@ -143,8 +206,9 @@ try {
     return form?.querySelector('button[type="submit"]')?.matches(":enabled");
   });
   assert.equal(await command.inputValue(), "echo retained-draft");
+  assert.equal(await saveCandidate.isEnabled(), true);
   checks.push(
-    "Temporary status failures preserve drafts, retain the stop action, and block new commands until retry succeeds",
+    "Temporary status failures preserve drafts and the stop action, while blocking commands and candidate capture until retry succeeds",
   );
 
   await page.locator('[data-workflow="scenarios"]').click();
@@ -172,6 +236,49 @@ try {
     "Completed environments show released resources and confirmed cleanup, without stale readiness or closing actions",
   );
 
+  const outputs = page.getByRole("link", { name: "Step outputs: warm/0000", exact: true });
+  const href = await outputs.getAttribute("href");
+  assert(href);
+  assert.equal(new URL(href, page.url()).searchParams.get("path"), "warm/0000/output");
+  await page.getByText("Save candidate bundle", { exact: true }).click();
+  await page
+    .getByLabel("Candidate destination directory", { exact: true })
+    .fill("/synthetic/existing");
+  await page.getByText("Expected digest", { exact: true }).click();
+  await page.getByLabel("Expected candidate digest", { exact: true }).fill("c".repeat(64));
+  await page.getByRole("button", { name: "Save independent copy", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "already exists" }).waitFor();
+  assert.equal(
+    await page.getByLabel("Candidate destination directory", { exact: true }).inputValue(),
+    "/synthetic/existing",
+  );
+  checks.push(
+    "Each step links to its exact artifact directory, and failed captures preserve the entered fields",
+  );
+  await page
+    .getByLabel("Candidate destination directory", { exact: true })
+    .fill("/synthetic/candidate-one");
+  await page.getByRole("button", { name: "Save independent copy", exact: true }).click();
+  await captureSeen;
+  await page.locator('[data-workflow="scenarios"]').click();
+  releaseCapture();
+  await page.locator('[data-workflow="environments"]').click();
+  await page.getByText("Save candidate bundle", { exact: true }).click();
+  await page.getByRole("region", { name: "Saved candidate bundle", exact: true }).waitFor();
+  await page.getByText("/synthetic/candidate-one/bundle", { exact: true }).waitFor();
+  assert.equal(
+    await page
+      .getByRole("link", { name: "Open evaluation setup", exact: true })
+      .getAttribute("href"),
+    "/bench/new",
+  );
+  await page.reload();
+  await page.getByText("Save candidate bundle", { exact: true }).click();
+  await page.getByRole("region", { name: "Saved candidate bundle", exact: true }).waitFor();
+  checks.push(
+    "A capture completing after navigation retains its receipt, path and digest across refresh without starting an evaluation",
+  );
+
   await page.screenshot({ path: join(output, "closed-desktop-dark.png"), fullPage: true });
   await page.getByRole("button", { name: "Toggle theme", exact: true }).click();
   await page.screenshot({ path: join(output, "closed-desktop-light.png"), fullPage: true });
@@ -182,6 +289,24 @@ try {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
     assert.equal(overflow, false, `${theme} mobile layout overflows`);
     await page.screenshot({ path: join(output, `closed-mobile-${theme}.png`), fullPage: true });
+    await page
+      .getByRole("region", { name: "Saved candidate bundle", exact: true })
+      .scrollIntoViewIfNeeded();
+    assert(
+      await page
+        .locator(".warm-capture")
+        .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+    );
+    const value = page.locator(".warm-capture-copy").last();
+    const [rowBox, codeBox, copyBox] = await Promise.all([
+      value.boundingBox(),
+      value.locator("code").boundingBox(),
+      value.getByRole("button").boundingBox(),
+    ]);
+    assert(rowBox && codeBox && copyBox);
+    assert(codeBox.width >= rowBox.width - 2, "Mobile digest should use the full available width");
+    assert(copyBox.y >= codeBox.y + codeBox.height, "Mobile copy button should follow the value");
+    await page.screenshot({ path: join(output, `candidate-mobile-${theme}.png`), fullPage: true });
   }
   checks.push("Desktop and 390px mobile layouts remain usable in both light and dark themes");
   assert.deepEqual(errors, []);

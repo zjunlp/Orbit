@@ -6,19 +6,47 @@ import {
   IconFolder,
   IconImage,
 } from "../../components/icons.tsx";
-import { Empty, Loading } from "../../components/ui.tsx";
+import { Empty, Link, Loading } from "../../components/ui.tsx";
 import { type Artifacts, fileUrl, type Run } from "../../lib/api.ts";
 import { parseDelimited } from "../../lib/csv.ts";
 import { ago, bytes, isActive } from "../../lib/format.ts";
 import { safeDecode, setHash, useLocation } from "../../lib/router.ts";
+import "./artifacts.css";
 
 const IMG = /\.(png|jpe?g|gif|svg|webp)$/i;
 const TEXT = /\.(txt|log|json|jsonl|csv|tsv|md|py|sh|ya?ml|toml|cfg|ini|out|err|html|xml)$/i;
 const MAX_PREVIEW = 2 * 1024 * 1024;
 
-export function ArtifactsTab({ run, artifacts }: { run: Run; artifacts: Artifacts | undefined }) {
+export function artifactDirectoryHref(
+  runId: string,
+  query: URLSearchParams,
+  path: string,
+  hash = "",
+): string {
+  const next = new URLSearchParams(query);
+  next.set("tab", "artifacts");
+  if (path) next.set("path", path);
+  else next.delete("path");
+  return `/runs/${encodeURIComponent(runId)}?${next}${hash ? `#${hash}` : ""}`;
+}
+
+export function ArtifactsTab({
+  run,
+  artifacts,
+  error,
+  reload,
+}: {
+  run: Run;
+  artifacts: Artifacts | undefined;
+  error?: string | null;
+  reload?: () => void;
+}) {
   const loc = useLocation();
-  const files = artifacts?.files ?? [];
+  const scope = loc.query.get("path") ?? "";
+  const files = useMemo(
+    () => (artifacts?.files ?? []).filter((file) => !scope || file.path.startsWith(`${scope}/`)),
+    [artifacts, scope],
+  );
   const byPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files]);
   const sel =
     safeDecode(loc.hash) ||
@@ -32,9 +60,9 @@ export function ArtifactsTab({ run, artifacts }: { run: Run; artifacts: Artifact
     for (const f of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
       // An older Windows daemon may still send backslash paths; split on either separator so the
       // tree renders, while the untouched path keeps working as the preview URL.
-      const parts = f.path.split(/[\\/]/);
+      const parts = (scope ? f.path.slice(scope.length + 1) : f.path).split(/[\\/]/);
       for (let i = 0; i < parts.length - 1; i++) {
-        const d = parts.slice(0, i + 1).join("/");
+        const d = [scope, ...parts.slice(0, i + 1)].filter(Boolean).join("/");
         if (!seen.has(d)) {
           seen.add(d);
           rows.push({ path: d, depth: i, dir: true, name: parts[i] as string });
@@ -48,84 +76,160 @@ export function ArtifactsTab({ run, artifacts }: { run: Run; artifacts: Artifact
       });
     }
     return rows;
-  }, [files]);
+  }, [files, scope]);
 
-  if (!artifacts) return <Loading what="Loading artifacts" />;
-  if (!files.length)
-    return (
-      <Empty
-        title={isActive(run.state) ? "No outputs yet" : "No outputs"}
-        icon={<IconFolder size={30} />}
-      >
-        <p>
-          Files written to <code>$ORBIT_OUTPUT</code> (<code>/orbit/output</code>) inside the
-          container are kept here after the run.
-        </p>
-      </Empty>
-    );
   const total = files.reduce((a, f) => a + f.bytes, 0);
   return (
-    <div className="split-pane">
-      <div className="sidetree">
-        <div className="faint" style={{ padding: "4px 8px 8px", fontSize: 12 }}>
-          {files.length} files · {bytes(total)}
-          {artifacts.truncated && " (list truncated)"}
+    <section className="artifact-browser">
+      <nav className="artifact-scope" aria-label="Artifact directory">
+        <Link href={artifactDirectoryHref(run.id, loc.query, "", loc.hash)}>
+          <IconFolder size={14} /> All outputs
+        </Link>
+        {scope
+          .split("/")
+          .filter(Boolean)
+          .map((part, index, parts) => (
+            <span key={parts.slice(0, index + 1).join("/")}>
+              <span aria-hidden="true">/</span>
+              {index === parts.length - 1 ? (
+                <strong aria-current="page">{part}</strong>
+              ) : (
+                <Link
+                  href={artifactDirectoryHref(
+                    run.id,
+                    loc.query,
+                    parts.slice(0, index + 1).join("/"),
+                    loc.hash,
+                  )}
+                >
+                  {part}
+                </Link>
+              )}
+            </span>
+          ))}
+      </nav>
+      {error && (
+        <div className="artifact-notice" role="alert">
+          {error} {artifacts && "Showing the last loaded listing."}
+          {reload && (
+            <button type="button" className="btn sm" onClick={reload}>
+              Retry listing
+            </button>
+          )}
         </div>
-        {tree.map((r) =>
-          r.dir ? (
-            <div
-              key={`d:${r.path}`}
-              className="f"
-              title={r.path}
-              style={{ paddingLeft: 8 + r.depth * 14, cursor: "default" }}
-            >
-              <IconFolder size={13} /> {r.name}
-            </div>
-          ) : (
-            <div
-              key={r.path}
-              className={`f${r.path === sel ? " on" : ""}`}
-              title={r.path}
-              style={{ paddingLeft: 8 + r.depth * 14 }}
-              onClick={() => setHash(encodeURIComponent(r.path))}
-            >
-              {IMG.test(r.name) ? <IconImage size={13} /> : <IconFile size={13} />}
-              <span className="grow ellipsis">{r.name}</span>
-              <span className="faint num" style={{ fontSize: 11 }}>
-                {bytes(byPath.get(r.path)?.bytes ?? 0)}
-              </span>
-            </div>
-          ),
-        )}
-      </div>
-      <div className="preview">
-        {file ? (
-          <>
-            <div className="toolbar">
-              <span className="mono">{file.path}</span>
-              <span className="faint">
-                {bytes(file.bytes)} · modified {ago(file.mtime)}
-              </span>
-              <div className="spacer" />
-              <a
-                className="btn sm"
-                href={fileUrl(run.id, file.path)}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <IconExternal size={13} /> Open
-              </a>
-              <a className="btn sm" href={fileUrl(run.id, file.path, true)}>
-                <IconDownload size={13} /> Download
-              </a>
-            </div>
-            <Preview runId={run.id} path={file.path} size={file.bytes} mtime={file.mtime} />
-          </>
+      )}
+      {artifacts?.truncated && (
+        <p className="artifact-notice">
+          This listing reached a file or traversal limit. Open a narrower directory to see its
+          outputs; a file missing here may still exist.
+        </p>
+      )}
+      {!artifacts ? (
+        error ? (
+          <Empty title="Could not load this directory">Choose a parent directory or retry.</Empty>
         ) : (
-          <Empty title="Select a file" />
-        )}
-      </div>
-    </div>
+          <Loading what="Loading artifacts" />
+        )
+      ) : !files.length ? (
+        <Empty
+          title={
+            artifacts.truncated
+              ? "No files shown in this directory"
+              : scope
+                ? "No outputs in this directory"
+                : isActive(run.state)
+                  ? "No outputs yet"
+                  : "No outputs"
+          }
+          icon={<IconFolder size={30} />}
+        >
+          <p>
+            {scope ? (
+              <>
+                Browsing <code>{scope}</code> relative to this Run's output root. The directory may
+                be empty or not created yet.
+              </>
+            ) : (
+              <>
+                Files written to <code>$ORBIT_OUTPUT</code> (<code>/orbit/output</code>) inside the
+                container are kept here after the run.
+              </>
+            )}
+          </p>
+        </Empty>
+      ) : (
+        <div className="split-pane">
+          <div className="sidetree">
+            <div className="faint" style={{ padding: "4px 8px 8px", fontSize: 12 }}>
+              {files.length} files · {bytes(total)}
+              {artifacts.truncated && " (list truncated)"}
+            </div>
+            {tree.map((r) =>
+              r.dir ? (
+                <Link
+                  key={`d:${r.path}`}
+                  className="f"
+                  title={r.path}
+                  href={artifactDirectoryHref(run.id, loc.query, r.path)}
+                  style={{ paddingLeft: 8 + r.depth * 14 }}
+                >
+                  <IconFolder size={13} /> {r.name}
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  key={r.path}
+                  className={`f${r.path === sel ? " on" : ""}`}
+                  title={r.path}
+                  style={{ paddingLeft: 8 + r.depth * 14 }}
+                  onClick={() => setHash(encodeURIComponent(r.path))}
+                >
+                  {IMG.test(r.name) ? <IconImage size={13} /> : <IconFile size={13} />}
+                  <span className="grow ellipsis">{r.name}</span>
+                  <span className="faint num" style={{ fontSize: 11 }}>
+                    {bytes(byPath.get(r.path)?.bytes ?? 0)}
+                  </span>
+                </button>
+              ),
+            )}
+          </div>
+          <div className="preview">
+            {file ? (
+              <>
+                <div className="toolbar">
+                  <span className="mono">{file.path}</span>
+                  <span className="faint">
+                    {bytes(file.bytes)} · modified {ago(file.mtime)}
+                  </span>
+                  <div className="spacer" />
+                  <a
+                    className="btn sm"
+                    href={fileUrl(run.id, file.path)}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <IconExternal size={13} /> Open
+                  </a>
+                  <a className="btn sm" href={fileUrl(run.id, file.path, true)}>
+                    <IconDownload size={13} /> Download
+                  </a>
+                </div>
+                <Preview runId={run.id} path={file.path} size={file.bytes} mtime={file.mtime} />
+              </>
+            ) : (
+              <Empty title={loc.hash ? "File not in this listing" : "Select a file"}>
+                {loc.hash && (
+                  <p>
+                    The selected file is outside this directory, no longer present, or beyond the
+                    listing limit. Select a listed file or open a parent directory.
+                  </p>
+                )}
+              </Empty>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

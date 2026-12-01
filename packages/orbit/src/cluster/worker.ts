@@ -151,7 +151,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
   });
 
   api.get("/runs/:id/artifacts", async (c) =>
-    c.json(await listArtifacts(runs.dirs(own(c).id).output)),
+    c.json(await listArtifacts(runs.dirs(own(c).id).output, c.req.query("path"))),
   );
   api.get("/runs/:id/files/*", async (c) => {
     const run = own(c);

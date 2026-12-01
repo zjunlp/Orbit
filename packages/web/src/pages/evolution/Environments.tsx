@@ -6,6 +6,7 @@ import { api, req } from "../../lib/api.ts";
 import { dateTime, duration, shellQuote } from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
+import { CandidateExport } from "./CandidateExport.tsx";
 import "./environments.css";
 
 function useDraft<T>(key: string, initial: T) {
@@ -634,6 +635,7 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
                 step={step}
                 onCancel={() => void act(() => api.cancelWarmStep(id, step.requestId))}
                 busy={busy}
+                captureStatusUnavailable={Boolean(detail.error)}
               />
             ))}
           {!run.warm?.steps.length && (
@@ -836,11 +838,13 @@ function Step({
   step,
   onCancel,
   busy,
+  captureStatusUnavailable,
 }: {
   run: Run;
   step: WarmStep;
   onCancel: () => void;
   busy: boolean;
+  captureStatusUnavailable: boolean;
 }) {
   const pending = step.state === "pending" || step.state === "running";
   const seconds = step.startedAt
@@ -871,7 +875,9 @@ function Step({
       {step.reason && <p>{step.reason}</p>}
       <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
         <StepLog runId={run.id} step={step} />
-        <Link href={`/runs/${encodeURIComponent(run.id)}?tab=artifacts`}>
+        <Link
+          href={`/runs/${encodeURIComponent(run.id)}?tab=artifacts&path=${encodeURIComponent(`${step.output}/output`)}`}
+        >
           Step outputs: {step.output}
         </Link>
         {pending && run.state === "running" && (
@@ -880,6 +886,14 @@ function Step({
           </button>
         )}
       </div>
+      {step.state === "succeeded" && (
+        <CandidateExport
+          run={run}
+          step={step}
+          disabled={busy}
+          statusUnavailable={captureStatusUnavailable}
+        />
+      )}
     </article>
   );
 }

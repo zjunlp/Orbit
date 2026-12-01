@@ -13,7 +13,7 @@ function summary(run: Run): string {
     `Container: ${run.containerId ?? "not started"}; lease: ${run.lease?.state ?? "pending"}`,
     ...steps.map(
       (s) =>
-        `${s.index + 1}. ${s.name ?? s.requestId}: ${s.state}${s.reason ? ` (${s.reason})` : ""} · output/${s.output}`,
+        `${s.index + 1}. ${s.name ? `${s.name} [${s.requestId}]` : s.requestId}: ${s.state}${s.reason ? ` (${s.reason})` : ""} · output/${s.output}`,
     ),
   ].join("\n");
 }
@@ -122,6 +122,34 @@ export function registerWarm(
       const log = await (await client()).warmLog(id, requestId);
       print(o.json, log, () => `${log.text}${log.truncated ? "\n[truncated at 64 KiB]" : ""}`);
     });
+  warm
+    .command("export-bundle")
+    .description("capture current bundle bytes in a new directory for independent evaluation")
+    .argument("<run>")
+    .argument("<request-id>")
+    .option("--path <directory>", "relative directory inside the command's ORBIT_OUTPUT", "bundle")
+    .requiredOption("--out <directory>", "new absolute directory outside Orbit home and data")
+    .option("--expect-digest <sha256>", "refuse if the current method bundle digest differs")
+    .option("--json", "print JSON")
+    .action(
+      async (
+        id: string,
+        requestId: string,
+        o: { path: string; out: string; expectDigest?: string; json?: boolean },
+      ) => {
+        const result = await (await client()).exportWarmBundle(id, requestId, {
+          path: o.path,
+          out: o.out,
+          expectedDigest: o.expectDigest,
+        });
+        print(
+          o.json,
+          result,
+          () =>
+            `${result.directory}\nBundle SHA-256: ${result.bundleDigest}\nCaptured at ${result.capturedAt}; ${result.files} files, ${result.bytes} bytes.\nReceipt: ${result.manifest}\nDevelopment capture only. Run gate check-bundle with your policy, then evaluate independently.`,
+        );
+      },
+    );
   warm
     .command("close")
     .argument("<run>")

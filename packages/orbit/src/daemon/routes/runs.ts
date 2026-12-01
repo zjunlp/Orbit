@@ -6,6 +6,7 @@ import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import {
+  ArtifactQuery,
   AtifSource,
   EnvironmentKind,
   isTerminal,
@@ -170,8 +171,9 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
   // Outputs of a run on another node stay there and are read through it on demand.
   api.get("/runs/:id/artifacts", async (c) => {
     const run = must(runs.get(c.req.param("id")));
-    if (run.remote) return c.json(must(await remoteRecords(() => cluster.artifacts(run))));
-    return c.json(await listArtifacts(runs.dirs(run.id).output));
+    const { path } = ArtifactQuery.parse({ path: c.req.query("path") });
+    if (run.remote) return c.json(must(await remoteRecords(() => cluster.artifacts(run, path))));
+    return c.json(await listArtifacts(runs.dirs(run.id).output, path));
   });
 
   api.get("/runs/:id/files/*", async (c) => {

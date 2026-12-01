@@ -432,8 +432,8 @@ export class ClusterService implements RemotePlacement {
     return this.client(entry);
   }
 
-  artifacts(run: Run) {
-    return this.runClient(run).artifacts(run.id);
+  artifacts(run: Run, path?: string) {
+    return this.runClient(run).artifacts(run.id, path);
   }
 
   trajectory(run: Run, rebuild = false, source?: AtifSource) {

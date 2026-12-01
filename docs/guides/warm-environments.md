@@ -21,7 +21,7 @@ to expand the history. Warm environments are filtered before pagination, so ordi
 Runs do not hide them. Switching Evolution tabs retains the selected environment. Resource requests,
 active reservations and released leases are displayed separately from execution and cleanup. A
 temporary status error retains the command draft and last known details; retry the status before
-submitting another command.
+submitting another command or capturing a candidate.
 
 ## CLI
 
@@ -58,6 +58,39 @@ A command failure or per-command timeout is recorded on that step; it normally l
 available for another command. Failed workspace reset or unconfirmed process cleanup closes the
 container. `warm close` lets the current command finish. `orbit cancel RUN_ID` stops the environment.
 The lease stays active until Docker cleanup is confirmed, including while the environment is idle.
+
+## Save a candidate for evaluation
+
+Write the candidate method files beneath the command's own `$ORBIT_OUTPUT/bundle`. For example:
+
+```bash
+orbit warm step RUN_ID --request-id candidate-c --wait -- sh -c \
+  'mkdir -p "$ORBIT_OUTPUT/bundle"; cp /workspace/instruction.md "$ORBIT_OUTPUT/bundle/"'
+orbit warm export-bundle RUN_ID candidate-c --path bundle \
+  --out /absolute/existing/parent/candidate-c --json
+```
+
+The output parent must already exist on the daemon host. The destination must be a new directory
+outside Orbit's home and data directories; existing empty or nonempty directories are never replaced.
+`--path` is relative to this step's output, not the workspace; use `.` only when the entire step output
+is the intended method bundle. `--expect-digest SHA256` optionally requires the current method digest.
+
+In Web, expand **Save candidate bundle** below a successful command, enter the source subdirectory
+and destination, then save. Copy the resulting bundle directory into an Agent configuration in
+**Open evaluation setup** and select the benchmark and frozen tasks before starting. **Outputs**
+opens that command's directory directly, including when the Run-wide artifact listing is truncated.
+
+Capture requires settled commands and an idle environment, or a finished environment with confirmed
+cleanup. It rejects uncertain execution, links, an empty bundle and changes detected while copying.
+The result contains `bundle/` and `export.json`, with the method digest, source step and capture time.
+Files are read-only and the copy is outside the warm container's writable outputs. Later commands can
+change earlier step files, so save each candidate before continuing. This captures the bytes present
+at capture time; it does not prove they are the original step-completion bytes. The host directory
+owner can still change permissions and contents.
+
+If a request is interrupted, check the destination's `export.json` before retrying: the copy may have
+been published even if the response was lost. A retry never overwrites that directory. Saving is not
+an evaluation or promotion decision; apply the relevant bundle policy and evaluate independently.
 
 ## State, isolation and evidence
 

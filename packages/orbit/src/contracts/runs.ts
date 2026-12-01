@@ -321,6 +321,51 @@ export type WarmStep = z.infer<typeof WarmStep>;
 export const WarmLog = z.object({ text: z.string(), truncated: z.boolean() });
 export type WarmLog = z.infer<typeof WarmLog>;
 
+export const WarmBundleExportRequest = z.strictObject({
+  path: z
+    .string()
+    .min(1)
+    .max(1024)
+    .refine(
+      (path) =>
+        path === "." ||
+        (!path.includes("\\") &&
+          path.split("/").every((part) => part && part !== "." && part !== "..") &&
+          !Array.from(path).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)),
+      "path must be a relative directory within this step's output",
+    )
+    .default("bundle"),
+  out: z
+    .string()
+    .min(1)
+    .max(4096)
+    .refine(
+      (path) =>
+        path.startsWith("/") &&
+        !Array.from(path).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127),
+      "out must be an absolute new directory",
+    ),
+  expectedDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+});
+export type WarmBundleExportInput = z.input<typeof WarmBundleExportRequest>;
+export const WarmBundleExportResult = z.strictObject({
+  version: z.literal(1),
+  runId: z.string(),
+  requestId: z.string(),
+  path: z.string(),
+  out: z.string(),
+  directory: z.string(),
+  manifest: z.string(),
+  bundleDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  files: z.number().int().positive(),
+  bytes: z.number().int().nonnegative(),
+  capturedAt: z.string(),
+});
+export type WarmBundleExportResult = z.infer<typeof WarmBundleExportResult>;
+
 export const WarmStatus = z.object({
   startupMs: z.number().nonnegative().nullable(),
   readyAt: z.string().nullable(),

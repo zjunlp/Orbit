@@ -338,13 +338,18 @@ Run 仍走原来的排队、启动、取消、用量采集和 cleanup；空闲�
 因此它是开发与候选试验环境，不能代替正式 benchmark 的独立 solve/verify 或 V3 隔离编辑器，也不证明完整环境复位。
 首版限制本地 Docker、无 services/after/hooks/checkpoint/custom entrypoint、无外部可写挂载，保留普通 auth 注入。
 禁用覆盖 supervisor 依赖的系统路径并保证私有 PID namespace。adapter 不能声明 warm。
-CLI `orbit warm create/show/step/logs/close/cancel-step` 与 `/runs/:id/warm` API 共用 RunService。
+CLI `orbit warm create/show/step/logs/close/cancel-step/export-bundle` 与 `/runs/:id/warm` API 共用 RunService。
 `RunFilter.warm` 是可选公共筛选：`GET /runs?warm=true|false` 在分页前筛选，CLI `ps --warm` 与 Web 共用它。
 Web Evolution → Environments 提供创建、串行命令、工作区复位、日志、资源占用与关闭入口；Run 与 Resources 可直接跳转。
 warm 可启动多个独立 Agent 主会话，目前轨迹只选择最新主会话，不代表全部调用；warm 的 Run.tokens 保持 null，
 包括轨迹写入/重建与旧数据库派生值迁移，保留原会话与轨迹证据。正式 curriculum editor 明确拒绝 warm，
 warm 辅助 Run 的成本记 unknown，不能用部分 token 使预算判为完整；导出清单同样不把单会话 token 当 Run 总量。
 已有不可变 curriculum 证据快照不重写；若包含 warm，读取投影阻止后续阶段/终测准入，并把相关终测比较标为 incomplete。
+`POST /runs/:id/warm/steps/:requestId/export-bundle` 接受 `{ path, out, expectedDigest? }`：从已成功步骤的
+输出子目录捕获当前 bundle，限无 pending/running/lost 步骤且环境空闲，或 Run 终态且清理完成。
+只创建 Orbit home/data 之外的新目录，输出只读 `bundle/` 与 `export.json` 收据；复制与复查沿用 method bundle digest，
+拒绝链接、源变化与摘要不符，发布失败只清理自己的临时目录。记录捕获时间，不把捕获当作步骤结束时的快照、
+独立评分、gate 判定或隔离 editor 证据；目录所有者仍可更改权限与内容。Web 保留草稿和收据，提供独立评测配置入口。
 使用范围见 [暖开发环境](guides/warm-environments.md)。
 
 ## 5. HTTP API 与 Web
@@ -368,8 +373,10 @@ URL 解析后 pathname 以 `//` 开头的目标（含 `/.//x` 与同源绝对 UR
 （30 秒 code 不适合打印后长期使用）。两种方式都支持定位到 Run，Web 后续请求仍使用 cookie。
 `files/*` 以 `O_RDONLY | O_NOFOLLOW` 打开文件，校验同一 fd 为普通文件，且 `/proc/self/fd/<fd>` 的 realpath
 仍位于输出根目录内，然后直接从该 fd 发送（完成或取消时关闭），daemon 与 worker 共用；拒绝最后一级符号链接。
-`GET runs/:id/artifacts` 的 `path` 是与平台无关的 `/` 分隔相对路径（Windows 上同样如此），Web 据此折叠目录树，
-`files/*` 也接受同样形式，两者因此可以直接互相引用。
+`GET runs/:id/artifacts?path=` 可选查询限定输出子目录，在 2,000 文件上限前筛选；省略或空值列出整个输出目录。
+返回文件的 `path` 始终是完整 Run 输出相对路径，以 `/` 分隔，能直接用于 `files/*`。查询拒绝绝对路径、遍历与链接目录，
+通过目录 fd 定位并限制遍历深度与条目数；worker 转发同一查询。Web 支持目录导航、返回全部产物、截断提示与 URL 恢复，
+暖环境每个步骤可直接打开自己的输出目录。
 以 `Content-Security-Policy: sandbox`、
 `nosniff` 返回，避免产物中的 HTML 以 Web UI 的身份执行脚本。非法百分号编码返回 400；数字查询参数
 （`limit`、`offset`、`after`、`timeout`）必须是安全整数，否则返回 400，省略或空值仍取默认值。

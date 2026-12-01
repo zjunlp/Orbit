@@ -106,10 +106,16 @@ function RunView({ run }: { run: Run }) {
     poll: active && (tab === "overview" || tab === "metrics"),
     pollMs: 3000,
   });
-  const artifacts = useAsync(() => api.artifacts(run.id), [run.id, run.state], {
-    poll: active && tab === "artifacts",
-    pollMs: 5000,
-  });
+  const artifactPath = loc.query.get("path") ?? "";
+  const artifacts = useAsync(
+    (signal) => api.artifacts(run.id, signal, artifactPath),
+    [run.id, run.state, artifactPath],
+    {
+      poll: active && tab === "artifacts",
+      pollMs: 5000,
+      resetKey: `${run.id}:${artifactPath}`,
+    },
+  );
   const go = (t: Tab) =>
     setQuery({ tab: t === "overview" ? null : t, err: null }, { replace: false, hash: "" });
 
@@ -359,7 +365,14 @@ function RunView({ run }: { run: Run }) {
         {tab === "metrics" && (
           <MetricsTab metrics={metrics.data} error={metrics.error} active={active} />
         )}
-        {tab === "artifacts" && <ArtifactsTab run={run} artifacts={artifacts.data} />}
+        {tab === "artifacts" && (
+          <ArtifactsTab
+            run={run}
+            artifacts={artifacts.data}
+            error={artifacts.error}
+            reload={artifacts.reload}
+          />
+        )}
         {tab === "code" && <DiffTab run={run} />}
         {tab === "session" && <TrajectoryTab key={run.id} run={run} />}
         {tab === "events" && <EventsTab run={run} />}

@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261201](20261201-warm-candidate-capture.md) Warm candidate capture and scoped artifact browsing
+
 - [20261201](20261201-rsi-evidence-access.md) RSI frozen task files, historical evidence and state recovery
 
 - [20261201](20261201-rsi-usability.md) RSI native discovery, environment history and guided Web workflows

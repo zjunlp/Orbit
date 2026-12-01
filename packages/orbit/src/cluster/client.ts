@@ -131,8 +131,10 @@ export class NodeClient {
     };
   }
 
-  async artifacts(id: string): Promise<Artifacts | null> {
-    const res = await this.request(`/runs/${encodeURIComponent(id)}/artifacts`);
+  async artifacts(id: string, path?: string): Promise<Artifacts | null> {
+    const res = await this.request(
+      `/runs/${encodeURIComponent(id)}/artifacts${path ? `?path=${encodeURIComponent(path)}` : ""}`,
+    );
     if (res.status === 404) return null;
     return (await res.json()) as Artifacts;
   }
