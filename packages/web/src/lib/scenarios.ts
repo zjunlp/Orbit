@@ -4,12 +4,17 @@ import type {
   ScenarioCalibrationRequest,
   ScenarioCreated,
   ScenarioCreateRequest,
+  ScenarioLatestCalibration,
   ScenarioPreview,
   ScenarioPreviewRequest,
 } from "@zjunlp/orbit/contracts";
 import { req } from "./api.ts";
 
 export const scenariosApi = {
+  latestCalibration: (name: string, signal?: AbortSignal) =>
+    req<ScenarioLatestCalibration>(`/bench/scenarios/${encodeURIComponent(name)}/calibration`, {
+      signal,
+    }),
   draft: (name: string) =>
     req<ScenarioPreview>(`/bench/scenarios/${encodeURIComponent(name)}/draft`),
   preview: (body: ScenarioPreviewRequest) =>

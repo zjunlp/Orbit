@@ -20,10 +20,15 @@ export async function runTrajectory(
   source?: AtifSource,
 ): Promise<AtifTrajectory | null> {
   const run = ctx.mustGet(id);
+  // A warm environment can contain multiple main sessions; this trajectory covers only one.
+  if (run.spec.warm && run.tokens !== null) {
+    run.tokens = null;
+    ctx.save(run);
+  }
   const dirs = ctx.dirs(id);
   const previous = await readTrajectory(join(dirs.orbit, "trajectory"));
   if (previous && run.trajectory && !rebuild) {
-    const tokens = trajectoryTokens(previous);
+    const tokens = run.spec.warm ? null : trajectoryTokens(previous);
     if (JSON.stringify(run.tokens) !== JSON.stringify(tokens)) {
       run.tokens = tokens;
       ctx.save(run);
@@ -56,7 +61,7 @@ export async function runTrajectory(
   if (canSave) {
     const fresh = ctx.mustGet(id);
     fresh.trajectory = trajectorySummary(trajectory);
-    fresh.tokens = trajectoryTokens(trajectory);
+    fresh.tokens = fresh.spec.warm ? null : trajectoryTokens(trajectory);
     ctx.save(fresh, "trajectory", rebuild ? "trajectory rebuilt" : "trajectory generated");
   }
   return trajectory;

@@ -10,7 +10,7 @@ import type {
   PolicyDefinition,
   SamplePlan,
 } from "@zjunlp/orbit/contracts";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
@@ -47,6 +47,13 @@ import {
   taskSubset,
   withLineage,
 } from "./new-job.ts";
+import { TaskFilePicker, TaskFileSummary } from "./TaskFilePicker.tsx";
+import {
+  persistTaskFileDraft,
+  restoreTaskFileDraft,
+  type TaskFileSelection,
+  taskSelectionError,
+} from "./task-file.ts";
 import "./launch.css";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -182,8 +189,42 @@ function NewJobForm({
       ? source.spec.calibration
       : undefined;
   const [stage, setStage] = useState(0);
-  const [benchmark, setBenchmark] = useState(source?.spec.benchmark ?? preset);
+  const taskDraftKey = `orbit.evaluation-task-file.v1:${JSON.stringify([source?.id ?? "new", preset, subset])}`;
+  const [taskDraft] = useState(() => {
+    const query =
+      typeof window === "undefined"
+        ? new URLSearchParams()
+        : new URLSearchParams(window.location.search);
+    const marker = query.get("tasksFile") === "required";
+    return restoreTaskFileDraft(taskDraftKey, {
+      benchmark: source?.spec.benchmark ?? (preset || query.get("tasksBenchmark") || ""),
+      selection: {
+        required: Boolean(source?.taskFile && !subset) || marker,
+        ...(marker && !source?.taskFile
+          ? {
+              error:
+                "Restore the selected task file by importing it again, or explicitly switch to manual task selection.",
+            }
+          : {}),
+      },
+    });
+  });
+  const [benchmark, setBenchmark] = useState(taskDraft.benchmark);
   const [chosen, setChosen] = useState<string[] | null>(subset ?? source?.spec.tasks ?? null);
+  const [taskSelection, setTaskSelection] = useState<TaskFileSelection>(taskDraft.selection);
+  const [taskDraftSaved, setTaskDraftSaved] = useState(true);
+  useEffect(() => {
+    setTaskDraftSaved(persistTaskFileDraft(taskDraftKey, { benchmark, selection: taskSelection }));
+    const url = new URL(window.location.href);
+    if (taskSelection.required) {
+      url.searchParams.set("tasksFile", "required");
+      url.searchParams.set("tasksBenchmark", benchmark);
+    } else {
+      url.searchParams.delete("tasksFile");
+      url.searchParams.delete("tasksBenchmark");
+    }
+    window.history.replaceState(window.history.state, "", url);
+  }, [taskDraftKey, benchmark, taskSelection]);
   const [search, setSearch] = useState("");
   const [legacyDrafts, setLegacyDrafts] = useState(() =>
     source && !source.spec.samplePlan
@@ -269,7 +310,12 @@ function NewJobForm({
   const lineageMethod = lineageMethods.find((m) => m.id === lineageTarget) ?? lineageMethods[0];
   const planTasks = useMemo(() => (samplePlan ? samplePlanTasks(samplePlan) : []), [samplePlan]);
   const supported = tasks.filter((t) => t.supported);
-  const selected = planned ? planTasks : (chosen ?? supported.map((t) => t.id));
+  const selected = planned
+    ? planTasks
+    : taskSelection.required
+      ? (taskSelection.tasks ?? [])
+      : (chosen ?? supported.map((t) => t.id));
+  const selectedTaskIds = new Set(selected);
   const visibleTasks = tasks.filter((t) =>
     `${t.id} ${t.title ?? ""}`.toLowerCase().includes(search.toLowerCase()),
   );
@@ -314,6 +360,7 @@ function NewJobForm({
     timeout,
     options,
     calibration,
+    ...(taskSelection.input ? { tasksFile: taskSelection.input } : {}),
     ...(planned ? { samplePlan, batchSize, maxBatchSize: batch?.maxEpisodes } : {}),
   };
   const types: Method["agent"][] = planned
@@ -363,13 +410,18 @@ function NewJobForm({
     planRead.current++;
     setReadingPlan(false);
     setBenchmark(name);
+    setTaskSelection({ required: false });
     setEnvironmentBaseline(null);
     setReviewedPolicies(null);
     setPolicyBaselines(new Map());
     setChosen(null);
     setSearch("");
     setError(null);
-    setCopyNotice("");
+    setCopyNotice(
+      taskSelection.required
+        ? "The task file was removed after changing environments. Select or import tasks for this environment."
+        : "",
+    );
     setPlanFile("");
     setSamplePlan(source?.spec.benchmark === name ? source.spec.samplePlan : undefined);
     setBatchSize(String(source?.spec.benchmark === name ? (source.spec.batchSize ?? "") : ""));
@@ -418,6 +470,8 @@ function NewJobForm({
 
   const next = () => {
     try {
+      const taskError = taskSelectionError(taskSelection);
+      if (taskError) throw new Error(taskError);
       if (!registered || !current || info.loading || info.error)
         throw new Error("Load a registered environment before continuing.");
       if (samplePlan && !planned)
@@ -454,6 +508,8 @@ function NewJobForm({
   const submit = async () => {
     if (submitting) return;
     try {
+      const taskError = taskSelectionError(taskSelection);
+      if (taskError) throw new Error(taskError);
       if (!registered || !current || info.loading || info.error)
         throw new Error("Reload the environment before starting.");
       if (samplePlan && !planned)
@@ -561,6 +617,7 @@ function NewJobForm({
                   Registered environment
                   <select
                     className="input"
+                    aria-label="Registered environment"
                     value={benchmark}
                     onChange={(e) => selectBenchmark(e.target.value)}
                   >
@@ -599,6 +656,21 @@ function NewJobForm({
                     <PresetConditions capabilities={capabilities} />
                     {planned ? (
                       <>
+                        {taskSelection.required && (
+                          <div className="callout" style={{ display: "block" }}>
+                            <p>
+                              This environment uses frozen sample plans. Remove the task file before
+                              choosing a sample plan.
+                            </p>
+                            <button
+                              className="btn sm"
+                              type="button"
+                              onClick={() => setTaskSelection({ required: false })}
+                            >
+                              Remove task file to use a sample plan
+                            </button>
+                          </div>
+                        )}
                         <label className="bench-field">
                           Frozen sample plan
                           <input
@@ -628,6 +700,30 @@ function NewJobForm({
                       </>
                     ) : (
                       <>
+                        <TaskFilePicker
+                          key={benchmark}
+                          benchmark={benchmark}
+                          source={
+                            source?.spec.benchmark === benchmark && !subset ? source : undefined
+                          }
+                          selection={taskSelection}
+                          onChange={setTaskSelection}
+                          disabled={submitting}
+                        />
+                        {!taskDraftSaved && taskSelection.required && (
+                          <p className="callout" role="status">
+                            This task file is too large for browser draft storage or storage is
+                            unavailable. It is ready for this session; after refresh you must import
+                            it again. The page will require a file rather than silently selecting
+                            other tasks.
+                          </p>
+                        )}
+                        {subset && source?.taskFile && (
+                          <p className="muted">
+                            This copy uses an explicit task subset; the source's frozen partition is
+                            not applied.
+                          </p>
+                        )}
                         <div className="row bench-wrap">
                           <label className="bench-field grow">
                             Find tasks
@@ -642,6 +738,7 @@ function NewJobForm({
                           <button
                             className="btn sm"
                             type="button"
+                            disabled={taskSelection.required}
                             onClick={() => setChosen(supported.map((t) => t.id))}
                           >
                             Select all supported
@@ -649,6 +746,7 @@ function NewJobForm({
                           <button
                             className="btn sm ghost"
                             type="button"
+                            disabled={taskSelection.required}
                             onClick={() => setChosen([])}
                           >
                             Clear
@@ -667,11 +765,11 @@ function NewJobForm({
                               <input
                                 type="checkbox"
                                 className="check"
-                                disabled={!t.supported}
-                                checked={selected.includes(t.id)}
+                                disabled={!t.supported || taskSelection.required}
+                                checked={selectedTaskIds.has(t.id)}
                                 onChange={() =>
                                   setChosen(
-                                    selected.includes(t.id)
+                                    selectedTaskIds.has(t.id)
                                       ? selected.filter((id) => id !== t.id)
                                       : [...selected, t.id],
                                   )
@@ -1029,6 +1127,7 @@ function NewJobForm({
                 {!planned && (
                   <CompatibilityRefresh loading={refreshing} onRefresh={refreshChecks} />
                 )}
+                <TaskFileSummary selection={taskSelection} />
                 <div className="bench-review-methods">
                   {drafts.map((d) => {
                     const policy = reviewedPolicies?.get(d.name.trim());
@@ -1179,6 +1278,7 @@ function NewJobForm({
                   Boolean(info.error) ||
                   !registered ||
                   readingPlan ||
+                  Boolean(taskSelectionError(taskSelection)) ||
                   (configuringPolicies && policies.loading) ||
                   (stage === 1 && blocked)
                 }
@@ -1192,6 +1292,7 @@ function NewJobForm({
                 className="btn primary"
                 disabled={
                   submitting ||
+                  Boolean(taskSelectionError(taskSelection)) ||
                   blocked ||
                   info.loading ||
                   Boolean(info.error) ||

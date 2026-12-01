@@ -7,9 +7,11 @@ import type {
   CurriculumPlan,
   CurriculumView,
   GatePolicy,
+  GateRecordSummary,
   GateReportRef,
+  Run,
 } from "@zjunlp/orbit/contracts";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { CopyButton, Empty, Link, Loading } from "../components/ui.tsx";
 import { api } from "../lib/api.ts";
 import { curriculumApi } from "../lib/curriculum-api.ts";
@@ -289,16 +291,18 @@ function ReportSelect({
   value,
   onChange,
   label,
+  required = true,
 }: {
   reports: ReportOption[];
   value: string;
   onChange: (value: string) => void;
   label: string;
+  required?: boolean;
 }) {
   return (
     <label className="curriculum-field">
       <span>{label}</span>
-      <select value={value} onChange={(e) => onChange(e.target.value)} required>
+      <select value={value} onChange={(e) => onChange(e.target.value)} required={required}>
         <option value="">Select a saved report</option>
         {reports.map((r) => (
           <option key={refKey(r.ref)} value={refKey(r.ref)}>
@@ -1061,12 +1065,21 @@ export function correctionInputs(
   };
 }
 
+function hasWarmEvidence(row: CurriculumEvidence): boolean {
+  return row.runs.some((run) => Boolean(run.spec.warm));
+}
+
+function completeEvidence(row: CurriculumEvidence): boolean {
+  return row.complete && !hasWarmEvidence(row);
+}
+
 function NextAction({ view, chain }: { view: CurriculumView; chain: CurriculumNext }) {
   const plan = view.plan;
   const rows = view.evidence.filter(
     (row) => row.input.order === chain.order && row.input.replicate === chain.replicate,
   );
-  const incomplete = rows.some((row) => !row.complete);
+  const warmEvidence = rows.some(hasWarmEvidence);
+  const incomplete = rows.some((row) => !completeEvidence(row));
   const waiting = chain.status === "blocked" && !incomplete;
   const stageId = plan.input.orders.find((order) => order.id === chain.order)?.stages[
     chain.stage ?? -1
@@ -1075,33 +1088,38 @@ function NextAction({ view, chain }: { view: CurriculumView; chain: CurriculumNe
   const finals = plan.finals.filter(
     (item) =>
       !rows.some(
-        (row) => row.input.kind === "final" && row.input.dataset === item.id && row.complete,
+        (row) =>
+          row.input.kind === "final" && row.input.dataset === item.id && completeEvidence(row),
       ),
   );
   return (
     <div className={`curriculum-next-action ${waiting ? "waiting" : chain.status}`}>
       <span className="curriculum-eyebrow">Next action</span>
       <h4>
-        {chain.status === "stage"
-          ? `Practice on ${chain.template?.job.spec.benchmark ?? chain.benchmark}`
-          : chain.status === "final"
-            ? "Evaluate the accepted endpoint"
-            : chain.status === "done"
-              ? "Review the common final results"
-              : waiting
-                ? "Wait for the remaining practice stages"
-                : "Complete the missing evidence"}
+        {warmEvidence
+          ? "Start a new comparison"
+          : chain.status === "stage"
+            ? `Practice on ${chain.template?.job.spec.benchmark ?? chain.benchmark}`
+            : chain.status === "final"
+              ? "Evaluate the accepted endpoint"
+              : chain.status === "done"
+                ? "Review the common final results"
+                : waiting
+                  ? "Wait for the remaining practice stages"
+                  : "Complete the missing evidence"}
       </h4>
       <p>
-        {chain.status === "stage"
-          ? `${chain.rounds} round${chain.rounds === 1 ? "" : "s"} · ${chain.tokens.toLocaleString()} token budget. Give the command below to the host Agent to retrieve this chain's frozen inputs.`
-          : chain.status === "final"
-            ? `${finals.length} final dataset${finals.length === 1 ? "" : "s"} remaining. Use the saved endpoint and the exact final conditions; do not feed final scores back into editing.`
-            : chain.status === "done"
-              ? "All required evidence has been attached. Inspect the matrix for measurement coverage and shared baseline reuse."
-              : waiting
-                ? "Every order and replicate must finish practice before any final evaluation starts. Continue a chain marked ready above or below."
-                : "Wait for pending jobs or usage records, then attach a correction below. Earlier rounds and their costs remain recorded."}
+        {warmEvidence
+          ? "Historical warm records remain archived, but their total usage and editor isolation cannot be established. Review the blocking reasons below and create a new comparison with isolated editor evidence. A correction cannot replace these retained Runs."
+          : chain.status === "stage"
+            ? `${chain.rounds} round${chain.rounds === 1 ? "" : "s"} · ${chain.tokens.toLocaleString()} token budget. Give the command below to the host Agent to retrieve this chain's frozen inputs.`
+            : chain.status === "final"
+              ? `${finals.length} final dataset${finals.length === 1 ? "" : "s"} remaining. Use the saved endpoint and the exact final conditions; do not feed final scores back into editing.`
+              : chain.status === "done"
+                ? "All required evidence has been attached. Inspect the matrix for measurement coverage and shared baseline reuse."
+                : waiting
+                  ? "Every order and replicate must finish practice before any final evaluation starts. Continue a chain marked ready above or below."
+                  : "Wait for pending jobs or usage records, then attach a correction below. Earlier rounds and their costs remain recorded."}
       </p>
       {chain.status !== "done" && (
         <>
@@ -1171,7 +1189,7 @@ export function CurriculumDetail({
   const [recording, setRecording] = useState<string | null>(null);
   const plan = view.plan;
   const completedStages = view.evidence.filter(
-    (row) => row.input.kind === "stage" && row.complete,
+    (row) => row.input.kind === "stage" && completeEvidence(row),
   ).length;
   const plannedStages = plan.input.orders.length * plan.input.replicates * plan.input.stages.length;
   const completedFinals = view.comparison.filter(
@@ -1219,8 +1237,11 @@ export function CurriculumDetail({
         const rows = view.evidence.filter(
           (row) => row.input.order === chain.order && row.input.replicate === chain.replicate,
         );
-        const complete = rows.filter((row) => row.input.kind === "stage" && row.complete).length;
-        const waiting = chain.status === "blocked" && rows.every((row) => row.complete);
+        const warmEvidence = rows.some(hasWarmEvidence);
+        const complete = rows.filter(
+          (row) => row.input.kind === "stage" && completeEvidence(row),
+        ).length;
+        const waiting = chain.status === "blocked" && rows.every(completeEvidence);
         return (
           <section
             className="card curriculum-chain"
@@ -1271,7 +1292,7 @@ export function CurriculumDetail({
                       key={stageId}
                       className={
                         row
-                          ? row.complete
+                          ? completeEvidence(row)
                             ? "completed"
                             : "incomplete"
                           : index === chain.stage
@@ -1284,7 +1305,9 @@ export function CurriculumDetail({
                       </strong>
                       <span>
                         {row
-                          ? `${row.complete ? "Complete" : "Incomplete"} · ${row.accepted} accepted · ${row.tokens.toLocaleString()} tokens`
+                          ? hasWarmEvidence(row)
+                            ? `Needs review · ${row.accepted} accepted · total usage unknown`
+                            : `${row.complete ? "Complete" : "Incomplete"} · ${row.accepted} accepted · ${row.tokens.toLocaleString()} tokens`
                           : "Not run"}
                       </span>
                       {row && (
@@ -1320,6 +1343,7 @@ export function CurriculumDetail({
             {view.evidence
               .filter(
                 (r) =>
+                  !warmEvidence &&
                   !r.complete &&
                   r.input.order === chain.order &&
                   r.input.replicate === chain.replicate,
@@ -1342,6 +1366,7 @@ export function CurriculumDetail({
                     </button>
                     {recording === row.id && options && (
                       <EvidenceForm
+                        key={row.id}
                         view={view}
                         chain={correction}
                         options={options}
@@ -1372,6 +1397,7 @@ export function CurriculumDetail({
                 </button>
                 {recording === `${chain.order}/${chain.replicate}` && (
                   <EvidenceForm
+                    key={`${plan.id}/${chain.order}/${chain.replicate}/${chain.stage}/${chain.parent.revision}`}
                     view={view}
                     chain={chain}
                     options={options}
@@ -1456,6 +1482,195 @@ export function CurriculumDetail({
   );
 }
 
+type EvidenceRound = { key: string; editorRun: string; training: string; gate: string };
+type RoundContext = {
+  parent: string | null;
+  benchmark: string | null;
+  policy: GatePolicy | null;
+  editor: CurriculumPlan["input"]["editor"];
+  training?: ReportOption;
+  trainingJobs: string[];
+};
+
+export function curriculumGateIssues(record: GateRecordSummary, context: RoundContext): string[] {
+  const issues: string[] = [];
+  if (!context.parent) issues.push("Choose the preceding round's admission verdict first.");
+  else if (record.verdict.inputs.parent !== context.parent)
+    issues.push("The gate uses a different parent revision.");
+  if (record.mode !== "promotion") issues.push("This is not a promotion gate.");
+  if (
+    record.policy.gate.benchmark !== context.benchmark ||
+    record.policy.gate.tasks.sha256 !== context.policy?.gate.tasks.sha256
+  )
+    issues.push("The gate does not use this stage's benchmark and frozen admission tasks.");
+  return issues;
+}
+
+export function curriculumEditorIssues(run: Run, context: RoundContext): string[] {
+  const issues: string[] = [];
+  if (run.spec.warm)
+    issues.push("A reusable development environment cannot serve as the formal isolated editor.");
+  if (run.state !== "succeeded" || run.cleanup !== "done")
+    issues.push("The editor must have succeeded with cleanup confirmed.");
+  if (!context.parent) issues.push("Choose the preceding round's admission verdict first.");
+  else if (run.spec.tags["evolve-parent"] !== context.parent)
+    issues.push("The editor uses a different parent revision.");
+  if (
+    run.spec.tags["editor-model"] !== context.editor.model ||
+    run.spec.tags["editor-effort"] !== context.editor.effort
+  )
+    issues.push("The editor model or effort differs from the frozen plan.");
+  if (!context.training) issues.push("Choose the evolve report used by this editor first.");
+  else if (
+    context.training.partition !== "evolve" ||
+    context.training.benchmark !== context.benchmark ||
+    context.training.revision !== context.parent
+  )
+    issues.push("The evolve report does not match this benchmark and parent revision.");
+  if (context.training && !context.trainingJobs.includes(run.spec.tags["evolve-job"] ?? ""))
+    issues.push("The editor names a different evolve job.");
+  return issues;
+}
+
+export function curriculumRoundParents(
+  rounds: EvidenceRound[],
+  initial: string,
+  gates: GateRecordSummary[],
+  context: Omit<RoundContext, "parent">,
+): (string | null)[] {
+  let parent: string | null = initial;
+  return rounds.map((round) => {
+    const current = parent;
+    const record = gates.find((gate) => gate.id === round.gate);
+    parent =
+      record && !curriculumGateIssues(record, { ...context, parent }).length
+        ? record.verdict.decision === "accept"
+          ? record.verdict.inputs.child
+          : parent
+        : null;
+    return current;
+  });
+}
+
+export function updateCurriculumRound(
+  rounds: EvidenceRound[],
+  index: number,
+  field: "training" | "editorRun" | "gate",
+  value: string,
+  initial: string,
+  gates: GateRecordSummary[],
+  context: Omit<RoundContext, "parent">,
+): EvidenceRound[] {
+  if (rounds[index]?.[field] === value) return rounds;
+  const before = curriculumRoundParents(rounds, initial, gates, context);
+  const next = rounds.map((round, i) =>
+    i === index
+      ? {
+          ...round,
+          ...(field === "training"
+            ? { editorRun: "", gate: "" }
+            : field === "editorRun"
+              ? { gate: "" }
+              : {}),
+          [field]: value,
+        }
+      : round,
+  );
+  for (let i = index + 1; i < next.length; i++) {
+    if (before[i] === curriculumRoundParents(next, initial, gates, context)[i]) continue;
+    const round = next[i];
+    if (round) next[i] = { ...round, editorRun: "", training: "", gate: "" };
+  }
+  return next;
+}
+
+function EvidenceLookup<T extends { id: string }>({
+  label,
+  contextKey,
+  load,
+  issues,
+  describe,
+  onUse,
+}: {
+  label: string;
+  contextKey: string;
+  load: (id: string, signal: AbortSignal) => Promise<T>;
+  issues: (record: T) => string[];
+  describe: (record: T) => ReactNode;
+  onUse: (record: T) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [submitted, setSubmitted] = useState({ id: "", attempt: 0 });
+  const id = query.trim() === submitted.id ? submitted.id : "";
+  const result = useAsync(
+    async (signal) => {
+      if (!id) return null;
+      const record = await load(id, signal);
+      if (record.id !== id) throw new Error("The returned record does not match the requested ID.");
+      return record;
+    },
+    [id, submitted.attempt, contextKey],
+    { resetKey: JSON.stringify([id, submitted.attempt, contextKey]) },
+  );
+  const found = result.data;
+  const problems = found ? issues(found) : [];
+  return (
+    <details className="curriculum-lookup">
+      <summary>Find {label} by ID</summary>
+      <div className="curriculum-lookup-search">
+        <label className="curriculum-field">
+          <span>{label} ID</span>
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Paste the complete ID"
+            autoComplete="off"
+          />
+        </label>
+        <button
+          type="button"
+          className="btn"
+          disabled={!query.trim()}
+          onClick={() => setSubmitted({ id: query.trim(), attempt: submitted.attempt + 1 })}
+        >
+          Find {label}
+        </button>
+      </div>
+      {id && result.loading && <p role="status">Looking up {label}…</p>}
+      {result.error && (
+        <p className="curriculum-error" role="alert">
+          {result.error}
+        </p>
+      )}
+      {found && (
+        <div className="curriculum-lookup-result">
+          {describe(found)}
+          {problems.length ? (
+            <ul className="curriculum-lookup-issues">
+              {problems.map((problem) => (
+                <li key={problem}>{problem}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted">
+              Basic fields match. Full policy, bundle artifacts, provenance and costs are checked
+              when you attach evidence.
+            </p>
+          )}
+          <button
+            type="button"
+            className="btn"
+            disabled={problems.length > 0}
+            onClick={() => onUse(found)}
+          >
+            Use {label}
+          </button>
+        </div>
+      )}
+    </details>
+  );
+}
+
 function EvidenceForm({
   view,
   chain,
@@ -1469,7 +1684,7 @@ function EvidenceForm({
   onSaved: () => void;
   repair?: CurriculumEvidence;
 }) {
-  const [rounds, setRounds] = useState(
+  const [rounds, setRounds] = useState<EvidenceRound[]>(
     repair?.input.kind === "stage"
       ? repair.input.rounds.map((r, i) => ({
           key: `round-${i + 1}`,
@@ -1494,6 +1709,41 @@ function EvidenceForm({
   const [saving, setSaving] = useState(false);
   const editors = useAsync(() => api.runs(), []);
   const gates = useAsync(() => api.benchGates(), []);
+  const [foundEditors, setFoundEditors] = useState<Run[]>([]);
+  const [foundGates, setFoundGates] = useState<GateRecordSummary[]>([]);
+  const editorOptions = [
+    ...new Map(
+      [...(repair?.runs ?? []), ...(editors.data ?? []), ...foundEditors].map((run) => [
+        run.id,
+        run,
+      ]),
+    ).values(),
+  ];
+  const gateOptions = [
+    ...new Map(
+      [...(repair?.gates ?? []), ...(gates.data ?? []), ...foundGates].map((gate) => [
+        gate.id,
+        gate,
+      ]),
+    ).values(),
+  ];
+  const initialParent = repair?.input.kind === "stage" ? repair.parent : chain.parent.revision;
+  const baseContext = {
+    benchmark: chain.benchmark,
+    policy: chain.policy,
+    editor: view.plan.input.editor,
+    trainingJobs: [],
+  };
+  const parents = curriculumRoundParents(rounds, initialParent, gateOptions, baseContext);
+  const changeRound = (
+    index: number,
+    field: "training" | "editorRun" | "gate",
+    value: string,
+    available = gateOptions,
+  ) =>
+    setRounds((current) =>
+      updateCurriculumRound(current, index, field, value, initialParent, available, baseContext),
+    );
   const find = (key: string) => {
     const r = options.reports.find((r) => refKey(r.ref) === key);
     if (!r) throw new Error("Choose a saved report.");
@@ -1548,64 +1798,170 @@ function EvidenceForm({
     >
       {chain.status === "stage" ? (
         <>
-          {rounds.map((round, index) => (
-            <fieldset key={round.key}>
-              <legend>Round {index + 1}</legend>
-              <label className="curriculum-field">
-                <span>Isolated editor Run</span>
-                <select
-                  value={round.editorRun}
-                  onChange={(e) =>
-                    setRounds(
-                      rounds.map((r, i) => (i === index ? { ...r, editorRun: e.target.value } : r)),
-                    )
-                  }
-                >
-                  <option value="">Choose an editor Run</option>
-                  {editors.data
-                    ?.filter((r) => r.spec.tags["evolve-parent"])
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.id} · {r.state} · parent {r.spec.tags["evolve-parent"]}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <ReportSelect
-                label="Evolve report used by this editor"
-                reports={options.reports.filter(
-                  (r) => r.partition === "evolve" && r.benchmark === chain.benchmark,
+          <p className="muted">
+            Lists show recent records. Find older evidence by its exact ID. Changing the evolve
+            report or editor clears dependent selections; later rounds reset when their continuing
+            parent changes.
+          </p>
+          {(editors.error || gates.error) && (
+            <div className="curriculum-error" role="alert">
+              Recent lists could not be fully loaded. ID lookup remains available.
+              <br />
+              {editors.error ?? gates.error}
+            </div>
+          )}
+          {rounds.map((round, index) => {
+            const previous =
+              repair?.input.kind === "stage" ? repair.input.rounds[index] : undefined;
+            const training = options.reports.find(
+              (report) => refKey(report.ref) === round.training,
+            );
+            const context: RoundContext = {
+              ...baseContext,
+              parent: parents[index] ?? null,
+              training,
+              trainingJobs:
+                previous?.training[0] && refKey(previous.training[0]) === round.training
+                  ? previous.training.map((report) => report.job)
+                  : training
+                    ? [training.ref.job]
+                    : [],
+            };
+            const contextKey = JSON.stringify([
+              context.parent,
+              context.benchmark,
+              context.policy,
+              context.editor,
+              round.training,
+              round.editorRun,
+            ]);
+            const selectedEditor = editorOptions.find((run) => run.id === round.editorRun);
+            const selectedGate = gateOptions.find((gate) => gate.id === round.gate);
+            return (
+              <fieldset key={round.key} disabled={Boolean(previous)}>
+                <legend>Round {index + 1}</legend>
+                <p className="muted">
+                  Parent: <code>{context.parent ?? "Choose the preceding round's verdict"}</code>
+                  {previous && " · Existing round retained by this correction."}
+                </p>
+                <ReportSelect
+                  label="Evolve report used by this editor"
+                  required={false}
+                  reports={options.reports.filter(
+                    (report) =>
+                      report.partition === "evolve" &&
+                      report.benchmark === chain.benchmark &&
+                      report.revision === context.parent,
+                  )}
+                  value={round.training}
+                  onChange={(value) => changeRound(index, "training", value)}
+                />
+                <label className="curriculum-field">
+                  <span>Isolated editor Run</span>
+                  <select
+                    value={round.editorRun}
+                    onChange={(e) => changeRound(index, "editorRun", e.target.value)}
+                  >
+                    <option value="">Choose an editor Run</option>
+                    {round.editorRun && !selectedEditor && (
+                      <option value={round.editorRun}>{round.editorRun} · saved selection</option>
+                    )}
+                    {editorOptions
+                      .filter((r) => r.spec.tags["evolve-parent"])
+                      .map((r) => (
+                        <option
+                          key={r.id}
+                          value={r.id}
+                          disabled={curriculumEditorIssues(r, context).length > 0}
+                        >
+                          {r.id} · {r.state} · parent {r.spec.tags["evolve-parent"]}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                {!previous && (
+                  <EvidenceLookup
+                    label="editor Run"
+                    contextKey={contextKey}
+                    load={(id, signal) => api.run(id, signal)}
+                    issues={(run) => curriculumEditorIssues(run, context)}
+                    describe={(run) => (
+                      <p>
+                        <strong>{run.id}</strong> · {run.state} · cleanup {run.cleanup}
+                        <br />
+                        Parent {run.spec.tags["evolve-parent"] ?? "missing"} ·{" "}
+                        {run.spec.tags["editor-model"] ?? "model missing"}
+                        <br />
+                        Evolve job {run.spec.tags["evolve-job"] ?? "missing"}
+                      </p>
+                    )}
+                    onUse={(run) => {
+                      setFoundEditors((current) => [
+                        ...current.filter((item) => item.id !== run.id),
+                        run,
+                      ]);
+                      changeRound(index, "editorRun", run.id);
+                    }}
+                  />
                 )}
-                value={round.training}
-                onChange={(value) =>
-                  setRounds(rounds.map((r, i) => (i === index ? { ...r, training: value } : r)))
-                }
-              />
-              <label className="curriculum-field">
-                <span>Saved admission verdict</span>
-                <select
-                  value={round.gate}
-                  onChange={(e) =>
-                    setRounds(
-                      rounds.map((r, i) => (i === index ? { ...r, gate: e.target.value } : r)),
-                    )
-                  }
-                >
-                  <option value="">Choose a gate record</option>
-                  {gates.data
-                    ?.filter(
-                      (g) => g.policy.gate.benchmark === chain.benchmark && g.mode === "promotion",
-                    )
-                    .map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.id} · {g.verdict.decision} · {g.verdict.inputs.parent} →{" "}
-                        {g.verdict.inputs.child}
-                      </option>
-                    ))}
-                </select>
-              </label>
-            </fieldset>
-          ))}
+                <label className="curriculum-field">
+                  <span>Saved admission verdict</span>
+                  <select
+                    value={round.gate}
+                    onChange={(e) => changeRound(index, "gate", e.target.value)}
+                  >
+                    <option value="">Choose a gate record</option>
+                    {round.gate && !selectedGate && (
+                      <option value={round.gate}>{round.gate} · saved selection</option>
+                    )}
+                    {gateOptions
+                      .filter(
+                        (g) =>
+                          g.policy.gate.benchmark === chain.benchmark && g.mode === "promotion",
+                      )
+                      .map((g) => (
+                        <option
+                          key={g.id}
+                          value={g.id}
+                          disabled={curriculumGateIssues(g, context).length > 0}
+                        >
+                          {g.id} · {g.verdict.decision} · {g.verdict.inputs.parent} →{" "}
+                          {g.verdict.inputs.child}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                {!previous && (
+                  <EvidenceLookup
+                    label="gate record"
+                    contextKey={contextKey}
+                    load={(id) => api.benchGateRecord(id)}
+                    issues={(gate) => curriculumGateIssues(gate, context)}
+                    describe={(gate) => (
+                      <p>
+                        <strong>{gate.id}</strong> · {gate.verdict.decision}
+                        <br />
+                        {gate.verdict.inputs.parent} → {gate.verdict.inputs.child}
+                        <br />
+                        {gate.policy.gate.benchmark} · {gate.mode}
+                      </p>
+                    )}
+                    onUse={(gate) => {
+                      const available = [
+                        ...gateOptions.filter((item) => item.id !== gate.id),
+                        gate,
+                      ];
+                      setFoundGates((current) => [
+                        ...current.filter((item) => item.id !== gate.id),
+                        gate,
+                      ]);
+                      changeRound(index, "gate", gate.id, available);
+                    }}
+                  />
+                )}
+              </fieldset>
+            );
+          })}
           <button
             type="button"
             className="btn"

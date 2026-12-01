@@ -2,6 +2,7 @@ import type {
   ScenarioCalibration,
   ScenarioCreated,
   ScenarioDraft,
+  ScenarioLatestCalibration,
   ScenarioPreview,
   ScenarioTemplate,
 } from "@zjunlp/orbit/contracts";
@@ -56,6 +57,24 @@ export function persistScenarioCompletion(
     return false;
   storage.setItem(STORAGE, JSON.stringify({ ...current, ...update }));
   return true;
+}
+
+export function latestScenarioJob(
+  history: ScenarioLatestCalibration,
+  expected: Saved,
+  current: Saved,
+): string | undefined {
+  if (
+    !current.created ||
+    !expected.created ||
+    current.job !== expected.job ||
+    current.created.name !== expected.created.name ||
+    current.created.digest !== expected.created.digest ||
+    history.benchmark !== current.created.name ||
+    history.digest !== current.created.digest
+  )
+    return undefined;
+  return history.latest?.job ?? "";
 }
 
 function restored(): Saved {
@@ -126,6 +145,23 @@ export function ScenarioBuilder() {
     existing?.adapter === "scenario" &&
     existing.path === created?.directory &&
     existing.config.digest === created?.digest;
+  const history = useAsync(
+    async (signal) => {
+      const expected = current.current;
+      if (!registered || !expected.created) return null;
+      const result = await scenariosApi.latestCalibration(expected.created.name, signal);
+      if (result.digest !== expected.created.digest || result.benchmark !== expected.created.name)
+        throw new Error("The registered version changed. Reopen the scenario before continuing.");
+      return { result, expected };
+    },
+    [registered, created?.name, created?.digest],
+    { resetKey: `${registered}:${created?.name}:${created?.digest}` },
+  );
+  useEffect(() => {
+    if (!history.data) return;
+    const nextJob = latestScenarioJob(history.data.result, history.data.expected, current.current);
+    if (nextJob !== undefined) setJob(nextJob);
+  }, [history.data]);
   const calibration = useAsync(
     (signal) => (job ? scenariosApi.calibration(job, signal) : Promise.resolve(null)),
     [job],
@@ -265,19 +301,22 @@ export function ScenarioBuilder() {
     const setup = knownScenarios.find((item) => item.name === name);
     if (!setup) return;
     await perform("Loading scenario", async () => {
-      const [info, jobs] = await Promise.all([api.benchInfo(name), api.benchJobs()]);
+      const [info, history] = await Promise.all([
+        api.benchInfo(name),
+        scenariosApi.latestCalibration(name),
+      ]);
       const image = info.capabilities?.conditions.image;
       const digest = info.capabilities?.conditions.scenarioDigest;
-      if (!image || !digest || digest !== setup.config.digest)
+      if (
+        !image ||
+        !digest ||
+        digest !== setup.config.digest ||
+        history.digest !== digest ||
+        history.benchmark !== name
+      )
         throw new Error(
           "This setup does not match a frozen scenario. Check its definition before continuing.",
         );
-      const previous = jobs.find(
-        (item) =>
-          item.spec.benchmark === name &&
-          item.spec.options.scenarioControl === "v1" &&
-          item.benchmarkSnapshot?.config.digest === digest,
-      );
       if (mounted.current) {
         setCreated({
           name,
@@ -290,7 +329,7 @@ export function ScenarioBuilder() {
         });
         setForm((value) => ({ ...value, name, directory: setup.path, image }));
         setPreview(null);
-        setJob(previous?.id ?? "");
+        setJob(history.latest?.job ?? "");
       }
     });
   }
@@ -323,7 +362,14 @@ export function ScenarioBuilder() {
       }
     });
   }
-  const passed = calibration.data?.phase === "done" && calibration.data.passed;
+  const historyReady = Boolean(
+    registered &&
+      !history.loading &&
+      !history.error &&
+      history.data &&
+      (job !== history.data.expected.job || job === (history.data.result.latest?.job ?? "")),
+  );
+  const passed = historyReady && calibration.data?.phase === "done" && calibration.data.passed;
   const step = created ? (passed ? 3 : 2) : preview ? 1 : 0;
 
   return (
@@ -641,7 +687,9 @@ export function ScenarioBuilder() {
               <button
                 type="button"
                 className={job ? "btn" : "btn primary"}
-                disabled={Boolean(busy || (job && calibration.data?.phase !== "done"))}
+                disabled={Boolean(
+                  busy || !historyReady || (job && calibration.data?.phase !== "done"),
+                )}
                 onClick={() => void calibrate()}
               >
                 {busy === "Starting checks"
@@ -649,6 +697,17 @@ export function ScenarioBuilder() {
                   : job
                     ? "Run checks again"
                     : "Run calibration"}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={Boolean(busy || history.loading)}
+                onClick={() => {
+                  history.reload();
+                  calibration.reload();
+                }}
+              >
+                Refresh calibration
               </button>
               <Link
                 className="btn"
@@ -689,7 +748,21 @@ export function ScenarioBuilder() {
           )}
         </section>
       )}
-      {job && (
+      {registered && !historyReady && (
+        <div className="callout" role={history.error ? "alert" : "status"}>
+          {history.error ? (
+            <>
+              {history.error}{" "}
+              <button type="button" className="btn" onClick={history.reload}>
+                Retry calibration history
+              </button>
+            </>
+          ) : (
+            "Checking the latest calibration for this version…"
+          )}
+        </div>
+      )}
+      {job && historyReady && (
         <section className="scenario-card" aria-label="Scenario calibration">
           {calibration.error ? (
             <div className="callout" role="alert">
@@ -710,7 +783,7 @@ export function ScenarioBuilder() {
         <section className="scenario-card">
           <h3>Use this scenario</h3>
           <p>
-            {calibration.data?.passed
+            {passed
               ? "The sampled controls passed. Choose an Agent configuration for a practice evaluation."
               : "Complete calibration before relying on these scores. You can prepare an evaluation while the checks run."}
           </p>

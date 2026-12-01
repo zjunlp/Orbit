@@ -4,7 +4,7 @@ import type {
   BenchCapabilities,
   BenchCompatibility,
   BenchJob,
-  BenchJobSpecInput,
+  BenchJobSubmissionInput,
   Benchmark,
   BenchTask,
   BenchTaskList,
@@ -15,8 +15,10 @@ import type {
   ResourceOverride,
   SamplePlan,
   ServiceSpec,
+  TaskFileInput,
 } from "@zjunlp/orbit/contracts";
 import { stableValue } from "./conditions.ts";
+import { taskFileTasks } from "./task-file.ts";
 
 /** Method kinds that are not Agent CLIs. */
 export const SPECIAL_TYPES = ["empty", "external", "oracle"] as const;
@@ -254,6 +256,7 @@ export interface EvaluationFields {
   timeout: string;
   options: string;
   samplePlan?: SamplePlan;
+  tasksFile?: TaskFileInput;
   batchSize?: string;
   maxBatchSize?: number;
   calibration?: JobCalibration;
@@ -284,7 +287,10 @@ export function samplePlanTasks(plan: SamplePlan): string[] {
 }
 
 export function evaluationTasks(
-  fields: Pick<EvaluationFields, "benchmark" | "tasks" | "samplePlan" | "calibration">,
+  fields: Pick<
+    EvaluationFields,
+    "benchmark" | "tasks" | "samplePlan" | "calibration" | "tasksFile"
+  >,
   tasks: BenchTask[],
 ): string[] {
   if (!fields.benchmark) throw new Error("Select a registered environment.");
@@ -295,7 +301,21 @@ export function evaluationTasks(
     if (sampleCount < 2 || sampleCount > 5)
       throw new Error("Policy calibration needs 2–5 samples.");
   }
-  const selected = samplePlan ? samplePlanTasks(samplePlan) : [...new Set(fields.tasks)];
+  if (samplePlan && fields.tasksFile)
+    throw new Error("Choose a sample plan or a task file, not both.");
+  const selected = samplePlan
+    ? samplePlanTasks(samplePlan)
+    : fields.tasksFile
+      ? taskFileTasks(fields.tasksFile.content)
+      : [...new Set(fields.tasks)];
+  const selectedSet = new Set(selected);
+  if (
+    fields.tasksFile &&
+    (fields.tasks.length !== selected.length ||
+      new Set(fields.tasks).size !== selected.length ||
+      fields.tasks.some((task) => !selectedSet.has(task)))
+  )
+    throw new Error("Task-file selections are fixed. Remove the task file before changing tasks.");
   if (!selected.length) throw new Error("Select at least one supported task.");
   const supported = new Set(tasks.filter((t) => t.supported).map((t) => t.id));
   const unsupported = selected.find((id) => !supported.has(id));
@@ -328,7 +348,7 @@ export function evaluationSpec(
   methods: Method[],
   tasks: BenchTask[],
   source?: BenchJob,
-): BenchJobSpecInput {
+): BenchJobSubmissionInput {
   const selected = evaluationTasks(fields, tasks);
   const samplePlan = fields.samplePlan;
   const calibration = fields.calibration?.mode === "policy" ? fields.calibration : undefined;
@@ -340,6 +360,7 @@ export function evaluationSpec(
   const spec = {
     benchmark: fields.benchmark,
     tasks: selected,
+    ...(fields.tasksFile ? { tasksFile: fields.tasksFile } : {}),
     methods,
     options: stringMap(fields.options, "Evaluation options"),
     ...(fields.name.trim() ? { name: fields.name.trim() } : {}),
@@ -481,9 +502,9 @@ export function taskResourceReview(
 
 /** Attach explicit lineage to one method under test. */
 export function withLineage(
-  spec: BenchJobSpecInput,
+  spec: BenchJobSubmissionInput,
   l: { parent: string; note: string; informedBy: string; method?: string },
-): BenchJobSpecInput {
+): BenchJobSubmissionInput {
   const parent = l.parent.trim();
   const note = l.note.trim();
   const informedBy = l.informedBy

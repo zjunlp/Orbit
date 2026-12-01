@@ -135,6 +135,10 @@ const MIGRATIONS = [
    );
    CREATE INDEX bench_curriculum_evidence_plan
      ON bench_curriculum_evidence(curriculum, created_at, id);`,
+  // Warm Run trajectories contain only the latest main session, not all command usage.
+  `UPDATE runs SET doc = json_set(doc, '$.tokens', NULL)
+   WHERE json_type(doc, '$.spec.warm') = 'object'
+     AND json_type(doc, '$.tokens') = 'object';`,
 ];
 
 /** Mirroring progress of a run placed on another node (primary only). */
@@ -503,6 +507,21 @@ export class Store {
       .prepare("SELECT doc FROM bench_jobs ORDER BY created_at DESC, id DESC LIMIT ?")
       .all(limit) as { doc: string }[];
     return rows.map((r) => BenchJob.parse(JSON.parse(r.doc)));
+  }
+
+  latestScenarioCalibrationJob(name: string, digest: string): BenchJob | null {
+    const row = this.db
+      .prepare(
+        `SELECT doc FROM bench_jobs
+         WHERE json_extract(doc, '$.spec.benchmark') = ?
+           AND json_extract(doc, '$.benchmarkSnapshot.adapter') = 'scenario'
+           AND json_extract(doc, '$.benchmarkSnapshot.config.digest') = ?
+           AND json_extract(doc, '$.spec.options.scenarioControl') = 'v1'
+           AND json_type(doc, '$.spec.calibration') = 'object'
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+      )
+      .get(name, digest) as { doc: string } | undefined;
+    return row ? BenchJob.parse(JSON.parse(row.doc)) : null;
   }
 
   jobSummaries(jobs: BenchJob[]): Map<string, MethodSummary[]> {

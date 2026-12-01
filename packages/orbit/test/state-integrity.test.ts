@@ -257,6 +257,57 @@ it("backs up committed WAL before migrating and restores legacy jobs, trials and
   expect(recovery.getTrial(trial.id)).toEqual(trial);
 });
 
+it("clears legacy warm token totals while preserving ordinary usage and trajectory evidence", () => {
+  const f = fixture();
+  const file = join(f.home, "warm-usage.db");
+  const initial = new Store(file);
+  const tokens = {
+    input: 100,
+    output: 20,
+    cachedInput: 0,
+    cacheWrite: 0,
+    reasoning: 0,
+    calls: 1,
+    source: "session" as const,
+  };
+  const ordinary = { ...f.run, tokens };
+  const warm = Run.parse({
+    ...ordinary,
+    id: "warm-development",
+    spec: {
+      backend: "docker",
+      command: ["true"],
+      image: "fixture-image",
+      timeoutMin: 10,
+      warm: {},
+    },
+    trajectory: {
+      schema: "ATIF-v1.7",
+      steps: 2,
+      completeness: "agent-only",
+      importer: { name: "codex-rollout", version: 1 },
+    },
+  });
+  initial.putRun(ordinary);
+  initial.putRun(warm);
+  initial.db.exec("PRAGMA user_version = 10");
+  initial.close();
+  const migrated = new Store(file);
+  stores.push(migrated);
+  expect(migrated.getRun(warm.id)).toEqual({ ...warm, tokens: null });
+  expect(migrated.getRun(ordinary.id)).toEqual(ordinary);
+  expect(migrated.listRuns({ warm: true })[0]?.tokens).toBeNull();
+  const backup = migrated.migrationBackup;
+  if (!backup) throw new Error("missing pre-migration backup");
+  const snapshot = new DatabaseSync(backup, { readOnly: true });
+  try {
+    const row = snapshot.prepare("SELECT doc FROM runs WHERE id = ?").get(warm.id);
+    expect(JSON.parse(String(row?.doc))).toEqual(warm);
+  } finally {
+    snapshot.close();
+  }
+});
+
 it("rolls back a failed migration and keeps an independently readable pre-migration backup", () => {
   const f = fixture();
   const file = join(f.home, "failed-migration.db");

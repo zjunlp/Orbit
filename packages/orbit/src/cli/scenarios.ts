@@ -112,6 +112,19 @@ export function registerScenarioCommands(
       );
     });
   scenario
+    .command("latest <name>")
+    .description("Read the latest calibration of the current registered scenario version")
+    .option("--json", "print JSON")
+    .action(async (name: string, options: { json?: boolean }) => {
+      const result = await (await client()).scenarioLatestCalibration(name);
+      print(options.json, result, () => {
+        const latest = result.latest;
+        return latest
+          ? `${name}: ${latest.phase === "running" ? "running" : latest.passed ? "passed" : "failed"}\nJob: ${latest.job}\nVersion: ${result.digest}`
+          : `${name}: no calibration for this version\nVersion: ${result.digest}`;
+      });
+    });
+  scenario
     .command("status <job>")
     .description("Read calibration checks, including deliberately wrong submissions")
     .option("--json", "print JSON")

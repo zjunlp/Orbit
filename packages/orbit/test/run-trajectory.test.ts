@@ -8,6 +8,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -114,6 +115,43 @@ describe("Run trajectories", () => {
       expect(f.runs.events(f.run.id).filter((e) => e.kind === "trajectory")).toHaveLength(1);
     },
   );
+  it("retains a warm environment's latest trajectory without treating it as total Run usage", async () => {
+    const f = fixture();
+    const first = f.source();
+    utimesSync(first, 1, 1);
+    const second = join(first, "..", "second-session.jsonl");
+    writeFileSync(second, native("codex").replaceAll("fixture-session", "second-session"));
+    f.store.putRun(
+      Run.parse({
+        ...f.run,
+        spec: {
+          backend: "docker",
+          command: ["true"],
+          image: "fixture-image",
+          timeoutMin: 10,
+          warm: {},
+        },
+      }),
+    );
+    const { c } = client(f);
+    const trajectory = await c.trajectory(f.run.id);
+    assert(trajectory);
+    expect(trajectory.session_id).toBe("second-session");
+    const partial = trajectoryTokens(trajectory);
+    expect(partial?.input).toBeGreaterThan(0);
+    expect(f.runs.get(f.run.id)?.tokens).toBeNull();
+    expect(f.runs.get(f.run.id)?.trajectory).not.toBeNull();
+    for (const rebuild of [false, true]) {
+      const saved = f.runs.get(f.run.id);
+      assert(saved);
+      f.store.putRun({ ...saved, tokens: partial });
+      const read = rebuild ? await c.rebuildTrajectory(f.run.id) : await c.trajectory(f.run.id);
+      expect(read?.session_id).toBe("second-session");
+      expect(f.runs.get(f.run.id)?.tokens).toBeNull();
+    }
+    f.runs.recordTrajectory(f.run.id, trajectory);
+    expect(f.runs.get(f.run.id)?.tokens).toBeNull();
+  });
   it("returns null without Agent evidence and leaves active runs unpersisted", async () => {
     const f = fixture();
     const { c } = client(f);

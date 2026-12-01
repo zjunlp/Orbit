@@ -2,35 +2,49 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { Command } from "commander";
+import { Hono } from "hono";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { handle } from "../src/bench/adapter.ts";
 import { scenarioAdapter } from "../src/bench/scenario-adapter.ts";
 import { SCENARIO_RUNTIME } from "../src/bench/scenario-runtime.ts";
 import {
   createScenario,
+  latestScenarioCalibration,
   previewScenario,
   readScenario,
   registeredScenarioDraft,
   scenarioCalibration,
 } from "../src/bench/scenarios.ts";
-import { scenarioInput } from "../src/cli/scenarios.ts";
+import { registerScenarioCommands, scenarioInput } from "../src/cli/scenarios.ts";
+import { OrbitClient } from "../src/client/index.ts";
 import {
   AdapterRequest,
   AdapterSpecResponse,
   AdapterTasksResponse,
+  BenchJob,
   type BenchJobDetail,
   Benchmark,
   BenchmarkInput,
+  calibrationReport,
   ScoreResult,
+  Trial,
 } from "../src/contracts/index.ts";
 import { ScenarioDraft } from "../src/contracts/scenarios.ts";
+import type { AppDeps } from "../src/daemon/app.ts";
+import { errorResponse } from "../src/daemon/http.ts";
+import { registerScenarioRoutes } from "../src/daemon/routes/scenarios.ts";
+import { Store } from "../src/store/index.ts";
 
 let root: string;
 const image = `sha256:${"a".repeat(64)}`;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "orbit-scenario-test-"));
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  rmSync(root, { recursive: true, force: true });
+});
 const paths = () => ({ home: join(root, "home"), data: join(root, "data") });
 const example = () =>
   ScenarioDraft.parse({
@@ -417,4 +431,178 @@ it("reopens only intact scenario registrations without changing the frozen sourc
   expect(() => registeredScenarioDraft(bench, created.name)).toThrow(
     "Cannot reopen this frozen scenario",
   );
+});
+
+it("finds the latest calibration for the exact version beyond the global history window", async () => {
+  // Synthetic controls and jobs; real SQLite selection, calibration logic, route, client and CLI.
+  const created = await create();
+  const store = new Store(join(root, "history.sqlite"));
+  const benchmark = Benchmark.parse({ ...created.definition, createdAt: "", updatedAt: "" });
+  const bench = {
+    benchmark: () => benchmark,
+    latestScenarioCalibrationJob: (name: string, digest: string) =>
+      store.latestScenarioCalibrationJob(name, digest),
+    job: (id: string): BenchJobDetail => {
+      const job = store.getJob(id);
+      if (!job) throw new Error("Missing fixture job");
+      const trials = store.trials(id);
+      const calibration = calibrationReport(job, trials);
+      return { job, trials, summary: [], ...(calibration ? { calibration } : {}) };
+    },
+  };
+  try {
+    expect(latestScenarioCalibration(bench, created.name)).toEqual({
+      benchmark: created.name,
+      digest: created.digest,
+      latest: null,
+    });
+    const job = BenchJob.parse({
+      id: "old-passed",
+      spec: {
+        benchmark: created.name,
+        tasks: ["reconcile"],
+        seeds: 2,
+        methods: [
+          { name: "empty", agent: "empty" },
+          { name: "wrong", agent: "empty" },
+          { name: "oracle", agent: "oracle" },
+        ],
+        options: { scenarioControl: "v1" },
+        calibration: { noOracle: [], rescore: true },
+      },
+      benchmarkSnapshot: benchmark,
+      state: "done",
+      createdAt: "2026-01-01T00:00:00Z",
+      endedAt: "2026-01-01T00:01:00Z",
+      rescore: { state: "done" },
+    });
+    store.putJob(job);
+    for (const method of job.spec.methods)
+      for (const seed of [1, 2]) {
+        const outcome = {
+          execution: "succeeded",
+          evaluation: "valid",
+          score: method.name === "oracle" ? 1 : 0,
+          maxScore: 1,
+          issues: [],
+          cleanup: "done",
+        };
+        store.putTrial(
+          Trial.parse({
+            id: `${method.name}-${seed}`,
+            jobId: job.id,
+            task: "reconcile",
+            method: method.name,
+            seed,
+            state: "done",
+            solveRunId: null,
+            verifyRunId: null,
+            outcome,
+            history: [{ verifyRunId: null, outcome, endedAt: job.endedAt }],
+            createdAt: job.createdAt,
+            endedAt: job.endedAt,
+          }),
+        );
+      }
+    store.tx(() => {
+      for (let index = 0; index < 10001; index++)
+        store.putJob({
+          ...job,
+          id: `unrelated-${index}`,
+          createdAt: "2026-02-01T00:00:00Z",
+          spec: { ...job.spec, benchmark: "unrelated" },
+        });
+    });
+    expect(store.listJobs().some((item) => item.id === job.id)).toBe(false);
+    expect(latestScenarioCalibration(bench, created.name).latest).toMatchObject({
+      job: job.id,
+      passed: true,
+      phase: "done",
+    });
+    const newer = { ...job, createdAt: "2026-03-01T00:00:00Z" };
+    store.putJob({
+      ...newer,
+      id: "other-version",
+      benchmarkSnapshot: { ...benchmark, config: { digest: "b".repeat(64) } },
+    });
+    store.putJob({
+      ...newer,
+      id: "other-adapter",
+      benchmarkSnapshot: { ...benchmark, adapter: "manifest" },
+    });
+    store.putJob({ ...newer, id: "ordinary-evaluation", spec: { ...job.spec, options: {} } });
+    store.putJob({
+      ...newer,
+      id: "without-calibration",
+      spec: { ...job.spec, calibration: undefined },
+    });
+    expect(latestScenarioCalibration(bench, created.name).latest?.job).toBe(job.id);
+    store.putJob({ ...newer, id: "newer-a", state: "running", endedAt: null });
+    expect(latestScenarioCalibration(bench, created.name).latest).toMatchObject({
+      job: "newer-a",
+      phase: "running",
+      passed: false,
+    });
+    store.putJob({ ...newer, id: "newer-z", state: "cancelled" });
+    expect(latestScenarioCalibration(bench, created.name).latest).toMatchObject({
+      job: "newer-z",
+      phase: "done",
+      passed: false,
+    });
+    const app = new Hono();
+    registerScenarioRoutes(app, { bench } as unknown as AppDeps);
+    app.onError((error, c) => errorResponse(c, error));
+    const response = await app.request(`/bench/scenarios/${created.name}/calibration`);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      app.request(String(url).replace("/api/v1", ""), init),
+    );
+    const client = new OrbitClient({ url: "http://orbit.test", token: "fixture", pid: 0 });
+    expect((await client.scenarioLatestCalibration(created.name)).latest?.job).toBe("newer-z");
+    const command = new Command();
+    const print = vi.fn();
+    registerScenarioCommands(command, async () => client, print);
+    await command.parseAsync(["scenario", "latest", created.name, "--json"], { from: "user" });
+    expect(print.mock.calls[0]?.[1]).toMatchObject({
+      digest: created.digest,
+      latest: { job: "newer-z", passed: false },
+    });
+    expect(store.getJob("newer-z")).toEqual({ ...newer, id: "newer-z", state: "cancelled" });
+    writeFileSync(join(created.directory, "scenario.json"), "{}");
+    await expect(client.scenarioLatestCalibration(created.name)).rejects.toThrow(
+      "Cannot reopen this frozen scenario",
+    );
+  } finally {
+    store.close();
+  }
+});
+
+it("refuses to save a derived draft over its frozen parent and leaves the package unchanged", async () => {
+  const parent = await create();
+  const originals = new Map(
+    parent.files.map((file) => [file, readFileSync(join(parent.directory, file))]),
+  );
+  const original = readScenario({
+    path: parent.directory,
+    config: { digest: parent.digest },
+  }).draft;
+  const draft = {
+    ...original,
+    title: "Derived practice",
+    provenance: { ...original.provenance, parentDigest: parent.digest },
+  };
+  await expect(
+    createScenario(
+      paths(),
+      {
+        name: "derived",
+        directory: parent.directory,
+        draft,
+        expectedDigest: previewScenario({ draft }).digest,
+      },
+      async () => image,
+    ),
+  ).rejects.toThrow("already exists");
+  for (const [file, content] of originals)
+    expect(readFileSync(join(parent.directory, file))).toEqual(content);
 });

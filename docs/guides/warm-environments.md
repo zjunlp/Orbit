@@ -18,7 +18,10 @@ Docker startup duration, number of subsequent commands started in that same cont
 resource reservation. The reused-start count is not a measured estimate of total time saved.
 Search the loaded environments by name, image or Run ID, and use **Load earlier environments**
 to expand the history. Warm environments are filtered before pagination, so ordinary evaluation
-Runs do not hide them. Switching Evolution tabs retains the selected environment.
+Runs do not hide them. Switching Evolution tabs retains the selected environment. Resource requests,
+active reservations and released leases are displayed separately from execution and cleanup. A
+temporary status error retains the command draft and last known details; retry the status before
+submitting another command.
 
 ## CLI
 
@@ -77,6 +80,11 @@ or missing completion receipt marks the step `lost`; Orbit does not automaticall
 This is a development workflow. Step receipts and files are task-produced evidence, not independent
 trusted evaluation. Benchmark adapters cannot request warm execution, and formal benchmark scores
 continue through independent solve/verify Runs.
+
+A warm environment can start several separate Agent sessions. The current trajectory view exposes
+the latest main session, so it does not establish total token usage across the environment. Warm
+Run tokens remain unknown; an attached warm auxiliary Run keeps a benchmark-order budget incomplete.
+Warm environments cannot be attached as formal isolated editor evidence.
 
 ## Supported scope
 

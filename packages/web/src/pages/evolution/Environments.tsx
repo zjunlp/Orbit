@@ -476,25 +476,32 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
       setBusy(false);
     }
   };
-  if (detail.error)
-    return (
-      <div className="callout" role="alert">
-        {detail.error}
-      </div>
-    );
-  if (!run) return <p className="muted">Loading environment…</p>;
+  const statusError = detail.error ? (
+    <div className="callout" role="alert">
+      {run
+        ? "Status update failed; showing the last known state. "
+        : "Could not load this environment. "}
+      {detail.error}{" "}
+      <button className="btn sm" type="button" onClick={detail.reload}>
+        Retry status
+      </button>
+    </div>
+  ) : null;
+  if (!run) return statusError ?? <Loading what="Loading environment" />;
   const alive = ["queued", "starting", "running"].includes(run.state);
   const runningStep = run.warm?.steps.find(
     (step) => step.state === "pending" || step.state === "running",
   );
   const stepLimitReached = (run.warm?.steps.length ?? 0) >= (run.spec.warm?.maxSteps ?? 0);
   const ready =
+    !detail.error &&
     run.state === "running" &&
     Boolean(run.warm?.readyAt) &&
     !run.warm?.closing &&
     !run.stopRequested;
   return (
     <div className="col" style={{ gap: 16 }}>
+      {statusError}
       <section className="card warm-detail-card">
         <div className="card-h">
           <IconBox size={17} /> {run.spec.name ?? run.id}
@@ -502,8 +509,11 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
         <div className="card-b col" style={{ gap: 10 }}>
           <div className="row" style={{ gap: 18, flexWrap: "wrap" }}>
             <StateBadge state={run.state} large />
-            {run.warm?.closing && <span className="muted">Closing after this command</span>}
-            <span>Lease: {run.lease?.state ?? "pending"}</span>
+            {alive && run.warm?.closing && (
+              <span className="muted">Closing after this command</span>
+            )}
+            <span>Lease: {run.lease?.state ?? (alive ? "awaiting allocation" : "none")}</span>
+            <span>Cleanup: {run.cleanup}</span>
             <Link href={`/runs/${encodeURIComponent(run.id)}`}>Run details and artifacts</Link>
           </div>
           {run.reason && <p>{run.reason}</p>}
@@ -523,17 +533,33 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
               <small>Commands after the initial start</small>
             </div>
             <div>
-              <span>Reserved resources</span>
+              <span>
+                {run.lease?.state === "active" ? "Reserved resources" : "Resource request"}
+              </span>
               <strong>
                 {run.spec.resources.cpus} <small>CPU</small> · {run.spec.resources.memGB}{" "}
                 <small>GB</small>
               </strong>
-              <small>{run.spec.resources.gpus} GPU · held while idle</small>
+              <small>
+                {run.spec.resources.gpus} GPU ·{" "}
+                {run.lease?.state === "released"
+                  ? "reservation released"
+                  : run.lease?.state === "active"
+                    ? alive
+                      ? "held while idle"
+                      : "held until cleanup completes"
+                    : alive
+                      ? "awaiting allocation"
+                      : "no active reservation"}
+              </small>
             </div>
           </div>
           <div className="warm-runtime-meta">
             <span>
-              Container <code>{run.containerId?.slice(0, 16) ?? "Waiting for startup"}</code>
+              Container{" "}
+              <code>
+                {run.containerId?.slice(0, 16) ?? (alive ? "Waiting for startup" : "Not retained")}
+              </code>
             </span>
             <span>
               Lifetime {run.spec.timeoutMin} min · idle limit {run.spec.warm?.idleTimeoutMin} min
@@ -550,7 +576,9 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
               <button
                 className="btn"
                 type="button"
-                disabled={busy || run.state !== "running" || run.warm?.closing}
+                disabled={
+                  busy || Boolean(detail.error) || run.state !== "running" || run.warm?.closing
+                }
                 onClick={() => void act(() => api.closeWarm(id))}
               >
                 Close after current command
@@ -573,13 +601,15 @@ function EnvironmentDetail({ id, onChange }: { id: string; onChange: () => void 
           enabled={ready && !runningStep && !stepLimitReached}
           onSubmitted={refresh}
           busyReason={
-            runningStep
-              ? "Wait for the current command or cancel it below."
-              : stepLimitReached
-                ? `This environment has reached its ${run.spec.warm?.maxSteps} command limit. Create a new environment to continue.`
-                : !ready
-                  ? "The environment must be ready before submitting a command."
-                  : ""
+            detail.error
+              ? "Refresh the environment status before submitting another command."
+              : runningStep
+                ? "Wait for the current command or cancel it below."
+                : stepLimitReached
+                  ? `This environment has reached its ${run.spec.warm?.maxSteps} command limit. Create a new environment to continue.`
+                  : !ready
+                    ? "The environment must be ready before submitting a command."
+                    : ""
           }
         />
       )}
@@ -693,7 +723,7 @@ function CommandForm({
       className="card warm-form"
       onSubmit={async (event) => {
         event.preventDefault();
-        if (submitting.current) return;
+        if (!enabled || submitting.current) return;
         submitting.current = true;
         setBusy(true);
         setError(null);

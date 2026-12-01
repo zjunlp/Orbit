@@ -6,10 +6,18 @@ import {
   CurriculumEditor,
   clearSubmittedCurriculumDraft,
   correctionInputs,
+  curriculumEditorIssues,
+  curriculumGateIssues,
   curriculumNextCommand,
+  curriculumRoundParents,
+  updateCurriculumRound,
 } from "../src/pages/Curricula.tsx";
 
-import { curriculumViewFixture as view } from "./fixtures/curriculum.ts";
+import {
+  curriculumEditorFixture,
+  curriculumGateFixture,
+  curriculumViewFixture as view,
+} from "./fixtures/curriculum.ts";
 
 vi.mock("../src/lib/router.ts", () => ({
   useLocation: () => ({ query: new URLSearchParams() }),
@@ -64,6 +72,60 @@ it("offers correction for incomplete usage without silently marking RSI complete
   expect(html).toContain("Correct incomplete evidence");
   expect(html).toContain("1 Runs have unknown usage");
   expect(html).not.toContain("Evidence recorded");
+});
+
+it("excludes archived warm evidence from completed progress and does not offer a futile correction", () => {
+  const data = view();
+  const chain = data.next[0];
+  if (!chain) throw new Error("fixture chain missing");
+  chain.status = "blocked";
+  chain.reasons = ["Recorded warm usage has unknown total costs. Create a new comparison."];
+  const run = curriculumEditorFixture();
+  run.spec.warm = { initialStepTimeoutMin: 10, idleTimeoutMin: 10, maxSteps: 64 };
+  data.evidence.push({
+    id: "historical-warm-evidence",
+    curriculum: "plan",
+    createdAt: "2026-11-20T01:00:00Z",
+    input: {
+      kind: "stage",
+      order: "ab",
+      replicate: 1,
+      stage: 0,
+      rounds: [],
+      extraJobs: [],
+      extraRuns: [run.id],
+      stop: "no-change",
+    },
+    parent: parent.revision,
+    endpoint: parent.revision,
+    accepted: 0,
+    tokens: 123456,
+    unknownRuns: [],
+    pendingJobs: [],
+    complete: true,
+    jobs: [],
+    reports: [],
+    gates: [],
+    runs: [run],
+  });
+  const row = data.evidence[0];
+  if (!row) throw new Error("fixture evidence missing");
+  for (const complete of [true, false]) {
+    row.complete = complete;
+    const html = renderToStaticMarkup(<CurriculumDetail view={data} reload={() => {}} />);
+    expect(html).toContain('value="0"');
+    expect(html).toContain("0 / 2 practice stages complete");
+    expect(html).toContain("Needs review");
+    expect(html).toContain("total usage unknown");
+    expect(html).toContain("Start a new comparison");
+    expect(html).toContain("Recorded warm usage has unknown total costs");
+    expect(html).not.toContain('class="completed"');
+    expect(html).not.toContain((123456).toLocaleString());
+    expect(html).not.toContain("Waiting for other orders");
+    expect(html).not.toContain("Correct incomplete evidence");
+    expect(row.complete).toBe(complete);
+    expect(row.tokens).toBe(123456);
+  }
 });
 
 it("uses canonical benchmark identity when repairing a stage registered under an alias", () => {
@@ -165,4 +227,135 @@ it("does not erase a newer comparison draft when an earlier freeze finishes", ()
   values.set(`${prefix}name`, JSON.stringify(submitted.name));
   expect(clearSubmittedCurriculumDraft(submitted, storage)).toBe(true);
   expect(values.size).toBe(0);
+});
+
+function evidenceContext() {
+  const data = view();
+  const stage = data.plan.input.stages[0];
+  if (!stage) throw new Error("fixture stage missing");
+  return {
+    parent: parent.revision,
+    benchmark: "fixture",
+    policy: stage.policy,
+    editor: data.plan.input.editor,
+    training: {
+      ref: stage.template,
+      benchmark: "fixture",
+      registration: "friendly-alias",
+      name: "Old evolve report",
+      revision: parent.revision,
+      tasks: 4,
+      taskFile: "a".repeat(64),
+      partition: "evolve" as const,
+      createdAt: data.plan.createdAt,
+    },
+    trainingJobs: [stage.template.job],
+  };
+}
+
+it("checks retrieved editor metadata against the parent, frozen editor and declared evolve job", () => {
+  const context = evidenceContext();
+  const run = curriculumEditorFixture();
+  expect(curriculumEditorIssues(run, context)).toEqual([]);
+  expect(
+    curriculumEditorIssues(
+      {
+        ...run,
+        spec: {
+          ...run.spec,
+          warm: { initialStepTimeoutMin: 10, idleTimeoutMin: 10, maxSteps: 64 },
+        },
+      },
+      context,
+    ),
+  ).toContain("A reusable development environment cannot serve as the formal isolated editor.");
+  expect(curriculumEditorIssues({ ...run, cleanup: "pending" }, context)).toContain(
+    "The editor must have succeeded with cleanup confirmed.",
+  );
+  expect(
+    curriculumEditorIssues(
+      curriculumEditorFixture("wrong", {
+        "evolve-parent": "different",
+        "editor-model": "different",
+        "evolve-job": "undeclared",
+      }),
+      context,
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      "The editor uses a different parent revision.",
+      "The editor model or effort differs from the frozen plan.",
+      "The editor names a different evolve job.",
+    ]),
+  );
+  expect(
+    curriculumEditorIssues(run, {
+      ...context,
+      training: { ...context.training, revision: "different" },
+    }),
+  ).toContain("The evolve report does not match this benchmark and parent revision.");
+});
+
+it("uses canonical gate identity and follows only accepted compatible parent continuations", () => {
+  const context = evidenceContext();
+  const gate = curriculumGateFixture();
+  gate.verdict.decision = "accept";
+  expect(curriculumGateIssues(gate, context)).toEqual([]);
+  const rounds = [
+    { key: "1", training: "first", editorRun: "editor", gate: gate.id },
+    { key: "2", training: "second", editorRun: "next", gate: "" },
+  ];
+  expect(curriculumRoundParents(rounds, parent.revision, [gate], context)).toEqual([
+    parent.revision,
+    gate.verdict.inputs.child,
+  ]);
+  gate.verdict.decision = "reject";
+  expect(curriculumRoundParents(rounds, parent.revision, [gate], context)).toEqual([
+    parent.revision,
+    parent.revision,
+  ]);
+  gate.verdict.decision = "insufficient";
+  expect(curriculumRoundParents(rounds, parent.revision, [gate], context)).toEqual([
+    parent.revision,
+    parent.revision,
+  ]);
+  gate.policy.gate.benchmark = "friendly-alias";
+  expect(curriculumRoundParents(rounds, parent.revision, [gate], context)).toEqual([
+    parent.revision,
+    null,
+  ]);
+});
+
+it("clears dependent selections when a changed round changes the next parent", () => {
+  const context = evidenceContext();
+  const accepted = curriculumGateFixture("accepted");
+  accepted.verdict.decision = "accept";
+  const rejected = structuredClone(accepted);
+  rejected.id = "rejected";
+  rejected.verdict.decision = "reject";
+  const rounds = [
+    { key: "1", training: "first", editorRun: "editor", gate: accepted.id },
+    { key: "2", training: "second", editorRun: "next", gate: "next-gate" },
+  ];
+  const changed = updateCurriculumRound(
+    rounds,
+    0,
+    "gate",
+    rejected.id,
+    parent.revision,
+    [accepted, rejected],
+    context,
+  );
+  expect(changed[1]).toEqual({ key: "2", training: "", editorRun: "", gate: "" });
+  const retrained = updateCurriculumRound(
+    rounds,
+    0,
+    "training",
+    "different-report",
+    parent.revision,
+    [accepted],
+    context,
+  );
+  expect(retrained[0]).toEqual({ key: "1", training: "different-report", editorRun: "", gate: "" });
+  expect(retrained[1]).toEqual({ key: "2", training: "", editorRun: "", gate: "" });
 });

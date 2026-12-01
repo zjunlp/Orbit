@@ -139,3 +139,9 @@ export const ScenarioCalibration = z.object({
   passed: z.boolean(),
 });
 export type ScenarioCalibration = z.infer<typeof ScenarioCalibration>;
+export const ScenarioLatestCalibration = z.object({
+  benchmark: ProfileName,
+  digest: Digest,
+  latest: ScenarioCalibration.nullable(),
+});
+export type ScenarioLatestCalibration = z.infer<typeof ScenarioLatestCalibration>;

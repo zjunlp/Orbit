@@ -9,7 +9,9 @@ Agent 可以根据练习中的能力缺口生成任务说明、输入文件和�
 Web 提供过滤记录、先处理重复更新再过滤、更新处理后分组汇总三种练习。
 任务数、每题记录数和生成种子可配置。相同配置生成相同任务，换种子生成另一组输入。
 表单在当前浏览器标签页的 sessionStorage 中保存；刷新或切换 Evolution 标签不会丢失草稿。
-在新标签页可通过 **Continue an existing scenario** 选择已有登记，复核冻结定义并恢复最近可用的校准结果。
+在新标签页可通过 **Continue an existing scenario** 选择已有登记，复核冻结定义并恢复当前版本的最新校准结果。历史作业数量不会截断此查询；
+较新的运行中、失败或取消校准会如实展示，不退回旧的通过记录。旧浏览器会话在查询完成前不会显示缓存的通过状态。
+通过 **Refresh calibration** 查看 CLI 或其他页面后来发起的校准。
 
 1. 填写练习类型、规模、镜像、benchmark 名称和新目录，点击 **Preview tasks**。
 2. 检查任务说明、输入文件和输出检查，点击 **Create frozen scenario**。
@@ -29,6 +31,7 @@ orbit bench scenario create ledger-practice /data/my-practice/ledger-v1 \
   --difficulty aggregate --tasks 6 --rows 30 --seed 7
 orbit bench add-file /data/my-practice/ledger-v1/benchmark.json --create-only
 orbit bench scenario calibrate ledger-practice --sample 3
+orbit bench scenario latest ledger-practice --json
 orbit bench scenario status JOB --json
 orbit bench show JOB
 ```

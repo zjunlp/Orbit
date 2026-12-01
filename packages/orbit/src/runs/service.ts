@@ -1151,7 +1151,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     const run = this.mustGet(id);
     if (!isTerminal(run.state) || run.cleanup !== "done") return;
     const summary = trajectory ? trajectorySummary(trajectory) : null;
-    const tokens = trajectory ? trajectoryTokens(trajectory) : null;
+    const tokens = trajectory && !run.spec.warm ? trajectoryTokens(trajectory) : null;
     if (
       JSON.stringify(run.trajectory) === JSON.stringify(summary) &&
       JSON.stringify(run.tokens) === JSON.stringify(tokens)

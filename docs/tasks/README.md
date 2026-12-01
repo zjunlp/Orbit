@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261201](20261201-rsi-evidence-access.md) RSI frozen task files, historical evidence and state recovery
+
 - [20261201](20261201-rsi-usability.md) RSI native discovery, environment history and guided Web workflows
 
 - [20261130](20261130-rsi-workflows.md) RSI warm environments, generated scenarios and benchmark-order workflows

@@ -7,10 +7,10 @@ run an evolution loop or submit model calls when a plan is saved.
 
 ## Prepare the common starting point
 
-1. Register at least two benchmarks. Use `orbit bench split` to create frozen evolve / gate / final
-   partitions. Keep those files and the exact starting instruction bundle outside the source checkout.
+1. Register at least two benchmarks. Use Web **New evaluation → Task source → Generate a frozen split**, or `orbit bench split`,
+   to create frozen evolve / gate / final partitions. Keep those files and the exact starting instruction bundle outside the source checkout.
 2. Evaluate that same starting revision on each benchmark's evolve and gate partitions, and on the
-   common final datasets. Use `bench run --tasks-file`, complete the evaluations, and retain exact
+   common final datasets. Select the frozen partition in Web or use `bench run --tasks-file`, complete the evaluations, and retain exact
    immutable report references. Guard datasets also need a starting gate-partition report.
 3. Prepare an admission policy for each practice benchmark. Its gate and guards must use the frozen
    gate partitions of the declared environments; final datasets are separate from stage admission.
@@ -68,7 +68,10 @@ For each round:
    execution; they cannot interrupt a model call at an exact token count.
 
 In Web, **Attach existing stage evidence** selects the editor Runs, evolve reports and saved gate
-records. Add failed auxiliary jobs/Runs to cost accounting. The equivalent JSON submission is:
+records. If an older record is missing from the recent list, use **Find editor Run by ID** or
+**Find gate record by ID**, review its identity and select **Use**. Basic mismatches appear immediately;
+the daemon still checks complete provenance, conditions and budgets when recording evidence.
+Add failed auxiliary jobs/Runs to cost accounting. The equivalent JSON submission is:
 
 ```json
 {
@@ -134,7 +137,11 @@ adequate independent runs and controlled submission conditions. Final results mu
 editing or admission.
 
 Costs include declared model Runs, with shared Runs counted once across the comparison. Omitted
-external calls cannot be discovered automatically. Retained files and metadata establish local
+external calls cannot be discovered automatically. Warm development Runs are not isolated editor
+evidence, and their multiple sessions do not currently have complete token aggregation. If attached
+as auxiliary work, their cost remains unknown and the budget stays incomplete. Older saved evidence
+containing warm Runs remains unchanged for review, but it cannot continue a chain or establish a
+complete final comparison under this rule; create a new comparison with independent editor evidence. Retained files and metadata establish local
 consistency, not independent attestation of an operator's earlier access to held-outs.
 
 CLI also provides `curriculum options`, `create FILE`, and `show ID --json`. `options` returns the

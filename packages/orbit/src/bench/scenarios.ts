@@ -10,6 +10,7 @@ import {
   type ScenarioCreated,
   ScenarioCreateRequest,
   ScenarioDraft,
+  type ScenarioLatestCalibration,
   type ScenarioPreview,
   ScenarioPreviewRequest,
 } from "../contracts/scenarios.ts";
@@ -76,6 +77,19 @@ export function registeredScenarioDraft(
   } catch (error) {
     throw new UserError(`Cannot reopen this frozen scenario: ${(error as Error).message}`);
   }
+}
+
+export function latestScenarioCalibration(
+  bench: Pick<BenchService, "benchmark" | "latestScenarioCalibrationJob" | "job">,
+  name: string,
+): ScenarioLatestCalibration {
+  const { digest } = registeredScenarioDraft(bench, name);
+  const job = bench.latestScenarioCalibrationJob(name, digest);
+  return {
+    benchmark: name,
+    digest,
+    latest: job ? scenarioCalibration(bench.job(job.id)) : null,
+  };
 }
 
 export async function pinScenarioImage(image: string): Promise<string> {

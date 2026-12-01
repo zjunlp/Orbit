@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import {
   calibrateScenario,
   createScenario,
+  latestScenarioCalibration,
   previewScenario,
   registeredScenarioDraft,
   scenarioCalibration,
@@ -20,6 +21,10 @@ export function registerScenarioRoutes(api: Hono, deps: AppDeps): void {
   api.post("/bench/scenarios/:name/calibrate", async (c) =>
     c.json(await calibrateScenario(deps.bench, c.req.param("name"), await c.req.json()), 201),
   );
+  api.get("/bench/scenarios/:name/calibration", (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(latestScenarioCalibration(deps.bench, c.req.param("name")));
+  });
   api.get("/bench/scenarios/calibrations/:job", (c) =>
     c.json(scenarioCalibration(deps.bench.job(c.req.param("job")))),
   );

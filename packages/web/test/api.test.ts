@@ -147,3 +147,24 @@ it("requests warm filtering before pagination and retains the cursor and false f
     "false",
   );
 });
+
+it("reads exact task files without cache and requests generated partition contents explicitly", async () => {
+  const input = { content: "\uFEFFclick\r\n", sha256: "a".repeat(64) };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify(input)))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ out: "/tmp/split" })));
+  vi.stubGlobal("fetch", fetch);
+  expect(await api.benchTaskFile("job/name")).toEqual(input);
+  expect(fetch.mock.calls[0]?.[0]).toBe("/api/v1/bench/jobs/job%2Fname/tasks-file");
+  expect(fetch.mock.calls[0]?.[1].cache).toBe("no-store");
+  await api.benchSplit("fixture", {
+    evolve: 0.6,
+    gate: 0.2,
+    final: 0.2,
+    seed: 42,
+    out: "/tmp/split",
+    includeContent: true,
+  });
+  expect(JSON.parse(fetch.mock.calls[1]?.[1].body).includeContent).toBe(true);
+});

@@ -465,6 +465,37 @@
   margin-top: 16px;
   gap: 14px;
 }
+.curriculum-lookup {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  min-width: 0;
+  font-size: 12px;
+}
+.curriculum-lookup summary {
+  cursor: pointer;
+}
+.curriculum-lookup-search {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.curriculum-lookup-search .curriculum-field {
+  flex: 1;
+  min-width: min(210px, 100%);
+}
+.curriculum-lookup-result {
+  margin-top: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.curriculum-lookup-issues {
+  color: var(--st-cancelled);
+  padding-left: 20px;
+}
 .curriculum-table-wrap {
   overflow-x: auto;
 }

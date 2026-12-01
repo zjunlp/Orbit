@@ -341,6 +341,10 @@ Run 仍走原来的排队、启动、取消、用量采集和 cleanup；空闲�
 CLI `orbit warm create/show/step/logs/close/cancel-step` 与 `/runs/:id/warm` API 共用 RunService。
 `RunFilter.warm` 是可选公共筛选：`GET /runs?warm=true|false` 在分页前筛选，CLI `ps --warm` 与 Web 共用它。
 Web Evolution → Environments 提供创建、串行命令、工作区复位、日志、资源占用与关闭入口；Run 与 Resources 可直接跳转。
+warm 可启动多个独立 Agent 主会话，目前轨迹只选择最新主会话，不代表全部调用；warm 的 Run.tokens 保持 null，
+包括轨迹写入/重建与旧数据库派生值迁移，保留原会话与轨迹证据。正式 curriculum editor 明确拒绝 warm，
+warm 辅助 Run 的成本记 unknown，不能用部分 token 使预算判为完整；导出清单同样不把单会话 token 当 Run 总量。
+已有不可变 curriculum 证据快照不重写；若包含 warm，读取投影阻止后续阶段/终测准入，并把相关终测比较标为 incomplete。
 使用范围见 [暖开发环境](guides/warm-environments.md)。
 
 ## 5. HTTP API 与 Web
@@ -577,7 +581,9 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   无时间戳或输出路径；未声明版本/非 Git 来源为 null，dirty 不代表冻结了完整源码。文件归用户管理，不新增任务集实体。
   `bench run --tasks-file` 与 `-t` 互斥；CLI 读取 UTF-8 内容快照并核对相邻 split.json，daemon 验证原始字节哈希、任务集/任务数、benchmark 元数据及清单，并按种子/比例/分层重算三个集合的摘要。
   `BenchJobSubmission` 在既有 job spec 外接收 transient tasksFile 与可选预期 taskSet；不一致时在创建作业/trial 前拒绝。已有样本计划仍校验所选任务。
-  新作业持久化 `BenchJob.taskSet`，沿用原 Hub 的有序去重 ID 规范 JSON SHA-256 前 12 位；文件提交还保存 taskFile 的完整文件哈希和可选清单，不保存内容或客户端路径。
+  新作业持久化 `BenchJob.taskSet`，沿用原 Hub 的有序去重 ID 规范 JSON SHA-256 前 12 位；文件提交在 job 中保存 taskFile 的完整哈希和可选清单，在既有 job 目录的 `tasks.txt` 保存已验证原文，不保存客户端路径。
+  `GET /bench/jobs/:id/tasks-file` 认证后有界读回原文，核对哈希、任务集与冻结记录并禁用缓存；旧作业缺原文时明确拒绝，不从任务 ID 重拼冒充原文件。
+  split 请求可选 `includeContent`，响应按需附相同输出的三个 `TaskFileInput`，供 Web 选分区；CLI 默认响应不携带原文。Web 新建/复制评测复用既有提交与划分路径，冻结后必须显式解除才能手选任务。
   Hub 优先读已保存摘要；旧作业缺省回退既有计算且不在读取时重写。文件作业禁止归并追加任务；普通作业追加时更新摘要，无任务变动的旧作业保持原样。
   任务文件 8 MiB、清单 1 MiB、至多 100000 个任务；普通文件有界读取。输出必须不存在、父目录存在且位于 Orbit home/data 之外，私有临时目录验证后发布，文件 0600、目录 0700。
   详细使用见 [任务集指南](guides/task-sets.md)。准入判定与记录见下文 E2/E3。
@@ -627,6 +633,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   原样配置按顺序跑多个 benchmark 不能冒充 RSI。终测保留原生指标、共同基线配对差、覆盖与缺项，不合成总分。
   同一 daemon 的 gate 历史和 alpha 支出共享；页面明确这些是条件性的描述比较，未建立顺序因果效果。
   CLI `orbit bench curriculum` 与 Web Evolution → Benchmark order 共用 API，支持冻结顺序、读取下一阶段和附加已有证据。
+  Web 最近证据列表另支持按完整 Run/Gate ID 查询并显式选用；检查基础 parent/模型/任务关联，完整策略、产物、来源与预算仍由 daemon 验证。
   [使用指南](guides/benchmark-order.md)。
 - **迁移证据矩阵（V5）**：`GET /bench/transfer` 从已有 E3 不可变记录生成只读投影，不新增实体、回填报告或发起评测。可同时按完整 `parentBundle` / `childBundle` SHA-256 筛选；CLI 为 `orbit bench transfer --parent-bundle … --child-bundle … [--json]`。
   行按精确父/子 bundle，列按 benchmark 身份/版本、Agent/模型与 basis（除 bundle）、冻结执行条件/资源、指标、任务文件/任务集和 gate/guard/final 用途区分；不兼容的父子证据单独列出且无差值。A/A、相同包和无法确定精确包摘要的记录列为排除项。
@@ -1957,6 +1964,8 @@ CLI `bench scenario preview/create/draft/calibrate/status` 与 Web Evolution →
 
 校准复用现有 Bench/Run 路线，运行 empty、wrong 和 oracle 三类对照、两次重复与 rescore；评分、重复和清理
 都确认后才显示 sampled calibration passed。参考输出重放证明评分接线，不能独立证明任务可解或能力提高。
+`GET /bench/scenarios/:name/calibration` 按当前已验证场景摘要查询既有 job 表的最新校准，先过滤版本和对照标记再取最新；返回摘要与 nullable 结果，使用 no-store。
+无匹配显示未校准，新运行中/失败记录不能回退成旧的通过记录；Web 恢复旧会话时先核验此结果，不另建校准状态库。
 新场景用于练习，改进须在独立冻结任务上衡量。Web 保留草稿，输入改变撤销旧预览，登记和校准显示当前版本及证据。
 [自建场景指南](guides/generated-scenarios.md)。
 

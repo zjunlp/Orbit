@@ -1,4 +1,14 @@
 import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { lstat, mkdir, mkdtemp, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { OrbitPaths } from "../config/paths.ts";
@@ -14,14 +24,14 @@ import {
   parseTaskFile,
   TASK_FILE_MAX_BYTES,
   type TaskBenchmark,
-  type TaskFileInput,
+  TaskFileInput,
   type TaskFileRecord,
   TaskFileTasks,
   type TaskPartition,
   taskSuite,
 } from "../contracts/index.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
-import { UserError } from "../runs/errors.ts";
+import { NotFoundError, UserError } from "../runs/errors.ts";
 import { benchIdentity } from "./catalog.ts";
 import { loadResources } from "./resources.ts";
 import { executionCapabilities, stableDigest } from "./revision.ts";
@@ -219,11 +229,96 @@ export function resolveTaskFile(
   };
 }
 
+export function saveJobTaskFile(paths: OrbitPaths, job: BenchJob, input: TaskFileInput): void {
+  const dir = join(paths.bench, job.id);
+  mkdirSync(dir, { mode: 0o700 });
+  try {
+    writeFileSync(join(dir, "tasks.txt"), input.content, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export function readJobTaskFile(paths: OrbitPaths, job: BenchJob): TaskFileInput {
+  if (!job.taskFile) throw new NotFoundError("This evaluation has no task file.");
+  let fd: number;
+  try {
+    fd = openSync(
+      join(paths.bench, job.id, "tasks.txt"),
+      constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      throw new NotFoundError(
+        "The original task file is unavailable for this evaluation. Import the original file or explicitly switch to manual task selection.",
+      );
+    throw new UserError(
+      "The saved task file cannot be read safely. Import the original file or switch to manual task selection.",
+    );
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > TASK_FILE_MAX_BYTES)
+      throw new Error("expected a regular file of at most 8 MiB");
+    const bytes = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const n = readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (!n) break;
+      offset += n;
+    }
+    if (offset !== stat.size) throw new Error("file changed during read");
+    const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      bytes.subarray(0, offset),
+    );
+    const input = TaskFileInput.parse({ ...job.taskFile, content });
+    if (fileSha256(content) !== input.sha256) throw new Error("SHA-256 mismatch");
+    const tasks = parseTaskFile(content);
+    const digest = taskSetDigest(tasks);
+    if (digest !== taskSetDigest(job.spec.tasks) || (job.taskSet && digest !== job.taskSet))
+      throw new Error("task set differs from the evaluation");
+    if (input.frozen) {
+      const expected = input.frozen.manifest.files[input.frozen.partition];
+      if (
+        expected.sha256 !== input.sha256 ||
+        expected.taskSet !== digest ||
+        expected.count !== tasks.length
+      )
+        throw new Error("frozen partition differs from the evaluation");
+    }
+    return input;
+  } catch (error) {
+    throw new UserError(
+      `The saved task file failed integrity checks: ${(error as Error).message}. Import the original file or switch to manual task selection.`,
+    );
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export async function writeTaskSplit(
   paths: OrbitPaths,
   request: BenchSplitRequest,
   value: ReturnType<typeof splitTasks>,
 ): Promise<BenchSplitResult> {
+  const taskFiles = request.includeContent
+    ? (Object.fromEntries(
+        parts.map((partition) => {
+          const content = value.content[partition];
+          if (Buffer.byteLength(content) > TASK_FILE_MAX_BYTES)
+            throw new UserError("split task file exceeds 8 MiB");
+          return [
+            partition,
+            {
+              content,
+              sha256: value.manifest.files[partition].sha256,
+              frozen: { partition, manifest: value.manifest },
+            },
+          ];
+        }),
+      ) as NonNullable<BenchSplitResult["taskFiles"]>)
+    : undefined;
   if (!isAbsolute(request.out))
     throw new UserError("split output must be an absolute path on the daemon host");
   const out = join(await realpath(dirname(resolve(request.out))), basename(resolve(request.out)));
@@ -250,7 +345,7 @@ export async function writeTaskSplit(
     reserved = true;
     await rename(stage, out);
     published = true;
-    return { out, manifest: value.manifest };
+    return { out, manifest: value.manifest, ...(taskFiles ? { taskFiles } : {}) };
   } finally {
     if (!published) {
       await rm(stage, { recursive: true, force: true });

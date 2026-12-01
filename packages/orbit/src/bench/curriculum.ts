@@ -324,6 +324,9 @@ function currentEvidence(rows: CurriculumEvidence[]) {
   const superseded = new Set(rows.flatMap((r) => (r.input.supersedes ? [r.input.supersedes] : [])));
   return rows.filter((r) => !superseded.has(r.id));
 }
+function hasWarmEvidence(row: CurriculumEvidence): boolean {
+  return row.runs.some((run) => Boolean(run.spec.warm));
+}
 function revisionAt(
   plan: CurriculumPlan,
   rows: CurriculumEvidence[],
@@ -348,9 +351,10 @@ function nextFor(
   const stage = order.stages[stages.length];
   const spec = plan.input.stages.find((s) => s.id === stage);
   const template = plan.stages.find((s) => s.id === stage)?.evidence ?? null;
-  const blocked = rows.some((s) => !s.complete);
+  const warmEvidence = rows.some(hasWarmEvidence);
+  const blocked = warmEvidence || rows.some((s) => !s.complete);
   const allClosed =
-    all.filter((r) => r.input.kind === "stage" && r.complete).length ===
+    all.filter((r) => r.input.kind === "stage" && r.complete && !hasWarmEvidence(r)).length ===
     plan.input.orders.length * plan.input.replicates * plan.input.stages.length;
   return {
     order: order.id,
@@ -371,15 +375,19 @@ function nextFor(
     policy: spec?.policy ?? null,
     rounds: spec?.rounds ?? 0,
     tokens: spec?.tokens ?? plan.input.finalTokens,
-    reasons: blocked
+    reasons: warmEvidence
       ? [
-          "Evidence stopped early, exceeded its budget, or has unknown usage. Attach a correction to the incomplete record before continuing; the original evidence remains archived.",
+          "Recorded warm development usage does not provide independent editor evidence or complete costs. Create a new comparison; the original evidence remains archived.",
         ]
-      : !spec && !allClosed
+      : blocked
         ? [
-            "Wait until every order and replicate has closed its training stages before final evaluation.",
+            "Evidence stopped early, exceeded its budget, or has unknown usage. Attach a correction to the incomplete record before continuing; the original evidence remains archived.",
           ]
-        : [],
+        : !spec && !allClosed
+          ? [
+              "Wait until every order and replicate has closed its training stages before final evaluation.",
+            ]
+          : [],
     instructions: spec
       ? [
           `Continue from exact revision ${parent.revision}; retain its exact bundle.`,
@@ -589,6 +597,10 @@ export function recordCurriculumEvidence(
           "editor must succeed after the preceding stage or round",
         );
         requireValue(
+          !editor.spec.warm,
+          "warm development environments cannot be formal editor Runs",
+        );
+        requireValue(
           editor.spec.tags["evolve-parent"] === endpoint.revision &&
             editor.spec.tags["editor-model"] === plan.input.editor.model &&
             editor.spec.tags["editor-effort"] === plan.input.editor.effort,
@@ -787,6 +799,10 @@ export function recordCurriculumEvidence(
         unknownRuns.push(runId);
         continue;
       }
+      if (run.spec.warm) {
+        unknownRuns.push(runId);
+        continue;
+      }
       if (!chargeable) continue;
       if (run.tokens?.input != null && run.tokens.output != null)
         tokens += run.tokens.input + run.tokens.output;
@@ -850,6 +866,7 @@ export function curriculumView(store: Store, id: string): CurriculumView {
   );
   const comparison = next.flatMap((chain) =>
     plan.finals.map((final) => {
+      const warmEvidence = chainRows(evidence, chain.order, chain.replicate).some(hasWarmEvidence);
       const row = evidence.find(
         (r) =>
           r.input.kind === "final" &&
@@ -867,7 +884,7 @@ export function curriculumView(store: Store, id: string): CurriculumView {
       );
       const a = means(final.evidence),
         b = result ? means(result) : new Map();
-      const diff = result && !unchanged ? pairedDiff(a, b) : null;
+      const diff = result && !unchanged && !warmEvidence ? pairedDiff(a, b) : null;
       return {
         order: chain.order,
         replicate: chain.replicate,
@@ -875,15 +892,17 @@ export function curriculumView(store: Store, id: string): CurriculumView {
         benchmark: gateBenchmark(final.evidence.job),
         metric: final.evidence.report.metric,
         endpoint: chain.parent.revision,
-        status: !result
-          ? ("not_run" as const)
-          : row && !row.complete
-            ? ("incomplete" as const)
-            : unchanged
-              ? ("unchanged" as const)
-              : diff?.tasks === final.evidence.job.spec.tasks.length && row?.complete
-                ? ("measured" as const)
-                : ("incomplete" as const),
+        status: warmEvidence
+          ? ("incomplete" as const)
+          : !result
+            ? ("not_run" as const)
+            : row && !row.complete
+              ? ("incomplete" as const)
+              : unchanged
+                ? ("unchanged" as const)
+                : diff?.tasks === final.evidence.job.spec.tasks.length && row?.complete
+                  ? ("measured" as const)
+                  : ("incomplete" as const),
         baseline: aggregate(a),
         result: result ? aggregate(b) : null,
         diff,
@@ -900,6 +919,11 @@ export function curriculumView(store: Store, id: string): CurriculumView {
     next,
     comparison,
     notes: [
+      ...(evidence.some(hasWarmEvidence)
+        ? [
+            "Historical warm development records are preserved, but do not satisfy independent editor isolation or complete cost accounting. Affected chains are blocked and their comparisons are incomplete; create a new comparison.",
+          ]
+        : []),
       "Orders share a starting bundle, benchmark doses and final conditions. Each stage requires isolated editor output and gate evidence; static evaluations alone do not establish RSI.",
       "This is an observational comparison. Task intervals are conditional on each endpoint; they do not establish a causal order effect or treat shared baselines as independent replicates.",
       "All chains share this daemon's gate history and alpha spending. Admission power can therefore depend on submission order; use a separately preregistered study for causal claims.",

@@ -259,6 +259,31 @@ describe("trajectory export", () => {
       expect(statSync(join(f.out, file.path)).mode & 0o777).toBe(0o600);
     }
   });
+  it("leaves warm Run usage unknown in the manifest while preserving session metrics", async () => {
+    const f = fixture();
+    f.store.putRun(
+      Run.parse({
+        ...f.run,
+        spec: {
+          backend: "docker",
+          command: ["true"],
+          image: "fixture-image",
+          timeoutMin: 10,
+          warm: {},
+        },
+      }),
+    );
+    await f.client.exportTrajectories(f.request());
+    const manifest = TrajectoryExportManifest.parse(
+      JSON.parse(readFileSync(join(f.out, "manifest.json"), "utf8")),
+    );
+    expect(manifest.entries[0]?.tokens).toBeNull();
+    const exported = AtifTrajectory.parse(
+      JSON.parse(readFileSync(join(f.out, manifest.entries[0]!.path), "utf8")),
+    );
+    expect(exported.final_metrics).toEqual(trajectory().final_metrics);
+    expect(exported.steps[1]?.metrics).toEqual(trajectory().steps[1]?.metrics);
+  });
   it("exports Chat JSONL without truncation, with separate child rows and portable media", async () => {
     const f = fixture();
     await f.client.exportTrajectories(f.request({ format: "chat-jsonl", reasoning: "none" }));

@@ -159,7 +159,7 @@ export async function exportTrajectories(
         cleanup: run.cleanup,
         exitCode: run.exitCode,
         contexts,
-        tokens: trajectoryTokens(source),
+        tokens: run.spec.warm ? null : trajectoryTokens(source),
         completeness: source.extra?.orbit?.completeness ?? null,
         ...trajectoryCounts(trajectory),
       };

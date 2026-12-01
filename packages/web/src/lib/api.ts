@@ -58,6 +58,7 @@ import type {
   RunList,
   RunSessions,
   RunSpecInput,
+  TaskFileInput,
   TrajectoryExportInput,
   TrajectoryExportResult,
   TransferMatrix,
@@ -250,6 +251,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  benchTaskFile: (id: string, signal?: AbortSignal) =>
+    req<TaskFileInput>(`/bench/jobs/${enc(id)}/tasks-file`, { signal, cache: "no-store" }),
   benchSubmit: (spec: BenchJobSubmissionInput, folder = "") =>
     req<BenchJob>(`/bench/jobs${folder ? `?folder=${enc(folder)}` : ""}`, {
       method: "POST",

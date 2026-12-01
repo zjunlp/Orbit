@@ -452,6 +452,130 @@ describe("benchmark-order curricula", () => {
       /output bundle differs/,
     );
   });
+  it("rejects a warm editor even after successful cleanup with known single-session usage", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    const round = f.round(plan, "ab");
+    f.store.putRun(
+      Run.parse({ ...round.editor, spec: { ...round.editor.spec, timeoutMin: 10, warm: {} } }),
+    );
+    expect(() => recordCurriculumEvidence(f.store, f.paths, plan.id, round.input)).toThrow(
+      /warm development environments cannot be formal editor/,
+    );
+    expect(f.store.curriculumEvidence(plan.id)).toEqual([]);
+    expect(curriculumView(f.store, plan.id).next[0]?.stage).toBe(0);
+  });
+  it("keeps warm auxiliary costs unknown instead of charging only their latest session", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    const round = f.round(plan, "ab");
+    const extra = f.run("warm-development", {
+      command: ["synthetic-model"],
+      image: "fixture-image",
+      auth: "fixture",
+      timeoutMin: 10,
+      warm: {},
+    });
+    expect(extra.tokens?.input).toBe(100);
+    const result = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...round.input,
+      extraRuns: [extra.id],
+    });
+    expect(result.complete).toBe(false);
+    expect(result.unknownRuns).toEqual([extra.id]);
+    expect(result.runs.some((run) => run.id === extra.id)).toBe(true);
+    expect(result.tokens).toBe(
+      result.runs
+        .filter((run) => run.id !== extra.id)
+        .reduce((sum, run) => sum + (run.tokens?.input ?? 0) + (run.tokens?.output ?? 0), 0),
+    );
+    expect(curriculumView(f.store, plan.id).next[0]?.status).toBe("blocked");
+    f.tick();
+    const correction = recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      ...round.input,
+      supersedes: result.id,
+    });
+    expect(correction.complete).toBe(false);
+    expect(correction.unknownRuns).toEqual([extra.id]);
+    expect(correction.tokens).toBe(result.tokens);
+  });
+  it("blocks continuation from a legacy complete warm snapshot without rewriting its evidence", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    const first = f.round(plan, "ab");
+    const saved = recordCurriculumEvidence(f.store, f.paths, plan.id, first.input);
+    const second = f.round(plan, "ab");
+    const legacy = {
+      ...saved,
+      runs: saved.runs.map((run) =>
+        run.id === first.editor.id
+          ? Run.parse({ ...run, spec: { ...run.spec, timeoutMin: 10, warm: {} } })
+          : run,
+      ),
+    };
+    f.store.db
+      .prepare("UPDATE bench_curriculum_evidence SET doc = ? WHERE id = ?")
+      .run(JSON.stringify(legacy), saved.id);
+    expect(f.store.getRun(first.editor.id)?.spec.warm).toBeUndefined();
+    const next = curriculumView(f.store, plan.id).next.find((row) => row.order === "ab");
+    expect(next?.status).toBe("blocked");
+    expect(next?.reasons.join(" ")).toContain("Create a new comparison");
+    expect(() => recordCurriculumEvidence(f.store, f.paths, plan.id, second.input)).toThrow(
+      /Create a new comparison/,
+    );
+    expect(f.store.curriculumEvidence(plan.id)).toEqual([legacy]);
+    expect(legacy.complete).toBe(true);
+  });
+  it("invalidates legacy warm comparisons and blocks finals while retaining frozen records", () => {
+    const f = setup();
+    const plan = createCurriculum(f.store, f.input);
+    for (const order of ["ab", "ba"])
+      for (let stage = 0; stage < 2; stage++) {
+        const round = f.round(plan, order);
+        recordCurriculumEvidence(f.store, f.paths, plan.id, round.input);
+        f.tick();
+      }
+    const chain = curriculumView(f.store, plan.id).next.find((row) => row.order === "ab");
+    if (!chain) throw new Error("fixture chain missing");
+    const final = f.job("a", "final", chain.parent, 65);
+    recordCurriculumEvidence(f.store, f.paths, plan.id, {
+      kind: "final",
+      order: "ab",
+      replicate: 1,
+      dataset: "heldout-a",
+      report: final.ref,
+    });
+    const first = f.store.curriculumEvidence(plan.id)[0];
+    if (!first) throw new Error("fixture evidence missing");
+    const legacy = {
+      ...first,
+      runs: first.runs.map((run) =>
+        Run.parse({ ...run, spec: { ...run.spec, timeoutMin: 10, warm: {} } }),
+      ),
+    };
+    f.store.db
+      .prepare("UPDATE bench_curriculum_evidence SET doc = ? WHERE id = ?")
+      .run(JSON.stringify(legacy), first.id);
+    const before = f.store.curriculumEvidence(plan.id);
+    const view = curriculumView(f.store, plan.id);
+    expect(view.next.every((row) => row.status === "blocked")).toBe(true);
+    expect(view.notes.join(" ")).toContain("Historical warm development records are preserved");
+    expect(view.comparison.find((row) => row.order === "ab")).toMatchObject({
+      status: "incomplete",
+      result: { mean: 65 },
+      diff: null,
+    });
+    expect(() =>
+      recordCurriculumEvidence(f.store, f.paths, plan.id, {
+        kind: "final",
+        order: "ba",
+        replicate: 1,
+        dataset: "heldout-a",
+        report: f.input.finals[0]?.baseline,
+      }),
+    ).toThrow(/every order/);
+    expect(f.store.curriculumEvidence(plan.id)).toEqual(before);
+  });
   it("retains a rejected parent and allows an append-only correction after missing usage is filled", () => {
     const f = setup();
     const plan = createCurriculum(f.store, f.input);

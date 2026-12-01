@@ -64,6 +64,7 @@ import {
   type Run,
   type RunDeletion,
   sampleTasks,
+  type TaskFileInput,
   TransferQuery,
   type Trial,
   trialRunIds,
@@ -116,7 +117,9 @@ import {
 } from "./submit-validation.ts";
 import { buildReport, sameReport } from "./summary.ts";
 import {
+  readJobTaskFile,
   resolveTaskFile,
+  saveJobTaskFile,
   splitTasks,
   taskBenchmark,
   taskSetDigest,
@@ -331,6 +334,12 @@ export class BenchService {
 
   // ---- jobs ----
 
+  taskFile(id: string): TaskFileInput {
+    const job = this.deps.store.getJob(id);
+    if (!job) throw new NotFoundError(`bench job not found: ${id}`);
+    return readJobTaskFile(this.deps.paths, job);
+  }
+
   async submit(input: BenchJobSubmissionInput, opts: { folder?: string } = {}): Promise<BenchJob> {
     const parsed = BenchJobSubmission.safeParse(input);
     if (!parsed.success) throw new UserError(parsed.error.issues.map((i) => i.message).join("; "));
@@ -505,34 +514,41 @@ export class BenchService {
     let n = 0;
     const ids: string[] = [];
     const created: Trial[] = [];
-    this.deps.store.tx(() => {
-      this.deps.store.putJob(job);
-      const slots = trialSlots(spec);
-      for (const { sample, method } of slots) {
-        const t: Trial = {
-          ...sample,
-          id: `${job.id}.${String(++n).padStart(5, "0")}`,
-          jobId: job.id,
-          method: method.name,
-          state: "pending",
-          solveRunId: null,
-          verifyRunId: null,
-          issues: [],
-          outcome: null,
-          history: [],
-          createdAt: job.createdAt,
-          endedAt: null,
-        };
-        this.deps.store.putTrial(t);
-        ids.push(t.id);
-        created.push(t);
-      }
-      if (spec.batchSize) {
-        // Plan order, not ID order: zero-padded IDs stop sorting numerically past 99,999 trials.
-        assignSolveBatches(job, created);
-        for (const trial of created) this.deps.store.putTrial(trial);
-      }
-    });
+    if (tasksFile) saveJobTaskFile(this.deps.paths, job, tasksFile);
+    try {
+      this.deps.store.tx(() => {
+        this.deps.store.putJob(job);
+        const slots = trialSlots(spec);
+        for (const { sample, method } of slots) {
+          const t: Trial = {
+            ...sample,
+            id: `${job.id}.${String(++n).padStart(5, "0")}`,
+            jobId: job.id,
+            method: method.name,
+            state: "pending",
+            solveRunId: null,
+            verifyRunId: null,
+            issues: [],
+            outcome: null,
+            history: [],
+            createdAt: job.createdAt,
+            endedAt: null,
+          };
+          this.deps.store.putTrial(t);
+          ids.push(t.id);
+          created.push(t);
+        }
+        if (spec.batchSize) {
+          // Plan order, not ID order: zero-padded IDs stop sorting numerically past 99,999 trials.
+          assignSolveBatches(job, created);
+          for (const trial of created) this.deps.store.putTrial(trial);
+        }
+      });
+    } catch (error) {
+      if (tasksFile && !this.deps.store.getJob(job.id))
+        rmSync(join(this.deps.paths.bench, job.id), { recursive: true, force: true });
+      throw error;
+    }
     this.calibrations.arm(job);
     this.trials.advanceAll(ids);
     return job;
@@ -807,6 +823,10 @@ export class BenchService {
         });
       }
     });
+  }
+
+  latestScenarioCalibrationJob(name: string, digest: string): BenchJob | null {
+    return this.deps.store.latestScenarioCalibrationJob(name, digest);
   }
 
   jobs(limit = 200): BenchJobList {

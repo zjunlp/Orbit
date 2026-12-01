@@ -4,10 +4,18 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CurriculumOptions, CurriculumPlan } from "@zjunlp/orbit/contracts";
+import type {
+  CurriculumEvidenceInput,
+  CurriculumOptions,
+  CurriculumPlan,
+} from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
-import { curriculumViewFixture } from "../fixtures/curriculum.ts";
+import {
+  curriculumEditorFixture,
+  curriculumGateFixture,
+  curriculumViewFixture,
+} from "../fixtures/curriculum.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-curriculum-fixture-browser-"));
 const data = curriculumViewFixture();
@@ -76,6 +84,40 @@ const freezeHeld = new Promise<void>((resolve) => {
 const freezeSeen = new Promise<void>((resolve) => {
   freezeObserved = resolve;
 });
+const oldEditor = curriculumEditorFixture("Old-Editor-ABC", {
+  "editor-model": "fixture-editor",
+  "evolve-job": "practice-b-evolve",
+});
+const oldGate = curriculumGateFixture("Old-Gate-ABC");
+oldGate.policy = options.policies[1]?.policy ?? oldGate.policy;
+oldGate.verdict.decision = "accept";
+const rejectedGate = structuredClone(oldGate);
+rejectedGate.id = "Old-Gate-Rejected";
+rejectedGate.verdict.decision = "reject";
+const nextEditor = curriculumEditorFixture("Old-Next-Editor", {
+  "editor-model": "fixture-editor",
+  "evolve-parent": oldGate.verdict.inputs.child,
+  "evolve-job": "practice-b-child",
+});
+const recentRuns = Array.from({ length: 1000 }, (_, i) => ({
+  ...oldEditor,
+  id: `recent-solve-${i}`,
+  spec: { ...oldEditor.spec, tags: {} },
+}));
+const recentGates = Array.from({ length: 100 }, (_, i) => ({
+  ...oldGate,
+  id: `recent-gate-${i}`,
+  policy: { ...oldGate.policy, gate: { ...oldGate.policy.gate, benchmark: "another-benchmark" } },
+}));
+let releaseGate: () => void = () => undefined;
+let gateObserved: () => void = () => undefined;
+const gateHeld = new Promise<void>((resolve) => {
+  releaseGate = resolve;
+});
+const gateSeen = new Promise<void>((resolve) => {
+  gateObserved = resolve;
+});
+const attached: CurriculumEvidenceInput[] = [];
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   logLevel: "error",
@@ -104,8 +146,30 @@ await page.route("**/api/v1/**", async (route) => {
     await route.fulfill({ status: 200, contentType: "text/event-stream", body: ": fixture\n\n" });
     return;
   }
-  if (path === "/api/v1/runs") body = { runs: [], next: null };
-  else if (path === "/api/v1/health") body = { ok: true };
+  if (path === "/api/v1/runs") body = { runs: recentRuns, next: null };
+  else if (path === "/api/v1/bench/gates") body = { records: recentGates };
+  else if (path === `/api/v1/runs/${oldEditor.id}`) body = oldEditor;
+  else if (path === `/api/v1/runs/${nextEditor.id}`) body = nextEditor;
+  else if (path === "/api/v1/runs/wrong-parent")
+    body = {
+      ...oldEditor,
+      id: "wrong-parent",
+      spec: { ...oldEditor.spec, tags: { ...oldEditor.spec.tags, "evolve-parent": "wrong" } },
+    };
+  else if (path === `/api/v1/bench/gates/${oldGate.id}`) body = oldGate;
+  else if (path === `/api/v1/bench/gates/${rejectedGate.id}`) body = rejectedGate;
+  else if (path === "/api/v1/bench/gates/Delayed-Gate") {
+    gateObserved();
+    await gateHeld;
+    body = { ...rejectedGate, id: "Delayed-Gate" };
+  } else if (path === "/api/v1/bench/gates/missing-gate") {
+    await route.fulfill({ status: 404, json: { error: "Gate record not found" } });
+    return;
+  } else if (path === "/api/v1/bench/curricula/plan/evidence") {
+    const input = route.request().postDataJSON() as CurriculumEvidenceInput;
+    attached.push(input);
+    body = { id: "fixture-attached" };
+  } else if (path === "/api/v1/health") body = { ok: true };
   else if (path === "/api/v1/benchmarks")
     body = {
       benchmarks: ["a", "b"].map((id) => ({
@@ -309,6 +373,139 @@ try {
   await page.screenshot({ path: join(output, "matrix-mobile.png"), fullPage: true });
   checks.push(
     "Setup and frozen plan stay within the page at 390px; the result table scrolls locally",
+  );
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const continuing = data.next[0];
+  assert(continuing);
+  continuing.rounds = 2;
+  const training = options.reports.find((report) => report.ref.job === "practice-b-evolve");
+  assert(training);
+  options.reports.push({
+    ...training,
+    ref: { ...training.ref, job: "practice-b-child" },
+    revision: oldGate.verdict.inputs.child,
+  });
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await chain.getByRole("button", { name: "Attach existing stage evidence" }).click();
+  const form = chain.locator(".curriculum-evidence");
+  const round = form.getByRole("group", { name: "Round 1", exact: true });
+  await round
+    .getByLabel("Evolve report used by this editor")
+    .selectOption(key("practice-b-evolve"));
+  assert.equal(await round.getByLabel("Isolated editor Run").locator("option").count(), 1);
+  assert.equal(await round.getByLabel("Saved admission verdict").locator("option").count(), 1);
+  await round.getByText("Find editor Run by ID", { exact: true }).click();
+  await round.getByLabel("editor Run ID", { exact: true }).fill("wrong-parent");
+  await round.getByRole("button", { name: "Find editor Run", exact: true }).click();
+  await round.getByText("The editor uses a different parent revision.", { exact: true }).waitFor();
+  assert(await round.getByRole("button", { name: "Use editor Run", exact: true }).isDisabled());
+  await round.getByLabel("editor Run ID", { exact: true }).fill(`  ${oldEditor.id}  `);
+  await round.getByRole("button", { name: "Find editor Run", exact: true }).click();
+  await round.getByRole("button", { name: "Use editor Run", exact: true }).click();
+  assert.equal(await round.getByLabel("Isolated editor Run").inputValue(), oldEditor.id);
+  await round.getByText("Find gate record by ID", { exact: true }).click();
+  await round.getByLabel("gate record ID", { exact: true }).fill("Delayed-Gate");
+  await round.getByRole("button", { name: "Find gate record", exact: true }).click();
+  await gateSeen;
+  await round.getByLabel("gate record ID", { exact: true }).fill(oldGate.id);
+  await round.getByRole("button", { name: "Find gate record", exact: true }).click();
+  await round.getByRole("button", { name: "Use gate record", exact: true }).click();
+  releaseGate();
+  await page.waitForResponse((response) => response.url().endsWith("/bench/gates/Delayed-Gate"));
+  assert.equal(await round.getByLabel("Saved admission verdict").inputValue(), oldGate.id);
+  assert.equal(
+    await round.locator(".curriculum-lookup-result").filter({ hasText: "Delayed-Gate" }).count(),
+    0,
+  );
+  checks.push(
+    "Older editor and gate IDs remain selectable beyond 1000 recent Runs and 100 gates; mismatched parent metadata is rejected",
+  );
+  await round.getByLabel("gate record ID", { exact: true }).fill("missing-gate");
+  await round.getByRole("button", { name: "Find gate record", exact: true }).click();
+  await round.getByText("Gate record not found", { exact: true }).waitFor();
+  assert.equal(await round.getByLabel("Saved admission verdict").inputValue(), oldGate.id);
+  checks.push("A delayed lookup or a 404 does not overwrite the current evidence selection");
+  await form.getByRole("button", { name: "Add round", exact: true }).click();
+  const second = form.getByRole("group", { name: "Round 2", exact: true });
+  await second
+    .getByLabel("Evolve report used by this editor")
+    .selectOption(key("practice-b-child"));
+  await second.getByText("Find editor Run by ID", { exact: true }).click();
+  await second.getByLabel("editor Run ID", { exact: true }).fill(nextEditor.id);
+  await second.getByRole("button", { name: "Find editor Run", exact: true }).click();
+  await second.getByRole("button", { name: "Use editor Run", exact: true }).click();
+  await round.getByLabel("gate record ID", { exact: true }).fill(rejectedGate.id);
+  await round.getByRole("button", { name: "Find gate record", exact: true }).click();
+  await round.getByRole("button", { name: "Use gate record", exact: true }).click();
+  assert.equal(await second.getByLabel("Evolve report used by this editor").inputValue(), "");
+  assert.equal(await second.getByLabel("Isolated editor Run").inputValue(), "");
+  await second.getByText("The editor uses a different parent revision.", { exact: true }).waitFor();
+  assert(await second.getByRole("button", { name: "Use editor Run", exact: true }).isDisabled());
+  checks.push(
+    "Changing an earlier verdict revokes incompatible later-round selections and lookup results",
+  );
+  await form.getByLabel("Stage closure").selectOption("user-stop");
+  await form.getByRole("button", { name: "Check and attach evidence", exact: true }).click();
+  await form.waitFor({ state: "detached" });
+  const submittedEvidence = attached[0];
+  assert(submittedEvidence?.kind === "stage");
+  assert.deepEqual(submittedEvidence.rounds, [
+    {
+      editorRun: oldEditor.id,
+      training: [{ job: "practice-b-evolve", revision: 1, method: "candidate" }],
+      gate: rejectedGate.id,
+    },
+  ]);
+  continuing.status = "blocked";
+  continuing.parent = { ...continuing.parent, revision: oldGate.verdict.inputs.child };
+  data.evidence = [
+    {
+      id: "repair-old",
+      curriculum: data.plan.id,
+      createdAt: data.plan.createdAt,
+      input: {
+        ...submittedEvidence,
+        extraJobs: submittedEvidence.extraJobs ?? [],
+        extraRuns: submittedEvidence.extraRuns ?? [],
+        rounds: [
+          {
+            ...submittedEvidence.rounds[0],
+            editorRun: oldEditor.id,
+            training: [{ job: "practice-b-evolve", revision: 1, method: "candidate" }],
+            gate: oldGate.id,
+          },
+        ],
+      },
+      parent: data.plan.initial.revision,
+      endpoint: oldGate.verdict.inputs.child,
+      accepted: 1,
+      tokens: 120,
+      unknownRuns: ["pending-cost"],
+      pendingJobs: [],
+      complete: false,
+      jobs: [],
+      reports: [],
+      gates: [oldGate],
+      runs: [oldEditor],
+    },
+  ];
+  await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+  await chain.getByRole("button", { name: "Correct incomplete evidence", exact: true }).click();
+  const retained = chain.getByRole("group", { name: "Round 1", exact: true });
+  assert.equal(await retained.getByLabel("Isolated editor Run").inputValue(), oldEditor.id);
+  assert.equal(await retained.getByLabel("Saved admission verdict").inputValue(), oldGate.id);
+  assert(await retained.getByLabel("Isolated editor Run").isDisabled());
+  assert.match(await retained.innerText(), new RegExp(`Parent: ${data.plan.initial.revision}`));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await retained.scrollIntoViewIfNeeded();
+  assert(
+    await page
+      .locator(".page")
+      .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+  );
+  await page.screenshot({ path: join(output, "retained-evidence-mobile.png"), fullPage: true });
+  checks.push(
+    "Corrections retain old evidence beyond recent lists and start from the recorded stage parent, not its endpoint",
   );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);

@@ -1,6 +1,50 @@
 // Explicit synthetic model evidence for Web rendering and interaction checks.
 import type { CurriculumView } from "@zjunlp/orbit/contracts";
+import { GateRecord, Run } from "@zjunlp/orbit/contracts";
 import { fixture, parent } from "../../../orbit/test/fixtures/gate.ts";
+
+export function curriculumEditorFixture(id = "old-editor", tags: Record<string, string> = {}): Run {
+  return Run.parse({
+    id,
+    spec: {
+      command: ["synthetic-editor"],
+      image: "fixture-image",
+      tags: {
+        "evolve-parent": parent.revision,
+        "editor-model": "fixture",
+        "editor-effort": "medium",
+        "evolve-job": "gate-0",
+        ...tags,
+      },
+    },
+    state: "succeeded",
+    reason: null,
+    exitCode: 0,
+    node: "fixture",
+    image: null,
+    containerId: null,
+    lease: null,
+    code: null,
+    cleanup: "done",
+    note: "Synthetic Web test fixture",
+    createdAt: "2026-11-20T01:00:00Z",
+    startedAt: "2026-11-20T01:00:00Z",
+    endedAt: "2026-11-20T01:01:00Z",
+  });
+}
+
+export function curriculumGateFixture(id = "old-gate"): GateRecord {
+  const data = fixture(4);
+  return GateRecord.parse({
+    id,
+    createdAt: "2026-11-20T01:02:00Z",
+    evaluator: "orbit-gate/1",
+    mode: "promotion",
+    policy: data.policy,
+    evidence: data.evidence,
+    verdict: data.check(),
+  });
+}
 
 export function curriculumViewFixture(): CurriculumView {
   const f = fixture(4);

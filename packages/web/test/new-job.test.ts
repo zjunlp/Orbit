@@ -562,3 +562,24 @@ it("keeps controls and policies outside CLI compatibility", () => {
     expect(buildMethods([draft], undefined, [], [], { [agent]: blocked })[0]?.agent).toBe(agent);
   }
 });
+
+it("keeps an exact task-file payload through evaluation and lineage submission", () => {
+  const tasksFile = { content: "\uFEFFclick\r\n", sha256: "a".repeat(64) };
+  const spec = evaluationSpec({ ...fields, tasksFile }, [empty], tasks, source);
+  expect(spec.tasksFile).toEqual(tasksFile);
+  expect(spec.tasks).toEqual(["click"]);
+  expect(withLineage(spec, { parent: "", note: "", informedBy: "" }).tasksFile).toEqual(tasksFile);
+  expect(() => evaluationSpec({ ...fields, tasks: ["type"], tasksFile }, [empty], tasks)).toThrow(
+    /selections are fixed/,
+  );
+  expect(() =>
+    evaluationTasks(
+      {
+        ...fields,
+        tasksFile,
+        samplePlan: { version: 1, digest: "a", items: [{ taskId: "click" }] } as SamplePlan,
+      },
+      tasks,
+    ),
+  ).toThrow(/not both/);
+});

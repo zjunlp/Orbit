@@ -6,6 +6,7 @@ import type {
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import {
+  latestScenarioJob,
   persistScenarioCompletion,
   ScenarioBuilder,
   ScenarioCalibrationPanel,
@@ -47,6 +48,38 @@ it("retains asynchronous completion after unmount without overwriting a newer dr
   expect(persistScenarioCompletion(saved, { job: "stale-job" }, storage)).toBe(false);
   expect(JSON.parse(storage.getItem(key) ?? "{}").form.seed).toBe(2);
   expect(JSON.parse(storage.getItem(key) ?? "{}").job).toBe("");
+});
+
+it("restores authoritative calibration without accepting a stale version or overwriting a new job", () => {
+  const expected = {
+    form: {} as Parameters<typeof persistScenarioCompletion>[0]["form"],
+    created: { name: "practice", digest: "v1" } as ScenarioCreated,
+    job: "old-passed",
+  };
+  const history = {
+    benchmark: "practice",
+    digest: "v1",
+    latest: {
+      job: "new-failed",
+      phase: "done",
+      passed: false,
+      checks: [],
+      benchmark: "practice",
+    } as ScenarioCalibration,
+  };
+  expect(latestScenarioJob(history, expected, expected)).toBe("new-failed");
+  expect(latestScenarioJob({ ...history, latest: null }, expected, expected)).toBe("");
+  expect(
+    latestScenarioJob(history, expected, { ...expected, job: "just-submitted" }),
+  ).toBeUndefined();
+  expect(
+    latestScenarioJob(history, expected, {
+      ...expected,
+      created: { ...expected.created, digest: "v2" },
+    }),
+  ).toBeUndefined();
+  expect(latestScenarioJob({ ...history, digest: "v2" }, expected, expected)).toBeUndefined();
+  expect(latestScenarioJob(history, expected, { ...expected, created: null })).toBeUndefined();
 });
 
 it("offers a practical generator without requiring JSON authoring", () => {

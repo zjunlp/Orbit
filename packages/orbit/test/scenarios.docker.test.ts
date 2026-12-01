@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,7 +72,41 @@ describe.runIf(process.env.ORBIT_SCENARIO_E2E === "1")("real Docker scenario lif
     });
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ digest: created.digest });
+    expect(await client.scenarioLatestCalibration(created.name)).toEqual({
+      benchmark: created.name,
+      digest: created.digest,
+      latest: null,
+    });
+    const latestUrl = `${daemon.url}/api/v1/bench/scenarios/${created.name}/calibration`;
+    expect((await fetch(latestUrl)).status).toBe(401);
+    expect(
+      (
+        await fetch(latestUrl, { headers: { authorization: `Bearer ${daemon.token}` } })
+      ).headers.get("cache-control"),
+    ).toBe("no-store");
+    const originalSource = readFileSync(join(created.directory, "scenario.json"));
+    const derived = await client.scenarioPreview({
+      draft: {
+        ...reopened.draft,
+        title: "Derived tasks",
+        provenance: {
+          ...reopened.draft.provenance,
+          kind: "authored",
+          parentDigest: created.digest,
+        },
+      },
+    });
+    await expect(
+      client.scenarioCreate({
+        name: "derived",
+        directory: created.directory,
+        draft: derived.draft,
+        expectedDigest: derived.digest,
+      }),
+    ).rejects.toThrow("already exists");
+    expect(readFileSync(join(created.directory, "scenario.json"))).toEqual(originalSource);
     const job = await client.scenarioCalibrate(created.name, { sample: 1 });
+    expect((await client.scenarioLatestCalibration(created.name)).latest?.job).toBe(job.id);
     await expect
       .poll(async () => (await client.scenarioCalibration(job.id)).phase, {
         timeout: 150_000,
@@ -80,6 +114,7 @@ describe.runIf(process.env.ORBIT_SCENARIO_E2E === "1")("real Docker scenario lif
       })
       .toBe("done");
     const result = await client.scenarioCalibration(job.id);
+    expect((await client.scenarioLatestCalibration(created.name)).latest).toEqual(result);
     const detail = await client.benchJob(job.id);
     expect(
       result,

@@ -86,8 +86,10 @@ import {
   type ScenarioCalibrationRequest,
   ScenarioCreated,
   type ScenarioCreateRequest,
+  ScenarioLatestCalibration,
   ScenarioPreview,
   type ScenarioPreviewRequest,
+  TaskFileInput,
   type TrajectoryExportInput,
   TrajectoryExportResult,
   TransferMatrix,
@@ -144,6 +146,8 @@ export class OrbitClient {
     this.call(BenchJob, `/bench/scenarios/${enc(name)}/calibrate`, { method: "POST", body });
   scenarioCalibration = (job: string) =>
     this.call(ScenarioCalibration, `/bench/scenarios/calibrations/${enc(job)}`);
+  scenarioLatestCalibration = (name: string) =>
+    this.call(ScenarioLatestCalibration, `/bench/scenarios/${enc(name)}/calibration`);
 
   curriculum = curriculumClient(this.call.bind(this));
 
@@ -302,6 +306,7 @@ export class OrbitClient {
       body,
       timeoutMs: 180_000,
     });
+  benchTaskFile = (id: string) => this.call(TaskFileInput, `/bench/jobs/${enc(id)}/tasks-file`);
   benchSubmit = (spec: BenchJobSubmissionInput, folder?: string) =>
     this.call(BenchJob, `/bench/jobs${folderQuery(folder)}`, {
       method: "POST",
