@@ -116,7 +116,9 @@ export function removeRuns(ids: string[]) {
   emit({ runs });
 }
 
-export function upsertRun(run: Run) {
+/** An optional expected snapshot keeps a late mutation response from replacing newer live state. */
+export function upsertRun(run: Run, expected?: Run) {
+  if (expected && state.runs.get(run.id) !== expected) return;
   during?.set(run.id, run);
   const runs = new Map(state.runs);
   runs.set(run.id, run);

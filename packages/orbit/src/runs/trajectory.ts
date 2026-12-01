@@ -28,10 +28,11 @@ export async function runTrajectory(
   const dirs = ctx.dirs(id);
   const previous = await readTrajectory(join(dirs.orbit, "trajectory"));
   if (previous && run.trajectory && !rebuild) {
-    const tokens = run.spec.warm ? null : trajectoryTokens(previous);
-    if (JSON.stringify(run.tokens) !== JSON.stringify(tokens)) {
-      run.tokens = tokens;
-      ctx.save(run);
+    const fresh = ctx.mustGet(id);
+    const tokens = fresh.spec.warm ? null : trajectoryTokens(previous);
+    if (JSON.stringify(fresh.tokens) !== JSON.stringify(tokens)) {
+      fresh.tokens = tokens;
+      ctx.save(fresh);
     }
     return previous;
   }

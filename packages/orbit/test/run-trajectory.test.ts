@@ -152,6 +152,24 @@ describe("Run trajectories", () => {
     f.runs.recordTrajectory(f.run.id, trajectory);
     expect(f.runs.get(f.run.id)?.tokens).toBeNull();
   });
+  it("repairs cached token totals without overwriting annotations saved during the read", async () => {
+    const f = fixture();
+    f.source();
+    const original = await f.runs.trajectory(f.run.id);
+    assert(original);
+    f.store.putRun({ ...(f.runs.get(f.run.id) as Run), tokens: null });
+    const reading = f.runs.trajectory(f.run.id);
+    f.runs.setNote(f.run.id, "Keep the latest analysis");
+    f.runs.setFolder([f.run.id], "reviewed");
+    await reading;
+    expect(f.runs.get(f.run.id)).toMatchObject({
+      note: "Keep the latest analysis",
+      folder: "reviewed",
+      tokens: trajectoryTokens(original),
+      state: "succeeded",
+      cleanup: "done",
+    });
+  });
   it("returns null without Agent evidence and leaves active runs unpersisted", async () => {
     const f = fixture();
     const { c } = client(f);

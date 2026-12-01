@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Sparkline } from "../../components/Chart.tsx";
 import {
   IconAlert,
@@ -529,19 +529,40 @@ function Code({ run }: { run: Run }) {
 function Note({ run }: { run: Run }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(run.note);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [savedOlderDraft, setSavedOlderDraft] = useState(false);
+  const pending = useRef(false);
+  const revision = useRef(0);
   useEffect(() => {
     if (!editing) setText(run.note);
   }, [run.note, editing]);
   const save = async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setSaving(true);
+    setError(null);
+    setSavedOlderDraft(false);
+    const submittedRevision = revision.current;
     try {
-      upsertRun(await api.note(run.id, text));
-      setEditing(false);
+      upsertRun(await api.note(run.id, text), run);
+      if (revision.current === submittedRevision) setEditing(false);
+      else setSavedOlderDraft(true);
     } catch (e) {
-      toast(`Could not save the note: ${(e as Error).message}`);
+      setError(`Could not save the note: ${(e as Error).message}`);
+    } finally {
+      pending.current = false;
+      setSaving(false);
     }
   };
+  const cancel = () => {
+    if (pending.current) return;
+    setEditing(false);
+    setError(null);
+    setSavedOlderDraft(false);
+  };
   return (
-    <section className="card">
+    <section className="card" aria-label="Run notes">
       <div className="card-h">
         Notes <span className="sub">conclusions, hypotheses, what to try next</span>
         <div className="spacer" />
@@ -556,21 +577,47 @@ function Note({ run }: { run: Run }) {
           <div className="col">
             <textarea
               className="input"
+              aria-label="Run note"
               rows={6}
               value={text}
+              maxLength={100_000}
               // biome-ignore lint/a11y/noAutofocus: user just clicked Edit
               autoFocus
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                revision.current++;
+                setText(e.target.value);
+                setError(null);
+                setSavedOlderDraft(false);
+              }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void save();
-                if (e.key === "Escape") setEditing(false);
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  void save();
+                }
+                if (e.key === "Escape") cancel();
               }}
             />
-            <div className="row">
-              <button type="button" className="btn primary sm" onClick={() => void save()}>
-                Save
+            {error && (
+              <div className="callout" role="alert">
+                {error}
+              </div>
+            )}
+            {savedOlderDraft && (
+              <div className="muted" role="status">
+                Saved the submitted note. Your newer edits are not saved yet.
+              </div>
+            )}
+            <div className="row" style={{ flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn primary sm"
+                disabled={saving}
+                aria-busy={saving}
+                onClick={() => void save()}
+              >
+                {saving ? "Saving…" : "Save"}
               </button>
-              <button type="button" className="btn ghost sm" onClick={() => setEditing(false)}>
+              <button type="button" className="btn ghost sm" disabled={saving} onClick={cancel}>
                 Cancel
               </button>
               <span className="faint" style={{ fontSize: 12 }}>
@@ -580,7 +627,7 @@ function Note({ run }: { run: Run }) {
             </div>
           </div>
         ) : run.note ? (
-          <div style={{ whiteSpace: "pre-wrap" }}>{run.note}</div>
+          <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.note}</div>
         ) : (
           <div className="faint">
             No notes yet. Agents can record findings with{" "}

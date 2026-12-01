@@ -271,6 +271,11 @@ createdAt/startedAt/endedAt, cleanup: pending|done|failed, usage?, trajectory, t
 - `trajectory`：`{ schema, steps, completeness, importer: { name, version } } | null`，仅存摘要；完整 ATIF 和媒体留在 Run 文件中（§9.8）。旧记录默认 null。
 - `tokens`：`{ input, cachedInput, cacheWrite, output, reasoning, calls, costUsd?, source: "session" } | null`；由 ATIF 记账，未知字段为 null，费用只保留 CLI 自报值（§9.8）。旧记录默认 null。
 - 执行结果（state/exitCode）、清理状态（cleanup）、评测有效性（bench 中）是三个独立字段。
+- 结束执行、清理及已存轨迹的 token 补记在异步等待后读取当前 Run，只更新所属字段；执行快照携带最后一次用量采样，
+  不覆盖等待期间保存的 note/folder 或回退已确认的终态。Web Notes 同时只允许一次保存；等待时可继续编辑，
+  迟到响应仅在原 Run 快照仍为当前值时写入现有同步列表，防止覆盖更新的 SSE 状态或复活已删除记录。
+  新编辑不会被旧保存关闭；失败保留草稿，成功后未保存的新内容须再次明确保存。重叠清理请求的迟到结果不能
+  回退已确认的 cleanup done，也不重复记录释放事件。现有 HTTP 契约和存储形状不变。
 - **Run 创建身份**：`POST /runs` 可用 `{requestId: UUID, spec: RunSpecInput}` 封装，原始无身份 flat spec 保持兼容；
   顶层 `Run.submission={requestId,payloadDigest}` 保存在现有 Run 文档，不进入 spec。摘要绑定原始 spec JSON 与初始 folder；
   键顺序无关，数组顺序及显式默认值仍参与。受理前先查已保留身份及并发请求，再走同一准备/保存/调度路径；

@@ -76,3 +76,19 @@ it("restarts pagination after a reconnect during a load to recover missed change
     "new-after-reconnect",
   ]);
 });
+
+it("does not apply a late mutation response over a newer live Run or deletion", async () => {
+  const { upsertRun, removeRuns, useRunsState } = await import("../src/lib/runs-store.ts");
+  const starting = { ...run("r"), note: "before" };
+  upsertRun(starting);
+  const saved = { ...starting, note: "saved" };
+  upsertRun(saved, starting);
+  expect(useRunsState().runs.get("r")).toBe(saved);
+  const finished = { ...saved, state: "succeeded" as const, note: "newer CLI note" };
+  upsertRun(finished);
+  upsertRun(saved, starting);
+  expect(useRunsState().runs.get("r")).toBe(finished);
+  removeRuns(["r"]);
+  upsertRun(saved, finished);
+  expect(useRunsState().runs.has("r")).toBe(false);
+});

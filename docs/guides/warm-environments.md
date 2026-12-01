@@ -31,6 +31,17 @@ active reservations and released leases are displayed separately from execution 
 temporary status error retains the command draft and last known details; retry the status before
 submitting another command or capturing a candidate.
 
+## Record findings
+
+Open the environment’s **Run details → Overview → Notes** to record observations, or use
+`orbit note RUN_ID "your note"`. Notes and folder moves remain intact when execution finishes,
+cleanup collects evidence or a saved trajectory is read again. This also applies to ordinary Runs.
+
+While **Saving…** is shown, you can continue typing; the page preserves those newer edits and
+asks you to save them separately after the first request finishes. A failed save keeps the draft
+with an inline error for retry. ⌘/Ctrl+Enter saves, and Escape cancels editing when no save is pending.
+Unsaved Notes drafts are local to the open editor and do not survive navigation or reload.
+
 ## Edit a previous command
 
 In **Next iteration or candidate**, open **Use a previous command** and choose a completed,
