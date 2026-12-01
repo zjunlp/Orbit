@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-docker-permission-diagnostics.md) Surface Docker namespace and system diagnostics
+
 - [20261202](20261202-startup-capacity.md) Align preflight and worker placement with startup protection
 
 - [20261202](20261202-host-memory-reservations.md) Retain host RAM reservations across scheduling passes and worker delays

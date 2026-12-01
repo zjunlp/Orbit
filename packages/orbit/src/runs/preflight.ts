@@ -152,6 +152,10 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
   });
   if (local && candidates.length === 0) add("placement", false, joinReasons(reasons));
   else if (full) checks.push(await ctx.startCheck(spec, local === null, candidates));
+  if (full && spec.backend === "docker" && local === null) {
+    const { permissions } = await docker.dockerHostInfo();
+    checks.push({ ...permissions, name: `docker permissions (${ctx.node})` });
+  }
   return checks;
 }
 

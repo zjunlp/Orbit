@@ -13,6 +13,7 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import type { DoctorCheck } from "../contracts/index.ts";
 import { exec } from "../lib/exec.ts";
 import type { Redactor } from "../lib/redact.ts";
 
@@ -291,6 +292,55 @@ function contextListing(root: string, limit = 50_000): string[] {
   };
   walk(root);
   return out;
+}
+
+/** Read-only Docker metadata; this does not prove that a particular bind mount is writable. */
+export async function dockerHostInfo(): Promise<{ root: string | null; permissions: DoctorCheck }> {
+  const result = await docker(
+    ["info", "--format", '{"root":{{json .DockerRootDir}},"security":{{json .SecurityOptions}}}'],
+    5000,
+  );
+  const unknown = (detail: string, root: string | null = null) => ({
+    root,
+    permissions: {
+      name: "docker permissions",
+      ok: true,
+      warn: true,
+      detail: `Docker user-namespace mode not checked: ${detail}. Output write access is unverified.`,
+    },
+  });
+  if (result.code !== 0)
+    return unknown(result.stderr.trim().split("\n")[0]?.slice(0, 360) || `exit ${result.code}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    return unknown("invalid Docker info response");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    return unknown("invalid Docker info response");
+  const info = parsed as { root?: unknown; security?: unknown };
+  const root = typeof info.root === "string" && info.root.startsWith("/") ? info.root : null;
+  if (!Array.isArray(info.security) || !info.security.every((value) => typeof value === "string"))
+    return unknown("missing or invalid security options", root);
+  const names = new Set(
+    info.security.map((value: string) => value.split(",")[0]?.replace(/^name=/, "")),
+  );
+  const rootless = names.has("rootless");
+  const remapped = names.has("userns");
+  return {
+    root,
+    permissions: {
+      name: "docker permissions",
+      ok: true,
+      warn: rootless || remapped,
+      detail: rootless
+        ? "Docker rootless mode is enabled. Container and host UIDs differ; the default Run UID may not own its output bind mounts. Verify output/metrics writes with a small Run using the same image and user."
+        : remapped
+          ? "Docker userns-remap is enabled. The Run user maps to a different host UID, so output/metrics bind mounts may reject writes. Verify a small write Run using the same image and user before experiments."
+          : "Docker reports no userns-remap or rootless mode. Container output write access has not been tested.",
+    },
+  };
 }
 
 export async function imageExists(image: string): Promise<boolean> {

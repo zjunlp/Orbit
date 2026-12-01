@@ -1,12 +1,13 @@
-import { useState } from "react";
+import type { DoctorCheck, DoctorReport } from "@zjunlp/orbit/contracts";
+import { Fragment, useState } from "react";
 import { IconBell, IconBot, IconCheck, IconKey, IconLoader, IconX } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { CopyButton, Link, toast } from "../components/ui.tsx";
 import { type AuthProfile, api, type NotifyTarget } from "../lib/api.ts";
 import { browserNotify } from "../lib/browser-notify.ts";
-import { ago, harnessLabel, runPath } from "../lib/format.ts";
-import { useAsync } from "../lib/use.ts";
+import { ago, dateTime, harnessLabel, runPath } from "../lib/format.ts";
+import { type Async, useAsync } from "../lib/use.ts";
 
 // Secrets never reach the Web UI: profiles and targets are added with the CLI (stdin / env vars),
 // and listed here with masked hints.
@@ -21,10 +22,16 @@ const ADD_PROFILE = [
 const ADD_TARGET = "orbit notify add team --kind feishu --url-env FEISHU_HOOK --on failed,group";
 
 export function Settings() {
-  const doctor = useAsync(() => api.doctor(), []);
+  const doctor = useAsync(
+    async (signal) => ({
+      report: await api.doctor(signal),
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+  );
   const profiles = useAsync(() => api.authProfiles(), []);
   const targets = useAsync(() => api.notifyTargets(), []);
-  const storage = doctor.data?.checks.filter(
+  const storage = doctor.data?.report.checks.filter(
     (c) => c.name === "orbit data" || c.name === "docker data",
   );
 
@@ -35,8 +42,9 @@ export function Settings() {
         <div className="page-pad col" style={{ gap: 16 }}>
           <PageHeader
             title="Settings"
-            description="Storage, credential profiles and notifications of this daemon. Secrets are added from the CLI and never shown here."
+            description="System checks, storage, credential profiles and notifications of this daemon. Secrets are added from the CLI and never shown here."
           />
+          <SystemChecks state={doctor} />
           <section className="card">
             <div className="card-h">
               <IconBot size={14} /> Agents
@@ -48,7 +56,7 @@ export function Settings() {
           </section>
 
           {storage && storage.length > 0 && (
-            <section className="card">
+            <section className="card settings-storage">
               <div className="card-h">
                 Storage{" "}
                 <span className="sub">
@@ -58,12 +66,17 @@ export function Settings() {
               <div className="card-b">
                 <dl className="kv">
                   {storage.map((c) => (
-                    <div key={c.name} style={{ display: "contents" }}>
+                    <Fragment key={c.name}>
                       <dt>{c.name}</dt>
                       <dd className="mono" style={{ fontSize: 12 }}>
-                        {c.warn && <span className="chip warn">check</span>} {c.detail}
+                        {(!c.ok || c.warn) && (
+                          <span className={`chip ${c.ok ? "warn" : "bad"}`}>
+                            {c.ok ? "Warning" : "Failed"}
+                          </span>
+                        )}{" "}
+                        {c.detail}
                       </dd>
-                    </div>
+                    </Fragment>
                   ))}
                 </dl>
               </div>
@@ -138,13 +151,124 @@ export function Settings() {
   );
 }
 
+function SystemChecks({ state }: { state: Async<{ report: DoctorReport; receivedAt: string }> }) {
+  const checks = state.data?.report.checks ?? [];
+  const attention = checks
+    .filter((check) => !check.ok || check.warn)
+    .sort((a, b) => Number(a.ok) - Number(b.ok));
+  const passed = checks.filter((check) => check.ok && !check.warn);
+  return (
+    <section className="card" aria-label="System checks">
+      <div className="card-h system-checks-heading">
+        <span>System checks</span>
+        <button className="btn sm" type="button" onClick={state.reload} disabled={state.loading}>
+          {state.loading
+            ? "Checking…"
+            : state.error
+              ? "Retry system checks"
+              : "Refresh system checks"}
+        </button>
+      </div>
+      <div className="card-b col" style={{ gap: 12 }}>
+        <p className="system-check-detail muted">
+          Docker, tools, storage and permissions reported by this daemon.
+        </p>
+        {state.error && (
+          <div className="system-check-error" role="alert">
+            <strong>
+              {state.data ? "System check refresh failed." : "Could not load system checks."}
+            </strong>
+            <p className="system-check-detail">{state.error}</p>
+            {state.data && <p className="system-check-detail">Showing the last received report.</p>}
+          </div>
+        )}
+        {state.data && (
+          <>
+            <div className="row system-checks-heading muted" style={{ fontSize: 12 }}>
+              <span>
+                {checks.length
+                  ? attention.length
+                    ? `${attention.length} need attention`
+                    : "No reported problems"
+                  : "No checks were returned."}
+              </span>
+              <time dateTime={state.data.receivedAt}>
+                Report received {dateTime(state.data.receivedAt)}
+              </time>
+            </div>
+            {attention.length > 0 && <CheckList checks={attention} />}
+            {passed.length > 0 && (
+              <details className="system-passed-checks">
+                <summary>Passed checks ({passed.length})</summary>
+                <CheckList checks={passed} />
+              </details>
+            )}
+            {checks.some((check) => check.name === "docker permissions" && check.warn) && (
+              <p className="system-check-detail muted">
+                Verify output writes with a small Run using the experiment's image and user on its
+                execution node.{" "}
+                <a
+                  href="https://docs.docker.com/engine/security/userns-remap/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  User namespace guide
+                </a>
+                {" · "}
+                <a
+                  href="https://docs.docker.com/engine/security/rootless/uid-gid-mapping/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Rootless UID mapping
+                </a>
+              </p>
+            )}
+          </>
+        )}
+        <div className="row muted" style={{ gap: 8, fontSize: 12 }}>
+          <span>
+            Also available with <code>orbit doctor</code>
+          </span>
+          <CopyButton text="orbit doctor" />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function CheckList({ checks }: { checks: DoctorCheck[] }) {
+  return (
+    <ul className="system-check-list">
+      {checks.map((check) => (
+        <li className="system-check" key={check.name}>
+          <div className="row system-checks-heading">
+            <strong>{check.name}</strong>
+            <span className={`chip ${check.ok ? (check.warn ? "warn" : "good") : "bad"}`}>
+              {check.ok ? (check.warn ? "Warning" : "Passed") : "Failed"}
+            </span>
+          </div>
+          <p className="system-check-detail">{check.detail}</p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Hint({ text }: { text: string }) {
   return (
     <div className="card-b" style={{ borderTop: "1px solid var(--border)" }}>
       <div className="row" style={{ gap: 8, alignItems: "flex-start" }}>
         <pre
           className="mono faint"
-          style={{ margin: 0, fontSize: 12, flex: 1, whiteSpace: "pre-wrap" }}
+          style={{
+            margin: 0,
+            fontSize: 12,
+            flex: 1,
+            minWidth: 0,
+            whiteSpace: "pre-wrap",
+            overflowWrap: "anywhere",
+          }}
         >
           {text}
         </pre>
@@ -286,7 +410,7 @@ function BrowserToggle() {
     }
   };
   return (
-    <div className="row" style={{ gap: 10 }}>
+    <div className="row settings-browser-notify" style={{ gap: 10 }}>
       <button type="button" className={`btn sm${on ? " on" : ""}`} onClick={toggle}>
         <IconBell size={13} /> Browser notifications {on ? "on" : "off"}
       </button>

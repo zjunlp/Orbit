@@ -1,44 +1,51 @@
-# Docker `userns-remap` hosts
+# Docker namespace and output permissions
 
-Known gap: Orbit does not yet detect or handle Docker daemons that run with user-namespace remapping.
+`orbit doctor` and **Settings → System checks** report Docker `userns-remap` and rootless mode.
+`orbit run --check` reports the same configuration warning for an eligible local Docker node,
+identified by name. A run pinned to another worker is not checked against the primary's Docker
+configuration; run `orbit doctor` on that execution node.
 
-## Symptom
+These checks read Docker metadata. They do not launch containers, test a particular output mount,
+change ACLs or modify Docker configuration. An unreadable configuration remains **not checked**.
+A normal mode report does not prove write access either.
 
-Every Run that writes `$ORBIT_OUTPUT` or `$ORBIT_METRICS` fails right after it starts, for example with
-`PermissionError: [Errno 13] Permission denied: '/orbit/metrics.jsonl'`. Logs, exit codes, leases and
-the Web UI look normal, so the failure is easy to mistake for a bug in user code. `orbit doctor` reports
-no problem. Inside the container, bind-mounted host paths show as `nobody:nogroup`. `--root` does not help.
+## Confirm output writes before a long experiment
 
-## Cause
-
-Orbit bind-mounts `<dataDir>/runs/<id>/orbit` into the container as `/orbit`. The daemon creates that
-directory as its own user and starts the container with `--user <daemon uid>:<daemon gid>`. Under
-`userns-remap`, every container uid (including 0) maps to the remap range on the host, so the container
-cannot write to directories owned by the daemon user.
-
-Confirm the setup:
+Namespace mapping can make `$ORBIT_OUTPUT` or `$ORBIT_METRICS` unwritable. A Run may start normally
+and then fail with `PermissionError: [Errno 13]`. Use a small ordinary Run to test both paths, keeping
+the experiment's image and user configuration. For an image containing Python:
 
 ```bash
-docker info | grep -i userns
-docker run --rm --user 0:0 python:3.12-slim cat /proc/self/uid_map   # "0 <base> <count>"
+orbit run --image python:3.12-slim --no-project --gpus 0 --cpus 1 --mem 0.25 \
+  --no-network --timeout 1 --wait -- python3 -c '
+import os, json
+from pathlib import Path
+(Path(os.environ["ORBIT_OUTPUT"]) / "write-check.txt").write_text("ok\n")
+Path(os.environ["ORBIT_METRICS"]).write_text(json.dumps({"step": 0, "write_check": 1}) + "\n")
+print("OUTPUT_WRITE_OK")
+'
 ```
 
-Read the base uid from `/proc/self/uid_map` in a probe container. `/etc/subuid` may describe a different
-remap profile than the one the daemon actually uses.
+Use the experiment's `--node` when selecting a worker. This creates a normal recorded Run, subject
+to Orbit admission, timeout and cleanup. A successful Run with the marker, artifact and metric is
+write evidence for that configuration. The separate `--smoke` option can also run a write command
+before an experiment; it uses the same resource/user settings as that experiment.
 
-## Workaround
+## Match the actual container user
 
-Give the remapped uid write access to the data directory with default ACLs, which Run directories
-created later inherit. The filesystem must support ACLs.
+Orbit normally passes the daemon's numeric UID/GID to Docker. `--root` keeps the image's default
+user; an image may declare a non-root `USER`. `--command-user` can change the command's identity.
 
-```bash
-setfacl -m u:<base>:rwx,d:u:<base>:rwx <dataDir>
-setfacl -R -m u:<base>:rwx,d:u:<base>:rwx <dataDir>/runs
-```
+In Docker's usual `userns-remap` mapping, container UID `n` maps to subordinate base plus `n`.
+Rootless Docker instead maps container UID 0 to the Docker daemon owner's host UID; positive UIDs
+use a different offset. Thus granting access only to the subordinate base does not generally fix an
+ordinary Orbit Run. Inspect the effective command identity and UID/GID mappings on its execution
+host; do not infer them from an unrelated `/etc/subuid` entry or from the submitting user's account.
+See Docker's [user namespace guide](https://docs.docker.com/engine/security/userns-remap/) and
+[rootless UID/GID mapping](https://docs.docker.com/engine/security/rootless/uid-gid-mapping/).
 
-## Planned fix
-
-1. `orbit doctor` and `orbit run --check` write a probe file through a bind mount from a one-off
-   container and report the remap with the workaround above.
-2. Optionally, when remapping is detected, Orbit applies the ACLs to new Run directories itself, using
-   the remap base probed once per node.
+An administrator can configure access for the actual mapped user to the required output mounts,
+including ACL inheritance where appropriate. Scope changes to the intended Run data, and repeat
+the write check after restarting Orbit: private-state permission tightening can affect ACL masks.
+Automatic UID/ACL adaptation is not implemented. The namespace warning remains after a manually
+configured write check succeeds because it reports configuration, not a cached permission verdict.

@@ -28,7 +28,7 @@ Updated 2026-12-02. Architecture: [design](design.md). Docs map: [docs/README](R
 - **Validation.** Native embodied checks include sampled simulator runs, real-policy rollouts and short upstream comparisons. Full-suite statistical equivalence with upstream evaluators remains unverified. [Coverage and evidence](guides/embodied-compatibility.md).
 - **Not run for real.** MobileWorld / OSWorld-V2 KVM calibration; EFE GPU tasks; EmbodiedLab experiments (RTX startup); BEHAVIOR-1K / RobotAgentBench native calibration; WebVoyager and Web judge calibration; R4 on two machines; LongDS Claude continuation.
 - **Missing.** Cross-Run environment pools and `slots`; broader recording and timeline coverage across benchmarks; Harbor licensed-data volumes (ManiGuard); allowlist networks, multi-step Harbor tasks, Harbor MCP tool sets; MCP server; native Policy view in Agents; bundle cache eviction.
-- **Known issues.** Docker [`userns-remap`](guides/docker-userns-remap.md) breaks Run output writes and is not detected; daemons of different users on one machine can lease the same free GPU.
+- **Known issues.** Docker [`userns-remap` / rootless](guides/docker-userns-remap.md) is diagnosed in doctor/local preflight and Web system checks, but automatic output-permission adaptation remains missing; daemons of different users on one machine can lease the same free GPU.
 
 ## Next
 

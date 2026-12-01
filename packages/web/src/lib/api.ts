@@ -265,7 +265,7 @@ export const api = {
   session: (id: string, signal?: AbortSignal) =>
     req<RunSessions>(`/runs/${enc(id)}/session`, { signal }),
   ledger: (signal?: AbortSignal) => req<Ledger>("/ledger", { signal }),
-  doctor: () => req<DoctorReport>("/doctor"),
+  doctor: (signal?: AbortSignal) => req<DoctorReport>("/doctor", { signal }),
   authProfiles: () => req<{ profiles: AuthProfile[] }>("/auth").then((r) => r.profiles),
   agents: () => req<AgentList>("/agents").then((r) => r.agents),
   authRemove: (name: string) => req<{ ok: boolean }>(`/auth/${enc(name)}`, { method: "DELETE" }),

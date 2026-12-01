@@ -2781,3 +2781,54 @@ a.card.phase:hover {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+.system-checks-heading {
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+}
+.system-check-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.system-check {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-width: 0;
+}
+.system-check-detail {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.system-check-error {
+  color: var(--st-failed);
+  overflow-wrap: anywhere;
+}
+.system-passed-checks > summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.settings-storage .kv {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+.settings-browser-notify {
+  flex-wrap: wrap;
+}
+.settings-browser-notify .btn {
+  white-space: normal;
+  height: auto;
+}
+@media (max-width: 600px) {
+  .settings-storage .kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
