@@ -136,3 +136,21 @@ If the driver reports unavailable or invalid memory use, new GPU placements wait
 Resources and `orbit resources` show unknown memory rather than an idle card or an inferred external
 owner. Existing leases remain held until normal cleanup; CPU-only work can continue. Queue capacity
 protection does not assume an unreadable GPU will become available after current leases clear.
+
+
+## Host RAM also remains reserved
+
+The Resources page separates **System available**, **Reserved ahead** and **Schedulable RAM**.
+System availability includes space an active Run may have reserved but not used yet. Orbit subtracts
+that remaining budget on every scheduling pass, including work just dispatched to a worker.
+`orbit resources` shows the same projection; preflight and waiting reasons use the same allocator.
+
+Current known container anonymous memory reduces the remaining reservation, since it is already
+part of host usage. Historical peaks and filesystem cache do not receive that credit. Missing
+container readings, old worker reports and startup without a container keep the budget reserved.
+The existing total-memory lease ceiling still applies. Process-backend host processes without a
+separate container cgroup do not receive resident-memory credit; known child containers can.
+
+Ending execution does not release its budget: cleanup must be confirmed first. The worker still
+makes the final admission decision from its own resources. These reports are snapshots, not a
+host-wide hard memory partition or coordination with other independent daemons.

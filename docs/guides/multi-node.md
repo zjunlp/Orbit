@@ -82,3 +82,12 @@ ORBIT_HOME=/tmp/w ORBIT_PORT=7741 orbit node token | ORBIT_HOME=/tmp/p ORBIT_POR
 ```
 
 仿真共用同一个 Docker 与文件系统，不能代替两台真实机器的验证（网络、时钟、不同路径、不同 Docker）。
+
+
+### Resource reports during dispatch and cleanup
+
+The primary keeps predicted leases for work a worker has not reported yet. These retain RAM not
+yet observed in container use, and do not explain away the worker's CPU load merely by aging.
+A remote Run that has ended but still holds an active lease during cleanup remains charged until
+release is confirmed. Worker admission remains authoritative; old reports without RAM attribution
+are treated conservatively. Resources distinguishes system-available RAM from schedulable capacity.

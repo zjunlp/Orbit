@@ -333,3 +333,80 @@ it("does not protect unmeasured GPU capacity or block independent CPU work", asy
   expect(f.runs.get("unmeasured-gpu")?.reason).toContain("memory measurement unavailable");
   expect(f.runs.get("cpu-work")?.state).toBe("starting");
 });
+
+it("retains unused RAM reservations across scheduling passes while containers are still starting", async () => {
+  const f = fixture();
+  f.resources.memory.availableGB = 5;
+  queue(f, "first-memory", 0, 1000, { resources: { gpus: 0, cpus: 1, memGB: 3 } });
+  await f.runs.tick();
+  expect(f.runs.get("first-memory")?.state).toBe("starting");
+  queue(f, "later-memory", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 3 } });
+  await f.runs.tick();
+  expect(f.runs.get("later-memory")?.state).toBe("queued");
+  expect(f.runs.get("later-memory")?.reason).toContain("waiting for memory");
+});
+
+it("keeps unreported remote RAM reservations across dispatches and later scheduling passes", async () => {
+  const f = fixture();
+  vi.mocked(f.internal.localBlocker).mockResolvedValue("pinned to worker");
+  const resources = structuredClone(f.resources);
+  resources.memory.availableGB = 5;
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  const worker = {
+    name: "worker",
+    online: true,
+    resources,
+    leases: [],
+    profiles: [],
+    datasets: [],
+  };
+  f.runs.setRemote({ nodes: () => [worker], dispatch, cancel: async () => undefined });
+  queue(f, "first-remote", 0, 1000, { resources: { gpus: 0, cpus: 1, memGB: 3 } });
+  queue(f, "later-remote", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 3 } });
+  await f.runs.tick();
+  expect(f.runs.get("first-remote")).toMatchObject({
+    state: "starting",
+    node: "worker",
+    remote: true,
+  });
+  expect(f.runs.get("later-remote")?.state).toBe("queued");
+  await f.runs.tick();
+  expect(f.runs.get("later-remote")?.state).toBe("queued");
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("retains remote reservations after execution ends until cleanup is confirmed", async () => {
+  const f = fixture();
+  vi.mocked(f.internal.localBlocker).mockResolvedValue("pinned to worker");
+  const resources = structuredClone(f.resources);
+  resources.memory.availableGB = 5;
+  const worker = {
+    name: "worker",
+    online: true,
+    resources,
+    leases: [],
+    profiles: [],
+    datasets: [],
+  };
+  f.runs.setRemote({
+    nodes: () => [worker],
+    dispatch: async () => ({ ok: true }),
+    cancel: async () => undefined,
+  });
+  queue(f, "remote-cleanup", 0, 1000, { resources: { gpus: 0, cpus: 1, memGB: 3 } });
+  await f.runs.tick();
+  const ending = f.runs.get("remote-cleanup");
+  if (!ending?.lease) throw new Error("missing predicted fixture lease");
+  ending.state = "failed";
+  ending.cleanup = "failed";
+  ending.endedAt = new Date().toISOString();
+  f.store.putRun(ending);
+  queue(f, "after-cleanup", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 3 } });
+  await f.runs.tick();
+  expect(f.runs.get("after-cleanup")?.state).toBe("queued");
+  ending.cleanup = "done";
+  ending.lease.state = "released";
+  f.store.putRun(ending);
+  await f.runs.tick();
+  expect(f.runs.get("after-cleanup")?.state).toBe("starting");
+});

@@ -51,9 +51,10 @@ export function refusal(ctx: Context, key: string): string | null {
 }
 
 export function mirrors(ctx: Context): Run[] {
-  return ctx.store
-    .listRuns({ states: ["starting", "running"], limit: 100_000 })
-    .filter((r) => r.remote);
+  return ctx.store.openSyncs().flatMap((sync) => {
+    const run = ctx.store.getRun(sync.runId);
+    return run?.remote && run.lease?.state === "active" ? [run] : [];
+  });
 }
 
 export function placeRemote(ctx: Context, run: Run, node: string, roles: RoleAllocation[]): Run {

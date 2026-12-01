@@ -203,6 +203,7 @@ function NodeDetail({
   const measured = res.gpus.filter((gpu) => gpu.memoryReliable && gpu.scheduling);
   const sharing = measured.filter((gpu) => (gpu.scheduling?.freeMiB ?? 0) > 0).length;
   const partial = measured.length !== res.gpus.length;
+  const memory = res.memory.scheduling;
 
   return (
     <>
@@ -250,6 +251,36 @@ function NodeDetail({
         />
         <Stat v={String(queued)} l="runs queued" />
       </div>
+
+      {memory && (
+        <section className="card" aria-label="RAM scheduling">
+          <div className="card-h">Memory capacity</div>
+          <div className="card-b col" style={{ gap: 10 }}>
+            <div className="row" style={{ gap: 24, flexWrap: "wrap" }}>
+              <div className="col" style={{ gap: 4 }}>
+                <span className="muted">Schedulable RAM</span>
+                <strong className="num">
+                  {(Math.floor(memory.freeGB * 100) / 100).toFixed(2)} GB
+                </strong>
+              </div>
+              <div className="col" style={{ gap: 4 }}>
+                <span className="muted">System available</span>
+                <span className="num">{res.memory.availableGB.toFixed(1)} GB</span>
+              </div>
+              <div className="col" style={{ gap: 4 }}>
+                <span className="muted">Reserved ahead</span>
+                <span className="num">{memory.pendingGB.toFixed(2)} GB</span>
+              </div>
+            </div>
+            <span className="muted" style={{ fontSize: 12 }}>
+              Reserved ahead is the portion of active memory budgets not yet observed in resident
+              container usage.
+              {memory.measuredRuns < memory.totalRuns &&
+                ` ${memory.totalRuns - memory.measuredRuns} active run(s) have no usable container reading; their full budgets remain reserved.`}
+            </span>
+          </div>
+        </section>
+      )}
 
       <section className="col" style={{ gap: 8 }}>
         <h3 className="section-title">GPUs</h3>
@@ -824,6 +855,14 @@ function Nodes({
                       {info
                         ? `${info.resources.memory.availableGB.toFixed(0)} / ${info.resources.memory.totalGB.toFixed(0)} GB`
                         : "Unknown"}
+                    </dd>
+                  </div>
+                  <div className="resource-wide">
+                    <dt>RAM schedulable</dt>
+                    <dd>
+                      {info?.resources.memory.scheduling
+                        ? `${(Math.floor(info.resources.memory.scheduling.freeGB * 100) / 100).toFixed(2)} GB · ${info.resources.memory.scheduling.pendingGB.toFixed(2)} GB reserved ahead`
+                        : "Capacity not reported"}
                     </dd>
                   </div>
                   <div>

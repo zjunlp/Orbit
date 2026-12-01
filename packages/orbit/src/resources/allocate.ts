@@ -29,6 +29,42 @@ export function cpuOutside(r: NodeResources, leases: Lease[]): number {
   return Math.max(0, r.cpu.busy - noise - settled);
 }
 
+/** Reserve the part of each active RAM budget that is not already in measured host use. */
+export function memoryCapacity(
+  memory: NodeResources["memory"],
+  leases: Lease[],
+): NonNullable<NodeResources["memory"]["scheduling"]> {
+  const active = leases.filter((lease) => lease.state === "active");
+  let reservedGB = 0;
+  let pendingGB = 0;
+  let measuredRuns = 0;
+  const credited = new Set<string>();
+  for (const lease of active) {
+    const observed = memory.usedByRunGB?.[lease.runId];
+    const measured =
+      observed !== undefined &&
+      Number.isFinite(observed) &&
+      observed >= 0 &&
+      !credited.has(lease.runId);
+    reservedGB += lease.memGB;
+    pendingGB += Math.max(0, lease.memGB - (measured ? observed : 0));
+    if (measured) {
+      measuredRuns++;
+      credited.add(lease.runId);
+    }
+  }
+  return {
+    freeGB: Math.max(
+      0,
+      Math.min(memory.totalGB * MEM_LEASABLE_FRACTION - reservedGB, memory.availableGB - pendingGB),
+    ),
+    reservedGB,
+    pendingGB,
+    measuredRuns,
+    totalRuns: active.length,
+  };
+}
+
 export type Allocation = { ok: true; gpuIds: string[] } | { ok: false; reason: string };
 
 /** Reject requests this node can never satisfy (instead of queueing forever). */
@@ -113,11 +149,14 @@ export function allocate(req: ResourceRequest, r: NodeResources, leases: Lease[]
     const why = outside >= 1 ? `, ~${Math.round(outside)} busy outside Orbit` : "";
     return { ok: false, reason: `waiting for CPUs (${free}/${req.cpus} free${why})` };
   }
-  const leasedMem = leases.reduce((n, l) => n + l.memGB, 0);
-  const leasable = r.memory.totalGB * MEM_LEASABLE_FRACTION - leasedMem;
-  if (req.memGB > leasable || req.memGB > r.memory.availableGB) {
-    const free = Math.floor(Math.min(leasable, r.memory.availableGB));
-    return { ok: false, reason: `waiting for memory (${free}/${req.memGB} GB free)` };
+  const memory = memoryCapacity(r.memory, leases);
+  if (req.memGB > memory.freeGB) {
+    const free = Math.floor(memory.freeGB * 10) / 10;
+    const pending = Math.ceil(memory.pendingGB * 10) / 10;
+    return {
+      ok: false,
+      reason: `waiting for memory (${free}/${req.memGB} GB free${pending ? `; ${pending} GB reserved but not yet observed` : ""})`,
+    };
   }
   const devices = allocateDevices(req.devices ?? [], r, leases);
   if (!devices.ok) return devices;

@@ -18,7 +18,11 @@ export function queueReservation(
   after.cpu.busy = cpuOutside(resources, active) + noise;
   after.memory.availableGB = Math.min(
     resources.memory.totalGB,
-    resources.memory.availableGB + active.reduce((sum, lease) => sum + lease.memGB, 0),
+    resources.memory.availableGB +
+      active.reduce((sum, lease) => {
+        const used = resources.memory.usedByRunGB?.[lease.runId];
+        return sum + (used !== undefined && Number.isFinite(used) && used >= 0 ? used : 0);
+      }, 0),
   );
   for (const gpu of after.gpus) {
     const owners = new Set(

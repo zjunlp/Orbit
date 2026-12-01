@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-host-memory-reservations.md) Retain host RAM reservations across scheduling passes and worker delays
+
 - [20261202](20261202-gpu-observation-reliability.md) Preserve whole-card GPU occupancy and unknown measurements
 
 - [20261202](20261202-resource-queue-navigation.md) Search queued experiments and inspect shared worker capacity

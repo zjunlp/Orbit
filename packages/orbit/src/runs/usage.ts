@@ -2,7 +2,7 @@
 // container (cgroup v2) or from /proc for a process group, GPU memory from nvidia-smi matched to the
 // run's host pids. Peaks are kept in memory and folded into `Run.usage` by RunService.
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type { RunUsage } from "../contracts/index.ts";
 import { exec } from "../lib/exec.ts";
 
@@ -61,6 +61,25 @@ export function readCgroup(dir: string): CgroupReading | null {
       .map(Number)
       .filter((n) => n > 0),
   };
+}
+
+/** Anonymous resident bytes only: filesystem cache is already reclaimable in MemAvailable. */
+export function residentMemoryGB(cgroups: string[]): number | null {
+  const dirs = [...new Set(cgroups.map((dir) => resolve(dir)))];
+  const roots = dirs.filter(
+    (dir) => !dirs.some((other) => other !== dir && dir.startsWith(`${other}${sep}`)),
+  );
+  let total = 0;
+  let measured = false;
+  for (const dir of roots) {
+    const text = read(join(dir, "memory.current"));
+    const current = text?.trim() ? Number(text.trim()) : Number.NaN;
+    const anon = parseKeyed(read(join(dir, "memory.stat"))).anon;
+    if (!Number.isFinite(current) || current < 0 || anon === undefined || anon < 0) continue;
+    measured = true;
+    total += Math.min(current, anon);
+  }
+  return measured ? total / GIB : null;
 }
 
 export interface ProcReading {
@@ -245,6 +264,7 @@ export class UsageSampler {
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<void> | null = null;
   private readonly targets: () => Promise<Targets>;
+  private cgroups: string[] = [];
   private readonly onSample: (u: RunUsage) => void;
 
   constructor(
@@ -261,11 +281,18 @@ export class UsageSampler {
     void this.tick();
   }
 
+  /** A fresh lower bound for admission, using this Run's existing container targets. */
+  residentMemoryGB(): number | null {
+    return residentMemoryGB(this.cgroups);
+  }
+
   /** Take a sample now (unless one is in progress); resolves when it is done. */
   tick(): Promise<void> {
     this.running ??= (async () => {
       try {
-        await this.meter.sample(await this.targets());
+        const targets = await this.targets();
+        this.cgroups = targets.cgroups;
+        await this.meter.sample(targets);
         this.onSample(this.meter.usage);
       } catch {
       } finally {

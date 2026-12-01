@@ -200,6 +200,11 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
   lines.push(
     `memory  ${r.memory.totalGB} GB, ${leasedMem} leased, ${r.memory.availableGB} available`,
   );
+  const memory = r.memory.scheduling;
+  if (memory)
+    lines.push(
+      `        ${(Math.floor(memory.freeGB * 100) / 100).toFixed(2)} GB schedulable; ${memory.pendingGB.toFixed(2)} GB reserved ahead; container readings for ${memory.measuredRuns}/${memory.totalRuns} active runs`,
+    );
   lines.push(`disk    ${r.disk.freeGB}/${r.disk.totalGB} GB free (${r.disk.path})`);
   return lines;
 }

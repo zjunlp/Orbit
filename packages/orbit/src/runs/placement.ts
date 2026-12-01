@@ -81,7 +81,11 @@ export function nodeLeases(node: RemoteNode, mirrors: Run[]): Lease[] {
   const seen = new Set(node.leases.map((l) => l.runId));
   const extra = mirrors
     .filter((r) => r.node === node.name && r.lease?.state === "active" && !seen.has(r.id))
-    .map((r) => r.lease as Lease);
+    .map((r) => ({
+      ...(r.lease as Lease),
+      // Unreported work cannot explain away the worker's measured CPU use, even after a delay.
+      createdAt: node.resources?.probedAt ?? (r.lease as Lease).createdAt,
+    }));
   return [...node.leases, ...extra];
 }
 

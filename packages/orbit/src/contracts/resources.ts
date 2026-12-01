@@ -105,6 +105,18 @@ export const NodeResources = z.object({
   memory: z.object({
     totalGB: z.number(),
     availableGB: z.number(),
+    /** Lower-bound resident anonymous memory from known Run container cgroups, never usage peaks. */
+    usedByRunGB: z.record(z.string(), z.number().nonnegative()).optional(),
+    /** Current leases applied to the observed host memory; absent in old worker reports. */
+    scheduling: z
+      .object({
+        freeGB: z.number().nonnegative(),
+        reservedGB: z.number().nonnegative(),
+        pendingGB: z.number().nonnegative(),
+        measuredRuns: z.number().int().nonnegative(),
+        totalRuns: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   disk: z.object({
     path: z.string(),

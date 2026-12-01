@@ -7,6 +7,7 @@ import {
   CPU_RAMP_MS,
   cpuOutside,
   infeasible,
+  memoryCapacity,
 } from "../src/resources/allocate.ts";
 import { CpuMeter, parseProcStat } from "../src/resources/probe.ts";
 
@@ -174,5 +175,51 @@ describe("role allocation", () => {
     const held = { ...lease(["GPU-0"]) } as Lease;
     const a = allocateRoles([req("main", 1)], busy, [held]);
     expect(a.ok && a.roles[0]?.gpuIds).toEqual(["GPU-2"]);
+  });
+});
+
+describe("RAM reservations not yet observed in host use", () => {
+  const budget = { ...lease([], 1, 12), runId: "held" };
+  const memory = { totalGB: 100, availableGB: 20 };
+  it("retains startup budgets until measured use or confirmed lease release", () => {
+    expect(memoryCapacity(memory, [budget])).toMatchObject({
+      freeGB: 8,
+      reservedGB: 12,
+      pendingGB: 12,
+      measuredRuns: 0,
+    });
+    expect(memoryCapacity({ ...memory, usedByRunGB: { held: 4 } }, [budget])).toMatchObject({
+      freeGB: 12,
+      pendingGB: 8,
+      measuredRuns: 1,
+    });
+    expect(memoryCapacity(memory, [{ ...budget, state: "released" }])).toMatchObject({
+      freeGB: 20,
+      reservedGB: 0,
+      pendingGB: 0,
+    });
+  });
+  it("does not add observed use twice or lend it to a different Run", () => {
+    expect(memoryCapacity({ ...memory, usedByRunGB: { held: 20 } }, [budget]).freeGB).toBe(20);
+    expect(memoryCapacity({ ...memory, usedByRunGB: { other: 20 } }, [budget]).freeGB).toBe(8);
+    expect(
+      memoryCapacity({ ...memory, usedByRunGB: { held: 12 } }, [
+        budget,
+        { ...budget, id: "duplicate" },
+      ]).pendingGB,
+    ).toBe(12);
+    expect(memoryCapacity({ ...memory, usedByRunGB: { held: 0 } }, [budget])).toMatchObject({
+      pendingGB: 12,
+      measuredRuns: 1,
+    });
+  });
+  it("keeps the total lease ceiling and clamps unavailable memory at zero", () => {
+    expect(
+      memoryCapacity({ totalGB: 20, availableGB: 20, usedByRunGB: { held: 12 } }, [budget]).freeGB,
+    ).toBe(6);
+    expect(memoryCapacity({ ...memory, availableGB: 4 }, [budget]).freeGB).toBe(0);
+    expect(memoryCapacity({ ...memory, usedByRunGB: { held: Number.NaN } }, [budget]).freeGB).toBe(
+      8,
+    );
   });
 });

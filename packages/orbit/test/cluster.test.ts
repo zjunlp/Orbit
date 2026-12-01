@@ -26,6 +26,7 @@ import { tokenMatches } from "../src/cluster/worker.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { type Lease, type NodeResources, type Run, RunSpec } from "../src/contracts/index.ts";
 import { inspectBundle } from "../src/lib/bundle.ts";
+import { allocate } from "../src/resources/allocate.ts";
 import { filterGpus } from "../src/resources/probe.ts";
 import { joinReasons, nodeLeases, type RemoteNode, remoteBlocker } from "../src/runs/placement.ts";
 import { packBundle, receiveBundle, treeHash } from "../src/workspace/bundle.ts";
@@ -374,4 +375,30 @@ describe("node configuration", () => {
     expect(reg.remove("d1")).toBe(true);
     expect(reg.list()).toEqual([]);
   });
+});
+
+it("does not explain away worker CPU use with an aged lease the worker never reported", () => {
+  const n = worker();
+  if (!n.resources) throw new Error("missing fixture resources");
+  n.resources.cpu.busy = 8;
+  const pending = {
+    id: "pending",
+    node: "w1",
+    lease: {
+      id: "lease-pending",
+      runId: "pending",
+      node: "w1",
+      roles: [],
+      gpuIds: [],
+      cpus: 8,
+      memGB: 1,
+      state: "active",
+      releasedAt: null,
+      createdAt: new Date(Date.parse(n.resources.probedAt) - 3_600_000).toISOString(),
+    },
+  } as unknown as Run;
+  const leases = nodeLeases(n, [pending]);
+  expect(
+    allocate(spec({ resources: { gpus: 0, cpus: 2, memGB: 1 } }).resources, n.resources, leases).ok,
+  ).toBe(false);
 });

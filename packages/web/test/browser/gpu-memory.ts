@@ -13,6 +13,7 @@ import {
   Run,
   type RunSpecInput,
 } from "../../../orbit/src/contracts/index.ts";
+import { memoryCapacity } from "../../../orbit/src/resources/allocate.ts";
 import { gpuCapacity } from "../../../orbit/src/resources/gpu-capacity.ts";
 import { conversationRun } from "../fixtures/conversation.ts";
 
@@ -174,11 +175,14 @@ const resources = NodeResources.parse({
   ],
   gpuError: null,
   cpu: { count: 16, load1: 0, busy: 2 },
-  memory: { totalGB: 64, availableGB: 60 },
+  memory: { totalGB: 64, availableGB: 3, usedByRunGB: { "shared-a": 0.5, "shared-b": 0.25 } },
   disk: { path: "/synthetic", totalGB: 1000, freeGB: 900 },
 });
 for (const gpu of resources.gpus) gpu.scheduling = gpuCapacity(gpu, leases);
+resources.memory.scheduling = memoryCapacity(resources.memory, leases);
 const legacyResources = structuredClone(resources);
+delete legacyResources.memory.scheduling;
+delete legacyResources.memory.usedByRunGB;
 delete legacyResources.gpuSharingVersion;
 for (const gpu of legacyResources.gpus) {
   delete gpu.scheduling;
@@ -326,6 +330,13 @@ try {
   checks.push(
     "Queue shows main/service requests and additional shared-consumer budgets; missing Run details remain explicit",
   );
+  const memory = page.getByRole("region", { name: "RAM scheduling", exact: true });
+  await memory.getByText("1.75 GB", { exact: true }).waitFor();
+  await memory.getByText("3.0 GB", { exact: true }).waitFor();
+  await memory.getByText("1.25 GB", { exact: true }).waitFor();
+  checks.push(
+    "RAM admission shows system availability separately from existing unobserved reservations, using the production capacity calculation",
+  );
   const search = queue.getByRole("searchbox", { name: "Find a waiting run", exact: true });
   assert.equal(await queue.locator("li.queue-entry").count(), 10);
   await queue.getByRole("button", { name: "Next queued runs", exact: true }).click();
@@ -438,6 +449,7 @@ try {
     .filter({ hasText: "Shared scheduling unavailable" })
     .getByText("Unavailable", { exact: true })
     .waitFor();
+  assert.equal(await memory.count(), 0);
   await nodePicker.selectOption("worker-partial");
   await page
     .locator(".stat")
@@ -484,7 +496,7 @@ try {
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
       }, theme);
-      for (const region of [gpu, queue, active, workers]) {
+      for (const region of [gpu, queue, active, workers, memory]) {
         assert(await region.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
       }
       assert(

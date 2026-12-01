@@ -10,7 +10,9 @@ import {
   parseKeyed,
   readCgroup,
   readProcessGroup,
+  residentMemoryGB,
   UsageMeter,
+  UsageSampler,
 } from "../src/runs/usage.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "orbit-usage-"));
@@ -155,4 +157,46 @@ describe("per-card GPU measurement", () => {
     await unknown.sample(t, 4000);
     expect(unknown.usage).toMatchObject({ peakGpuMemGB: null, peakGpuMemPerCardGB: null });
   });
+});
+
+it("credits current anonymous memory rather than peaks or reclaimable filesystem cache", () => {
+  const root = cgroup("resident", 2 * GIB, 9 * GIB, 0);
+  put(join(root, "memory.stat"), `anon ${GIB}\nfile ${GIB}\n`);
+  expect(residentMemoryGB([root, root])).toBe(1);
+  const child = cgroup("resident/child", GIB, GIB, 0);
+  put(join(child, "memory.stat"), `anon ${GIB}\n`);
+  expect(residentMemoryGB([root, child])).toBe(1);
+  put(join(root, "memory.stat"), `anon 0\nfile ${2 * GIB}\n`);
+  expect(residentMemoryGB([root])).toBe(0);
+  put(join(root, "memory.stat"), "anon -1\n");
+  expect(residentMemoryGB([root])).toBeNull();
+  put(join(root, "memory.stat"), `anon ${3 * GIB}\n`);
+  expect(residentMemoryGB([root])).toBe(2);
+  expect(residentMemoryGB([join(tmp, "unreadable")])).toBeNull();
+});
+
+it("reuses sampler target discovery while reading current admission memory without GPU calls", async () => {
+  const dir = cgroup("fresh-resident", 2 * GIB, 9 * GIB, 0);
+  put(join(dir, "memory.stat"), `anon ${GIB}\n`);
+  let discoveries = 0;
+  const sampler = new UsageSampler(
+    null,
+    async () => {
+      discoveries++;
+      return { cgroups: [dir], group: null, gpus: false };
+    },
+    () => {},
+    60_000,
+  );
+  try {
+    await sampler.tick();
+    const before = discoveries;
+    expect(sampler.residentMemoryGB()).toBe(1);
+    put(join(dir, "memory.stat"), `anon ${GIB / 2}\n`);
+    expect(sampler.residentMemoryGB()).toBe(0.5);
+    expect(discoveries).toBe(before);
+    expect(sampler.meter.usage.peakMemGB).toBe(9);
+  } finally {
+    sampler.halt();
+  }
 });

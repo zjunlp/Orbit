@@ -47,7 +47,7 @@ import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
-import { allocateRoles, hostProtection } from "../resources/allocate.ts";
+import { allocateRoles, hostProtection, memoryCapacity } from "../resources/allocate.ts";
 import { gpuCapacity } from "../resources/gpu-capacity.ts";
 import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import { resolveAgentRef } from "../sessions/index.ts";
@@ -346,13 +346,23 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   async resources(force = false): Promise<NodeResources> {
     if (force || !this.cached || Date.now() - this.cached.at >= PROBE_TTL_MS) {
-      const value = await this.probeFn();
+      const readings = [...this.samplers].map(
+        ([id, sampler]) => [id, sampler.residentMemoryGB()] as const,
+      );
+      const probed = await this.probeFn();
+      const usedByRunGB = { ...probed.memory.usedByRunGB };
+      for (const [id, used] of readings) {
+        if (used === null) delete usedByRunGB[id];
+        else usedByRunGB[id] = used;
+      }
+      const value = { ...probed, memory: { ...probed.memory, usedByRunGB } };
       this.cached = { at: Date.now(), value };
     }
     const value = this.cached.value;
     const leases = this.store.activeLeases();
     return {
       ...value,
+      memory: { ...value.memory, scheduling: memoryCapacity(value.memory, leases) },
       gpus: value.gpus.map((gpu) => ({ ...gpu, scheduling: gpuCapacity(gpu, leases) })),
     };
   }
@@ -810,8 +820,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     if (this.stopped) return;
     const queued = this.store.queuedRuns();
     if (queued.length === 0) return;
-    // A copy: memory granted in this pass is taken off what the probe saw as available.
-    const res = structuredClone(await this.resources(true));
+    const res = await this.resources(true);
     if (this.stopped) return;
     const nodes = this.remoteNodes();
     const mirrors = nodes.length ? this.mirrors() : [];
@@ -867,7 +876,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         if (a.ok) {
           if (localHostNet) run.spec.hostNetwork = true;
           this.leaseLocal(run, a.roles);
-          res.memory.availableGB -= leaseRequest(run.spec).memGB;
           starting++;
           continue;
         }
