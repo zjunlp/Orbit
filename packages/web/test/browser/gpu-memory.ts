@@ -143,8 +143,25 @@ const leases = runs.map((run) =>
     releasedAt: null,
   }),
 );
+for (const [index, lease] of leases.entries()) {
+  const role = lease.roles[0];
+  if (!role) throw new Error("Missing fixture role");
+  role.devices = [{ class: "kvm", count: 1, paths: ["/dev/kvm"] }];
+  if (index === 0)
+    role.devices.push(
+      { class: "serial", count: 1, paths: ["/dev/ttyUSB0"] },
+      { class: "robot:arm", count: 1, paths: [] },
+    );
+  else role.devices.push({ class: "net-tun", count: 1, paths: ["/dev/net/tun"] });
+}
 const resources = NodeResources.parse({
   node: "synthetic",
+  devices: [
+    { class: "kvm", count: 1, shared: true, paths: ["/dev/kvm"] },
+    { class: "net-tun", count: 0, shared: true, detail: "Synthetic device permission denied" },
+    { class: "serial", count: 2, paths: ["/dev/ttyUSB0", "/dev/ttyUSB1"] },
+    { class: "robot:arm", count: 2, exclusive: true },
+  ],
   probedAt: new Date().toISOString(),
   gpuSharingVersion: 1,
   gpus: [
@@ -336,6 +353,32 @@ try {
   assert.equal(await serviceOwner.getAttribute("href"), "/runs/shared-a");
   checks.push(
     "GPU service process shows its container and links to the parent Run alongside the shared reservation",
+  );
+  const devices = page.getByRole("region", { name: "Device availability", exact: true });
+  const sharedDevice = devices.getByRole("row").filter({ hasText: "kvm" });
+  await sharedDevice.getByText("Shared access", { exact: true }).waitFor();
+  await sharedDevice.getByText("1 node present", { exact: true }).waitFor();
+  assert.equal(await sharedDevice.getByRole("link").count(), 2);
+  assert.equal(await sharedDevice.getByText("main · 1 requested", { exact: true }).count(), 2);
+  const missingDevice = devices.getByRole("row").filter({ hasText: "net-tun" });
+  await missingDevice.getByText("Unavailable", { exact: true }).waitFor();
+  await missingDevice.getByText("0 nodes present", { exact: true }).waitFor();
+  await missingDevice.getByText("Synthetic device permission denied", { exact: true }).waitFor();
+  assert.equal(await missingDevice.getByRole("link").count(), 1);
+  await devices
+    .getByRole("row")
+    .filter({ hasText: "serial" })
+    .getByText("1 / 2", { exact: true })
+    .waitFor();
+  await devices
+    .getByRole("row")
+    .filter({ hasText: "robot:arm" })
+    .getByText("0 / 2", { exact: true })
+    .waitFor();
+  await devices.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, "devices-desktop.png") });
+  checks.push(
+    "Shared devices remain available with two users, absent shared devices show their error, and exclusive capacity remains consumed",
   );
   const queue = page.getByRole("region", { name: "Queued resource requests", exact: true });
   const active = page.getByRole("region", { name: "Active resource leases", exact: true });
@@ -544,6 +587,25 @@ try {
       }, theme);
       await cpu.scrollIntoViewIfNeeded();
       await cpu.screenshot({ path: join(output, `cpu-${width}-${theme}.png`) });
+      await devices.scrollIntoViewIfNeeded();
+      await devices.focus();
+      assert(await devices.evaluate((element) => document.activeElement === element));
+      assert(await devices.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+      assert(
+        await devices
+          .locator("td")
+          .evaluateAll((cells) =>
+            cells.every(
+              (cell) =>
+                cell.scrollWidth <= cell.clientWidth + 1 &&
+                cell.scrollHeight <= cell.clientHeight + 1,
+            ),
+          ),
+      );
+      await sharedDevice.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(output, `devices-${width}-${theme}.png`) });
+      await missingDevice.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(output, `devices-missing-${width}-${theme}.png`) });
       await serviceProcess.scrollIntoViewIfNeeded();
       await serviceProcess.screenshot({ path: join(output, `gpu-service-${width}-${theme}.png`) });
       for (const region of [gpu, serviceProcess, queue, active, workers, memory, startup, cpu]) {
@@ -579,7 +641,7 @@ try {
     }
   }
   checks.push(
-    "320/390/900 px light/dark layouts show queue explanations and active lease fields without horizontal scrolling; long names wrap",
+    "320/390/900 px light/dark layouts show device availability, queue explanations and active lease fields without clipping or horizontal scrolling; long names wrap",
   );
   const heldLedger = Promise.withResolvers<void>();
   const enteredLedger = Promise.withResolvers<void>();

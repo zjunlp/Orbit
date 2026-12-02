@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-device-capacity.md) Preserve distinct device capacity during queue protection and show shared device availability
+
 - [20261202](20261202-scheduler-freshness.md) Recheck current resources and worker state after asynchronous eligibility checks
 
 - [20261202](20261202-comparison-coverage.md) Make Run aggregate coverage and shared-step availability explicit, preserve distinct parameter groups

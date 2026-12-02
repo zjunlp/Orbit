@@ -247,10 +247,11 @@ function allocateDevices(
     const others = held.filter((d) => d.class === req.class);
     const sameRun = reserved.filter((d) => d.class === req.class);
     const used = [...others, ...sameRun];
+    // Queue protection can name a physical device that an active lease already holds.
+    const known = new Set(used.flatMap((d) => d.paths));
+    const unknown = used.reduce((n, d) => n + Math.max(0, d.count - new Set(d.paths).size), 0);
     const free =
-      node?.exclusive && others.length
-        ? 0
-        : Math.max(0, (node?.count ?? 0) - used.reduce((n, d) => n + d.count, 0));
+      node?.exclusive && others.length ? 0 : Math.max(0, (node?.count ?? 0) - known.size - unknown);
     const owners = active
       .filter((l) => l.roles.some((role) => role.devices?.some((d) => d.class === req.class)))
       .map((l) => l.runId);
@@ -262,7 +263,6 @@ function allocateDevices(
     const taken = new Set([...held, ...reserved, ...out].flatMap((d) => d.paths));
     const paths = (node?.paths ?? []).filter((p) => !taken.has(p));
     // Older count-only leases cannot safely identify a free physical device.
-    const unknown = used.reduce((n, d) => n + Math.max(0, d.count - d.paths.length), 0);
     const candidates = unknown ? [] : [...new Set(paths)];
     if (node?.paths.length && candidates.length < req.count)
       return {

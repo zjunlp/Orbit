@@ -246,12 +246,13 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
       );
     const used = held.reduce((n, x) => n + x.count, 0);
     const free = d.exclusive && used ? 0 : Math.max(0, d.count - used);
-    lines.push(
-      `device  ${d.class}  ${free}/${d.count} free${d.exclusive ? " (exclusive)" : ""}${d.detail ? `  ${d.detail}` : ""}`,
-    );
+    const availability = d.shared
+      ? `${d.count} present (shared${d.count ? "" : "; unavailable"})`
+      : `${free}/${d.count} free${d.exclusive ? " (exclusive)" : ""}`;
+    lines.push(`device  ${d.class}  ${availability}${d.detail ? `  ${d.detail}` : ""}`);
     for (const x of held)
       lines.push(
-        `      run ${x.runId}  role ${x.role}  ${x.count} leased${x.paths.length ? `  ${x.paths.join(", ")}` : ""}`,
+        `      run ${x.runId}  role ${x.role}  ${x.count} ${d.shared ? "requested" : "leased"}${x.paths.length ? `  ${x.paths.join(", ")}` : ""}`,
       );
   }
   const leasedCpu = leases.reduce((n, x) => n + x.cpus, 0);

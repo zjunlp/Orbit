@@ -769,3 +769,58 @@ it("refreshes expired measurements after a slow eligibility check without an API
   });
   expect(f.launch).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "backfills a distinct device while protection overlaps an active device lease (multiple roles: %s)",
+  async (multipleRoles) => {
+    const f = fixture();
+    const paths = ["/dev/ttyUSB0", "/dev/ttyUSB1", ...(multipleRoles ? ["/dev/ttyUSB2"] : [])];
+    f.resources.devices = [
+      { class: "serial", count: paths.length, paths, exclusive: false, shared: false },
+    ];
+    const holder = f.store.activeLeases().find((lease) => lease.runId === "holder-a");
+    if (!holder?.roles[0]) throw new Error("Missing fixture lease");
+    holder.roles[0].devices = [{ class: "serial", count: 1, paths: [paths[0] as string] }];
+    f.store.putLease(holder);
+    queue(f, "older-device", 18, 600_000, {
+      devices: [{ class: "serial", count: 1 }],
+      ...(multipleRoles
+        ? {
+            services: [
+              {
+                name: "sensor",
+                role: "sensor",
+                image: "fixture",
+                devices: [{ class: "serial", count: 1 }],
+              },
+            ],
+          }
+        : {}),
+    });
+    queue(f, "independent-device", 0, 0, {
+      resources: { gpus: 0, cpus: 1, memGB: 1 },
+      devices: [{ class: "serial", count: 1 }],
+    });
+    await f.runs.tick();
+    expect(f.runs.get("older-device")?.queue?.protectedOn).toBe("fixture");
+    const independent = f.runs.get("independent-device");
+    expect(independent?.state).toBe("starting");
+    expect(independent?.lease?.roles[0]?.devices[0]?.paths).toEqual([paths.at(-1)]);
+    expect(independent?.queue).toBeUndefined();
+    expect(f.store.activeLeases()).toHaveLength(3);
+    const card = f.resources.gpus[0];
+    if (!card) throw new Error("Missing fixture GPU");
+    for (const lease of f.store.activeLeases().filter((lease) => lease.runId.startsWith("holder-")))
+      f.store.putLease({ ...lease, state: "released", releasedAt: new Date().toISOString() });
+    card.processes = [];
+    card.memUsedMiB = 4096;
+    card.externalMemMiB = 4096;
+    await f.runs.tick();
+    const older = f.runs.get("older-device");
+    expect(older?.state).toBe("starting");
+    expect(
+      older?.lease?.roles.flatMap((role) => role.devices.flatMap((device) => device.paths)),
+    ).toEqual(paths.slice(0, -1));
+    expect(f.launch).toHaveBeenCalledTimes(2);
+  },
+);

@@ -2634,6 +2634,20 @@ a.card.phase:hover {
   gap: 2px;
   color: var(--text-2);
 }
+.table.resource-device-table td {
+  vertical-align: top;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.resource-device-table .chip {
+  max-width: 100%;
+  white-space: normal;
+}
+.resource-device-users > div + div {
+  margin-top: 10px;
+}
 @media (max-width: 900px) {
   .resource-refresh-error {
     grid-template-columns: 16px minmax(0, 1fr);
@@ -2692,6 +2706,12 @@ a.card.phase:hover {
   }
   .resource-lease-table .resource-wide {
     grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 480px) {
+  .resource-device-table tr {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

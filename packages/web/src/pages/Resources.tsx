@@ -381,16 +381,16 @@ function NodeDetail({
         ) : (
           <section
             className="resource-table-scroll"
-            aria-label="Resource allocation table"
+            aria-label="Device availability"
             // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll wide tables inside this region.
             tabIndex={0}
           >
-            <table className="table">
+            <table className="table resource-lease-table resource-device-table">
               <thead>
                 <tr>
                   <th>Class</th>
                   <th>Available</th>
-                  <th>Held by</th>
+                  <th>Used by</th>
                   <th>Details</th>
                 </tr>
               </thead>
@@ -407,20 +407,37 @@ function NodeDetail({
                   const free = device.exclusive && used ? 0 : Math.max(0, device.count - used);
                   return (
                     <tr key={device.class}>
-                      <td className="mono">
+                      <td className="mono" data-label="Class">
                         {device.class}
-                        {device.exclusive && <span className="faint"> · exclusive</span>}
+                        {device.shared ? (
+                          <span className="faint"> · shared</span>
+                        ) : device.exclusive ? (
+                          <span className="faint"> · exclusive</span>
+                        ) : null}
                       </td>
-                      <td className="num">
-                        {free} / {device.count}
+                      <td className={device.shared ? undefined : "num"} data-label="Available">
+                        {device.shared ? (
+                          <>
+                            <span className={`chip ${device.count ? "good" : "warn"}`}>
+                              {device.count ? "Shared access" : "Unavailable"}
+                            </span>
+                            <div className="faint">
+                              {device.count} node{device.count === 1 ? "" : "s"} present
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            {free} / {device.count}
+                          </>
+                        )}
                       </td>
-                      <td>
+                      <td className="resource-wide resource-device-users" data-label="Used by">
                         {held.length ? (
                           held.map((d) => (
                             <div key={`${d.lease.id}-${d.role}`} title={d.paths.join(", ")}>
                               <RunCell id={d.lease.runId} run={byId.get(d.lease.runId)} />
                               <span className="faint mono">
-                                {d.role} · {d.count} leased
+                                {d.role} · {d.count} {device.shared ? "requested" : "leased"}
                               </span>
                             </div>
                           ))
@@ -428,13 +445,21 @@ function NodeDetail({
                           <span className="faint">—</span>
                         )}
                       </td>
-                      <td className="muted">{device.detail ?? device.paths.join(", ")}</td>
+                      <td className="muted resource-wide" data-label="Details">
+                        {device.detail ?? (device.paths.join(", ") || "—")}
+                      </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </section>
+        )}
+        {res.devices?.some((device) => device.shared) && (
+          <p className="card-b faint">
+            Shared devices support concurrent runs when available. Each run still needs enough CPU,
+            memory and GPU capacity.
+          </p>
         )}
       </section>
 

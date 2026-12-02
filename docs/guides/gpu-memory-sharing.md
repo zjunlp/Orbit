@@ -88,7 +88,9 @@ Small requests can use available capacity while larger ones wait. After a reques
 five minutes, Orbit protects its required capacity on one eligible node if it could fit after
 current Orbit leases finish and are cleaned up. Later requests can still use other nodes, other
 cards, or enough remaining capacity to coexist with the protected request. The same protection
-applies to CPU, RAM and exclusive devices, including multi-role requests.
+applies to CPU, RAM and exclusive devices, including multi-role requests. If a protection and an
+active lease name the same physical device, it counts once, so other device paths remain usable.
+Unknown device identities remain conservatively reserved.
 
 **Resources → Queue** shows **Capacity protected** with the node name. A request delayed by this
 protection links to the waiting experiment. Queue entries show the main container and every service
@@ -110,6 +112,12 @@ priority still takes precedence. Orbit does not predict when running jobs or cle
 Unattributed GPU use remains external, and unknown capacity is not assumed to become free.
 CPU/RAM recovery estimates retain external and unknown use, crediting only measured Run usage;
 actual admission always checks current resources. See [CPU admission](cpu-scheduling.md). Independent daemons and unrelated external submissions are outside this queue policy.
+
+**Resources → Devices** shows **Shared access** for available KVM, DRI and TUN capabilities,
+with present node counts and every current user. Existing users do not consume these shared
+capabilities. A missing or inaccessible shared device shows **Unavailable** and its probe details;
+non-shared devices retain free counts and exclusive markings. `orbit resources` uses the same
+distinction. Device status, users and details stack on narrow screens; long names and paths wrap.
 
 ## Reviewing service GPU use
 
