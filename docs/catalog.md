@@ -30,6 +30,17 @@ associated local registrations. `--registered` means an associated registration 
 establish readiness. `orbit bench ls` remains the list of all local registrations, including custom
 benchmarks outside the product library. Continue with the [onboarding guide](guides/benchmark-onboarding.md).
 
+Web has separate **Refresh library** and **Refresh local setups** controls, with loading state,
+retry and the last successful receipt time. A failed read keeps the loaded cards and your URL-backed
+filters and comparison selection. In **Local setups**, **Recheck task lists** asks the daemon to
+refresh registered adapters' task lists; refreshing the catalog alone does not prove the lists
+were just checked. Task checks can invoke the adapter's native listing prerequisites.
+
+A failed task refresh keeps the previous coverage and its original successful timestamp, with
+the error visible beside those saved tasks. Repeated catalog reads retain the daemon's retry
+backoff; an explicit recheck can retry sooner. Registration, task listing and calibration remain
+different facts. Leaving the page stops its HTTP reads, not checks the daemon already accepted.
+
 In Web cards, select up to four families and choose **Compare selected**. The `compare` URL
 parameter keeps the selection when search, taxonomy or local setup filters change; hidden selected
 families remain in the comparison. Each family has an independent protocol-profile selector.

@@ -25,7 +25,10 @@ import { methodBasis, revisionOf, stableDigest } from "./revision.ts";
 import { contentDigest } from "./samples.ts";
 
 export interface Listing {
+  /** Timestamp of the retained successful data. */
   at: string | null;
+  /** Last completed attempt, including failures; controls refresh backoff. */
+  attemptedAt?: string;
   data: AdapterTasksResponse | null;
   error: string | null;
   refreshing: boolean;

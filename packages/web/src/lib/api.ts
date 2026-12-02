@@ -325,9 +325,10 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(labels),
     }),
-  benchCatalog: (refresh: string[] = []) =>
+  benchCatalog: (refresh: string[] = [], signal?: AbortSignal) =>
     req<BenchCatalog>(
       `/bench/catalog${refresh.length ? `?refresh=${refresh.map(enc).join(",")}` : ""}`,
+      { signal },
     ),
   benchResources: (signal?: AbortSignal) => req<PreparationCatalog>("/bench/resources", { signal }),
   benchGuide: (family: string, signal?: AbortSignal) =>

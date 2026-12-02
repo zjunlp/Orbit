@@ -126,6 +126,62 @@ it("serves the supported benchmark library before any local registration or run"
   expect(f.submit).not.toHaveBeenCalled();
 });
 
+it("retains the successful task-list timestamp after a failed refresh while backing off retries", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-12-02T00:00:00Z"));
+    const f = fixture();
+    const listing = vi.spyOn(AdapterClient.prototype, "tasks").mockResolvedValue(
+      AdapterTasksResponse.parse({
+        tasks: [{ id: "old-task", title: null, supported: true, reason: null }],
+      }),
+    );
+    await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
+    const first = f.bench.catalog().entries[0]?.listing;
+    expect(first?.at).toBe("2026-12-02T00:00:00.000Z");
+    vi.setSystemTime(new Date("2026-12-02T00:11:00Z"));
+    listing.mockRejectedValueOnce(new Error("Explicit failed task refresh"));
+    await expect
+      .poll(() => f.bench.catalog().entries[0]?.listingError)
+      .toBe("Explicit failed task refresh");
+    expect(f.bench.catalog().entries[0]?.listing).toEqual(first);
+    for (let i = 0; i < 5; i++) {
+      f.bench.catalog();
+      await setImmediate();
+    }
+    expect(listing).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(new Date("2026-12-02T00:22:00Z"));
+    await expect.poll(() => f.bench.catalog().entries[0]?.listingError).toBeNull();
+    expect(f.bench.catalog().entries[0]?.listing?.at).toBe("2026-12-02T00:22:00.000Z");
+    expect(listing).toHaveBeenCalledTimes(3);
+    expect(f.submit).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("backs off a missing task list after failure and lets an explicit recheck retry it", async () => {
+  const f = fixture();
+  const listing = vi
+    .spyOn(AdapterClient.prototype, "tasks")
+    .mockRejectedValue(new Error("Explicit initial listing failure"));
+  await expect
+    .poll(() => f.bench.catalog().entries[0]?.listingError)
+    .toBe("Explicit initial listing failure");
+  expect(f.bench.catalog().entries[0]?.listing).toBeNull();
+  for (let i = 0; i < 5; i++) {
+    f.bench.catalog();
+    await setImmediate();
+  }
+  expect(listing).toHaveBeenCalledTimes(1);
+  listing.mockResolvedValue(AdapterTasksResponse.parse({ tasks: [] }));
+  expect(f.bench.catalog(["fixture"]).entries[0]?.refreshing).toBe(true);
+  await expect.poll(() => f.bench.catalog().entries[0]?.listingError).toBeNull();
+  expect(f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(0);
+  expect(listing).toHaveBeenCalledTimes(2);
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
 it("creates a Run with a bounded display name and the full task ID", async () => {
   const f = fixture();
   const taskId = `task:${"place the selected item in the designated compartment ".repeat(12).trim()}`;

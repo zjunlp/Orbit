@@ -894,7 +894,8 @@ export class BenchService {
   /** List a benchmark's tasks again in the background when the cached listing is old or forced. */
   private refreshListing(b: Benchmark, force: boolean): void {
     const l = this.listing(b.name);
-    const age = l.at ? Date.now() - Date.parse(l.at) : Number.POSITIVE_INFINITY;
+    const attemptedAt = l.attemptedAt ?? l.at;
+    const age = attemptedAt ? Date.now() - Date.parse(attemptedAt) : Number.POSITIVE_INFINITY;
     if (l.refreshing || (!force && age < LISTING_TTL_MS && (l.data || l.error))) return;
     this.listings.set(b.name, { ...l, refreshing: true });
     // One listing at a time: adapters may start containers to list tasks.
@@ -904,7 +905,7 @@ export class BenchService {
       } catch (e) {
         this.listings.set(b.name, {
           ...this.listing(b.name),
-          at: nowIso(),
+          attemptedAt: nowIso(),
           error: (e as Error).message,
           refreshing: false,
         });

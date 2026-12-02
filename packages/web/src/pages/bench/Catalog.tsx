@@ -1,6 +1,6 @@
 import { fmtCi, fmtMetric, primaryMetric, resolveMetrics } from "@zjunlp/orbit/metrics";
 import { TAXONOMY_FIELDS, TAXONOMY_GROUPS, type TaxonomyField } from "@zjunlp/orbit/taxonomy";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAlert,
   IconBan,
@@ -41,6 +41,7 @@ import {
   toggleTaxonomyValue,
 } from "../../lib/taxonomy.ts";
 import { useAsync } from "../../lib/use.ts";
+import { CatalogStatus } from "./CatalogStatus.tsx";
 import { calState } from "./common.tsx";
 import { TaxonomyEditor } from "./TaxonomyEditor.tsx";
 import { TaxonomyFacets } from "./TaxonomyFacets.tsx";
@@ -106,11 +107,24 @@ export function BenchCatalogView() {
   const loc = useLocation();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  const catalog = useAsync(() => api.benchCatalog().then((r) => r.entries), [], {
-    poll: true,
-    pollMs: 4000,
-  });
-  const entries = useMemo(() => catalog.data ?? [], [catalog.data]);
+  const request = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      request.current?.abort();
+      request.current = null;
+    },
+    [],
+  );
+  const catalog = useAsync(
+    async (signal) => ({
+      ...(await api.benchCatalog([], signal)),
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+    { poll: true, pollMs: 4000 },
+  );
+  const entries = useMemo(() => catalog.data?.entries ?? [], [catalog.data]);
+  const checking = entries.filter((entry) => entry.refreshing).length;
   const filterKey = new URLSearchParams(
     taxonomyFields.map((field) => [field, loc.query.get(field) ?? ""]),
   ).toString();
@@ -180,28 +194,35 @@ export function BenchCatalogView() {
       setup: null,
     });
   const refresh = async () => {
+    if (request.current || !entries.length || checking || catalog.error || catalog.loading) return;
+    const controller = new AbortController();
+    request.current = controller;
     setRefreshing(true);
     setRefreshError(null);
     try {
-      await api.benchCatalog(entries.map((e) => e.benchmark.name));
-      catalog.reload();
+      await api.benchCatalog(
+        entries.map((e) => e.benchmark.name),
+        controller.signal,
+      );
+      if (request.current === controller) catalog.reload();
     } catch (error) {
-      setRefreshError((error as Error).message);
+      if (request.current === controller && !controller.signal.aborted)
+        setRefreshError((error as Error).message);
     } finally {
-      setRefreshing(false);
+      if (request.current === controller) {
+        request.current = null;
+        setRefreshing(false);
+      }
     }
   };
 
-  if (catalog.error && !catalog.data)
+  if (!catalog.data)
     return (
-      <div className="callout" role="alert">
-        {catalog.error}
-        <button type="button" className="btn sm" onClick={catalog.reload}>
-          Try again
-        </button>
-      </div>
+      <>
+        <CatalogStatus state={catalog} label="local setups" />
+        {!catalog.error && <Loading what="Loading local setups" />}
+      </>
     );
-  if (!catalog.data) return <Loading what="Loading the benchmark library" />;
 
   return (
     <div className="benchmark-library">
@@ -230,11 +251,41 @@ export function BenchCatalogView() {
           </div>
         </section>
       </header>
-      {(catalog.error || refreshError) && (
-        <div className="callout" role="alert">
-          Showing the last loaded catalog. {catalog.error ?? refreshError}
+      <CatalogStatus state={catalog} label="local setups" />
+      <section className="catalog-task-checks" aria-label="Task-list checks">
+        <div>
+          <strong>Task lists</strong>
+          <p className="sub" role="status">
+            {checking
+              ? `${checking} task list(s) updating…`
+              : "Task lists use the daemon's cache. Recheck them after changing a local setup."}
+          </p>
         </div>
-      )}
+        <button
+          type="button"
+          className="btn sm"
+          disabled={
+            refreshing ||
+            Boolean(checking) ||
+            !entries.length ||
+            Boolean(catalog.error) ||
+            catalog.loading
+          }
+          onClick={() => void refresh()}
+        >
+          <IconLoader size={14} className={refreshing || checking ? "spin" : ""} />
+          {refreshing
+            ? "Requesting checks…"
+            : refreshError
+              ? "Retry task checks"
+              : "Recheck task lists"}
+        </button>
+        {refreshError && (
+          <div className="callout" role="alert">
+            Could not request task-list checks. {refreshError}
+          </div>
+        )}
+      </section>
       <div className="library-controls">
         <label className="library-search">
           <IconSearch size={18} />
@@ -246,19 +297,6 @@ export function BenchCatalogView() {
             onChange={(e) => setQuery({ q: e.target.value || null })}
           />
         </label>
-        <button
-          type="button"
-          className="btn library-refresh"
-          disabled={refreshing}
-          onClick={() => void refresh()}
-          title="Refresh benchmark task listings"
-        >
-          <IconLoader
-            size={15}
-            className={refreshing || entries.some((e) => e.refreshing) ? "spin" : ""}
-          />
-          <span>Refresh</span>
-        </button>
       </div>
       <TaxonomyFacets entries={base} filters={filters} toggle={toggle} />
       {(active.length > 0 || q || ev !== "all" || setup) && (
@@ -605,6 +643,7 @@ function BenchmarkCard({
           <IconBox size={13} />
           <TaxonomyTags e={e} field="platforms" limit={2} />
         </div>
+        <TaskListingStatus e={e} />
         <div className="benchmark-card-footer">
           <div className="benchmark-task-count">
             {cov ? (
@@ -1013,6 +1052,30 @@ function CheckRow({ c, r }: { c: CalibrationCheck; r: CalibrationReport }) {
         {c.trials.length > 4 && <span className="faint"> +{c.trials.length - 4}</span>}
       </td>
     </tr>
+  );
+}
+
+export function TaskListingStatus({ e }: { e: CatalogEntry }) {
+  if (!e.listingError && !e.refreshing) return null;
+  return (
+    <div className="catalog-listing-status" role="status">
+      {e.refreshing && <p>Updating task list…</p>}
+      {e.listingError && (
+        <p>
+          <strong>Task refresh failed.</strong> {e.listingError}
+        </p>
+      )}
+      <p>
+        {e.listing ? (
+          <>
+            Showing saved tasks · last successful check{" "}
+            <time dateTime={e.listing.at}>{dateTime(e.listing.at)}</time>.
+          </>
+        ) : (
+          "No task list loaded yet."
+        )}
+      </p>
+    </div>
   );
 }
 

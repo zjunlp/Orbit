@@ -1844,6 +1844,12 @@ JSON 是辅助；"能跑 / 校准通过 / 真实 Agent 或 Policy 跑过 / 与�
   实际评测配置最近一次的主指标与 valid/total（配置版本按 §9.16 区分）。验证按 §9.10 只列事实：最近 5 次校准报告；
   与官方的对照由 adapter 在 `capabilities.parity` 写明证据，未声明显示"未验证"。另有 §9.18 的 `supported[]` 产品目录，与本地登记证据分开。
 
+目录缓存的成功数据时间与失败尝试时间分开：`listing.at` 只随成功读取更新，失败尝试仍计入十分钟重试间隔。
+Web 产品库和本地登记页显示目录加载状态、最后接收时间与独立重试；失败保留筛选、比较选择和已有记录。
+本地登记的 **Refresh local setups** 读取当前目录，**Recheck task lists** 请求 adapter 重新列任务；
+后者的请求失败、后台检查状态与单项 adapter 错误分别展示。保留的任务覆盖旁注明上次成功检查时间，
+目录读取成功不表示任务重查成功；离开页面中止前端请求并忽略迟到回复，不取消 daemon 已接受的检查。
+
 **工具与模拟用户对话轨迹**：新增 review kind `conversation`，契约 `ConversationTrajectory`（`contracts/trajectory.ts`）：
 
 - 参与者（agent / user / system / tool 环境，带显示名）；按原始用户轮次分组的事件：消息、工具调用（`callId`、调用者、名称、参数、

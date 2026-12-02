@@ -5,13 +5,19 @@ import {
   BenchCatalogView,
   CalibrationCell,
   CalibrationDetail,
+  TaskListingStatus,
 } from "../src/pages/bench/Catalog.tsx";
 import { calState } from "../src/pages/bench/common.tsx";
 
 const state = vi.hoisted(() => ({ query: "", entries: [] as CatalogEntry[] }));
 vi.mock("../src/lib/use.ts", async (original) => ({
   ...(await original<typeof import("../src/lib/use.ts")>()),
-  useAsync: () => ({ data: state.entries, error: null, reload: vi.fn() }),
+  useAsync: () => ({
+    data: { entries: state.entries, receivedAt: "2026-12-02T00:00:00Z" },
+    error: null,
+    loading: false,
+    reload: vi.fn(),
+  }),
 }));
 
 vi.mock("../src/lib/router.ts", () => ({
@@ -136,4 +142,21 @@ it("exposes a setup-only URL condition so it can be cleared even with no matchin
   expect(html).toContain("Setup: missing-local");
   expect(html).toContain("Clear all");
   state.query = "";
+});
+
+it("labels retained task data after a failed check without hiding its successful timestamp", () => {
+  const listing = { at: "2026-12-01T00:00:00Z" } as NonNullable<CatalogEntry["listing"]>;
+  const html = renderToStaticMarkup(
+    <TaskListingStatus
+      e={{ ...entry([]), listing, listingError: "Adapter unavailable", refreshing: true }}
+    />,
+  );
+  expect(html).toContain("Updating task list");
+  expect(html).toContain("Task refresh failed");
+  expect(html).toContain("Adapter unavailable");
+  expect(html).toContain("Showing saved tasks");
+  expect(html).toContain('dateTime="2026-12-01T00:00:00Z"');
+  expect(
+    renderToStaticMarkup(<TaskListingStatus e={{ ...entry([]), listingError: "Unavailable" }} />),
+  ).toContain("No task list loaded yet");
 });

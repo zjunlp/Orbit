@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-catalog-freshness.md) Preserve successful task-list timestamps and distinguish catalog reads from adapter rechecks
+
 - [20261202](20261202-bundled-benchmark-guides.md) Read installed benchmark guides in Web and CLI without starting preparation
 
 - [20261202](20261202-failure-budget-advice.md) Keep resource-failure suggestions attached to each attempt's actual budget

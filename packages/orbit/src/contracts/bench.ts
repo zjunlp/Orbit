@@ -1077,6 +1077,7 @@ export const CatalogEntry = z.object({
   /** The adapter's task listing (cached by the daemon); null until the first listing finished. */
   listing: z
     .object({
+      /** Time the retained task list succeeded; failed rechecks do not advance it. */
       at: z.string(),
       capabilities: BenchCapabilities.nullable(),
       metrics: z.array(MetricSpec),
