@@ -121,7 +121,7 @@ like external methods. Empty/reference controls stay offline; each verifier reta
 | daemon | 除 cli/mcp/client 外全部 |
 | client | contracts, lib, config |
 | cli, mcp | client, contracts, lib, config |
-| web (`packages/web/src`) | 自身文件；`@zjunlp/orbit` 只能 `import type` 自 `@zjunlp/orbit/contracts`，另可在运行时使用无依赖的 `@zjunlp/orbit/naming`（Run 显示名规则）、`@zjunlp/orbit/metrics`（bench 指标的取值、聚合与格式化）与 `@zjunlp/orbit/taxonomy`（六维词表与匹配） |
+| web (`packages/web/src`) | 自身文件；`@zjunlp/orbit` 只能 `import type` 自 `@zjunlp/orbit/contracts`，另可在运行时使用无依赖的 `@zjunlp/orbit/naming`（Run 显示名规则）、`@zjunlp/orbit/metrics`（bench 指标的取值、聚合与格式化，以及 Run 资源测量证据）与 `@zjunlp/orbit/taxonomy`（六维词表与匹配） |
 
 模块内按职责拆分，以上依赖方向不变：`contracts/index.ts` 保留统一导出，schema 分入 runs、resources、auth/notify、
 bench、adapter、cluster、records 和 folders；`RunService` 保留公共 API、调度与共享状态，远端放置/镜像、启动、服务、
@@ -433,6 +433,7 @@ oomKilled }`。`samples` 仅统计可用 CPU 差分区间；RAM/GPU 首次读数
 无效内存计数不算零读数；旧记录缺失计数时跨重启仍保留未知，不补造历史次数。运行中写库（不发变更事件），终态前再采一次并写一条 `usage` 事件；daemon 重启后接着累计（OOM 计数
 不重复）。`oomKilled` = 容器被标记 OOMKilled 且非 0 退出（reason 为 `out of memory (limit N GB)`）；`oomKills` 记容器
 内被杀的进程（Run 可能照常结束）。极短 Run 可能只留下初始化的 usage 或 OOM 证据，对象存在不代表成功采样。远端 Run 的 usage 随镜像同步。
+`contracts/metrics.ts` 的纯函数统一判定各资源是否有读数：CLI、Run/Trial 页面、用量汇总、结束事件、OOM 说明和通知卡片均不把初始化零值当作实测值；有效零读数仍显示零。主容器申请与包含服务容器的整条 Run 用量分开标注，失败证据不依赖采样成功。
 
 **可复用开发环境**（`RunSpec.warm`，`runs/warm.ts`）：一个普通本地 Docker Run 持有一个容器和原有资源租约，
 串行执行有界开发命令，避免每轮重新创建容器。`warm` 冻结空闲期限、初始命令期限与最大步骤数，Run 自身另有

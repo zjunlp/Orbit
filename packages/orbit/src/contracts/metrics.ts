@@ -1,10 +1,31 @@
-// Bench metrics (design §7): what a trial value is, how valid trials aggregate and how values are shown.
-// One implementation for the daemon, the CLI and the Web UI. No imports, so the Web bundle can use it
+// Metric values, aggregation and resource-measurement evidence shared by daemon, CLI and Web.
+// No runtime imports, so the Web bundle can use it
 // at runtime (`@zjunlp/orbit/metrics`); the zod schema `MetricSpec` in index.ts has the same shape.
 //
 // Every metric is a mean: per task over its valid seeds first, then over tasks. Standard errors are
 // clustered by task (the seeds of a task are not independent samples), and comparisons use paired
 // per-task differences, following the usual practice of model evaluation reports.
+
+import type { RunUsage } from "./runs.ts";
+
+/** Resource readings are independent; historical CPU intervals can establish a RAM observation. */
+export function resourceReadings(usage: RunUsage | null | undefined) {
+  return {
+    memory: Boolean(
+      usage &&
+        (usage.memorySamples === undefined
+          ? usage.peakMemGB > 0 || usage.samples > 0
+          : usage.memorySamples > 0),
+    ),
+    cpu: (usage?.samples ?? 0) > 0,
+    gpu: Boolean(
+      usage &&
+        (usage.gpuSamples === undefined
+          ? usage.peakGpuMemGB !== null || usage.peakGpuMemPerCardGB != null
+          : usage.gpuSamples > 0),
+    ),
+  };
+}
 
 export interface MetricDef {
   name: string;

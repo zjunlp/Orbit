@@ -15,6 +15,7 @@ import {
   type RunSpecInput,
   type Trial,
 } from "../contracts/index.ts";
+import { resourceReadings } from "../contracts/metrics.ts";
 import { UserError } from "../runs/errors.ts";
 import { tokenUsage } from "../sessions/tokens.ts";
 import { timedOut } from "./classify.ts";
@@ -95,17 +96,9 @@ const durationMinutes = (r: Run) =>
 
 const gpuServices = (r: Run) =>
   (r.spec.services ?? []).some((s) => (s.gpus ?? 0) > 0 || s.gpusOf !== undefined);
-const hasMemoryReading = (r: Run) =>
-  r.usage &&
-  (r.usage.memorySamples === undefined
-    ? r.usage.peakMemGB > 0 || r.usage.samples > 0
-    : r.usage.memorySamples > 0);
-const hasCpuReading = (r: Run) => (r.usage?.samples ?? 0) > 0;
-const hasGpuReading = (r: Run) =>
-  r.usage &&
-  (r.usage.gpuSamples === undefined
-    ? r.usage.peakGpuMemGB !== null || r.usage.peakGpuMemPerCardGB != null
-    : r.usage.gpuSamples > 0);
+const hasMemoryReading = (r: Run) => resourceReadings(r.usage).memory;
+const hasCpuReading = (r: Run) => resourceReadings(r.usage).cpu;
+const hasGpuReading = (r: Run) => resourceReadings(r.usage).gpu;
 const perCardPeak = (r: Run) => {
   if (r.usage?.peakGpuMemPerCardGB != null) return r.usage.peakGpuMemPerCardGB;
   if (r.spec.resources?.gpus === 1 && !gpuServices(r)) return r.usage?.peakGpuMemGB ?? null;

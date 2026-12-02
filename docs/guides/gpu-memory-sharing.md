@@ -88,6 +88,10 @@ before a CPU interval exists. Unknown CPU rates or unobserved peaks stay unknown
 Older servers without coverage fields display unknown counts. Historical Run peaks remain
 usable where their resource is known, without inventing missing sampling counts. Confirmed OOM
 and timeout evidence remains useful even if no resource measurement was collected.
+Run details, Trial execution summaries and `orbit show` use the same evidence rule: unmeasured
+RAM/CPU/GPU readings are unknown, while a valid zero remains zero. The main-container request
+is separate from whole-Run usage, which includes service containers. New usage events and OOM
+diagnostics also retain missing readings; previously saved event text is not rewritten.
 
 RAM reductions require at least two distinct successful Runs, with positive RAM reading counts and
 RAM peaks for every included attempt. Historical Runs without a RAM count retain the conservative

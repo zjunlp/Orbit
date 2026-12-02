@@ -30,6 +30,7 @@ import {
   dateTime,
   duration,
   fmtScore,
+  formatResourceUsage,
   isActive,
   jobPath,
   runDuration,
@@ -624,17 +625,12 @@ function PhaseCard(props: { label: string; run: Run | undefined; id: string | nu
         <span className="num muted">{duration(runDuration(run, props.now))}</span>
       </div>
       <div className="faint" style={{ fontSize: 12 }}>
-        {run.spec.resources.gpus ? `${run.spec.resources.gpus} GPU · ` : ""}
-        {run.spec.resources.cpus} CPU · {run.spec.resources.memGB} GB
-        {u && (
-          <>
-            {" "}
-            · peak {u.peakMemGB} GB RAM
-            {u.peakGpuMemGB !== null ? ` · ${u.peakGpuMemGB} GiB GPU total` : ""}
-            {u.peakGpuMemPerCardGB != null && ` · ${u.peakGpuMemPerCardGB} GiB busiest card`}
-            {u.oomKilled ? " · out of memory" : ""}
-          </>
-        )}
+        Main request: {run.spec.resources.gpus ? `${run.spec.resources.gpus} GPU · ` : ""}
+        {run.spec.resources.cpus} CPU · {run.spec.resources.memGB} GiB RAM
+        <div title="Whole Run, including service containers">
+          Run use: {formatResourceUsage(run)}
+        </div>
+        {u?.oomKilled ? "Out of memory" : ""}
         {run.reason ? ` · ${run.reason}` : ""}
       </div>
     </Link>

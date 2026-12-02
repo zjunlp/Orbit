@@ -1,7 +1,7 @@
-import { BenchCompare, Run, type RunTokens } from "@zjunlp/orbit/contracts";
+import { BenchCompare, Run, type RunTokens, RunUsage } from "@zjunlp/orbit/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import { formatTokens, formatTokenUsage } from "../src/lib/format.ts";
+import { formatResourceUsage, formatTokens, formatTokenUsage } from "../src/lib/format.ts";
 import { useAsync } from "../src/lib/use.ts";
 import { BenchComparePage } from "../src/pages/bench/Compare.tsx";
 import { Overview } from "../src/pages/run/Overview.tsx";
@@ -89,4 +89,39 @@ it("shows recorded coverage on comparisons without changing score statistics", (
   expect(formatTokenUsage(undefined)).toBe("Not recorded");
   expect(formatTokenUsage({ runs: 3, recordedRuns: 0, tokens: null })).toContain("Not recorded");
   expect(formatTokens({ ...tokens, costUsd: 0.123 })).toContain("$0.123000 reported");
+});
+
+it("keeps unmeasured resource fields unknown in Run details and retains OOM", () => {
+  const usage = RunUsage.parse({
+    samples: 0,
+    memorySamples: 0,
+    gpuSamples: 0,
+    peakMemGB: 0,
+    peakCpus: 0,
+    meanCpus: 0,
+    peakGpuMemGB: null,
+    oomKilled: true,
+  });
+  const value = { ...run, usage };
+  const html = renderToStaticMarkup(
+    <Overview
+      run={value}
+      metrics={{ data: undefined, error: null, loading: false, reload: () => {} }}
+      now={0}
+      onTab={() => {}}
+    />,
+  );
+  expect(html).toContain("RAM not measured");
+  expect(html).toContain("CPU not measured");
+  expect(html).toContain("out of memory");
+  expect(html).not.toContain("0 GiB RAM peak");
+  expect(
+    formatResourceUsage({
+      ...run,
+      usage: { ...usage, memorySamples: 1, gpuSamples: 1, peakGpuMemGB: 0 },
+    }),
+  ).toBe("0 GiB RAM peak · CPU not measured · 0 GiB GPU total peak");
+  expect(formatResourceUsage({ ...run, usage: { ...usage, memorySamples: 1, samples: 1 } })).toBe(
+    "0 GiB RAM peak · CPU 0 peak / 0 mean",
+  );
 });

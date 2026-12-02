@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-resource-display-evidence.md) Keep Run and Trial resource displays consistent with independent sampling evidence
+
 - [20261202](20261202-registration-resource-preview.md) Review resource-file defaults and inherited task overrides before registering a benchmark
 
 - [20261202](20261202-resource-sampling-coverage.md) Separate resource measurement coverage from initialized records and independent failures

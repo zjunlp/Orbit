@@ -1,4 +1,5 @@
 import type { RunTokens, TokenUsage } from "@zjunlp/orbit/contracts";
+import { resourceReadings } from "@zjunlp/orbit/metrics";
 import { runDisplayName } from "@zjunlp/orbit/naming";
 import type { Run, RunState } from "./api.ts";
 
@@ -168,4 +169,24 @@ export function formatTokenUsage(usage: TokenUsage | undefined): string {
   return usage
     ? `${formatTokens(usage.tokens, true)} · ${usage.recordedRuns}/${usage.runs} runs recorded`
     : "Not recorded";
+}
+
+export function formatResourceUsage(run: Run): string {
+  const usage = run.usage;
+  if (!usage) return "Resource use not measured";
+  const known = resourceReadings(usage);
+  const parts = [
+    known.memory ? `${usage.peakMemGB} GiB RAM peak` : "RAM not measured",
+    known.cpu ? `CPU ${usage.peakCpus} peak / ${usage.meanCpus} mean` : "CPU not measured",
+  ];
+  if (known.gpu && usage.peakGpuMemGB !== null)
+    parts.push(`${usage.peakGpuMemGB} GiB GPU total peak`);
+  if (known.gpu && usage.peakGpuMemPerCardGB != null)
+    parts.push(`${usage.peakGpuMemPerCardGB} GiB busiest card`);
+  if (
+    !known.gpu &&
+    (run.spec.resources.gpus || run.spec.services.some((service) => service.gpus || service.gpusOf))
+  )
+    parts.push("GPU memory not measured");
+  return parts.join(" · ");
 }

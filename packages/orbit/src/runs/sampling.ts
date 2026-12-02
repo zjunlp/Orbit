@@ -1,4 +1,5 @@
 import { isTerminal, type Run } from "../contracts/index.ts";
+import { resourceReadings } from "../contracts/metrics.ts";
 import * as docker from "../executor/docker.ts";
 import type { RunContext } from "./context.ts";
 import { cgroupOf, type Targets, UsageSampler } from "./usage.ts";
@@ -48,13 +49,16 @@ export async function stopUsage(ctx: Context, run: Run, oomKilled: boolean): Pro
   run.usage = { ...usage, oomKilled };
   if (oomKilled) run.usage.oomKills = Math.max(1, run.usage.oomKills);
   const u = run.usage;
+  const known = resourceReadings(u);
   ctx.store.addEvent(
     run.id,
     "usage",
-    `peak total memory ${u.peakMemGB} GiB; main request ${run.spec.resources.memGB} GiB` +
-      `, total CPU peak ${u.peakCpus} / mean ${u.meanCpus}; main request ${run.spec.resources.cpus}` +
-      (u.peakGpuMemGB !== null ? `, GPU total peak ${u.peakGpuMemGB} GiB` : "") +
-      (u.peakGpuMemPerCardGB != null ? `, busiest-card peak ${u.peakGpuMemPerCardGB} GiB` : "") +
+    `peak total memory ${known.memory ? u.peakMemGB : "unknown"} GiB; main request ${run.spec.resources.memGB} GiB` +
+      `, total CPU peak ${known.cpu ? u.peakCpus : "unknown"} / mean ${known.cpu ? u.meanCpus : "unknown"}; main request ${run.spec.resources.cpus}` +
+      (known.gpu && u.peakGpuMemGB !== null ? `, GPU total peak ${u.peakGpuMemGB} GiB` : "") +
+      (known.gpu && u.peakGpuMemPerCardGB != null
+        ? `, busiest-card peak ${u.peakGpuMemPerCardGB} GiB`
+        : "") +
       (u.oomKills ? `, ${u.oomKills} process(es) killed for memory` : ""),
   );
 }
