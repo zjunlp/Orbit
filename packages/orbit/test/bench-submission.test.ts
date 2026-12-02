@@ -794,3 +794,114 @@ it("sends reviewed scenario versions and retry IDs through the CLI without silen
   expect(renderStatus()).toContain(`Version: ${f.created.digest}`);
   expect(f.store.listJobs()).toHaveLength(1);
 });
+
+it("calibration request retries return one retained Job with normalized defaults", async () => {
+  const f = await fixture();
+  const requestId = randomUUID();
+  const input = { benchmark: "fixture", requestId, sample: 1 };
+  const job = await f.client.benchCalibrate(input);
+  expect(
+    (
+      await f.client.benchCalibrate({
+        ...input,
+        requestId: requestId.toUpperCase(),
+        tasks: [],
+        seeds: 2,
+        oracle: true,
+        rescore: true,
+      })
+    ).id,
+  ).toBe(job.id);
+  expect((await f.client.benchSubmission(requestId)).job?.id).toBe(job.id);
+  expect(job.submission?.requestId).toBe(requestId);
+  expect(job.spec).not.toHaveProperty("requestId");
+  expect(f.store.listJobs()).toHaveLength(1);
+  expect(f.store.trials(job.id)).toHaveLength(4);
+  expect(f.store.listRuns()).toHaveLength(0);
+  await expect(f.client.benchCalibrate({ ...input, seeds: 3 })).rejects.toThrow(
+    "different evaluation request",
+  );
+});
+
+it("joins calibration preparation before task enumeration and rejects a concurrent changed body", async () => {
+  const f = await fixture();
+  const input = { benchmark: "fixture", requestId: randomUUID(), sample: 1 };
+  writeFileSync(f.hold, "hold");
+  const first = f.client.benchCalibrate(input);
+  await expect.poll(() => existsSync(f.calls)).toBe(true);
+  const duplicates = Array.from({ length: 3 }, () => f.client.benchCalibrate(input));
+  await expect(f.client.benchCalibrate({ ...input, oracle: false })).rejects.toThrow(
+    "different evaluation request",
+  );
+  expect(readFileSync(f.calls, "utf8").trim().split("\n")).toEqual(["tasks"]);
+  rmSync(f.hold);
+  const jobs = await Promise.all([first, ...duplicates]);
+  expect(new Set(jobs.map((job) => job.id)).size).toBe(1);
+  expect(f.store.listJobs()).toHaveLength(1);
+  expect(readFileSync(f.calls, "utf8").trim().split("\n")).toEqual(["tasks", "tasks"]);
+});
+
+it("recovers a lost calibration response after restart without re-reading changed registration", async () => {
+  const f = await fixture();
+  const input = { benchmark: "fixture", requestId: randomUUID(), sample: 1, rescore: false };
+  f.withholdResponse("/bench/calibrations");
+  const abort = new AbortController();
+  const lost = fetch(`${f.url}/api/v1/bench/calibrations`, {
+    method: "POST",
+    headers: { authorization: "Bearer fixture-token", "content-type": "application/json" },
+    body: JSON.stringify(input),
+    signal: abort.signal,
+  }).catch((error: unknown) => error);
+  await f.committed.promise;
+  const accepted = f.store.listJobs()[0];
+  expect(accepted).toBeDefined();
+  abort.abort();
+  expect(await lost).toBeInstanceOf(Error);
+  f.release.resolve();
+  await f.stop();
+  f.registry.remove("fixture");
+  const restarted = await f.boot();
+  expect((await restarted.client.benchCalibrate(input)).id).toBe(accepted?.id);
+  expect((await restarted.client.benchSubmission(input.requestId)).job?.id).toBe(accepted?.id);
+  expect(restarted.store.listJobs()).toHaveLength(1);
+  expect(restarted.store.listRuns()).toHaveLength(0);
+});
+
+it("does not reserve rejected calibration requests and preserves independent legacy submissions", async () => {
+  const f = await fixture();
+  const registered = f.registry.get("fixture");
+  expect(registered).toBeDefined();
+  const input = { benchmark: "fixture", requestId: randomUUID(), sample: 1 };
+  f.registry.remove("fixture");
+  await expect(f.client.benchCalibrate(input)).rejects.toThrow();
+  expect((await f.client.benchSubmission(input.requestId)).job).toBeNull();
+  if (!registered) throw new Error("Missing fixture registration");
+  f.registry.put(registered);
+  await f.client.benchCalibrate(input);
+  const first = await f.client.benchCalibrate({ benchmark: "fixture", sample: 1 });
+  const second = await f.client.benchCalibrate({ benchmark: "fixture", sample: 1 });
+  expect(second.id).not.toBe(first.id);
+  expect(f.store.listJobs()).toHaveLength(3);
+});
+
+it("rejects changed calibration settings between preparation and Job admission", async () => {
+  const f = await fixture();
+  const submit = f.bench.submitPrepared.bind(f.bench);
+  vi.spyOn(f.bench, "submitPrepared").mockImplementation((identity, prepare, options) =>
+    submit(
+      identity,
+      async () => {
+        const prepared = await prepare();
+        const registered = f.registry.get("fixture");
+        if (!registered) throw new Error("Missing fixture registration");
+        f.registry.put({ ...registered, config: { changed: "during admission" } });
+        return prepared;
+      },
+      options,
+    ),
+  );
+  await expect(
+    f.client.benchCalibrate({ benchmark: "fixture", requestId: randomUUID(), sample: 1 }),
+  ).rejects.toThrow("environment changed since review");
+  expect(f.store.listJobs()).toHaveLength(0);
+});

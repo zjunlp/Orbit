@@ -1864,7 +1864,12 @@ JSON 是辅助；"能跑 / 校准通过 / 真实 Agent 或 Policy 跑过 / 与�
 - `BenchJobSpec.calibration`（可选）：提交时固定 `noOracle` 任务、是否重评。带它的作业就是校准作业；不靠作业名猜测。
 - `POST /api/v1/bench/calibrations`：daemon 抽样、建作业；作业结束后若需重评，daemon 自动发起一次（重评前的分数留在 trial
   `history`），全部结束后由 `GET /bench/jobs/:id` 的 `calibration` 字段给出报告（`running` / `rescoring` / `done` + 检查列表）。
-  报告按需从 trial 计算，不另建账本。`orbit bench calibrate` 改为调用这个 API，输出不变。
+  报告按需从 trial 计算，不另建账本。`orbit bench calibrate` 调用这个 API，报告 stdout 保持原格式。
+- 校准请求可带 `requestId`，复用 §7 的提交身份、在途 promise 和精确查询；摘要绑定校准操作名及 schema 补全默认值后的原始参数，
+  在异步任务抽样前建立身份。已接受请求先返回保留 Job，不重新读取登记或 Policy；新请求的抽样配置与准入间用已有 benchmark 摘要防止变化。
+  Web **Local setups → Calibrate** 复用原始提交草稿与恢复组件；刷新只查询，同 ID 重试保留原控制参数/冻结 episode，
+  已知结果消失或结果身份不符不重提。CLI 默认生成 ID（进度 stderr / 提交错误均可找回），`--request-id` 明确重用；
+  丢失响应后的重复请求不会启动另一组 trials，删除或归并移除 Job 后保证仍结束。
 - `GET /api/v1/bench/catalog` 的 `entries[]`：每个已登记 benchmark 一行——登记信息、任务列表摘要（六维分类、supported/listed、按 suite
   的覆盖与原因；daemon 内存缓存、后台刷新，列表失败保留错误和上次成功时间）、最近 5 次校准（离散记录，不画连续健康条）、
   实际评测配置最近一次的主指标与 valid/total（配置版本按 §9.16 区分）。验证按 §9.10 只列事实：最近 5 次校准报告；

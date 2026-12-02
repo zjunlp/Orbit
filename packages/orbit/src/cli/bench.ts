@@ -605,6 +605,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     )
     .option("--timeout <min>", "solve timeout per trial in minutes", numericOption("float"))
     .option("--wait <min>", "give up waiting after this many minutes", numericOption("float"), 240)
+    .option("--request-id <uuid>", "reuse the same calibration inputs after an uncertain response")
     .option("--json", "print JSON")
     .action(
       async (
@@ -619,6 +620,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           timeout?: number;
           wait: number;
           json?: boolean;
+          requestId?: string;
           policy?: string;
           samplePlan?: string;
           budget?: number;
@@ -637,6 +639,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
               "policy checks use the frozen sample plan; --task, --suite, --sample, --seeds and --no-oracle do not apply",
             );
           const r = await calibrate(await client(), name, {
+            ...(o.requestId !== undefined ? { requestId: o.requestId } : {}),
             policyRef: o.policy,
             samplePlan: SamplePlan.parse(JSON.parse(readFileSync(resolve(o.samplePlan), "utf8"))),
             ...(o.budget === undefined ? {} : { budgetMin: o.budget }),
@@ -650,6 +653,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           return;
         }
         const r = await calibrate(await client(), name, {
+          ...(o.requestId !== undefined ? { requestId: o.requestId } : {}),
           ...(o.task ? { tasks: o.task } : {}),
           sample: o.sample,
           ...(o.suite ? { suite: o.suite } : {}),

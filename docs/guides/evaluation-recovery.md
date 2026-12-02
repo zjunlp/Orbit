@@ -47,3 +47,24 @@ it does not run admission again or create new trials.
 The identity is stored on the existing Job. Explicit deletion, or consolidation that removes that
 Job, ends this guarantee. Requests without an ID retain the ordinary behavior of creating separate
 Jobs. This feature does not automatically resume, rerun or repair failed trials.
+
+## Benchmark calibration
+
+**Benchmarks → Local setups → Calibrate** uses the same saved-request recovery controls.
+Refreshing an interrupted calibration looks up its request; **Retry same request** sends the
+original control settings or policy sample plan. A successful submission opens its evaluation.
+The stored body is optional browser state: if unavailable after refresh, use lookup rather than
+reconstructing the request from the current form.
+
+```bash
+orbit bench calibrate BENCHMARK --sample 1 --request-id REQUEST_UUID
+orbit bench submission REQUEST_UUID --json
+```
+
+The calibration CLI generates a UUID when `--request-id` is omitted and includes it in progress
+messages and submission errors. Keep the original flags and policy sample-plan contents when
+retrying. `POST /bench/calibrations` accepts the same optional field for ordinary and policy checks.
+Unlike raw evaluation submissions, calibration defaults are normalized before computing identity,
+so omitted defaults and their explicit equivalents match. Different control settings conflict.
+An accepted request returns the retained Job and its chosen tasks even after the registration changes.
+This does not repeat finished controls or rescore; an intentional new calibration uses a new ID.

@@ -910,3 +910,34 @@ it("does not launch a model after adapter planning returns past the deadline", a
   expect(f.submit).not.toHaveBeenCalled();
   expect(f.bench.job(job.id).calibration?.calibrated).toBe(false);
 });
+
+it("reuses policy calibration request IDs before resolving a changed policy setup", async () => {
+  const f = fixture();
+  const requestId = "00000000-0000-4000-8000-000000000069";
+  const input = { ...f.request, requestId };
+  const [first, again] = await Promise.all([f.bench.calibrate(input), f.bench.calibrate(input)]);
+  expect(again.id).toBe(first.id);
+  expect(first.submission?.requestId).toBe(requestId);
+  await expect(f.bench.calibrate({ ...input, budgetMin: 2 })).rejects.toThrow(
+    "different evaluation request",
+  );
+});
+
+it("keeps generated CLI recovery IDs in errors and rejects empty explicit IDs", async () => {
+  const benchCalibrate = vi.fn().mockRejectedValue(new Error("Explicit lost response"));
+  const client = { benchCalibrate } as unknown as OrbitClient;
+  const progress = vi.fn();
+  await expect(calibrate(client, "fixture", { waitMin: 1, progress })).rejects.toThrow(
+    /Calibration request [0-9a-f-]{36}.*orbit bench submission/s,
+  );
+  const requestId = benchCalibrate.mock.calls[0]?.[0].requestId;
+  expect(progress).toHaveBeenCalledWith(`Calibration request ${requestId}`);
+  const command = new Command();
+  registerBench(command, async () => client, vi.fn());
+  await expect(
+    command.parseAsync(["bench", "calibrate", "fixture", "--request-id", "", "--json"], {
+      from: "user",
+    }),
+  ).rejects.toThrow();
+  expect(benchCalibrate).toHaveBeenCalledTimes(1);
+});

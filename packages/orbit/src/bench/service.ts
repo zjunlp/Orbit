@@ -390,7 +390,7 @@ export class BenchService {
   /** Domain requests bind their identity before resolving mutable registration or source inputs. */
   async submitPrepared(
     identity: BenchSubmissionIdentity,
-    prepare: () => BenchJobSubmissionInput,
+    prepare: () => BenchJobSubmissionInput | Promise<BenchJobSubmissionInput>,
     opts: { folder?: string } = {},
   ): Promise<BenchJob> {
     const submission = BenchSubmissionIdentity.parse(identity);
@@ -405,8 +405,8 @@ export class BenchService {
         );
       return pending.promise;
     }
-    const promise = Promise.resolve().then(() =>
-      this.createSubmission(prepare(), opts, submission),
+    const promise = Promise.resolve().then(async () =>
+      this.createSubmission(await prepare(), opts, submission),
     );
     this.submissions.set(requestId, { digest: submission.payloadDigest, promise });
     try {
@@ -784,9 +784,21 @@ export class BenchService {
       );
       throw new UserError(issues.map((issue) => issue.message).join("; "));
     }
-    const r = parsed.data;
+    const { requestId, ...request } = parsed.data;
+    if (requestId)
+      return this.submitPrepared(
+        {
+          requestId,
+          payloadDigest: contentDigest({ operation: "benchmark-calibration", request }),
+        },
+        () => this.prepareCalibration(request),
+      );
+    return this.submit(await this.prepareCalibration(request));
+  }
+
+  private async prepareCalibration(r: CalibrationRequest): Promise<BenchJobSubmissionInput> {
     if ("policyRef" in r)
-      return this.submit({
+      return {
         name: `policy check ${r.benchmark} / ${r.policyRef}`,
         benchmark: r.benchmark,
         methods: [{ name: "policy", agent: "policy", policyRef: r.policyRef }],
@@ -794,7 +806,7 @@ export class BenchService {
         batchSize: r.samplePlan.items.length,
         calibration: { mode: "policy", budgetMin: r.budgetMin, rescore: r.rescore },
         timeoutMin: Math.min(r.timeoutMin ?? r.budgetMin, r.budgetMin),
-      });
+      };
     const b = this.benchmark(r.benchmark);
     const listing = this.listing(b);
     const info = await this.infoOf(b);
@@ -811,7 +823,12 @@ export class BenchService {
     const noOracle = info.tasks
       .filter((t) => tasks.includes(t.id) && t.tags.oracle && t.tags.oracle !== "full")
       .map((t) => t.id);
-    return this.submit({
+    const taskIds = info.tasks.map((task) => task.id);
+    const overrides = b.resources
+      ? resolveResources(loadResources(b.resources), taskIds, taskIds)
+      : null;
+    return {
+      expectedBenchmarkDigest: benchmarkReviewDigest(b, overrides),
       name: `calibrate ${r.benchmark}`,
       benchmark: r.benchmark,
       tasks,
@@ -819,7 +836,7 @@ export class BenchService {
       seeds: r.seeds,
       calibration: { noOracle, rescore: r.rescore },
       ...(r.timeoutMin ? { timeoutMin: r.timeoutMin } : {}),
-    });
+    };
   }
 
   /** Product support plus local registrations and their separate execution evidence. */

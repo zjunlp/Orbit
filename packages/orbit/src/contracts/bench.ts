@@ -392,8 +392,11 @@ export const JobCalibration = z
   });
 export type JobCalibration = z.infer<typeof JobCalibration>;
 
+export const BenchSubmissionRequestId = z.uuid().transform((value) => value.toLowerCase());
+
 /** `POST /bench/calibrations`: sample tasks (or take the given ones) and calibrate them. */
 const BenchmarkCalibrationRequest = z.strictObject({
+  requestId: BenchSubmissionRequestId.optional(),
   benchmark: ProfileName,
   tasks: z.array(z.string()).default([]),
   sample: z.number().int().min(1).max(100).default(3),
@@ -406,6 +409,7 @@ const BenchmarkCalibrationRequest = z.strictObject({
 export const CalibrationRequest = z.union([
   BenchmarkCalibrationRequest,
   z.strictObject({
+    requestId: BenchSubmissionRequestId.optional(),
     benchmark: ProfileName,
     policyRef: ProfileName,
     samplePlan: SamplePlan.refine((p) => p.items.length >= 2 && p.items.length <= 5, {
@@ -416,6 +420,7 @@ export const CalibrationRequest = z.union([
     timeoutMin: z.number().positive().optional(),
   }),
 ]);
+export type CalibrationRequest = z.infer<typeof CalibrationRequest>;
 export type CalibrationRequestInput = z.input<typeof CalibrationRequest>;
 
 export const CheckResult = z.enum(["passed", "failed", "not_run"]);
@@ -508,7 +513,6 @@ export const BenchJobSpec = z
   );
 export type BenchJobSpec = z.infer<typeof BenchJobSpec>;
 export type BenchJobSpecInput = z.input<typeof BenchJobSpec>;
-export const BenchSubmissionRequestId = z.uuid().transform((value) => value.toLowerCase());
 export const BenchSubmissionIdentity = z.strictObject({
   requestId: BenchSubmissionRequestId,
   payloadDigest: ContentDigest,

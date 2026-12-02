@@ -110,6 +110,9 @@ orbit bench coverage my-bench
 orbit bench calibrate my-bench --sample 1
 ```
 
+Web **Local setups → Calibrate** 与 CLI 都支持[请求恢复](evaluation-recovery.md)。连接中断后先按请求 ID 查结果；
+重试发送原参数并复用已接收的 Job。CLI 可用 `--request-id` 保留同一身份，未指定时自动生成。
+
 模板校准只证明教学示例的执行、独立验收、重复、清理和 rescore 接线，不能作为真实
 benchmark 验证。真实接入须用官方任务检查 empty/oracle 或适合该协议的对照，
 检查私有答案未进入 solve 输入、资源边界和失败诊断，并与官方评分核对。

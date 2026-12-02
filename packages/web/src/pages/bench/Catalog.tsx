@@ -1,3 +1,4 @@
+import type { CalibrationRequestInput } from "@zjunlp/orbit/contracts";
 import { fmtCi, fmtMetric, primaryMetric, resolveMetrics } from "@zjunlp/orbit/metrics";
 import { TAXONOMY_FIELDS, TAXONOMY_GROUPS, type TaxonomyField } from "@zjunlp/orbit/taxonomy";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -21,7 +22,7 @@ import {
   IconX,
 } from "../../components/icons.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
-import { Link, Loading, toast } from "../../components/ui.tsx";
+import { Link, Loading } from "../../components/ui.tsx";
 import {
   api,
   type CalibrationCheck,
@@ -43,6 +44,9 @@ import {
 } from "../../lib/taxonomy.ts";
 import { useAsync } from "../../lib/use.ts";
 import { calState } from "./common.tsx";
+import { SubmissionRecovery, useSubmissionFlow } from "./SubmissionRecovery.tsx";
+import { submissionQuery } from "./submission-draft.ts";
+import "./launch.css";
 import { TaxonomyEditor } from "./TaxonomyEditor.tsx";
 import { TaxonomyFacets } from "./TaxonomyFacets.tsx";
 import "./catalog.css";
@@ -105,6 +109,8 @@ const EVIDENCE = [
 
 export function BenchCatalogView() {
   const loc = useLocation();
+  const submission = submissionQuery(loc.query);
+  const flow = useSubmissionFlow();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -215,6 +221,26 @@ export function BenchCatalogView() {
       }
     }
   };
+
+  if (submission.error)
+    return (
+      <div className="callout" role="alert">
+        {submission.error} <Link href="/benchmarks?mode=local">Back to local setups</Link>
+      </div>
+    );
+  if (submission.requestId)
+    return (
+      <>
+        <h1>Calibration request</h1>
+        <SubmissionRecovery
+          key={submission.requestId}
+          requestId={submission.requestId}
+          knownJobId={submission.jobId}
+          progress={flow.progress}
+          onRetry={flow.retry}
+        />
+      </>
+    );
 
   if (!catalog.data)
     return (
@@ -429,6 +455,7 @@ export function BenchCatalogView() {
                   })
                 }
                 reload={catalog.reload}
+                onCalibrate={flow.beginCalibration}
               />
             ));
           })}
@@ -564,6 +591,7 @@ function BenchmarkCard({
   filtered,
   toggle,
   reload,
+  onCalibrate,
 }: {
   e: CatalogEntry;
   registrations: number;
@@ -571,6 +599,7 @@ function BenchmarkCard({
   filtered: boolean;
   toggle: () => void;
   reload: () => void;
+  onCalibrate: (request: CalibrationRequestInput) => void;
 }) {
   const [calibrating, setCalibrating] = useState(false);
   const [labeling, setLabeling] = useState(false);
@@ -730,14 +759,7 @@ function BenchmarkCard({
         />
       )}
       {calibrating && !lacksPolicyBatch(e) && (
-        <CalibrateDialog
-          e={e}
-          onClose={() => setCalibrating(false)}
-          onStarted={() => {
-            setCalibrating(false);
-            reload();
-          }}
-        />
+        <CalibrateDialog e={e} onClose={() => setCalibrating(false)} onStart={onCalibrate} />
       )}
     </article>
   );
@@ -1281,11 +1303,11 @@ function ConditionsDetail({ e }: { e: CatalogEntry }) {
 function CalibrateDialog({
   e,
   onClose,
-  onStarted,
+  onStart,
 }: {
   e: CatalogEntry;
   onClose: () => void;
-  onStarted: () => void;
+  onStart: (request: CalibrationRequestInput) => void;
 }) {
   const caps = e.listing?.capabilities;
   const policyMode = policyOnly(e);
@@ -1303,11 +1325,12 @@ function CalibrateDialog({
   const [plan, setPlan] = useState("");
   const [budget, setBudget] = useState(20);
   const suites = e.listing?.coverage.suites.filter((s) => s.supported > 0) ?? [];
-  const start = async () => {
+  const start = () => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      const job = await api.benchCalibrate(
+      onStart(
         policyMode
           ? {
               benchmark: e.benchmark.name,
@@ -1325,8 +1348,6 @@ function CalibrateDialog({
               ...(suite ? { suite } : {}),
             },
       );
-      toast([`Calibration started: ${job.id}`, ...(job.policyWarnings ?? [])].join(" · "));
-      onStarted();
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);

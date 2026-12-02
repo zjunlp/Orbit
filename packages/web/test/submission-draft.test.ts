@@ -1,7 +1,9 @@
 import type { BenchJobSubmissionInput } from "@zjunlp/orbit/contracts";
 import { expect, it } from "vitest";
 import {
+  freezeCalibrationSubmission,
   freezeSubmission,
+  frozenCalibrationSubmission,
   frozenSubmission,
   persistSubmission,
   restoreSubmission,
@@ -125,4 +127,42 @@ it.each([
 
 it("leaves ordinary setup URLs untouched", () => {
   expect(submissionQuery(new URLSearchParams("benchmark=fixture"))).toEqual({});
+});
+
+it("retains original calibration inputs using the existing submission store", () => {
+  const request = {
+    benchmark: "fixture",
+    tasks: ["original"],
+    sample: 2,
+    seeds: 3,
+    oracle: false,
+    rescore: true,
+  };
+  const draft = freezeCalibrationSubmission(id, request, "/benchmarks?mode=local&open=fixture");
+  request.tasks[0] = "changed";
+  const memory = storage();
+  expect(persistSubmission(draft, memory)).toBe(true);
+  const restored = restoreSubmission(id, memory);
+  expect(restored).toEqual(draft);
+  expect(restored && frozenCalibrationSubmission(restored)).toEqual({
+    ...request,
+    tasks: ["original"],
+    requestId: id,
+  });
+  expect(frozenSubmission(draft)).toBeUndefined();
+  const malformed = {
+    ...draft,
+    snapshot: JSON.stringify({ calibration: { benchmark: "fixture", requestId: other } }),
+  };
+  expect(frozenCalibrationSubmission(malformed)).toBeUndefined();
+  const ambiguous = {
+    ...draft,
+    snapshot: JSON.stringify({
+      spec: { ...body(), requestId: id },
+      folder: "",
+      calibration: { ...request, requestId: id },
+    }),
+  };
+  expect(frozenCalibrationSubmission(ambiguous)).toBeUndefined();
+  expect(frozenSubmission(ambiguous)).toBeUndefined();
 });
