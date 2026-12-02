@@ -32,7 +32,13 @@ export async function harnessgradChecks(
   args: string[],
   runner: string,
   requestedPython?: string,
-): Promise<{ python: string; checks: DoctorCheck[]; help?: string }> {
+  description = "native config/preset/scenario validated",
+): Promise<{
+  python: string;
+  checks: DoctorCheck[];
+  help?: string;
+  details?: Record<string, unknown>;
+}> {
   let python = requestedPython ?? "python3";
   const checks: DoctorCheck[] = [];
   const add = (name: string, ok: boolean, detail: string) =>
@@ -108,12 +114,14 @@ export async function harnessgradChecks(
     try {
       const details = z
         .object({ jobs: z.number().int().positive() })
+        .catchall(z.unknown())
         .parse(JSON.parse(result.stdout));
       add(
         "arguments",
         true,
-        `native config/preset/scenario validated; ${details.jobs} task slot(s); runtime readiness is checked inside the Run`,
+        `${description}; ${details.jobs} task slot(s); runtime readiness is checked inside the Run`,
       );
+      return { python, checks, details };
     } catch {
       add(
         "arguments",

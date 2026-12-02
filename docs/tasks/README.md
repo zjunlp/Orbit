@@ -7,6 +7,10 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-final-local-integration.md) Integrate resource, benchmark and Web reliability with native HarnessGrad task execution
+
+- [20261202](20261202-harnessgrad-tasks.md) Launch native HarnessGrad tasks independently while the caller owns RSI rounds
+
 - [20261202](20261202-catalog-method-counts.md) Deduplicate benchmark configuration Job counts across identical aliases
 
 - [20261202](20261202-sample-plan-import.md) Make frozen sample-plan removal, replacement and file-read recovery explicit in Web

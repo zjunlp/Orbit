@@ -1,5 +1,9 @@
 # Run HarnessGrad experiments with Orbit
 
+For a HarnessGrad-owned RSI controller that delegates individual solve tasks to Orbit, use
+the [per-task executor](harnessgrad-tasks.md). The command below submits a whole experiment
+as one Run and remains available for that separate use case.
+
 `orbit harnessgrad` submits one native [HarnessGrad](https://github.com/zjunlp/HarnessGrad)
 experiment as one Orbit Run. HarnessGrad owns the RSI loop, candidate versions, sandboxed
 method/harness execution and scoring. Orbit owns admission, the source snapshot, execution
@@ -176,7 +180,10 @@ HTTP clients can use the existing authenticated API directly (prefix `/api/v1`):
 | `GET /runs/:id/files/<encoded-relative-path>` | Original artifact bytes |
 
 Authenticate with the daemon's bearer token using the existing client connection mechanism.
-Submissions are not idempotent: after a transport failure, inspect Runs before retrying a POST.
+Bare RunSpec submissions are not idempotent. For recoverable submission, use
+`POST /runs` with `{ "requestId": "<uuid>", "spec": <RunSpec> }` or
+`orbit submit run.json --request-id UUID`. Recover with `orbit submission UUID --json`;
+reuse an identity only with identical inputs while its original Run is retained.
 
 ## Bounded development control
 

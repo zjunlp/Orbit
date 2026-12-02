@@ -11,6 +11,7 @@ export * from "./curriculum.ts";
 export * from "./embodied.ts";
 export * from "./folders.ts";
 export * from "./gate.ts";
+export * from "./harnessgrad.ts";
 export * from "./hub.ts";
 export {
   autoRunName,
