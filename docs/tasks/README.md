@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-method-history-usage.md) Preserve configuration/Agent history and count each Job once per Agent or external entrypoint
+
 - [20261202](20261202-lineage-parent-history.md) Resolve retained RSI parent revisions beyond the recent-job list
 
 - [20261202](20261202-catalog-selection.md) Navigate and recover selected local setups across filters, matrix views and failed reads

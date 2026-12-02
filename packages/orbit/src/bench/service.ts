@@ -882,7 +882,7 @@ export class BenchService {
     };
     return agentCatalog(
       infos,
-      this.jobs(10_000).jobs,
+      this.withSummaries(this.deps.store.methodJobs()),
       this.deps.auth?.list() ?? [],
       authTests(runs, passed),
       (job, agent) => {
@@ -926,7 +926,7 @@ export class BenchService {
   methods(metric?: string): MethodList {
     return {
       methods: methodLines(
-        this.jobs(10_000).jobs,
+        this.withSummaries(this.deps.store.methodJobs()),
         (id) => this.deps.store.trials(id),
         (id) => this.deps.store.reports(id),
         metric,

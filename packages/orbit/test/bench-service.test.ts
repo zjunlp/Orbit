@@ -1434,6 +1434,62 @@ process.stdin.on("end", () => {
   expect(entry?.calibrations[0]?.job).toBe(job.id);
 });
 
+it("keeps configuration and Agent evidence beyond newer control jobs", async () => {
+  const f = fixture();
+  vi.spyOn(AgentRegistry.prototype, "info").mockImplementation(async (definition) => ({
+    definition,
+    available: true,
+    detail: "explicit test fixture",
+    version: "fixture-cli",
+  }));
+  const saved = BenchJob.parse({
+    ...f.job,
+    id: "older-configurations",
+    state: "done",
+    endedAt: at,
+    spec: {
+      ...f.job.spec,
+      methods: [
+        { name: "solver", agent: "codex", auth: "fixture" },
+        { name: "scripted", agent: "external", entrypoint: "fixture:run" },
+      ],
+    },
+  });
+  f.store.putJob(saved);
+  for (const method of saved.spec.methods)
+    f.store.putTrial(
+      Trial.parse({
+        ...f.trial,
+        id: `${saved.id}.${method.name}`,
+        jobId: saved.id,
+        method: method.name,
+        state: "done",
+        endedAt: at,
+        outcome: {
+          execution: "succeeded",
+          evaluation: "valid",
+          score: 1,
+          maxScore: 1,
+          cleanup: "done",
+          issues: [],
+        },
+      }),
+    );
+  addNewerUnrelatedJobs(f, 10_001);
+  const methods = f.bench.methods().methods;
+  expect(methods.map((method) => method.name).sort()).toEqual(["scripted", "solver"]);
+  expect(methods.every((method) => method.revisions[0]?.results[0]?.job === saved.id)).toBe(true);
+  const catalog = await f.bench.agentCatalog();
+  expect(catalog.agents.find((agent) => agent.definition.name === "codex")).toMatchObject({
+    usage: { jobs: 1, trials: 1, valid: 1, benchmarks: ["fixture"] },
+    evidence: { kind: "trial", ref: `${saved.id}.solver`, job: saved.id },
+  });
+  expect(catalog.external).toEqual([
+    { entrypoint: "fixture:run", benchmarks: ["fixture"], jobs: 1, lastAt: at },
+  ]);
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
 function addNewerUnrelatedJobs(f: ReturnType<typeof fixture>, count: number) {
   const createdAt = new Date(Date.now() + 60_000).toISOString();
   f.store.tx(() => {

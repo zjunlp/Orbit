@@ -78,6 +78,7 @@ function usageByAgent(jobs: JobWithSummary[]): Map<string, Usage> {
   const out = new Map<string, Usage>();
   for (const j of jobs) {
     if (j.spec.calibration) continue;
+    const counted = new Set<string>();
     for (const m of j.spec.methods) {
       if (!isCliMethod(m)) continue;
       const s = j.summary.find((x) => x.method === m.name);
@@ -90,7 +91,10 @@ function usageByAgent(jobs: JobWithSummary[]): Map<string, Usage> {
         evidenceJob: null,
         evidenced: new Set<Cap>(),
       };
-      u.jobs++;
+      if (!counted.has(m.agent)) {
+        u.jobs++;
+        counted.add(m.agent);
+      }
       u.trials += s?.trials ?? 0;
       u.valid += s?.valid ?? 0;
       u.benchmarks.add(j.spec.benchmark);
@@ -177,9 +181,12 @@ export function agentCatalog(
     };
   });
   const ext = new Map<string, ExternalMethodEntry>();
-  for (const j of jobs)
+  for (const j of jobs) {
+    if (j.spec.calibration) continue;
+    const counted = new Set<string>();
     for (const m of j.spec.methods) {
-      if (m.agent !== "external" || !m.entrypoint) continue;
+      if (m.agent !== "external" || !m.entrypoint || counted.has(m.entrypoint)) continue;
+      counted.add(m.entrypoint);
       const e = ext.get(m.entrypoint) ?? {
         entrypoint: m.entrypoint,
         benchmarks: [],
@@ -191,6 +198,7 @@ export function agentCatalog(
       if (j.createdAt > e.lastAt) e.lastAt = j.createdAt;
       ext.set(m.entrypoint, e);
     }
+  }
   return { agents, external: [...ext.values()].sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1)) };
 }
 

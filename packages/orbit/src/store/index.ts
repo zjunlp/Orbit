@@ -598,6 +598,20 @@ export class Store {
     return rows.map((r) => BenchJob.parse(JSON.parse(r.doc)));
   }
 
+  /** Candidate method history; builders still distinguish CLI, policy and external evidence. */
+  methodJobs(): BenchJob[] {
+    const rows = this.db
+      .prepare(
+        `SELECT b.doc FROM bench_jobs b
+         WHERE json_type(b.doc, '$.spec.calibration') IS NULL
+           AND EXISTS (SELECT 1 FROM json_each(b.doc, '$.spec.methods') m
+             WHERE json_extract(m.value, '$.agent') NOT IN ('empty', 'oracle'))
+         ORDER BY b.created_at DESC, b.id DESC`,
+      )
+      .all() as { doc: string }[];
+    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
+  }
+
   /** Full retained history for the named registrations, excluding unrelated benchmarks. */
   benchmarkJobs(names: string[]): BenchJob[] {
     if (!names.length) return [];
