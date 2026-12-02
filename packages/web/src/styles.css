@@ -2718,6 +2718,10 @@ a.card.phase:hover {
   }
 }
 
+.resource-node-missing {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .resource-node-picker {
   display: flex;
   align-items: center;

@@ -334,6 +334,62 @@ try {
   assert.equal(await page.locator(".gpu").count(), 0);
   failLedger = false;
   await page.getByRole("button", { name: "Retry resources", exact: true }).click();
+  await page.getByLabel("Node", { exact: true }).selectOption("worker-shared");
+  await page.getByRole("heading", { name: "Resources · worker-shared", exact: true }).waitFor();
+  const removedIndex = nodes.findIndex((node) => node.name === "worker-shared");
+  const removed = nodes.splice(removedIndex, 1)[0];
+  assert(removed);
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  await page.getByRole("heading", { name: "No report for worker-shared", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("node"), "worker-shared");
+  assert.equal(await page.locator(".gpu").count(), 0);
+  assert.equal(await page.getByRole("region", { name: "CPU scheduling", exact: true }).count(), 0);
+  assert.equal(await page.getByLabel("Node", { exact: true }).inputValue(), "worker-shared");
+  failLedger = true;
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  const missingRefreshError = page
+    .getByRole("alert")
+    .filter({ hasText: "Resource refresh failed." });
+  await missingRefreshError.waitFor();
+  assert.equal(await page.locator(".gpu").count(), 0);
+  nodes.splice(removedIndex, 0, removed);
+  failLedger = false;
+  await missingRefreshError.getByRole("button", { name: "Retry resources", exact: true }).click();
+  await page.getByText("Our runs starting or queued on worker-shared", { exact: false }).waitFor();
+  await page.locator(".gpu").getByText("shared", { exact: true }).waitFor();
+  checks.push(
+    "A selected worker disappearing from a report preserves its URL and shows missing-node feedback without local GPU/CPU data; failed refresh and later recovery keep the requested node",
+  );
+  const missingName = "removed-worker-with-a-long-name-for-mobile";
+  await page.goto(
+    `http://127.0.0.1:${address.port}/resources?node=${missingName}&queue=keep&queue_page=2`,
+  );
+  const missing = page.getByRole("heading", { name: `No report for ${missingName}`, exact: true });
+  await missing.waitFor();
+  for (const theme of ["light", "dark"]) {
+    await page.setViewportSize({ width: 320, height: 820 });
+    await page.evaluate((value) => {
+      document.documentElement.dataset.theme = value;
+    }, theme);
+    await missing.scrollIntoViewIfNeeded();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: join(output, `missing-node-${theme}.png`) });
+  }
+  await page.getByRole("button", { name: "Show local resources", exact: true }).click();
+  await page.locator(".gpu").getByText("shared", { exact: true }).waitFor();
+  for (const key of ["node", "queue", "queue_page"])
+    assert(!new URL(page.url()).searchParams.has(key));
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`http://127.0.0.1:${address.port}/resources?node=synthetic`);
+  await page.locator(".gpu").getByText("shared", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "Show local resources", exact: true }).count(),
+    0,
+  );
+  await page.goto(`http://127.0.0.1:${address.port}/resources`);
+  checks.push(
+    "Unknown node links are explicit in both 320px themes; choosing local resources clears node/queue filters, and the actual local node name remains a valid alias",
+  );
   const gpu = page.locator(".gpu");
   await gpu.getByText("shared", { exact: true }).waitFor();
   for (const run of runs)

@@ -222,6 +222,7 @@ NodeResources.memory 的可选 `usedByRunGB` 是测量下界，`scheduling` 是�
 实际分配使用当前已知测量、当前启动数及最新 worker/镜像状态，不固定沿用整轮开始时的快照。
 重新读取 queued Run 后，到分配、放置或保存排队原因之间不再 await，保留期间收到的取消。
 Resources 刷新时保留上一份报告、显示刷新状态并禁用重复手动刷新；失败显示原报告时间和重试入口。
+URL 选中的 worker 不在报告时保留节点选择并显示缺失提示，不回退展示本机容量；刷新恢复后仍查看原节点，也可显式切换本机。
 
 **启动容量**：数据盘少于 5 GB 或本地 starting 数达到 ORBIT_MAX_STARTING（默认 4）时，
 现有 hostProtection 让新任务等待。NodeResources.admission 可选投影包含当前本地 starting、上限及原因，

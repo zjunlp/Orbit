@@ -50,13 +50,19 @@ export function Resources() {
     );
 
   const local = d.resources.node;
-  const worker = d.nodes.find((n) => n.name === loc.query.get("node")) ?? null;
+  const requestedNode = loc.query.get("node") || null;
+  const worker = d.nodes.find((n) => n.name === requestedNode) ?? null;
+  const missingNode = requestedNode && requestedNode !== local && !worker ? requestedNode : null;
   const pick = (name: string | null) => setQuery({ node: name, queue: null, queue_page: null });
-  const probedAt = worker ? worker.info?.resources.probedAt : d.resources.probedAt;
+  const probedAt = missingNode
+    ? undefined
+    : worker
+      ? worker.info?.resources.probedAt
+      : d.resources.probedAt;
 
   return (
     <>
-      <TopBar crumbs={[{ label: "Resources" }, { label: worker?.name ?? local }]}>
+      <TopBar crumbs={[{ label: "Resources" }, { label: worker?.name ?? missingNode ?? local }]}>
         <button
           type="button"
           className="btn sm"
@@ -70,16 +76,21 @@ export function Resources() {
         <Link className="btn sm" href="/evolution?tab=environments">
           Warm environments
         </Link>
-        {d.nodes.length > 0 && (
+        {(d.nodes.length > 0 || missingNode) && (
           <div className="resource-node-picker">
             <label htmlFor="resource-node-select">Node</label>
             <select
               id="resource-node-select"
               className="input"
-              value={worker?.name ?? ""}
+              value={worker?.name ?? missingNode ?? ""}
               onChange={(event) => pick(event.currentTarget.value || null)}
             >
               <option value="">{local} (local)</option>
+              {missingNode && (
+                <option value={missingNode} disabled>
+                  {missingNode} (not in report)
+                </option>
+              )}
               {d.nodes.map((node) => (
                 <option key={node.name} value={node.name}>
                   {node.name}
@@ -90,17 +101,25 @@ export function Resources() {
           </div>
         )}
         <span className={ledger.error ? "warn-text" : "faint"} style={{ fontSize: 12 }}>
-          {ledger.loading
-            ? `Refreshing resources · showing last report${probedAt ? ` (${ago(probedAt)})` : ""}`
-            : ledger.error
-              ? "Refresh failed · showing last report"
-              : `${probedAt ? `probed ${ago(probedAt)}` : "no report yet"} · refreshes every 3 s`}
+          {missingNode
+            ? ledger.loading
+              ? "Refreshing resources · waiting for selected node"
+              : ledger.error
+                ? "Refresh failed · selected node has no report"
+                : "Selected node absent · refreshes every 3 s"
+            : ledger.loading
+              ? `Refreshing resources · showing last report${probedAt ? ` (${ago(probedAt)})` : ""}`
+              : ledger.error
+                ? "Refresh failed · showing last report"
+                : `${probedAt ? `probed ${ago(probedAt)}` : "no report yet"} · refreshes every 3 s`}
         </span>
       </TopBar>
       <div className="page">
         <div className="page-pad col" style={{ gap: 16 }}>
           <PageHeader
-            title={worker ? `Resources · ${worker.name}` : "Resources"}
+            title={
+              worker || missingNode ? `Resources · ${worker?.name ?? missingNode}` : "Resources"
+            }
             description="GPUs, CPUs, memory, disk and devices Orbit can lease, who holds them and what is waiting."
           />
           {ledger.error && (
@@ -109,8 +128,14 @@ export function Resources() {
               <div className="grow">
                 <strong>Resource refresh failed.</strong> {ledger.error}
                 <div className="muted">
-                  Showing the last received report{probedAt ? ` (${dateTime(probedAt)})` : ""}.
-                  Capacity may have changed.
+                  {missingNode ? (
+                    "The last received node list does not include the selected node."
+                  ) : (
+                    <>
+                      Showing the last received report{probedAt ? ` (${dateTime(probedAt)})` : ""}.
+                      Capacity may have changed.
+                    </>
+                  )}
                 </div>
               </div>
               <button
@@ -139,7 +164,16 @@ export function Resources() {
               </button>
             </div>
           )}
-          {worker ? (
+          {missingNode ? (
+            <section className="card resource-node-missing">
+              <Empty title={`No report for ${missingNode}`} icon={<IconChip size={24} />}>
+                <p>This node is absent from the loaded report. Refresh or choose another node.</p>
+                <button type="button" className="btn sm" onClick={() => pick(null)}>
+                  Show local resources
+                </button>
+              </Empty>
+            </section>
+          ) : worker ? (
             <WorkerDetail n={worker} runs={runs} byId={byId} />
           ) : (
             <>

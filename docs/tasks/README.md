@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-resource-node-recovery.md) Preserve the selected resource node when its report disappears
+
 - [20261202](20261202-catalog-evidence-scope.md) Scope calibration and method evidence to matching registration settings
 
 - [20261202](20261202-catalog-registration-cache.md) Keep task coverage attached to its registration and ignore obsolete adapter checks
