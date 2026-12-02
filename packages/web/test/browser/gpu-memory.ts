@@ -7,9 +7,11 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import {
+  BenchResources,
   Lease,
   NodeResources,
   NodeStatus,
+  ResourceRequest,
   Run,
   type RunSpecInput,
 } from "../../../orbit/src/contracts/index.ts";
@@ -270,6 +272,7 @@ const browser = await chromium.launch({
   args: ["--no-sandbox"],
 });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
 page.setDefaultTimeout(15000);
 page.on("pageerror", (error) => errors.push(error.message));
 page.on("console", (message) => {
@@ -402,6 +405,65 @@ try {
   checks.push("Initial resource failure has a retry action and recovers without navigating away");
   checks.push(
     "One GPU displays both shared lease owners and the production capacity projection without double-charging measured use",
+  );
+  assert.deepEqual(
+    await gpu
+      .locator(".gpu-capacity-breakdown")
+      .evaluate((element) =>
+        Object.fromEntries(
+          Array.from(element.querySelectorAll("dt"), (term) => [
+            term.textContent,
+            term.nextElementSibling?.textContent,
+          ]),
+        ),
+      ),
+    { "Measured use": "8.0 GiB", "Reserved ahead": "2.0 GiB", Headroom: "1.2 GiB" },
+  );
+  const guide = page.locator(".gpu-request-guide");
+  await guide.locator("summary").focus();
+  await page.keyboard.press("Enter");
+  await guide
+    .getByText("Example only: 1 GPU with an 8 GiB reservation per card.", { exact: true })
+    .waitFor();
+  for (const format of ["cli", "benchmark", "run"]) {
+    await guide.getByLabel("Example format", { exact: true }).selectOption(format);
+    const contents = await guide.locator("pre").innerText();
+    await guide.getByRole("button", { name: "GPU sharing example", exact: true }).click();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), contents);
+    if (format === "benchmark") {
+      const resources = BenchResources.parse(JSON.parse(contents));
+      assert.equal(resources.default?.gpuReservationGB, 8);
+      assert.equal(resources.default?.gpus, 1);
+    } else if (format === "run") {
+      const resources = ResourceRequest.parse(JSON.parse(contents).resources);
+      assert.equal(resources.gpuReservationGB, 8);
+      assert.equal(resources.gpus, 1);
+    } else assert.match(contents, /orbit run --check .*--gpus 1 --gpu-reserve 8/);
+  }
+  await guide.getByLabel("Example format", { exact: true }).selectOption("cli");
+  for (const theme of ["light", "dark"]) {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.evaluate((value) => {
+      document.documentElement.dataset.theme = value;
+    }, theme);
+    const code = guide.locator("pre");
+    await code.evaluate((element) => {
+      element.scrollLeft = 0;
+    });
+    await code.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForTimeout(180);
+    assert(await code.evaluate((element) => element.scrollLeft > 0));
+    assert(await guide.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await guide.screenshot({ path: join(output, `sharing-guide-${theme}.png`) });
+  }
+  assert.equal(writes, 0);
+  assert.equal(preflights.length, 0);
+  await guide.locator("summary").click();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  checks.push(
+    "Shared capacity separates measured use from reserved-ahead memory; copied request examples validate against production schemas and never submit; keyboard and 320px themes checked",
   );
   const serviceProcess = gpu.locator(".gpuproc").filter({ hasText: "python policy.py" });
   await serviceProcess.getByText(/orbit-shared-a-policy/).waitFor();
@@ -590,6 +652,11 @@ try {
     .filter({ hasText: "Shared scheduling unavailable" })
     .getByText("Unavailable", { exact: true })
     .waitFor();
+  await guide.locator("summary").click();
+  await guide
+    .getByText("This node's report does not support shared scheduling.", { exact: false })
+    .waitFor();
+  await guide.locator("summary").click();
   assert.equal(await memory.count(), 0);
   await cpu
     .getByText("CPU scheduling capacity not reported by this node.", { exact: true })
@@ -624,6 +691,14 @@ try {
   assert.equal(await ownedTile.locator(".gpu-lease-holders > div").count(), 2);
   await ownedTile.getByText("Measurement unavailable", { exact: true }).waitFor();
   assert.equal(await ownedTile.getByText(/GiB schedulable/).count(), 0);
+  assert.equal(
+    await ownedTile
+      .locator(".gpu-capacity-breakdown dd")
+      .filter({ hasText: /^Unknown$/ })
+      .count(),
+    2,
+  );
+
   ownedCard.memoryReliable = true;
   checks.push(
     "Invalid GPU memory reports retain ownership and show unknown capacity without an idle bar or an invented external owner",

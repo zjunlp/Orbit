@@ -1806,6 +1806,84 @@ mark.cur {
   overscroll-behavior: contain;
 }
 
+.gpu-request-guide > summary {
+  padding: 12px 16px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.gpu-request-guide[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+.gpu-request-guide-body {
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  font-size: 13px;
+}
+.gpu-request-guide-body p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.gpu-request-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.gpu-request-modes > div {
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.gpu-request-modes dt {
+  font-weight: 500;
+  margin-bottom: 6px;
+}
+.gpu-request-modes dd {
+  margin: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.gpu-request-example-heading {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.gpu-request-example-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.gpu-request-guide pre {
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: 12px;
+}
+.gpu-capacity-breakdown {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  gap: 8px;
+  margin: 6px 0;
+}
+.gpu-capacity-breakdown dt {
+  color: var(--text-3);
+  font-size: 11px;
+}
+.gpu-capacity-breakdown dd {
+  margin: 3px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
 .gpus {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));

@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-gpu-scheduling-guidance.md) Explain GPU capacity accounting and shared request setup in Resources
+
 - [20261202](20261202-calibration-request-recovery.md) Recover ordinary benchmark calibrations using existing submission identities
 
 - [20261202](20261202-web-reading-controls.md) Improve narrow Run facts and copy individual guide/report code blocks

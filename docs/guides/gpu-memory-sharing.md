@@ -32,9 +32,19 @@ choose **Share available GPU memory**. Set **Peak GPU memory per card (GiB)**. D
 recoverable creation retain the same reservation; [**Reuse setup**](run-setup-reuse.md) includes it together with service GPU requests. Idle warm environments
 keep their reservation until confirmed cleanup releases their lease.
 
+**Resources → GPUs → Use remaining GPU memory** explains exclusive and shared requests and
+offers copyable CLI preflight, benchmark resource-file and RunSpec examples. The examples use one
+GPU with an 8 GiB per-card reservation; replace these estimates for the actual workload. Copying
+does not start or edit a Run. The CLI example uses `--check`, and older worker reports explicitly
+identify missing shared-scheduling support.
+
 **Resources** distinguishes cards free for exclusive requests from cards with remaining shared
 capacity. Each card lists every holder, its reservation, measured occupancy, schedulable memory
-and headroom. Values remain a recent measurement, not a promise that all future allocations fit.
+and headroom. **Reserved ahead** is the portion of shared reservations not yet visible in each
+holder's observed use. For example, a 24 GiB card with 8 GiB measured use and 8 GiB reserved across
+holders using 6 GiB has another 2 GiB reserved ahead, plus headroom. The measured allocation is not
+subtracted a second time. Unknown readings remain unknown. Values remain a recent measurement,
+not a promise that all future allocations fit.
 **Refresh resources** requests the latest report. While it is loading, the button shows
 **Refreshing…** and the page keeps the last report and queue visible. Concurrent scheduler and
 API reads share an in-progress hardware probe; the short completed-report cache remains two seconds.

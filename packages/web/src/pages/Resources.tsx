@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { PALETTE } from "../components/Chart.tsx";
 import { IconAlert, IconChip } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { TopBar } from "../components/TopBar.tsx";
-import { Empty, Link, Loading, StateIcon } from "../components/ui.tsx";
+import { CopyButton, Empty, Link, Loading, StateIcon } from "../components/ui.tsx";
 import {
   api,
   type Gpu,
@@ -391,6 +391,7 @@ function NodeDetail({
             <IconAlert size={15} /> {res.gpuError}
           </div>
         )}
+        {res.gpus.length > 0 && <GpuSchedulingGuide supported={res.gpuSharingVersion === 1} />}
         {res.gpus.length === 0 ? (
           <Empty title="No GPUs detected" icon={<IconChip size={28} />} />
         ) : (
@@ -1153,6 +1154,105 @@ function GpuProcessRow({ p, run, now }: { p: GpuProcess; run?: Run; now: number 
   );
 }
 
+const gpuExamples = {
+  cli: {
+    label: "CLI preflight command",
+    text: "orbit run --check --image YOUR_LOCAL_IMAGE --gpus 1 --gpu-reserve 8 --cpus 2 --mem 8 -- python evaluate.py",
+    note: "Replace the image, command and budgets for your experiment. --check reviews requirements without creating a Run.",
+  },
+  benchmark: {
+    label: "Benchmark resources.json",
+    text: JSON.stringify(
+      { version: 1, default: { gpus: 1, gpuReservationGB: 8 }, tasks: {} },
+      null,
+      2,
+    ),
+    note: "Merge these fields into the benchmark's resource file. Task overrides take precedence; existing Jobs keep their saved requests.",
+  },
+  run: {
+    label: "RunSpec resources fragment",
+    text: JSON.stringify(
+      { resources: { gpus: 1, gpuReservationGB: 8, cpus: 2, memGB: 8 } },
+      null,
+      2,
+    ),
+    note: "Merge this fragment into your RunSpec. Independent GPU services declare their own resource budgets.",
+  },
+};
+
+function GpuSchedulingGuide({ supported }: { supported: boolean }) {
+  const formatId = useId();
+  const [format, setFormat] = useState<keyof typeof gpuExamples>("cli");
+  const example = gpuExamples[format];
+  return (
+    <details className="card gpu-request-guide">
+      <summary>Use remaining GPU memory</summary>
+      <div className="gpu-request-guide-body">
+        <p>
+          A GPU with existing memory use can still accept a shared request when its remaining
+          capacity is enough. Choose an expected peak per card, including room for spikes.
+        </p>
+        {!supported && (
+          <p className="callout" role="status">
+            This node's report does not support shared scheduling. Update the worker before
+            requesting a shared reservation there.
+          </p>
+        )}
+        <dl className="gpu-request-modes">
+          <div>
+            <dt>Exclusive GPU</dt>
+            <dd>
+              Request GPUs without a reservation. Existing shared or exclusive leases block
+              placement.
+            </dd>
+          </div>
+          <div>
+            <dt>Shared GPU memory</dt>
+            <dd>
+              Set --gpu-reserve or gpuReservationGB in GiB per card. Two GPUs reserve this amount on
+              each card.
+            </dd>
+          </div>
+        </dl>
+        <p className="muted">
+          --gpu-mem / gpuMemGB only filters physical card size. It does not enable sharing.
+          Reservations guide scheduling; they do not enforce a CUDA memory limit or guarantee
+          compute performance.
+        </p>
+        <div className="gpu-request-example-heading">
+          <div className="gpu-request-example-field">
+            <label htmlFor={formatId}>Example format</label>
+            <select
+              id={formatId}
+              className="input"
+              value={format}
+              onChange={(event) => setFormat(event.target.value as keyof typeof gpuExamples)}
+            >
+              {Object.entries(gpuExamples).map(([key, value]) => (
+                <option key={key} value={key}>
+                  {value.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <CopyButton text={example.text} label="GPU sharing example" />
+        </div>
+        <p className="muted">Example only: 1 GPU with an 8 GiB reservation per card.</p>
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll long commands in this region. */}
+        <pre tabIndex={0}>
+          <code>{example.text}</code>
+        </pre>
+        <p className="muted">{example.note}</p>
+        <p>
+          For a reusable development container, open{" "}
+          <Link href="/evolution?tab=environments">Warm environments</Link> and choose{" "}
+          <strong>Share available GPU memory</strong> under Resources and networking.
+        </p>
+      </div>
+    </details>
+  );
+}
+
 function GpuTile({
   g,
   leases,
@@ -1278,8 +1378,27 @@ function GpuTile({
                 : "Measurement unavailable"}
             </strong>
           </div>
+          <dl className="gpu-capacity-breakdown" aria-label="GPU capacity accounting">
+            <div>
+              <dt>Measured use</dt>
+              <dd>{g.memoryReliable ? `${gib(capacity.observedMiB)} GiB` : "Unknown"}</dd>
+            </div>
+            <div>
+              <dt>Reserved ahead</dt>
+              <dd>
+                {g.memoryReliable
+                  ? `${gib(capacity.shared.reduce((sum, holder) => sum + Math.max(0, holder.reservedMiB - holder.usedMiB), 0))} GiB`
+                  : "Unknown"}
+              </dd>
+            </div>
+            <div>
+              <dt>Headroom</dt>
+              <dd>{gib(capacity.headroomMiB)} GiB</dd>
+            </div>
+          </dl>
           <span className="faint">
-            {gib(capacity.reservedMiB)} GiB reserved · {gib(capacity.headroomMiB)} GiB headroom
+            {gib(capacity.reservedMiB)} GiB total shared reservations. Reserved ahead is the part
+            not yet visible in measured use; observed allocations are not counted twice.
           </span>
           {capacity.exclusive.length > 0 && (
             <span className="faint">An exclusive lease prevents shared placement.</span>
