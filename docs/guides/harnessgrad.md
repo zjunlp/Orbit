@@ -15,9 +15,11 @@ argument parsing to that checkout. Pin the checkout and recheck compatibility af
 Use a Linux host with Docker, Bubblewrap, Python 3.12+ and a functioning systemd user manager
 with CPU, memory and task limits. Follow the upstream setup for the selected harness, method,
 models and datasets. Keep large resources and the prepared Python environment outside the
-checkout. Native sandbox mounts hide `/tmp`; choose an interpreter outside `/tmp` and use
-its physical directory path when the home directory is a symlink. For a virtual environment,
-keep its `bin/python` entrypoint so its installed packages are retained.
+checkout. Native sandbox mounts hide `/tmp`; choose an interpreter outside `/tmp` and
+`/var/tmp`. The CLI resolves directory aliases while preserving a virtual environment's
+`bin/python` entrypoint and its installed packages. Without `--python`, it selects the active
+`VIRTUAL_ENV`, then `python3.12`, then `python3` if `python3.12` is absent. An incompatible
+active environment is reported instead of silently switching to different dependencies.
 
 The bridge runs on the Orbit daemon's host. Project, interpreter and external resource paths
 refer to that host; this command does not upload them to another machine. Orbit gives each Run
@@ -39,21 +41,25 @@ orbit harnessgrad \
   --project /srv/HarnessGrad --python /srv/hg-venv/bin/python \
   --cpus 4 --mem 8 --gpus 0 --timeout 120 \
   --pass-env OPENAI_API_KEY --group rsi-study --json \
-  -- --config experiments/my-study.json --run-id trial-001
+  -- --config experiments/my-study.json
 
 orbit logs <orbit-run-id> --follow
 orbit wait <orbit-run-id> --json
+orbit harnessgrad-result <orbit-run-id> --json
 orbit artifacts <orbit-run-id> --json
 orbit artifact <orbit-run-id> harnessgrad/execution.json
-orbit artifact <orbit-run-id> harnessgrad/runs/trial-001/curve.jsonl \
-  --output trial-001-curve.jsonl
 orbit cancel <orbit-run-id>
 ```
 
 Use a config from your checkout; `my-study.json` above is a placeholder. Presets and `--set`
-overrides also work. `--check` checks Orbit admission without submitting; `-- --check-only`
-submits a Run that performs HarnessGrad's native readiness check. `--wait` waits for execution
-and cleanup. It exits nonzero for failed/lost/cancelled execution or failed cleanup. A normal
+overrides also work. `--check` validates the local checkout, Python version, native config,
+preset/scenario and arguments, then checks Orbit admission without submitting. These checks
+also run before normal submission. `-- --help` displays the native run options;
+`-- --check-only` submits a Run that performs HarnessGrad's native readiness check, including
+runtime prerequisites that static argument checks cannot establish. Runtime validation is
+always repeated inside the Run. `--wait` prints the submitted ID immediately to stderr, waits
+for execution and cleanup, and leaves JSON stdout parseable. It exits nonzero for
+failed/lost/cancelled execution or failed cleanup. A normal
 method-requested early stop remains a native successful result. The bridge always enables
 `--fail-on-incomplete`, so an incomplete evolution cannot silently appear successful.
 
@@ -61,13 +67,32 @@ The bridge controls output roots even if a config specifies other locations:
 
 ```text
 output/harnessgrad/
-  execution.json              Orbit ID, native paths, task slots and resource envelope
+  execution.json              Orbit/native IDs, curve path, exit code, slots and resource envelope
   runs/<native-run-id>/        native metadata, curves, events, trajectories and diffs
   work/<native-run-id>/        native candidate workspace and checkpoints
 ```
 
+An explicit native `--run-id` or config `run_id` is preserved; otherwise the native ID equals
+the Orbit ID. IDs must be a single nonempty directory name. The receipt is written atomically
+at startup and updated on exit, including setup failures. Callers only need to retain the Orbit ID:
+
+```bash
+orbit harnessgrad-result <orbit-run-id>          # status and native curve table
+orbit harnessgrad-result <orbit-run-id> --json   # stable orbit.harnessgrad-result/1 envelope
+```
+
+The JSON contains `run` (state, cleanup, exitCode, reason), `execution` (the original receipt,
+or null) and `curve` (path, available, partial, points). Points retain every upstream field;
+absent results remain absent and invalid scores are not converted to zero. During execution,
+an unfinished final JSONL line is omitted with `partial: true`; malformed complete lines
+remain errors. Older bridge receipts are supported by locating their native curve. This read
+command exits successfully when retrieval succeeds, even for a failed experiment: use
+`orbit wait` or `run.state` and `run.cleanup` to decide execution success.
+
 `orbit artifacts` returns paths relative to output. `orbit artifact` streams the original
 bytes through the HTTP API, either to stdout or a new file; it refuses to overwrite files.
+For curves larger than the result command's 16 MiB limit, stream the receipt's `curve` path
+with `orbit artifact <orbit-run-id> <curve-path> --output curve.jsonl`.
 Native validity, scores and evidence remain in these upstream artifacts. Orbit execution
 success is not a claim of model improvement or evaluation validity.
 
@@ -108,6 +133,11 @@ orbit submit run.json --json
 # Or stream the JSON to: orbit submit - --json
 ```
 
+`--plan` only generates JSON; it does not probe Python, parse native arguments or check
+readiness. Supply an absolute `--python` path for a reproducible plan (the unprobed fallback is
+`python3`). `orbit submit --check` checks generic Orbit admission; native validation remains
+inside the generated command when that Run starts.
+
 Python submission and artifact reading:
 
 ```python
@@ -120,16 +150,16 @@ def orbit(*args):
 submitted = orbit(
     "harnessgrad", "--project", "/srv/HarnessGrad",
     "--python", "/srv/hg-venv/bin/python", "--cpus", "4", "--mem", "8", "--json",
-    "--", "--config", "experiments/my-study.json", "--run-id", "trial-001",
+    "--", "--config", "experiments/my-study.json",
 )
 submitted.check_returncode()
 run_id = json.loads(submitted.stdout)["id"]
 finished = orbit("wait", run_id, "--json")
+result = orbit("harnessgrad-result", run_id, "--json")
+result.check_returncode()
+evidence = json.loads(result.stdout)  # Also available after a failed experiment.
+points = evidence["curve"]["points"]
 finished.check_returncode()  # Failed execution or cleanup raises here.
-run = json.loads(finished.stdout)[0]
-curve = orbit("artifact", run_id, "harnessgrad/runs/trial-001/curve.jsonl")
-curve.check_returncode()
-points = [json.loads(line) for line in curve.stdout.splitlines() if line]
 ```
 
 HTTP clients can use the existing authenticated API directly (prefix `/api/v1`):
@@ -150,7 +180,7 @@ Submissions are not idempotent: after a transport failure, inspect Runs before r
 
 ## Bounded development control
 
-This exercises upstream H0, method invocation, a candidate edit and two measurements without
+This exercises upstream H0, method invocation, a candidate edit and two improvement measurements without
 a model call or downloaded dataset:
 
 ```bash

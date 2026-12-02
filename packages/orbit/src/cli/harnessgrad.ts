@@ -4,6 +4,8 @@ import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import { RunSpec, type RunSpecInput } from "../contracts/index.ts";
 import { detectAgent } from "./agent.ts";
+import { formatDoctor } from "./format.ts";
+import { harnessgradChecks } from "./harnessgrad-check.ts";
 import { collect, kv, num } from "./options.ts";
 import { preflight, waitAll } from "./run.ts";
 
@@ -36,7 +38,7 @@ export function harnessgradSpec(
 
 interface Options {
   project: string;
-  python: string;
+  python?: string;
   name?: string;
   group?: string;
   folder?: string;
@@ -63,8 +65,7 @@ export function registerHarnessgrad(program: Command, client: () => Promise<Orbi
     .option("--project <dir>", "HarnessGrad checkout root", ".")
     .option(
       "--python <executable>",
-      "prepared Python 3.12+ outside the checkout and /tmp",
-      "python3",
+      "prepared Python 3.12+ (default: active venv, python3.12, then python3)",
     )
     .option("-n, --name <name>", "run name")
     .option("-g, --group <group>", "experiment group")
@@ -80,17 +81,18 @@ export function registerHarnessgrad(program: Command, client: () => Promise<Orbi
       collect,
       [],
     )
-    .option("--check", "Orbit preflight only; use -- --check-only for native readiness")
+    .option("--check", "check local Python/native arguments and Orbit admission without submitting")
     .option("--plan", "print RunSpec for orbit submit without contacting the daemon")
     .option("-w, --wait", "wait for execution and cleanup")
     .option("--json", "print JSON")
     .action(async (args: string[], o: Options) => {
+      const runner = harnessgradRunner();
       const spec = harnessgradSpec(
         {
           project: resolve(o.project),
           name: o.name ?? "HarnessGrad experiment",
           group: o.group,
-          command: [o.python],
+          command: [o.python ?? "python3"],
           resources: { gpus: o.gpus, cpus: o.cpus, memGB: o.mem },
           timeoutMin: o.timeout,
           env: kv(o.env, "--env"),
@@ -98,14 +100,27 @@ export function registerHarnessgrad(program: Command, client: () => Promise<Orbi
           agent: detectAgent(),
         },
         args,
-        o.python,
-        harnessgradRunner(),
+        o.python ?? "python3",
+        runner,
       );
       if (o.plan) return console.log(JSON.stringify(spec, null, 2));
+      const setup = await harnessgradChecks(spec, args, runner, o.python);
+      if (setup.help !== undefined) return console.log(setup.help.trimEnd());
+      if (setup.checks.some((check) => !check.ok)) {
+        const report = { ok: false, checks: setup.checks };
+        if (o.check) console.log(o.json ? JSON.stringify(report, null, 2) : formatDoctor(report));
+        else console.error(formatDoctor(report));
+        process.exitCode = 1;
+        return;
+      }
+      spec.command[0] = setup.python;
       const c = await client();
-      if (!(await preflight(c, spec, o))) return;
+      if (!(await preflight(c, spec, o, setup.checks))) return;
       const run = await c.submit(spec, o.folder);
-      if (o.wait) return waitAll(c, [run.id], Boolean(o.json), true);
+      if (o.wait) {
+        console.error(`submitted ${run.id}; waiting for execution and cleanup`);
+        return waitAll(c, [run.id], Boolean(o.json), true);
+      }
       console.log(o.json ? JSON.stringify(run, null, 2) : `${run.id}  ${run.state}`);
     });
 }

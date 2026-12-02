@@ -792,9 +792,17 @@ daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process 
 
 **HarnessGrad RSI**（`cli/harnessgrad.ts`、随包分发的 `assets/harnessgrad/runner.py`）：
 `orbit harnessgrad [Orbit options] -- [native run options]` 将整次实验作为单个本机 process Run；
-`--plan` 输出同一 RunSpec 供外部编排器提交。源码使用 Orbit 快照；上游 parser 展开 config/preset，
+CLI 在提交前检查源码入口、Python 3.12+、原生 config/preset/scenario 与参数；解释器按显式路径、
+活动 venv、python3.12、python3 选择，固定目录别名解析后的路径并保留 venv 入口。
+这些本地检查不写状态，不替代 daemon admission 或 Run 内的原生资源检查。
+`--plan` 仅生成 RunSpec，不做本地探测，外部编排器应显式指定解释器。源码使用 Orbit 快照；上游 parser 展开 config/preset，
 原生 driver 保留方法、候选版本、沙箱、独立判分与完成语义。输出根固定到 `ORBIT_OUTPUT/harnessgrad/{runs,work}`，
-强制 `--fail-on-incomplete` 并保存关联 Orbit ID 的执行凭据；曲线和有效性不重新解释为 Orbit bench 结果。
+强制 `--fail-on-incomplete`，在启动/退出时原子写入执行凭据，关联 Orbit/native ID、曲线路径与退出码；
+未指定原生 ID 时使用 Orbit ID，显式 ID 必须为单个目录名。`orbit harnessgrad-result <id> --json`
+只组合现有 Run/files/artifacts API，保留原始凭据与曲线点（`orbit.harnessgrad-result/1`）；
+缺失曲线明确标记 available=false，运行中的 JSONL 尾行未完成时标记 partial=true，完整坏行报错。
+每个结果文件最多读取 16 MiB，超限指向流式 artifact 命令；兼容旧凭据但拒绝歧义曲线。
+曲线和有效性不重新解释为 Orbit bench 结果；结果读取成功不代表实验成功。
 内部 jobs 默认 1，files subject 的 CPU/内存按主 Run 资源除以 jobs，通过原生 systemd scope 强制执行；
 不可施加限制就拒绝启动。可信 driver/verifier 无整体父 cgroup；Docker task 使用上游限额，调用者必须为并发和
 额外开销预留资源。保留 Bubblewrap，拒绝关闭 sandbox；Python/runtime 位于快照外，env/passEnv 显式提供配置。

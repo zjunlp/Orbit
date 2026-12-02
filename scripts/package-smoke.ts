@@ -67,6 +67,12 @@ try {
   assert.equal(nativePlan.backend, "process");
   assert.equal(nativePlan.command[3], nativeRunner);
   assert.deepEqual(nativePlan.command.slice(4), ["--run-id", "package-control"]);
+  assert.ok(run(cli, ["harnessgrad-result", "--help"]).includes("<id>"));
+  const invalidNativeProject = JSON.parse(
+    run(cli, ["harnessgrad", "--project", temp, "--check", "--json"], temp, true),
+  );
+  assert.equal(invalidNativeProject.ok, false);
+  assert.equal(invalidNativeProject.checks[0].name, "HarnessGrad");
   const examples = join(pkg, "dist/bench-assets/examples");
   const adapterEntries = globSync("*/adapter.py", { cwd: join(root, "examples/bench-adapters") });
   adapterEntries.push("harbor-suites/adapter.mjs");

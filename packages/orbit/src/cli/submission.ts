@@ -61,7 +61,10 @@ export function registerSubmission(program: Command, client: () => Promise<Orbit
         const c = await client();
         if (!(await preflight(c, spec, o))) return;
         const run = await c.submit(spec, o.folder);
-        if (o.wait) return waitAll(c, [run.id], Boolean(o.json), true);
+        if (o.wait) {
+          console.error(`submitted ${run.id}; waiting for execution and cleanup`);
+          return waitAll(c, [run.id], Boolean(o.json), true);
+        }
         console.log(o.json ? JSON.stringify(run, null, 2) : `${run.id}  ${run.state}`);
       },
     );

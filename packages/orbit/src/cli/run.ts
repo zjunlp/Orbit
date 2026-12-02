@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import {
+  type DoctorCheck,
   fitRunName,
   isTerminal,
   type Run,
@@ -126,8 +127,11 @@ export async function preflight(
   c: OrbitClient,
   spec: RunSpecInput,
   o: Pick<RunOpts, "check" | "json">,
+  additional: DoctorCheck[] = [],
 ): Promise<boolean> {
   const r = await c.check(spec);
+  r.checks.unshift(...additional);
+  r.ok = r.ok && additional.every((check) => check.ok);
   if (o.check) {
     console.log(o.json ? JSON.stringify(r, null, 2) : formatDoctor(r));
     if (!r.ok) process.exitCode = 1;
