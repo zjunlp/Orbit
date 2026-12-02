@@ -865,17 +865,19 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     if (this.stopped) return;
     const queued = this.store.queuedRuns();
     if (queued.length === 0) return;
-    const res = await this.resources(true);
+    await this.resources(true);
     if (this.stopped) return;
-    const nodes = this.remoteNodes();
-    const mirrors = nodes.length ? this.mirrors() : [];
-    let starting = this.localStarting;
     const protections = new Map<string, Lease>();
     for (const q of queued) {
       const reasons: [string, string][] = [];
-      const blocked =
-        hostProtection(res, starting, this.maxStarting) ?? (await this.localBlocker(q.spec));
+      let res = await this.resources();
       if (this.stopped) return;
+      const hostBlocked = hostProtection(res, this.localStarting, this.maxStarting);
+      const blocked = hostBlocked ?? (await this.localBlocker(q.spec));
+      if (!hostBlocked) res = await this.resources();
+      if (this.stopped) return;
+      const nodes = this.remoteNodes();
+      const mirrors = nodes.length ? this.mirrors() : [];
       // Re-read after the awaits: a cancel may have ended the run meanwhile. No await from here on
       // until it is leased, placed or its reason saved.
       const run = this.store.getRun(q.id);
@@ -912,14 +914,16 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       const localHostNet = Boolean(
         run.spec.auth && this.deps.auth?.get(run.spec.auth)?.profile.hostNetwork,
       );
-      const localErr = blocked ?? (localHostNet ? preflight.hostNetworkError(run.spec) : null);
+      const localErr =
+        hostProtection(res, this.localStarting, this.maxStarting) ??
+        blocked ??
+        (localHostNet ? preflight.hostNetworkError(run.spec) : null);
       if (localErr) reasons.push([this.node, localErr]);
       else {
         const a = allocateHere(this.node, res, this.store.activeLeases());
         if (a.ok) {
           if (localHostNet) run.spec.hostNetwork = true;
           this.leaseLocal(run, a.roles);
-          starting++;
           continue;
         }
         reasons.push([this.node, a.reason]);
@@ -940,7 +944,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
           continue;
         }
         delete run.queue;
-        mirrors.push(this.placeRemote(run, n.name, a.roles));
+        this.placeRemote(run, n.name, a.roles);
         placed = true;
         break;
       }

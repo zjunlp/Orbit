@@ -75,7 +75,8 @@ function fixture(maxStarting = 4) {
         releasedAt: null,
       }),
     );
-  const runs = new RunService({ store, paths, probe: async () => resources, maxStarting });
+  const probe = vi.fn(async () => resources);
+  const runs = new RunService({ store, paths, probe, maxStarting });
   const internal = runs as unknown as {
     launch(id: string): Promise<void>;
     startCheck(spec: RunSpec, here: boolean, candidates: RemoteNode[]): Promise<DoctorCheck>;
@@ -84,7 +85,7 @@ function fixture(maxStarting = 4) {
   const launch = vi.spyOn(internal, "launch").mockResolvedValue();
   vi.spyOn(internal, "localBlocker").mockResolvedValue(null);
   fixtures.push({ home, store, runs });
-  return { home, paths, store, runs, resources, internal, launch };
+  return { home, paths, store, runs, resources, internal, launch, probe };
 }
 function queue(
   f: ReturnType<typeof fixture>,
@@ -550,4 +551,221 @@ it("places on another worker while the first prepares environments, without coun
   const next = queue(f, "after-preparation", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
   await f.runs.tick();
   expect(f.runs.get(next.id)).toMatchObject({ node: "b-ready", state: "starting" });
+});
+
+it.each([
+  {
+    kind: "GPU memory",
+    change: (r: NodeResources) => {
+      const card = r.gpus[0];
+      if (!card) throw new Error("Missing fixture GPU");
+      card.memUsedMiB = 23500;
+      card.externalMemMiB = 23500;
+    },
+    reason: "GPU memory",
+  },
+  {
+    kind: "CPU",
+    change: (r: NodeResources) => {
+      r.cpu.busy = 16;
+    },
+    reason: "CPUs",
+  },
+  {
+    kind: "RAM",
+    change: (r: NodeResources) => {
+      r.memory.availableGB = 0.5;
+    },
+    reason: "memory",
+  },
+  {
+    kind: "disk",
+    change: (r: NodeResources) => {
+      r.disk.freeGB = 4;
+    },
+    reason: "host protection",
+  },
+])(
+  "uses a fresh $kind report received during asynchronous eligibility checks",
+  async ({ change, reason }) => {
+    const f = fixture();
+    const request = queue(f, "changed-capacity", 2);
+    vi.mocked(f.internal.localBlocker).mockImplementation(async () => {
+      change(f.resources);
+      await f.runs.resources(true);
+      return null;
+    });
+    await f.runs.tick();
+    expect(f.runs.get(request.id)?.state).toBe("queued");
+    expect(f.runs.get(request.id)?.reason).toContain(reason);
+    expect(f.launch).not.toHaveBeenCalled();
+    expect(f.store.activeLeases()).toHaveLength(2);
+  },
+);
+
+it.each(["offline", "memory", "removed"])(
+  "uses a fresh worker view when it becomes %s during an await",
+  async (change) => {
+    const f = fixture();
+    const worker = {
+      name: "worker",
+      online: true,
+      resources: structuredClone(f.resources),
+      leases: [],
+      profiles: [],
+      datasets: [],
+    };
+    worker.resources.gpus = [];
+    let nodes = [worker];
+    const dispatch = vi.fn(async () => ({ ok: true as const }));
+    f.runs.setRemote({ nodes: () => nodes, dispatch, cancel: async () => undefined });
+    queue(f, "remote-changing", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 3 } });
+    vi.mocked(f.internal.localBlocker).mockImplementation(async () => {
+      nodes =
+        change === "removed"
+          ? []
+          : [
+              {
+                ...worker,
+                online: change !== "offline",
+                resources: {
+                  ...worker.resources,
+                  memory: { ...worker.resources.memory, availableGB: change === "memory" ? 1 : 60 },
+                },
+              },
+            ];
+      return "remote only";
+    });
+    await f.runs.tick();
+    expect(f.runs.get("remote-changing")?.state).toBe("queued");
+    expect(dispatch).not.toHaveBeenCalled();
+  },
+);
+
+it("uses startup slots released during an eligibility await in the same scheduling pass", async () => {
+  const f = fixture(2);
+  const preparing = queue(f, "preparing-before-pass", 0, 1000, {
+    resources: { gpus: 0, cpus: 1, memGB: 1 },
+  });
+  await f.runs.tick();
+  expect(f.runs.get(preparing.id)?.state).toBe("starting");
+  queue(f, "first-new", 0, 1000, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  queue(f, "second-new", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  vi.mocked(f.internal.localBlocker).mockImplementation(async () => {
+    const run = f.runs.get(preparing.id);
+    if (!run) throw new Error("Missing fixture Run");
+    f.store.putRun({ ...run, state: "running" });
+    return null;
+  });
+  await f.runs.tick();
+  expect(f.runs.get("first-new")?.state).toBe("starting");
+  expect(f.runs.get("second-new")?.state).toBe("starting");
+});
+
+it("admits a shared request when a fresh report shows capacity returned during eligibility checks", async () => {
+  const f = fixture();
+  const card = f.resources.gpus[0];
+  if (!card) throw new Error("Missing fixture GPU");
+  card.memUsedMiB = 23500;
+  card.externalMemMiB = 23500;
+  queue(f, "capacity-returned", 2);
+  vi.mocked(f.internal.localBlocker).mockImplementation(async () => {
+    card.memUsedMiB = 16384;
+    card.externalMemMiB = 16384;
+    await f.runs.resources(true);
+    return null;
+  });
+  await f.runs.tick();
+  expect(f.runs.get("capacity-returned")?.state).toBe("starting");
+  expect(f.launch).toHaveBeenCalledOnce();
+});
+
+it("uses a fresh mirror when a remote startup finishes during eligibility checks", async () => {
+  const f = fixture();
+  const worker = {
+    name: "worker",
+    online: true,
+    resources: Object.assign(structuredClone(f.resources), {
+      admission: { starting: 0, maxStarting: 1, reason: null },
+    }),
+    leases: [],
+    profiles: [],
+    datasets: [],
+  };
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  f.runs.setRemote({ nodes: () => [worker], dispatch, cancel: async () => undefined });
+  vi.mocked(f.internal.localBlocker).mockResolvedValue("remote only");
+  queue(f, "remote-preparing", 0, 1000, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  await f.runs.tick();
+  expect(f.runs.get("remote-preparing")).toMatchObject({ state: "starting", remote: true });
+  queue(f, "remote-next", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  vi.mocked(f.internal.localBlocker).mockImplementation(async () => {
+    const run = f.runs.get("remote-preparing");
+    if (!run) throw new Error("Missing fixture Run");
+    f.store.putRun({ ...run, state: "running" });
+    return "remote only";
+  });
+  await f.runs.tick();
+  expect(f.runs.get("remote-next")).toMatchObject({ state: "starting", node: "worker" });
+  expect(dispatch).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a cancellation received while refreshing after eligibility checks", async () => {
+  const f = fixture();
+  queue(f, "cancel-after-eligibility", 2);
+  const resources = f.runs.resources.bind(f.runs);
+  let checked = false;
+  let cancelled = false;
+  vi.mocked(f.internal.localBlocker).mockImplementation(async () => {
+    checked = true;
+    return null;
+  });
+  vi.spyOn(f.runs, "resources").mockImplementation(async (force) => {
+    if (checked && !cancelled) {
+      cancelled = true;
+      await f.runs.cancel("cancel-after-eligibility");
+    }
+    return resources(force);
+  });
+  await f.runs.tick();
+  expect(cancelled).toBe(true);
+  expect(f.runs.get("cancel-after-eligibility")).toMatchObject({
+    state: "cancelled",
+    cleanup: "done",
+    lease: null,
+  });
+  expect(f.launch).not.toHaveBeenCalled();
+  expect(f.store.activeLeases()).toHaveLength(2);
+});
+
+it("shares one hardware probe across a fast queue while accounting for each new lease", async () => {
+  const f = fixture(2);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  for (let i = 0; i < 6; i++)
+    queue(f, `cached-queue-${i}`, 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  await f.runs.tick();
+  expect(f.probe).toHaveBeenCalledOnce();
+  expect(f.launch).toHaveBeenCalledTimes(2);
+  expect(f.runs.get("cached-queue-2")?.reason).toContain("at most 2 start at once");
+  expect(f.store.activeLeases()).toHaveLength(4);
+});
+
+it("refreshes expired measurements after a slow eligibility check without an API refresh", async () => {
+  const f = fixture();
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  queue(f, "slow-eligibility", 2);
+  vi.mocked(f.internal.localBlocker).mockImplementation(async () => {
+    f.resources.cpu.busy = 16;
+    clock.mockReturnValue(now + 2100);
+    return null;
+  });
+  await f.runs.tick();
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  expect(f.runs.get("slow-eligibility")).toMatchObject({
+    state: "queued",
+    reason: expect.stringContaining("CPUs"),
+    lease: null,
+  });
+  expect(f.launch).not.toHaveBeenCalled();
 });

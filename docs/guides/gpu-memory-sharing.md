@@ -39,6 +39,9 @@ and headroom. Values remain a recent measurement, not a promise that all future 
 **Refreshing…** and the page keeps the last report and queue visible. Concurrent scheduler and
 API reads share an in-progress hardware probe; the short completed-report cache remains two seconds.
 Each response still uses current leases and startup counts to calculate scheduling capacity.
+When eligibility checks take time, queued requests use the latest known report and worker state
+before allocation, refreshing expired measurements through the same shared probe. Startup slots
+released during these checks can serve the next fitting request in the same scheduling pass.
 If a refresh fails, the page keeps the last report with its timestamp and a visible warning;
 **Retry resources** retries without losing the current view. An initial read failure also provides
 a retry action. A failed probe does not renew the previous measurement’s age.
