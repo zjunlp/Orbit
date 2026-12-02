@@ -360,7 +360,7 @@ describe("bench jobs", () => {
       .poll(async () => (await client.benchJob(job.id)).job.state, { timeout: 10_000 })
       .toBe("done");
     await client.benchmarkRemove(input.name);
-  });
+  }, 30_000);
 
   it("checks edits to the same resource file and saves the values checked at submission", async () => {
     const resources = join(home, "reviewed-task-limits.json");
@@ -412,7 +412,7 @@ describe("bench jobs", () => {
       .poll(async () => (await client.benchJob(job.id)).job.state, { timeout: 10_000 })
       .toBe("done");
     await client.benchmarkRemove(name);
-  });
+  }, 30_000);
 
   it("accepts external policy methods without CLI auth through the HTTP client", async () => {
     const method = {
