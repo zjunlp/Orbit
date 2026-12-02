@@ -121,6 +121,7 @@ const browser = await chromium.launch({
   args: ["--no-sandbox"],
 });
 const context = await browser.newContext({ viewport: { width: 1280, height: 960 } });
+await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 const page = await context.newPage();
 page.setDefaultTimeout(15000);
 page.on("pageerror", (e) => errors.push(e.message));
@@ -310,6 +311,16 @@ try {
     await page.getByRole("link", { name: "Configuration", exact: true }).getAttribute("href"),
     "https://example.invalid/docs/guide.md#config",
   );
+  const codeBlock = page.locator(".preparation-guide .md-code-block").first();
+  const codeText = await codeBlock.locator("pre").innerText();
+  await codeBlock.getByRole("button", { name: "Copy code", exact: true }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), codeText);
+  assert(!codeText.includes("# Guide"));
+  assert.equal(submissions, 0, "Copying a command never submits it");
+  await page.getByRole("button", { name: "Copy guide", exact: true }).click();
+  assert(
+    (await page.evaluate(() => navigator.clipboard.readText())).startsWith("# Guide for fixture"),
+  );
   assert.equal(await page.locator(".preparation-guide img").count(), 0);
   assert.equal(await page.getByRole("link", { name: "Unsafe", exact: true }).count(), 0);
   await page.getByText("Read preparation guide", { exact: true }).click();
@@ -327,12 +338,19 @@ try {
         .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
     );
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await codeBlock.scrollIntoViewIfNeeded();
+    await codeBlock.locator("pre").focus();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForTimeout(100);
+    assert(await codeBlock.locator("pre").evaluate((el) => el.scrollLeft > 0));
+    assert(await codeBlock.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    assert(await codeBlock.getByRole("button", { name: "Copy code", exact: true }).isVisible());
     await page.screenshot({ path: join(output, `guide-mobile-${theme}.png`) });
   }
   assert.equal(submissions, 0);
   assert.equal(cancellations, 0);
   checks.push(
-    "Guides load on demand, retry independently, retain drafts and resolve safe source links with no automatic image fetches or Runs; 320px display checked",
+    "Guides load on demand, retry independently, retain drafts and resolve safe source links; code-only and whole-guide clipboard contents verified without submitting commands; code scrolls with the keyboard at 320px in both themes",
   );
   await page.setViewportSize({ width: 1280, height: 960 });
   await go("family=manual");

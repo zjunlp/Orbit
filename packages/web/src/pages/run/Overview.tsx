@@ -54,7 +54,7 @@ export function Overview({
     },
   );
   return (
-    <div className="page-pad">
+    <div className="page-pad run-overview">
       <Outcome run={run} />
       <RemoteCleanup run={run} />
       <Checkpoint run={run} />

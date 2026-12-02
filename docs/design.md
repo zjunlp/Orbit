@@ -549,7 +549,7 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   回放（`trajectory` / `conversation` / `episode`）与测试报告（`tests`）各占一个标签并排在最前；没有回放时 Markdown 报告和视频也各占一个；
   其余文件合并为 **Evidence**（左侧文件列表，一次看一个；只有一个文件时直接是标签）；**Rubric** 来自 `items`（逐条得分、权重、理由，
   可只看失分项）；Details 来自 `details` 与未知字段。每个 kind 由 `pages/trial/Review.tsx` 的 `FILE_VIEWS` 渲染，新增 kind 时类型检查要求补齐；
-  文件读取共用 `lib/run-file.ts`，各视图保留自己的预览上限。之后固定有 Configuration、Agent session 与 Outputs（两个 Run 的全部文件）。Markdown 只生成 React 元素，不渲染 HTML、不加载外部图片，
+  文件读取共用 `lib/run-file.ts`，各视图保留自己的预览上限。之后固定有 Configuration、Agent session 与 Outputs（两个 Run 的全部文件）。Markdown 代码块独立复制、键盘横向滚动；复制不执行命令。Markdown 只生成 React 元素，不渲染 HTML、不加载外部图片，
   图片按相对路径取同一 Run 的文件。bench 的 solve / verify Run 页面包屑为 `Bench / job / trial / phase`，带 “← Trial”。
   Runs 页选中整个 job 行可删除该 job。
 - **Run 详情**：Overview（生命周期时间线、清理核对、笔记、指标迷你图、日志尾）、Logs（虚拟列表、ANSI、

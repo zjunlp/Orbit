@@ -11,7 +11,9 @@ redistribute benchmark datasets.
 Use **Read preparation guide** to read the guide bundled with the daemon's Orbit installation,
 without leaving the page or fetching it from GitHub. It loads only when opened, can be retried
 independently and does not replace your draft inputs or start a Run. **Copy guide** copies the
-Markdown. **View online source** and links inside the guide open their online sources; those
+Markdown. Each fenced command or configuration block has **Copy code**, which copies only
+that block without executing it. Long lines scroll inside a keyboard-focusable code area.
+**View online source** and links inside the guide open their online sources; those
 pages can differ from the installed version and require network access. Images are offered as
 links instead of being downloaded automatically. A missing bundled guide reports an error and
 keeps the online source available; reinstall the complete package to restore its files.

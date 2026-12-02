@@ -2451,12 +2451,38 @@ a.card.phase:hover {
   padding: 1px 4px;
   border-radius: 4px;
 }
+.md-code-block {
+  min-width: 0;
+  max-width: 100%;
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.md-code-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 8px 4px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+.md-code-toolbar > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.md-code-toolbar .btn {
+  flex-shrink: 0;
+}
 .md .md-code {
+  margin: 0;
   font-family: var(--font-mono);
   font-size: 12.5px;
   background: var(--hover);
   padding: 10px 12px;
-  border-radius: 6px;
+  border-radius: 0;
   overflow: auto;
 }
 .md blockquote {
@@ -2713,6 +2739,13 @@ a.card.phase:hover {
 }
 
 @media (max-width: 480px) {
+  .run-overview .kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+  .run-overview .kv > dt:not(:first-child) {
+    margin-top: 8px;
+  }
   .resource-device-table tr {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseDiff, splitRows } from "../src/lib/diff.ts";
 import { ema, stats } from "../src/lib/ema.ts";
 import { folderError, folderTree } from "../src/lib/folders.ts";
 import { canReadMoreLogs, collapseCR, stripAnsi, toLines } from "../src/lib/log.ts";
+
+vi.mock("../src/lib/router.ts", () => ({ onLinkClick: vi.fn() }));
 
 const PATCH = `diff --git a/train.py b/train.py
 index 111..222 100644

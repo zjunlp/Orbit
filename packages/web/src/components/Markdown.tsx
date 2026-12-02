@@ -3,6 +3,7 @@
 // cannot inject markup. Relative image and link targets resolve to files of the same run; remote
 // images are not loaded (shown as links).
 import type React from "react";
+import { CopyButton } from "./ui.tsx";
 
 type Resolve = (relPath: string) => string | null;
 
@@ -135,10 +136,26 @@ export function Markdown({ text, resolve, resolveFragments = false, imageLinks =
       while (i < lines.length && !(lines[i] as string).trim().startsWith(fence[1] as string))
         body.push(lines[i++] as string);
       i++;
+      const code = body.join("\n");
       blocks.push(
-        <pre key={key()} className="md-code" data-lang={fence[2] || undefined}>
-          {body.join("\n")}
-        </pre>,
+        <section
+          key={key()}
+          className="md-code-block"
+          aria-label={fence[2] ? `${fence[2]} code block` : "Code block"}
+        >
+          <div className="md-code-toolbar">
+            <span className="mono faint">{fence[2] || "Code"}</span>
+            <CopyButton text={code} label="Copy code" />
+          </div>
+          <pre
+            className="md-code"
+            data-lang={fence[2] || undefined}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll long code lines.
+            tabIndex={0}
+          >
+            {code}
+          </pre>
+        </section>,
       );
       continue;
     }

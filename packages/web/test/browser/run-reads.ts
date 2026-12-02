@@ -399,6 +399,14 @@ try {
         .filter({ has: page.locator(".card-h", { hasText: "Spec" }) });
       assert(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
       if (item.name === "unknown") {
+        const label = await panel.locator("dt", { hasText: "Main request" }).boundingBox();
+        const value = await panel
+          .locator("dt", { hasText: "Main request" })
+          .locator("+ dd")
+          .boundingBox();
+        assert(
+          label && value && value.y >= label.y + label.height && Math.abs(value.x - label.x) < 1,
+        );
         await panel.scrollIntoViewIfNeeded();
         await page.screenshot({ path: join(output, "resource-unknown-mobile.png") });
       }
