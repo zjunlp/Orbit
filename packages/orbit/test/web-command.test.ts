@@ -1,25 +1,108 @@
-// Actual CLI parsing with a synthetic client; no daemon, Docker or Agent execution.
-import { execFileSync } from "node:child_process";
-import { Command } from "commander";
-import { expect, it, vi } from "vitest";
-import { cliCommand } from "../../web/src/lib/format.ts";
+// Real sh/bash and CLI RunSpec parsing with an explicit capture command; no daemon or Docker.
+import { spawnSync } from "node:child_process";
+import { expect, it } from "vitest";
+import { cliCommand, shellQuote } from "../../web/src/lib/format.ts";
 import { conversationRun } from "../../web/test/fixtures/conversation.ts";
-import { addRunOptions, buildSpec, type RunOpts } from "../src/cli/run.ts";
-import { registerWarm } from "../src/cli/warm.ts";
-import type { OrbitClient } from "../src/client/index.ts";
 import { Run, RunSpec } from "../src/contracts/index.ts";
 
-function argv(run: Run): string[] {
-  // Only tokenize known fixture text; the generated orbit command is never executed.
-  const text = execFileSync("sh", ["-c", `set -- ${cliCommand(run)}\nprintf '%s\\0' "$@"`], {
+function readCommand(command: string, shell = "/bin/sh") {
+  const parser = new URL("../src/cli/submission.ts", import.meta.url).href;
+  const capture = shellQuote([
+    process.execPath,
+    "--input-type=module",
+    "-e",
+    `const { readRunSpec } = await import(${JSON.stringify(parser)});
+     const { readFileSync } = await import("node:fs");
+     const { Readable } = await import("node:stream");
+     const input = readFileSync(0, "utf8");
+     const spec = await readRunSpec("-", Readable.from([Buffer.from(input)]));
+     process.stdout.write(JSON.stringify({args:process.argv.slice(1),input,spec}));`,
+  ]);
+  const child = spawnSync(shell, [], {
+    input: `orbit() { ${capture} "$@"; }\n${command}\n`,
     encoding: "utf8",
+    maxBuffer: 4 * 1024 * 1024,
   });
-  const words = text.split("\0").slice(0, -1);
-  expect(words[0]).toBe("orbit");
-  return words.slice(1);
+  expect(child.status, child.stderr).toBe(0);
+  return JSON.parse(child.stdout) as { args: string[]; input: string; spec: RunSpec };
 }
 
-it("copies a reusable environment through the actual warm CLI with all three bounds and common flags", async () => {
+it.each(["/bin/sh", "/bin/bash"])(
+  "preserves service GPU requests and every stored execution field through %s and the real submit parser",
+  (shell) => {
+    const run = conversationRun("export-fixture");
+    run.folder = "research/two words ' $(printf WRONG)";
+    run.spec = RunSpec.parse({
+      image: "synthetic",
+      command: ["sh", "-c", "printf '%s' '$HOME {a,b}'\nORBIT_RUN_SPEC\n$(printf WRONG)"],
+      resources: { gpus: 1, gpuReservationGB: 3.25, gpuModels: ["RTX"], cpus: 2, memGB: 4 },
+      devices: [{ class: "kvm", count: 1 }],
+      priority: 8,
+      workdir: "/task",
+      params: { seed: "1" },
+      services: [
+        {
+          name: "policy",
+          image: "synthetic",
+          gpusOf: "main",
+          gpuReservationGB: 2,
+          cpus: 1,
+          memGB: 2,
+        },
+      ],
+      hooks: [{ service: "policy", command: "echo evidence" }],
+      collect: ["/evidence"],
+      shmGB: 2,
+      pidsLimit: 512,
+      passEnv: ["TEST_MODEL_KEY"],
+      env: { LITERAL: "two words ' $HOME `printf WRONG` 中文" },
+    });
+    const result = readCommand(cliCommand(run), shell);
+    expect(result.args).toEqual(["submit", "-", "--folder", run.folder]);
+    expect(result.spec).toEqual(run.spec);
+  },
+);
+
+it("retains native process execution instead of constructing an image-less Docker command", () => {
+  const run = conversationRun("native");
+  run.spec = RunSpec.parse({
+    backend: "process",
+    project: "/prepared/project",
+    cwd: "/prepared/runtime",
+    command: ["/prepared/python", "-c", "print('native')"],
+    resources: { cpus: 1, memGB: 0.5 },
+    network: false,
+  });
+  const result = readCommand(cliCommand(run));
+  expect(result.args).toEqual(["submit", "-"]);
+  expect(result.spec).toEqual(run.spec);
+});
+
+it("preserves warm bounds without copying runtime identity, outcomes or creation receipts", () => {
+  const run = conversationRun("warm");
+  run.spec = RunSpec.parse({
+    image: "synthetic",
+    command: ["true"],
+    timeoutMin: 120,
+    warm: { idleTimeoutMin: 0.25, initialStepTimeoutMin: 0.02, maxSteps: 5 },
+    resources: { gpus: 2, gpuReservationGB: 8, gpuIds: ["GPU-a", "GPU-b"] },
+  });
+  run.submission = { requestId: crypto.randomUUID(), payloadDigest: `sha256:${"a".repeat(64)}` };
+  const result = readCommand(cliCommand(run));
+  expect(JSON.parse(result.input)).not.toHaveProperty("submission");
+  expect(JSON.parse(result.input)).not.toHaveProperty("id");
+  expect(result.spec).toEqual(run.spec);
+});
+
+it("checks the complete configuration without starting a Run", () => {
+  const run = conversationRun("check");
+  run.folder = "research/control";
+  const result = readCommand(cliCommand(run, true));
+  expect(result.args).toEqual(["submit", "-", "--folder", run.folder, "--check"]);
+  expect(result.spec).toEqual(run.spec);
+});
+
+it("retains all saved warm configuration, dataset mounts and credential names", () => {
   const run = Run.parse({
     ...conversationRun("copy-warm"),
     folder: "copy-check/environment",
@@ -52,34 +135,9 @@ it("copies a reusable environment through the actual warm CLI with all three bou
       tags: { iteration: "one", purpose: "copy command" },
     },
   });
-  const check = vi.fn().mockResolvedValue({ ok: true, checks: [] });
-  const submit = vi.fn().mockResolvedValue(run);
-  const program = new Command().exitOverride();
-  registerWarm(program, async () => ({ check, submit }) as unknown as OrbitClient, vi.fn());
-  await program.parseAsync(argv(run), { from: "user" });
-  expect(check).toHaveBeenCalledTimes(1);
-  expect(submit).toHaveBeenCalledTimes(1);
-  expect(submit.mock.calls[0]?.[1]).toBe(run.folder);
-  const spec = RunSpec.parse(submit.mock.calls[0]?.[0]);
-  expect(spec.warm).toEqual(run.spec.warm);
-  expect(spec.timeoutMin).toBe(95);
-  expect(spec).toMatchObject({
-    command: run.spec.command,
-    name: run.spec.name,
-    group: run.spec.group,
-    image: run.spec.image,
-    resources: run.spec.resources,
-    mounts: run.spec.mounts,
-    env: run.spec.env,
-    passEnv: run.spec.passEnv,
-    network: false,
-    auth: "fixture",
-    snapshot: false,
-    root: true,
-    trajectory: run.spec.trajectory,
-    tags: run.spec.tags,
-  });
-  expect(spec.project).toBeUndefined();
+  const result = readCommand(cliCommand(run));
+  expect(result.args).toEqual(["submit", "-", "--folder", run.folder]);
+  expect(result.spec).toEqual(run.spec);
 });
 
 it.each([
@@ -87,7 +145,7 @@ it.each([
   { mode: "ro" as const, checkpoint: { maxSizeGB: 2.5 } },
 ])(
   "keeps ordinary run project, build and arguments with a $mode mount and optional checkpoint",
-  async ({ mode, checkpoint }) => {
+  ({ mode, checkpoint }) => {
     const run = Run.parse({
       ...conversationRun("copy-run"),
       spec: {
@@ -101,25 +159,8 @@ it.each([
         mounts: [{ source: "/synthetic/results", target: "/results", mode }],
       },
     });
-    let parsed: RunSpec | undefined;
-    const program = new Command().exitOverride();
-    addRunOptions(program.command("run").argument("<command...>")).action(
-      async (command: string[], options: RunOpts) => {
-        parsed = RunSpec.parse(await buildSpec(options, command));
-      },
-    );
-    await program.parseAsync(argv(run), { from: "user" });
-    expect(parsed).toBeDefined();
-    expect(parsed?.warm).toBeUndefined();
-    expect(parsed?.checkpoint).toEqual(checkpoint);
-    expect(parsed).toMatchObject({
-      command: run.spec.command,
-      project: run.spec.project,
-      dockerfile: run.spec.dockerfile,
-      mounts: run.spec.mounts,
-      resources: run.spec.resources,
-      hostNetwork: true,
-      timeoutMin: 30,
-    });
+    const result = readCommand(cliCommand(run));
+    expect(result.args).toEqual(["submit", "-"]);
+    expect(result.spec).toEqual(run.spec);
   },
 );

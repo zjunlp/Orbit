@@ -29,7 +29,7 @@ preempt existing processes or alter unrelated workloads.
 
 In **Evolution → Environments → New environment → Resources and networking**, request GPUs and
 choose **Share available GPU memory**. Set **Peak GPU memory per card (GiB)**. Draft refresh and
-recoverable creation retain the same reservation; **Copy as CLI** includes it. Idle warm environments
+recoverable creation retain the same reservation; [**Reuse setup**](run-setup-reuse.md) includes it together with service GPU requests. Idle warm environments
 keep their reservation until confirmed cleanup releases their lease.
 
 **Resources** distinguishes cards free for exclusive requests from cards with remaining shared

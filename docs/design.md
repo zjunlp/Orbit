@@ -1861,6 +1861,12 @@ Evaluations 与 Runs 保存执行记录。评测配置页面从历史评测聚�
 Method 的定义与生命周期留待后续设计。[原信息架构调研](research/web-ui/information-architecture.md) 和
 [原实现验收](tasks/20261106-web-ia.md) 保留历史名称；当前实现仍复用 registry、Job、Trial、Run 与报告。
 
+**Run 配置复用**：详情页 Reuse setup 导出完整保存的 RunSpec，通过现有 `orbit submit` 路径检查或新建 Run；
+不再把部分字段翻译成 CLI flags。包含 Docker / process / warm、服务资源与 hooks，逻辑 folder 保留为提交参数；
+不导出 Run ID、执行状态或提交回执。弹窗固定打开时的配置，默认只检查，提供完整 JSON 下载、可选文本及有界预览；
+复制本身不提交。路径指向目标 daemon 当前文件，不还原历史容器或代码。Benchmark Run 提供既有评测配置复制入口，
+直接提交 Run 不建立新的 Job / Trial 评测结果。
+
 **导航**：侧栏默认展开为“图标 + 文字”，可折叠为图标栏，偏好记在本地；窄屏自动折叠。名称与快捷键在悬停或键盘聚焦时可见。
 
 | 组 | 项（快捷键） | 内容 |

@@ -1,0 +1,76 @@
+.launch-export {
+  width: min(760px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  overflow-y: auto;
+  color: var(--text);
+}
+
+.launch-export::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.launch-export .dialog-b {
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+
+.launch-export p {
+  margin: 0;
+}
+
+.launch-export-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.launch-export-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.launch-export textarea.launch-export-preview {
+  height: 180px;
+  resize: vertical;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.launch-export details > textarea {
+  margin: 10px 0;
+}
+
+.launch-export .btn {
+  align-self: flex-start;
+}
+
+.launch-export-download {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.launch-export-download code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.launch-export .dialog-f {
+  position: sticky;
+  bottom: 0;
+}
+
+.launch-export .callout {
+  display: block;
+}
