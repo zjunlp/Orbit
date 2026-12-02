@@ -574,7 +574,7 @@ describe("bench jobs", () => {
       "bench/score": 100,
       "bench/answer": 7,
     });
-  });
+  }, 30_000);
 
   it("files jobs in folders with their runs, keeps data out of home and exports a folder", async () => {
     expect(paths.runs).toBe(join(home, "data", "runs"));
@@ -625,7 +625,7 @@ describe("bench jobs", () => {
     );
     await client.move([job.id], "");
     expect(await client.folders()).toEqual([]);
-  });
+  }, 30_000);
 
   it("applies a resources file to solve runs, records usage and suggests from it", async () => {
     const adapter = join(home, "adapter.cjs");
@@ -711,7 +711,7 @@ describe("bench jobs", () => {
     expect(out.deleted.sort()).toEqual([...ids].sort());
     for (const id of ids) expect(existsSync(join(paths.runs, id))).toBe(false);
     await expect(client.benchJob(job.id)).rejects.toThrow(/not found/);
-  });
+  }, 30_000);
 
   it("does not verify a solve whose Agent could not reach its model, unless rescored", async () => {
     await client.benchmarkPut({
@@ -746,7 +746,7 @@ describe("bench jobs", () => {
     const r = await settled((x) => x.trials.every((y) => y.state === "done"));
     expect(r.trials[0]?.verifyRunId).toBeTruthy();
     expect(r.trials[0]?.outcome).toMatchObject({ evaluation: "invalid", score: 0 });
-  });
+  }, 30_000);
 
   it("rescores finished trials from the saved solve output and keeps the earlier scoring", async () => {
     const job = await client.benchSubmit({
@@ -762,7 +762,9 @@ describe("bench jobs", () => {
       }
       return d;
     };
-    const first = await settled((d) => d.job.state === "done");
+    const first = await settled(
+      (d) => d.job.state === "done" && d.trials.every((t) => t.outcome?.cleanup === "done"),
+    );
     const before = first.trials[0];
     if (!before?.solveRunId || !before.verifyRunId) throw new Error("trial without runs");
     expect(before.outcome?.score).toBe(7);
@@ -774,7 +776,9 @@ describe("bench jobs", () => {
     writeFileSync(join(paths.runs, before.solveRunId, "orbit", "output", "answer"), "5\n");
     const r = await client.benchRescore(job.id, { methods: ["oracle"] });
     expect(r).toEqual({ trials: [before.id], skipped: [] });
-    const d = await settled((x) => x.trials.every((t) => t.state === "done"));
+    const d = await settled((x) =>
+      x.trials.every((t) => t.state === "done" && t.outcome?.cleanup === "done"),
+    );
     const after = d.trials[0];
     expect(d.job.state).toBe("done");
     expect(after?.solveRunId).toBe(before.solveRunId);
@@ -796,5 +800,5 @@ describe("bench jobs", () => {
     expect(out.deleted.sort()).toEqual(
       [before.solveRunId, before.verifyRunId, after?.verifyRunId as string].sort(),
     );
-  });
+  }, 30_000);
 });

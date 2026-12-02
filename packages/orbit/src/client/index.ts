@@ -306,6 +306,24 @@ export class OrbitClient {
     this.call(Metrics, `/runs/${enc(id)}/metrics`, { signal });
   artifacts = (id: string, path?: string) =>
     this.call(Artifacts, `/runs/${enc(id)}/artifacts${path ? `?path=${enc(path)}` : ""}`);
+  async file(id: string, path: string): Promise<Response> {
+    const parts = path.split("/");
+    if (path.includes("\\") || parts.some((part) => !part || part === "." || part === ".."))
+      throw new Error("artifact path must be relative without empty, '.' or '..' components");
+    const response = await fetch(
+      `${this.info.url}${API_PREFIX}/runs/${enc(id)}/files/${parts.map(enc).join("/")}`,
+      {
+        headers: { authorization: `Bearer ${this.info.token}` },
+        signal: AbortSignal.timeout(600_000),
+        redirect: "error",
+      },
+    );
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new ApiError(response.status, body.error ?? response.statusText);
+    }
+    return response;
+  }
   diff = (id: string) => this.call(CodeDiff, `/runs/${enc(id)}/diff`);
   deleteRuns = (ids: string[]) =>
     this.call(RunDeletion, "/runs/delete", { method: "POST", body: { ids }, timeoutMs: 600_000 });

@@ -19,6 +19,9 @@ vi.mock("../src/executor/docker.ts", async (original) => ({
   removeContainer: vi.fn(async () => true),
   stopContainer: vi.fn(async () => true),
   containersWithLabel: vi.fn(async () => []),
+  networksWithLabel: vi.fn(async () => []),
+  volumesWithLabel: vi.fn(async () => []),
+  imagesWithLabel: vi.fn(async () => []),
 }));
 vi.mock("../src/runs/process.ts", async (original) => ({
   ...(await original<typeof import("../src/runs/process.ts")>()),

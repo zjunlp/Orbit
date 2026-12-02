@@ -88,12 +88,21 @@ export function rewriteDockerArgs(
   const ci = commandIndex(args);
   let cmd = args[ci];
   let end = ci + 1;
-  if ((cmd === "container" || cmd === "image" || cmd === "buildx") && args[ci + 1]) {
+  if (["container", "image", "buildx", "network", "volume"].includes(cmd ?? "") && args[ci + 1]) {
     cmd = `${cmd} ${args[ci + 1]}`;
     end = ci + 2;
   }
   const head = args.slice(0, end);
   const rest = args.slice(end);
+  if (cmd === "network create" || cmd === "volume create")
+    return [
+      ...head,
+      "--label",
+      `${LABEL_PARENT}=${cfg.runId}`,
+      "--label",
+      `${LABEL_HOME}=${cfg.homeLabel}`,
+      ...rest,
+    ];
 
   if (cmd === "build" || cmd === "image build" || cmd === "buildx build") {
     const hasNet = rest.some((a) => a === "--network" || a.startsWith("--network="));

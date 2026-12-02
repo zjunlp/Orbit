@@ -295,6 +295,14 @@ createdAt/startedAt/endedAt, cleanup: pending|done|failed, usage?, trajectory, t
   mount target 与各阶段 `collect` 路径先拒绝原始 `..`，再按 POSIX 规范化；保留路径与 mount 重复检查使用规范化后的值。
 - `env` 的值随 Run 记录保存，只放非密钥配置；密钥用 `passEnv`（只记变量名，启动时从 daemon 环境读取，
   值按名字规则在日志中脱敏）。CLI：`-e KEY=VALUE` / `--pass-env VAR`。
+- Docker 与 process Run 都注入不可被 `env` 覆盖的 `ORBIT_RUN_CPUS`、`ORBIT_RUN_MEM_GB`、
+  `ORBIT_RUN_GPUS`，表示主 Run 的已分配资源，供原生 runner 设置内部并发限额。
+
+**外部编排入口**：`orbit submit <file|->` 以最大 1 MiB UTF-8 JSON 接收 `RunSpec`，拒绝未知顶层字段，
+经现有 client preflight 与 `POST /runs` 提交；`--check` 只检查，`--wait` 等待执行和清理。
+`orbit artifacts <id>` 与 `orbit artifact <id> <path> [--output <file>]` 复用 artifacts/files API；
+文件按原始字节流式返回，下载到新文件拒绝覆盖，传输失败删除本次不完整下载。`wait` 只有执行 succeeded
+且 cleanup done 才返回零退出码。路径依然指 daemon 主机，不引入新状态存储或第二种实验对象。
 
 **服务容器**（`RunSpec.services`，Harbor 的 docker-compose 环境用）：Run 容器旁边的附属容器（如模拟器、评测服务），
 `{ name, image | dockerfile + context, command?, env, workdir?, cpus?, memGB?, healthcheck?, dependsOn, networks,
@@ -1012,8 +1020,29 @@ cwd 默认为代码快照（有快照时），否则 `project`，再否则 Run �
 `CUDA_VISIBLE_DEVICES`（租约中的 GPU）。PATH 最前面是 Run 私有的 `docker` shim（`orbit __docker-shim`，
 `runs/shim.ts`）：给 runner 启动的容器加 `orbit.parent=<run>` 标签，把 `--gpus` 换成租约中的 GPU（没有租到 GPU 则拒绝），
 有 auth 时注入 Agent CLI 与凭据挂载；Agent home 参数位于 runner 参数之后、镜像之前，使原生 runner 的 home 设置不会覆盖 Orbit 的认证与会话目录；其他 profile 环境默认值仍可被 runner 覆盖。`hostNetwork` 时 build 用宿主网络，其余参数原样传给真实 docker。
-取消 / 超时向进程组发 SIGTERM（宽限后 SIGKILL）并停止子容器；只有进程组与带标签的子容器都消失才释放租约。
+shim 同样标记原生创建的 network/volume，保留 `--internal` 等参数；`docker commit` 的镜像继承容器的 parent 标签。
+取消 / 超时向进程组发 SIGTERM（宽限后 SIGKILL）并停止子容器；复用服务清理顺序删除带标签的容器、网络、卷，
+再删除带该 Run parent 标签的快照镜像。查询或删除失败保留租约；进程组与这些资源都确认消失才释放。
 daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process Run 日志通过 API 读取时按 §5 脱敏，结束后在磁盘上统一脱敏。
+
+**HarnessGrad RSI**（`cli/harnessgrad.ts`、随包分发的 `assets/harnessgrad/runner.py`）：
+`orbit harnessgrad [Orbit options] -- [native run options]` 将整次实验作为单个本机 process Run；
+CLI 在提交前检查源码入口、Python 3.12+、原生 config/preset/scenario 与参数；解释器按显式路径、
+活动 venv、python3.12、python3 选择，固定目录别名解析后的路径并保留 venv 入口。
+这些本地检查不写状态，不替代 daemon admission 或 Run 内的原生资源检查。
+`--plan` 仅生成 RunSpec，不做本地探测，外部编排器应显式指定解释器。源码使用 Orbit 快照；上游 parser 展开 config/preset，
+原生 driver 保留方法、候选版本、沙箱、独立判分与完成语义。输出根固定到 `ORBIT_OUTPUT/harnessgrad/{runs,work}`，
+强制 `--fail-on-incomplete`，在启动/退出时原子写入执行凭据，关联 Orbit/native ID、曲线路径与退出码；
+未指定原生 ID 时使用 Orbit ID，显式 ID 必须为单个目录名。`orbit harnessgrad-result <id> --json`
+只组合现有 Run/files/artifacts API，保留原始凭据与曲线点（`orbit.harnessgrad-result/1`）；
+缺失曲线明确标记 available=false，运行中的 JSONL 尾行未完成时标记 partial=true，完整坏行报错。
+每个结果文件最多读取 16 MiB，超限指向流式 artifact 命令；兼容旧凭据但拒绝歧义曲线。
+曲线和有效性不重新解释为 Orbit bench 结果；结果读取成功不代表实验成功。
+内部 jobs 默认 1，files subject 的 CPU/内存按主 Run 资源除以 jobs，通过原生 systemd scope 强制执行；
+不可施加限制就拒绝启动。可信 driver/verifier 无整体父 cgroup；Docker task 使用上游限额，调用者必须为并发和
+额外开销预留资源。保留 Bubblewrap，拒绝关闭 sandbox；Python/runtime 位于快照外，env/passEnv 显式提供配置。
+便利入口仅支持新实验；`--resume` 因上游绝对 workspace 路径而拒绝，不承诺跨 Run 可移植恢复或远程路径搬运。
+实际接线验证与 mock/scripted 控制的范围见 [guide](guides/harnessgrad.md)。
 
 **教学模板**：`orbit bench init <name> <directory> [--template adapter|manifest]` 经 client 调用
 `POST /bench/init`（`BenchInitRequest` / `BenchInitResult`）。daemon 是文件写者，在父目录已存在的全新绝对路径

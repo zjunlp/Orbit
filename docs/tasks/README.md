@@ -7,6 +7,10 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-local-integration.md) Integrate local RSI and HarnessGrad histories with combined lifecycle validation
+- [20261202](20261202-harnessgrad-usability.md) HarnessGrad interpreter/config preflight and native results by Orbit ID
+- [20261202](20261202-harnessgrad-infra.md) HarnessGrad native RSI execution, structured submissions and artifact access
+
 - [20261202](20261202-device-capacity.md) Preserve distinct device capacity during queue protection and show shared device availability
 
 - [20261202](20261202-scheduler-freshness.md) Recheck current resources and worker state after asynchronous eligibility checks
