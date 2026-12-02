@@ -488,7 +488,7 @@ describe("bench jobs", () => {
           ],
         }),
       ).rejects.toThrow(`asi does not support ${agent} methods`);
-  });
+  }, 30_000);
 
   // Four solve/verify pairs need the full 30 s job wait on slower CI runners.
   it("runs oracle and empty as separate solve and verify runs and aggregates valid scores", async () => {

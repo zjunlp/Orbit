@@ -503,6 +503,7 @@ async function replaceScenario(f: Awaited<ReturnType<typeof scenarioFixture>>) {
   return replacement;
 }
 
+// Real adapter subprocesses need the same deadline as the daemon lifecycle tests.
 it("binds ordinary scenario evaluation to the reviewed benchmark digest before writing Jobs or Runs", async () => {
   const f = await scenarioFixture();
   const reviewed = await f.client.benchInfo(f.created.name);
@@ -544,7 +545,7 @@ it("binds ordinary scenario evaluation to the reviewed benchmark digest before w
   expect(accepted.spec.options.scenarioControl).toBeUndefined();
   expect(f.store.trials(accepted.id)).toHaveLength(2);
   expect(f.store.listRuns()).toHaveLength(0);
-});
+}, 30_000);
 
 it("keeps an accepted ordinary scenario snapshot through queueing, replacement and request recovery", async () => {
   const f = await scenarioFixture();
@@ -633,7 +634,7 @@ it("keeps an accepted ordinary scenario snapshot through queueing, replacement a
   ).toBe(409);
   expect(restarted.store.listJobs()).toHaveLength(1);
   expect(restarted.store.listRuns()).toEqual(queued);
-});
+}, 30_000);
 
 it("rejects unreviewed scenario versions before admission and keeps legacy calibration requests compatible", async () => {
   const f = await scenarioFixture();
@@ -661,7 +662,7 @@ it("rejects unreviewed scenario versions before admission and keeps legacy calib
   expect(legacy.id).not.toBe(repeated.id);
   expect(legacy.submission).toBeUndefined();
   expect(repeated.submission).toBeUndefined();
-});
+}, 30_000);
 
 it("coalesces scenario requests before reading mutable inputs and binds the complete calibration request", async () => {
   const f = await scenarioFixture();
@@ -707,7 +708,7 @@ it("coalesces scenario requests before reading mutable inputs and binds the comp
       })
     ).id,
   ).toBe(job.id);
-});
+}, 30_000);
 
 it("recovers a lost scenario response across restart without revalidating its changed registration or source", async () => {
   const f = await scenarioFixture();
@@ -743,7 +744,7 @@ it("recovers a lost scenario response across restart without revalidating its ch
   expect(restarted.store.listJobs()).toHaveLength(1);
   expect(restarted.store.trials(accepted.id)).toHaveLength(12);
   expect(restarted.store.listRuns()).toHaveLength(0);
-});
+}, 30_000);
 
 it("does not accept a generic evaluation request as the same scenario calibration or the reverse", async () => {
   const f = await scenarioFixture();
@@ -756,7 +757,7 @@ it("does not accept a generic evaluation request as the same scenario calibratio
   expect((await f.calibrate({ ...f.request, requestId: genericId })).status).toBe(409);
   expect(f.store.listJobs()).toHaveLength(2);
   expect((await f.client.benchSubmission(genericId)).job?.id).toBe(generic.id);
-});
+}, 30_000);
 
 it("sends reviewed scenario versions and retry IDs through the CLI without silently dropping invalid guards", async () => {
   const f = await scenarioFixture();
@@ -793,7 +794,7 @@ it("sends reviewed scenario versions and retry IDs through the CLI without silen
   if (typeof renderStatus !== "function") throw new Error("missing CLI formatter");
   expect(renderStatus()).toContain(`Version: ${f.created.digest}`);
   expect(f.store.listJobs()).toHaveLength(1);
-});
+}, 30_000);
 
 it("calibration request retries return one retained Job with normalized defaults", async () => {
   const f = await fixture();
