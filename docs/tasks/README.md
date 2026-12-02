@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-resource-advice-rounding.md) Keep sufficient resource budgets from being raised solely by size rounding
+
 - [20261202](20261202-resource-advice-scope.md) Keep resource advice within one frozen benchmark setup and use a repeatable request baseline
 
 - [20261202](20261202-ram-sizing-evidence.md) Require completed measurements before suggesting smaller benchmark RAM budgets

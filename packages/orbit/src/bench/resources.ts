@@ -106,7 +106,8 @@ const perCardPeak = (r: Run) => {
  * per-card GPU memory from peak × 1.2 rounded up to a step, RAM raised after a host OOM, CPUs from the peak, the
  * timeout from the longest standalone episode × 1.5 rounded to hours (raised after a timeout); memory is lowered
  * only when all included attempts succeeded with samples and positive RAM peaks, across at least two
- * distinct runs. GPU counts are never suggested: whether a task needs one is a task decision.
+ * distinct runs. Rounding alone never justifies increasing an adequate request. GPU counts are never
+ * suggested: whether a task needs one is a task decision.
  */
 export function usageRow(
   task: string,
@@ -147,12 +148,14 @@ export function usageRow(
   }
   const memReq = requested.memGB;
   if (row.peakMemGB !== null && memReq !== undefined) {
-    let want = step(MEM_STEPS, row.peakMemGB * MARGIN);
-    if (row.oomKilled || row.oomKills) {
+    const needed = row.peakMemGB * MARGIN;
+    let want = step(MEM_STEPS, needed);
+    const oom = row.oomKilled > 0 || row.oomKills > 0;
+    if (oom) {
       want = Math.max(want, step(MEM_STEPS, memReq + 0.01));
       row.notes.push(`killed for memory in ${row.oomKilled || row.oomKills} run(s)`);
     }
-    if (want > memReq) row.suggest.memGB = want;
+    if ((needed > memReq || oom) && want > memReq) row.suggest.memGB = want;
     else if (want <= memReq / 2) {
       const complete = runs.every(
         (r) =>
@@ -178,10 +181,11 @@ export function usageRow(
     if (hasGpuServices)
       row.notes.push("GPU peaks include services; per-role GPU sizing advice unavailable");
     else if (row.peakGpuMemPerCardGB != null) {
-      const want = step(MEM_STEPS, row.peakGpuMemPerCardGB * MARGIN);
-      if (requested.gpuMemGB !== undefined && want > requested.gpuMemGB)
+      const needed = row.peakGpuMemPerCardGB * MARGIN;
+      const want = step(MEM_STEPS, needed);
+      if (requested.gpuMemGB !== undefined && needed > requested.gpuMemGB)
         row.suggest.gpuMemGB = want;
-      if (requested.gpuReservationGB !== undefined && want > requested.gpuReservationGB)
+      if (requested.gpuReservationGB !== undefined && needed > requested.gpuReservationGB)
         row.suggest.gpuReservationGB = want;
       if (row.peakGpuMemPerCardGB < 0.3)
         row.notes.push(
@@ -193,16 +197,14 @@ export function usageRow(
         "shared GPU reservations are raised from observed per-card peaks, never lowered automatically or enforced as memory limits",
       );
   }
-  if (row.peakCpus !== null && requested.cpus !== undefined) {
-    const want = step(CPU_STEPS, row.peakCpus);
-    if (want > requested.cpus) row.suggest.cpus = want;
-  }
+  if (row.peakCpus !== null && requested.cpus !== undefined && row.peakCpus > requested.cpus)
+    row.suggest.cpus = step(CPU_STEPS, row.peakCpus);
   const timeoutMin = requested.timeoutMin;
   if (row.timeouts) row.notes.push(`timed out in ${row.timeouts} run(s)`);
   if (!hasSharedSolve && maxMinutes !== null && timeoutMin !== undefined) {
-    let want = roundHour((Math.round(maxMinutes * 10) / 10) * 1.5);
-    if (row.timeouts) want = Math.max(want, roundHour(timeoutMin * 1.5));
-    if (want > timeoutMin) row.suggest.timeoutMin = want;
+    let needed = maxMinutes * 1.5;
+    if (row.timeouts) needed = Math.max(needed, timeoutMin * 1.5);
+    if (needed > timeoutMin) row.suggest.timeoutMin = roundHour(needed);
   }
   if (measured.length < 3) row.notes.push(`only ${measured.length} run(s) measured`);
   return row;

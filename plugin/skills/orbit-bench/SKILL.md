@@ -193,6 +193,10 @@ need separate commands. Each task uses its most recently created finished solve 
 breaks timestamp ties), independent of input order. Notes identify that Run and legacy snapshot gaps.
 Matching metadata does not establish that uncommitted checkout or dataset content stayed identical.
 
+Size increases require measured demand (including headroom) to exceed the current request, or
+a corresponding OOM/timeout. Rounding to preferred sizes alone never raises an adequate budget,
+including fractional CPU requests and short timeouts.
+
 RAM is only suggested downward when all included attempts succeeded, have positive sampling
 counts and RAM peaks, and span at least two distinct Runs with sufficient headroom. Failed or
 unmeasured attempts keep the request; inspect the CLI/Web notes. Execution success is separate

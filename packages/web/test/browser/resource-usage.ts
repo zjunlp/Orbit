@@ -49,6 +49,24 @@ const provenanceRun = Run.parse({
   ...failedRuns[0],
   id: "latest-finished-solve",
   state: "succeeded",
+  reason: null,
+  exitCode: 0,
+  spec: {
+    image: "synthetic",
+    command: ["true"],
+    resources: { gpus: 1, memGB: 1, cpus: 0.5, gpuMemGB: 1, gpuReservationGB: 1 },
+    timeoutMin: 10,
+  },
+  startedAt: "2026-12-02T00:00:00Z",
+  endedAt: "2026-12-02T00:01:00Z",
+  usage: {
+    samples: 3,
+    peakMemGB: 0.1,
+    peakCpus: 0.1,
+    meanCpus: 0.1,
+    peakGpuMemGB: 0.1,
+    peakGpuMemPerCardGB: 0.1,
+  },
 });
 rows.push(
   ...usageRows(
@@ -208,7 +226,15 @@ try {
   assert(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
   await panel.locator("article").scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(output, "request-provenance-mobile.png") });
-  checks.push("Request provenance from production usageRows remains visible on mobile");
+  await panel
+    .getByText("No changes suggested from available measurements.", { exact: true })
+    .waitFor();
+  assert.equal(await panel.getByText("Suggested changes", { exact: true }).count(), 0);
+  assert.match((await panel.locator("article").textContent()) ?? "", /0.1 \/ 0.5/);
+  assert.match((await panel.locator("article").textContent()) ?? "", /1 \/ 10 min/);
+  checks.push(
+    "Request provenance and adequate small budgets remain visible without rounding-only increases on mobile",
+  );
   await page.goto(`${base}/bench/empty-usage`);
   await page.locator(".resource-usage > summary").click();
   await page.getByText("No finished Agent solve attempts yet.", { exact: false }).waitFor();
