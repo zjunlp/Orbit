@@ -5,6 +5,16 @@ preparation steps, then choose **Download, prepare and register**. All 63 suppor
 families appear here, including ones that require authorization or a specialized native environment.
 Orbit downloads from upstream; it does not host or redistribute benchmark datasets.
 
+The Web page has separate **Refresh benchmarks** and **Refresh preparation** controls, with
+retry after failed reads. A failed refresh keeps the last loaded data, its receipt time and your
+edits. Reopening a preparation restores its submitted inputs; refreshing it does not overwrite
+new edits. The result and any required actions appear before the input form.
+
+Cancellation is available only for a matching running preparation. Continue after its status is
+known and cleanup is confirmed. If a saved link names another benchmark, use **Open matching
+benchmark**. **New preparation** opens a new draft without cancelling the previous Run or
+starting another one. A submission accepted after you change views remains available in Runs.
+
 The same workflow is available from the CLI:
 
 ```bash

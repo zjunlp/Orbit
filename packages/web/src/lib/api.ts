@@ -328,13 +328,14 @@ export const api = {
     req<BenchCatalog>(
       `/bench/catalog${refresh.length ? `?refresh=${refresh.map(enc).join(",")}` : ""}`,
     ),
-  benchResources: () => req<PreparationCatalog>("/bench/resources"),
+  benchResources: (signal?: AbortSignal) => req<PreparationCatalog>("/bench/resources", { signal }),
   benchPrepare: (family: string, body: PreparationInput) =>
     req<Run>(`/bench/resources/${enc(family)}/prepare`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  benchPreparation: (id: string) => req<PreparationStatus>(`/bench/preparations/${enc(id)}`),
+  benchPreparation: (id: string, signal?: AbortSignal) =>
+    req<PreparationStatus>(`/bench/preparations/${enc(id)}`, { signal }),
   benchCalibrate: (body: CalibrationRequestInput) =>
     req<BenchJob>("/bench/calibrations", { method: "POST", body: JSON.stringify(body) }),
   benchJob: (id: string, signal?: AbortSignal) =>
