@@ -68,6 +68,20 @@ try {
   assert.equal(nativePlan.command[3], nativeRunner);
   assert.deepEqual(nativePlan.command.slice(4), ["--run-id", "package-control"]);
   assert.ok(run(cli, ["harnessgrad-result", "--help"]).includes("<id>"));
+  const taskSdk = run(cli, ["harnessgrad-task", "--sdk-path"]).trim();
+  assert.equal(taskSdk, join(pkg, "dist/assets/harnessgrad"));
+  for (const name of ["orbit_harnessgrad.py", "orbit_harnessgrad_task.py"])
+    assert.equal(
+      readFileSync(join(taskSdk, name), "utf8"),
+      readFileSync(join(root, "packages/orbit/assets/harnessgrad", name), "utf8"),
+    );
+  assert.ok(run(cli, ["harnessgrad-task", "--help"]).includes("--request-id"));
+  run("python3", [
+    "-B",
+    "-c",
+    "import sys; sys.path.insert(0, sys.argv[1]); from orbit_harnessgrad import OrbitTrialExecutor; from orbit_harnessgrad_task import OPTIONS; assert 'env' in OPTIONS",
+    taskSdk,
+  ]);
   const invalidNativeProject = JSON.parse(
     run(cli, ["harnessgrad", "--project", temp, "--check", "--json"], temp, true),
   );

@@ -7,6 +7,7 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-harnessgrad-tasks.md) Launch native HarnessGrad tasks independently while the caller owns RSI rounds
 - [20261202](20261202-local-integration.md) Integrate local RSI and HarnessGrad histories with combined lifecycle validation
 - [20261202](20261202-harnessgrad-usability.md) HarnessGrad interpreter/config preflight and native results by Orbit ID
 - [20261202](20261202-harnessgrad-infra.md) HarnessGrad native RSI execution, structured submissions and artifact access

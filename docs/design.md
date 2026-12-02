@@ -1025,7 +1025,27 @@ shim 同样标记原生创建的 network/volume，保留 `--internal` 等参数�
 再删除带该 Run parent 标签的快照镜像。查询或删除失败保留租约；进程组与这些资源都确认消失才释放。
 daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process Run 日志通过 API 读取时按 §5 脱敏，结束后在磁盘上统一脱敏。
 
-**HarnessGrad RSI**（`cli/harnessgrad.ts`、随包分发的 `assets/harnessgrad/runner.py`）：
+**HarnessGrad 单任务接入**（`cli/harnessgrad-task.ts`、`assets/harnessgrad/orbit_harnessgrad*.py`）：
+`OrbitTrialExecutor` 接在原生 `evaluate(..., trial_executor=...)`，每次实际 task/trial 调用对应一个本机
+process Run，内部调用原生 `run_one`，保留 setup、solve sandbox、verification。HarnessGrad 仍拥有方法、
+轮次、候选选择、缓存与汇总；缓存命中不创建 Run。`orbit harnessgrad-task` 接收
+`contracts/harnessgrad.ts` 的 `orbit.harnessgrad-task/1` JSON，经原生接口和源码身份预检编译为已有 RunSpec；
+Python SDK 通过 CLI/client 访问现有 HTTP API，不添加状态库、调度器或服务端执行路径。
+平台源码使用 Orbit 快照并检查运行期间无变动；candidate 使用调用者的同机绝对路径以保留原生 `.state`，
+提交时记录上游 candidate digest，运行前后重新核对；调用者应等该版本任务完成再修改，外部资源路径仍由调用者维护。
+每个 Run 独立预约资源，files subject 使用整份任务 CPU/内存 scope；Docker 继续遵守原生限额，
+可信 driver/verifier 没有整体父 cgroup。取消和 Docker 清理复用 process backend。
+直接提交的 Docker 任务未带 observation 时，在该 Run 中复用原生资源探测，用 Orbit ID 隔离探测资源；
+观测失败仍由原生 admission 拒绝，不伪造凭据。
+`harnessgrad/task-result.json` 原子保存 `orbit.harnessgrad-task-result/1`，包括原始 native result、
+实际 actor dispatch 观察、Run/task/request digest、资源 envelope 和执行退出码；SDK 等待 cleanup=done
+并核对身份后返回 native result，基础设施失败转成 native invalid，不补零分。
+提交 UUID 复用已有幂等 Run API；读操作、取消、日志和 artifacts 也使用已有接口。
+实时 task budget/visual/diagnostic 对象无法按 JSON 传输，显式拒绝，不弱化其约束。
+`--sdk-path` 返回随包 Python 模块目录；`--check` 只预检，`--plan` 在本地原生预检后输出 RunSpec。
+接线和支持范围见 [task guide](guides/harnessgrad-tasks.md)。
+
+**HarnessGrad 整次实验入口**（`cli/harnessgrad.ts`、随包分发的 `assets/harnessgrad/runner.py`）：
 `orbit harnessgrad [Orbit options] -- [native run options]` 将整次实验作为单个本机 process Run；
 CLI 在提交前检查源码入口、Python 3.12+、原生 config/preset/scenario 与参数；解释器按显式路径、
 活动 venv、python3.12、python3 选择，固定目录别名解析后的路径并保留 venv 入口。
