@@ -1459,7 +1459,8 @@ Unavailable originals and exact protocol gaps are recorded in [availability](gui
   每 Run 启动一次，逐 episode 重建环境并清空连接器状态。容器 watchdog 为逐 episode 预算之和。已封存且独立验证通过的 episode
   不被后续服务失败、OOM 或取消覆盖；共享文件由 Run 持有，随最后所属作业删除；重试结果采用时旧尝试存入 `Trial.priorAttempts`。
 - **取消与重启**：取消停止关联 Run 以及已持久化但尚未关联的 solve。重启时在 RunService 调度前，按启动时仍存活的 solve 快照
-  补发已取消作业的停止意图；待处理 Trial 认领自己（或所属批次）的未关联 solve，而不是重复求解，清理确认前保持 cleanup pending。
+  补发已取消作业的停止意图。恢复查询覆盖全部保留的校准和已取消作业，不受最近作业列表的数量限制；校准预算计时器与收尾重评亦如此。
+  待处理 Trial 认领自己（或所属批次）的未关联 solve，而不是重复求解，清理确认前保持 cleanup pending。
 - **存储**：SQLite 第 7 次迁移让 `trial_runs` 支持多引用。迁移前 `VACUUM INTO` 生成含已提交 WAL 的备份
   `<db>.backups/v<版本>.sqlite`（0600，重试时替换），独立校验完整性与版本后在单事务内迁移，失败回滚并停止启动。
 - **接入验收**：端点协议、benchmark 原生语义与模型完整套件成绩分别验证，互不替代。新 benchmark 先核对目录与资产，挑代表任务

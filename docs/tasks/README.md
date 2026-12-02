@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-history-independent-recovery.md) Recover older calibration budgets, completion and cancellation across full retained history
+
 - [20261202](20261202-policy-calibration-inputs.md) Bind policy calibration to the latest selected and reviewed sample plan
 
 - [20261202](20261202-gpu-scheduling-guidance.md) Explain GPU capacity accounting and shared request setup in Resources

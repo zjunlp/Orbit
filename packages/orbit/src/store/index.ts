@@ -598,6 +598,18 @@ export class Store {
     return rows.map((r) => BenchJob.parse(JSON.parse(r.doc)));
   }
 
+  /** Calibration and cancellation recovery must include every retained job, regardless of age. */
+  recoveryJobs(): BenchJob[] {
+    const rows = this.db
+      .prepare(
+        `SELECT doc FROM bench_jobs
+         WHERE state = 'cancelled' OR json_type(doc, '$.spec.calibration') = 'object'
+         ORDER BY created_at DESC, id DESC`,
+      )
+      .all() as { doc: string }[];
+    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
+  }
+
   curriculumOptionJobs(): BenchJob[] {
     const rows = this.db
       .prepare(

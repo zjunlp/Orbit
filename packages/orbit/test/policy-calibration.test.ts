@@ -16,6 +16,7 @@ import type { OrbitClient } from "../src/client/index.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterTasksResponse,
+  BenchJob,
   BenchJobSpec,
   CalibrationReport,
   CalibrationRequest,
@@ -196,6 +197,20 @@ function fixture(fixedBatch = true) {
     request,
     firstScores,
   };
+}
+
+function addNewerHistory(store: Store, count = 10_001): void {
+  const createdAt = new Date(Date.now() + 60_000).toISOString();
+  const job = BenchJob.parse({
+    id: "history",
+    spec: { benchmark: "unrelated", methods: [{ name: "empty", agent: "empty" }] },
+    state: "done",
+    createdAt,
+    endedAt: createdAt,
+  });
+  store.tx(() => {
+    for (let i = 0; i < count; i++) store.putJob({ ...job, id: `history-${i}` });
+  });
 }
 
 it("bounds policy requests and rejects mixing legacy calibration fields or oversized direct jobs", () => {
@@ -546,25 +561,109 @@ it("cancels a Run linked after expiry and keeps cleanup pending until its stop i
   await expect.poll(() => f.store.getJob(job.id)?.endedAt).toBeTruthy();
 });
 
-it("honors an expired budget before restart can schedule another Run", async () => {
+it.each([0, 10_001])(
+  "honors an expired budget before scheduling with %i newer jobs",
+  async (newer) => {
+    const f = fixture();
+    const job = await f.bench.calibrate(f.request);
+    await setImmediate();
+    f.bench.stop();
+    f.store.putJob({
+      ...(f.store.getJob(job.id) as typeof job),
+      createdAt: new Date(Date.now() - 21 * 60_000).toISOString(),
+    });
+    addNewerHistory(f.store, newer);
+    const recovered = new BenchService(f.deps);
+    const active = fixtures[0];
+    if (!active) throw new Error("missing active fixture");
+    active.bench = recovered;
+    await recovered.enforceCalibrationBudgets();
+    expect(f.cancel).toHaveBeenCalledTimes(1);
+    expect(f.store.getJob(job.id)?.calibrationExpiredAt).toBeTruthy();
+    recovered.start();
+    await setImmediate();
+    expect(f.submit).toHaveBeenCalledTimes(1);
+    expect(f.cancel).toHaveBeenCalledTimes(1);
+    expect(recovered.job(job.id).calibration).toMatchObject({ phase: "done", calibrated: false });
+  },
+);
+
+it("restores an older calibration timer after restart", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const f = fixture();
   const job = await f.bench.calibrate(f.request);
   await setImmediate();
   f.bench.stop();
-  f.store.putJob({
-    ...(f.store.getJob(job.id) as typeof job),
-    createdAt: new Date(Date.now() - 21 * 60_000).toISOString(),
-  });
+  addNewerHistory(f.store);
   const recovered = new BenchService(f.deps);
   const active = fixtures[0];
   if (!active) throw new Error("missing active fixture");
   active.bench = recovered;
   await recovered.enforceCalibrationBudgets();
+  expect(f.cancel).not.toHaveBeenCalled();
   recovered.start();
   await setImmediate();
-  expect(f.submit).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(20 * 60_000 + 1);
+  await setImmediate();
   expect(f.cancel).toHaveBeenCalledTimes(1);
-  expect(recovered.job(job.id).calibration).toMatchObject({ phase: "done", calibrated: false });
+  expect(f.submit).toHaveBeenCalledTimes(1);
+  expect(f.store.getJob(job.id)).toMatchObject({
+    state: "cancelled",
+    calibrationExpiredAt: expect.any(String),
+  });
+});
+
+it("restores an older ordinary calibration's completion without launching disabled rescore", () => {
+  const f = fixture();
+  const createdAt = new Date().toISOString();
+  f.store.putJob(
+    BenchJob.parse({
+      id: "old-calibration",
+      spec: {
+        benchmark: "synthetic",
+        methods: [{ name: "empty", agent: "empty" }],
+        calibration: { rescore: false },
+      },
+      state: "done",
+      createdAt,
+      endedAt: createdAt,
+    }),
+  );
+  addNewerHistory(f.store);
+  f.bench.start();
+  expect(f.store.getJob("old-calibration")?.rescore).toEqual({ state: "done", note: "disabled" });
+  f.bench.stop();
+  f.bench.start();
+  expect(f.store.getJob("old-calibration")?.rescore).toEqual({ state: "done", note: "disabled" });
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
+it("stops an older cancelled evaluation's unlinked solve before scheduling newer jobs", async () => {
+  const f = fixture();
+  const submit = f.submit.getMockImplementation();
+  if (!submit) throw new Error("missing synthetic submission");
+  f.submit.mockImplementation(async (...args) => {
+    await submit(...args);
+    return new Promise<Run>(() => {});
+  });
+  const job = await f.bench.calibrate(f.request);
+  await setImmediate();
+  const run = f.store.listRuns({ limit: 10 })[0];
+  if (!run) throw new Error("missing durable synthetic Run");
+  expect(f.store.trials(job.id).every((t) => !t.solveRunId)).toBe(true);
+  const other = await submit({ ...run.spec, tags: { ...run.spec.tags, job: "another-job" } });
+  f.bench.stop();
+  f.store.putJob({ ...job, state: "cancelled", spec: { ...job.spec, calibration: undefined } });
+  addNewerHistory(f.store);
+  const recovered = new BenchService(f.deps);
+  const active = fixtures[0];
+  if (!active) throw new Error("missing active fixture");
+  active.bench = recovered;
+  await recovered.enforceCalibrationBudgets();
+  expect(f.cancel).toHaveBeenCalledExactlyOnceWith(run.id);
+  expect(f.store.getRun(run.id)).toMatchObject({ state: "cancelled", cleanup: "done" });
+  expect(f.store.getRun(other.id)?.state).toBe("queued");
+  expect(f.submit).toHaveBeenCalledTimes(1);
 });
 
 it("cancels an unlinked durable solve on restart and waits for its cleanup without touching another job", async () => {

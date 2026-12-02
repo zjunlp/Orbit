@@ -222,14 +222,14 @@ export class BenchService {
   start(): void {
     this.stopped = false;
     this.preparation.recover();
-    for (const job of this.deps.store.listJobs(10_000)) this.calibrations.arm(job);
+    for (const job of this.deps.store.recoveryJobs()) this.calibrations.arm(job);
     for (const t of this.deps.store.pendingTrialCleanup()) {
       if (this.trials.reconcileCleanup(t))
         this.deps.log?.(`bench trial ${t.id}: repaired outcome cleanup`);
     }
     this.trials.advanceAll(this.deps.store.openTrials().map((t) => t.id));
     // A calibration job that ended while the daemon was down still gets its rescore step.
-    for (const j of this.deps.store.listJobs(10_000))
+    for (const j of this.deps.store.recoveryJobs())
       if (j.spec.calibration && j.state !== "running" && j.rescore?.state !== "done")
         if (!this.deps.store.hasOpenTrials(j.id)) this.calibrations.afterTrials(j.id);
   }
@@ -243,7 +243,7 @@ export class BenchService {
   /** Restore cancellation and budget stop intent before RunService schedules recovered work. */
   async enforceCalibrationBudgets(): Promise<void> {
     this.trials.captureLiveSolves();
-    for (const stored of this.deps.store.listJobs(10_000)) {
+    for (const stored of this.deps.store.recoveryJobs()) {
       if (stored.state === "cancelled" && this.trials.hasLiveSolves(stored.id))
         await this.trials.stopRuns(stored, this.deps.store.trials(stored.id));
       await this.calibrations.expireIfDue(stored);
