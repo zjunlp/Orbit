@@ -214,6 +214,12 @@ ${nextSteps.join(" &&\n")}
 \`\`\`
 
 The default resources.json requests 1 CPU, 1 GiB RAM and no GPU, with a two-minute task timeout.
+These are solve overrides: a task entry overrides file defaults, and file values override the adapter.
+An explicit evaluation timeout wins over all three. Omitted fields retain the adapter's values;
+verify and service budgets are separate. For example, changing the adapter to request a GPU will
+still produce a CPU solve while resources.json declares gpus: 0. Update the file's default or
+the relevant task entry as well; gpuReservationGB requires a positive GPU count.
+Check definition previews the file values without running solve. Review them again after editing.
 Runs use the mutable python:3.12-slim image; obtain it before offline execution and pin a digest
 for reproducible work. Paths in benchmark.json refer to files on the daemon machine.
 

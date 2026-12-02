@@ -12,6 +12,7 @@ import {
   type Benchmark,
   BenchmarkInput,
   type BenchReport,
+  type BenchResources,
   BenchSplitRequest,
   BenchSubmissionRequestId,
   type BenchTask,
@@ -266,6 +267,19 @@ function formatJob(d: BenchJobDetail): string {
   return [...lines, table(rows)].join("\n");
 }
 
+export function formatRegistrationResources(file: BenchResources | null | undefined): string {
+  if (file === undefined)
+    return "Resource file preview not returned by this daemon; inspect the file directly.";
+  if (file === null) return "No resource file; the adapter supplies solve requests.";
+  const defaults = ["cpus", "memGB", "gpus", "gpuMemGB", "gpuReservationGB", "timeoutMin"] as const;
+  const values =
+    defaults
+      .filter((key) => file.default[key] !== undefined)
+      .map((key) => `${key}=${file.default[key]}`)
+      .join(" ") || "none";
+  return `File defaults: ${values}\n${Object.keys(file.tasks).length} task-specific entries (full values in --json).\nTask entries override file defaults; file values override the adapter. Solve only; evaluation timeout wins. These are file overrides, not final Run requests.`;
+}
+
 const gb = (v: number | null | undefined) => (v == null ? "-" : String(v));
 
 export function formatUsageTable(u: BenchUsage): string {
@@ -436,7 +450,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
             options.json,
             result,
             () =>
-              `Checked ${result.definition.name}; ${result.existing ? "name already registered" : "name available"}\n${formatCoverage(result.coverage, true)}\nNo registration or runs created.`,
+              `Checked ${result.definition.name}; ${result.existing ? "name already registered" : "name available"}\n${formatCoverage(result.coverage, true)}\n${formatRegistrationResources(result.resourceFile)}\nNo registration or runs created.`,
           );
         } else {
           const saved = await c.benchmarkPut(definition, { createOnly: options.createOnly });

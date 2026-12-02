@@ -70,6 +70,11 @@ verify 复核记录。后者不允许任意模型自行报告分数。manifest �
 只有校准步骤会启动教程实验，需要 Docker 和镜像。README 说明任务、评分、资源默认值
 与各步骤的作用；在真实接入前替换合成数据、runner 与评分逻辑，按实测重新设置资源。
 
+教程的 `resources.json` 默认是 1 CPU、1 GiB RAM、0 GPU、2 分钟。它会覆盖适配器的 solve 请求：
+任务条目 > 文件 `default` > 适配器；创建评测时显式指定的 timeout 优先。
+例如只把 adapter 改成一张 GPU，文件中的 `gpus: 0` 仍会使 solve 不申请 GPU；要同时修改默认或对应任务条目。
+`gpuReservationGB` 需要正数 GPU 数量。未写字段保留适配器值，verify 和 service 预算独立设置。
+
 ## 4. 检查自定义定义，再明确登记
 
 CLI 可读取生成或自行编写的 benchmark JSON：
@@ -80,7 +85,8 @@ orbit bench add-file /absolute/path/benchmark.json --create-only
 ```
 
 先用 `--json` 检查完整返回的定义、supported/listed、suite、unsupported 原因与方法/指标；
-不带 `--json` 的人类输出仅包含名称、重名状态与覆盖摘要。
+不带 `--json` 的人类输出包含名称、重名状态、覆盖摘要、资源文件默认值和任务条目数。
+JSON 的 `resourceFile` 保留校验过的完整文件；null 表示未指定文件，旧 daemon 未返回时覆盖值未知。
 `--check` 不登记，也不创建 job/Run；它会在 daemon 主机执行 adapter 的 tasks 代码，
 只检查可信来源的定义与适配器。检查成功仅证明任务枚举与配置校验，不证明运行就绪或校准。
 `--create-only` 是另一步明确登记，重名时拒绝覆盖；不带该参数的旧登记命令仍允许替换。
@@ -89,7 +95,10 @@ orbit bench add-file /absolute/path/benchmark.json --create-only
 Web **Add your own benchmark → Import definition** 可上传 JSON 文件或粘贴 JSON（最多 1 MiB）。
 教学生成成功后也可点 **Continue to registration** 带入定义；旧 daemon 未返回定义时使用生成的
 benchmark.json。点 **Check definition** 后审阅规范化定义中的路径、配置/env/passEnv 名称、任务覆盖、
-suite 与不支持原因，再点 **Register local setup**。修改输入会撤销旧检查结果；错误后须重新检查。
+suite 与不支持原因，再点 **Register local setup**。**Solve resource overrides** 展示文件默认值；展开
+**Task entries** 可搜索、分页审阅每个明确条目与默认值合并后的结果，0 GPU 也会明确显示。
+这些是文件覆盖值，最终 Run 请求还取决于适配器；此检查不执行 solve，不证明 GPU、镜像或模型就绪。
+修改外部资源文件后重新点 **Check definition** 刷新预览；修改 JSON 输入会撤销旧检查结果，错误后须重新检查。
 同名登记存在时显示提示并禁止登记，最终提交仍使用 create-only 保护检查后的重名竞争。
 成功后用 **View setup and task coverage** 查看，或明确选择 **Evaluate**；不会自动启动评测。
 家族专属资源准备继续使用 **Prepare resources**，不由这个通用导入流程替代。

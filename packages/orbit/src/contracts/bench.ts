@@ -1279,6 +1279,8 @@ export function isCliMethod(m: { agent: string }): boolean {
 
 export const BenchRegistrationCheck = z.object({
   definition: BenchmarkInput,
+  /** Validated file overrides, not final Run requests; null without a file, absent on old daemons. */
+  resourceFile: BenchResources.nullable().optional(),
   coverage: BenchCoverage,
   metrics: z.array(MetricSpec),
   capabilities: BenchCapabilities.optional(),

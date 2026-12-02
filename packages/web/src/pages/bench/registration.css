@@ -50,3 +50,49 @@
 .registration-review summary {
   cursor: pointer;
 }
+
+.registration-resources {
+  margin: 20px 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.registration-resources h4,
+.registration-resources h5 {
+  margin: 0 0 8px;
+}
+.registration-resources h5 {
+  font-size: 13px;
+}
+.registration-resource-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 10px 16px;
+}
+.registration-review .registration-resource-values > div {
+  display: block;
+}
+.registration-resource-values dd {
+  font-variant-numeric: tabular-nums;
+}
+.registration-resources article {
+  border-top: 1px solid var(--border);
+  padding: 14px 0;
+}
+.registration-resources .btn {
+  white-space: normal;
+}
+@media (max-width: 560px) {
+  .registration-form,
+  .registration-result {
+    padding: 14px;
+  }
+  .registration-review dl > div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .registration-resources {
+    padding: 12px;
+  }
+}

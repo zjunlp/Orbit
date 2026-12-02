@@ -345,7 +345,10 @@ orbit bench add rcb /path/to/ResearchClawBench --adapter .../adapter.py --resour
 - 只覆盖 solve Run；优先级：任务条目 > `default` > 适配器给的值。只写和默认不同的任务、不同的字段。
 - 字段名写错、任务 id 不存在都会在登记 / 提交时报错。提交时解析结果存进 job（`orbit bench show` 的任务、Web 矩阵中
   任务名悬停可见），之后改文件只影响新 job，改完不用重新登记。
-- Orbit 从不修改这个文件。
+- Orbit 从不修改这个文件。用 `orbit bench add-file definition.json --check --json` 或 Web **Import definition → Check definition**
+  审阅读到的文件默认值与任务覆盖；检查只调用 tasks，不执行 solve。未返回文件预览的旧 daemon 不代表没有覆盖。
+- 从 CPU 教程改成 GPU 场景时，同步修改文件中的 `gpus: 0`；仅修改 adapter 会被文件覆盖。
+  `gpuReservationGB` 是已申请 GPU 的共享预算，不能与最终的 0 GPU 请求并用。
 
 **用实测修正**：Run 在取得测量后记录实测峰值（`orbit show` 的 `usage`，Web Run 详情的 Measured）。用真实 Agent 配置跑过
 之后：

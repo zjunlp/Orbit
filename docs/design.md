@@ -1090,7 +1090,11 @@ adapter 的 solve 与 verify 独立，私有 grader 仅 verify 挂载；manifest
 `BenchInitResult.definition` 可选返回生成的 `BenchmarkInput`，供 Web 明确转入检查流程；旧 daemon 未返回时仍可上传生成文件。
 
 **登记前检查**：`POST /benchmarks/check` 复用登记校验和 adapter tasks listing，返回
-`BenchRegistrationCheck { definition, coverage, metrics, capabilities?, existing }`，不写登记、建 job 或创建 Run。
+`BenchRegistrationCheck { definition, resourceFile?, coverage, metrics, capabilities?, existing }`，不写登记、建 job 或创建 Run。
+`resourceFile` 复用本次校验读取的资源文件：null 表示未指定，缺失表示旧 daemon 未提供；不重复读文件或调用 solve。
+Web 展示文件默认值，搜索分页查看与默认值合并的任务条目；CLI 人类输出给默认值及条目数，JSON 保留完整文件。
+这些仅是 solve 主容器的文件覆盖值，不是最终 Run 需求；任务 > 文件默认 > adapter，显式评测 timeout 优先，verify/service 另定。
+预览不冻结外部文件；修改后需重新检查，提交时仍由 daemon 读取并验证。教程 README 与 Web 成功页解释零 GPU 默认会覆盖 adapter。
 检查会在 daemon 主机执行 adapter 的 tasks 代码，应仅用于可信定义；这不是隔离执行、试跑或校准。
 `POST /benchmarks?createOnly=true` 在异步 listing 前后均检查重名，再同步写既有 registry，防止检查期间产生的同名登记被覆盖。
 不指定该参数保留既有替换行为；`existing` 只是检查时事实，不能替代最终 create-only 冲突检查。

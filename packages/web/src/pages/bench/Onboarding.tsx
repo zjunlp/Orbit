@@ -249,6 +249,12 @@ export function OnboardingView() {
               Continue to registration
             </button>
           )}
+          <p>
+            Review <code>resources.json</code> before adapting the tutorial. Its defaults request 1
+            CPU, 1 GiB RAM and zero GPUs for solve. Task entries override those defaults, and file
+            values override the adapter. Changing only the adapter's GPU request will not remove a
+            file's zero-GPU override. Verify and service budgets are separate.
+          </p>
           <h3>Next steps to run yourself</h3>
           <p>
             Review the generated README and run these commands in order. Checking and registration

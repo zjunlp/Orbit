@@ -44,7 +44,8 @@
     "test:browser:catalog-evidence-live": "node test/browser/catalog-evidence-live.ts",
     "test:browser:evaluation-list": "node test/browser/evaluation-list.ts",
     "test:browser:evaluation-comparison": "node test/browser/evaluation-comparison.ts",
-    "test:browser:configurations": "node test/browser/configurations.ts"
+    "test:browser:configurations": "node test/browser/configurations.ts",
+    "test:browser:registration-resources": "node test/browser/registration-resources.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",

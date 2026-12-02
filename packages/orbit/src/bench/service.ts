@@ -42,6 +42,7 @@ import {
   BenchRescore,
   type BenchRescoreInput,
   type BenchRescoreResult,
+  type BenchResources,
   BenchSplitRequest,
   type BenchSplitResult,
   BenchSubmissionIdentity,
@@ -295,10 +296,12 @@ export class BenchService {
     }
     const info = await this.infoOf({ ...input, createdAt: "", updatedAt: "" });
     const { tasks } = info;
+    let resourceFile: BenchResources | null = null;
     if (input.resources) {
       try {
         const ids = tasks.map((t) => t.id);
-        resolveResources(loadResources(input.resources), ids, ids);
+        resourceFile = loadResources(input.resources);
+        resolveResources(resourceFile, ids, ids);
       } catch (e) {
         throw new UserError((e as Error).message);
       }
@@ -306,6 +309,7 @@ export class BenchService {
     const labels = input.labels ?? this.deps.registry.get(input.name)?.labels;
     return {
       definition: { ...input, ...(labels ? { labels } : {}) },
+      resourceFile,
       coverage: benchCoverage(tasks),
       metrics: info.metrics ?? [],
       ...(info.capabilities ? { capabilities: info.capabilities } : {}),

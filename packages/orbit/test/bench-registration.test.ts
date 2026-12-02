@@ -8,7 +8,7 @@ import { afterAll, expect, it, vi } from "vitest";
 import { BenchmarkRegistry } from "../src/bench/registry.ts";
 import { scaffoldBenchmark } from "../src/bench/scaffold.ts";
 import { BenchService } from "../src/bench/service.ts";
-import { registerBench } from "../src/cli/bench.ts";
+import { formatRegistrationResources, registerBench } from "../src/cli/bench.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import { BenchmarkInput, BenchRegistrationCheck } from "../src/contracts/index.ts";
 
@@ -163,3 +163,40 @@ it.each(["adapter", "manifest"] as const)(
     }
   },
 );
+
+it("returns the validated resource file in read-only previews and preserves legacy unknown coverage", async () => {
+  const f = fixture("resource-preview");
+  const resources = join(root, "preview-resources.json");
+  const resourceFile = {
+    version: 1,
+    default: { cpus: 1, memGB: 1, gpus: 0, timeoutMin: 2 },
+    tasks: { "suite:a": { gpus: 1, gpuReservationGB: 4, evidence: "Explicit fixture only" } },
+  };
+  writeFileSync(resources, JSON.stringify(resourceFile));
+  const input = { ...f.input, resources };
+  const preview = BenchRegistrationCheck.parse(await f.service.checkRegistration(input));
+  expect(preview.resourceFile).toEqual(resourceFile);
+  expect(f.registry.list()).toEqual([]);
+  expect(readFileSync(resources, "utf8")).toBe(JSON.stringify(resourceFile));
+  expect((await f.service.checkRegistration(f.input)).resourceFile).toBeNull();
+  const { resourceFile: _file, ...legacy } = preview;
+  expect(BenchRegistrationCheck.parse(legacy).resourceFile).toBeUndefined();
+  writeFileSync(resources, JSON.stringify({ ...resourceFile, default: { gpus: 1 } }));
+  expect((await f.service.checkRegistration(input)).resourceFile?.default).toEqual({ gpus: 1 });
+  expect(preview.resourceFile?.default.gpus).toBe(0);
+  expect(f.registry.list()).toEqual([]);
+});
+
+it("prints resource defaults and task override counts without claiming final requests", () => {
+  const text = formatRegistrationResources({
+    version: 1,
+    default: { cpus: 1, gpus: 0 },
+    tasks: { a: { gpus: 1, gpuReservationGB: 2 } },
+  });
+  expect(text).toContain("gpus=0");
+  expect(text).toContain("1 task-specific");
+  expect(text).toContain("Task entries override file defaults; file values override the adapter");
+  expect(text).toContain("Solve only");
+  expect(formatRegistrationResources(null)).toContain("No resource file");
+  expect(formatRegistrationResources(undefined)).toContain("not returned by this daemon");
+});
