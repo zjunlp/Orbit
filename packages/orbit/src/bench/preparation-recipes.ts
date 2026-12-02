@@ -1283,7 +1283,11 @@ export function preparationRecipes() {
       resources: d.resources,
       fields: d.fields ?? [],
       steps: [
-        ...d.resources.map((r) => `Download or reuse ${r.label}`),
+        ...d.resources.map((r) =>
+          r.kind === "manual"
+            ? `Prepare ${r.label} using the linked guide`
+            : `Download or reuse ${r.label}`,
+        ),
         ...(d.actions ?? []).map((a) => a.label),
         "Validate task listing and register with Orbit",
       ],

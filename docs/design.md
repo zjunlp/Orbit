@@ -2231,6 +2231,9 @@ worker 只产生资源与 benchmark 定义文件；daemon 在 Run 成功且 clea
 仅登记成功不代表运行可用或校准通过，覆盖与 calibration 继续使用既有接口。导入定义要求显式家族身份；CUA-Lite
 的 WebVoyager / Online-Mind2Web 入口保留原有 collection 身份与任务覆盖关联，避免重新标记其他套件。
 
+共享目录及 CLI/Web 按资源 `kind` 区分下载/复用与手动原生准备，manual 步骤不承诺自动下载。
+Web 导入完整定义时展示实际跳过的资源/命令步骤，省略无效的下载和配方输入；清空导入路径可恢复当前草稿。
+定义路径只有一个可编辑入口，旧记录的 `registrationFile` 优先于 `values.registration`，与 worker 保持一致，避免隐藏输入覆盖用户修改。
 用法与仍需人工完成的原生前提见 [资源准备指南](guides/benchmark-resources.md)。
 
 ### 9.19a 自建练习场景

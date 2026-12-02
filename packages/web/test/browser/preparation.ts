@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PreparationCatalog, PreparationStatus } from "@zjunlp/orbit/contracts";
+import { PreparationCatalog, PreparationInput, PreparationStatus } from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { conversationRun } from "../fixtures/conversation.ts";
@@ -42,7 +42,29 @@ const recipe = {
 };
 const catalog = PreparationCatalog.parse({
   directory: "/tmp/fixture-resources",
-  recipes: [recipe, { ...recipe, id: "another", name: "Another benchmark" }],
+  recipes: [
+    recipe,
+    { ...recipe, id: "another", name: "Another benchmark" },
+    {
+      ...recipe,
+      id: "manual",
+      name: "Manual fixture benchmark",
+      resources: [{ ...recipe.resources[0], kind: "manual", access: "public" }],
+      fields: [
+        {
+          id: "registration",
+          label: "Prepared benchmark JSON definition",
+          kind: "path",
+          required: true,
+          help: "Complete native setup before importing its definition.",
+        },
+      ],
+      steps: [
+        "Prepare original resources using the linked guide",
+        "Validate task listing and register with Orbit",
+      ],
+    },
+  ],
 });
 function status(id: string, family = "fixture", state = "needs_input"): PreparationStatus {
   const running = state === "running";
@@ -69,6 +91,7 @@ let cleanupDone = false;
 let submissions = 0,
   cancellations = 0;
 const requests: unknown[] = [];
+const createdRecords = new Map<string, PreparationStatus>();
 const submitted = Promise.withResolvers<void>(),
   releaseSubmit = Promise.withResolvers<void>();
 const cancelled = Promise.withResolvers<void>(),
@@ -104,6 +127,15 @@ await page.route("**/api/v1/**", async (route) => {
       : route.fulfill({ json: catalog });
   if (path.startsWith("/api/v1/bench/preparations/") && request.method() === "GET") {
     const id = path.split("/").at(-1) as string;
+    if (createdRecords.has(id)) return route.fulfill({ json: createdRecords.get(id) });
+    if (id.startsWith("manual-")) {
+      const record = status(id, "manual");
+      record.input = PreparationInput.parse({
+        values: { registration: "/tmp/legacy-definition.json" },
+        ...(id === "manual-conflict" ? { registrationFile: "/tmp/effective-definition.json" } : {}),
+      });
+      return route.fulfill({ json: record });
+    }
     if (id === "missing")
       return route.fulfill({ status: 404, json: { error: "Preparation run not found: missing" } });
     if (failStatus)
@@ -129,7 +161,11 @@ await page.route("**/api/v1/**", async (route) => {
       submitted.resolve();
       await releaseSubmit.promise;
     }
-    return route.fulfill({ json: status(`created-${submissions}`, "fixture", "running").run });
+    const family = path.split("/").at(-2) as string;
+    const record = status(`created-${submissions}`, family);
+    record.input = PreparationInput.parse(request.postDataJSON());
+    createdRecords.set(record.run.id, record);
+    return route.fulfill({ json: record.run });
   }
   if (path.endsWith("/cancel") && request.method() === "POST") {
     cancellations++;
@@ -195,13 +231,13 @@ try {
   await page.getByRole("alert").filter({ hasText: "Synthetic catalog unavailable" }).waitFor();
   failCatalog = false;
   await page.getByRole("button", { name: "Retry benchmarks", exact: true }).click();
-  await page.getByLabel("Download directory", { exact: true }).fill("/tmp/user-draft");
+  await page.getByLabel("Preparation directory", { exact: true }).fill("/tmp/user-draft");
   await page.getByLabel("Simulator image", { exact: false }).fill("user-image");
   failCatalog = true;
   await page.getByRole("button", { name: "Refresh benchmarks", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "Showing the last loaded benchmarks" }).waitFor();
   assert.equal(
-    await page.getByLabel("Download directory", { exact: true }).inputValue(),
+    await page.getByLabel("Preparation directory", { exact: true }).inputValue(),
     "/tmp/user-draft",
   );
   assert.equal(await page.locator(".preparation-read-status time").count(), 1);
@@ -265,7 +301,7 @@ try {
 
   await page.setViewportSize({ width: 1280, height: 960 });
   await page.getByRole("button", { name: "New preparation", exact: true }).click();
-  await page.getByLabel("Download directory", { exact: true }).fill("/tmp/submitted-draft");
+  await page.getByLabel("Preparation directory", { exact: true }).fill("/tmp/submitted-draft");
   holdSubmit = true;
   await page.getByRole("button", { name: "Download, prepare and register", exact: true }).click();
   await submitted.promise;
@@ -275,7 +311,7 @@ try {
   });
   assert.equal(submissions, 1);
   await page.getByRole("combobox", { name: "Benchmark", exact: true }).selectOption("another");
-  await page.getByLabel("Download directory", { exact: true }).fill("/tmp/another-draft");
+  await page.getByLabel("Preparation directory", { exact: true }).fill("/tmp/another-draft");
   const response = page.waitForResponse((r) => r.url().endsWith("/fixture/prepare"));
   releaseSubmit.resolve();
   await (await response).finished();
@@ -283,7 +319,7 @@ try {
   assert.equal(new URL(page.url()).searchParams.get("family"), "another");
   assert.equal(new URL(page.url()).searchParams.get("preparation"), null);
   assert.equal(
-    await page.getByLabel("Download directory", { exact: true }).inputValue(),
+    await page.getByLabel("Preparation directory", { exact: true }).inputValue(),
     "/tmp/another-draft",
   );
   assert.equal((requests[0] as { directory: string }).directory, "/tmp/submitted-draft");
@@ -327,10 +363,128 @@ try {
     "Terminal execution cannot continue preparation until cleanup is confirmed; a fresh status restores the action",
   );
 
+  await go("family=manual");
+  await page.getByText("Manual setup required", { exact: true }).waitFor();
+  assert(
+    await page.getByRole("button", { name: "Check setup and register", exact: true }).isEnabled(),
+  );
+  assert.equal(await page.getByLabel("Download proxy (optional)").count(), 0);
+  assert.equal(await page.getByLabel("Token environment variable name (optional)").count(), 0);
+  assert.equal(
+    await page.getByLabel("Import an existing benchmark JSON definition", { exact: true }).count(),
+    0,
+  );
+  assert.equal(
+    await page.getByRole("button", { name: "Download, prepare and register", exact: true }).count(),
+    0,
+  );
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.locator(".toast").waitFor({ state: "detached" });
+  await page.locator(".preparation-mode").evaluate((el) => el.scrollIntoView({ block: "center" }));
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: join(output, "manual-mobile.png") });
+  checks.push(
+    "Manual-only recipes explain local setup without promising downloads or offering duplicate definition fields",
+  );
+
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await go("family=fixture");
+  await page.getByLabel("Simulator image", { exact: false }).fill("preserved-image");
+  await page
+    .getByLabel("I have completed the official access requirements", { exact: true })
+    .check();
+  await page.getByText("Registration and download settings", { exact: true }).click();
+  await page.getByLabel("Download proxy (optional)").fill("http://127.0.0.1:17890");
+  const definition = page.getByLabel("Import an existing benchmark JSON definition", {
+    exact: true,
+  });
+  await definition.fill("/tmp/import.json");
+  await page.getByText("Using an existing definition.", { exact: false }).waitFor();
+  assert(
+    await page.getByRole("button", { name: "Validate and register", exact: true }).isEnabled(),
+  );
+  assert(await page.getByLabel("Simulator image", { exact: false }).isDisabled());
+  assert.equal(
+    await page
+      .getByLabel("I have completed the official access requirements", { exact: true })
+      .count(),
+    0,
+  );
+  assert.equal(await page.getByLabel("Download proxy (optional)").count(), 0);
+  await definition.fill("");
+  assert.equal(
+    await page.getByLabel("Simulator image", { exact: false }).inputValue(),
+    "preserved-image",
+  );
+  assert(await page.getByLabel("Simulator image", { exact: false }).isEnabled());
+  assert(
+    await page
+      .getByLabel("I have completed the official access requirements", { exact: true })
+      .isChecked(),
+  );
+  assert.equal(
+    await page.getByLabel("Download proxy (optional)").inputValue(),
+    "http://127.0.0.1:17890",
+  );
+  checks.push(
+    "Definition import explains skipped preparation and clearing it restores the download/input draft",
+  );
+
+  await definition.fill("/tmp/import.json");
+  const automaticImport = page.waitForResponse(
+    (r) => r.url().endsWith("/fixture/prepare") && r.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Validate and register", exact: true }).click();
+  await (await automaticImport).finished();
+  assert.deepEqual(requests.at(-1), {
+    directory: "/tmp/fixture-resources/fixture",
+    reuse: {},
+    values: {},
+    authorized: [],
+    registrationFile: "/tmp/import.json",
+  });
+  checks.push(
+    "Import submissions omit retained recipe inputs, authorization and download proxy settings",
+  );
+
+  await go("family=manual&preparation=manual-legacy");
+  const preparedDefinition = page.getByLabel("Prepared benchmark JSON definition", {
+    exact: false,
+  });
+  await page.waitForFunction(
+    () =>
+      document.querySelector<HTMLInputElement>(".preparation-settings input")?.value ===
+      "/tmp/legacy-definition.json",
+  );
+  assert.equal(await preparedDefinition.inputValue(), "/tmp/legacy-definition.json");
+  await go("family=manual&preparation=manual-conflict");
+  await page.waitForFunction(
+    () =>
+      document.querySelector<HTMLInputElement>(".preparation-settings input")?.value ===
+      "/tmp/effective-definition.json",
+  );
+  assert.equal(await preparedDefinition.inputValue(), "/tmp/effective-definition.json");
+  await preparedDefinition.fill("/tmp/corrected-definition.json");
+  const importResponse = page.waitForResponse(
+    (r) => r.url().endsWith("/manual/prepare") && r.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Continue preparation", exact: true }).click();
+  await (await importResponse).finished();
+  assert.deepEqual(requests.at(-1), {
+    directory: "/tmp/fixture-resources/manual",
+    reuse: {},
+    values: {},
+    authorized: [],
+    registrationFile: "/tmp/corrected-definition.json",
+  });
+  checks.push(
+    "Legacy definition values and conflicting old inputs restore the effective path in one editable field; submission uses only the corrected definition",
+  );
+
   await go("family=unknown");
   await page.getByRole("alert").filter({ hasText: "Unknown benchmark" }).waitFor();
   assert.equal(await page.locator("form").count(), 0);
-  assert.equal(submissions, 1);
+  assert.equal(submissions, 3);
   assert.equal(cancellations, 1);
   assert.deepEqual(unexpected, []);
   assert.deepEqual(errors, []);

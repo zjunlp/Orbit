@@ -49,7 +49,7 @@ it("shows required actions and does not describe registration as calibration", (
   } as unknown as PreparationStatus;
   const pending = renderToStaticMarkup(<PreparationResult status={fixture} />);
   expect(pending).toContain("Obtain official access");
-  expect(pending).toContain("Completed downloads are retained");
+  expect(pending).toContain("Completed downloads, if any, are retained");
   expect(pending).toContain("/runs/fixture-run");
   const registered = renderToStaticMarkup(
     <PreparationResult

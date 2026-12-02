@@ -130,6 +130,17 @@
 .preparation-intro h2 {
   margin-top: 0;
 }
+.preparation-mode {
+  margin: 16px 0;
+  padding: 14px 16px;
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface);
+}
+.preparation-mode p {
+  margin-bottom: 0;
+  color: var(--text-2);
+}
 .preparation-intro ol {
   padding-left: 22px;
   line-height: 1.8;

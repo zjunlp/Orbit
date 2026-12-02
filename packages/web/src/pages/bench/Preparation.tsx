@@ -125,6 +125,16 @@ export function PreparationForm({
   const [destination, setDestination] = useState(directory);
   const [name, setName] = useState("");
   const [registrationFile, setRegistrationFile] = useState("");
+  const hasDownloads = recipe.resources.some((r) => r.kind !== "manual");
+  const hasRegistrationField = recipe.fields.some((f) => f.id === "registration");
+  const importing = Boolean(registrationFile.trim());
+  const steps = importing
+    ? [
+        "Read the prepared definition",
+        "Validate its identity and task listing",
+        "Register the checked setup",
+      ]
+    : recipe.steps;
   const [proxy, setProxy] = useState("");
   const [tokenEnv, setTokenEnv] = useState("");
   const [busy, setBusy] = useState(false);
@@ -187,11 +197,12 @@ export function PreparationForm({
     const input = current.input;
     if (!input) return;
     setReuse(input.reuse ?? {});
-    setValues(input.values ?? {});
+    const { registration, ...otherValues } = input.values ?? {};
+    setValues(otherValues);
     setAuthorized(input.authorized ?? []);
     setDestination(input.directory ?? directory);
     setName(input.name ?? "");
-    setRegistrationFile(input.registrationFile ?? "");
+    setRegistrationFile(input.registrationFile ?? registration ?? "");
     setProxy(input.proxy ?? "");
     setTokenEnv(input.tokenEnv ?? "");
   }, [current, directory]);
@@ -206,12 +217,12 @@ export function PreparationForm({
       const run = await api.benchPrepare(recipe.id, {
         directory: destination,
         name: name || undefined,
-        reuse: nonempty(reuse),
-        values: nonempty(values),
-        authorized,
-        registrationFile: registrationFile || undefined,
-        proxy: proxy || undefined,
-        tokenEnv: tokenEnv || undefined,
+        reuse: importing ? {} : nonempty(reuse),
+        values: importing ? {} : nonempty(values),
+        authorized: importing ? [] : authorized,
+        registrationFile: registrationFile.trim() || undefined,
+        proxy: !importing && hasDownloads ? proxy || undefined : undefined,
+        tokenEnv: !importing && hasDownloads ? tokenEnv || undefined : undefined,
       });
       if (inContext()) setQuery({ preparation: run.id });
       else toast(`Preparation started: ${run.id}. Find it in Runs.`);
@@ -300,9 +311,24 @@ export function PreparationForm({
             Paths refer to the machine running Orbit. Existing files are checked and reused in
             place.
           </p>
-          {recipe.steps.length > 0 && (
+          {!hasDownloads && (
+            <div className="preparation-mode">
+              <strong>Manual setup required</strong>
+              <p>
+                Prepare the local resources using the guide. This recipe has no automatic resource
+                downloads.
+              </p>
+            </div>
+          )}
+          {importing && (
+            <p className="preparation-mode" role="status">
+              Using an existing definition. Resource downloads and preparation commands are skipped;
+              Orbit validates the definition and task listing before registration.
+            </p>
+          )}
+          {steps.length > 0 && (
             <ol>
-              {[...new Set(recipe.steps)].map((step) => (
+              {[...new Set(steps)].map((step) => (
                 <li key={step}>{step}</li>
               ))}
             </ol>
@@ -339,7 +365,7 @@ export function PreparationForm({
                   >
                     Open access / license instructions ↗
                   </a>
-                  {resource.kind !== "manual" && (
+                  {!importing && resource.kind !== "manual" && (
                     <label>
                       <input
                         type="checkbox"
@@ -357,17 +383,19 @@ export function PreparationForm({
                   )}
                 </div>
               )}
-              <label className="preparation-field">
-                {resource.kind === "manual"
-                  ? "Prepared local path"
-                  : "Reuse an existing local path (optional)"}
-                <input
-                  className="input"
-                  value={reuse[resource.id] ?? ""}
-                  placeholder="/absolute/path"
-                  onChange={(e) => setReuse({ ...reuse, [resource.id]: e.target.value })}
-                />
-              </label>
+              {!importing && (
+                <label className="preparation-field">
+                  {resource.kind === "manual"
+                    ? "Prepared local path"
+                    : "Reuse an existing local path (optional)"}
+                  <input
+                    className="input"
+                    value={reuse[resource.id] ?? ""}
+                    placeholder="/absolute/path"
+                    onChange={(e) => setReuse({ ...reuse, [resource.id]: e.target.value })}
+                  />
+                </label>
+              )}
             </article>
           ))}
         </section>
@@ -375,15 +403,23 @@ export function PreparationForm({
           <section className="preparation-settings" aria-label="Preparation inputs">
             <h3>Environment and preparation inputs</h3>
             <p>
-              Missing inputs appear as next steps. Public downloads can finish while you prepare
-              these prerequisites.
+              {importing
+                ? "A complete definition supplies the setup. Other recipe inputs are skipped."
+                : hasDownloads
+                  ? "Missing inputs appear as next steps. Public downloads can finish while you prepare these prerequisites."
+                  : "Complete the native setup using the guide, then provide its benchmark JSON definition. Missing inputs appear as next steps."}
             </p>
             {recipe.fields.map((field) => (
               <label className="preparation-field" key={field.id}>
                 {field.label}
                 <input
                   className="input"
-                  value={values[field.id] ?? field.default ?? ""}
+                  disabled={importing && field.id !== "registration"}
+                  value={
+                    field.id === "registration"
+                      ? registrationFile
+                      : (values[field.id] ?? field.default ?? "")
+                  }
                   placeholder={
                     field.kind === "path"
                       ? "/absolute/path"
@@ -391,7 +427,11 @@ export function PreparationForm({
                         ? "Image name or digest"
                         : "Value"
                   }
-                  onChange={(e) => setValues({ ...values, [field.id]: e.target.value })}
+                  onChange={(e) =>
+                    field.id === "registration"
+                      ? setRegistrationFile(e.target.value)
+                      : setValues({ ...values, [field.id]: e.target.value })
+                  }
                 />
                 <span className="muted">{field.help}</span>
               </label>
@@ -399,7 +439,7 @@ export function PreparationForm({
           </section>
         )}
         <label className="preparation-field">
-          Download directory
+          Preparation directory
           <input
             className="input"
             value={destination}
@@ -407,41 +447,52 @@ export function PreparationForm({
           />
         </label>
         <details className="preparation-settings">
-          <summary>Existing registration and download settings</summary>
-          <label className="preparation-field">
-            Import an existing benchmark JSON definition
-            <input
-              className="input"
-              value={registrationFile}
-              placeholder="/absolute/benchmark.json"
-              onChange={(e) => setRegistrationFile(e.target.value)}
-            />
-          </label>
+          <summary>
+            {hasDownloads && !importing
+              ? "Registration and download settings"
+              : "Registration settings"}
+          </summary>
+          {!hasRegistrationField && (
+            <label className="preparation-field">
+              Import an existing benchmark JSON definition
+              <input
+                className="input"
+                value={registrationFile}
+                placeholder="/absolute/benchmark.json"
+                onChange={(e) => setRegistrationFile(e.target.value)}
+              />
+            </label>
+          )}
           <label className="preparation-field">
             Registration name (optional)
             <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
           </label>
-          <label className="preparation-field">
-            Download proxy (optional)
-            <input
-              className="input"
-              value={proxy}
-              placeholder="http://127.0.0.1:17890"
-              onChange={(e) => setProxy(e.target.value)}
-            />
-          </label>
-          <label className="preparation-field">
-            Token environment variable name (optional)
-            <input
-              className="input"
-              value={tokenEnv}
-              placeholder="HF_TOKEN"
-              onChange={(e) => setTokenEnv(e.target.value)}
-            />
-            <span className="muted">
-              Set this variable in the daemon's environment. Enter its name here, never the token.
-            </span>
-          </label>
+          {hasDownloads && !importing && (
+            <>
+              <label className="preparation-field">
+                Download proxy (optional)
+                <input
+                  className="input"
+                  value={proxy}
+                  placeholder="http://127.0.0.1:17890"
+                  onChange={(e) => setProxy(e.target.value)}
+                />
+              </label>
+              <label className="preparation-field">
+                Token environment variable name (optional)
+                <input
+                  className="input"
+                  value={tokenEnv}
+                  placeholder="HF_TOKEN"
+                  onChange={(e) => setTokenEnv(e.target.value)}
+                />
+                <span className="muted">
+                  Set this variable in the daemon's environment. Enter its name here, never the
+                  token.
+                </span>
+              </label>
+            </>
+          )}
         </details>
       </fieldset>
       {error && (
@@ -451,7 +502,15 @@ export function PreparationForm({
       )}
       <div className="preparation-actions">
         <button className="btn primary" type="submit" disabled={busy || cancelling || !canSubmit}>
-          {busy ? "Starting…" : runId ? "Continue preparation" : "Download, prepare and register"}
+          {busy
+            ? "Starting…"
+            : runId
+              ? "Continue preparation"
+              : importing
+                ? "Validate and register"
+                : hasDownloads
+                  ? "Download, prepare and register"
+                  : "Check setup and register"}
         </button>
         {canCancel && (
           <button
@@ -507,7 +566,7 @@ export function PreparationResult({ status }: { status: PreparationStatus }) {
         </p>
       )}
       {status.state === "needs_input" && (
-        <p>Completed downloads are retained. Complete the missing inputs and continue.</p>
+        <p>Completed downloads, if any, are retained. Complete the missing inputs and continue.</p>
       )}
     </section>
   );

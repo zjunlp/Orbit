@@ -48,8 +48,11 @@ try {
   );
   assert.equal((await client.list()).length, 0);
   const destination = join(output, "manual-preparation");
-  await page.getByLabel("Download directory", { exact: true }).fill(destination);
-  await page.getByRole("button", { name: "Download, prepare and register", exact: true }).click();
+  await page.getByLabel("Preparation directory", { exact: true }).fill(destination);
+  await page.getByText("Manual setup required", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Download proxy (optional)").count(), 0);
+  assert(recipe.steps.every((step) => !step.startsWith("Download or reuse")));
+  await page.getByRole("button", { name: "Check setup and register", exact: true }).click();
   await page
     .getByRole("heading", { name: "Action needed", exact: true })
     .waitFor({ timeout: 60000 });
@@ -70,7 +73,9 @@ try {
   checks.push(
     "Actual built Web creates one manual preparation Run; missing native inputs remain actionable, with no downloads, registration or evaluation and confirmed cleanup/release",
   );
-  await page.getByLabel("Download directory", { exact: true }).fill(join(output, "edited-draft"));
+  await page
+    .getByLabel("Preparation directory", { exact: true })
+    .fill(join(output, "edited-draft"));
   await page.getByRole("button", { name: "Refresh preparation", exact: true }).click();
   await page.getByRole("button", { name: "Continue preparation", exact: true }).waitFor();
   await page.waitForFunction(
@@ -80,13 +85,13 @@ try {
       )?.disabled,
   );
   assert.equal(
-    await page.getByLabel("Download directory", { exact: true }).inputValue(),
+    await page.getByLabel("Preparation directory", { exact: true }).inputValue(),
     join(output, "edited-draft"),
   );
   await page.reload();
   await page.getByRole("heading", { name: "Action needed", exact: true }).waitFor();
   assert.equal(
-    await page.getByLabel("Download directory", { exact: true }).inputValue(),
+    await page.getByLabel("Preparation directory", { exact: true }).inputValue(),
     destination,
   );
   assert.equal(

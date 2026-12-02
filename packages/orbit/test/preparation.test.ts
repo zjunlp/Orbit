@@ -25,6 +25,7 @@ import {
   prepareResources,
   validateResource,
 } from "../src/bench/preparation-worker.ts";
+import { formatRecipe } from "../src/cli/preparation.ts";
 import { type OrbitClient, tryConnect } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { PreparationInput, PreparationResource } from "../src/contracts/index.ts";
@@ -52,9 +53,20 @@ describe("preparation recipes and input boundaries", () => {
         for (const arg of action.argv.filter((arg) => arg.startsWith("{bundle}/")))
           expect(existsSync(arg.replace("{bundle}", bundle)), recipe.id).toBe(true);
       for (const resource of recipe.resources) {
+        if (resource.kind === "manual") {
+          expect(recipe.steps, recipe.id).not.toContain(`Download or reuse ${resource.label}`);
+          expect(recipe.steps, recipe.id).toContain(
+            `Prepare ${resource.label} using the linked guide`,
+          );
+        }
         expect(resource.instructions.length).toBeGreaterThan(20);
         if (resource.access === "authorization") expect(resource.authorizationUrl).toBeTruthy();
       }
+      const text = formatRecipe(recipe);
+      if (recipe.resources.every((resource) => resource.kind === "manual"))
+        expect(text, recipe.id).toContain("manual setup; no automatic resource downloads");
+      else expect(text, recipe.id).toContain("Resources: download or reuse");
+      expect(text, recipe.id).toContain("Importing a complete definition skips");
     }
   });
 
