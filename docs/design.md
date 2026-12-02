@@ -595,7 +595,9 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   launch`、`uv run`、`sh -c` 等启动器，取脚本或模块名，加 `key=value` / `--flag value` 参数，去掉路径与长文本，最多 60 字符；
   认不出时用截断的命令）。只影响显示，记录中的 name 仍为空、command 完整保留。
 - **Settings**：容器内 Agent 版本、auth profile（掩码、测试、删除）、通知目标（发测试、删除）、浏览器通知开关。
-  Web 不录入密钥：添加 profile / 目标只走 CLI。
+  Web 不录入密钥：添加 profile / 目标只走 CLI。凭据和通知列表各自显示加载、失败、空结果及刷新入口，
+  失败保留上次成功列表及其接收时间，切页取消读取。配置卡片显示掩码、可换行的非密钥信息与具名操作；
+  Agent 测试结果直接展示详情与 Run 链接，不只放在悬停提示中。
 
 > 进化判定接口：`POST /bench/gates`，`GET /bench/gates?child=REV&limit=N`，`GET /bench/gates/:id`；契约和不可变证据规则见 §7。
 

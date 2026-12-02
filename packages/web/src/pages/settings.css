@@ -1,0 +1,106 @@
+.settings-section-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings-section-heading .btn {
+  white-space: normal;
+  height: auto;
+  min-height: 28px;
+}
+.settings-list-description {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.settings-list-error {
+  color: var(--st-failed);
+  overflow-wrap: anywhere;
+}
+.settings-list-error p {
+  margin: 8px 0 0;
+}
+.settings-config-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 16px;
+  list-style: none;
+}
+.settings-config {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+.settings-config-heading {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+}
+.settings-config-heading h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.settings-config-details {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 18px 0;
+  font-size: 12px;
+}
+.settings-config-details dt {
+  color: var(--text-2);
+}
+.settings-config-details dd {
+  margin: 0;
+  min-width: 0;
+}
+.settings-event-list,
+.settings-config-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.settings-config-actions {
+  margin-top: auto;
+  justify-content: flex-end;
+}
+.settings-test-result {
+  margin: 0 0 14px;
+  line-height: 1.5;
+  font-size: 12px;
+}
+.settings-test-result p {
+  white-space: pre-wrap;
+  margin: 6px 0;
+}
+.settings-test-passed {
+  color: var(--st-succeeded);
+}
+@media (max-width: 600px) {
+  .settings-config-list {
+    padding: 12px;
+  }
+  .settings-config {
+    padding: 12px;
+  }
+  .settings-config-details {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .settings-config-details dd {
+    margin-bottom: 8px;
+  }
+  .settings-config-actions {
+    justify-content: flex-start;
+  }
+}

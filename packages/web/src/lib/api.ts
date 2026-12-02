@@ -269,12 +269,14 @@ export const api = {
     req<RunSessions>(`/runs/${enc(id)}/session`, { signal }),
   ledger: (signal?: AbortSignal) => req<Ledger>("/ledger", { signal }),
   doctor: (signal?: AbortSignal) => req<DoctorReport>("/doctor", { signal }),
-  authProfiles: () => req<{ profiles: AuthProfile[] }>("/auth").then((r) => r.profiles),
+  authProfiles: (signal?: AbortSignal) =>
+    req<{ profiles: AuthProfile[] }>("/auth", { signal }).then((r) => r.profiles),
   agents: () => req<AgentList>("/agents").then((r) => r.agents),
   authRemove: (name: string) => req<{ ok: boolean }>(`/auth/${enc(name)}`, { method: "DELETE" }),
   authTest: (name: string) =>
     req<AuthTestResult>(`/auth/${enc(name)}/test`, { method: "POST", body: "{}" }),
-  notifyTargets: () => req<{ targets: NotifyTarget[] }>("/notify").then((r) => r.targets),
+  notifyTargets: (signal?: AbortSignal) =>
+    req<{ targets: NotifyTarget[] }>("/notify", { signal }).then((r) => r.targets),
   notifyRemove: (name: string) =>
     req<{ ok: boolean }>(`/notify/${enc(name)}`, { method: "DELETE" }),
   notifyTest: (name: string) =>

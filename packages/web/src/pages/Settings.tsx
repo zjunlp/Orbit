@@ -1,6 +1,6 @@
 import type { DoctorCheck, DoctorReport } from "@zjunlp/orbit/contracts";
 import { Fragment, useState } from "react";
-import { IconBell, IconBot, IconCheck, IconKey, IconLoader, IconX } from "../components/icons.tsx";
+import { IconBell, IconBot, IconKey, IconLoader } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { CopyButton, Link, toast } from "../components/ui.tsx";
@@ -8,6 +8,7 @@ import { type AuthProfile, api, type NotifyTarget } from "../lib/api.ts";
 import { browserNotify } from "../lib/browser-notify.ts";
 import { ago, dateTime, harnessLabel, runPath } from "../lib/format.ts";
 import { type Async, useAsync } from "../lib/use.ts";
+import "./settings.css";
 
 // Secrets never reach the Web UI: profiles and targets are added with the CLI (stdin / env vars),
 // and listed here with masked hints.
@@ -29,8 +30,20 @@ export function Settings() {
     }),
     [],
   );
-  const profiles = useAsync(() => api.authProfiles(), []);
-  const targets = useAsync(() => api.notifyTargets(), []);
+  const profiles = useAsync(
+    async (signal) => ({
+      items: await api.authProfiles(signal),
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+  );
+  const targets = useAsync(
+    async (signal) => ({
+      items: await api.notifyTargets(signal),
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+  );
   const storage = doctor.data?.report.checks.filter(
     (c) => c.name === "orbit data" || c.name === "docker data",
   );
@@ -83,65 +96,46 @@ export function Settings() {
             </section>
           )}
 
-          <section className="card">
-            <div className="card-h">
-              <IconKey size={14} /> Auth profiles
-              <span className="sub">{profiles.data?.length ?? ""}</span>
+          <section className="card" aria-label="Auth profiles">
+            <div className="card-h settings-section-heading">
+              <span className="row" style={{ gap: 8 }}>
+                <IconKey size={14} /> Auth profiles
+                <span className="sub">{profiles.data?.items.length ?? ""}</span>
+              </span>
+              <ListRefresh state={profiles} label="auth profiles" />
             </div>
-            {profiles.data && profiles.data.length > 0 ? (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Agent</th>
-                    <th>Kind</th>
-                    <th>Secret</th>
-                    <th>Details</th>
-                    <th>Updated</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {profiles.data.map((p) => (
-                    <ProfileRow key={p.name} p={p} onChange={profiles.reload} />
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <div className="card-b muted">
-                {profiles.error ?? (profiles.loading ? "Loading…" : "No profiles yet.")}
-              </div>
+            <ListStatus state={profiles} label="auth profiles" />
+            {profiles.data && profiles.data.items.length > 0 && (
+              <ul className="settings-config-list">
+                {profiles.data.items.map((p) => (
+                  <ProfileCard key={p.name} p={p} onChange={profiles.reload} />
+                ))}
+              </ul>
             )}
             <Hint text={ADD_PROFILE} />
           </section>
 
-          <section className="card">
-            <div className="card-h">
-              <IconBell size={14} /> Notifications
-              <span className="sub">
-                single runs by result · groups once when their last run ends
+          <section className="card" aria-label="Notifications">
+            <div className="card-h settings-section-heading">
+              <span className="row" style={{ gap: 8 }}>
+                <IconBell size={14} /> Notifications
+                <span className="sub">{targets.data?.items.length ?? ""}</span>
               </span>
+              <ListRefresh state={targets} label="notification targets" />
             </div>
             <div className="card-b">
               <BrowserToggle />
+              <p className="muted settings-list-description">
+                Targets receive single runs by result and groups once their last run ends.
+              </p>
             </div>
-            {targets.data && targets.data.length > 0 && (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Kind</th>
-                    <th>On</th>
-                    <th>URL</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {targets.data.map((t) => (
-                    <TargetRow key={t.name} t={t} onChange={targets.reload} />
-                  ))}
-                </tbody>
-              </table>
+            <ListStatus state={targets} label="notification targets" />
+            {targets.data && targets.data.items.length > 0 && (
+              <ul className="settings-config-list">
+                {targets.data.items.map((t) => (
+                  <TargetCard key={t.name} t={t} onChange={targets.reload} />
+                ))}
+              </ul>
             )}
             <Hint text={ADD_TARGET} />
           </section>
@@ -149,6 +143,48 @@ export function Settings() {
       </div>
     </>
   );
+}
+
+type ListState = Async<{ items: unknown[]; receivedAt: string }>;
+
+function ListRefresh({ state, label }: { state: ListState; label: string }) {
+  return (
+    <button
+      type="button"
+      className="btn sm"
+      disabled={state.loading}
+      aria-busy={state.loading}
+      onClick={state.reload}
+    >
+      {state.loading
+        ? `${state.data ? "Refreshing" : "Loading"} ${label}…`
+        : `${state.error ? "Retry" : "Refresh"} ${label}`}
+    </button>
+  );
+}
+
+function ListStatus({ state, label }: { state: ListState; label: string }) {
+  if (state.error)
+    return (
+      <div className="card-b settings-list-error" role="alert">
+        <strong>{state.data ? `Could not refresh ${label}.` : `Could not load ${label}.`}</strong>{" "}
+        {state.error}
+        {state.data && (
+          <p className="muted">
+            Showing the last received list from{" "}
+            <time dateTime={state.data.receivedAt}>{dateTime(state.data.receivedAt)}</time>.
+          </p>
+        )}
+      </div>
+    );
+  if (!state.data)
+    return (
+      <div className="card-b muted" role="status">
+        Loading {label}…
+      </div>
+    );
+  if (!state.data.items.length) return <div className="card-b muted">No {label} yet.</div>;
+  return null;
 }
 
 function SystemChecks({ state }: { state: Async<{ report: DoctorReport; receivedAt: string }> }) {
@@ -280,7 +316,7 @@ function Hint({ text }: { text: string }) {
 
 type TestState = { busy: boolean; ok?: boolean; runId?: string; detail?: string };
 
-function ProfileRow({ p, onChange }: { p: AuthProfile; onChange: () => void }) {
+function ProfileCard({ p, onChange }: { p: AuthProfile; onChange: () => void }) {
   const [test, setTest] = useState<TestState>({ busy: false });
   const run = async () => {
     setTest({ busy: true });
@@ -296,58 +332,87 @@ function ProfileRow({ p, onChange }: { p: AuthProfile; onChange: () => void }) {
     await api.authRemove(p.name).catch((e: Error) => toast(e.message));
     onChange();
   };
-  const details = [p.baseUrl, p.model, p.hostNetwork ? "host network" : null].filter(Boolean);
   return (
-    <tr>
-      <td className="mono">{p.name}</td>
-      <td>{harnessLabel(p.harness)}</td>
-      <td>
-        <span className="chip">{p.kind}</span>
-      </td>
-      <td className="mono faint">{p.secretHint ?? "—"}</td>
-      <td className="faint" style={{ fontSize: 12 }}>
-        {details.join(" · ") || "—"}
-        {Object.keys(p.env).length > 0 && (
-          <div className="mono" title={Object.keys(p.env).join(", ")}>
-            +{Object.keys(p.env).length} env
-          </div>
+    <li className="settings-config">
+      <div className="settings-config-heading">
+        <h3 className="mono">{p.name}</h3>
+        <span className="chip">
+          {harnessLabel(p.harness)} · {p.kind}
+        </span>
+      </div>
+      <dl className="settings-config-details">
+        <dt>Secret</dt>
+        <dd className="mono faint">{p.secretHint ?? "—"}</dd>
+        {p.baseUrl && (
+          <>
+            <dt>Endpoint</dt>
+            <dd className="mono">{p.baseUrl}</dd>
+          </>
         )}
-      </td>
-      <td className="faint">{ago(p.updatedAt)}</td>
-      <td className="r" style={{ whiteSpace: "nowrap" }}>
-        <div className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
-          {test.busy && (
-            <span className="faint row" style={{ gap: 4 }}>
-              <IconLoader className="spin" size={13} /> running agent…
-            </span>
-          )}
-          {test.ok !== undefined && !test.busy && (
-            <span
-              className={`chip ${test.ok ? "good" : "bad"}`}
-              title={test.detail}
-              style={{ gap: 4 }}
-            >
-              {test.ok ? <IconCheck size={12} /> : <IconX size={12} />}
-              {test.runId ? (
-                <Link href={`${runPath(test.runId)}`}>{test.ok ? "ok" : "failed"}</Link>
-              ) : (
-                "failed"
-              )}
-            </span>
-          )}
-          <button type="button" className="btn sm" disabled={test.busy} onClick={run}>
-            Test
-          </button>
-          <button type="button" className="btn sm ghost danger" onClick={remove}>
-            Delete
-          </button>
+        {p.model && (
+          <>
+            <dt>Model</dt>
+            <dd>{p.model}</dd>
+          </>
+        )}
+        {p.hostNetwork && (
+          <>
+            <dt>Network</dt>
+            <dd>Host network</dd>
+          </>
+        )}
+        {Object.keys(p.env).length > 0 && (
+          <>
+            <dt>Environment</dt>
+            <dd className="mono">{Object.keys(p.env).join(", ")}</dd>
+          </>
+        )}
+        <dt>Updated</dt>
+        <dd>
+          <time dateTime={p.updatedAt} title={dateTime(p.updatedAt)}>
+            {ago(p.updatedAt)}
+          </time>
+        </dd>
+      </dl>
+      {test.busy && (
+        <p className="settings-test-result muted" role="status">
+          <IconLoader className="spin" size={13} /> Running Agent test…
+        </p>
+      )}
+      {test.ok !== undefined && !test.busy && (
+        <div
+          className={`settings-test-result ${test.ok ? "settings-test-passed" : "settings-list-error"}`}
+          role={test.ok ? "status" : "alert"}
+        >
+          <strong>{test.ok ? "Agent test passed." : "Agent test failed."}</strong>
+          {test.detail && <p>{test.detail}</p>}
+          {test.runId && <Link href={runPath(test.runId)}>View test run</Link>}
         </div>
-      </td>
-    </tr>
+      )}
+      <div className="settings-config-actions">
+        <button
+          type="button"
+          className="btn sm"
+          disabled={test.busy}
+          onClick={run}
+          aria-label={`Run Agent test for ${p.name}`}
+        >
+          Run Agent test
+        </button>
+        <button
+          type="button"
+          className="btn sm ghost danger"
+          onClick={remove}
+          aria-label={`Delete auth profile ${p.name}`}
+        >
+          Delete
+        </button>
+      </div>
+    </li>
   );
 }
 
-function TargetRow({ t, onChange }: { t: NotifyTarget; onChange: () => void }) {
+function TargetCard({ t, onChange }: { t: NotifyTarget; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const test = async () => {
     setBusy(true);
@@ -366,28 +431,55 @@ function TargetRow({ t, onChange }: { t: NotifyTarget; onChange: () => void }) {
     onChange();
   };
   return (
-    <tr>
-      <td className="mono">{t.name}</td>
-      <td>{t.kind}</td>
-      <td>
-        {t.on.map((e) => (
-          <span key={e} className="chip" style={{ marginRight: 4 }}>
-            {e}
-          </span>
-        ))}
-      </td>
-      <td className="mono faint">{t.urlHint}</td>
-      <td className="r">
-        <div className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
-          <button type="button" className="btn sm" disabled={busy} onClick={test}>
-            Send test
-          </button>
-          <button type="button" className="btn sm ghost danger" onClick={remove}>
-            Delete
-          </button>
-        </div>
-      </td>
-    </tr>
+    <li className="settings-config">
+      <div className="settings-config-heading">
+        <h3 className="mono">{t.name}</h3>
+        <span className="chip">{t.kind}</span>
+      </div>
+      <dl className="settings-config-details">
+        <dt>Destination</dt>
+        <dd className="mono">{t.urlHint}</dd>
+        <dt>Events</dt>
+        <dd className="settings-event-list">
+          {t.on.map((e) => (
+            <span key={e} className="chip">
+              {e}
+            </span>
+          ))}
+        </dd>
+        {t.connection && (
+          <>
+            <dt>Connection</dt>
+            <dd>{t.connection}</dd>
+          </>
+        )}
+        {t.users !== undefined && (
+          <>
+            <dt>Paired users</dt>
+            <dd>{t.users}</dd>
+          </>
+        )}
+      </dl>
+      <div className="settings-config-actions">
+        <button
+          type="button"
+          className="btn sm"
+          disabled={busy}
+          onClick={test}
+          aria-label={`Send test to ${t.name}`}
+        >
+          {busy ? "Sending…" : "Send test"}
+        </button>
+        <button
+          type="button"
+          className="btn sm ghost danger"
+          onClick={remove}
+          aria-label={`Delete notification target ${t.name}`}
+        >
+          Delete
+        </button>
+      </div>
+    </li>
   );
 }
 
