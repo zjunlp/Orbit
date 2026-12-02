@@ -375,29 +375,102 @@ it("does not replace current catalog data with a calibration's obsolete discover
   }
 });
 
-it("selects matching calibration history before applying the five-report limit", async () => {
+it.each([7, 10_002])(
+  "selects matching calibration evidence from %i jobs before limiting reports",
+  async (count) => {
+    const f = fixture();
+    vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+    const current = f.bench.benchmark("fixture");
+    f.store.tx(() => {
+      for (let i = 0; i < count; i++) {
+        f.store.putJob(
+          BenchJob.parse({
+            ...f.job,
+            id: `check-${i}`,
+            state: "done",
+            endedAt: at,
+            createdAt: new Date(Date.parse("2026-12-02T00:00:00Z") + i * 1000).toISOString(),
+            benchmarkSnapshot: i ? { ...current, config: { old: "yes" } } : current,
+            spec: { ...f.job.spec, calibration: { rescore: false } },
+            rescore: { state: "done" },
+          }),
+        );
+      }
+    });
+    const entry = f.bench.catalog().entries[0];
+    expect(entry?.calibrations.map((c) => c.job)).toEqual(["check-0"]);
+    expect(entry?.setupEvidence).toEqual({ matchingJobs: 1, otherJobs: count - 1, unknownJobs: 0 });
+    expect(entry?.jobs).toBe(count);
+    expect(f.store.listJobs(-1)).toHaveLength(count);
+    await setImmediate();
+  },
+);
+
+it("keeps catalog and compatibility evidence when newer jobs belong to other benchmarks", async () => {
   const f = fixture();
   vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
   const current = f.bench.benchmark("fixture");
-  for (let i = 0; i < 7; i++) {
-    f.store.putJob(
-      BenchJob.parse({
+  const calibration = BenchJob.parse({
+    ...f.job,
+    id: "older-check",
+    state: "done",
+    endedAt: at,
+    benchmarkSnapshot: current,
+    spec: { ...f.job.spec, calibration: { rescore: false } },
+    rescore: { state: "done" },
+  });
+  const evaluation = BenchJob.parse({
+    ...f.job,
+    id: "older-agent",
+    state: "done",
+    endedAt: at,
+    benchmarkSnapshot: current,
+    spec: { ...f.job.spec, methods: [{ name: "agent", agent: "codex", auth: "fixture" }] },
+  });
+  f.store.putJob(calibration);
+  f.store.putJob(evaluation);
+  f.store.putTrial(
+    Trial.parse({
+      ...f.trial,
+      id: `${evaluation.id}.1`,
+      jobId: evaluation.id,
+      method: "agent",
+      state: "done",
+      endedAt: at,
+      outcome: {
+        execution: "succeeded",
+        evaluation: "valid",
+        score: 1,
+        maxScore: 1,
+        cleanup: "done",
+        issues: [],
+      },
+    }),
+  );
+  f.store.tx(() => {
+    for (let i = 0; i < 10_001; i++)
+      f.store.putJob({
         ...f.job,
-        id: `check-${i}`,
+        id: `unrelated-${i}`,
+        spec: { ...f.job.spec, benchmark: "another-benchmark" },
         state: "done",
-        endedAt: at,
-        createdAt: `2026-12-02T00:0${i}:00Z`,
-        benchmarkSnapshot: i ? { ...current, config: { old: "yes" } } : current,
-        spec: { ...f.job.spec, calibration: { rescore: false } },
-        rescore: { state: "done" },
-      }),
-    );
-  }
+        createdAt: "2026-12-02T00:00:00Z",
+        endedAt: "2026-12-02T00:00:00Z",
+      });
+  });
   const entry = f.bench.catalog().entries[0];
-  expect(entry?.calibrations.map((c) => c.job)).toEqual(["check-0"]);
-  expect(entry?.setupEvidence).toEqual({ matchingJobs: 1, otherJobs: 6, unknownJobs: 0 });
-  expect(entry?.jobs).toBe(7);
-  expect(f.store.listJobs(10)).toHaveLength(7);
+  expect(entry?.jobs).toBe(2);
+  expect(entry?.setupEvidence).toEqual({ matchingJobs: 2, otherJobs: 0, unknownJobs: 0 });
+  expect(entry?.calibrations.map((c) => c.job)).toEqual([calibration.id]);
+  expect(entry?.methods).toMatchObject([
+    { jobs: 1, latest: { job: evaluation.id, summary: { valid: 1 } } },
+  ]);
+  expect(f.bench.compatibility().rows[0]?.cells.codex).toMatchObject({
+    valid: 1,
+    trials: 1,
+    job: evaluation.id,
+  });
+  expect(f.submit).not.toHaveBeenCalled();
   await setImmediate();
 });
 

@@ -598,6 +598,19 @@ export class Store {
     return rows.map((r) => BenchJob.parse(JSON.parse(r.doc)));
   }
 
+  /** Full retained history for the named registrations, excluding unrelated benchmarks. */
+  benchmarkJobs(names: string[]): BenchJob[] {
+    if (!names.length) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT doc FROM bench_jobs
+         WHERE json_extract(doc, '$.spec.benchmark') IN (SELECT value FROM json_each(?))
+         ORDER BY created_at DESC, id DESC`,
+      )
+      .all(JSON.stringify(names)) as { doc: string }[];
+    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
+  }
+
   /** Calibration and cancellation recovery must include every retained job, regardless of age. */
   recoveryJobs(): BenchJob[] {
     const rows = this.db

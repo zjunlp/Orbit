@@ -841,8 +841,13 @@ export class BenchService {
 
   /** Product support plus local registrations and their separate execution evidence. */
   catalog(refresh: string[] = []): BenchCatalog {
-    const jobs = this.jobs(10_000).jobs;
-    const entries = this.deps.registry.list().map((b) => {
+    return this.catalogEvidence(refresh).catalog;
+  }
+
+  private catalogEvidence(refresh: string[] = []) {
+    const benchmarks = this.deps.registry.list();
+    const jobs = this.withSummaries(this.deps.store.benchmarkJobs(benchmarks.map((b) => b.name)));
+    const entries = benchmarks.map((b) => {
       this.refreshListing(b, refresh.includes(b.name));
       const own = jobs.filter((j) => j.spec.benchmark === b.name);
       const matching = own.filter((job) => jobMatchesRegistration(job, b));
@@ -857,7 +862,7 @@ export class BenchService {
         .filter((r) => r !== null);
       return catalogEntry(b, this.listing(b), own, calibrations);
     });
-    return { entries, supported: supportedBenchmarks(entries) };
+    return { catalog: { entries, supported: supportedBenchmarks(entries) }, jobs };
   }
 
   /** Every Agent with its wiring, profiles, evidence and use (design §9.16). */
@@ -910,12 +915,8 @@ export class BenchService {
 
   /** Which CLI Agent can take which registered benchmark, by the submission checks. */
   compatibility(): BenchCompatibility {
-    return compatibility(
-      this.agents.list(),
-      this.catalog().entries,
-      this.jobs(10_000).jobs,
-      this.deps.auth?.list() ?? [],
-    );
+    const { catalog, jobs } = this.catalogEvidence();
+    return compatibility(this.agents.list(), catalog.entries, jobs, this.deps.auth?.list() ?? []);
   }
 
   /** Method lines with revisions and results compared with the previous revision. */
@@ -996,17 +997,18 @@ export class BenchService {
     return this.deps.store.latestScenarioCalibrationJob(name, digest);
   }
 
+  private withSummaries(jobs: BenchJob[]) {
+    const summaries = this.deps.store.jobSummaries(jobs);
+    return jobs.map((job) => ({ ...job, summary: summaries.get(job.id) ?? [] }));
+  }
+
   jobs(limit = 200, filter: Omit<BenchJobFilter, "limit"> = {}): BenchJobList {
     const page = this.deps.store.listJobs(limit > 0 ? limit + 1 : limit, filter);
     const more = limit > 0 && page.length > limit;
     const jobs = more ? page.slice(0, limit) : page;
     const last = jobs.at(-1);
-    const summaries = this.deps.store.jobSummaries(jobs);
     return {
-      jobs: jobs.map((job) => ({
-        ...job,
-        summary: summaries.get(job.id) ?? [],
-      })),
+      jobs: this.withSummaries(jobs),
       next: more && last ? { createdAt: last.createdAt, id: last.id } : null,
     };
   }
