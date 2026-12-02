@@ -25,6 +25,7 @@ orbit bench run "$BENCHMARK" --method "model=policy,policyRef=$POLICY" \
 ```
 
 也可以在 Web 的 **Benchmarks** 页面点 **Evaluate**，上传样本计划并选择已登记的 Policy。已有原生作业的 **Copy and create** 会带入原作业的样本计划、批次大小和模型选择，提交时按当前登记校验。
+导入后先核对文件名、样本数、任务数和 **Plan digest**。**Remove sample plan** 可移除已复制或上传的计划，也可取消正在读取的文件；清空、替换失败或切换环境后不会继续使用旧计划。读取失败会在文件旁显示原因，修好后可直接重新选择同一文件。
 如果复制的是 Policy 校准，确认页还会显示总预算和自动重评设置。总预算从新作业提交时开始计时。
 
 一个样本对应一个 Trial。Solve 执行仿真并保存证据，Verify 在独立 CPU Run 中校验证据并计分。

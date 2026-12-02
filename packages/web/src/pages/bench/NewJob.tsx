@@ -390,10 +390,19 @@ function NewJobForm({
   const [seeds, setSeeds] = useState(candidateDraft?.seeds ?? String(source?.spec.seeds ?? 1));
   const [samplePlan, setSamplePlan] = useState<SamplePlan | undefined>(source?.spec.samplePlan);
   const [planFile, setPlanFile] = useState("");
+  const [planError, setPlanError] = useState<string | null>(null);
+  const planInput = useRef<HTMLInputElement>(null);
+  const planChooser = useRef<HTMLButtonElement>(null);
   const [batchSize, setBatchSize] = useState(String(source?.spec.batchSize ?? ""));
   const [batchSizeError, setBatchSizeError] = useState<string | null>(null);
   const [readingPlan, setReadingPlan] = useState(false);
   const planRead = useRef(0);
+  useEffect(
+    () => () => {
+      planRead.current++;
+    },
+    [],
+  );
   const [timeout, setTimeout] = useState(
     candidateDraft?.timeout ??
       (source?.spec.timeoutMin === undefined ? "" : String(source.spec.timeoutMin)),
@@ -619,24 +628,27 @@ function NewJobForm({
           : "",
     );
     setPlanFile("");
+    setPlanError(null);
     setSamplePlan(source?.spec.benchmark === name ? source.spec.samplePlan : undefined);
     setBatchSize(String(source?.spec.benchmark === name ? (source.spec.batchSize ?? "") : ""));
     setBatchSizeError(null);
   };
 
-  const importPlan = async (file: File) => {
+  const importPlan = async (file: File | undefined) => {
     const request = ++planRead.current;
-    setReadingPlan(true);
+    setReadingPlan(Boolean(file));
     setSamplePlan(undefined);
-    setPlanFile("");
+    setPlanFile(file?.name ?? "");
+    setPlanError(null);
     setError(null);
+    if (!file) return;
     try {
       const plan = parseSamplePlan(await file.text());
       if (request !== planRead.current) return;
       setSamplePlan(plan);
-      setPlanFile(file.name);
-    } catch (e) {
-      if (request === planRead.current) setError((e as Error).message);
+    } catch (cause) {
+      if (request === planRead.current)
+        setPlanError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       if (request === planRead.current) setReadingPlan(false);
     }
@@ -955,26 +967,66 @@ function NewJobForm({
                             </button>
                           </div>
                         )}
-                        <label className="bench-field">
-                          Frozen sample plan
+                        <div className="bench-field bench-plan-picker">
+                          <span>Frozen sample plan</span>
                           <input
+                            ref={planInput}
                             key={benchmark}
-                            className="input"
+                            hidden
+                            aria-label="Frozen sample plan"
                             type="file"
                             accept=".json,application/json"
                             onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              if (file) void importPlan(file);
+                              const file = e.currentTarget.files?.[0];
+                              e.currentTarget.value = "";
+                              void importPlan(file);
                             }}
                           />
-                        </label>
-                        {readingPlan ? (
-                          <Loading what="Reading sample plan" />
-                        ) : samplePlan ? (
-                          <p className="muted">
-                            {planFile || "Copied sample plan"} · {sampleCount} samples across{" "}
-                            {planTasks.length} tasks
-                          </p>
+                          <button
+                            ref={planChooser}
+                            className="btn"
+                            type="button"
+                            onClick={() => planInput.current?.click()}
+                          >
+                            Choose sample plan
+                          </button>
+                        </div>
+                        {samplePlan || planFile ? (
+                          <section
+                            className="bench-plan-review"
+                            aria-label="Selected sample plan"
+                            aria-busy={readingPlan}
+                          >
+                            <strong>{planFile || "Copied sample plan"}</strong>
+                            {readingPlan ? (
+                              <Loading what="Reading sample plan" />
+                            ) : samplePlan ? (
+                              <>
+                                <p role="status">
+                                  {sampleCount} samples across {planTasks.length} tasks
+                                </p>
+                                <details>
+                                  <summary>Plan digest</summary>
+                                  <code>{samplePlan.digest}</code>
+                                </details>
+                                <p className="muted">
+                                  Samples keep their file order. The full plan and digest are
+                                  checked before the evaluation starts.
+                                </p>
+                              </>
+                            ) : null}
+                            {planError && <p role="alert">{planError}</p>}
+                            <button
+                              className="btn sm"
+                              type="button"
+                              onClick={() => {
+                                void importPlan(undefined);
+                                planChooser.current?.focus();
+                              }}
+                            >
+                              Remove sample plan
+                            </button>
+                          </section>
                         ) : (
                           <p className="muted">
                             Upload the JSON plan generated for this benchmark before choosing
@@ -1582,6 +1634,7 @@ function NewJobForm({
                   Boolean(scenarioIssue) ||
                   !registered ||
                   readingPlan ||
+                  (stage === 0 && planned && !samplePlan) ||
                   Boolean(taskSelectionError(taskSelection)) ||
                   Boolean(candidateEnvironmentError || candidateTaskError) ||
                   (stage === 1 && Boolean(candidateConfigurationError)) ||

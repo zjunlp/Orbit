@@ -2002,8 +2002,8 @@ Method 的定义与生命周期留待后续设计。[原信息架构调研](rese
   仅使用 `checked.benchmark` 与当前环境一致的结果，旧 daemon 未提供标记时显示 unknown；切换/刷新保留配置草稿，
   迟到结果不能串到另一环境。Configurations 与 Review 均展示反馈，已知 blocked 原因和所选 profile 的
   harness/kind 不匹配会禁 Continue/提交；unknown、加载失败本身不阻断也不显示 ready，最终提交仍由 daemon 验证。
-  empty/oracle 等 controls、external 不套 CLI Agent cell。原生 Policy 评测在 Web 上传或复制冻结样本计划，
-  使用 Policy 登记和摘要确认流程。
+  empty/oracle 等 controls、external 不套 CLI Agent cell。原生 Policy 评测在 Web 上传或复制冻结样本计划，使用 Policy 登记和摘要确认流程。
+  文件区显示当前文件/样本/任务/摘要并支持移除；清空、替换、环境切换和卸载使旧异步读取失效，读取失败可重选同一文件。缺少计划时不能继续。
 - 原生 VLA 策略独立登记在 `PolicyDefinition`，已有 `GET /policies`；当前 Agents 页仍只读取 CLI 定义与历史 external
   entrypoint，尚无原生 Policy 目录。后续可增加 VLA Policies 视图，列模型版本、可用配置与按 suite/recipe 验证的关系；
   不能把历史 external 列表冒充已适配模型目录，也不能把 VLA 模型加入 benchmark 的六维词表。

@@ -29,6 +29,36 @@
   flex-direction: column;
   gap: 6px;
 }
+.bench-plan-review {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+.bench-plan-review p {
+  margin: 0;
+}
+.bench-plan-review code {
+  display: block;
+  margin-top: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bench-plan-picker .btn,
+.bench-plan-review .btn {
+  justify-self: start;
+  min-height: 36px;
+}
+@media (max-width: 520px) {
+  .bench-plan-picker .btn,
+  .bench-plan-review .btn {
+    min-height: 44px;
+  }
+}
 .bench-field-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
