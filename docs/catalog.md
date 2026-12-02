@@ -45,6 +45,12 @@ calibration against the current setup.
 Registration, task listing and calibration remain different facts. Leaving the page stops its HTTP
 reads, not checks the daemon already accepted.
 
+Calibration, policy checks, method results and Agent execution evidence refer to jobs whose saved
+registration settings match the current setup. History from other settings and older jobs without
+a saved setup remains available under **View evaluation history** and `orbit bench jobs`; Web and
+the detailed CLI catalog show their separate counts. Matching settings do not detect files edited
+inside the same checkout: rerun calibration after changing those files.
+
 In Web cards, select up to four families and choose **Compare selected**. The `compare` URL
 parameter keeps the selection when search, taxonomy or local setup filters change; hidden selected
 families remain in the comparison. Each family has an independent protocol-profile selector.

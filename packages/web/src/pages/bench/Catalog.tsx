@@ -681,10 +681,12 @@ function BenchmarkCard({
                 : "Not calibrated"}
         </span>
         <span>
-          {e.jobs} evaluation{e.jobs === 1 ? "" : "s"}
+          {e.setupEvidence ? `${e.setupEvidence.matchingJobs} matching` : e.jobs} evaluation
+          {(e.setupEvidence?.matchingJobs ?? e.jobs) === 1 ? "" : "s"}
         </span>
         <span className="benchmark-format">{format}</span>
       </div>
+      <SetupEvidence e={e} />
       {open && (
         <div className="benchmark-expanded">
           <div className="benchmark-detail-actions">
@@ -905,6 +907,12 @@ export function CalibrationDetail({ e }: { e: CatalogEntry }) {
   const r = e.calibrations[0];
   return (
     <div className="col" style={{ gap: 16 }}>
+      {e.setupEvidence && (
+        <p className="sub">
+          Checks shown here match registered settings. Recalibrate after changing files inside the
+          same checkout.
+        </p>
+      )}
       {r ? (
         <CalibrationResult r={r} />
       ) : lacksPolicyBatch(e) ? (
@@ -1055,6 +1063,28 @@ function CheckRow({ c, r }: { c: CalibrationCheck; r: CalibrationReport }) {
   );
 }
 
+export function SetupEvidence({ e }: { e: CatalogEntry }) {
+  const evidence = e.setupEvidence;
+  if (!evidence || (!evidence.otherJobs && !evidence.unknownJobs)) return null;
+  return (
+    <aside className="catalog-evidence-scope" aria-label="Other saved evaluations">
+      <p>
+        Saved history:{" "}
+        {[
+          evidence.otherJobs
+            ? `${evidence.otherJobs} ${evidence.otherJobs === 1 ? "evaluation" : "evaluations"} with other settings`
+            : null,
+          evidence.unknownJobs ? `${evidence.unknownJobs} without a saved setup` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+        . Checks and results here use matching registered settings.
+      </p>
+      <Link href={`/bench?q=${encodeURIComponent(e.benchmark.name)}`}>View evaluation history</Link>
+    </aside>
+  );
+}
+
 export function TaskListingStatus({ e }: { e: CatalogEntry }) {
   if (!e.listingError && !e.refreshing) return null;
   return (
@@ -1143,8 +1173,8 @@ function MethodsDetail({ e }: { e: CatalogEntry }) {
     <div className="col" style={{ gap: 10 }}>
       {e.methods.length === 0 ? (
         <p className="muted">
-          No evaluated configurations are recorded yet. Calibration checks the integration's scoring
-          behavior separately from model evaluation.
+          No evaluated configurations with matching registered settings are recorded yet.
+          Calibration checks scoring behavior separately from model evaluation.
         </p>
       ) : (
         <table className="table">

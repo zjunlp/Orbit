@@ -99,6 +99,7 @@ import {
   benchmarkExecutionDigest,
   benchmarkReviewDigest,
   bundleDigest,
+  jobMatchesRegistration,
   methodBasis,
   revisionOf,
 } from "./revision.ts";
@@ -822,11 +823,12 @@ export class BenchService {
     const entries = this.deps.registry.list().map((b) => {
       this.refreshListing(b, refresh.includes(b.name));
       const own = jobs.filter((j) => j.spec.benchmark === b.name);
+      const matching = own.filter((job) => jobMatchesRegistration(job, b));
       const selected = [
-        ...own
+        ...matching
           .filter((j) => j.spec.calibration && j.spec.calibration.mode !== "policy")
           .slice(0, 5),
-        ...own.filter((j) => j.spec.calibration?.mode === "policy").slice(0, 5),
+        ...matching.filter((j) => j.spec.calibration?.mode === "policy").slice(0, 5),
       ];
       const calibrations = selected
         .map((j) => this.calibrations.report(j, this.deps.store.trials(j.id)))

@@ -374,6 +374,32 @@ it("does not replace current catalog data with a calibration's obsolete discover
   }
 });
 
+it("selects matching calibration history before applying the five-report limit", async () => {
+  const f = fixture();
+  vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+  const current = f.bench.benchmark("fixture");
+  for (let i = 0; i < 7; i++) {
+    f.store.putJob(
+      BenchJob.parse({
+        ...f.job,
+        id: `check-${i}`,
+        state: "done",
+        endedAt: at,
+        createdAt: `2026-12-02T00:0${i}:00Z`,
+        benchmarkSnapshot: i ? { ...current, config: { old: "yes" } } : current,
+        spec: { ...f.job.spec, calibration: { rescore: false } },
+        rescore: { state: "done" },
+      }),
+    );
+  }
+  const entry = f.bench.catalog().entries[0];
+  expect(entry?.calibrations.map((c) => c.job)).toEqual(["check-0"]);
+  expect(entry?.setupEvidence).toEqual({ matchingJobs: 1, otherJobs: 6, unknownJobs: 0 });
+  expect(entry?.jobs).toBe(7);
+  expect(f.store.listJobs(10)).toHaveLength(7);
+  await setImmediate();
+});
+
 it("creates a Run with a bounded display name and the full task ID", async () => {
   const f = fixture();
   const taskId = `task:${"place the selected item in the designated compartment ".repeat(12).trim()}`;

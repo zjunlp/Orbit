@@ -21,7 +21,7 @@ import {
   TAXONOMY_VALUES,
   type TaxonomyField,
 } from "../contracts/index.ts";
-import { methodBasis, revisionOf, stableDigest } from "./revision.ts";
+import { jobMatchesRegistration, methodBasis, revisionOf, stableDigest } from "./revision.ts";
 import { contentDigest } from "./samples.ts";
 
 export interface Listing {
@@ -155,8 +155,11 @@ export function catalogEntry(
   jobs: (BenchJob & { summary: MethodSummary[] })[],
   calibrations: CalibrationReport[],
 ): CatalogEntry {
+  const matching = jobs.filter((job) => jobMatchesRegistration(job, benchmark));
+  const matchingIds = new Set(matching.map((job) => job.id));
+  const unknownJobs = jobs.filter((job) => !job.benchmarkSnapshot).length;
   const methods = new Map<string, CatalogMethod>();
-  for (const j of jobs) {
+  for (const j of matching) {
     if (j.spec.calibration) continue;
     for (const m of j.spec.methods) {
       if (!isAgentMethod(m)) continue;
@@ -181,9 +184,12 @@ export function catalogEntry(
     }
   }
   const view = listing.data && listing.at ? catalogListing(listing.at, listing.data) : null;
-  const benchmarkChecks = calibrations.filter((c) => c.mode !== "policy");
-  const policyChecks = calibrations.filter((c) => c.mode === "policy");
-  const capabilities = view?.capabilities ?? jobs.find((j) => j.capabilities)?.capabilities ?? null;
+  const checks = calibrations.filter((check) => matchingIds.has(check.job));
+  const benchmarkChecks = checks.filter((c) => c.mode !== "policy");
+  const policyChecks = checks.filter((c) => c.mode === "policy");
+  const capabilities = view
+    ? view.capabilities
+    : (matching.find((j) => j.capabilities)?.capabilities ?? null);
   const { identity, source } = benchIdentity(benchmark, capabilities);
   return {
     benchmark,
@@ -197,6 +203,11 @@ export function catalogEntry(
     calibrations: benchmarkChecks.slice(0, 5),
     ...(policyChecks.length ? { policyChecks: policyChecks.slice(0, 5) } : {}),
     jobs: jobs.length,
+    setupEvidence: {
+      matchingJobs: matching.length,
+      otherJobs: jobs.length - matching.length - unknownJobs,
+      unknownJobs,
+    },
     methods: [...methods.values()],
   };
 }

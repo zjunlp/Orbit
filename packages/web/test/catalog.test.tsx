@@ -5,6 +5,7 @@ import {
   BenchCatalogView,
   CalibrationCell,
   CalibrationDetail,
+  SetupEvidence,
   TaskListingStatus,
 } from "../src/pages/bench/Catalog.tsx";
 import { calState } from "../src/pages/bench/common.tsx";
@@ -159,4 +160,28 @@ it("labels retained task data after a failed check without hiding its successful
   expect(
     renderToStaticMarkup(<TaskListingStatus e={{ ...entry([]), listingError: "Unavailable" }} />),
   ).toContain("No task list loaded yet");
+});
+
+it("explains saved evaluations that cannot establish current setup evidence", () => {
+  const html = renderToStaticMarkup(
+    <SetupEvidence
+      e={{
+        ...entry([]),
+        benchmark: { ...entry([]).benchmark, name: "setup/with spaces" },
+        setupEvidence: { matchingJobs: 0, otherJobs: 2, unknownJobs: 1 },
+      }}
+    />,
+  );
+  expect(html).toContain("2 evaluations with other settings");
+  expect(html).toContain("1 without a saved setup");
+  expect(html).toContain("matching registered settings");
+  expect(html).toContain("/bench?q=setup%2Fwith%20spaces");
+  expect(renderToStaticMarkup(<SetupEvidence e={entry([])} />)).toBe("");
+  expect(
+    renderToStaticMarkup(
+      <SetupEvidence
+        e={{ ...entry([]), setupEvidence: { matchingJobs: 3, otherJobs: 0, unknownJobs: 0 } }}
+      />,
+    ),
+  ).toBe("");
 });

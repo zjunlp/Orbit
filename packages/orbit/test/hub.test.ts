@@ -136,6 +136,7 @@ const job = (id: string, at: string, methods: object[], sums: unknown[], extra: 
     id,
     createdAt: at,
     state: "done",
+    benchmarkSnapshot: bench("bfcl"),
     spec: {
       benchmark: "bfcl",
       tasks: ["t1", "t2"],
@@ -219,7 +220,7 @@ it("builds the Agents page from jobs, profiles and auth tests", () => {
 
 it("answers which Agent can take which benchmark by the submission checks", () => {
   const entry = (name: string, caps: object | null) =>
-    ({ benchmark: { name }, capabilities: caps }) as unknown as CatalogEntry;
+    ({ benchmark: bench(name), capabilities: caps }) as unknown as CatalogEntry;
   const entries = [
     entry("bfcl", { methods: ["cli", "oracle"], requires: ["mcp"] }),
     entry("miniwob", { methods: ["cli", "empty"], requires: ["gui"] }),
@@ -352,7 +353,7 @@ it("hashes dereferenced bundle content and refuses cycles and oversized files be
 it("keeps historical evidence separate from current compatibility and links a valid job", () => {
   const d = def("codex");
   const entries = [
-    { benchmark: { name: "bfcl" }, capabilities: { methods: ["cli"], requires: [] } },
+    { benchmark: bench("bfcl"), capabilities: { methods: ["cli"], requires: [] } },
   ] as unknown as CatalogEntry[];
   const m = [{ name: "c", agent: "codex", auth: "p" }];
   const jobs = [

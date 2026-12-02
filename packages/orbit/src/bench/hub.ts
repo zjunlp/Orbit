@@ -24,7 +24,13 @@ import {
   type Trial,
 } from "../contracts/index.ts";
 import { pairedDiff, primaryMetric, resolveMetrics, taskMeans } from "../contracts/metrics.ts";
-import { executionCapabilities, methodBasis, revisionOf, stableDigest } from "./revision.ts";
+import {
+  executionCapabilities,
+  jobMatchesRegistration,
+  methodBasis,
+  revisionOf,
+  stableDigest,
+} from "./revision.ts";
 import { planDigest } from "./summary.ts";
 
 export type JobWithSummary = BenchJob & { summary: MethodSummary[] };
@@ -212,14 +218,15 @@ export function compatibility(
   const rows = entries.map((e) => {
     const caps = e.capabilities;
     const cells: Record<string, CompatibilityCell> = {};
+    const matching = jobs.filter(
+      (job) => !job.spec.calibration && jobMatchesRegistration(job, e.benchmark),
+    );
     for (const def of defs) {
-      const ran = jobs
-        .filter((j) => j.spec.benchmark === e.benchmark.name && !j.spec.calibration)
-        .flatMap((j) =>
-          j.spec.methods
-            .filter((m) => m.agent === def.name)
-            .map((m) => ({ j, s: j.summary.find((x) => x.method === m.name) })),
-        );
+      const ran = matching.flatMap((j) =>
+        j.spec.methods
+          .filter((m) => m.agent === def.name)
+          .map((m) => ({ j, s: j.summary.find((x) => x.method === m.name) })),
+      );
       const valid = ran.reduce((n, r) => n + (r.s?.valid ?? 0), 0);
       const latest = ran
         .filter((r) => (r.s?.valid ?? 0) > 0)

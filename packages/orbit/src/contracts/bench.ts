@@ -1096,7 +1096,7 @@ export const CatalogEntry = z.object({
       oracleTasks: z.number().int().nullable(),
     })
     .nullable(),
-  /** The listing's capabilities, else those of the newest job (so a row has them early). */
+  /** The listing's capabilities, else the newest job with matching registered settings. */
   capabilities: BenchCapabilities.nullable(),
   /**
    * What benchmark this registration is: its labels, else the adapter's declaration, else derived
@@ -1119,12 +1119,21 @@ export const CatalogEntry = z.object({
   listingError: z.string().nullable(),
   /** A listing is being refreshed now. */
   refreshing: z.boolean(),
-  /** Calibration jobs, newest first (at most five). */
+  /** Calibration jobs with matching registered settings, newest first (at most five). */
   calibrations: z.array(CalibrationReport),
   /** Model-path checks are separate from benchmark calibration. */
   policyChecks: z.array(CalibrationReport).optional(),
-  /** Jobs of this benchmark (all methods). */
+  /** All retained jobs under this registration name, including other/unknown settings. */
   jobs: z.number().int(),
+  /** Registration settings only, not in-place file contents; absent in older daemon replies. */
+  setupEvidence: z
+    .object({
+      matchingJobs: z.number().int().nonnegative(),
+      otherJobs: z.number().int().nonnegative(),
+      unknownJobs: z.number().int().nonnegative(),
+    })
+    .optional(),
+  /** Evaluated methods with matching registered settings. */
   methods: z.array(CatalogMethod),
 });
 export type CatalogEntry = z.infer<typeof CatalogEntry>;
