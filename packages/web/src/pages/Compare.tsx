@@ -5,7 +5,9 @@ import {
   keyMatcher,
   MetricControls,
   MetricDiagnostics,
+  MetricPager,
   type MetricView,
+  useMetricPage,
 } from "../components/MetricControls.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { Empty, Link, Loading, StateBadge, StateIcon } from "../components/ui.tsx";
@@ -168,6 +170,12 @@ export function Compare() {
     return [...ks].filter(match).sort();
   }, [runs, metrics, view.filter]);
 
+  const page = useMetricPage(metricKeys.length, JSON.stringify([selectedIds, group, view.filter]));
+  const pageKeys = useMemo(
+    () => metricKeys.slice(page.start, page.end),
+    [metricKeys, page.start, page.end],
+  );
+
   const rows = useMemo<Row[]>(() => {
     const groups = new Map<string, Run[]>();
     for (const r of runs) {
@@ -181,7 +189,7 @@ export function Compare() {
     }
     return [...groups.entries()].map(([k, rs], i) => {
       const summary: Row["summary"] = {};
-      for (const mk of metricKeys) {
+      for (const mk of pageKeys) {
         const vals = rs
           .map((r) => metrics[r.id]?.summary[mk])
           .filter((v): v is number => v !== undefined);
@@ -203,7 +211,7 @@ export function Compare() {
         summary,
       };
     });
-  }, [runs, aggKey, varying, metricKeys, metrics, colorOf]);
+  }, [runs, aggKey, varying, pageKeys, metrics, colorOf]);
 
   const baseRow = rows.find((r) => r.runs.some((x) => x.id === base?.id)) ?? rows[0];
 
@@ -211,7 +219,7 @@ export function Compare() {
   if (!loaded) return <Loading />;
 
   const title = group ?? `${runs.length} runs`;
-  const tableKeys = metricKeys.slice(0, 12);
+  const tableKeys = pageKeys;
   return (
     <>
       <TopBar crumbs={[{ label: "Compare", href: "/compare" }, { label: title }]}>
@@ -240,6 +248,7 @@ export function Compare() {
           {aggKey && ` → ${rows.length} groups (mean ± std over ${aggKey})`}
         </span>
       </MetricControls>
+      <MetricPager page={page} />
       <div className="page">
         <div className="page-pad col" style={{ gap: 16 }}>
           {missing.length > 0 && (
@@ -479,16 +488,11 @@ export function Compare() {
                     })}
                   </tbody>
                 </table>
-                {metricKeys.length > tableKeys.length && (
-                  <div className="card-b faint">
-                    Showing 12 of {metricKeys.length} metrics — filter above to choose.
-                  </div>
-                )}
               </section>
 
               {metricKeys.length > 0 && (
                 <div className="charts">
-                  {metricKeys.map((k) => (
+                  {pageKeys.map((k) => (
                     <CompareChart
                       key={k}
                       k={k}

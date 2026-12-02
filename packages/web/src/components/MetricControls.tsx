@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { Metrics } from "../lib/api.ts";
 import { dateTime } from "../lib/format.ts";
 import type { Async } from "../lib/use.ts";
@@ -114,6 +115,86 @@ export function MetricDiagnostics({
           cover all accepted data; narrow spikes may be absent from curves.
         </div>
       )}
+    </section>
+  );
+}
+
+const METRICS_PER_PAGE = 12;
+
+export function useMetricPage(total: number, identity: string) {
+  const [selection, setSelection] = useState({ identity, page: 0 });
+  if (selection.identity !== identity) setSelection({ identity, page: 0 });
+  const pages = Math.max(1, Math.ceil(total / METRICS_PER_PAGE));
+  const page = Math.min(selection.identity === identity ? selection.page : 0, pages - 1);
+  return {
+    page,
+    pages,
+    total,
+    start: page * METRICS_PER_PAGE,
+    end: Math.min(total, (page + 1) * METRICS_PER_PAGE),
+    setPage: (page: number) =>
+      setSelection({ identity, page: Math.max(0, Math.min(pages - 1, page)) }),
+  };
+}
+
+export function MetricPager({ page }: { page: ReturnType<typeof useMetricPage> }) {
+  if (page.pages <= 1) return null;
+  return (
+    <section
+      className="row"
+      aria-label="Metric pages"
+      style={{
+        gap: 8,
+        flexWrap: "wrap",
+        padding: "8px 28px",
+        borderBottom: "1px solid var(--border)",
+        minWidth: 0,
+      }}
+    >
+      <span className="muted" role="status" style={{ flex: "1 1 200px" }}>
+        Metrics {page.start + 1}–{page.end} of {page.total}{" "}
+        <span style={{ display: "inline-block", whiteSpace: "nowrap" }}>
+          · page {page.page + 1} of {page.pages}
+        </span>
+      </span>
+      <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+        <button
+          type="button"
+          className="btn sm"
+          aria-label="First metrics"
+          disabled={page.page === 0}
+          onClick={() => page.setPage(0)}
+        >
+          First
+        </button>
+        <button
+          type="button"
+          className="btn sm"
+          aria-label="Previous metrics"
+          disabled={page.page === 0}
+          onClick={() => page.setPage(page.page - 1)}
+        >
+          Previous
+        </button>
+        <button
+          type="button"
+          className="btn sm"
+          aria-label="Next metrics"
+          disabled={page.page === page.pages - 1}
+          onClick={() => page.setPage(page.page + 1)}
+        >
+          Next
+        </button>
+        <button
+          type="button"
+          className="btn sm"
+          aria-label="Last metrics"
+          disabled={page.page === page.pages - 1}
+          onClick={() => page.setPage(page.pages - 1)}
+        >
+          Last
+        </button>
+      </div>
     </section>
   );
 }

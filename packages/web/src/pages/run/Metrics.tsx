@@ -3,10 +3,12 @@ import { Chart } from "../../components/Chart.tsx";
 import {
   keyMatcher,
   MetricControls,
+  MetricPager,
   type MetricSnapshot,
   MetricsFeedback,
   type MetricView,
   sections,
+  useMetricPage,
 } from "../../components/MetricControls.tsx";
 import { Empty, Loading } from "../../components/ui.tsx";
 import { stats } from "../../lib/ema.ts";
@@ -17,10 +19,19 @@ export function MetricsTab({ read, active }: { read: Async<MetricSnapshot>; acti
   const metrics = read.data?.metrics;
   const [view, setView] = useState<MetricView>({ filter: "", smoothing: 0, logY: false });
   const [hover, setHover] = useState<Record<string, string>>({});
+  const matches = useMemo(() => {
+    const match = keyMatcher(view.filter);
+    return metrics?.series.filter((s) => match(s.key)) ?? [];
+  }, [metrics, view.filter]);
+  const page = useMetricPage(matches.length, view.filter);
+  const series = useMemo(
+    () => matches.slice(page.start, page.end),
+    [matches, page.start, page.end],
+  );
   // Hovering re-renders on every cursor move; keep the summary scan out of that path.
   const statsByKey = useMemo(
-    () => new Map(metrics?.series.map((s) => [s.key, stats(s.points.map((p) => p[1]))])),
-    [metrics],
+    () => new Map(series.map((s) => [s.key, stats(s.points.map((p) => p[1]))])),
+    [series],
   );
   if (!metrics)
     return (
@@ -55,12 +66,11 @@ export function MetricsTab({ read, active }: { read: Async<MetricSnapshot>; acti
         </Empty>
       </div>
     );
-  const match = keyMatcher(view.filter);
-  const series = metrics.series.filter((s) => match(s.key));
   const byKey = new Map(series.map((s) => [s.key, s]));
   return (
     <>
       <MetricControls view={view} set={(p) => setView({ ...view, ...p })} />
+      <MetricPager page={page} />
       <div className="page-pad" style={{ flex: 1, overflow: "auto" }}>
         <div style={{ marginBottom: 12 }}>
           <MetricsFeedback read={read} />

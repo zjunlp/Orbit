@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Metrics, Run } from "@zjunlp/orbit/contracts";
 import { chromium, type Page } from "playwright-core";
+import type uPlot from "uplot";
 import { createServer } from "vite";
 import { conversationRun } from "../fixtures/conversation.ts";
 
@@ -14,6 +15,33 @@ const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   cacheDir: join(output, "vite-cache"),
   logLevel: "error",
+  // Observe actual uPlot instances without replacing their renderer or data preparation.
+  plugins: [
+    {
+      name: "metric-plot-inspection",
+      enforce: "pre",
+      transform(code, id) {
+        if (!id.split("?")[0]?.endsWith("/components/Chart.tsx")) return null;
+        const anchor = "const p = new uPlot(opts, dataRef.current, node);";
+        if (!code.includes(anchor)) throw new Error("Chart inspection anchor is missing");
+        return {
+          code: code
+            .replace(
+              anchor,
+              anchor +
+                `
+      const holder = window as unknown as { __metricPlots?: Set<uPlot> };
+      holder.__metricPlots ??= new Set();
+      const metricPlots = holder.__metricPlots;
+      metricPlots.add(p);
+    `,
+            )
+            .replace("p.destroy();", "metricPlots.delete(p); p.destroy();"),
+          map: null,
+        };
+      },
+    },
+  ],
   server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
 });
 await server.listen();
@@ -217,6 +245,385 @@ async function check(
 }
 
 try {
+  for (const view of ["detail", "compare"]) {
+    await check(`${view}-many-metrics`, async ({ page, list, metricDetails, metricFailures }) => {
+      const run = conversationRun(`metric-many-${view}`);
+      list.push(run);
+      const series = Array.from({ length: 240 }, (_, key) => ({
+        key: `train/metric-${String(key).padStart(3, "0")}`,
+        points: Array.from({ length: 100 }, (_, step) => [step, key + step] as [number, number]),
+      }));
+      metricDetails.set(run.id, {
+        series,
+        summary: Object.fromEntries(series.map((s) => [s.key, s.points.at(-1)?.[1] ?? 0])),
+      });
+      const started = performance.now();
+      await page.goto(
+        `${origin}${view === "detail" ? `/runs/${run.id}?tab=metrics` : `/compare?ids=${run.id}`}`,
+      );
+      await page.locator(".chart-card").first().waitFor();
+      const count = await page.evaluate(
+        () => (window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots.size,
+      );
+      console.log(
+        JSON.stringify({
+          case: `${view}-many-metrics`,
+          plots: count,
+          elapsedMs: Math.round(performance.now() - started),
+        }),
+      );
+      assert(count <= 12, "Large metric sets must mount only the current page's charts");
+      const pager = page.getByRole("region", { name: "Metric pages", exact: true });
+      await pager.getByText("Metrics 1–12 of 240", { exact: false }).waitFor();
+      await pager.getByRole("button", { name: "Next metrics", exact: true }).click();
+      await pager.getByText("Metrics 13–24 of 240", { exact: false }).waitFor();
+      await page
+        .locator(".chart-card")
+        .first()
+        .getByText("train/metric-012", { exact: true })
+        .waitFor();
+      await pager.getByRole("button", { name: "Last metrics", exact: true }).click();
+      await pager.getByText("Metrics 229–240 of 240", { exact: false }).waitFor();
+      metricFailures.add(run.id);
+      await page.getByRole("button", { name: "Refresh metrics", exact: true }).click();
+      await page.getByText("Synthetic metrics unavailable", { exact: false }).first().waitFor();
+      assert(await pager.getByText("Metrics 229–240 of 240", { exact: false }).isVisible());
+      await page.getByPlaceholder("Filter metrics (regex)…").fill("metric-007$");
+      await page.locator(".chart-card").getByText("train/metric-007", { exact: true }).waitFor();
+      assert.equal(await page.locator(".chart-card").count(), 1);
+      await page.getByPlaceholder("Filter metrics (regex)…").fill("");
+      await pager.getByText("Metrics 1–12 of 240", { exact: false }).waitFor();
+      assert.equal(
+        await page.evaluate(
+          () => (window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots.size,
+        ),
+        12,
+      );
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await pager.scrollIntoViewIfNeeded();
+        assert(await pager.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        const box = await pager.boundingBox();
+        assert(box && box.x >= 0 && box.x + box.width <= width + 1);
+        await pager.screenshot({ path: join(output, `${view}-metric-pages-${width}.png`) });
+      }
+    });
+  }
+  await check("sparse-comparison-curves", async ({ page, list, metricDetails }) => {
+    const ids = Array.from({ length: 40 }, (_, i) => `metric-sparse-${i}`);
+    for (const [index, id] of ids.entries()) {
+      list.push(conversationRun(id));
+      const points = Array.from(
+        { length: 5000 },
+        (_, step) => [step * 40 + index, (step + 1) / (index + 1)] as [number, number],
+      );
+      metricDetails.set(id, {
+        series: [{ key: "train/loss", points }],
+        summary: { "train/loss": 5000 / (index + 1) },
+      });
+    }
+    const started = performance.now();
+    await page.goto(`${origin}/compare?ids=${ids.join(",")}`);
+    await page.getByText("Last refresh: 40 of 40 reads succeeded", { exact: true }).waitFor();
+    await page.locator(".chart-card").waitFor();
+    const statistics = await page.evaluate(() => {
+      const p = [...(window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots][0];
+      if (!p) throw new Error("No actual chart instance");
+      const cells = (value: unknown): number =>
+        Array.isArray(value) ? value.reduce((sum, v) => sum + cells(v), 0) : 1;
+      return {
+        curves: p.series.length - 1,
+        cells: cells(p.data),
+        heapBytes: (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory
+          ?.usedJSHeapSize,
+      };
+    });
+    console.log(
+      JSON.stringify({
+        case: "sparse-comparison-curves",
+        ...statistics,
+        elapsedMs: Math.round(performance.now() - started),
+      }),
+    );
+    assert.equal(statistics.curves, 80, "Keep all 40 raw and smoothed curves");
+    assert(
+      statistics.cells <= 800001,
+      "Independent steps must not allocate a cross-product of null-padded columns",
+    );
+  });
+  await check("chart-hover-zoom-refresh", async ({ page, list, metricDetails }) => {
+    const run = conversationRun("metric-chart-interaction");
+    list.push(run);
+    const key = "train/loss (raw)";
+    const metric = (multiplier: number): Partial<Metrics> => ({
+      series: [
+        {
+          key,
+          points: [
+            [0, 1000],
+            [1, 2 * multiplier],
+            [2, 3 * multiplier],
+            [3, 4 * multiplier],
+            [4, 1000],
+          ],
+        },
+        {
+          key: "train/accuracy",
+          points: [
+            [0, 0.1],
+            [1, 0.2],
+            [2, 0.3],
+            [3, 0.4],
+            [4, 0.5],
+          ],
+        },
+        { key: "train/empty", points: [] },
+      ],
+      summary: { [key]: 1000, "train/accuracy": 0.5 },
+    });
+    metricDetails.set(run.id, metric(1));
+    await page.goto(`${origin}/runs/${run.id}?tab=metrics`);
+    const card = page.locator(".chart-card").filter({ has: page.getByText(key, { exact: true }) });
+    await card.waitFor();
+    const position = (step: number) =>
+      page.evaluate(
+        ({ key, step }) => {
+          const p = [...(window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots].find(
+            (p) => p.series[1]?.label === key,
+          );
+          if (!p) throw new Error("Expected metric chart");
+          const over = p.root.querySelector(".u-over");
+          if (!over) throw new Error("Expected actual plot overlay");
+          const rect = over.getBoundingClientRect();
+          return { x: rect.left + p.valToPos(step, "x"), y: rect.top + 40 };
+        },
+        { key, step },
+      );
+    await card.scrollIntoViewIfNeeded();
+    const point = await position(2);
+    await page.mouse.move(point.x, point.y);
+    await card.getByText("step 2 · 3", { exact: true }).waitFor();
+    await page
+      .locator(".chart-card")
+      .filter({ has: page.getByText("train/accuracy", { exact: true }) })
+      .getByText("step 2 · 0.3", { exact: true })
+      .waitFor();
+    const from = await position(1);
+    const to = await position(3);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await page.mouse.up();
+    await flush(page);
+    const zoom = await page.evaluate((key) => {
+      const holder = window as unknown as {
+        __metricPlots: Set<uPlot>;
+        __selectedMetricPlot?: uPlot;
+      };
+      const p = [...holder.__metricPlots].find((p) => p.series[1]?.label === key);
+      if (!p) throw new Error("Expected metric chart");
+      holder.__selectedMetricPlot = p;
+      return { min: p.scales.x?.min, max: p.scales.x?.max, yMax: p.scales.y?.max };
+    }, key);
+    assert(zoom.min !== undefined && zoom.min > 0.8 && zoom.min < 1.2);
+    assert(zoom.max !== undefined && zoom.max > 2.8 && zoom.max < 3.2);
+    assert(zoom.yMax !== undefined && zoom.yMax < 10, "Zoom should fit the visible Y data");
+    metricDetails.set(run.id, metric(10));
+    const refreshed = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === `/api/v1/runs/${run.id}/metrics`,
+    );
+    await page.getByRole("button", { name: "Refresh metrics", exact: true }).click();
+    await refreshed;
+    await flush(page);
+    const after = await page.evaluate(() => {
+      const holder = window as unknown as {
+        __metricPlots: Set<uPlot>;
+        __selectedMetricPlot: uPlot;
+      };
+      const p = holder.__selectedMetricPlot;
+      return {
+        retained: holder.__metricPlots.has(p),
+        min: p.scales.x?.min,
+        max: p.scales.x?.max,
+        yMax: p.scales.y?.max,
+      };
+    });
+    assert(after.retained, "Polling must update the mounted plot without rebuilding it");
+    assert.equal(after.min, zoom.min);
+    assert.equal(after.max, zoom.max);
+    assert(after.yMax !== undefined && after.yMax > 30 && after.yMax < 100);
+    await card.scrollIntoViewIfNeeded();
+    const next = await position(2);
+    await page.mouse.move(next.x, next.y);
+    await card.getByText("step 2 · 30", { exact: true }).waitFor();
+    await page.mouse.dblclick(next.x, next.y);
+    await flush(page);
+    const reset = await page.evaluate(() => {
+      const p = (window as unknown as { __selectedMetricPlot: uPlot }).__selectedMetricPlot;
+      return { min: p.scales.x?.min, max: p.scales.x?.max };
+    });
+    assert(reset.min !== undefined && reset.min <= 0 && reset.max !== undefined && reset.max >= 4);
+    const slider = page.getByRole("slider");
+    await slider.focus();
+    await slider.press("End");
+    await flush(page);
+    assert.equal(
+      await page.evaluate(
+        () =>
+          [...(window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots].find((p) =>
+            String(p.series[1]?.label).includes("loss"),
+          )?.series.length,
+      ),
+      3,
+    );
+    await slider.press("Home");
+    await page.getByRole("button", { name: "log y", exact: true }).click();
+    await flush(page);
+    const log = await page.evaluate(() =>
+      [...(window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots].map((p) => ({
+        label: p.series[1]?.label,
+        min: p.scales.y?.min,
+        max: p.scales.y?.max,
+      })),
+    );
+    assert(
+      log
+        .filter((p) => p.label !== "train/empty")
+        .every(
+          (p) => p.min !== undefined && p.min > 0 && p.max !== undefined && Number.isFinite(p.max),
+        ),
+    );
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = "light";
+    });
+    await flush(page);
+    assert.equal(
+      await page.evaluate(
+        () => (window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots.size,
+      ),
+      3,
+    );
+    await page.evaluate(() => {
+      history.pushState(null, "", "/compare");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await flush(page);
+    assert.equal(
+      await page.evaluate(
+        () => (window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots.size,
+      ),
+      0,
+      "Leaving the view must release every plot",
+    );
+  });
+  await check("chart-sparse-hover", async ({ page, list, metricDetails }) => {
+    const first = conversationRun("metric-hover-even");
+    const second = conversationRun("metric-hover-odd");
+    list.push(first, second);
+    metricDetails.set(first.id, {
+      series: [
+        {
+          key: "loss",
+          points: [
+            [0, 10],
+            [2, 20],
+            [4, 30],
+          ],
+        },
+      ],
+      summary: { loss: 30 },
+    });
+    metricDetails.set(second.id, {
+      series: [
+        {
+          key: "loss",
+          points: [
+            [1, 100],
+            [3, 200],
+            [5, 300],
+          ],
+        },
+      ],
+      summary: { loss: 300 },
+    });
+    await page.goto(`${origin}/compare?ids=${first.id},${second.id}`);
+    await page.locator(".chart-card").waitFor();
+    await page.getByRole("slider").focus();
+    await page.getByRole("slider").press("Home");
+    await flush(page);
+    const point = await page.evaluate(() => {
+      const p = [...(window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots][0];
+      const over = p?.root.querySelector(".u-over");
+      if (!p || !over) throw new Error("Expected actual plot");
+      const rect = over.getBoundingClientRect();
+      return { x: rect.left + p.valToPos(2, "x"), y: rect.top + 50 };
+    });
+    await page.mouse.move(point.x, point.y);
+    const chart = page.locator(".chart-card");
+    await chart.getByText("step 2", { exact: true }).waitFor();
+    await chart.locator(".legend").getByText("20", { exact: true }).waitFor();
+    assert.equal(
+      await chart.locator(".legend").getByText(new RegExp(second.id)).count(),
+      0,
+      "A missing step must not be filled with another observed step's value",
+    );
+    const indices = await page.evaluate(
+      () => [...(window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots][0]?.cursor.idxs,
+    );
+    assert.deepEqual(indices, [null, 1, null]);
+  });
+  await check(
+    "detail-metrics-owned-values",
+    async ({ page, list, metricDetails, metricFailures, hold }) => {
+      const oldRun = conversationRun("metric-owned-old");
+      const newRun = conversationRun("metric-owned-new");
+      list.push(oldRun, newRun);
+      for (const [run, prefix] of [
+        [oldRun, "old"],
+        [newRun, "new"],
+      ] as const) {
+        const series = Array.from({ length: 24 }, (_, i) => ({
+          key: `${prefix}-${String(i).padStart(2, "0")}`,
+          points: [
+            [1, i],
+            [2, i + 1],
+          ] as [number, number][],
+        }));
+        metricDetails.set(run.id, {
+          series,
+          summary: Object.fromEntries(series.map((s) => [s.key, s.points.at(-1)?.[1] ?? 0])),
+        });
+      }
+      await page.goto(`${origin}/runs/${oldRun.id}?tab=metrics`);
+      const pager = page.getByRole("region", { name: "Metric pages", exact: true });
+      await pager.getByRole("button", { name: "Next metrics", exact: true }).click();
+      await page.locator(".chart-card").first().getByText("old-12", { exact: true }).waitFor();
+      metricFailures.add(newRun.id);
+      const pending = hold(`/api/v1/runs/${newRun.id}/metrics`);
+      await page.evaluate((id) => {
+        history.pushState(null, "", `/runs/${id}?tab=metrics`);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, newRun.id);
+      await pending.observed;
+      assert.equal(
+        await page.locator(".chart-card").count(),
+        0,
+        "Old metric values must clear immediately when the selected Run changes",
+      );
+      pending.release();
+      await page.getByText("Synthetic metrics unavailable", { exact: true }).waitFor();
+      assert.equal(
+        await page.locator(".chart-card").count(),
+        0,
+        "A failed new Run read cannot retain another Run's values",
+      );
+      metricFailures.delete(newRun.id);
+      await page.getByRole("button", { name: "Retry metrics", exact: true }).click();
+      await pager.getByText("Metrics 1–12 of 24", { exact: false }).waitFor();
+      await page.locator(".chart-card").first().getByText("new-00", { exact: true }).waitFor();
+      assert.equal(await page.getByPlaceholder("Filter metrics (regex)…").inputValue(), "");
+    },
+  );
   await check("invalid-file-diagnostics", async ({ page, list, metricValues, metricDetails }) => {
     const run = conversationRun("metric-invalid-file");
     list.push(run);
