@@ -1,7 +1,7 @@
 import type { CalibrationRequestInput, SamplePlan } from "@zjunlp/orbit/contracts";
 import { fmtCi, fmtMetric, primaryMetric, resolveMetrics } from "@zjunlp/orbit/metrics";
 import { TAXONOMY_FIELDS, TAXONOMY_GROUPS, type TaxonomyField } from "@zjunlp/orbit/taxonomy";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAlert,
   IconBan,
@@ -108,6 +108,12 @@ const EVIDENCE = [
   },
 ];
 
+function focusSetup(card: HTMLElement | null) {
+  if (!card) return;
+  card.focus({ preventScroll: true });
+  card.scrollIntoView({ block: "start", inline: "nearest" });
+}
+
 export function BenchCatalogView() {
   const loc = useLocation();
   const submission = submissionQuery(loc.query);
@@ -115,6 +121,9 @@ export function BenchCatalogView() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
+  const selectedCard = useRef<HTMLElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const pendingJump = useRef<string | null>(null);
   useEffect(
     () => () => {
       request.current?.abort();
@@ -188,6 +197,40 @@ export function BenchCatalogView() {
         ),
     [base, filters, order],
   );
+  const selected = entries.find((entry) => entry.benchmark.name === open);
+  const selectionHidden = Boolean(
+    selected && !shown.some((entry) => entry.benchmark.name === open),
+  );
+  useEffect(() => {
+    if (!pendingJump.current) return;
+    if (pendingJump.current !== open) {
+      pendingJump.current = null;
+      return;
+    }
+    if (
+      view !== "matrix" &&
+      shown.some((entry) => entry.benchmark.name === open) &&
+      selectedCard.current
+    ) {
+      pendingJump.current = null;
+      focusSetup(selectedCard.current);
+    }
+  }, [open, shown, view]);
+  const revealSelection = () => {
+    if (!selected || !open) return;
+    pendingJump.current = open;
+    setQuery({
+      view: null,
+      ...(selectionHidden
+        ? {
+            ...Object.fromEntries(taxonomyFields.map((field) => [field, null])),
+            q: null,
+            ev: null,
+            setup: open,
+          }
+        : {}),
+    });
+  };
   const families = [...new Set(shown.map(benchmarkKey))];
   const toggle = (field: TaxonomyField, value: string) =>
     setQuery({
@@ -279,6 +322,60 @@ export function BenchCatalogView() {
         </section>
       </header>
       <ReadStatus state={catalog} label="local setups" />
+      {open && (
+        <section className="catalog-selection" aria-label="Selected local setup">
+          <div className="catalog-selection-content">
+            <span className="catalog-selection-label">Selected setup</span>
+            <strong className="mono">{open}</strong>
+            <p>
+              {!selected
+                ? "Not found in the last loaded local setups."
+                : selectionHidden
+                  ? "Hidden by current filters."
+                  : view === "matrix"
+                    ? "Details are available in the card and list views."
+                    : "Details are expanded below."}
+            </p>
+            {selectionHidden && (
+              <p>Showing it clears search, classification and evidence filters.</p>
+            )}
+          </div>
+          <div className="catalog-selection-actions">
+            {!selected ? (
+              <button
+                type="button"
+                className="btn sm"
+                disabled={catalog.loading}
+                onClick={catalog.reload}
+              >
+                Refresh selected setup
+              </button>
+            ) : selectionHidden || view === "matrix" ? (
+              <button type="button" className="btn sm" onClick={revealSelection}>
+                {selectionHidden ? "Show selected setup" : "Open setup card"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => focusSetup(selectedCard.current)}
+              >
+                Jump to setup
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => {
+                setQuery({ open: null, ptab: null });
+                searchInput.current?.focus();
+              }}
+            >
+              Clear selection
+            </button>
+          </div>
+        </section>
+      )}
       <section className="catalog-task-checks" aria-label="Task-list checks">
         <div>
           <strong>Task lists</strong>
@@ -319,6 +416,7 @@ export function BenchCatalogView() {
           <input
             type="search"
             aria-label="Search benchmarks"
+            ref={searchInput}
             placeholder="Search benchmarks, task types, or capabilities…"
             value={loc.query.get("q") ?? ""}
             onChange={(e) => setQuery({ q: e.target.value || null })}
@@ -448,6 +546,7 @@ export function BenchCatalogView() {
                 e={e}
                 registrations={regs.length}
                 open={open === e.benchmark.name}
+                cardRef={open === e.benchmark.name ? selectedCard : undefined}
                 filtered={active.length > 0}
                 toggle={() =>
                   setQuery({
@@ -593,6 +692,7 @@ function BenchmarkCard({
   toggle,
   reload,
   onCalibrate,
+  cardRef,
 }: {
   e: CatalogEntry;
   registrations: number;
@@ -601,6 +701,7 @@ function BenchmarkCard({
   toggle: () => void;
   reload: () => void;
   onCalibrate: (request: CalibrationRequestInput) => void;
+  cardRef?: RefObject<HTMLElement | null>;
 }) {
   const [calibrating, setCalibrating] = useState(false);
   const [labeling, setLabeling] = useState(false);
@@ -623,7 +724,12 @@ function BenchmarkCard({
         ? "Manifest"
         : "Native adapter";
   return (
-    <article className={`benchmark-card${open ? " is-open" : ""}`}>
+    <article
+      ref={cardRef}
+      className={`benchmark-card${open ? " is-open" : ""}`}
+      aria-label={`Setup ${e.benchmark.name}`}
+      tabIndex={open ? -1 : undefined}
+    >
       <div className="benchmark-card-main">
         <div className="benchmark-card-header">
           <span className={`benchmark-emblem emblem-${domains[0] ?? "default"}`}>

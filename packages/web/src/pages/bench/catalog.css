@@ -317,3 +317,61 @@ tr.click:hover .catalog-toggle {
     margin-top: 6px;
   }
 }
+
+.catalog-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.catalog-selection-content {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.catalog-selection-label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.catalog-selection strong {
+  display: block;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.catalog-selection p {
+  margin: 5px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.catalog-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.catalog-selection-actions .btn {
+  min-height: 36px;
+  padding: 8px 10px;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+}
+.benchmark-card[tabindex="-1"] {
+  scroll-margin-block: 16px;
+}
+.benchmark-card[tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (max-width: 600px) {
+  .catalog-selection-actions .btn {
+    min-height: 44px;
+  }
+}

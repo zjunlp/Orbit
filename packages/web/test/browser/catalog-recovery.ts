@@ -303,6 +303,117 @@ try {
     "Leaving local setups while requesting checks cannot attach a late reply to the library",
   );
   fixture.listingError = null;
+  const selected = page.getByRole("region", { name: "Selected local setup", exact: true });
+  const beforeSelectionChecks = rechecks;
+  await page.goto(
+    `${base}/benchmarks?mode=local&open=fixture-setup&ptab=calibration&q=absent&ev=real&domains=science&sort=recent`,
+  );
+  await selected.getByText("Hidden by current filters.", { exact: true }).waitFor();
+  assert.equal(await page.locator(".benchmark-card").count(), 0);
+  assert.equal(new URL(page.url()).searchParams.get("open"), "fixture-setup");
+  await selected.getByRole("button", { name: "Show selected setup", exact: true }).click();
+  const selectedCard = page.getByRole("article", { name: "Setup fixture-setup", exact: true });
+  await page.waitForFunction(() => document.activeElement?.matches(".benchmark-card.is-open"));
+  assert.equal(new URL(page.url()).searchParams.get("q"), null);
+  assert.equal(new URL(page.url()).searchParams.get("domains"), null);
+  assert.equal(new URL(page.url()).searchParams.get("ev"), null);
+  assert.equal(new URL(page.url()).searchParams.get("setup"), "fixture-setup");
+  assert.equal(new URL(page.url()).searchParams.get("ptab"), "calibration");
+  assert.equal(new URL(page.url()).searchParams.get("sort"), "recent");
+  assert(
+    await selectedCard.evaluate(
+      (el) =>
+        el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().top < innerHeight / 2,
+    ),
+  );
+  checks.push(
+    "A hidden URL selection stays explicit; Show selected setup clears named filters, retains the selected evidence tab and sort, and focuses its card",
+  );
+
+  await page.goto(
+    `${base}/benchmarks?mode=local&open=fixture-setup&view=matrix&ptab=calibration&q=fixture`,
+  );
+  await selected
+    .getByText("Details are available in the card and list views.", { exact: true })
+    .waitFor();
+  await selected.getByRole("button", { name: "Open setup card", exact: true }).click();
+  await page.waitForFunction(() => document.activeElement?.matches(".benchmark-card.is-open"));
+  assert.equal(new URL(page.url()).searchParams.get("q"), "fixture");
+  assert.equal(new URL(page.url()).searchParams.get("view"), null);
+  await selected.getByRole("button", { name: "Jump to setup", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.activeElement?.matches(".benchmark-card.is-open"));
+  const beforePollTop = await selectedCard.evaluate((el) => el.getBoundingClientRect().top);
+  await page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/v1/bench/catalog",
+  );
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  assert(await selectedCard.evaluate((el) => el === document.activeElement));
+  assert(
+    Math.abs(
+      (await selectedCard.evaluate((el) => el.getBoundingClientRect().top)) - beforePollTop,
+    ) < 2,
+  );
+  checks.push(
+    "Matrix selection opens its existing card without clearing search; keyboard jump focuses the setup, and polling does not steal focus or reset scroll",
+  );
+
+  catalog.entries = [];
+  await page.goto(`${base}/benchmarks?mode=local&open=fixture-setup&ptab=calibration&q=fixture`);
+  await selected.getByText("Not found in the last loaded local setups.", { exact: true }).waitFor();
+  failRead = true;
+  await selected.getByRole("button", { name: "Refresh selected setup", exact: true }).click();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "Showing the last loaded local setups" })
+    .waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("open"), "fixture-setup");
+  catalog.entries = [fixture];
+  failRead = false;
+  await selected.getByRole("button", { name: "Refresh selected setup", exact: true }).click();
+  await selected.getByRole("button", { name: "Jump to setup", exact: true }).waitFor();
+  assert.equal(rechecks, beforeSelectionChecks);
+  assert.equal(calibrationRequests.length, 0);
+  await selected.getByRole("button", { name: "Clear selection", exact: true }).click();
+  assert.equal(await selected.count(), 0);
+  assert(
+    await page
+      .getByRole("searchbox", { name: "Search benchmarks" })
+      .evaluate((el) => el === document.activeElement),
+  );
+  assert.equal(new URL(page.url()).searchParams.get("open"), null);
+  assert.equal(new URL(page.url()).searchParams.get("ptab"), null);
+  assert.equal(new URL(page.url()).searchParams.get("q"), "fixture");
+  checks.push(
+    "Missing selections preserve their URL through failed reads and recover after refresh; clearing selection retains filters without rechecking adapters or starting calibration",
+  );
+
+  for (const theme of ["light", "dark"]) {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.goto(`${base}/benchmarks?mode=local&open=${"missing-setup-".repeat(12)}`);
+    await selected
+      .getByText("Not found in the last loaded local setups.", { exact: true })
+      .waitFor();
+    await page.evaluate((value) => {
+      document.documentElement.dataset.theme = value;
+    }, theme);
+    await selected.scrollIntoViewIfNeeded();
+    assert(await selected.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert(
+      await selected
+        .getByRole("button")
+        .evaluateAll((buttons) =>
+          buttons.every((button) => button.getBoundingClientRect().height >= 44),
+        ),
+    );
+    await page.screenshot({ path: join(output, `selected-setup-${theme}.png`) });
+  }
+  await page.setViewportSize({ width: 1280, height: 960 });
+  checks.push("Long missing setup identities and recovery actions fit 320px in both themes");
+
   const startCalibration = async (beforeSend?: () => Promise<void>) => {
     await page.goto(`${base}/benchmarks?mode=local&open=fixture-setup`);
     await page.getByRole("button", { name: "Calibrate", exact: true }).click();

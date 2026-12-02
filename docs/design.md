@@ -1862,6 +1862,7 @@ JSON 是辅助；"能跑 / 校准通过 / 真实 Agent 或 Policy 跑过 / 与�
 **校准成为一等记录**（取代只在 CLI 内存中判定）：
 
 - 判定逻辑（抽样、方法、期望、`judgeCalibration`）移到无依赖的 `contracts/calibration.ts`，CLI 与 daemon 共用一份。
+- Web 保留 URL 中选中的 local setup，页首摘要区分已展开、被筛选隐藏、matrix 无详情和列表缺失；仅用户操作后定位卡片/清除筛选，轮询不抢焦点。缺失项通过普通目录读取恢复，不触发 adapter task 重查。
 - Catalog 与 benchmark 兼容性从当前登记名称的全部保留作业读取证据；其他 benchmark 的新作业不会挤掉旧记录。先按冻结登记设置匹配，再取每类最近五次校准；历史计数覆盖匹配、其他与未知设置。兼容性复用同一次读取及摘要。
 - `BenchJobSpec.calibration`（可选）：提交时固定 `noOracle` 任务、是否重评。带它的作业就是校准作业；不靠作业名猜测。
 - `POST /api/v1/bench/calibrations`：daemon 抽样、建作业；作业结束后若需重评，daemon 自动发起一次（重评前的分数留在 trial

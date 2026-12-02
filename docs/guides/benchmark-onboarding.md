@@ -19,6 +19,12 @@ Web 的 **Benchmarks** 卡片可选择最多四个家族，再点 **Compare sele
 对比页按家族选择一个 protocol profile，查看协议标签、支持范围、验证来源和本地 setup，
 不提供分数排名，也不表示任意模型都能运行这些任务。
 
+打开具体 **Local setup** 的链接后，页首 **Selected setup** 显示当前选择。**Jump to setup**
+将焦点和视图移到已展开卡片；在矩阵里点 **Open setup card** 切换到卡片且保留筛选。
+若筛选隐藏了选中项，**Show selected setup** 会明确清除搜索、分类与证据筛选，并只显示该登记；
+排序和详情 tab 保留。缺失项可用 **Refresh selected setup** 重读目录，不执行 adapter 的任务重查。
+**Clear selection** 仅清除选中项和详情 tab，保留筛选并回到搜索框。后台轮询不会自动跳动或移动焦点。
+
 ## 2. 准备现有 benchmark 的资源
 
 ```bash
