@@ -1069,6 +1069,8 @@ process Run，内部调用原生 `run_one`，保留 setup、solve sandbox、veri
 Python SDK 通过 CLI/client 访问现有 HTTP API，不添加状态库、调度器或服务端执行路径。
 平台源码使用 Orbit 快照并检查运行期间无变动；candidate 使用调用者的同机绝对路径以保留原生 `.state`，
 提交时记录上游 candidate digest，运行前后重新核对；调用者应等该版本任务完成再修改，外部资源路径仍由调用者维护。
+每个 task 固定 `HARNESSGRAD_WORK_ROOT` 为 candidate，避免原生 parent-of-parent 默认值把 `/tmp`
+等祖先目录只读绑定到任务 scratch 上，也不向 actor 展示 sibling candidate。原生空 `run_id` 使用 experiment 名。
 每个 Run 独立预约资源，files subject 使用整份任务 CPU/内存 scope；Docker 继续遵守原生限额，
 可信 driver/verifier 没有整体父 cgroup。取消和 Docker 清理复用 process backend。
 直接提交的 Docker 任务未带 observation 时，在该 Run 中复用原生资源探测，用 Orbit ID 隔离探测资源；
@@ -1080,6 +1082,10 @@ Python SDK 通过 CLI/client 访问现有 HTTP API，不添加状态库、调度
 实时 task budget/visual/diagnostic 对象无法按 JSON 传输，显式拒绝，不弱化其约束。
 `--sdk-path` 返回随包 Python 模块目录；`--check` 只预检，`--plan` 在本地原生预检后输出 RunSpec。
 接线和支持范围见 [task guide](guides/harnessgrad-tasks.md)。
+随包 `assets/harnessgrad/demo.py` 是离线调用方示例：原生 `load_tasks` 提供 setup/verifier，
+原生 `raise_step_cap` 控制方法产生候选；每轮调用同一 `OrbitTrialExecutor`，检查 native actor exit、
+harness_failed/invalid、判分、dispatch、cleanup 和租约释放，不用 Orbit Run 成功或零分代替 actor 正常运行。
+用例结果在调用者指定的源码外目录保存；不形成新的 Orbit 编排或评分层（[demo guide](guides/harnessgrad-demo.md)）。
 
 **HarnessGrad 整次实验入口**（`cli/harnessgrad.ts`、随包分发的 `assets/harnessgrad/runner.py`）：
 `orbit harnessgrad [Orbit options] -- [native run options]` 将整次实验作为单个本机 process Run；

@@ -10,6 +10,8 @@ Checked against HarnessGrad `4f30759b71d6e9a083f64f528e29555ac077d9f1`. Pin the 
 recheck after upgrading. No patch to HarnessGrad or replacement RSI driver is required;
 its caller must explicitly pass the executor at the evaluation call site.
 
+For a complete runnable example, use the [two-round offline demonstration](harnessgrad-demo.md).
+
 ## Prepare once
 
 Use the same Linux host for HarnessGrad and the Orbit daemon, with Docker, Bubblewrap,
@@ -54,7 +56,11 @@ def evaluate_round(candidate, tasks, scorable, round_no, **native_options):
 ```
 
 Keep the existing native arguments, including cache identity, setups, verifiers, environments,
-seed, recordings and runtime identities. `jobs` is HarnessGrad's concurrent task count;
+seed, recordings and runtime identities. Obtain `tasks, setups, verifiers` from upstream's
+`data.scaffolds.registry.load_tasks(...)` and pass `setups=` and `verifiers=` to `evaluate`.
+On the tested checkout, supplying only the legacy `scorable` map can leave tasks without the
+intended verifier. An empty native `run_id` defaults to the executor's experiment name.
+`jobs` is HarnessGrad's concurrent task count;
 `cpus`, `mem` (GiB), `gpus` and `timeout` (minutes) apply to **each** Orbit task. Orbit queues
 tasks when resources are occupied. The timeout starts with execution, not queue admission.
 The executor is safe for HarnessGrad's concurrent task threads. `executor.runs` contains
@@ -132,6 +138,10 @@ not create work; a missing retained Run does not prove a request was never recei
   all its tasks finish; use a new directory for a concurrent candidate. The optional request
   field `expected_harness_sha256` can pin its identity ahead of time.
   External datasets, runtimes and recording paths must remain accessible on this host.
+  The bridge sets `HARNESSGRAD_WORK_ROOT` to the candidate itself; this avoids the native
+  parent-of-parent default binding shared `/tmp` read-only over a task's scratch directory.
+  It also avoids exposing sibling candidates through that mount. Declare needed external
+  runtimes through the native harness manifest rather than broadening this work-root binding.
 - Each Run reserves one task's resources. The files sandbox enforces the full task CPU/memory
   allocation. Native Docker limits are preserved, so reserve enough for the declared task,
   services and verifier overhead. Trusted driver/verifier processes have no aggregate parent

@@ -73,7 +73,13 @@ try {
   assert.ok(run(cli, ["harnessgrad-result", "--help"]).includes("<id>"));
   const taskSdk = run(cli, ["harnessgrad-task", "--sdk-path"]).trim();
   assert.equal(taskSdk, join(pkg, "dist/assets/harnessgrad"));
-  for (const name of ["orbit_harnessgrad.py", "orbit_harnessgrad_task.py"])
+  for (const name of [
+    "orbit_harnessgrad.py",
+    "orbit_harnessgrad_task.py",
+    "demo.py",
+    "demo_harness/agent.py",
+    "demo_harness/harness.json",
+  ])
     assert.equal(
       readFileSync(join(taskSdk, name), "utf8"),
       readFileSync(join(root, "packages/orbit/assets/harnessgrad", name), "utf8"),
@@ -85,6 +91,7 @@ try {
     "import sys; sys.path.insert(0, sys.argv[1]); from orbit_harnessgrad import OrbitTrialExecutor; from orbit_harnessgrad_task import OPTIONS; assert 'env' in OPTIONS",
     taskSdk,
   ]);
+  assert.ok(run("python3", ["-B", join(taskSdk, "demo.py"), "--help"]).includes("--check-only"));
   const invalidNativeProject = JSON.parse(
     run(cli, ["harnessgrad", "--project", temp, "--check", "--json"], temp, true),
   );

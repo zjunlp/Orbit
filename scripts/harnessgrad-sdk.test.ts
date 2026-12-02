@@ -13,5 +13,5 @@ it("checks the packaged Python trial executor with explicit CLI doubles", () => 
   );
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stderr).toContain("Ran 16 tests");
+  expect(result.stderr).toContain("Ran 18 tests");
 });

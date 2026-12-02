@@ -2,12 +2,15 @@
 import json
 from pathlib import Path
 import sys
+import tempfile
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages/orbit/assets/harnessgrad"))
 from orbit_harnessgrad import OrbitTaskError, OrbitTrialExecutor
+from demo import validate_round
+from orbit_harnessgrad_task import prepare
 
 
 def output(value, code=0):
@@ -149,6 +152,35 @@ class SDKTests(unittest.TestCase):
             self.executor.collect('r')
         self.assertEqual(raised.exception.run_id, 'r')
         self.assertEqual(self.executor._active, {'r'})
+
+    def test_blank_native_run_id_uses_the_experiment(self):
+        runner = ModuleType('eval.run.runner')
+        runner.run_one = lambda repo, task, run_id='', sandbox=True: None
+        trusted = ModuleType('harnessgrad.trusted_runner')
+        trusted._tree_sha = lambda repo: 'sha256:' + 'a' * 64
+        modules = {'eval.run.runner': runner, 'harnessgrad.trusted_runner': trusted}
+        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, modules), patch('sys.version_info', (3, 12)):
+            (Path(directory) / 'harness.json').write_text('{}')
+            request = {'schema': 'orbit.harnessgrad-task/1', 'harness': directory,
+                       'task': {'task_id': 't'}, 'context': {'experiment': 'study', 'round': 0},
+                       'options': {'run_id': ''}}
+            self.assertEqual(prepare(request)['options']['run_id'], 'study')
+            request['options']['run_id'] = 'native-study'
+            self.assertEqual(prepare(request)['options']['run_id'], 'native-study')
+
+    def test_demo_rejects_actor_failure_even_when_orbit_succeeded_and_score_is_zero(self):
+        native = {'per_task': {'t': 0.0}, 'actor_execution': {'tasks': {'dispatched': 1}}}
+        run = {'task_id': 't', 'run_id': 'r', 'state': 'succeeded', 'cleanup': 'done',
+               'lease': 'released', 'dispatch': 'dispatched', 'native_exit_code': 0}
+        validate_round(native, [run], ['t'], 0.0)
+        with self.assertRaises(RuntimeError):
+            validate_round(native, [{**run, 'native_exit_code': 1}], ['t'], 0.0)
+        with self.assertRaises(RuntimeError):
+            validate_round({**native, 'harness_failed': {'t': {'reason': 'read-only workdir'}}}, [run], ['t'], 0.0)
+        with self.assertRaises(RuntimeError):
+            validate_round(native, [run, run], ['t'], 0.0)
+        with self.assertRaises(RuntimeError):
+            validate_round(native, [run], ['t'], 1.0)
 
 
 if __name__ == "__main__":

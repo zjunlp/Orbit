@@ -1,0 +1,9 @@
+{
+  "name": "orbit-step-budget-control",
+  "version": "1.0.0",
+  "entrypoint": "agent.py",
+  "backend": "cli",
+  "env_kinds": ["files"],
+  "role": "control",
+  "notes": "Explicit offline transport fixture. It answers the public demo prompt at step 40. The native raise_step_cap method changes 32 steps to 50. No model is called and the score change is not research evidence."
+}

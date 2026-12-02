@@ -37,7 +37,7 @@ def prepare(request):
     if options.get("sandbox", True) is not True:
         raise ValueError("Orbit tasks require the native sandbox")
     inspect.signature(run_one).bind(repo, request["task"], **options)
-    native_id = options.get("run_id", request["context"]["experiment"])
+    native_id = options.get("run_id") or request["context"]["experiment"]
     if not isinstance(native_id, str) or not native_id:
         raise ValueError("native run_id must be nonempty")
     options = {**options, "sandbox": True, "run_id": native_id}
@@ -84,6 +84,9 @@ def main():
         os.environ["HG_SANDBOX_CPUS"] = str(cpus)
         os.environ["HG_SANDBOX_MEMORY_MB"] = str(memory)
         prepared = prepare(request)
+        # The native parent-of-parent default can bind /tmp read-only over task scratch.
+        os.environ["HARNESSGRAD_WORK_ROOT"] = prepared["harness"]
+        receipt["work_root"] = prepared["harness"]
         from eval.run.integrity import content_sha, PLATFORM_ROOT
         from eval.containers.sandbox import envelope
         pids = int(os.environ.get("HG_SANDBOX_PIDS", "1024"))
