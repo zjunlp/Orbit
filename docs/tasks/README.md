@@ -310,6 +310,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Web, catalog and taxonomy
 
+- [20261202](20261202-agent-discovery-ui.md) Responsive Agent discovery with searchable capability cards and recoverable catalog/compatibility reads
+
 - [20261202](20261202-settings-recovery.md) Recover settings lists and keep configured rows readable on small screens
 
 - [20261202](20261202-web-page-loading.md) Load Web routes on demand with visible progress and download-error recovery

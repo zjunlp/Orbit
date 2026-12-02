@@ -309,7 +309,7 @@ export const api = {
   benchSubmission: (requestId: string, signal?: AbortSignal) =>
     req<BenchSubmissionLookup>(`/bench/submissions/${enc(requestId)}`, { signal }),
   benchJobs: () => req<BenchJobList>("/bench/jobs").then((r) => r.jobs),
-  agentCatalog: () => req<AgentCatalog>("/agents/catalog"),
+  agentCatalog: (signal?: AbortSignal) => req<AgentCatalog>("/agents/catalog", { signal }),
   benchCompatibility: (benchmark?: string, signal?: AbortSignal) =>
     req<BenchCompatibility>(
       `/bench/compatibility${benchmark === undefined ? "" : `?benchmark=${enc(benchmark)}`}`,

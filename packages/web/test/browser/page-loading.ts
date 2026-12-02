@@ -221,12 +221,26 @@ try {
   const code = await client.loginCode();
   await direct.goto(`${daemon.url}/login?code=${encodeURIComponent(code.code)}&next=%2Fagents`);
   await direct.getByRole("heading", { name: "Agents", exact: true }).waitFor();
-  await direct.locator(".catalog-toggle button").first().click();
+  const catalog = await client.agentCatalog();
+  assert(catalog.agents.length > 0);
+  await direct.locator(".agent-card").first().waitFor();
+  assert.equal(await direct.locator(".agent-card").count(), catalog.agents.length);
+  const name = catalog.agents[0]?.definition.name;
+  assert(name);
+  await direct.getByRole("searchbox", { name: "Find an Agent" }).fill(name);
+  await direct.getByRole("button", { name: `Expand ${name}`, exact: true }).click();
+  await direct.getByRole("button", { name: "Refresh Agents", exact: true }).click();
+  await direct.waitForFunction(
+    () => !document.querySelector<HTMLButtonElement>(".agent-refresh button")?.disabled,
+  );
+  await direct.reload();
+  await direct.getByRole("button", { name: `Collapse ${name}`, exact: true }).waitFor();
+  assert.equal(await direct.getByRole("searchbox", { name: "Find an Agent" }).inputValue(), name);
   const columns = direct.locator(".catalog-columns").first();
   assert.equal(await columns.evaluate((element) => getComputedStyle(element).display), "grid");
   await columns.scrollIntoViewIfNeeded();
   await direct.screenshot({ path: join(output, "agents-direct-desktop.png") });
-  await direct.setViewportSize({ width: 390, height: 900 });
+  await direct.setViewportSize({ width: 320, height: 900 });
   assert.equal(
     await columns.evaluate(
       (element) => getComputedStyle(element).gridTemplateColumns.split(" ").length,
@@ -234,10 +248,20 @@ try {
     1,
   );
   assert(await direct.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert(
+    await direct
+      .getByRole("tablist", { name: "Agents view" })
+      .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+  );
+  assert(
+    await direct
+      .locator(".agent-card.is-open")
+      .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+  );
   await direct.screenshot({ path: join(output, "agents-direct-mobile.png") });
   await directContext.close();
   checks.push(
-    "fresh direct Agent entry and warm environment form retain their shared styles on desktop and mobile",
+    "real Agent catalog search, refresh and direct reload retain expanded details and fit desktop/320px; warm form shared styles retained",
   );
   console.log(`passed: ${checks.at(-1)}`);
   assert.deepEqual(errors, []);

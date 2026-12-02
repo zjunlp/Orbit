@@ -494,9 +494,6 @@ td.compat-unknown {
   padding-bottom: 10px;
   overflow-wrap: anywhere;
 }
-.agent-table {
-  min-width: 1000px;
-}
 .method-table {
   min-width: 820px;
 }
