@@ -2903,3 +2903,25 @@ a.card.phase:hover {
     margin-inline: 14px;
   }
 }
+
+.read-status {
+  min-width: 0;
+  margin: 0;
+}
+.read-status-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.read-status time {
+  font-variant-numeric: tabular-nums;
+}
+.read-status .callout {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.read-status .btn {
+  white-space: normal;
+}

@@ -20,6 +20,7 @@ import {
   IconTerminal,
   IconX,
 } from "../../components/icons.tsx";
+import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { Link, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
@@ -33,7 +34,6 @@ import {
 import { useAsync } from "../../lib/use.ts";
 import { BenchmarkComparison } from "./BenchmarkComparison.tsx";
 import { CoverageMatrix, TaxonomyTags } from "./Catalog.tsx";
-import { CatalogStatus } from "./CatalogStatus.tsx";
 import {
   COMPARISON_LIMIT,
   comparisonProfileKey,
@@ -149,7 +149,7 @@ export function BenchmarkLibrary() {
   if (!catalog.data)
     return (
       <>
-        <CatalogStatus state={catalog} label="library" />
+        <ReadStatus state={catalog} label="library" />
         {!catalog.error && <Loading what="Loading supported benchmarks" />}
       </>
     );
@@ -179,7 +179,7 @@ export function BenchmarkLibrary() {
           </div>
         </section>
       </header>
-      <CatalogStatus state={catalog} label="library" />
+      <ReadStatus state={catalog} label="library" />
       <div className="library-controls">
         <label className="library-search">
           <IconSearch size={18} />

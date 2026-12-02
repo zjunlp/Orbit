@@ -291,7 +291,10 @@ export const api = {
     }),
   benchRegister: (body: BenchmarkInput) =>
     req<Benchmark>("/benchmarks?createOnly=true", { method: "POST", body: JSON.stringify(body) }),
-  benchmarks: () => req<{ benchmarks: Benchmark[] }>("/benchmarks").then((r) => r.benchmarks),
+  benchmarks: (signal?: AbortSignal) =>
+    req<{ benchmarks: Benchmark[] }>("/benchmarks", { signal, cache: "no-store" }).then(
+      (r) => r.benchmarks,
+    ),
   policies: (signal?: AbortSignal) => req<PolicyList>("/policies", { signal, cache: "no-store" }),
   benchInfo: (name: string) => req<BenchTaskList>(`/benchmarks/${enc(name)}/tasks`),
   benchTasks: (name: string) => api.benchInfo(name).then((r) => r.tasks),
@@ -309,7 +312,8 @@ export const api = {
     }),
   benchSubmission: (requestId: string, signal?: AbortSignal) =>
     req<BenchSubmissionLookup>(`/bench/submissions/${enc(requestId)}`, { signal }),
-  benchJobs: () => req<BenchJobList>("/bench/jobs").then((r) => r.jobs),
+  benchJobs: (signal?: AbortSignal) =>
+    req<BenchJobList>("/bench/jobs", { signal, cache: "no-store" }).then((r) => r.jobs),
   agentCatalog: (signal?: AbortSignal) => req<AgentCatalog>("/agents/catalog", { signal }),
   benchCompatibility: (benchmark?: string, signal?: AbortSignal) =>
     req<BenchCompatibility>(

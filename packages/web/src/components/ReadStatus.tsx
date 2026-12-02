@@ -1,8 +1,8 @@
-import { IconLoader } from "../../components/icons.tsx";
-import { dateTime } from "../../lib/format.ts";
-import type { Async } from "../../lib/use.ts";
+import { dateTime } from "../lib/format.ts";
+import type { Async } from "../lib/use.ts";
+import { IconLoader } from "./icons.tsx";
 
-export function CatalogStatus({
+export function ReadStatus({
   state,
   label,
 }: {
@@ -10,8 +10,8 @@ export function CatalogStatus({
   label: string;
 }) {
   return (
-    <section className="catalog-read-status" aria-label={`${label} read status`}>
-      <div className="catalog-read-toolbar">
+    <section className="read-status" aria-label={`${label} read status`}>
+      <div className="read-status-toolbar">
         <span className="sub" role="status">
           {state.loading ? (
             `Loading ${label}…`

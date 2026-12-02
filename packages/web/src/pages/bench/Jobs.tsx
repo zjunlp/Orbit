@@ -1,30 +1,39 @@
 import { fmtCi, fmtMetric, primaryMetric, resolveMetrics } from "@zjunlp/orbit/metrics";
 import { IconCompare, IconFlask } from "../../components/icons.tsx";
 import { PageHeader } from "../../components/PageHeader.tsx";
+import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
 import { api, type BenchJobList } from "../../lib/api.ts";
 import { ago, jobPath } from "../../lib/format.ts";
 import { navigate, onLinkClick, setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
-import { BenchCatalogView } from "./Catalog.tsx";
 
 import { JobState, jobLabel, summaryTitle } from "./common.tsx";
 import "./launch.css";
 
 export function BenchJobs() {
-  const jobs = useAsync(() => api.benchJobs(), [], { poll: true, pollMs: 4000 });
-  const benchmarks = useAsync(() => api.benchmarks(), []);
+  const jobs = useAsync(
+    async (signal) => ({ jobs: await api.benchJobs(signal), receivedAt: new Date().toISOString() }),
+    [],
+    { poll: true, pollMs: 4000 },
+  );
+  const benchmarks = useAsync(
+    async (signal) => ({
+      benchmarks: await api.benchmarks(signal),
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+  );
   const loc = useLocation();
   const selected = (loc.query.get("sel") ?? "").split(",").filter(Boolean);
-  const tab = "jobs" as "jobs" | "catalog";
   const query = loc.query.get("q") ?? "";
   const status = loc.query.get("state") ?? "all";
   const toggle = (id: string) => {
     const next = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
     setQuery({ sel: next.join(",") || null });
   };
-  const filtered = (jobs.data ?? []).filter((j) => {
+  const filtered = (jobs.data?.jobs ?? []).filter((j) => {
     const verifying = j.state !== "running" && j.summary.some((s) => s.pending > 0);
     const state = verifying ? "verifying" : j.state;
     return (
@@ -38,18 +47,16 @@ export function BenchJobs() {
   return (
     <>
       <TopBar crumbs={[{ label: "Evaluations" }]}>
-        {tab === "jobs" && (
-          <button
-            type="button"
-            className="btn sm"
-            disabled={selected.length === 0}
-            onClick={() =>
-              navigate(`/bench/compare?jobs=${selected.map(encodeURIComponent).join(",")}`)
-            }
-          >
-            <IconCompare size={14} /> Compare{selected.length ? ` (${selected.length})` : ""}
-          </button>
-        )}
+        <button
+          type="button"
+          className="btn sm"
+          disabled={selected.length === 0}
+          onClick={() =>
+            navigate(`/bench/compare?jobs=${selected.map(encodeURIComponent).join(",")}`)
+          }
+        >
+          <IconCompare size={14} /> Compare{selected.length ? ` (${selected.length})` : ""}
+        </button>
         <Link className="btn primary sm" href="/bench/new">
           New evaluation
         </Link>
@@ -63,74 +70,83 @@ export function BenchJobs() {
                 Every evaluation of a benchmark: configurations × tasks × seeds, each trial solved
                 and then verified. Browse what can be evaluated under{" "}
                 <Link href="/benchmarks">
-                  Benchmarks ({benchmarks.data?.length ?? "…"} registered)
+                  Benchmarks
+                  {benchmarks.data ? ` (${benchmarks.data.benchmarks.length} registered)` : ""}
                 </Link>
                 .
               </>
             }
           />
-          {tab === "jobs" ? (
-            <>
-              <div className="bench-home-toolbar">
-                <input
-                  className="input"
-                  type="search"
-                  aria-label="Search evaluations"
-                  placeholder="Search evaluations, environments or configurations"
-                  value={query}
-                  onChange={(e) => setQuery({ q: e.target.value || null })}
-                />
-                <select
-                  className="input"
-                  aria-label="Filter by evaluation state"
-                  value={status}
-                  onChange={(e) =>
-                    setQuery({ state: e.target.value === "all" ? null : e.target.value })
-                  }
-                >
-                  <option value="all">All states</option>
-                  <option value="running">Running</option>
-                  <option value="verifying">Verification in progress</option>
-                  <option value="done">Ended</option>
-                  <option value="cancelled">Cancelled</option>
-                </select>
-              </div>
-              {jobs.error && (
-                <div className="callout" role="alert">
-                  {jobs.error}
-                </div>
-              )}
-              {!jobs.data ? (
-                <Loading what="Loading evaluations" />
-              ) : jobs.data.length === 0 ? (
-                <Empty title="No evaluations yet" icon={<IconFlask size={36} />}>
-                  <p>
-                    Select a registered environment and configurations to start your first
-                    evaluation.
-                  </p>
-                  <p>
-                    <Link className="btn primary" href="/bench/new">
-                      New evaluation
-                    </Link>
-                  </p>
-                </Empty>
-              ) : !filtered.length ? (
-                <Empty title="No matching evaluations">
-                  Change the search or filters to see more results.
-                </Empty>
-              ) : (
-                <section className="card">
-                  <div className="card-h">
-                    Evaluations <span className="sub">{filtered.length} shown</span>
-                  </div>
-                  <div className="bench-home-table">
-                    <JobTable jobs={filtered} selected={selected} toggle={toggle} />
-                  </div>
-                </section>
-              )}
-            </>
+          <div className="evaluation-read-status">
+            <ReadStatus state={jobs} label="evaluations" />
+            <ReadStatus state={benchmarks} label="registrations" />
+          </div>
+          <div className="bench-home-toolbar">
+            <input
+              className="input"
+              type="search"
+              aria-label="Search evaluations"
+              placeholder="Search evaluations, environments or configurations"
+              value={query}
+              onChange={(e) => setQuery({ q: e.target.value || null })}
+            />
+            <select
+              className="input"
+              aria-label="Filter by evaluation state"
+              value={status}
+              onChange={(e) =>
+                setQuery({ state: e.target.value === "all" ? null : e.target.value })
+              }
+            >
+              <option value="all">All states</option>
+              <option value="running">Running</option>
+              <option value="verifying">Verification in progress</option>
+              <option value="done">Ended</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </div>
+          {!jobs.data ? (
+            jobs.error ? (
+              <Empty title="Could not load evaluations">Retry evaluations to load the list.</Empty>
+            ) : (
+              <Loading what="Loading evaluations" />
+            )
+          ) : jobs.data.jobs.length === 0 ? (
+            <Empty title="No evaluations yet" icon={<IconFlask size={36} />}>
+              <p>
+                Select a registered environment and configurations to start your first evaluation.
+              </p>
+              <p>
+                <Link className="btn primary" href="/bench/new">
+                  New evaluation
+                </Link>
+              </p>
+            </Empty>
+          ) : !filtered.length ? (
+            <Empty title="No matching evaluations">
+              <p>Change the search or filters to see more results.</p>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => setQuery({ q: null, state: null })}
+              >
+                Clear evaluation filters
+              </button>
+            </Empty>
           ) : (
-            <BenchCatalogView />
+            <section className="card">
+              <div className="card-h">
+                Evaluations <span className="sub">{filtered.length} shown</span>
+              </div>
+              <section
+                className="bench-home-table"
+                aria-label="Evaluation results"
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll the bounded results table.
+                tabIndex={0}
+              >
+                <JobTable jobs={filtered} selected={selected} toggle={toggle} />
+              </section>
+            </section>
           )}
         </div>
       </div>
@@ -175,7 +191,7 @@ function JobTable({
               <td onClick={(e) => e.stopPropagation()}>
                 <input
                   type="checkbox"
-                  aria-label="Select for compare"
+                  aria-label={`Select ${jobLabel(j)} for comparison`}
                   checked={selected.includes(j.id)}
                   onChange={() => toggle(j.id)}
                 />

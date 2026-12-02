@@ -1220,10 +1220,6 @@ dialog.taxonomy-editor {
   flex-wrap: wrap;
 }
 
-.catalog-read-status {
-  margin: 0;
-}
-.catalog-read-toolbar,
 .catalog-task-checks {
   display: flex;
   align-items: center;
@@ -1231,13 +1227,8 @@ dialog.taxonomy-editor {
   flex-wrap: wrap;
   gap: 12px;
 }
-.catalog-read-toolbar time,
 .catalog-listing-status time {
   font-variant-numeric: tabular-nums;
-}
-.catalog-read-status .callout {
-  margin-top: 12px;
-  overflow-wrap: anywhere;
 }
 .catalog-task-checks {
   padding: 14px 16px;
@@ -1258,7 +1249,6 @@ dialog.taxonomy-editor {
   flex-basis: 100%;
   overflow-wrap: anywhere;
 }
-.catalog-read-toolbar .btn,
 .catalog-task-checks .btn {
   white-space: normal;
 }

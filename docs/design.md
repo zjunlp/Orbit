@@ -525,6 +525,8 @@ Web 按路由使用 React lazy / Suspense 加载页面，导航、鉴权与 Run 
 
 Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行详情、GitHub 的 diff 视图）：
 
+- **Evaluations**：评测列表与注册数量独立读取、刷新和重试；失败保留上次数据及接收时间，首次失败不显示空列表或持续加载。
+  搜索、状态和比较选择保留在 URL 中，清空筛选保留比较选择；宽结果表在窄屏局部滚动并可键盘操作。
 - **Runs**：按 group 折叠、状态筛选、全文过滤（名称/参数/标签/分支），多选对比，键盘导航。三类条目：单个 Run、
   `-g` 实验组、bench job（显示为 job 行：benchmark、trial 进度、各配置均分；展开为 trial 行，每行 solve → verify
   状态、分数、有效性，点击进入 trial 页）。顶部按 All / Experiments / Benchmarks 筛选。首次加载及 SSE 重连时逐页加载全部 Run；

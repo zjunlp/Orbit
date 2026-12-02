@@ -123,14 +123,11 @@ try {
   failRead = false;
   await page.getByRole("button", { name: "Retry library", exact: true }).click();
   await page.getByRole("heading", { name: "Fixture benchmark", exact: true }).waitFor();
-  const firstReceipt = await page.locator(".catalog-read-status time").getAttribute("datetime");
+  const firstReceipt = await page.locator(".read-status time").getAttribute("datetime");
   failRead = true;
   await page.getByRole("button", { name: "Refresh library", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "Showing the last loaded library" }).waitFor();
-  assert.equal(
-    await page.locator(".catalog-read-status time").getAttribute("datetime"),
-    firstReceipt,
-  );
+  assert.equal(await page.locator(".read-status time").getAttribute("datetime"), firstReceipt);
   assert.equal(
     await page.getByRole("searchbox", { name: "Search benchmarks" }).inputValue(),
     "fixture",

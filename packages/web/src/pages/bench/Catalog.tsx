@@ -20,6 +20,7 @@ import {
   IconTerminal,
   IconX,
 } from "../../components/icons.tsx";
+import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { Link, Loading, toast } from "../../components/ui.tsx";
 import {
   api,
@@ -41,7 +42,6 @@ import {
   toggleTaxonomyValue,
 } from "../../lib/taxonomy.ts";
 import { useAsync } from "../../lib/use.ts";
-import { CatalogStatus } from "./CatalogStatus.tsx";
 import { calState } from "./common.tsx";
 import { TaxonomyEditor } from "./TaxonomyEditor.tsx";
 import { TaxonomyFacets } from "./TaxonomyFacets.tsx";
@@ -219,7 +219,7 @@ export function BenchCatalogView() {
   if (!catalog.data)
     return (
       <>
-        <CatalogStatus state={catalog} label="local setups" />
+        <ReadStatus state={catalog} label="local setups" />
         {!catalog.error && <Loading what="Loading local setups" />}
       </>
     );
@@ -251,7 +251,7 @@ export function BenchCatalogView() {
           </div>
         </section>
       </header>
-      <CatalogStatus state={catalog} label="local setups" />
+      <ReadStatus state={catalog} label="local setups" />
       <section className="catalog-task-checks" aria-label="Task-list checks">
         <div>
           <strong>Task lists</strong>

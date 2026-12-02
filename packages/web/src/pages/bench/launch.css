@@ -87,6 +87,17 @@
 .bench-launch-actions {
   padding-bottom: 16px;
 }
+.evaluation-read-status {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+}
+.evaluation-read-status > .read-status {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
 .bench-home-toolbar {
   display: flex;
   align-items: center;
