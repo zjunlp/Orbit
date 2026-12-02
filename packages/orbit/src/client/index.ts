@@ -23,6 +23,7 @@ import {
   BenchInitResult,
   BenchJob,
   BenchJobDetail,
+  BenchJobFilter,
   BenchJobList,
   type BenchJobSubmissionInput,
   type BenchLabels,
@@ -479,8 +480,20 @@ export class OrbitClient {
     this.call(MethodList, `/methods${metric ? `?metric=${enc(metric)}` : ""}`);
   benchLabel = (name: string, labels: BenchLabels) =>
     this.call(Benchmark, `/benchmarks/${enc(name)}/labels`, { method: "PATCH", body: labels });
-  benchJobs = (limit = 200) =>
-    this.call(BenchJobList, `/bench/jobs?limit=${limit}`).then((r) => r.jobs);
+  benchJobsPage = (filter: BenchJobFilter = {}) => {
+    const value = BenchJobFilter.parse(filter);
+    const query = new URLSearchParams();
+    if (value.limit !== undefined) query.set("limit", String(value.limit));
+    if (value.search) query.set("search", value.search);
+    if (value.state) query.set("state", value.state);
+    if (value.before) query.set("before", JSON.stringify(value.before));
+    return this.call(BenchJobList, `/bench/jobs${query.size ? `?${query}` : ""}`).then((page) => {
+      if ((value.search || value.state || value.before) && page.next === undefined)
+        throw new Error("This daemon cannot query evaluation history; update or restart Orbit.");
+      return page;
+    });
+  };
+  benchJobs = (limit = 200) => this.benchJobsPage({ limit }).then((r) => r.jobs);
   benchJob = (id: string) => this.call(BenchJobDetail, `/bench/jobs/${enc(id)}`);
   benchReports = (id: string) =>
     this.call(z.object({ reports: z.array(BenchReport) }), `/bench/jobs/${enc(id)}/reports`).then(

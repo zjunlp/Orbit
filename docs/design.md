@@ -490,6 +490,11 @@ Web 历史与按目录恢复在刷新或响应丢失后提供同一评测入口�
 `GET runs` 按 `createdAt DESC, id DESC` 分页，返回 `{ runs, next }`；`next` 是 `{ createdAt, id }` 或 null，
 下一页将其 JSON 编码为 `?before=`，并保留原来的 limit/state/group/folder 条件。游标不依赖该条记录仍在库中；
 整页末尾可能再请求一次空页。客户端 `list()` 仍返回一页数组，新增 `listPage()` 保留游标。
+`GET bench/jobs` 默认每页 200 条（`limit=0…1000`），按 `createdAt DESC, id DESC` 返回 `{ jobs, next }`；
+`before` 为上一页 `next` 的 JSON，删除边界记录不影响继续翻页。`search` 在分页前匹配名称、ID、benchmark 与配置名，
+按 JavaScript Unicode 小写规则比较字面子串，不把 `%` / `_` 作为通配符。`state` 支持 running / verifying / done / cancelled；
+verifying 与 Web 原有显示一致：非 running 且当前配置的 trial 尚无 evaluation。只汇总返回页，额外读取一条判断后页。
+客户端 `benchJobs()` 保留数组返回，`benchJobsPage()` 保留游标；CLI 支持筛选、`--all` 遍历和 `--page` JSON。
 `POST /api/v1/login-code` 只接受 bearer token（cookie 不可签发），返回 `LoginCode { code, expiresAt }`：
 随机 24 字节、内存保存、30 秒有效、只能兑换一次，重启即失效。`GET /login?code=&next=` 兑换后设置与 token 登录
 相同的 HttpOnly / SameSite=Strict cookie。保留 `GET /login?token=&next=`；两者只跳转到站内路径，拒绝外站、
@@ -526,7 +531,9 @@ Web 按路由使用 React lazy / Suspense 加载页面，导航、鉴权与 Run 
 Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行详情、GitHub 的 diff 视图）：
 
 - **Evaluations**：评测列表与注册数量独立读取、刷新和重试；失败保留上次数据及接收时间，首次失败不显示空列表或持续加载。
-  搜索、状态和比较选择保留在 URL 中，清空筛选保留比较选择；宽结果表在窄屏局部滚动并可键盘操作。
+  搜索与状态在 daemon 中先筛选，再以 50 条分页；URL 保存游标、筛选及比较选择，刷新失败保留本页数据，换筛选清除旧页且忽略迟到响应。
+  Older / Latest 与浏览器返回可恢复历史页；清空筛选保留比较选择，坏游标可返回最新，旧 daemon 明示仅提供近期记录。
+  宽结果表在窄屏局部滚动并可键盘操作。
 - **Runs**：按 group 折叠、状态筛选、全文过滤（名称/参数/标签/分支），多选对比，键盘导航。三类条目：单个 Run、
   `-g` 实验组、bench job（显示为 job 行：benchmark、trial 进度、各配置均分；展开为 trial 行，每行 solve → verify
   状态、分数、有效性，点击进入 trial 页）。顶部按 All / Experiments / Benchmarks 筛选。首次加载及 SSE 重连时逐页加载全部 Run；

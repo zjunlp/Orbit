@@ -4,7 +4,7 @@ import { PageHeader } from "../../components/PageHeader.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
-import { api, type BenchJobList } from "../../lib/api.ts";
+import { api, type BenchJobFilter, type BenchJobList } from "../../lib/api.ts";
 import { ago, jobPath } from "../../lib/format.ts";
 import { navigate, onLinkClick, setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
@@ -13,10 +13,39 @@ import { JobState, jobLabel, summaryTitle } from "./common.tsx";
 import "./launch.css";
 
 export function BenchJobs() {
+  const loc = useLocation();
+  const selected = (loc.query.get("sel") ?? "").split(",").filter(Boolean);
+  const query = loc.query.get("q") ?? "";
+  const status = loc.query.get("state") ?? "all";
+  const before = loc.query.get("before") || "";
+  const key = JSON.stringify([query, status, before]);
   const jobs = useAsync(
-    async (signal) => ({ jobs: await api.benchJobs(signal), receivedAt: new Date().toISOString() }),
-    [],
-    { poll: true, pollMs: 4000 },
+    async (signal) => {
+      let cursor: BenchJobFilter["before"];
+      if (before) {
+        try {
+          cursor = JSON.parse(before);
+        } catch {
+          throw new Error("Invalid page link. Return to the latest evaluations.");
+        }
+      }
+      const page = await api.benchJobsPage(
+        {
+          limit: 50,
+          search: query,
+          state: status === "all" ? undefined : (status as BenchJobFilter["state"]),
+          before: cursor,
+        },
+        signal,
+      );
+      if (before && page.next === undefined)
+        throw new Error(
+          "This server cannot browse older evaluations. Return to the latest evaluations and update Orbit.",
+        );
+      return { ...page, receivedAt: new Date().toISOString() };
+    },
+    [key],
+    { resetKey: key, poll: true, pollMs: 4000 },
   );
   const benchmarks = useAsync(
     async (signal) => ({
@@ -25,10 +54,6 @@ export function BenchJobs() {
     }),
     [],
   );
-  const loc = useLocation();
-  const selected = (loc.query.get("sel") ?? "").split(",").filter(Boolean);
-  const query = loc.query.get("q") ?? "";
-  const status = loc.query.get("state") ?? "all";
   const toggle = (id: string) => {
     const next = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
     setQuery({ sel: next.join(",") || null });
@@ -88,14 +113,15 @@ export function BenchJobs() {
               aria-label="Search evaluations"
               placeholder="Search evaluations, environments or configurations"
               value={query}
-              onChange={(e) => setQuery({ q: e.target.value || null })}
+              maxLength={500}
+              onChange={(e) => setQuery({ q: e.target.value || null, before: null })}
             />
             <select
               className="input"
               aria-label="Filter by evaluation state"
               value={status}
               onChange={(e) =>
-                setQuery({ state: e.target.value === "all" ? null : e.target.value })
+                setQuery({ state: e.target.value === "all" ? null : e.target.value, before: null })
               }
             >
               <option value="all">All states</option>
@@ -105,13 +131,46 @@ export function BenchJobs() {
               <option value="cancelled">Cancelled</option>
             </select>
           </div>
+          {(jobs.data || before) && (
+            <nav className="evaluation-pages" aria-label="Evaluation pages">
+              <span className="muted">
+                {before ? "Older evaluations" : "Latest evaluations"} · up to 50 per page
+              </span>
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={!before}
+                  onClick={() => setQuery({ before: null }, { replace: false })}
+                >
+                  Latest evaluations
+                </button>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={jobs.loading || !jobs.data?.next}
+                  onClick={() => {
+                    if (jobs.data?.next)
+                      setQuery({ before: JSON.stringify(jobs.data.next) }, { replace: false });
+                  }}
+                >
+                  Older evaluations
+                </button>
+              </div>
+            </nav>
+          )}
+          {jobs.data && jobs.data.next === undefined && (
+            <p className="muted">
+              This server returns recent evaluations only. Update Orbit to browse full history.
+            </p>
+          )}
           {!jobs.data ? (
             jobs.error ? (
               <Empty title="Could not load evaluations">Retry evaluations to load the list.</Empty>
             ) : (
               <Loading what="Loading evaluations" />
             )
-          ) : jobs.data.jobs.length === 0 ? (
+          ) : jobs.data.jobs.length === 0 && !query && status === "all" && !before ? (
             <Empty title="No evaluations yet" icon={<IconFlask size={36} />}>
               <p>
                 Select a registered environment and configurations to start your first evaluation.
@@ -128,7 +187,7 @@ export function BenchJobs() {
               <button
                 type="button"
                 className="btn sm"
-                onClick={() => setQuery({ q: null, state: null })}
+                onClick={() => setQuery({ q: null, state: null, before: null })}
               >
                 Clear evaluation filters
               </button>

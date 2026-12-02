@@ -98,6 +98,17 @@
   border-radius: 10px;
   background: var(--surface);
 }
+.evaluation-pages {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+}
+.evaluation-pages > .row {
+  flex-wrap: wrap;
+}
 .bench-home-toolbar {
   display: flex;
   align-items: center;

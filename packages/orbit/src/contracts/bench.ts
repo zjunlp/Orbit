@@ -1043,8 +1043,22 @@ export const BenchJobDetail = z.object({
 });
 export type BenchJobDetail = z.infer<typeof BenchJobDetail>;
 
+export const BenchJobCursor = z.object({
+  createdAt: z.string().min(1).max(128),
+  id: z.string().min(1).max(256),
+});
+export type BenchJobCursor = z.infer<typeof BenchJobCursor>;
+export const BenchJobFilter = z.object({
+  limit: z.number().int().min(0).max(1000).optional(),
+  before: BenchJobCursor.optional(),
+  search: z.string().max(500).optional(),
+  state: z.enum(["running", "verifying", "done", "cancelled"]).optional(),
+});
+export type BenchJobFilter = z.infer<typeof BenchJobFilter>;
 export const BenchJobList = z.object({
   jobs: z.array(BenchJob.extend({ summary: z.array(MethodSummary) })),
+  /** Older matching jobs; absent only in older daemon responses. */
+  next: BenchJobCursor.nullable().optional(),
 });
 export type BenchJobList = z.infer<typeof BenchJobList>;
 

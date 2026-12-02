@@ -722,7 +722,10 @@ it("lists jobs with one trial aggregate query and the same counts and task-weigh
   }));
   const queries = vi.spyOn(f.store.db, "prepare");
   const parse = vi.spyOn(Trial, "parse");
-  expect(f.bench.jobs(2)).toEqual({ jobs: expected });
+  expect(f.bench.jobs(2)).toEqual({
+    jobs: expected,
+    next: { createdAt: expected[1]?.createdAt, id: expected[1]?.id },
+  });
   expect(queries).toHaveBeenCalledTimes(2);
   expect(parse).not.toHaveBeenCalled();
   expect(f.bench.jobs(3).jobs[2]?.summary).toEqual(
@@ -736,7 +739,7 @@ it("lists jobs with one trial aggregate query and the same counts and task-weigh
       metrics: { score: null, quality: null },
     })),
   );
-  expect(f.bench.jobs(0)).toEqual({ jobs: [] });
+  expect(f.bench.jobs(0)).toEqual({ jobs: [], next: null });
 });
 
 it.each(["solving", "verifying"] as const)(

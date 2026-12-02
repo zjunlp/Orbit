@@ -29,6 +29,7 @@ import {
   type BenchConsolidateResult,
   type BenchJob,
   type BenchJobDetail,
+  type BenchJobFilter,
   type BenchJobList,
   type BenchJobSpec,
   BenchJobSubmission,
@@ -974,14 +975,18 @@ export class BenchService {
     return this.deps.store.latestScenarioCalibrationJob(name, digest);
   }
 
-  jobs(limit = 200): BenchJobList {
-    const jobs = this.deps.store.listJobs(limit);
+  jobs(limit = 200, filter: Omit<BenchJobFilter, "limit"> = {}): BenchJobList {
+    const page = this.deps.store.listJobs(limit > 0 ? limit + 1 : limit, filter);
+    const more = limit > 0 && page.length > limit;
+    const jobs = more ? page.slice(0, limit) : page;
+    const last = jobs.at(-1);
     const summaries = this.deps.store.jobSummaries(jobs);
     return {
       jobs: jobs.map((job) => ({
         ...job,
         summary: summaries.get(job.id) ?? [],
       })),
+      next: more && last ? { createdAt: last.createdAt, id: last.id } : null,
     };
   }
 

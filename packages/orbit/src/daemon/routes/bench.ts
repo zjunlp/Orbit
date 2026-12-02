@@ -5,7 +5,12 @@ import { scaffoldBenchmark } from "../../bench/scaffold.ts";
 import { BenchSubmissionConflict } from "../../bench/service.ts";
 import { BenchInitRequest } from "../../contracts/bench-init.ts";
 import type { BenchReport, PolicyList } from "../../contracts/index.ts";
-import { BenchLabels, type Benchmark, PolicyDefinition } from "../../contracts/index.ts";
+import {
+  BenchJobFilter,
+  BenchLabels,
+  type Benchmark,
+  PolicyDefinition,
+} from "../../contracts/index.ts";
 import { NotFoundError, UserError } from "../../runs/service.ts";
 import type { AppDeps } from "../app.ts";
 import { num } from "../http.ts";
@@ -92,7 +97,16 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.json(bench.gates(c.req.query("child"), num(c.req.query("limit"), 100))),
   );
   api.get("/bench/gates/:id", (c) => c.json(bench.gateRecord(c.req.param("id"))));
-  api.get("/bench/jobs", (c) => c.json(bench.jobs(num(c.req.query("limit"), 200))));
+  api.get("/bench/jobs", (c) => {
+    const before = c.req.query("before");
+    const filter = BenchJobFilter.parse({
+      limit: num(c.req.query("limit"), 200),
+      before: before ? JSON.parse(before) : undefined,
+      search: c.req.query("search"),
+      state: c.req.query("state"),
+    });
+    return c.json(bench.jobs(filter.limit, filter));
+  });
   api.post("/bench/jobs", async (c) => {
     try {
       return c.json(await bench.submit(await c.req.json(), { folder: c.req.query("folder") }), 201);

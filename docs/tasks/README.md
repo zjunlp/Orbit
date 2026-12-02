@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-evaluation-history.md) Search retained evaluations before pagination and continue history with stable cursors
+
 - [20261202](20261202-evaluation-list-recovery.md) Recover evaluation-list reads without losing filters or comparison selections
 
 - [20261202](20261202-resource-node-recovery.md) Preserve the selected resource node when its report disappears

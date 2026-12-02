@@ -404,7 +404,7 @@ it("enforces the persistent unique index after migrating an existing database", 
   await f.stop();
   const old = new DatabaseSync(f.paths.db);
   old.exec(
-    "DROP INDEX runs_submission; DROP INDEX bench_jobs_submission; PRAGMA user_version = 11;",
+    "DROP INDEX bench_jobs_created; DROP INDEX runs_submission; DROP INDEX bench_jobs_submission; PRAGMA user_version = 11;",
   );
   old.close();
   const restarted = await f.boot();

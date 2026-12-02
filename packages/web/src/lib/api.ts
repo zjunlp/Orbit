@@ -17,6 +17,7 @@ import type {
   BenchInitResult,
   BenchJob,
   BenchJobDetail,
+  BenchJobFilter,
   BenchJobList,
   BenchJobSubmissionInput,
   BenchLabels,
@@ -89,6 +90,7 @@ export type {
   BenchCompatibility,
   BenchJob,
   BenchJobDetail,
+  BenchJobFilter,
   BenchJobList,
   BenchJobSpecInput,
   Benchmark,
@@ -312,6 +314,17 @@ export const api = {
     }),
   benchSubmission: (requestId: string, signal?: AbortSignal) =>
     req<BenchSubmissionLookup>(`/bench/submissions/${enc(requestId)}`, { signal }),
+  benchJobsPage: (filter: BenchJobFilter = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (filter.limit !== undefined) query.set("limit", String(filter.limit));
+    if (filter.search) query.set("search", filter.search);
+    if (filter.state) query.set("state", filter.state);
+    if (filter.before !== undefined) query.set("before", JSON.stringify(filter.before));
+    return req<BenchJobList>(`/bench/jobs${query.size ? `?${query}` : ""}`, {
+      signal,
+      cache: "no-store",
+    });
+  },
   benchJobs: (signal?: AbortSignal) =>
     req<BenchJobList>("/bench/jobs", { signal, cache: "no-store" }).then((r) => r.jobs),
   agentCatalog: (signal?: AbortSignal) => req<AgentCatalog>("/agents/catalog", { signal }),
