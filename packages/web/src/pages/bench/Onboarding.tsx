@@ -82,25 +82,36 @@ export function OnboardingView() {
           integration, start with a small CPU tutorial.
         </p>
       </header>
-      <section aria-label="Integration routes" className="onboarding-routes">
-        <div>
-          <strong>Harbor</strong>
-          <p>Register existing task.toml task directories.</p>
-        </div>
-        <div>
-          <strong>Manifest</strong>
-          <p>Describe a trusted native runner and its result files in YAML.</p>
-        </div>
-        <div>
-          <strong>SDK</strong>
-          <p>Write an adapter for custom tools or interaction.</p>
-        </div>
-        <div>
-          <strong>Native</strong>
-          <p>Keep the original runner and wrap its protocol.</p>
-        </div>
-      </section>
-      <nav className="registration-actions" aria-label="Benchmark onboarding options">
+      <p className="onboarding-practice">
+        Want to build file-processing practice tasks?{" "}
+        <Link href="/evolution?tab=scenarios">Open the scenario builder</Link> to generate or import
+        a frozen task set without writing an adapter.
+      </p>
+      <details className="onboarding-route-guide">
+        <summary>Compare integration routes</summary>
+        <section aria-label="Integration routes" className="onboarding-routes">
+          <div>
+            <strong>Harbor</strong>
+            <p>Register existing task.toml task directories.</p>
+          </div>
+          <div>
+            <strong>Manifest</strong>
+            <p>Describe a trusted native runner and its result files in YAML.</p>
+          </div>
+          <div>
+            <strong>SDK</strong>
+            <p>Write an adapter for custom tools or interaction.</p>
+          </div>
+          <div>
+            <strong>Native</strong>
+            <p>Keep the original runner and wrap its protocol.</p>
+          </div>
+        </section>
+      </details>
+      <nav
+        className="registration-actions onboarding-options"
+        aria-label="Benchmark onboarding options"
+      >
         <button
           type="button"
           className="btn"
@@ -240,15 +251,20 @@ export function OnboardingView() {
           )}
           <h3>Next steps to run yourself</h3>
           <p>
-            Review the generated README, then register and calibrate when ready. Calibration
-            requires Docker and the tutorial image.
+            Review the generated README and run these commands in order. Checking and registration
+            do not start experiments. Calibration runs the tutorial controls in Docker and requires
+            the tutorial image.
           </p>
-          {result.nextSteps.map((command) => (
-            <div className="onboarding-copy" key={command}>
-              <code>{command}</code>
-              <CopyButton text={command} label="Copy command" />
-            </div>
-          ))}
+          <ol className="onboarding-steps" aria-label="Tutorial commands">
+            {result.nextSteps.map((command, index) => (
+              <li key={command}>
+                <div className="onboarding-copy">
+                  <code>{command}</code>
+                  <CopyButton text={command} label={`Copy step ${index + 1}`} />
+                </div>
+              </li>
+            ))}
+          </ol>
           <button
             type="button"
             className="btn"

@@ -306,6 +306,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Web, catalog and taxonomy
 
+- [20261202](20261202-tutorial-registration.md) Check tutorial definitions before create-only registration and clarify onboarding steps
+
 - [20261126](20261126-evaluation-compatibility-feedback.md) Current benchmark compatibility feedback before submission
 
 - [20261126](20261126-benchmark-registration-review.md) Check custom definitions before explicit create-only registration

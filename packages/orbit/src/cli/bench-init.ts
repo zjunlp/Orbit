@@ -22,7 +22,7 @@ export function registerBenchInit(
         opts.json,
         result,
         () =>
-          `Synthetic tutorial created: ${result.directory}\nThis is not real benchmark validation.\n${result.nextSteps.join("\n")}`,
+          `Synthetic tutorial created: ${result.directory}\nThis is not real benchmark validation.\n${result.nextSteps.join(" &&\n")}`,
       );
     });
 }

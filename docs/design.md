@@ -2147,7 +2147,10 @@ Benchmarks 默认回答“Orbit 已经适配了哪些 benchmark，它们分别�
 - Web `/benchmarks?mode=add` 显式提交 name/directory/template，经现有 `POST /bench/init` 生成教学文件。
   表单校验名称和 daemon 本机绝对路径格式，最终路径与写入保护仍由 daemon 执行；pending 防止重复提交，
   错误保留输入以便修正重试，离开页面不会取消已提交写入。成功展示文件列表、目录与可复制后续命令，
-  不自动登记、下载、启动或校准；教学、manifest 信任边界与 §7 一致。
+  不自动登记、下载、启动或校准；教学、manifest 信任边界与 §7 一致。生成的后续命令先
+  `add-file --check --json`，再 `add-file --create-only`、coverage 和 calibration，README 与 Web 展示同一顺序；
+  同名冲突不覆盖已有设置；CLI 和 README 的整段命令以 `&&` 串联，失败后不继续校准同名旧环境。
+  Web 将接入路线说明折叠按需展开，提供练习场景入口及编号命令。
   通用 Import definition 可上传/粘贴最多 1 MiB JSON，生成结果可显式带入定义；调用 §7 的登记前检查后，
   展示定义、任务覆盖、suite/原因、方法和指标，用户再次明确提交 create-only 登记。编辑/换文件撤销旧 review，
   版本标记屏蔽迟到的检查响应；登记失败清空 review 要求重查。成功链接现有 setup coverage 与 Evaluate，

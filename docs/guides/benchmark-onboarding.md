@@ -56,12 +56,19 @@ orbit bench init my-bench /absolute/path/my-bench
 Benchmark name、daemon 机器上的新绝对目录与 Template。确认文件预览后点击
 **Create tutorial**，由 daemon 写入；目标父目录必须存在，目标不能已存在或在 Orbit
 home/data 内，路径祖先不能是 symlink。错误后可修正输入重试；离开页面不会取消已提交的创建。
-成功后显示真实生成的目录、文件列表及可复制命令，仍需自己明确执行登记和校准。
+页面提供可展开的接入路线说明，并链接无需编写 adapter 的文件处理场景生成器；
+已有 JSON 可直接选择 Import definition。成功后显示真实生成的目录、文件列表及编号命令，
+每步可单独复制，仍需自己明确执行检查、登记和校准。
 
 默认 `adapter` 模板提供独立 verify grader；`manifest` 模板由可信原生 runner 写结果，
 verify 复核记录。后者不允许任意模型自行报告分数。manifest 模板只支持 empty/oracle；adapter 模板也支持 Agent solve，校准默认先用这两个对照。
-生成 benchmark.json 和 README，不自动登记或启动。按生成输出执行 `add-file`、
-`coverage` 与 `calibrate` 命令；在真实接入前替换合成数据、runner 与评分逻辑。
+生成 benchmark.json 和 README，不自动登记或启动。按生成输出依次执行
+`add-file --check --json`、`add-file --create-only`、`coverage` 与 `calibrate`。
+前两步分开进行：先检查定义、路径、任务覆盖及同名登记，再明确新增；同名已存在时
+拒绝覆盖并保留原配置。CLI 与生成 README 的整段命令使用 `&&` 串联，前一步失败便停止，
+避免随后校准同名的旧环境。逐步复制时也应先处理错误再继续。此时查看已有 setup 或为新配置改名。
+只有校准步骤会启动教程实验，需要 Docker 和镜像。README 说明任务、评分、资源默认值
+与各步骤的作用；在真实接入前替换合成数据、runner 与评分逻辑，按实测重新设置资源。
 
 ## 4. 检查自定义定义，再明确登记
 
