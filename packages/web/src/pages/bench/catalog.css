@@ -255,3 +255,65 @@ tr.click:hover .catalog-toggle {
   background: var(--accent-soft);
   border-radius: 4px;
 }
+
+.calibration-plan-review {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.calibration-plan-review p,
+.calibration-plan-review ol {
+  margin: 0;
+}
+.calibration-plan-review ol {
+  padding-left: 22px;
+}
+.calibration-plan-review code {
+  display: block;
+  margin-top: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.overlay.calibration-overlay {
+  padding: 20px;
+  align-items: center;
+}
+.calibration-dialog {
+  width: min(560px, 100%);
+  max-height: calc(100dvh - 40px);
+  display: flex;
+  flex-direction: column;
+}
+.calibration-dialog .dialog-b {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.calibration-dialog .dialog-h,
+.calibration-dialog .dialog-f {
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+}
+.calibration-dialog .dialog-f {
+  flex-wrap: wrap;
+}
+.calibration-dialog .form-grid {
+  grid-template-columns: 100px minmax(0, 1fr);
+}
+@media (max-width: 480px) {
+  .calibration-dialog .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .calibration-dialog .form-grid label:not(:first-child) {
+    margin-top: 6px;
+  }
+}

@@ -1,4 +1,4 @@
-import type { CalibrationRequestInput } from "@zjunlp/orbit/contracts";
+import type { CalibrationRequestInput, SamplePlan } from "@zjunlp/orbit/contracts";
 import { fmtCi, fmtMetric, primaryMetric, resolveMetrics } from "@zjunlp/orbit/metrics";
 import { TAXONOMY_FIELDS, TAXONOMY_GROUPS, type TaxonomyField } from "@zjunlp/orbit/taxonomy";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -44,6 +44,7 @@ import {
 } from "../../lib/taxonomy.ts";
 import { useAsync } from "../../lib/use.ts";
 import { calState } from "./common.tsx";
+import { parseSamplePlan } from "./new-job.ts";
 import { SubmissionRecovery, useSubmissionFlow } from "./SubmissionRecovery.tsx";
 import { submissionQuery } from "./submission-draft.ts";
 import "./launch.css";
@@ -1322,41 +1323,92 @@ function CalibrateDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [policyRef, setPolicyRef] = useState("");
-  const [plan, setPlan] = useState("");
+  const [plan, setPlan] = useState<SamplePlan>();
+  const [planFile, setPlanFile] = useState("");
+  const [readingPlan, setReadingPlan] = useState(false);
+  const planRead = useRef(0);
+  useEffect(
+    () => () => {
+      planRead.current++;
+    },
+    [],
+  );
   const [budget, setBudget] = useState(20);
+  const maxEpisodes = Math.min(5, caps?.embodied?.batch?.maxEpisodes ?? 5);
+  const validPlan = Boolean(plan && plan.items.length >= 2 && plan.items.length <= maxEpisodes);
+  const validBudget = Number.isFinite(budget) && budget > 0 && budget <= 30;
+  const validControls =
+    Number.isInteger(sample) &&
+    sample >= 1 &&
+    sample <= 100 &&
+    Number.isInteger(seeds) &&
+    seeds >= 1 &&
+    seeds <= 10;
+  const readPlan = async (file: File | undefined) => {
+    const request = ++planRead.current;
+    setPlan(undefined);
+    setPlanFile("");
+    setError(null);
+    setReadingPlan(Boolean(file));
+    if (!file) return;
+    try {
+      if (file.size > 1024 * 1024)
+        throw new Error("Choose a sample-plan JSON file no larger than 1 MiB.");
+      const value = parseSamplePlan(await file.text());
+      if (request !== planRead.current) return;
+      if (value.items.length < 2 || value.items.length > maxEpisodes)
+        throw new Error(
+          `Choose a frozen plan with 2–${maxEpisodes} episodes for this calibration.`,
+        );
+      setPlan(value);
+      setPlanFile(file.name);
+    } catch (cause) {
+      if (request === planRead.current)
+        setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (request === planRead.current) setReadingPlan(false);
+    }
+  };
   const suites = e.listing?.coverage.suites.filter((s) => s.supported > 0) ?? [];
   const start = () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
+    if (busy || readingPlan) return;
     try {
-      onStart(
-        policyMode
-          ? {
-              benchmark: e.benchmark.name,
-              policyRef,
-              samplePlan: JSON.parse(plan),
-              budgetMin: budget,
-              rescore,
-            }
-          : {
-              benchmark: e.benchmark.name,
-              sample,
-              seeds,
-              oracle,
-              rescore,
-              ...(suite ? { suite } : {}),
-            },
-      );
+      let request: CalibrationRequestInput;
+      if (policyMode) {
+        if (!plan || !validPlan)
+          throw new Error(`Choose a frozen plan with 2–${maxEpisodes} episodes.`);
+        if (!policyRef.trim()) throw new Error("Enter a registered policy name.");
+        if (!validBudget) throw new Error("Use a total budget above 0 and at most 30 minutes.");
+        request = {
+          benchmark: e.benchmark.name,
+          policyRef: policyRef.trim(),
+          samplePlan: plan,
+          budgetMin: budget,
+          rescore,
+        };
+      } else {
+        if (!validControls) throw new Error("Use whole numbers: 1–100 tasks and 1–10 seeds.");
+        request = {
+          benchmark: e.benchmark.name,
+          sample,
+          seeds,
+          oracle,
+          rescore,
+          ...(suite ? { suite } : {}),
+        };
+      }
+      setBusy(true);
+      setError(null);
+      onStart(request);
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
     }
   };
   return (
-    <div className="overlay" onMouseDown={onClose}>
+    <div className="overlay calibration-overlay" onMouseDown={onClose}>
       <div
-        className="dialog"
+        className="dialog calibration-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="calibrate-title"
@@ -1391,11 +1443,8 @@ function CalibrateDialog({
                   accept=".json,application/json"
                   onChange={(ev) => {
                     const file = ev.target.files?.[0];
-                    if (file)
-                      void file
-                        .text()
-                        .then(setPlan)
-                        .catch((err) => setError(String(err)));
+                    ev.target.value = "";
+                    void readPlan(file);
                   }}
                 />
                 <label htmlFor="cal-budget">Total budget (minutes)</label>
@@ -1410,6 +1459,37 @@ function CalibrateDialog({
                   onChange={(ev) => setBudget(Number(ev.target.value))}
                 />
               </div>
+              {readingPlan && <p role="status">Reading sample plan…</p>}
+              {plan && (
+                <section className="calibration-plan-review" aria-label="Selected sample plan">
+                  <strong>{planFile}</strong>
+                  <p>{plan.items.length} frozen episodes in file order</p>
+                  <ol>
+                    {plan.items.map((item, index) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: Imported episodes form a fixed ordered list with no row state.
+                      <li key={`${index}:${item.taskId}`}>{item.taskId}</li>
+                    ))}
+                  </ol>
+                  <details>
+                    <summary>Plan digest</summary>
+                    <code>{plan.digest}</code>
+                  </details>
+                  <p className="faint">
+                    The daemon validates the complete plan, digest and registered policy before
+                    accepting the request.
+                  </p>
+                </section>
+              )}
+              {plan && !validPlan && (
+                <p className="errbox" role="alert">
+                  This registration accepts 2–{maxEpisodes} episodes per calibration.
+                </p>
+              )}
+              {!validBudget && (
+                <p className="errbox" role="alert">
+                  Use a total budget above 0 and at most 30 minutes.
+                </p>
+              )}
               <p className="faint">
                 The budget includes queueing, model startup, verification and rescore. Unfinished
                 work is stopped at the deadline; cleanup is still confirmed.
@@ -1478,12 +1558,23 @@ function CalibrateDialog({
             />
             Rescore from saved evidence afterwards
           </label>
-          {!policyMode && (
-            <p className="faint">
-              {sample * seeds * (oracle ? 2 : 1)} trial(s) · each starts its environment once.
-            </p>
+          {!policyMode &&
+            (validControls ? (
+              <p className="faint">
+                Up to {sample * seeds * (oracle ? 2 : 1)} control trials, with separate solve and
+                verification.
+                {rescore && " Rescore verifies saved evidence again."}
+              </p>
+            ) : (
+              <p className="errbox" role="alert">
+                Use whole numbers: 1–100 tasks and 1–10 seeds.
+              </p>
+            ))}
+          {error && (
+            <div className="errbox" role="alert">
+              {error}
+            </div>
           )}
-          {error && <div className="errbox">{error}</div>}
         </div>
         <div className="dialog-f">
           <button type="button" className="btn" onClick={onClose}>
@@ -1492,7 +1583,12 @@ function CalibrateDialog({
           <button
             type="button"
             className="btn primary"
-            disabled={busy || (policyMode && (!policyRef || !plan))}
+            disabled={
+              busy ||
+              readingPlan ||
+              (policyMode && (!policyRef.trim() || !validPlan || !validBudget)) ||
+              (!policyMode && !validControls)
+            }
             onClick={() => void start()}
           >
             {busy ? "Starting…" : "Start calibration"}

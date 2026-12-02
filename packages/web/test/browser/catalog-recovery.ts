@@ -5,13 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  BenchCapabilities,
   BenchCatalog,
   BenchJob,
   CalibrationRequest,
   type CalibrationRequestInput,
+  SamplePlan,
 } from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
+import { contentDigest } from "../../../orbit/src/bench/samples.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-catalog-recovery-"));
 const checks: string[] = [],
@@ -314,7 +317,15 @@ try {
     return { id, href: page.url() };
   };
   const recovery = page.getByRole("region", { name: "Evaluation request recovery", exact: true });
-  const original = await startCalibration();
+  const original = await startCalibration(async () => {
+    const submit = page.getByRole("button", { name: "Start calibration", exact: true });
+    await page.getByLabel("Tasks", { exact: true }).fill("101");
+    assert(await submit.isDisabled());
+    await page.getByLabel("Tasks", { exact: true }).fill("1");
+    await page.getByLabel("Seeds", { exact: true }).fill("1.5");
+    assert(await submit.isDisabled());
+    await page.getByLabel("Seeds", { exact: true }).fill("1");
+  });
   await recovery.getByText("Explicit uncertain calibration response", { exact: true }).waitFor();
   const savedBody = structuredClone(calibrationRequests.at(-1));
   assert.equal(calibrationRequests.length, 1);
@@ -451,6 +462,214 @@ try {
     0,
   );
   checks.push("Conflicting or mismatched calibration results stop replay and navigation");
+
+  fixture.listing = {
+    ...savedListing,
+    capabilities: BenchCapabilities.parse({
+      methods: ["policy"],
+      conditions: {},
+      scoreKind: "binary",
+      rescore: "evidence",
+      embodied: {
+        profile: "fixture",
+        observationMap: {},
+        batch: { maxEpisodes: 5 },
+        semanticProfile: {
+          id: "fixture",
+          observations: {},
+          action: {
+            semantic: "control",
+            shape: [1],
+            controller: "native",
+            frame: "world",
+            unit: "normalized",
+            rotation: "none",
+            gripper: "native",
+          },
+        },
+      },
+    }),
+  };
+  const policyPlan = (taskId: string, count = 2) => {
+    const items = Array.from({ length: count }, (_, index) => {
+      const content = {
+        taskId,
+        benchmarkProfile: "fixture",
+        initialStateId: String(index),
+        initialStateDigest: `sha256:${"a".repeat(64)}`,
+        environmentSeed: 7,
+        policySeed: 0,
+        repetition: 0,
+      };
+      return { ...content, sampleId: contentDigest(content) };
+    });
+    return SamplePlan.parse({ version: 1, items, digest: contentDigest(items) });
+  };
+  const oldPlan = policyPlan("old-task");
+  const newPlan = policyPlan("new-task", 3);
+  submitMode = "fail";
+  await page.goto(`${base}/benchmarks?mode=local&open=fixture-setup`);
+  await page.getByRole("button", { name: "Calibrate", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Calibrate fixture-setup", exact: true });
+  const file = dialog.getByLabel("Frozen sample plan", { exact: true });
+  const startPolicy = dialog.getByRole("button", { name: "Start calibration", exact: true });
+  await dialog.getByLabel("Registered policy", { exact: true }).fill("fixture-policy");
+  await page.evaluate(() => {
+    const original = File.prototype.text;
+    const pending = new Map<string, () => void>();
+    const reads: string[] = [];
+    const completed: string[] = [];
+    Reflect.set(window, "calibrationFileCompleted", completed);
+    Reflect.set(window, "calibrationFileReads", reads);
+    Reflect.set(window, "releaseCalibrationFile", (name: string) => pending.get(name)?.());
+    File.prototype.text = function () {
+      reads.push(this.name);
+      if (this.name.startsWith("held-"))
+        return new Promise<string>((resolve, reject) => {
+          pending.set(this.name, () => {
+            void original.call(this).then((text) => {
+              completed.push(this.name);
+              resolve(text);
+            }, reject);
+          });
+        });
+      if (this.name === "unreadable.json")
+        return Promise.reject(new Error("Explicit file read failure"));
+      return original.call(this);
+    };
+  });
+  await file.setInputFiles({
+    name: "old.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(oldPlan)),
+  });
+  await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll("button")).some(
+      (button) => button.textContent === "Start calibration" && !button.disabled,
+    ),
+  );
+  await file.setInputFiles({
+    name: "held-new.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(newPlan)),
+  });
+  await page.waitForFunction(() =>
+    Reflect.get(window, "calibrationFileReads").includes("held-new.json"),
+  );
+  assert(
+    await startPolicy.isDisabled(),
+    "Reading a replacement sample plan must disable submission of the previous plan",
+  );
+  await dialog.getByText("Reading sample plan…", { exact: true }).waitFor();
+  assert.equal(
+    await dialog.getByRole("region", { name: "Selected sample plan", exact: true }).count(),
+    0,
+  );
+  await page.evaluate(() => Reflect.get(window, "releaseCalibrationFile")("held-new.json"));
+  const planReview = dialog.getByRole("region", { name: "Selected sample plan", exact: true });
+  await planReview.getByText("3 frozen episodes in file order", { exact: true }).waitFor();
+  assert.equal(await planReview.locator("li").count(), 3);
+  assert(!(await startPolicy.isDisabled()));
+  const policyPosts = calibrationRequests.length;
+  const upload = (name: string, contents: string) =>
+    file.setInputFiles({ name, mimeType: "application/json", buffer: Buffer.from(contents) });
+  await upload("held-obsolete.json", JSON.stringify(oldPlan));
+  await page.waitForFunction(() =>
+    Reflect.get(window, "calibrationFileReads").includes("held-obsolete.json"),
+  );
+  await upload("latest.json", JSON.stringify(newPlan));
+  await planReview.getByText("latest.json", { exact: true }).waitFor();
+  await page.evaluate(() => Reflect.get(window, "releaseCalibrationFile")("held-obsolete.json"));
+  await page.waitForFunction(() =>
+    Reflect.get(window, "calibrationFileCompleted").includes("held-obsolete.json"),
+  );
+  await page.waitForTimeout(80);
+  await planReview.getByText("3 frozen episodes in file order", { exact: true }).waitFor();
+  assert.equal(await planReview.getByText("old-task", { exact: true }).count(), 0);
+  checks.push(
+    "Replacing a policy sample file disables submission while reading and ignores an older delayed completion; the review retains file order and episode count",
+  );
+
+  for (const [name, contents, error] of [
+    ["invalid.json", "{", "must be valid JSON"],
+    ["shape.json", "{}", "version 1 frozen sample plan"],
+    ["one.json", JSON.stringify(policyPlan("one-task", 1)), "2–5 episodes"],
+    ["six.json", JSON.stringify(policyPlan("six-task", 6)), "2–5 episodes"],
+    ["oversized.json", " ".repeat(1024 * 1024 + 1), "no larger than 1 MiB"],
+    ["unreadable.json", JSON.stringify(newPlan), "Explicit file read failure"],
+  ]) {
+    await upload(name as string, contents as string);
+    await dialog.getByRole("alert").filter({ hasText: error }).waitFor();
+    assert(await startPolicy.isDisabled());
+    assert.equal(await planReview.count(), 0);
+    assert.equal(calibrationRequests.length, policyPosts);
+    await upload("latest.json", JSON.stringify(newPlan));
+    await planReview.getByText("latest.json", { exact: true }).waitFor();
+  }
+  const budgetField = dialog.getByLabel("Total budget (minutes)", { exact: true });
+  for (const value of ["0", "31"]) {
+    await budgetField.fill(value);
+    await dialog.getByRole("alert").filter({ hasText: "above 0 and at most 30" }).waitFor();
+    assert(await startPolicy.isDisabled());
+  }
+  await budgetField.fill("3.5");
+  assert(!(await startPolicy.isDisabled()));
+  await dialog.getByLabel("Registered policy", { exact: true }).fill("   ");
+  assert(await startPolicy.isDisabled());
+  await dialog.getByLabel("Registered policy", { exact: true }).fill(" fixture-policy ");
+  await file.setInputFiles([]);
+  assert(await startPolicy.isDisabled());
+  assert.equal(await planReview.count(), 0);
+  await upload("latest.json", JSON.stringify(newPlan));
+  await planReview.getByText("latest.json", { exact: true }).waitFor();
+  await planReview.getByText("Plan digest", { exact: true }).click();
+  await planReview.getByText(newPlan.digest, { exact: true }).waitFor();
+  for (const theme of ["light", "dark"]) {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.evaluate((value) => {
+      document.documentElement.dataset.theme = value;
+    }, theme);
+    assert(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+    const actions = await dialog.locator(".dialog-f").boundingBox();
+    assert(actions && actions.y >= 0 && actions.y + actions.height <= 900);
+    assert(await planReview.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+    await page.screenshot({ path: join(output, `policy-plan-${theme}.png`) });
+  }
+  checks.push(
+    "Invalid, oversized, unreadable or cleared sample files cannot reuse a previous plan; invalid budgets and blank policy names are blocked; 320px plan review checked",
+  );
+
+  await upload("held-closed.json", JSON.stringify(oldPlan));
+  await page.waitForFunction(() =>
+    Reflect.get(window, "calibrationFileReads").includes("held-closed.json"),
+  );
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Calibrate", exact: true }).click();
+  await dialog.getByLabel("Registered policy", { exact: true }).fill(" fixture-policy ");
+  await upload("latest.json", JSON.stringify(newPlan));
+  await planReview.getByText("latest.json", { exact: true }).waitFor();
+  await page.evaluate(() => Reflect.get(window, "releaseCalibrationFile")("held-closed.json"));
+  await page.waitForFunction(() =>
+    Reflect.get(window, "calibrationFileCompleted").includes("held-closed.json"),
+  );
+  await page.waitForTimeout(80);
+  await planReview.getByText("3 frozen episodes in file order", { exact: true }).waitFor();
+  await startPolicy.click();
+  await recovery.getByText("Explicit uncertain calibration response", { exact: true }).waitFor();
+  const submittedPolicy = calibrationRequests.at(-1);
+  assert(submittedPolicy && "policyRef" in submittedPolicy);
+  assert.deepEqual(submittedPolicy.samplePlan, newPlan);
+  assert.equal(submittedPolicy.policyRef, "fixture-policy");
+  assert.equal(calibrationRequests.length, policyPosts + 1);
+  await page.reload();
+  await recovery.getByText("3 frozen episodes", { exact: true }).waitFor();
+  await recovery.getByRole("button", { name: "Retry same request", exact: true }).click();
+  await recovery.getByText("Explicit uncertain calibration response", { exact: true }).waitFor();
+  assert.deepEqual(calibrationRequests.at(-1), submittedPolicy);
+  assert.equal(calibrationRequests.length, policyPosts + 2);
+  checks.push(
+    "Closing a pending import cannot populate a later dialog; explicit submission and recovery retry retain the reviewed policy plan and request identity",
+  );
 
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);

@@ -1870,6 +1870,8 @@ JSON 是辅助；"能跑 / 校准通过 / 真实 Agent 或 Policy 跑过 / 与�
   Web **Local setups → Calibrate** 复用原始提交草稿与恢复组件；刷新只查询，同 ID 重试保留原控制参数/冻结 episode，
   已知结果消失或结果身份不符不重提。CLI 默认生成 ID（进度 stderr / 提交错误均可找回），`--request-id` 明确重用；
   丢失响应后的重复请求不会启动另一组 trials，删除或归并移除 Job 后保证仍结束。
+  Policy 校准的 Web 文件输入限制为 1 MiB，替换时立即清空旧计划并禁止提交，只有最近一次读取可更新摘要；
+  基础结构、episode 数量和时间预算检查不代替 daemon 的完整计划/摘要/Policy 验证。窄屏弹窗独立滚动内容并保留操作区。
 - `GET /api/v1/bench/catalog` 的 `entries[]`：每个已登记 benchmark 一行——登记信息、任务列表摘要（六维分类、supported/listed、按 suite
   的覆盖与原因；daemon 内存缓存、后台刷新，列表失败保留错误和上次成功时间）、最近 5 次校准（离散记录，不画连续健康条）、
   实际评测配置最近一次的主指标与 valid/total（配置版本按 §9.16 区分）。验证按 §9.10 只列事实：最近 5 次校准报告；
