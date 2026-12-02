@@ -82,6 +82,12 @@ by the card count. Whole-Run measurements that include GPU services are displaye
 main-role GPU advice because per-role peaks are unavailable. Host RAM OOM evidence does not prove
 a CUDA memory shortage.
 
+RAM reductions require at least two distinct successful Runs, with positive sampling counts and
+RAM peaks for every included attempt. Failed, cancelled, lost or unmeasured attempts keep the
+existing request; CLI/Web notes explain the withheld reduction. Execution success is independent
+of the evaluation score. OOM/high-peak increases remain available, and suggestions never edit
+the resource file themselves.
+
 ## Waiting for larger experiments
 
 Small requests can use available capacity while larger ones wait. After a request has waited

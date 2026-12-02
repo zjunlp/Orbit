@@ -334,8 +334,9 @@ orbit bench add rcb /path/to/ResearchClawBench --adapter .../adapter.py --resour
 
 | 字段 | 含义 |
 | --- | --- |
-| `gpus` | GPU 数（整卡独占）。只有确实要在 GPU 上训练 / 推理、CPU 跑不完时才设 1 |
+| `gpus` | GPU 数。未声明共享预算时整卡独占；确实需要 GPU 训练 / 推理时才申请 |
 | `gpuMemGB` | 显卡至少要有的显存（按卡的总显存筛选，多种卡型时才有区别） |
+| `gpuReservationGB` | 每张卡的共享显存预留（GiB）；按剩余显存准入，不是 CUDA 的硬上限，见 [显存共享](gpu-memory-sharing.md) |
 | `memGB` | 内存，同时是容器的硬上限；超了会被 OOM 杀掉，宁多勿少 |
 | `cpus` | CPU 核数；少了只会慢 |
 | `timeoutMin` | solve 超时；`orbit bench run --timeout` 优先 |
@@ -346,7 +347,7 @@ orbit bench add rcb /path/to/ResearchClawBench --adapter .../adapter.py --resour
   任务名悬停可见），之后改文件只影响新 job，改完不用重新登记。
 - Orbit 从不修改这个文件。
 
-**用实测修正**：每个 Run 都会记录实测峰值（`orbit show` 的 `usage`，Web Run 详情的 Measured）。用真实 Agent 配置跑过
+**用实测修正**：Run 在取得测量后记录实测峰值（`orbit show` 的 `usage`，Web Run 详情的 Measured）。用真实 Agent 配置跑过
 之后：
 
 ```bash
@@ -354,9 +355,15 @@ orbit bench usage <job>...            # 每个任务：峰值 / 申请、最长�
 orbit bench usage <job>... --suggest  # 只输出建议改动，资源文件片段格式（带 evidence）
 ```
 
-建议规则：内存 / 显存 = 峰值 × 1.2 向上取档，OOM 后至少升一档，至少两次运行且余量过半才建议调低；CPU 取峰值档位；
-超时 = 最长耗时 × 1.5 取整小时。GPU 数量不给建议（这次没用 GPU 可能只是 Agent 没选择训练）。建议只打印，由人或
-其 Agent 合并进资源文件。solve 因内存不足被杀的 trial 记为 invalid（不当作该配置的 0 分），调大 `memGB` 后重跑这些任务。
+RAM 建议为峰值 × 1.2 向上取档，主机 OOM 后至少升一档。下调还要求至少两个不同的 Run，
+所有纳入统计的尝试都执行成功、有正采样数和有效的正 RAM 峰值，且余量过半。失败、取消、丢失、
+缺失或零采样会保留原申请，并在 CLI 与 Web Resource usage 中解释原因；缺少测量不等于零用量。
+执行成功不要求 benchmark 得分通过，也不代表以后换输入或模型仍只需相同内存。
+
+GPU 按最忙单卡峰值 × 1.2 提高已经声明的卡容量门槛或共享预算，不自动降低、启用共享或改变 GPU 数量。
+整次 Run 含 GPU 服务时不生成主角色的显存建议；总显存与单卡峰值分别显示。CPU 取峰值档位；
+超时 = 最长耗时 × 1.5 取整小时。建议只打印，由人或其 Agent 审阅后合并进资源文件。
+solve 因内存不足被杀的 trial 记为 invalid（不当作该配置的 0 分），调大 `memGB` 后重跑这些任务。
 
 ## 5. 接入验收
 

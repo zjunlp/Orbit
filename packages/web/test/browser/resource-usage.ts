@@ -35,6 +35,16 @@ const rows = Array.from({ length: 8 }, (_, i) => {
   });
   return usageRow(i === 7 ? "last-unmeasured-card" : `task-${i + 1}`, requested, [run]);
 });
+const failedRuns = ["failed-a", "failed-b"].map((id) =>
+  Run.parse({
+    ...conversationRun(id),
+    state: "failed",
+    exitCode: 1,
+    reason: "Synthetic early setup failure",
+    usage: { samples: 2, peakMemGB: 0.1, peakCpus: 0.1, meanCpus: 0.1, peakGpuMemGB: null },
+  }),
+);
+rows.push(usageRow("ram-evidence-incomplete", { gpus: 0, memGB: 64 }, failedRuns));
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   logLevel: "error",
@@ -144,6 +154,17 @@ try {
     await page.screenshot({ path: join(output, `mobile-${theme}.png`) });
   }
   checks.push("Resource measurements and advice fit both mobile themes");
+  await panel.getByRole("searchbox", { name: "Find a task", exact: true }).fill("ram-evidence");
+  await panel.getByRole("heading", { name: "ram-evidence-incomplete", exact: true }).waitFor();
+  await panel.getByText("RAM reduction withheld:", { exact: false }).waitFor();
+  assert.equal(await panel.getByText("Suggested changes", { exact: true }).count(), 0);
+  assert.match((await panel.locator("article").textContent()) ?? "", /0.1 \/ 64 GiB/);
+  await panel.locator("article").scrollIntoViewIfNeeded();
+  assert(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+  await page.screenshot({ path: join(output, "ram-evidence-mobile.png") });
+  checks.push(
+    "Failed low-memory attempts retain the requested budget and explain withheld RAM reduction on mobile",
+  );
   await page.goto(`${base}/bench/empty-usage`);
   await page.locator(".resource-usage > summary").click();
   await page.getByText("No finished Agent solve attempts yet.", { exact: false }).waitFor();

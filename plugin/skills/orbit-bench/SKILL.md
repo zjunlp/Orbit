@@ -179,12 +179,18 @@ Agent methods. Editing the adapter or the resources file needs no re-registratio
 
 ## 5. Revise resources from measured runs
 
-Every run records peak memory, CPU and GPU memory. After jobs with real Agent methods:
+Runs retain measured memory, CPU and GPU peaks when samples are available; missing data is not
+zero use. After jobs with real Agent methods:
 
 ```bash
 orbit bench usage <job>...            # peak vs request per task, suggestions, notes
 orbit bench usage <job>... --suggest  # suggested changes as a resources-file fragment
 ```
+
+RAM is only suggested downward when all included attempts succeeded, have positive sampling
+counts and RAM peaks, and span at least two distinct Runs with sufficient headroom. Failed or
+unmeasured attempts keep the request; inspect the CLI/Web notes. Execution success is separate
+from benchmark score. OOM/high-peak increases remain available.
 
 Use the busiest-card peak when sizing a per-card reservation, not the sum across GPUs or that
 sum divided by the card count. The CLI and Evaluation's Resource usage view distinguish these

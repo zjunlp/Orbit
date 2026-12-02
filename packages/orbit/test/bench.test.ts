@@ -1292,7 +1292,10 @@ describe("resources file", () => {
     expect(oom.notes[0]).toMatch(/killed for memory/);
     const quiet = measured({ peakMemGB: 3, peakGpuMemGB: 0.1 });
     expect(usageRow("t", { ...req, memGB: 64 }, [quiet]).suggest.memGB).toBeUndefined();
-    const small = usageRow("t", { ...req, memGB: 64 }, [quiet, quiet]);
+    const small = usageRow("t", { ...req, memGB: 64 }, [
+      { ...quiet, id: "quiet-1" },
+      { ...quiet, id: "quiet-2" },
+    ]);
     expect(small.suggest.memGB).toBe(4);
     expect(small.notes.join()).toMatch(/hardly used/);
     expect(small.suggest).not.toHaveProperty("gpus");

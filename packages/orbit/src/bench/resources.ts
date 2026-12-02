@@ -102,8 +102,8 @@ const perCardPeak = (r: Run) => {
  * Measured solve use of one task over its runs, and the resource fields worth changing: memory and
  * per-card GPU memory from peak × 1.2 rounded up to a step, RAM raised after a host OOM, CPUs from the peak, the
  * timeout from the longest standalone episode × 1.5 rounded to hours (raised after a timeout); memory is lowered
- * only from two or more runs. GPUs are never suggested: whether a task needs one is a decision
- * about the task, not a measurement.
+ * only when all included attempts succeeded with samples and positive RAM peaks, across at least two
+ * distinct runs. GPU counts are never suggested: whether a task needs one is a task decision.
  */
 export function usageRow(
   task: string,
@@ -150,8 +150,21 @@ export function usageRow(
       row.notes.push(`killed for memory in ${row.oomKilled || row.oomKills} run(s)`);
     }
     if (want > memReq) row.suggest.memGB = want;
-    // Lowering needs several runs and room to spare, so one quiet run does not shrink a request.
-    else if (measured.length >= 2 && want <= memReq / 2) row.suggest.memGB = want;
+    else if (want <= memReq / 2) {
+      const complete = runs.every(
+        (r) =>
+          r.state === "succeeded" &&
+          r.usage &&
+          r.usage.samples > 0 &&
+          Number.isFinite(r.usage.peakMemGB) &&
+          r.usage.peakMemGB > 0,
+      );
+      if (complete && new Set(runs.map((r) => r.id)).size >= 2) row.suggest.memGB = want;
+      else
+        row.notes.push(
+          "RAM reduction withheld: all included attempts must succeed and report measured RAM; at least two distinct runs are required",
+        );
+    }
   }
   if (requested.gpus) {
     const hasGpuServices = runs.some(gpuServices);
