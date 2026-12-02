@@ -333,10 +333,11 @@ export const api = {
       `/bench/compatibility${benchmark === undefined ? "" : `?benchmark=${enc(benchmark)}`}`,
       { signal },
     ),
-  methods: (metric?: string) =>
-    req<MethodList>(`/methods${metric ? `?metric=${encodeURIComponent(metric)}` : ""}`).then(
-      (r) => r.methods,
-    ),
+  methods: (metric?: string, signal?: AbortSignal) =>
+    req<MethodList>(`/methods${metric ? `?metric=${encodeURIComponent(metric)}` : ""}`, {
+      signal,
+      cache: "no-store",
+    }).then((r) => r.methods),
   benchLabel: (name: string, labels: BenchLabels) =>
     req<Benchmark>(`/benchmarks/${enc(name)}/labels`, {
       method: "PATCH",

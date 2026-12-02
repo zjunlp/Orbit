@@ -7,6 +7,7 @@ import {
 } from "@zjunlp/orbit/metrics";
 import { IconLayers } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
+import { ReadStatus } from "../components/ReadStatus.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { CopyButton, Empty, Link, Loading } from "../components/ui.tsx";
 import { api, type MethodLine, type MethodRevisionEntry } from "../lib/api.ts";
@@ -61,16 +62,24 @@ export function benchmarkSeries(
 export function ConfigurationsPage() {
   const loc = useLocation();
   const requestedMetric = loc.query.get("metric") ?? undefined;
-  const methods = useAsync(() => api.methods(requestedMetric), [requestedMetric], {
-    poll: true,
-    pollMs: 15000,
-  });
-  const lines = (methods.data ?? []).filter((l) => l.revisions.length);
+  const methods = useAsync(
+    async (signal) => ({
+      methods: await api.methods(requestedMetric, signal),
+      receivedAt: new Date().toISOString(),
+    }),
+    [requestedMetric],
+    { resetKey: requestedMetric, poll: true, pollMs: 15000 },
+  );
+  const lines = (methods.data?.methods ?? []).filter((l) => l.revisions.length);
   const q = (loc.query.get("q") ?? "").toLowerCase();
   const shown = lines
     .filter((l) => `${l.name} ${l.agents.join(" ")}`.toLowerCase().includes(q))
     .sort((a, b) => ((a.revisions[0]?.firstAt ?? "") < (b.revisions[0]?.firstAt ?? "") ? 1 : -1));
-  const selected = shown.find((l) => l.name === loc.query.get("m")) ?? shown[0];
+  const selectedName = loc.query.get("m");
+  const selected =
+    selectedName === null ? shown[0] : lines.find((line) => line.name === selectedName);
+  const hidden = selected && !shown.includes(selected);
+  const clearSearch = () => setQuery({ q: null });
   const revisions = lines.reduce((n, l) => n + l.revisions.length, 0);
   const evaluations = new Set(
     lines.flatMap((l) => l.revisions.flatMap((r) => r.results.map((x) => x.job))),
@@ -95,19 +104,23 @@ export function ConfigurationsPage() {
           New evaluation
         </Link>
       </TopBar>
-      <div className="page">
+      <div className="page configuration-history">
         <div className="page-pad col" style={{ gap: 16 }}>
           <PageHeader
             title="Evaluation configurations"
             description="The Agent or policy, model, reasoning effort and optional instructions or skills used in your evaluations, grouped by name, with a version for each change to their recorded settings."
           />
-          {methods.error && !methods.data ? (
-            <div className="callout" role="alert">
-              {methods.error}
-            </div>
-          ) : !methods.data ? (
-            <Loading what="Loading configurations" />
-          ) : !lines.length ? (
+          {requestedMetric !== undefined && (
+            <p className="sub configuration-context">
+              Requested metric: <strong>{requestedMetric}</strong>
+            </p>
+          )}
+          <ReadStatus state={methods} label="configurations" />
+          {!methods.data ? (
+            methods.loading ? (
+              <Loading what="Loading configurations" />
+            ) : null
+          ) : !lines.length && selectedName === null ? (
             <Empty title="No evaluation configurations yet" icon={<IconLayers size={36} />}>
               <p>
                 An evaluation configuration records the Agent or policy, model, reasoning effort and
@@ -160,6 +173,7 @@ export function ConfigurationsPage() {
                         key={l.name}
                         type="button"
                         className={`facet-item tall${selected?.name === l.name ? " on" : ""}`}
+                        aria-pressed={selected?.name === l.name}
                         onClick={() => setQuery({ m: l.name, b: null, c: null, tasks: null })}
                       >
                         <span className="col" style={{ gap: 1, minWidth: 0 }}>
@@ -169,12 +183,33 @@ export function ConfigurationsPage() {
                         <span className="num faint">{l.revisions.length}</span>
                       </button>
                     ))}
+                    {!shown.length && <p className="sub">No configurations match the search.</p>}
                   </div>
                 </aside>
                 {selected ? (
-                  <LineView line={selected} />
+                  <div className="col" style={{ gap: 12, minWidth: 0 }}>
+                    {hidden && (
+                      <div className="callout col" style={{ gap: 8 }}>
+                        <span>Selected configuration is hidden by the search.</span>
+                        <button type="button" className="btn sm" onClick={clearSearch}>
+                          Clear configuration search
+                        </button>
+                      </div>
+                    )}
+                    <LineView line={selected} />
+                  </div>
+                ) : selectedName !== null ? (
+                  <UnavailableSelection
+                    kind="configuration"
+                    value={selectedName}
+                    onReset={() => setQuery({ m: null, b: null, c: null, tasks: null })}
+                  />
                 ) : (
-                  <Empty title="No matching configuration" />
+                  <Empty title="No matching configuration">
+                    <button type="button" className="btn sm" onClick={clearSearch}>
+                      Clear configuration search
+                    </button>
+                  </Empty>
                 )}
               </div>
             </>
@@ -188,22 +223,49 @@ export function ConfigurationsPage() {
 function LineView({ line }: { line: MethodLine }) {
   const loc = useLocation();
   const benchmarks = [...new Set(line.revisions.flatMap((r) => r.results.map((x) => x.benchmark)))];
-  const benchmark = benchmarks.includes(loc.query.get("b") ?? "")
-    ? (loc.query.get("b") as string)
-    : (benchmarks[0] ?? "");
+  const benchmark = loc.query.get("b") ?? benchmarks[0] ?? "";
+  if (loc.query.has("b") && !benchmarks.includes(benchmark))
+    return (
+      <UnavailableSelection
+        kind="benchmark"
+        value={benchmark}
+        onReset={() => setQuery({ b: null, c: null, tasks: null })}
+      />
+    );
   const all = benchmarkSeries(line, benchmark);
   const conditions = [...new Set(all.map(({ x }) => x.condition))];
-  const condition = conditions.includes(loc.query.get("c") ?? "")
-    ? (loc.query.get("c") ?? undefined)
-    : all.at(-1)?.x.condition;
+  const condition = loc.query.get("c") ?? all.at(-1)?.x.condition;
+  if (loc.query.has("c") && !conditions.includes(condition ?? ""))
+    return (
+      <UnavailableSelection
+        kind="evaluation conditions"
+        value={condition ?? ""}
+        onReset={() => setQuery({ c: null, tasks: null })}
+      />
+    );
   const matching = all.filter(({ x }) => x.condition === condition);
   const taskSets = [...new Set(matching.map(({ x }) => x.taskSet))];
-  const taskSet = taskSets.includes(loc.query.get("tasks") ?? "")
-    ? (loc.query.get("tasks") ?? undefined)
-    : matching.at(-1)?.x.taskSet;
+  const taskSet = loc.query.get("tasks") ?? matching.at(-1)?.x.taskSet;
+  if (loc.query.has("tasks") && !taskSets.includes(taskSet ?? ""))
+    return (
+      <UnavailableSelection
+        kind="task set"
+        value={taskSet ?? ""}
+        onReset={() => setQuery({ tasks: null })}
+      />
+    );
   const series = benchmarkSeries(line, benchmark, condition, taskSet);
   const metric = series[0]?.x.metric ?? SCORE;
   const metrics = series[0]?.x.metrics ?? [SCORE];
+  const requestedMetric = loc.query.get("metric");
+  if (requestedMetric !== null && !metrics.some((value) => value.name === requestedMetric))
+    return (
+      <UnavailableSelection
+        kind="metric"
+        value={requestedMetric}
+        onReset={() => setQuery({ metric: null })}
+      />
+    );
   return (
     <div className="col" style={{ gap: 12, minWidth: 0 }}>
       <VersionGates key={line.name} line={line} />
@@ -296,7 +358,12 @@ function LineView({ line }: { line: MethodLine }) {
           Configuration versions on {benchmark}
           <span className="sub">newest first · Δ is paired over tasks both versions ran</span>
         </div>
-        <div className="matrix-wrap">
+        <section
+          className="matrix-wrap"
+          aria-label="Configuration version results"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users scroll the bounded version table
+          tabIndex={0}
+        >
           <table className="table hub-table method-table">
             <thead>
               <tr>
@@ -314,7 +381,7 @@ function LineView({ line }: { line: MethodLine }) {
               ))}
             </tbody>
           </table>
-        </div>
+        </section>
       </section>
       <section className="card">
         <div className="card-h">Compare configurations</div>
@@ -336,6 +403,31 @@ function LineView({ line }: { line: MethodLine }) {
         </div>
       </section>
     </div>
+  );
+}
+
+function UnavailableSelection({
+  kind,
+  value,
+  onReset,
+}: {
+  kind: string;
+  value: string;
+  onReset: () => void;
+}) {
+  return (
+    <section className="card card-b col configuration-unavailable" role="alert" style={{ gap: 12 }}>
+      <h2 className="section-title">
+        Selected {kind} {kind === "evaluation conditions" ? "are" : "is"} unavailable
+      </h2>
+      <p>
+        The saved link selects <code>{value || "(empty)"}</code>. This choice is not present in the
+        loaded results.
+      </p>
+      <button type="button" className="btn sm" onClick={onReset}>
+        Use available {kind}
+      </button>
+    </section>
   );
 }
 

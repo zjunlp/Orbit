@@ -648,3 +648,28 @@ td.compat-unknown {
   white-space: normal;
   line-height: 1.35;
 }
+
+.configuration-history .card-h,
+.configuration-context,
+.configuration-unavailable {
+  overflow-wrap: anywhere;
+}
+.configuration-history .card-h .seg,
+.configuration-history .card-h .seg .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.configuration-history .method-filters label {
+  max-width: 100%;
+  min-width: 0;
+}
+.configuration-history .method-filters .input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.configuration-history .hub-stat {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
