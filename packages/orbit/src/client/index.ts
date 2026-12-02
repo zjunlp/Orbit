@@ -73,6 +73,7 @@ import {
   type PolicyDefinitionInput,
   PolicyList,
   PreparationCatalog,
+  PreparationGuide,
   type PreparationInput,
   PreparationStatus,
   ReconcileReport,
@@ -459,6 +460,8 @@ export class OrbitClient {
       `/bench/catalog${refresh.length ? `?refresh=${refresh.map(enc).join(",")}` : ""}`,
     );
   benchResources = () => this.call(PreparationCatalog, "/bench/resources");
+  benchGuide = (family: string) =>
+    this.call(PreparationGuide, `/bench/resources/${enc(family)}/guide`);
   benchPrepare = (family: string, body: PreparationInput) =>
     this.call(Run, `/bench/resources/${enc(family)}/prepare`, { method: "POST", body });
   benchPreparation = (id: string) =>

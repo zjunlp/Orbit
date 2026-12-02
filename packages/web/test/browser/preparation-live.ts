@@ -47,6 +47,24 @@ try {
     catalog.recipes.length + 1,
   );
   assert.equal((await client.list()).length, 0);
+  await page.getByText("Read preparation guide", { exact: true }).click();
+  await page.getByRole("button", { name: "Copy guide", exact: true }).waitFor();
+  const guide = await client.benchGuide(recipe.id);
+  assert(guide.markdown.startsWith("#"));
+  assert.equal((await page.locator(".preparation-guide .md pre").count()) > 0, true);
+  assert.equal((await client.list()).length, 0);
+  assert.equal((await client.benchmarks()).length, 0);
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.locator(".preparation-guide .md").scrollIntoViewIfNeeded();
+  assert(
+    await page.locator(".preparation-page").evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await page.screenshot({ path: join(output, "guide-mobile.png") });
+  await page.getByText("Read preparation guide", { exact: true }).click();
+  await page.setViewportSize({ width: 1280, height: 960 });
+  checks.push(
+    "Built Web reads the real bundled LegalBench guide and renders its commands at 320px without creating a Run or registration",
+  );
   const destination = join(output, "manual-preparation");
   await page.getByLabel("Preparation directory", { exact: true }).fill(destination);
   await page.getByText("Manual setup required", { exact: true }).waitFor();

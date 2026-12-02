@@ -8,6 +8,14 @@ authorization or a specialized native environment. Manual resources are prepared
 linked guides. Available automatic downloads come from upstream; Orbit does not host or
 redistribute benchmark datasets.
 
+Use **Read preparation guide** to read the guide bundled with the daemon's Orbit installation,
+without leaving the page or fetching it from GitHub. It loads only when opened, can be retried
+independently and does not replace your draft inputs or start a Run. **Copy guide** copies the
+Markdown. **View online source** and links inside the guide open their online sources; those
+pages can differ from the installed version and require network access. Images are offered as
+links instead of being downloaded automatically. A missing bundled guide reports an error and
+keeps the online source available; reinstall the complete package to restore its files.
+
 The Web page has separate **Refresh benchmarks** and **Refresh preparation** controls, with
 retry after failed reads. A failed refresh keeps the last loaded data, its receipt time and your
 edits. Reopening a preparation restores its submitted inputs; refreshing it does not overwrite
@@ -23,6 +31,7 @@ The same workflow is available from the CLI:
 ```bash
 orbit bench resources                       # list every supported family
 orbit bench resources humaneval             # sources, inputs and preparation steps
+orbit bench resources humaneval --guide     # bundled Markdown guide; also supports --json
 orbit bench prepare humaneval               # returns a preparation Run ID
 orbit logs <run> -f
 orbit wait <run>

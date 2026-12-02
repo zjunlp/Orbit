@@ -5,6 +5,7 @@ import { api } from "../../lib/api.ts";
 import { dateTime, runPath } from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { type Async, useAsync } from "../../lib/use.ts";
+import { PreparationGuide } from "./PreparationGuide.tsx";
 import "./preparation.css";
 
 export function PreparationView() {
@@ -296,6 +297,7 @@ export function PreparationForm({
           {current && <PreparationResult status={current} />}
         </section>
       )}
+      <PreparationGuide recipe={recipe} />
       <fieldset
         className="preparation-fields"
         disabled={busy || cancelling || Boolean(runId && !current)}
@@ -304,9 +306,6 @@ export function PreparationForm({
         <div className="preparation-intro">
           <h2>{recipe.name}</h2>
           <p>{recipe.description}</p>
-          <a href={recipe.guide} target="_blank" rel="noreferrer">
-            Preparation guide ↗
-          </a>
           <p className="muted">
             Paths refer to the machine running Orbit. Existing files are checked and reused in
             place.

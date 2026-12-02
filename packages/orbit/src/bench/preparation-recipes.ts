@@ -299,7 +299,7 @@ const definitions: Record<string, RecipeDefinition> = {
     ],
     adapter: "harbor",
     path: "{source}/tasks",
-    guide: "docs/tasks/20261104-p3-browsergym-efe.md",
+    guide: "docs/guides/embodied-first-exam.md",
     instructions:
       "Original task images are prepared by Orbit when run. Licensed data volumes and unsupported task conditions remain explicit in task coverage.",
   },
@@ -325,7 +325,7 @@ const definitions: Record<string, RecipeDefinition> = {
         ],
       },
     ],
-    guide: "docs/tasks/20261105-samples-c1-c7.md",
+    guide: "docs/guides/textarena.md",
   },
   "tau2-bench": {
     ...direct("sierra-research/tau2-bench", "f8de30c298689cbe0117d76a378e7315a17e5bd8", "tau2"),

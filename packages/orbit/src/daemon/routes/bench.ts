@@ -46,6 +46,9 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     );
   });
   api.get("/bench/resources", (c) => c.json(bench.preparation.catalog()));
+  api.get("/bench/resources/:family/guide", (c) =>
+    c.json(bench.preparation.guide(c.req.param("family"))),
+  );
   api.post("/bench/resources/:family/prepare", async (c) =>
     c.json(await bench.preparation.submit(c.req.param("family"), await c.req.json()), 201),
   );

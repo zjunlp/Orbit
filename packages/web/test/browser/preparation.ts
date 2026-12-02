@@ -4,7 +4,12 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PreparationCatalog, PreparationInput, PreparationStatus } from "@zjunlp/orbit/contracts";
+import {
+  PreparationCatalog,
+  PreparationGuide,
+  PreparationInput,
+  PreparationStatus,
+} from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { conversationRun } from "../fixtures/conversation.ts";
@@ -88,6 +93,12 @@ let failCatalog = false,
   holdSubmit = false,
   holdCancel = false;
 let cleanupDone = false;
+let failGuide = false,
+  wrongGuide = false,
+  guideReads = 0;
+const guideRead = Promise.withResolvers<void>(),
+  releaseGuide = Promise.withResolvers<void>();
+let holdGuide = false;
 let submissions = 0,
   cancellations = 0;
 const requests: unknown[] = [];
@@ -125,6 +136,24 @@ await page.route("**/api/v1/**", async (route) => {
     return failCatalog
       ? route.fulfill({ status: 503, json: { error: "Synthetic catalog unavailable" } })
       : route.fulfill({ json: catalog });
+  if (path.startsWith("/api/v1/bench/resources/") && path.endsWith("/guide")) {
+    guideReads++;
+    const family = path.split("/").at(-2) as string;
+    if (holdGuide) {
+      guideRead.resolve();
+      await releaseGuide.promise;
+    }
+    return failGuide
+      ? route.fulfill({ status: 503, json: { error: "Synthetic guide unavailable" } })
+      : route.fulfill({
+          json: PreparationGuide.parse({
+            family: wrongGuide ? "another" : family,
+            name: "Fixture benchmark",
+            sourceUrl: "https://example.invalid/docs/guide.md",
+            markdown: `# Guide for ${family}\n\nRead the supported scope before preparing resources.\n\n## Setup\n\n[Related guide](other.md) · [Configuration](#config) · [Unsafe](javascript:test)\n\n![Optional figure](figure.png)\n\n\`\`\`bash\norbit bench prepare ${family} --registration-file /data/a-long-path-to-a-prepared-benchmark-definition.json\n\`\`\`\n\n| Step | Meaning |\n| --- | --- |\n| Registration | Discover tasks |\n| Calibration | Run selected controls |`,
+          }),
+        });
+  }
   if (path.startsWith("/api/v1/bench/preparations/") && request.method() === "GET") {
     const id = path.split("/").at(-1) as string;
     if (createdRecords.has(id)) return route.fulfill({ json: createdRecords.get(id) });
@@ -250,6 +279,85 @@ try {
   );
   checks.push(
     "Initial and refresh catalog failures recover with dated retained recipes and unchanged form inputs",
+  );
+
+  assert.equal(guideReads, 0, "Reading the catalog does not fetch every guide");
+  failGuide = true;
+  await page.getByText("Read preparation guide", { exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "Synthetic guide unavailable" }).waitFor();
+  assert.equal(
+    await page
+      .getByRole("link", { name: "View online source ↗", exact: true })
+      .getAttribute("href"),
+    recipe.guide,
+  );
+  failGuide = false;
+  await page.getByRole("button", { name: "Retry guide", exact: true }).click();
+  await page.getByRole("heading", { name: "Guide for fixture", exact: true }).waitFor();
+  assert.equal(
+    await page.getByLabel("Simulator image", { exact: false }).inputValue(),
+    "user-image",
+  );
+  assert.equal(
+    await page.getByLabel("Preparation directory", { exact: true }).inputValue(),
+    "/tmp/user-draft",
+  );
+  assert.equal(
+    await page.getByRole("link", { name: "Related guide", exact: true }).getAttribute("href"),
+    "https://example.invalid/docs/other.md",
+  );
+  assert.equal(
+    await page.getByRole("link", { name: "Configuration", exact: true }).getAttribute("href"),
+    "https://example.invalid/docs/guide.md#config",
+  );
+  assert.equal(await page.locator(".preparation-guide img").count(), 0);
+  assert.equal(await page.getByRole("link", { name: "Unsafe", exact: true }).count(), 0);
+  await page.getByText("Read preparation guide", { exact: true }).click();
+  await page.getByText("Read preparation guide", { exact: true }).click();
+  assert.equal(guideReads, 2, "Reopening a loaded guide reuses its content");
+  for (const theme of ["light", "dark"]) {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.evaluate((value) => {
+      document.documentElement.dataset.theme = value;
+    }, theme);
+    await page.locator(".preparation-guide").scrollIntoViewIfNeeded();
+    assert(
+      await page
+        .locator(".preparation-page")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    );
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: join(output, `guide-mobile-${theme}.png`) });
+  }
+  assert.equal(submissions, 0);
+  assert.equal(cancellations, 0);
+  checks.push(
+    "Guides load on demand, retry independently, retain drafts and resolve safe source links with no automatic image fetches or Runs; 320px display checked",
+  );
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await go("family=manual");
+  wrongGuide = true;
+  await page.getByText("Read preparation guide", { exact: true }).click();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "does not match the selected benchmark" })
+    .waitFor();
+  assert.equal(
+    await page.getByRole("heading", { name: "Guide for manual", exact: true }).count(),
+    0,
+  );
+  wrongGuide = false;
+  holdGuide = true;
+  await page.getByRole("button", { name: "Retry guide", exact: true }).click();
+  await guideRead.promise;
+  await page.getByText("Loading preparation guide", { exact: false }).waitFor();
+  await go("family=another");
+  releaseGuide.resolve();
+  holdGuide = false;
+  await page.getByRole("heading", { name: "Another benchmark", exact: true }).waitFor();
+  assert.equal(await page.locator(".preparation-guide .md").count(), 0);
+  checks.push(
+    "Mismatched guide identity stays hidden and a delayed read cannot replace another benchmark's guide",
   );
 
   await go("family=fixture&preparation=existing");

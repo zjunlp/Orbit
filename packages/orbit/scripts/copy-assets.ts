@@ -1,7 +1,8 @@
 // Package the Web UI and the canonical skills alongside the compiled entrypoints.
-import { chmodSync, cpSync, existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { build } from "tsdown";
+import { preparationDefinition, preparationRecipes } from "../src/bench/preparation-recipes.ts";
 
 const pkg = join(import.meta.dirname, "..");
 const from = join(pkg, "../web/dist");
@@ -40,6 +41,14 @@ for (const directory of ["bench-adapters", "sdk", "tools", "bench-manifests"]) {
     filter: (path) =>
       !path.includes("__pycache__") && !path.endsWith(".pyc") && !path.includes("/node_modules/"),
   });
+}
+for (const path of new Set(
+  preparationRecipes().map((recipe) => preparationDefinition(recipe.id).guide),
+)) {
+  if (!path) throw new Error("Every preparation recipe must declare a bundled guide");
+  const destination = join(pkg, "dist/bench-assets", path);
+  mkdirSync(dirname(destination), { recursive: true });
+  cpSync(join(pkg, "../..", path), destination);
 }
 chmodSync(join(pkg, "dist/bench-assets/examples/bench-adapters/harbor-suites/adapter.mjs"), 0o755);
 console.log("copy-assets: Web, plugins and benchmark preparation assets ready");

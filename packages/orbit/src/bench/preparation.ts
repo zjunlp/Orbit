@@ -7,6 +7,7 @@ import {
   BenchmarkInput,
   fitRunName,
   type PreparationCatalog,
+  PreparationGuide,
   PreparationInput,
   type PreparationStatus,
   PreparedResources,
@@ -18,7 +19,11 @@ import { writePrivateJson } from "../lib/private-json.ts";
 import { NotFoundError, type RunService, UserError } from "../runs/service.ts";
 import type { Store } from "../store/index.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";
-import { preparationBundle, preparationRecipes } from "./preparation-recipes.ts";
+import {
+  preparationBundle,
+  preparationDefinition,
+  preparationRecipes,
+} from "./preparation-recipes.ts";
 
 const GROUP = "benchmark-preparation";
 const EVENT = "benchmark_preparation";
@@ -71,6 +76,29 @@ export class BenchmarkPreparation {
           .map((b) => b.name),
       })),
     };
+  }
+
+  guide(family: string): PreparationGuide {
+    const recipe = preparationRecipes().find((r) => r.id === family);
+    if (!recipe) throw new NotFoundError(`Unknown supported benchmark: ${family}`);
+    const path = preparationDefinition(family).guide;
+    if (path) {
+      const bundle = realpathSync(preparationBundle());
+      try {
+        const file = realpathSync(join(bundle, path));
+        const info = statSync(file);
+        if (file.startsWith(`${bundle}/`) && info.isFile() && info.size <= 512 * 1024)
+          return PreparationGuide.parse({
+            family,
+            name: recipe.name,
+            sourceUrl: recipe.guide,
+            markdown: readFileSync(file, "utf8"),
+          });
+      } catch {}
+    }
+    throw new NotFoundError(
+      `The bundled guide for ${recipe.name} is unavailable. Reinstall the complete Orbit package or open ${recipe.guide}`,
+    );
   }
 
   recover(): void {

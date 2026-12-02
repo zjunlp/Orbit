@@ -50,6 +50,7 @@ import type {
   NotifyTarget,
   PolicyList,
   PreparationCatalog,
+  PreparationGuide,
   PreparationInput,
   PreparationStatus,
   Run,
@@ -329,6 +330,8 @@ export const api = {
       `/bench/catalog${refresh.length ? `?refresh=${refresh.map(enc).join(",")}` : ""}`,
     ),
   benchResources: (signal?: AbortSignal) => req<PreparationCatalog>("/bench/resources", { signal }),
+  benchGuide: (family: string, signal?: AbortSignal) =>
+    req<PreparationGuide>(`/bench/resources/${enc(family)}/guide`, { signal }),
   benchPrepare: (family: string, body: PreparationInput) =>
     req<Run>(`/bench/resources/${enc(family)}/prepare`, {
       method: "POST",

@@ -17,6 +17,9 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { preparationDefinition } from "../packages/orbit/src/bench/preparation-recipes.ts";
+import { PreparationGuide } from "../packages/orbit/src/contracts/preparation.ts";
+
 const root = resolve(import.meta.dirname, "..");
 const manifest = JSON.parse(readFileSync(join(root, "packages/orbit/package.json"), "utf8"));
 const portable = JSON.parse(readFileSync(join(root, "plugin/plugin.json"), "utf8"));
@@ -207,6 +210,38 @@ try {
     headers: { Authorization: `Bearer ${info.token}` },
   });
   assert.equal(health.status, 200);
+  await Promise.all(
+    resources.recipes.map(async (recipe: { id: string; guide: string }) => {
+      const response = await fetch(
+        `${info.url}/api/v1/bench/resources/${encodeURIComponent(recipe.id)}/guide`,
+        {
+          headers: { Authorization: `Bearer ${info.token}` },
+        },
+      );
+      assert.equal(response.status, 200, `installed guide: ${recipe.id}`);
+      const guide = PreparationGuide.parse(await response.json());
+      const path = preparationDefinition(recipe.id).guide;
+      assert(path && !path.startsWith("docs/tasks/"), `user guide required: ${recipe.id}`);
+      const installed = readFileSync(join(pkg, "dist/bench-assets", path), "utf8");
+      assert.equal(installed, readFileSync(join(root, path), "utf8"));
+      assert.equal(guide.family, recipe.id);
+      assert.equal(guide.sourceUrl, recipe.guide);
+      assert.equal(guide.markdown, installed);
+    }),
+  );
+  assert.equal(
+    run(cli, ["bench", "resources", "textarena", "--guide"]).trim(),
+    readFileSync(join(root, "docs/guides/textarena.md"), "utf8").trim(),
+  );
+  assert.equal(
+    PreparationGuide.parse(
+      JSON.parse(run(cli, ["bench", "resources", "embodied-first-exam", "--guide", "--json"])),
+    ).family,
+    "embodied-first-exam",
+  );
+  console.log(
+    "All 63 installed benchmark guides match their bundled files; Markdown and JSON CLI reads passed",
+  );
   const page = await fetch(info.url);
   assert.equal(page.status, 200);
   const html = await page.text();

@@ -13,6 +13,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Command } from "commander";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { supportedBenchmarks } from "../src/bench/benchmarks/index.ts";
 import {
@@ -25,7 +26,7 @@ import {
   prepareResources,
   validateResource,
 } from "../src/bench/preparation-worker.ts";
-import { formatRecipe } from "../src/cli/preparation.ts";
+import { formatRecipe, registerPreparation } from "../src/cli/preparation.ts";
 import { type OrbitClient, tryConnect } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { PreparationInput, PreparationResource } from "../src/contracts/index.ts";
@@ -46,6 +47,9 @@ describe("preparation recipes and input boundaries", () => {
     const bundle = preparationBundle();
     for (const recipe of recipes) {
       const definition = preparationDefinition(recipe.id);
+      expect(definition.guide, recipe.id).toBeTruthy();
+      expect(definition.guide, recipe.id).not.toContain("docs/tasks/");
+      expect(existsSync(join(bundle, definition.guide as string)), recipe.id).toBe(true);
       expect(recipe.guide).toMatch(/^https:\/\//);
       if (definition.adapter?.includes("/"))
         expect(existsSync(join(bundle, definition.adapter)), recipe.id).toBe(true);
@@ -368,6 +372,48 @@ describe("daemon preparation (explicit adapter fixture)", () => {
     await expect(
       client.benchPrepare("textarena", { values: { command: "touch malicious" } }),
     ).rejects.toThrow("Unknown preparation setting");
+  });
+
+  it("reads every bundled guide without creating Runs or registrations and rejects unknown paths", async () => {
+    const before = { runs: await client.list(), benchmarks: await client.benchmarks() };
+    for (const recipe of preparationRecipes()) {
+      const guide = await client.benchGuide(recipe.id);
+      expect(guide.family).toBe(recipe.id);
+      expect(guide.name).toBe(recipe.name);
+      expect(guide.sourceUrl).toBe(recipe.guide);
+      expect(guide.markdown).toBe(
+        readFileSync(
+          join(preparationBundle(), preparationDefinition(recipe.id).guide as string),
+          "utf8",
+        ),
+      );
+    }
+    for (const family of ["unknown", "../../AGENTS.md", "textarena/../../../README.md"])
+      await expect(client.benchGuide(family)).rejects.toThrow("Unknown supported benchmark");
+    expect(await client.list()).toEqual(before.runs);
+    expect(await client.benchmarks()).toEqual(before.benchmarks);
+  });
+
+  it("prints bundled Markdown or structured guide data through the CLI without preparing resources", async () => {
+    const output: unknown[] = [];
+    const command = () => {
+      const bench = new Command();
+      registerPreparation(
+        bench,
+        async () => client,
+        (json, value, text) => output.push(json ? value : text()),
+      );
+      return bench;
+    };
+    await command().parseAsync(["resources", "textarena", "--guide"], { from: "user" });
+    expect(output.pop()).toBe((await client.benchGuide("textarena")).markdown);
+    await command().parseAsync(["resources", "embodied-first-exam", "--guide", "--json"], {
+      from: "user",
+    });
+    expect(output.pop()).toEqual(await client.benchGuide("embodied-first-exam"));
+    await expect(command().parseAsync(["resources", "--guide"], { from: "user" })).rejects.toThrow(
+      "Specify a benchmark family",
+    );
   });
 
   it("imports an existing definition and registers through a real managed process run", async () => {

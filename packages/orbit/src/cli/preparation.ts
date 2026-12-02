@@ -13,6 +13,7 @@ export function formatRecipe(recipe: PreparationRecipe): string {
       ? "Resources: download or reuse; complete any manual prerequisites separately."
       : "Resources: manual setup; no automatic resource downloads.",
     `Guide: ${recipe.guide}`,
+    `Read bundled guide: orbit bench resources ${recipe.id} --guide`,
     ...recipe.resources.flatMap((r) => [
       `\n${r.id}: ${r.label} (${r.access}; ${r.kind})`,
       `  ${r.url}${r.revision ? ` @ ${r.revision}` : ""}`,
@@ -44,8 +45,19 @@ export function registerPreparation(
   bench
     .command("resources [family]")
     .description("official resources and preparation instructions for every supported benchmark")
+    .option(
+      "--guide",
+      "read the guide bundled with the daemon's Orbit installation (requires family)",
+    )
     .option("--json", "print JSON")
-    .action(async (family: string | undefined, o: { json?: boolean }) => {
+    .action(async (family: string | undefined, o: { json?: boolean; guide?: boolean }) => {
+      if (o.guide) {
+        if (!family)
+          throw new Error("Specify a benchmark family: orbit bench resources <family> --guide");
+        const guide = await (await client()).benchGuide(family);
+        print(o.json, guide, () => guide.markdown);
+        return;
+      }
       const catalog = await (await client()).benchResources();
       const recipe = family ? catalog.recipes.find((r) => r.id === family) : undefined;
       if (family && !recipe) throw new Error(`Unknown benchmark: ${family}`);

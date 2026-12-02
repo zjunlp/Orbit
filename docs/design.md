@@ -2207,6 +2207,13 @@ GR00T recipe 是 N1.5，LIBERO 与 SimplerEnv 使用 N1.7；矩阵中的真实�
 `contracts/preparation.ts`。配方描述官方地址、版本/校验和、许可入口、本地复用、所需环境字段及原始准备步骤；
 不另建 benchmark 注册表，也不托管或重新分发上游数据。随 npm 包分发 Orbit 自有的 adapters、SDK 和准备工具，
 保持 examples 的相对目录布局；Harbor suites TypeScript adapter 编译成可独立执行的包内入口。
+每个配方声明的用户指南也按源码相对路径随包提供，不以开发任务记录替代使用说明。
+`GET /bench/resources/:family/guide` 返回 `PreparationGuide`（family、name、sourceUrl、markdown），
+只读取已知家族声明的包内普通文件（不超过 512 KiB，真实路径仍在资源包内），不接受任意文件路径。
+CLI `bench resources <family> --guide [--json]` 与 Web 的按需展开阅读共用该接口，不创建 Run 或登记。
+Web 独立重试指南读取，家族切换中止旧请求，正文读取不覆盖准备草稿；代码与表格在窄屏内滚动。
+指南正文不依赖外网，来源、相对链接和片段链接仍解析到在线来源；图片仅作为链接，不自动下载。
+缺失指南明确提示重新安装，并保留在线来源；在线文件可能与当前安装版本不同。
 
 CLI `bench resources [family]` / `bench prepare <family>` / `bench preparation <run>` 与 Web
 **Benchmarks → Prepare resources** 共用 daemon HTTP API：`GET /bench/resources`、
