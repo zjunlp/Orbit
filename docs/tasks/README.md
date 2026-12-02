@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-catalog-registration-cache.md) Keep task coverage attached to its registration and ignore obsolete adapter checks
+
 - [20261202](20261202-catalog-freshness.md) Preserve successful task-list timestamps and distinguish catalog reads from adapter rechecks
 
 - [20261202](20261202-bundled-benchmark-guides.md) Read installed benchmark guides in Web and CLI without starting preparation

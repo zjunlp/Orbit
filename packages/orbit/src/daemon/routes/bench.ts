@@ -56,7 +56,7 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.json(await bench.preparation.status(c.req.param("id"))),
   );
   api.delete("/benchmarks/:name", (c) => {
-    if (!benchmarks.remove(c.req.param("name"))) throw new NotFoundError("benchmark not found");
+    if (!bench.unregister(c.req.param("name"))) throw new NotFoundError("benchmark not found");
     return c.json({ ok: true });
   });
   api.get("/benchmarks/:name/tasks", async (c) =>

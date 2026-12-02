@@ -95,7 +95,13 @@ import {
   methodLines,
 } from "./hub.ts";
 import { BenchmarkPreparation } from "./preparation.ts";
-import { benchmarkReviewDigest, bundleDigest, methodBasis, revisionOf } from "./revision.ts";
+import {
+  benchmarkExecutionDigest,
+  benchmarkReviewDigest,
+  bundleDigest,
+  methodBasis,
+  revisionOf,
+} from "./revision.ts";
 import { compareJobs, summarize } from "./summary.ts";
 import { transferMatrix } from "./transfer.ts";
 
@@ -146,6 +152,12 @@ export interface BenchServiceDeps {
 /** How long a cached task listing is shown before the catalog lists the tasks again. */
 const LISTING_TTL_MS = 10 * 60_000;
 
+interface CachedListing extends Listing {
+  registrationKey: string;
+}
+
+const listingKey = (b: Benchmark) => `${b.createdAt}:${benchmarkExecutionDigest(b)}`;
+
 export class BenchSubmissionConflict extends UserError {}
 
 export class BenchService {
@@ -158,7 +170,7 @@ export class BenchService {
   private readonly trials: TrialMachine;
   private stopped = false;
   /** Task listings of registered benchmarks for the catalog, refreshed in the background. */
-  private readonly listings = new Map<string, Listing>();
+  private readonly listings = new Map<string, CachedListing>();
   private listingQueue: Promise<void> = Promise.resolve();
   private readonly submissions = new Map<string, { digest: string; promise: Promise<BenchJob> }>();
 
@@ -170,7 +182,7 @@ export class BenchService {
       self: deps.self ?? [],
       datasets: new DatasetRegistry(deps.paths.datasets),
       validate: async (input) => (await this.validateRegistration(input)).definition,
-      commit: (input) => deps.registry.put(input),
+      commit: (input) => this.putRegistration(input),
       registrations: () => deps.registry.list(),
     });
     this.agents = deps.agents ?? builtinRegistry();
@@ -246,7 +258,19 @@ export class BenchService {
     checkName();
     const checked = await this.validateRegistration(input);
     checkName();
-    return this.deps.registry.put(checked.definition);
+    return this.putRegistration(checked.definition);
+  }
+
+  private putRegistration(input: BenchmarkInput): Benchmark {
+    const b = this.deps.registry.put(input);
+    this.listings.delete(b.name);
+    return b;
+  }
+
+  unregister(name: string): boolean {
+    const removed = this.deps.registry.remove(name);
+    if (removed) this.listings.delete(name);
+    return removed;
   }
 
   async checkRegistration(value: unknown): Promise<BenchRegistrationCheck> {
@@ -765,8 +789,14 @@ export class BenchService {
         calibration: { mode: "policy", budgetMin: r.budgetMin, rescore: r.rescore },
         timeoutMin: Math.min(r.timeoutMin ?? r.budgetMin, r.budgetMin),
       });
-    const info = await this.infoOf(this.benchmark(r.benchmark));
-    this.remember(r.benchmark, info);
+    const b = this.benchmark(r.benchmark);
+    const listing = this.listing(b);
+    const info = await this.infoOf(b);
+    if (!this.registrationMatches(b))
+      throw new UserError(
+        `${b.name}: registration changed while listing tasks. Retry calibration.`,
+      );
+    this.remember(b, info, listing);
     const oracle = r.oracle && info.capabilities?.calibration?.oracle !== "none";
     const tasks = r.tasks.length ? r.tasks : sampleTasks(info.tasks, r.sample, r.suite, oracle);
     if (!tasks.length) throw new UserError(`${r.benchmark} has no supported tasks to calibrate`);
@@ -801,7 +831,7 @@ export class BenchService {
       const calibrations = selected
         .map((j) => this.calibrations.report(j, this.deps.store.trials(j.id)))
         .filter((r) => r !== null);
-      return catalogEntry(b, this.listing(b.name), own, calibrations);
+      return catalogEntry(b, this.listing(b), own, calibrations);
     });
     return { entries, supported: supportedBenchmarks(entries) };
   }
@@ -883,28 +913,53 @@ export class BenchService {
     return this.deps.registry.put(next);
   }
 
-  private listing(name: string): Listing {
-    return this.listings.get(name) ?? { at: null, data: null, error: null, refreshing: false };
+  private listing(b: Benchmark): CachedListing {
+    const registrationKey = listingKey(b);
+    let listing = this.listings.get(b.name);
+    if (listing?.registrationKey !== registrationKey) {
+      listing = { registrationKey, at: null, data: null, error: null, refreshing: false };
+      this.listings.set(b.name, listing);
+    }
+    return listing;
   }
 
-  private remember(name: string, data: AdapterTasksResponse): void {
-    this.listings.set(name, { at: nowIso(), data, error: null, refreshing: false });
+  private registrationMatches(b: Benchmark): boolean {
+    const current = this.deps.registry.get(b.name);
+    return current !== null && listingKey(current) === listingKey(b);
+  }
+
+  private listingCurrent(b: Benchmark, listing: CachedListing): boolean {
+    return this.listings.get(b.name) === listing && this.registrationMatches(b);
+  }
+
+  private remember(b: Benchmark, data: AdapterTasksResponse, listing: CachedListing): void {
+    if (!this.listingCurrent(b, listing)) return;
+    this.listings.set(b.name, {
+      registrationKey: listing.registrationKey,
+      at: nowIso(),
+      data,
+      error: null,
+      refreshing: false,
+    });
   }
 
   /** List a benchmark's tasks again in the background when the cached listing is old or forced. */
   private refreshListing(b: Benchmark, force: boolean): void {
-    const l = this.listing(b.name);
+    const l = this.listing(b);
     const attemptedAt = l.attemptedAt ?? l.at;
     const age = attemptedAt ? Date.now() - Date.parse(attemptedAt) : Number.POSITIVE_INFINITY;
     if (l.refreshing || (!force && age < LISTING_TTL_MS && (l.data || l.error))) return;
-    this.listings.set(b.name, { ...l, refreshing: true });
+    const pending = { ...l, refreshing: true };
+    this.listings.set(b.name, pending);
     // One listing at a time: adapters may start containers to list tasks.
     this.listingQueue = this.listingQueue.then(async () => {
       try {
-        this.remember(b.name, await this.infoOf(b));
+        if (!this.listingCurrent(b, pending)) return;
+        this.remember(b, await this.infoOf(b), pending);
       } catch (e) {
+        if (this.listings.get(b.name) !== pending) return;
         this.listings.set(b.name, {
-          ...this.listing(b.name),
+          ...pending,
           attemptedAt: nowIso(),
           error: (e as Error).message,
           refreshing: false,

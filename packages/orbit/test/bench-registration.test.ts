@@ -18,7 +18,7 @@ function fixture(name: string) {
   const file = join(root, `${name}.json`);
   const registry = new BenchmarkRegistry(file);
   const service = Object.create(BenchService.prototype) as BenchService;
-  Object.assign(service, { deps: { registry } });
+  Object.assign(service, { deps: { registry }, listings: new Map() });
   const listing = vi.spyOn(service, "infoOf").mockResolvedValue({
     tasks: [
       { id: "suite:a", title: "a", supported: true, reason: null, tags: {} },

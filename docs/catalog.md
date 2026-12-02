@@ -38,8 +38,12 @@ were just checked. Task checks can invoke the adapter's native listing prerequis
 
 A failed task refresh keeps the previous coverage and its original successful timestamp, with
 the error visible beside those saved tasks. Repeated catalog reads retain the daemon's retry
-backoff; an explicit recheck can retry sooner. Registration, task listing and calibration remain
-different facts. Leaving the page stops its HTTP reads, not checks the daemon already accepted.
+backoff; an explicit recheck can retry sooner. Replacing a registration discards its old task list,
+and late replies from the old setup cannot populate the replacement. Display-label changes retain
+valid cached evidence. If execution settings change while calibration discovers its tasks, retry
+calibration against the current setup.
+Registration, task listing and calibration remain different facts. Leaving the page stops its HTTP
+reads, not checks the daemon already accepted.
 
 In Web cards, select up to four families and choose **Compare selected**. The `compare` URL
 parameter keeps the selection when search, taxonomy or local setup filters change; hidden selected
