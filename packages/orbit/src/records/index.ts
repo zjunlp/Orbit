@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import { constants, createReadStream } from "node:fs";
+import { constants } from "node:fs";
 import { type FileHandle, lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
-import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { ArtifactQuery, type Artifacts, type LogChunk, type Metrics } from "../contracts/index.ts";
 import type { Redactor } from "../lib/redact.ts";
@@ -11,6 +10,10 @@ export const MAX_LOG_CHUNK = 1024 * 1024;
 const MAX_DIFF_BYTES = 5 * 1024 * 1024;
 const MAX_ARTIFACTS = 2000;
 const MAX_POINTS_PER_SERIES = 5000;
+export const MAX_METRIC_LINE_BYTES = 1024 * 1024;
+export const MAX_METRIC_SERIES = 1000;
+export const MAX_TOTAL_METRIC_POINTS = 100_000;
+const MAX_METRIC_KEY_LENGTH = 1024;
 
 /** Read up to `limit` bytes of a log from `offset`. A negative offset reads the tail. */
 export async function readLog(
@@ -101,45 +104,165 @@ function safeUtf8End(buf: Buffer): number {
   return need > cont ? i : buf.length;
 }
 
-/** Parse `metrics.jsonl`: one JSON object per line; numeric fields become series keyed by name. */
-export async function readMetrics(file: string): Promise<Metrics> {
-  const series = new Map<string, [number, number][]>();
-  let invalid = 0;
-  let line = 0;
-  const exists = await stat(file).catch(() => null);
-  if (exists) {
-    const rl = createInterface({ input: createReadStream(file, "utf8"), crlfDelay: Infinity });
-    for await (const raw of rl) {
-      if (!raw.trim()) continue;
-      line++;
+type MetricPoint = [number, number];
+interface SampledMetric {
+  points: MetricPoint[];
+  stride: number;
+  count: number;
+  last: MetricPoint;
+  min: number;
+  max: number;
+}
+
+function fitMetric(series: SampledMetric, capacity: number): void {
+  while (series.points.length + (series.points.at(-1) === series.last ? 0 : 1) > capacity) {
+    series.points = series.points.filter((_, i) => i % 2 === 0);
+    series.stride *= 2;
+  }
+}
+
+/** Read the initial byte extent with bounded line buffers and online curve sampling. */
+export async function readMetrics(
+  file: string,
+  options: { live?: boolean; signal?: AbortSignal } = {},
+): Promise<Metrics> {
+  options.signal?.throwIfAborted();
+  const out: Metrics = { series: [], summary: {}, invalidLines: 0 };
+  const fh = await open(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!fh) return out;
+  try {
+    const source = await fh.stat();
+    if (!source.isFile()) throw new Error("metrics source must be a regular file");
+    const series = new Map<string, SampledMetric>();
+    let capacity = MAX_POINTS_PER_SERIES;
+    let line = 0;
+    const invalid = (reason: NonNullable<Metrics["invalidSamples"]>[number]["reason"]) => {
+      out.invalidLines++;
+      out.invalidSamples ??= [];
+      const samples = out.invalidSamples;
+      if (samples.length < 5) samples.push({ line, reason });
+      if (reason === "size") out.oversizedLines = (out.oversizedLines ?? 0) + 1;
+    };
+    const parse = (raw: string) => {
+      if (!raw.trim()) return;
       let obj: unknown;
       try {
         obj = JSON.parse(raw);
       } catch {
-        invalid++;
-        continue;
+        invalid("json");
+        return;
       }
       if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
-        invalid++;
-        continue;
+        invalid("object");
+        return;
       }
       const rec = obj as Record<string, unknown>;
       const step = typeof rec.step === "number" ? rec.step : line;
-      for (const [k, v] of Object.entries(rec)) {
-        if (k === "step" || typeof v !== "number" || !Number.isFinite(v)) continue;
-        const s = series.get(k);
-        if (s) s.push([step, v]);
-        else series.set(k, [[step, v]]);
+      if (!Number.isFinite(step)) {
+        invalid("step");
+        return;
+      }
+      for (const [key, value] of Object.entries(rec)) {
+        if (key === "step" || typeof value !== "number") continue;
+        let current = series.get(key);
+        if (
+          !Number.isFinite(value) ||
+          key === "__proto__" ||
+          key.length > MAX_METRIC_KEY_LENGTH ||
+          (!current && series.size === MAX_METRIC_SERIES)
+        ) {
+          out.omittedValues = (out.omittedValues ?? 0) + 1;
+          continue;
+        }
+        const point: MetricPoint = [step, value];
+        if (!current) {
+          current = { points: [], stride: 1, count: 0, last: point, min: value, max: value };
+          series.set(key, current);
+          const nextCapacity = Math.min(
+            MAX_POINTS_PER_SERIES,
+            Math.floor(MAX_TOTAL_METRIC_POINTS / series.size),
+          );
+          if (nextCapacity < capacity) {
+            capacity = nextCapacity;
+            for (const item of series.values()) fitMetric(item, capacity);
+          }
+        }
+        if (current.count % current.stride === 0) current.points.push(point);
+        current.count++;
+        current.last = point;
+        current.min = Math.min(current.min, value);
+        current.max = Math.max(current.max, value);
+        fitMetric(current, capacity);
+      }
+    };
+    const buffer = Buffer.alloc(64 * 1024);
+    let parts: Buffer[] = [];
+    let lineBytes = 0;
+    const append = (part: Buffer) => {
+      lineBytes += part.length;
+      if (lineBytes > MAX_METRIC_LINE_BYTES) parts = [];
+      else if (part.length) parts.push(Buffer.from(part));
+    };
+    const finish = () => {
+      line++;
+      if (lineBytes > MAX_METRIC_LINE_BYTES) invalid("size");
+      else parse(Buffer.concat(parts, lineBytes).toString("utf8"));
+      parts = [];
+      lineBytes = 0;
+    };
+    for (let offset = 0; offset < source.size; ) {
+      options.signal?.throwIfAborted();
+      const { bytesRead } = await fh.read(
+        buffer,
+        0,
+        Math.min(buffer.length, source.size - offset),
+        offset,
+      );
+      options.signal?.throwIfAborted();
+      if (!bytesRead) throw new Error("metrics source shortened during read; retry");
+      offset += bytesRead;
+      let start = 0;
+      while (start < bytesRead) {
+        const newline = buffer.indexOf(10, start);
+        if (newline < 0 || newline >= bytesRead) {
+          append(buffer.subarray(start, bytesRead));
+          break;
+        }
+        append(buffer.subarray(start, newline));
+        finish();
+        start = newline + 1;
       }
     }
+    if (lineBytes) {
+      if (options.live) out.pendingLine = true;
+      else finish();
+    }
+    options.signal?.throwIfAborted();
+    for (const [key, value] of [...series].sort(([a], [b]) => a.localeCompare(b))) {
+      if (value.points.at(-1) !== value.last) value.points.push(value.last);
+      out.series.push({
+        key,
+        points: value.points,
+        ...(value.count > value.points.length
+          ? {
+              totalPoints: value.count,
+              min: value.min,
+              max: value.max,
+            }
+          : {}),
+      });
+      out.summary[key] = value.last[1];
+    }
+    return out;
+  } finally {
+    await fh.close();
   }
-  const out: Metrics = { series: [], summary: {}, invalidLines: invalid };
-  for (const [key, points] of [...series].sort(([a], [b]) => a.localeCompare(b))) {
-    out.series.push({ key, points: downsample(points, MAX_POINTS_PER_SERIES) });
-    const last = points.at(-1);
-    if (last) out.summary[key] = last[1];
-  }
-  return out;
 }
 
 /** Keep every k-th point plus the last one; enough for review charts. */

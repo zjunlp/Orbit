@@ -47,6 +47,73 @@ export function MetricsFeedback({ read }: { read: Async<MetricSnapshot> }) {
           </span>
         </div>
       )}
+      {read.data && <MetricDiagnostics metrics={read.data.metrics} />}
+    </section>
+  );
+}
+
+const metricReadReasons = {
+  json: "invalid JSON",
+  object: "expected a JSON object",
+  step: "step must be finite",
+  size: "line exceeds 1 MiB",
+};
+
+export function MetricDiagnostics({
+  metrics,
+  label,
+}: {
+  metrics: Metrics;
+  label?: React.ReactNode;
+}) {
+  const sampled = metrics.series.filter((s) => s.totalPoints !== undefined).length;
+  if (!metrics.invalidLines && !metrics.omittedValues && !metrics.pendingLine && !sampled)
+    return null;
+  return (
+    <section
+      className="col"
+      aria-label="Metric file diagnostics"
+      style={{ gap: 8, minWidth: 0, overflowWrap: "anywhere" }}
+    >
+      {label && <strong>{label}</strong>}
+      {(metrics.invalidLines > 0 || Boolean(metrics.omittedValues)) && (
+        <div className="callout col" role="alert">
+          {metrics.invalidLines > 0 && (
+            <span>
+              Skipped {metrics.invalidLines} invalid line(s) in metrics.jsonl.
+              {metrics.oversizedLines
+                ? ` ${metrics.oversizedLines} exceed the 1 MiB line limit.`
+                : ""}
+            </span>
+          )}
+          {Boolean(metrics.invalidSamples?.length) && (
+            <ul style={{ margin: 0, paddingLeft: 20 }}>
+              {metrics.invalidSamples?.map((s) => (
+                <li key={s.line}>
+                  Line {s.line}: {metricReadReasons[s.reason]}
+                </li>
+              ))}
+            </ul>
+          )}
+          {Boolean(metrics.omittedValues) && (
+            <span>
+              Omitted {metrics.omittedValues} numeric value(s). Use finite numbers and at most 1,000
+              metric names, each up to 1,024 characters; __proto__ is reserved.
+            </span>
+          )}
+        </div>
+      )}
+      {metrics.pendingLine && (
+        <div className="callout" role="status">
+          Waiting for the last metrics line to finish. End each JSON object with a newline.
+        </div>
+      )}
+      {sampled > 0 && (
+        <div className="muted">
+          Curves sampled for display ({sampled} series). Latest values, extrema and point counts
+          cover all accepted data; narrow spikes may be absent from curves.
+        </div>
+      )}
     </section>
   );
 }

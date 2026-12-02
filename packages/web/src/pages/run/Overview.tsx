@@ -665,8 +665,14 @@ function MetricsSummary({
         {metrics && !series.length && (
           <p className="faint">
             <IconInfo size={13} style={{ verticalAlign: -2 }} />{" "}
-            {read.error ? "No metrics in the last successful read." : "No metrics."} Append JSON
-            lines like <span className="mono">{'{"step": 10, "loss": 0.3}'}</span> to{" "}
+            {read.error
+              ? "No metrics in the last successful read."
+              : metrics.invalidLines || metrics.omittedValues
+                ? "No usable metric values in this read."
+                : metrics.pendingLine
+                  ? "Waiting for a complete metrics line."
+                  : "No metrics."}{" "}
+            Append JSON lines like <span className="mono">{'{"step": 10, "loss": 0.3}'}</span> to{" "}
             <span className="mono">$ORBIT_METRICS</span>.
           </p>
         )}

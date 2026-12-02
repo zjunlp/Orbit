@@ -37,9 +37,13 @@ export function MetricsTab({ read, active }: { read: Async<MetricSnapshot>; acti
           title={
             read.error
               ? "No metrics in the last successful read"
-              : active
-                ? "No metrics yet"
-                : "This run recorded no metrics"
+              : metrics.invalidLines || metrics.omittedValues
+                ? "No usable metric values in this read"
+                : metrics.pendingLine
+                  ? "Waiting for a complete metrics line"
+                  : active
+                    ? "No metrics yet"
+                    : "This run recorded no metrics"
           }
         >
           <p>
@@ -62,15 +66,6 @@ export function MetricsTab({ read, active }: { read: Async<MetricSnapshot>; acti
           <MetricsFeedback read={read} />
         </div>
         {series.length === 0 && <Empty title="No metrics match this filter" />}
-        {metrics.invalidLines > 0 && (
-          <div
-            className="callout"
-            style={{ "--c": "var(--st-cancelled)", marginBottom: 12 } as React.CSSProperties}
-          >
-            {metrics.invalidLines} line(s) in metrics.jsonl were not valid JSON objects and were
-            skipped.
-          </div>
-        )}
         {sections(series.map((s) => s.key)).map(([sec, keys]) => (
           <section key={sec} style={{ marginBottom: 18 }}>
             {sec && <h3 style={{ margin: "0 0 8px", fontSize: 13, fontWeight: 600 }}>{sec}</h3>}
@@ -110,35 +105,41 @@ export function MetricsTab({ read, active }: { read: Async<MetricSnapshot>; acti
           </section>
         ))}
         {series.length > 0 && (
-          <section className="card" style={{ marginTop: 8 }}>
+          <section className="card" style={{ marginTop: 8, minWidth: 0 }}>
             <div className="card-h">Summary</div>
-            <table className="table compact">
-              <thead>
-                <tr>
-                  <th>Metric</th>
-                  <th className="r">Last</th>
-                  <th className="r">Min</th>
-                  <th className="r">Max</th>
-                  <th className="r">Points</th>
-                  <th className="r">Last step</th>
-                </tr>
-              </thead>
-              <tbody>
-                {series.map((s) => {
-                  const st = statsByKey.get(s.key);
-                  return (
-                    <tr key={s.key}>
-                      <td className="mono">{s.key}</td>
-                      <td className="r mono">{num(metrics.summary[s.key])}</td>
-                      <td className="r mono muted">{num(st?.min)}</td>
-                      <td className="r mono muted">{num(st?.max)}</td>
-                      <td className="r mono faint">{s.points.length}</td>
-                      <td className="r mono faint">{num(s.points[s.points.length - 1]?.[0])}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard access to the horizontal metric table. */}
+            <section aria-label="Metric statistics" tabIndex={0} style={{ overflowX: "auto" }}>
+              <table className="table compact">
+                <thead>
+                  <tr>
+                    <th>Metric</th>
+                    <th className="r">Last</th>
+                    <th className="r">Min</th>
+                    <th className="r">Max</th>
+                    <th className="r">Points</th>
+                    <th className="r">Last step</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {series.map((s) => {
+                    const st = statsByKey.get(s.key);
+                    return (
+                      <tr key={s.key}>
+                        <td className="mono">{s.key}</td>
+                        <td className="r mono">{num(metrics.summary[s.key])}</td>
+                        <td className="r mono muted">{num(s.min ?? st?.min)}</td>
+                        <td className="r mono muted">{num(s.max ?? st?.max)}</td>
+                        <td className="r mono faint">
+                          {s.totalPoints ?? s.points.length}
+                          {s.totalPoints !== undefined && <div>{s.points.length} plotted</div>}
+                        </td>
+                        <td className="r mono faint">{num(s.points[s.points.length - 1]?.[0])}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </section>
           </section>
         )}
       </div>

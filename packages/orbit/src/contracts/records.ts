@@ -31,14 +31,31 @@ export type LogChunk = z.infer<typeof LogChunk>;
 
 export const MetricSeries = z.object({
   key: z.string(),
-  /** [step, value] pairs; step falls back to the line number when missing. */
+  /** [step, value] pairs; absent/non-numeric step falls back to the physical line number. */
   points: z.array(z.tuple([z.number(), z.number()])),
+  /** Present for sampled curves; statistics cover all accepted points. */
+  totalPoints: z.number().int().nonnegative().optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
 });
 export const Metrics = z.object({
   series: z.array(MetricSeries),
-  /** Last value of every numeric key, for tables. */
+  /** Last accepted finite value of each retained key, for tables. */
   summary: z.record(z.string(), z.number()),
-  invalidLines: z.number().int(),
+  invalidLines: z.number().int().nonnegative(),
+  invalidSamples: z
+    .array(
+      z.object({
+        line: z.number().int().positive(),
+        reason: z.enum(["json", "object", "step", "size"]),
+      }),
+    )
+    .max(5)
+    .optional(),
+  /** A collecting source's last line has no terminating newline yet. */
+  pendingLine: z.boolean().optional(),
+  oversizedLines: z.number().int().nonnegative().optional(),
+  omittedValues: z.number().int().nonnegative().optional(),
 });
 export type Metrics = z.infer<typeof Metrics>;
 

@@ -126,6 +126,53 @@ describe("daemon", () => {
     },
   );
 
+  it.each([
+    { state: "running", cleanup: "done", recordSync: undefined, live: true },
+    { state: "succeeded", cleanup: "pending", recordSync: undefined, live: true },
+    { state: "succeeded", cleanup: "done", recordSync: "pending", live: true },
+    { state: "succeeded", cleanup: "done", recordSync: "complete", live: false },
+  ] as const)(
+    "reads metric tails according to collection state: %j",
+    async ({ live, ...state }) => {
+      const client = await tryConnect(paths);
+      if (!client) throw new Error("fixture daemon not reachable");
+      const original = daemon.runs.get.bind(daemon.runs);
+      // Explicit Run-state fixture; HTTP, typed client and metric-file reads remain real.
+      const get = vi.spyOn(daemon.runs, "get").mockImplementation((id) => {
+        const run = original(id);
+        return run && id === "fixture" ? { ...run, ...state } : run;
+      });
+      try {
+        writeFileSync(daemon.runs.dirs("fixture").metrics, '{"loss":1}\ninvalid\n{"loss":0.5}');
+        const result = await client.metrics("fixture");
+        expect(result).toMatchObject({
+          invalidLines: 1,
+          invalidSamples: [{ line: 2, reason: "json" }],
+          summary: { loss: live ? 1 : 0.5 },
+        });
+        expect(result.pendingLine).toBe(live ? true : undefined);
+      } finally {
+        get.mockRestore();
+      }
+    },
+  );
+
+  it("decodes metric sampling statistics and honors typed-client cancellation", async () => {
+    const client = await tryConnect(paths);
+    if (!client) throw new Error("fixture daemon not reachable");
+    writeFileSync(
+      daemon.runs.dirs("fixture").metrics,
+      Array.from({ length: 5100 }, (_, step) => JSON.stringify({ step, loss: step })).join("\n"),
+    );
+    const result = await client.metrics("fixture");
+    expect(result.series[0]).toMatchObject({ totalPoints: 5100, min: 0, max: 5099 });
+    expect(result.series[0]?.points.length).toBeLessThanOrEqual(5000);
+    expect(result.summary.loss).toBe(5099);
+    await expect(
+      client.metrics("fixture", AbortSignal.abort(new Error("fixture cancellation"))),
+    ).rejects.toThrow("fixture cancellation");
+  });
+
   it("reads the log tail from a negative offset", async () => {
     writeFileSync(daemon.runs.dirs("fixture").log, "first\nsecond\nthird\n");
     const get = async (offset: string) => {

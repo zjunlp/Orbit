@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-bounded-metric-reading.md) Bound metric parsing and sampling, expose file diagnostics and fix mobile metric charts
+
 - [20261202](20261202-metric-read-recovery.md) Retain metrics through refresh failures, reconnects and remote record collection
 
 - [20261202](20261202-live-run-read-reliability.md) Keep live Run state authoritative across delayed detail reads, comparisons and cancellation replies

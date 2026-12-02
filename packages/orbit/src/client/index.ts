@@ -160,7 +160,7 @@ export class OrbitClient {
   private async call<T extends z.ZodType>(
     schema: T,
     path: string,
-    init: { method?: string; body?: unknown; timeoutMs?: number } = {},
+    init: { method?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<z.infer<T>> {
     const res = await fetch(`${this.info.url}${API_PREFIX}${path}`, {
       method: init.method ?? "GET",
@@ -169,7 +169,9 @@ export class OrbitClient {
         ...(init.body === undefined ? {} : { "content-type": "application/json" }),
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      signal: AbortSignal.timeout(init.timeoutMs ?? 60_000),
+      signal: init.signal
+        ? AbortSignal.any([init.signal, AbortSignal.timeout(init.timeoutMs ?? 60_000)])
+        : AbortSignal.timeout(init.timeoutMs ?? 60_000),
     });
     const body: unknown = await res.json().catch(() => ({}));
     if (!res.ok)
@@ -300,7 +302,8 @@ export class OrbitClient {
       LogChunk,
       `/runs/${enc(id)}/logs?offset=${offset}&limit=${limit}${revision ? `&revision=${enc(revision)}` : ""}`,
     );
-  metrics = (id: string) => this.call(Metrics, `/runs/${enc(id)}/metrics`);
+  metrics = (id: string, signal?: AbortSignal) =>
+    this.call(Metrics, `/runs/${enc(id)}/metrics`, { signal });
   artifacts = (id: string, path?: string) =>
     this.call(Artifacts, `/runs/${enc(id)}/artifacts${path ? `?path=${enc(path)}` : ""}`);
   diff = (id: string) => this.call(CodeDiff, `/runs/${enc(id)}/diff`);

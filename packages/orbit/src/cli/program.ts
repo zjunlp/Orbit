@@ -41,6 +41,7 @@ import {
   formatLedger,
   formatRun,
   formatRuns,
+  metricsReadInfo,
 } from "./format.ts";
 import { registerPlugin } from "./plugin.ts";
 import { registerTrajectory } from "./trajectory.ts";
@@ -337,7 +338,9 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .action(async (id: string, o: { json?: boolean }) => {
       const c = await client();
       const [run, metrics] = await Promise.all([c.get(id), c.metrics(id)]);
-      print(o.json, { run, metrics: metrics.summary }, () => formatRun(run, metrics.summary));
+      print(o.json, { run, metrics: metrics.summary, metricsRead: metricsReadInfo(metrics) }, () =>
+        formatRun(run, metrics.summary, metrics),
+      );
     });
 
   program

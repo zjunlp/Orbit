@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Run } from "@zjunlp/orbit/contracts";
+import type { Metrics, Run } from "@zjunlp/orbit/contracts";
 import { chromium, type Page } from "playwright-core";
 import { createServer } from "vite";
 import { conversationRun } from "../fixtures/conversation.ts";
@@ -48,6 +48,7 @@ async function check(
     failures: Map<string, number>;
     reads: Map<string, number>;
     metricValues: Map<string, number | null>;
+    metricDetails: Map<string, Partial<Metrics>>;
     metricFailures: Set<string>;
     metricReads: Map<string, number>;
     hold: (path: string) => { observed: Promise<void>; release: () => void };
@@ -92,6 +93,7 @@ async function check(
   const failures = new Map<string, number>();
   const reads = new Map<string, number>();
   const metricValues = new Map<string, number | null>();
+  const metricDetails = new Map<string, Partial<Metrics>>();
   const metricFailures = new Set<string>();
   const metricReads = new Map<string, number>();
   const errors: string[] = [];
@@ -168,6 +170,7 @@ async function check(
                     ],
               summary: value === null ? {} : { "train/loss": value },
               invalidLines: 0,
+              ...metricDetails.get(id),
             };
       const gate = gates.get(path);
       if (gate) {
@@ -189,6 +192,7 @@ async function check(
       failures,
       reads,
       metricValues,
+      metricDetails,
       metricFailures,
       metricReads,
       hold,
@@ -213,6 +217,182 @@ async function check(
 }
 
 try {
+  await check("invalid-file-diagnostics", async ({ page, list, metricValues, metricDetails }) => {
+    const run = conversationRun("metric-invalid-file");
+    list.push(run);
+    metricDetails.set(run.id, {
+      invalidLines: 3,
+      oversizedLines: 1,
+      omittedValues: 2,
+      invalidSamples: [
+        { line: 1, reason: "json" },
+        { line: 2, reason: "step" },
+        { line: 3, reason: "size" },
+      ],
+    });
+    await page.goto(`${origin}/runs/${run.id}`);
+    const diagnostic = page.getByRole("region", { name: "Metric file diagnostics", exact: true });
+    await diagnostic.getByText("Line 1: invalid JSON", { exact: true }).waitFor();
+    await page.getByText(/No usable metric values in this read/).waitFor();
+    assert.equal(await page.getByText(/No metrics\. Append/).count(), 0);
+    await page.getByRole("link", { name: /^Metrics/ }).click();
+    await page
+      .getByRole("heading", { name: "No usable metric values in this read", exact: true })
+      .waitFor();
+    for (const width of [320, 390, 1024]) {
+      for (const theme of ["light", "dark"]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate((value) => {
+          document.documentElement.dataset.theme = value;
+        }, theme);
+        await diagnostic.scrollIntoViewIfNeeded();
+        assert(await diagnostic.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        const box = await diagnostic.boundingBox();
+        assert(box && box.x >= 0 && box.x + box.width <= width + 1);
+        await diagnostic.screenshot({
+          path: join(output, `metric-diagnostics-${width}-${theme}.png`),
+        });
+      }
+    }
+    metricDetails.delete(run.id);
+    metricValues.set(run.id, 0.25);
+    await page.getByRole("button", { name: "Refresh metrics", exact: true }).click();
+    await page.getByRole("cell", { name: "0.25", exact: true }).first().waitFor();
+    assert.equal(await diagnostic.count(), 0);
+  });
+  await check("pending-file-tail", async ({ page, list, metricValues, metricDetails }) => {
+    const run = running("metric-pending-line");
+    list.push(run);
+    metricDetails.set(run.id, { pendingLine: true });
+    await page.goto(`${origin}/runs/${run.id}?tab=metrics`);
+    await page
+      .getByRole("heading", { name: "Waiting for a complete metrics line", exact: true })
+      .waitFor();
+    await page.getByText(/Waiting for the last metrics line to finish/).waitFor();
+    assert.equal(await page.getByText("No metrics yet", { exact: true }).count(), 0);
+    metricDetails.delete(run.id);
+    metricValues.set(run.id, 0.125);
+    await page.getByRole("button", { name: "Refresh metrics", exact: true }).click();
+    await page.getByRole("cell", { name: "0.125", exact: true }).first().waitFor();
+    assert.equal(
+      await page.getByRole("region", { name: "Metric file diagnostics", exact: true }).count(),
+      0,
+    );
+  });
+  await check("sampled-full-statistics", async ({ page, list, metricDetails }) => {
+    const run = conversationRun("metric-sampled");
+    list.push(run);
+    const key = `train/${"a-long-metric-name-".repeat(8)}`;
+    metricDetails.set(run.id, {
+      series: [
+        {
+          key,
+          points: [
+            [1, 1],
+            [12000, 0.25],
+          ],
+          totalPoints: 12000,
+          min: -9876,
+          max: 9876,
+        },
+      ],
+      summary: { [key]: 0.25 },
+    });
+    await page.goto(`${origin}/runs/${run.id}?tab=metrics`);
+    await page.getByText(/Curves sampled for display/).waitFor();
+    const table = page.getByRole("region", { name: "Metric statistics", exact: true });
+    await table.getByRole("cell", { name: "-9,876", exact: true }).waitFor();
+    await table.getByRole("cell", { name: "9,876", exact: true }).waitFor();
+    await table.getByText("2 plotted", { exact: true }).waitFor();
+    assert(await table.getByRole("cell", { name: /12000.*2 plotted/ }).isVisible());
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const chart = page.locator(".chart-card").first();
+      await chart.scrollIntoViewIfNeeded();
+      const chartBox = await chart.boundingBox();
+      assert(
+        chartBox && chartBox.x >= 0 && chartBox.x + chartBox.width <= width + 1,
+        "Metric charts must stay inside the mobile viewport",
+      );
+      assert(
+        await chart.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        "Long metric names must wrap within their cards",
+      );
+      await chart.screenshot({ path: join(output, `sampled-chart-${width}.png`) });
+      await table.scrollIntoViewIfNeeded();
+      const box = await table.boundingBox();
+      assert(
+        box && box.x >= 0 && box.x + box.width <= width + 1,
+        "Statistics must stay inside the mobile viewport",
+      );
+      await table.focus();
+      await table.press("ArrowRight");
+      await page.waitForTimeout(150);
+      assert(
+        await table.evaluate((el) => el.scrollLeft > 0),
+        "Statistics must scroll with the keyboard",
+      );
+      await page.screenshot({
+        path: join(output, `sampled-statistics-${width}.png`),
+        fullPage: true,
+      });
+    }
+  });
+  await check(
+    "comparison-file-diagnostics",
+    async ({ page, list, metricValues, metricDetails }) => {
+      const first = conversationRun("metric-invalid-comparison");
+      const second = conversationRun("metric-pending-comparison");
+      list.push(first, second);
+      metricDetails.set(first.id, {
+        invalidLines: 1,
+        invalidSamples: [{ line: 5, reason: "object" }],
+      });
+      metricDetails.set(second.id, { pendingLine: true });
+      await page.goto(`${origin}/compare?ids=${first.id},${second.id}`);
+      const status = page.getByRole("region", { name: "Comparison metrics", exact: true });
+      const diagnostic = status.getByRole("region", {
+        name: "Metric file diagnostics",
+        exact: true,
+      });
+      await diagnostic
+        .filter({ hasText: first.id })
+        .getByText("Line 5: expected a JSON object", { exact: true })
+        .waitFor();
+      await diagnostic
+        .filter({ hasText: second.id })
+        .getByText(/Waiting for the last metrics line/)
+        .waitFor();
+      await page
+        .getByRole("heading", { name: "No usable metric values in these reads", exact: true })
+        .waitFor();
+      assert.equal(
+        await page
+          .getByRole("heading", { name: "These runs recorded no metrics", exact: true })
+          .count(),
+        0,
+      );
+      metricDetails.delete(first.id);
+      metricDetails.delete(second.id);
+      metricValues.set(first.id, 0.5);
+      metricValues.set(second.id, 0.25);
+      await status.getByRole("button", { name: "Refresh metrics", exact: true }).click();
+      await page.getByRole("cell", { name: "0.25", exact: false }).first().waitFor();
+      assert.equal(await diagnostic.count(), 0);
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        const chart = page.locator(".chart-card").first();
+        await chart.scrollIntoViewIfNeeded();
+        const box = await chart.boundingBox();
+        assert(
+          box && box.x >= 0 && box.x + box.width <= width + 1,
+          "Comparison charts must fit the mobile viewport",
+        );
+        assert(await chart.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        await chart.screenshot({ path: join(output, `comparison-chart-${width}.png`) });
+      }
+    },
+  );
   await check("compare-stale", async ({ page, list, metricValues, metricFailures }) => {
     const first = running("metric-first");
     const second = running("metric-second");

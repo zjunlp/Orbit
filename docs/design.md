@@ -333,6 +333,19 @@ network?, collect }`，在 `command` 结束（或到时被停）后于**同一�
 | `$ORBIT_METRICS` = `/orbit/metrics.jsonl` | 每行一个 JSON：`{"step": 10, "loss": 0.3}`，Web 画曲线 |
 | `$ORBIT_RUN_ID` | 当前 Run ID |
 
+**Run 指标读取**（`records.readMetrics`）：只读打开常规文件，不跟随符号链接；每次读取开始时的文件长度，
+按 64 KiB 块扫描并支持取消，不追赶持续追加的文件；只有 ENOENT 作为尚无指标，其余读取错误显式返回。
+单行至多 1 MiB，超长行丢弃到下个换行后继续。最多保留 1,000 个指标名（每个 1,024 个 UTF-16 code units，
+`__proto__` 保留），非有限数值与超限的新键计入 `omittedValues`；已保留的键仍继续更新。
+数值 step 必须有限，缺失/非数字 step 使用物理行号（含空行）；坏 JSON、非对象、非有限 step 与超长行计入
+`invalidLines`，至多五条 `invalidSamples` 只给行号/原因，不复制原始文本。`oversizedLines` 单独说明超长行数。
+执行、cleanup 或远端 recordSync 仍 pending 时，未换行尾部暂缓并返回 `pendingLine`；收集结束后接受无换行的
+完整末行。按点序号做倍增步长的在线采样，每序列最多 5,000 点，全部序列合计最多 100,000 点，保留首末点；
+采样序列附可选 `totalPoints/min/max`，最后值、极值与计数由全部接受的点计算，曲线可能省去窄峰。
+这些上限限制解析缓冲和保留的数据点，不是进程 RSS 上限；仍每次扫描初始文件范围，不建立持久指标缓存。
+HTTP 与 typed client 保留旧 `series/summary/invalidLines`，诊断字段均为可选；`orbit show --json` 保持原 `metrics`
+摘要并增加紧凑的 `metricsRead` 诊断/采样信息，不复制曲线。读取失败不会冒充成功空结果。
+
 **运行前检查**：`RunService.preflight` 是提交校验的唯一实现：`submit` 遇到第一个失败项即拒绝；`POST runs/check`
 （`orbit run|sweep --check`）不建 Run，返回完整清单（`DoctorReport` 形状）：spec、project、镜像是否已在本机、每个
 挂载（宿主路径 / 数据集在哪些节点、注册路径是否还在）、输出目录（数据盘剩余空间、可写）、placement（现在能在哪个
@@ -520,7 +533,9 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   Metrics（uPlot，平滑、同步十字线）、Artifacts、Code（相对快照 commit 的 diff）、
   Trajectory（ATIF 逐步复盘，另保留提交者会话）、Events。
   概览与 Metrics 区分读取失败、尚未加载和成功的空结果；失败时保留上次成功的数值/曲线，显示接收时间、过期说明及原地重试。
-  概览指标表在窄屏中局部滚动，支持键盘；刷新保留筛选与图表选项，不把筛选无匹配解释成没有记录指标。
+  概览及完整指标表在窄屏中局部滚动，支持键盘；详情和对比图表适配可用宽度，长指标名换行。
+  三个指标视图均显示坏行/超限/待换行尾部诊断及采样说明，即使没有可用数值也不隐藏；完整指标表使用采样元数据展示真实极值和总点数。
+  刷新保留筛选与图表选项，不把筛选无匹配解释成没有记录指标。
 - **Compare**：`?ids=` / `?group=`，按 seed 聚合 mean ± std、相对基线的变化、曲线叠加、配置差异。
   显式 ID 去重后最多选择 40 个，缺失 Run 最多 6 个并发补读；显示已加载覆盖率、未找到/读取失败原因并可重试缺失项，保留已有对比。
   Run 详情页的初次读取失败与未找到也可原地重试；加载中不重复提交。

@@ -184,7 +184,12 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
 
   api.get("/runs/:id/metrics", async (c) => {
     const run = must(runs.get(c.req.param("id")));
-    return c.json(await readMetrics(runs.dirs(run.id).metrics));
+    return c.json(
+      await readMetrics(runs.dirs(run.id).metrics, {
+        live: !isTerminal(run.state) || run.cleanup === "pending" || run.recordSync === "pending",
+        signal: c.req.raw.signal,
+      }),
+    );
   });
 
   // Outputs of a run on another node stay there and are read through it on demand.

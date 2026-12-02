@@ -166,7 +166,14 @@ async function startLockedDaemon(
     store: notifyStore,
     groupRuns: (group) => store.listRuns({ group, limit: 10_000 }),
     logTail: (id) => runs.redactor().apply(tail(runs.dirs(id).log, 15)),
-    metrics: (id) => readMetrics(runs.dirs(id).metrics),
+    metrics: (id) => {
+      const run = runs.get(id);
+      return readMetrics(runs.dirs(id).metrics, {
+        live:
+          run !== null &&
+          (!isTerminal(run.state) || run.cleanup === "pending" || run.recordSync === "pending"),
+      });
+    },
     log: (msg) => console.error(`orbit ${msg}`),
     webUrl: () => webUrl,
   });

@@ -1429,11 +1429,17 @@ mark.cur {
 /* ---- metrics ---- */
 .charts {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
   gap: 12px;
+  min-width: 0;
+}
+.chart-card {
+  min-width: 0;
 }
 .chart-card .card-h {
   padding: 8px 12px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 .chart-card .plot {
   padding: 6px 4px 4px;

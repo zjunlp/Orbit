@@ -1,7 +1,12 @@
 import { useMemo, useState } from "react";
 import { Chart, type ChartSeries, PALETTE } from "../components/Chart.tsx";
 import { IconCompare, IconLayers, IconStar } from "../components/icons.tsx";
-import { keyMatcher, MetricControls, type MetricView } from "../components/MetricControls.tsx";
+import {
+  keyMatcher,
+  MetricControls,
+  MetricDiagnostics,
+  type MetricView,
+} from "../components/MetricControls.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { Empty, Link, Loading, StateBadge, StateIcon } from "../components/ui.tsx";
 import { api, HttpError, type Metrics, type Run } from "../lib/api.ts";
@@ -337,6 +342,20 @@ export function Compare() {
                   </ul>
                 </div>
               )}
+              {runs.map((run) => {
+                const value = metrics[run.id];
+                return value ? (
+                  <MetricDiagnostics
+                    key={run.id}
+                    metrics={value}
+                    label={
+                      <Link href={runPath(run.id)}>
+                        {runTitle(run)} · {run.id}
+                      </Link>
+                    }
+                  />
+                ) : null;
+              })}
             </section>
           )}
           {runs.length === 0 ? (
@@ -490,9 +509,15 @@ export function Compare() {
                     title={
                       runs.some((r) => metrics[r.id]?.series.length)
                         ? "No metrics match this filter"
-                        : collecting
-                          ? "No metrics yet"
-                          : "These runs recorded no metrics"
+                        : runs.some(
+                              (r) => metrics[r.id]?.invalidLines || metrics[r.id]?.omittedValues,
+                            )
+                          ? "No usable metric values in these reads"
+                          : runs.some((r) => metrics[r.id]?.pendingLine)
+                            ? "Waiting for complete metrics lines"
+                            : collecting
+                              ? "No metrics yet"
+                              : "These runs recorded no metrics"
                     }
                   />
                 )}

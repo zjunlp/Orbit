@@ -6,6 +6,7 @@ import {
   isTerminal,
   type Lease,
   type Ledger,
+  type Metrics,
   type NodeResources,
   type Run,
   type RunTokens,
@@ -65,7 +66,7 @@ export function formatRuns(runs: Run[]): string {
   return table(rows);
 }
 
-export function formatRun(r: Run, summary?: Record<string, number>): string {
+export function formatRun(r: Run, summary?: Record<string, number>, metrics?: Metrics): string {
   const lines = [
     `${r.id}  ${r.state}${r.reason ? ` (${r.reason})` : ""}`,
     `  name     ${r.spec.name ?? `${runDisplayName(r.spec)} (from the command)`}   group ${r.spec.group ?? "-"}   folder ${r.folder || "-"}`,
@@ -139,8 +140,51 @@ export function formatRun(r: Run, summary?: Record<string, number>): string {
         .join("  ")}`,
     );
   }
+  if (metrics) {
+    if (metrics.invalidLines)
+      lines.push(
+        `  warning  metrics: skipped ${metrics.invalidLines} invalid line(s)${metrics.oversizedLines ? ` (${metrics.oversizedLines} exceed 1 MiB)` : ""}`,
+      );
+    for (const sample of metrics.invalidSamples ?? [])
+      lines.push(`           line ${sample.line}: ${metricReadReasons[sample.reason]}`);
+    if (metrics.omittedValues)
+      lines.push(
+        `  warning  metrics: omitted ${metrics.omittedValues} numeric value(s); non-finite values or unsupported keys/series limits`,
+      );
+    if (metrics.pendingLine)
+      lines.push(
+        "  metrics  waiting for the last line to finish; append a newline to $ORBIT_METRICS",
+      );
+    for (const s of metricsReadInfo(metrics).sampledSeries)
+      lines.push(
+        `  sampled  ${s.key}: ${s.shown}/${s.total} points; min ${fmtNum(s.min ?? NaN)}, max ${fmtNum(s.max ?? NaN)}; latest value retained`,
+      );
+  }
   if (r.note) lines.push(`  note     ${r.note.split("\n").join("\n           ")}`);
   return lines.join("\n");
+}
+
+const metricReadReasons = {
+  json: "invalid JSON",
+  object: "expected a JSON object",
+  step: "step must be finite",
+  size: "line exceeds 1 MiB",
+};
+
+export function metricsReadInfo(metrics: Metrics) {
+  const { series, summary: _summary, ...diagnostics } = metrics;
+  return {
+    ...diagnostics,
+    sampledSeries: series
+      .filter((s) => s.totalPoints !== undefined)
+      .map((s) => ({
+        key: s.key,
+        shown: s.points.length,
+        total: s.totalPoints,
+        min: s.min,
+        max: s.max,
+      })),
+  };
 }
 
 export function fmtNum(v: number): string {

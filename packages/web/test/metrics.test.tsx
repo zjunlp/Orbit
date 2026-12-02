@@ -79,3 +79,67 @@ it.each([false, true])(
     expect(html).not.toContain("Could not load metrics");
   },
 );
+
+it("shows malformed-file diagnostics even when every line was rejected", () => {
+  const data: MetricSnapshot = {
+    ...snapshot,
+    metrics: {
+      series: [],
+      summary: {},
+      invalidLines: 2,
+      oversizedLines: 1,
+      invalidSamples: [
+        { line: 1, reason: "json" },
+        { line: 4, reason: "size" },
+      ],
+      omittedValues: 3,
+    },
+  };
+  const html = renderToStaticMarkup(<MetricsTab read={read({ data })} active={false} />);
+  expect(html).toContain("Skipped 2 invalid line(s)");
+  expect(html).toContain("Line 1: invalid JSON");
+  expect(html).toContain("Line 4: line exceeds 1 MiB");
+  expect(html).toContain("Omitted 3 numeric value(s)");
+  expect(html).toContain("No usable metric values in this read");
+  expect(html).not.toContain("recorded no metrics");
+});
+
+it("explains a pending line without reporting an empty experiment or a parse failure", () => {
+  const data: MetricSnapshot = {
+    ...snapshot,
+    metrics: { series: [], summary: {}, invalidLines: 0, pendingLine: true },
+  };
+  const html = renderToStaticMarkup(<MetricsTab read={read({ data })} active={true} />);
+  expect(html).toContain("Waiting for the last metrics line to finish");
+  expect(html).toContain("Waiting for a complete metrics line");
+  expect(html).not.toContain('role="alert"');
+  expect(html).not.toContain("No metrics yet");
+});
+
+it("uses full-data extrema and counts when curves have been sampled", () => {
+  const data: MetricSnapshot = {
+    ...snapshot,
+    metrics: {
+      ...snapshot.metrics,
+      series: [
+        {
+          key: "train/loss",
+          points: [
+            [1, 0.5],
+            [2, 0.25],
+          ],
+          totalPoints: 12000,
+          min: -9876,
+          max: 9876,
+        },
+      ],
+    },
+  };
+  const html = renderToStaticMarkup(<MetricsTab read={read({ data })} active={false} />);
+  expect(html).toContain("Curves sampled for display");
+  expect(html).toContain("-9,876");
+  expect(html).toContain(">9,876<");
+  expect(html).toContain("12000");
+  expect(html).toContain("2 plotted");
+  expect(html).toContain('aria-label="Metric statistics"');
+});
