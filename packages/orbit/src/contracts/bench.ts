@@ -392,8 +392,11 @@ export const JobCalibration = z
   });
 export type JobCalibration = z.infer<typeof JobCalibration>;
 
+export const BenchSubmissionRequestId = z.uuid().transform((value) => value.toLowerCase());
+
 /** `POST /bench/calibrations`: sample tasks (or take the given ones) and calibrate them. */
 const BenchmarkCalibrationRequest = z.strictObject({
+  requestId: BenchSubmissionRequestId.optional(),
   benchmark: ProfileName,
   tasks: z.array(z.string()).default([]),
   sample: z.number().int().min(1).max(100).default(3),
@@ -406,6 +409,7 @@ const BenchmarkCalibrationRequest = z.strictObject({
 export const CalibrationRequest = z.union([
   BenchmarkCalibrationRequest,
   z.strictObject({
+    requestId: BenchSubmissionRequestId.optional(),
     benchmark: ProfileName,
     policyRef: ProfileName,
     samplePlan: SamplePlan.refine((p) => p.items.length >= 2 && p.items.length <= 5, {
@@ -416,6 +420,7 @@ export const CalibrationRequest = z.union([
     timeoutMin: z.number().positive().optional(),
   }),
 ]);
+export type CalibrationRequest = z.infer<typeof CalibrationRequest>;
 export type CalibrationRequestInput = z.input<typeof CalibrationRequest>;
 
 export const CheckResult = z.enum(["passed", "failed", "not_run"]);
@@ -508,7 +513,6 @@ export const BenchJobSpec = z
   );
 export type BenchJobSpec = z.infer<typeof BenchJobSpec>;
 export type BenchJobSpecInput = z.input<typeof BenchJobSpec>;
-export const BenchSubmissionRequestId = z.uuid().transform((value) => value.toLowerCase());
 export const BenchSubmissionIdentity = z.strictObject({
   requestId: BenchSubmissionRequestId,
   payloadDigest: ContentDigest,
@@ -1043,8 +1047,22 @@ export const BenchJobDetail = z.object({
 });
 export type BenchJobDetail = z.infer<typeof BenchJobDetail>;
 
+export const BenchJobCursor = z.object({
+  createdAt: z.string().min(1).max(128),
+  id: z.string().min(1).max(256),
+});
+export type BenchJobCursor = z.infer<typeof BenchJobCursor>;
+export const BenchJobFilter = z.object({
+  limit: z.number().int().min(0).max(1000).optional(),
+  before: BenchJobCursor.optional(),
+  search: z.string().max(500).optional(),
+  state: z.enum(["running", "verifying", "done", "cancelled"]).optional(),
+});
+export type BenchJobFilter = z.infer<typeof BenchJobFilter>;
 export const BenchJobList = z.object({
   jobs: z.array(BenchJob.extend({ summary: z.array(MethodSummary) })),
+  /** Older matching jobs; absent only in older daemon responses. */
+  next: BenchJobCursor.nullable().optional(),
 });
 export type BenchJobList = z.infer<typeof BenchJobList>;
 
@@ -1077,6 +1095,7 @@ export const CatalogEntry = z.object({
   /** The adapter's task listing (cached by the daemon); null until the first listing finished. */
   listing: z
     .object({
+      /** Time the retained task list succeeded; failed rechecks do not advance it. */
       at: z.string(),
       capabilities: BenchCapabilities.nullable(),
       metrics: z.array(MetricSpec),
@@ -1095,7 +1114,7 @@ export const CatalogEntry = z.object({
       oracleTasks: z.number().int().nullable(),
     })
     .nullable(),
-  /** The listing's capabilities, else those of the newest job (so a row has them early). */
+  /** The listing's capabilities, else the newest job with matching registered settings. */
   capabilities: BenchCapabilities.nullable(),
   /**
    * What benchmark this registration is: its labels, else the adapter's declaration, else derived
@@ -1118,12 +1137,21 @@ export const CatalogEntry = z.object({
   listingError: z.string().nullable(),
   /** A listing is being refreshed now. */
   refreshing: z.boolean(),
-  /** Calibration jobs, newest first (at most five). */
+  /** Calibration jobs with matching registered settings, newest first (at most five). */
   calibrations: z.array(CalibrationReport),
   /** Model-path checks are separate from benchmark calibration. */
   policyChecks: z.array(CalibrationReport).optional(),
-  /** Jobs of this benchmark (all methods). */
+  /** All retained jobs under this registration name, including other/unknown settings. */
   jobs: z.number().int(),
+  /** Registration settings only, not in-place file contents; absent in older daemon replies. */
+  setupEvidence: z
+    .object({
+      matchingJobs: z.number().int().nonnegative(),
+      otherJobs: z.number().int().nonnegative(),
+      unknownJobs: z.number().int().nonnegative(),
+    })
+    .optional(),
+  /** Evaluated methods with matching registered settings. */
   methods: z.array(CatalogMethod),
 });
 export type CatalogEntry = z.infer<typeof CatalogEntry>;
@@ -1162,6 +1190,8 @@ export type BenchTaskList = z.infer<typeof BenchTaskList>;
 
 /** Methods from several jobs side by side; columns are `<job>/<method>`. */
 export const BenchCompare = z.object({
+  /** Saved job metadata; absent on older daemons. */
+  jobs: z.array(BenchJob).optional(),
   columns: z.array(
     z.object({
       key: z.string(),
@@ -1206,14 +1236,21 @@ export type BenchCompare = z.infer<typeof BenchCompare>;
 /** Measured solve use per task over one or more jobs, with a suggested resources entry. */
 export const BenchUsageRow = z.object({
   task: z.string(),
-  /** Solve runs with usage samples. */
+  /** Solve runs with at least one measured resource; old servers counted usage objects. */
   runs: z.number().int(),
+  /** All included finished solve attempts, including missing resource measurements. */
+  totalRuns: z.number().int().nonnegative().optional(),
+  memoryMeasuredRuns: z.number().int().nonnegative().optional(),
+  cpuMeasuredRuns: z.number().int().nonnegative().optional(),
+  /** Main-container request of the most recently created finished solve Run; Run ID breaks ties. */
   requested: ResourceOverride,
+  /** Whole-Run peak, including services; no per-container coverage is implied. */
   peakMemGB: z.number().nullable(),
   peakGpuMemGB: z.number().nullable(),
   peakGpuMemPerCardGB: z.number().nonnegative().nullable().optional(),
   /** Runs with per-card evidence, including unambiguous historical single-card runs. */
   gpuMeasuredRuns: z.number().int().nonnegative().optional(),
+  /** Whole-Run CPU peak, including services. */
   peakCpus: z.number().nullable(),
   meanCpus: z.number().nullable(),
   /** Longest solve run, in minutes. */
@@ -1246,6 +1283,8 @@ export function isCliMethod(m: { agent: string }): boolean {
 
 export const BenchRegistrationCheck = z.object({
   definition: BenchmarkInput,
+  /** Validated file overrides, not final Run requests; null without a file, absent on old daemons. */
+  resourceFile: BenchResources.nullable().optional(),
   coverage: BenchCoverage,
   metrics: z.array(MetricSpec),
   capabilities: BenchCapabilities.optional(),

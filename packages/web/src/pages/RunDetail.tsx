@@ -4,7 +4,6 @@ import {
   IconBox,
   IconChip,
   IconClock,
-  IconCopy,
   IconFolder,
   IconGit,
   IconLayers,
@@ -13,7 +12,6 @@ import { TopBar } from "../components/TopBar.tsx";
 import {
   ConfirmDialog,
   CopyButton,
-  copy,
   Empty,
   Kbd,
   Link,
@@ -26,7 +24,6 @@ import {
 import { api, HttpError, type Run } from "../lib/api.ts";
 import {
   bytes,
-  cliCommand,
   duration,
   harnessLabel,
   isActive,
@@ -42,6 +39,7 @@ import { useAsync } from "../lib/use.ts";
 import { ArtifactsTab } from "./run/Artifacts.tsx";
 import { DiffTab } from "./run/Diff.tsx";
 import { EventsTab } from "./run/Events.tsx";
+import { LaunchExport } from "./run/LaunchExport.tsx";
 import { LogsTab } from "./run/Logs.tsx";
 import { MetricsTab } from "./run/Metrics.tsx";
 import { Overview } from "./run/Overview.tsx";
@@ -202,14 +200,7 @@ function RunView({ run }: { run: Run }) {
             ← Trial
           </Link>
         )}
-        <button
-          type="button"
-          className="btn sm"
-          onClick={() => void copy(cliCommand(run), "Copied launch command")}
-          title="Copy the launch command and supported CLI options"
-        >
-          <IconCopy size={13} /> Copy as CLI
-        </button>
+        <LaunchExport key={run.id} run={run} />
         {run.spec.group && (
           <Link
             className="btn sm"

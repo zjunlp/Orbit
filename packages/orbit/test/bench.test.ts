@@ -1287,12 +1287,20 @@ describe("resources file", () => {
     const row = usageRow("t", req, [measured({}), measured({ peakMemGB: 10 })]);
     expect(row).toMatchObject({ runs: 2, peakMemGB: 14, maxMinutes: 60 });
     expect(row.suggest).toEqual({ memGB: 24, gpuMemGB: 12, cpus: 8, timeoutMin: 120 });
-    const oom = usageRow("t", { ...req, memGB: 48 }, [measured({ peakMemGB: 2, oomKilled: true })]);
+    const oom = usageRow("t", { ...req, memGB: 48 }, [
+      measured(
+        { peakMemGB: 2, oomKilled: true },
+        { spec: { ...gpuSpec, resources: { ...gpuSpec.resources, memGB: 48 } } },
+      ),
+    ]);
     expect(oom.suggest.memGB).toBe(64);
     expect(oom.notes[0]).toMatch(/killed for memory/);
     const quiet = measured({ peakMemGB: 3, peakGpuMemGB: 0.1 });
     expect(usageRow("t", { ...req, memGB: 64 }, [quiet]).suggest.memGB).toBeUndefined();
-    const small = usageRow("t", { ...req, memGB: 64 }, [quiet, quiet]);
+    const small = usageRow("t", { ...req, memGB: 64 }, [
+      { ...quiet, id: "quiet-1" },
+      { ...quiet, id: "quiet-2" },
+    ]);
     expect(small.suggest.memGB).toBe(4);
     expect(small.notes.join()).toMatch(/hardly used/);
     expect(small.suggest).not.toHaveProperty("gpus");
@@ -1332,6 +1340,7 @@ describe("resources file", () => {
     expect(unsampledBatch).toMatchObject({ runs: 0, maxMinutes: 80 });
     expect(unsampledBatch.notes).toEqual([
       "shared solve timings cover the entire batch; per-episode timeout advice unavailable",
+      "timed out in 1 run(s); largest affected timeout 80 min",
       "no measured runs",
     ]);
   });

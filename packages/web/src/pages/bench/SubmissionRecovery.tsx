@@ -1,4 +1,8 @@
-import type { BenchJobSubmissionInput } from "@zjunlp/orbit/contracts";
+import type {
+  BenchJob,
+  BenchJobSubmissionInput,
+  CalibrationRequestInput,
+} from "@zjunlp/orbit/contracts";
 import { useEffect, useRef, useState } from "react";
 import { CopyButton, Link } from "../../components/ui.tsx";
 import { api, HttpError } from "../../lib/api.ts";
@@ -6,7 +10,9 @@ import { dateTime, jobPath } from "../../lib/format.ts";
 import { navigate, setQuery } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import {
+  freezeCalibrationSubmission,
   freezeSubmission,
+  frozenCalibrationSubmission,
   frozenSubmission,
   persistSubmission,
   rememberSubmissionJob,
@@ -25,8 +31,20 @@ interface SubmissionProgress {
 
 function currentRequest(requestId: string): boolean {
   return (
-    location.pathname === "/bench/new" &&
+    ["/bench/new", "/benchmarks"].includes(location.pathname) &&
     submissionQuery(new URLSearchParams(location.search)).requestId === requestId
+  );
+}
+
+function matchesCalibration(job: BenchJob, request: CalibrationRequestInput, id: string): boolean {
+  return (
+    job.submission?.requestId === id.toLowerCase() &&
+    job.spec.benchmark === request.benchmark &&
+    Boolean(job.spec.calibration) &&
+    ("policyRef" in request
+      ? job.spec.calibration?.mode === "policy" &&
+        job.spec.methods.some((method) => method.policyRef === request.policyRef)
+      : job.spec.calibration?.mode !== "policy")
   );
 }
 
@@ -43,13 +61,24 @@ export function useSubmissionFlow() {
   const send = async (draft: SubmissionDraft, saved: boolean) => {
     const requestId = draft.requestId;
     const body = frozenSubmission(draft);
-    if (!body || pending.current.has(requestId)) return;
+    const calibration = frozenCalibrationSubmission(draft);
+    if ((!body && !calibration) || pending.current.has(requestId)) return;
     if (draft.jobId || restoreSubmission(requestId)?.jobId) return;
     pending.current.add(requestId);
     setProgress({ draft, saved, pending: true });
+    let observedJobId: string | undefined;
     try {
-      const job = await api.benchSubmit(body.spec, body.folder);
-      rememberSubmissionJob(requestId, job.id);
+      const job = calibration
+        ? await api.benchCalibrate(calibration)
+        : body && (await api.benchSubmit(body.spec, body.folder));
+      if (!job) return;
+      observedJobId = job.id;
+      rememberSubmissionJob(requestId, job.id, draft);
+      if (mounted.current && currentRequest(requestId)) setQuery({ requestJob: job.id });
+      if (calibration && !matchesCalibration(job, calibration, requestId))
+        throw new Error(
+          "The returned Job does not match this calibration request. Check the saved result before proceeding.",
+        );
       if (mounted.current)
         setProgress((current) =>
           current?.draft.requestId === requestId
@@ -69,7 +98,7 @@ export function useSubmissionFlow() {
         setProgress((current) =>
           current?.draft.requestId === requestId
             ? {
-                draft,
+                draft: { ...draft, jobId: observedJobId ?? restoreSubmission(requestId)?.jobId },
                 saved,
                 pending: false,
                 error: error instanceof Error ? error.message : String(error),
@@ -81,21 +110,24 @@ export function useSubmissionFlow() {
       pending.current.delete(requestId);
     }
   };
-  const begin = (spec: BenchJobSubmissionInput, folder: string) => {
+  const beginDraft = (freeze: (id: string, href: string) => SubmissionDraft) => {
     if (new URLSearchParams(location.search).has("requestId"))
       throw new Error("Check the existing evaluation request before starting another.");
     if (!globalThis.crypto?.randomUUID)
       throw new Error("Open Orbit using HTTPS or localhost to create a recoverable request.");
     const requestId = crypto.randomUUID();
     const returnHref = location.pathname + location.search;
-    setQuery({ requestId, requestJob: null });
-    const draft = freezeSubmission(requestId, spec, folder, returnHref);
+    const draft = freeze(requestId, returnHref);
     const saved = persistSubmission(draft);
+    setQuery({ requestId, requestJob: null });
     void send(draft, saved);
   };
   return {
     progress,
-    begin,
+    begin: (spec: BenchJobSubmissionInput, folder: string) =>
+      beginDraft((id, href) => freezeSubmission(id, spec, folder, href)),
+    beginCalibration: (request: CalibrationRequestInput) =>
+      beginDraft((id, href) => freezeCalibrationSubmission(id, request, href)),
     retry: (draft: SubmissionDraft) =>
       send(draft, restoreSubmission(draft.requestId)?.snapshot === draft.snapshot),
   };
@@ -116,11 +148,17 @@ export function SubmissionRecovery({
   const active = progress?.draft.requestId === requestId ? progress : null;
   const draft = active?.draft ?? restored;
   const frozen = draft && frozenSubmission(draft);
+  const calibration = draft && frozenCalibrationSubmission(draft);
+  const original = Boolean(frozen || calibration);
   const [observedJobId, setObservedJobId] = useState(knownJobId ?? restored?.jobId);
   const jobId = knownJobId ?? observedJobId ?? draft?.jobId;
   const lookup = useAsync((signal) => api.benchSubmission(requestId, signal), [requestId]);
   const found = lookup.error ? undefined : lookup.data?.job;
-  const mismatch = Boolean(found && jobId && found.id !== jobId);
+  const mismatch = Boolean(
+    found &&
+      ((jobId && found.id !== jobId) ||
+        (calibration && !matchesCalibration(found, calibration, requestId))),
+  );
   useEffect(() => {
     if (!found || mismatch) return;
     rememberSubmissionJob(requestId, found.id);
@@ -128,7 +166,7 @@ export function SubmissionRecovery({
     if (currentRequest(requestId)) setQuery({ requestJob: found.id });
   }, [requestId, found, mismatch]);
   const unavailable = Boolean(jobId && lookup.data && !found && !lookup.loading && !lookup.error);
-  const canRetry = Boolean(draft && frozen && !jobId && !found && !active?.conflict);
+  const canRetry = Boolean(draft && original && !jobId && !found && !active?.conflict);
   const candidate = draft?.returnHref.includes("candidateBundle=");
   const bundle = frozen?.spec.methods.length === 1 ? frozen.spec.methods[0]?.bundle : undefined;
   return (
@@ -153,8 +191,8 @@ export function SubmissionRecovery({
         </div>
         {mismatch ? (
           <p role="alert">
-            This request now points to a different evaluation. The previously confirmed evaluation
-            was {jobId}. No retry is available.
+            This result does not match the saved request
+            {jobId ? ` or previously confirmed evaluation ${jobId}` : ""}. No retry is available.
           </p>
         ) : unavailable ? (
           <p>
@@ -179,7 +217,7 @@ export function SubmissionRecovery({
             Could not check the result: {lookup.error}
           </p>
         )}
-        {active && !active.saved && frozen && !jobId && (
+        {active && !active.saved && original && !jobId && (
           <p className="callout" role="status">
             This browser could not save the request body. You can retry the original inputs while
             this page remains open; after refresh, only result lookup will be available.
@@ -197,20 +235,57 @@ export function SubmissionRecovery({
             not replace the saved body.
           </p>
         )}
-        {frozen && (
+        {original && (
           <details open>
             <summary>Original request · {draft && dateTime(draft.createdAt)}</summary>
             <dl className="kv" style={{ marginTop: 12 }}>
               <dt>Environment</dt>
-              <dd>{frozen.spec.benchmark}</dd>
-              <dt>Configurations</dt>
-              <dd>{frozen.spec.methods.map((method) => method.name).join(", ")}</dd>
-              <dt>Tasks</dt>
-              <dd>
-                {Array.isArray(frozen.spec.tasks) ? frozen.spec.tasks.length : "As submitted"}
-              </dd>
-              <dt>Folder</dt>
-              <dd>{frozen.folder || "None"}</dd>
+              <dd>{frozen?.spec.benchmark ?? calibration?.benchmark}</dd>
+              {frozen && (
+                <>
+                  <dt>Configurations</dt>
+                  <dd>{frozen.spec.methods.map((method) => method.name).join(", ")}</dd>
+                  <dt>Tasks</dt>
+                  <dd>
+                    {Array.isArray(frozen.spec.tasks) ? frozen.spec.tasks.length : "As submitted"}
+                  </dd>
+                  <dt>Folder</dt>
+                  <dd>{frozen.folder || "None"}</dd>
+                </>
+              )}
+              {calibration && (
+                <>
+                  <dt>Calibration</dt>
+                  <dd>
+                    {"policyRef" in calibration
+                      ? `Policy ${calibration.policyRef}`
+                      : calibration.oracle === false
+                        ? "Empty control"
+                        : "Empty and supported reference controls"}
+                  </dd>
+                  <dt>Sample</dt>
+                  <dd>
+                    {"policyRef" in calibration
+                      ? `${calibration.samplePlan.items.length} frozen episodes`
+                      : calibration.tasks?.length
+                        ? `${calibration.tasks.length} selected tasks`
+                        : `Up to ${calibration.sample ?? 3} sampled tasks`}
+                  </dd>
+                  {"policyRef" in calibration ? (
+                    <>
+                      <dt>Total budget</dt>
+                      <dd>{calibration.budgetMin ?? 20} min</dd>
+                    </>
+                  ) : (
+                    <>
+                      <dt>Seeds</dt>
+                      <dd>{calibration.seeds ?? 2}</dd>
+                    </>
+                  )}
+                  <dt>Rescore</dt>
+                  <dd>{calibration.rescore === false ? "No" : "Yes"}</dd>
+                </>
+              )}
             </dl>
             {bundle && (
               <label className="bench-field">
@@ -219,12 +294,13 @@ export function SubmissionRecovery({
               </label>
             )}
             <p className="muted">
-              Retry sends these saved inputs, including frozen task bytes and reviewed digests. It
-              does not use later edits.
+              {calibration
+                ? "Retry sends these original calibration inputs. Once accepted, the daemon reuses its saved Job."
+                : "Retry sends these saved inputs, including frozen task bytes and reviewed digests. It does not use later edits."}
             </p>
           </details>
         )}
-        {frozen && draft && !jobId && (
+        {original && draft && !jobId && (
           <p className="muted">
             <Link href={draft.returnHref}>Review original setup</Link> to adjust inputs. This opens
             a separate setup; verify its inputs before starting a new request. Check this result

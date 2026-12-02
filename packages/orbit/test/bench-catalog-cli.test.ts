@@ -7,7 +7,11 @@ import {
   selectCatalog,
 } from "../src/cli/bench-catalog.ts";
 import type { OrbitClient } from "../src/client/index.ts";
-import type { BenchCatalog, SupportedBenchmark } from "../src/contracts/index.ts";
+import {
+  type BenchCatalog,
+  CatalogEntry,
+  type SupportedBenchmark,
+} from "../src/contracts/index.ts";
 
 const family: SupportedBenchmark = {
   id: "sample",
@@ -79,6 +83,33 @@ describe("benchmark catalog CLI", () => {
     expect(selected.entries.map((entry) => entry.benchmark.name)).toEqual(["registered-sample"]);
     expect(formatCatalog(selected, false)).toContain("does not establish resource readiness");
   });
+  it("explains matching, other and unknown setup evidence without dropping history", () => {
+    const local = CatalogEntry.parse({
+      benchmark: {
+        name: "sample",
+        adapter: "harbor",
+        path: "/fixture",
+        createdAt: "",
+        updatedAt: "",
+      },
+      identity: { id: "sample", name: "Sample benchmark" },
+      identitySource: "label",
+      listing: null,
+      capabilities: null,
+      listingError: null,
+      refreshing: false,
+      calibrations: [],
+      methods: [],
+      jobs: 4,
+      setupEvidence: { matchingJobs: 1, otherJobs: 2, unknownJobs: 1 },
+    });
+    const result = { supported: [{ ...family, registrationNames: ["sample"] }], entries: [local] };
+    const text = formatCatalog(result, true);
+    expect(text).toContain("0 recorded calibration(s) with matching registered settings");
+    expect(text).toContain("1 matching settings; 2 other settings; 1 without a saved setup");
+    expect(text).toContain("orbit bench jobs");
+  });
+
   it("keeps list output compact and includes sources and setup in details", () => {
     expect(formatCatalog(catalog, false)).not.toContain(family.description);
     const detail = formatCatalog(catalog, true);

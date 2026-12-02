@@ -22,8 +22,9 @@ Choose the environment to submit the next command, label a candidate, inspect in
 outputs, cancel one command, close after the current command, or stop the whole environment. Forms
 retain drafts in this browser tab when navigating away. The page displays the container ID, measured
 Docker startup duration, number of subsequent commands started in that same container, and active
-resource reservation. Run details **Copy as CLI** preserves warm limits, pass-through variable names,
-pinned GPUs and the folder for a new environment. The reused-start count is not a measured estimate of total time saved.
+resource reservation. Run details [**Reuse setup**](run-setup-reuse.md) preserves the complete configuration, including
+warm limits, pass-through variable names, pinned GPUs and the folder for a new environment.
+Check the saved setup first, then choose the launch command when ready. The reused-start count is not a measured estimate of total time saved.
 Search the loaded environments by name, image or Run ID, and use **Load earlier environments**
 to expand the history. Warm environments are filtered before pagination, so ordinary evaluation
 Runs do not hide them. Switching Evolution tabs retains the selected environment. Resource requests,

@@ -15,12 +15,12 @@ import {
   IconFilter,
   IconFlask,
   IconLayers,
-  IconLoader,
   IconRuns,
   IconSearch,
   IconTerminal,
   IconX,
 } from "../../components/icons.tsx";
+import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { Link, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
@@ -56,7 +56,14 @@ export function libraryEntry(benchmark: SupportedBenchmark) {
 
 export function BenchmarkLibrary() {
   const { query } = useLocation();
-  const catalog = useAsync(() => api.benchCatalog(), [], { poll: true, pollMs: 10000 });
+  const catalog = useAsync(
+    async (signal) => ({
+      ...(await api.benchCatalog([], signal)),
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+    { poll: true, pollMs: 10000 },
+  );
   const entries = useMemo(() => (catalog.data?.supported ?? []).map(libraryEntry), [catalog.data]);
   const filterKey = new URLSearchParams(
     taxonomyFields.map((field) => [field, query.get(field) ?? ""]),
@@ -140,15 +147,11 @@ export function BenchmarkLibrary() {
       local: null,
     });
   if (!catalog.data)
-    return catalog.error ? (
-      <div className="callout" role="alert">
-        {catalog.error}
-        <button type="button" className="btn sm" onClick={catalog.reload}>
-          Try again
-        </button>
-      </div>
-    ) : (
-      <Loading what="Loading supported benchmarks" />
+    return (
+      <>
+        <ReadStatus state={catalog} label="library" />
+        {!catalog.error && <Loading what="Loading supported benchmarks" />}
+      </>
     );
 
   return (
@@ -176,11 +179,7 @@ export function BenchmarkLibrary() {
           </div>
         </section>
       </header>
-      {catalog.error && (
-        <div className="callout" role="alert">
-          Showing the last loaded library. {catalog.error}
-        </div>
-      )}
+      <ReadStatus state={catalog} label="library" />
       <div className="library-controls">
         <label className="library-search">
           <IconSearch size={18} />
@@ -192,15 +191,6 @@ export function BenchmarkLibrary() {
             onChange={(event) => setQuery({ q: event.target.value || null })}
           />
         </label>
-        <button
-          type="button"
-          className="btn library-refresh"
-          onClick={catalog.reload}
-          title="Reload the benchmark library"
-        >
-          <IconLoader size={15} />
-          <span>Refresh</span>
-        </button>
       </div>
       <div className="library-display-options">
         <select

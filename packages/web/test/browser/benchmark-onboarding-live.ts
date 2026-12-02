@@ -30,6 +30,27 @@ try {
     `${daemon.url}/login?code=${encodeURIComponent(code.code)}&next=${encodeURIComponent("/benchmarks?mode=add")}`,
   );
   await page.getByRole("heading", { name: "Add your own benchmark", exact: true }).waitFor();
+  const routes = page.getByRole("region", { name: "Integration routes" });
+  assert.equal(await routes.isVisible(), false);
+  await page.getByText("Compare integration routes", { exact: true }).click();
+  assert.equal(await routes.isVisible(), true);
+  await page.getByText("Compare integration routes", { exact: true }).click();
+  assert.equal(
+    await page
+      .getByRole("link", { name: "Open the scenario builder", exact: true })
+      .getAttribute("href"),
+    "/evolution?tab=scenarios",
+  );
+  for (const width of [320, 390, 1200]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((value) => {
+        document.documentElement.dataset.theme = value;
+      }, theme);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.screenshot({ path: join(output, `form-${width}-${theme}.png`), fullPage: true });
+    }
+  }
   for (const template of ["adapter", "manifest"] as const) {
     const directory = join(output, `${template}-tutorial`);
     await page.getByLabel("Template", { exact: true }).selectOption(template);
@@ -55,14 +76,29 @@ try {
     ])
       await access(join(directory, file));
     const commands = await created.locator("code").allTextContents();
-    assert.ok(commands.some((text) => text.startsWith("orbit bench add-file ")));
+    assert.ok(
+      commands.some(
+        (text) => text.startsWith("orbit bench add-file ") && text.endsWith("--check --json"),
+      ),
+    );
+    assert.ok(
+      commands.some(
+        (text) => text.startsWith("orbit bench add-file ") && text.endsWith("--create-only"),
+      ),
+    );
     assert.ok(commands.some((text) => text.startsWith("orbit bench coverage ")));
     assert.ok(commands.some((text) => text.startsWith("orbit bench calibrate ")));
-    assert.equal(
-      await created.getByRole("button", { name: "Copy command", exact: true }).count(),
-      3,
-    );
-    await page.screenshot({ path: join(output, `${template}-created.png`), fullPage: true });
+    assert.equal(await created.getByRole("button", { name: /^Copy step [1-4]$/ }).count(), 4);
+    for (const width of [320, 1200]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await created.getByRole("list", { name: "Tutorial commands" }).scrollIntoViewIfNeeded();
+      assert(await created.evaluate((element) => element.scrollWidth <= element.clientWidth));
+      await page.screenshot({
+        path: join(output, `${template}-created-${width}.png`),
+        fullPage: true,
+      });
+    }
     await page.getByRole("button", { name: "Create another tutorial", exact: true }).click();
     const original = await readFile(join(directory, "benchmark.json"), "utf8");
     await page.getByLabel("New directory on the daemon machine", { exact: true }).fill(directory);

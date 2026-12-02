@@ -11,6 +11,7 @@ import { CandidateHistory } from "./CandidateHistory.tsx";
 import { useWarmCreation, WarmCreationRecovery } from "./WarmCreationRecovery.tsx";
 import { WarmStepLog } from "./WarmStepLog.tsx";
 import { warmCreationHref } from "./warm-creation-draft.ts";
+import "../bench/preparation.css";
 import "./environments.css";
 
 function useDraft<T>(key: string, initial: T) {

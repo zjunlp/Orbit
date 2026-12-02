@@ -118,9 +118,15 @@ export function formatCatalog(catalog: BenchCatalog, detail: boolean): string {
         `Local registrations: ${entry.registrationNames.join(", ") || "none"}`,
         ...catalog.entries
           .filter((local) => entry.registrationNames.includes(local.benchmark.name))
-          .map(
-            (local) =>
-              `${local.benchmark.name}: listing ${local.listing ? `${local.listing.coverage.supported}/${local.listing.coverage.total} supported tasks` : "not available"}; ${local.calibrations.length} recorded calibration(s)${local.listingError ? `; listing error: ${local.listingError}` : ""}`,
+          .map((local) =>
+            [
+              `${local.benchmark.name}: listing ${local.listing ? `${local.listing.coverage.supported}/${local.listing.coverage.total} supported tasks` : "not available"}; ${local.calibrations.length} recorded calibration(s)${local.setupEvidence ? " with matching registered settings" : ""}${local.listingError ? `; listing error: ${local.listingError}` : ""}`,
+              ...(local.setupEvidence
+                ? [
+                    `  Saved evaluations: ${local.setupEvidence.matchingJobs} matching settings; ${local.setupEvidence.otherJobs} other settings; ${local.setupEvidence.unknownJobs} without a saved setup. History: orbit bench jobs`,
+                  ]
+                : []),
+            ].join("\n"),
           ),
         "Registration does not establish resource readiness or full-suite validation.",
         `Resources and setup: orbit bench resources ${entry.id}`,

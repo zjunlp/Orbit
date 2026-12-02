@@ -1,0 +1,215 @@
+.agents-page > .subtabs {
+  flex-wrap: wrap;
+}
+.agents-page > .subtabs button {
+  height: auto;
+  min-height: 34px;
+  padding-block: 5px;
+}
+.agent-catalog {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.agent-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+.agent-filters label {
+  display: grid;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  min-width: 0;
+}
+.agent-filters label:first-child {
+  flex: 1 1 240px;
+}
+.agent-filters label:nth-child(2) {
+  flex: 0 1 190px;
+}
+.agent-filters > .sub {
+  padding-bottom: 7px;
+}
+.agent-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.agent-card {
+  overflow: hidden;
+  min-width: 0;
+}
+.agent-card.is-open {
+  grid-column: 1 / -1;
+  border-color: var(--border-strong);
+}
+.agent-card-heading {
+  padding: 16px 18px 12px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agent-card-heading h3 {
+  flex: 1 1 180px;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+}
+.agent-card-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 0;
+  padding: 0;
+  color: var(--text);
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-card-toggle:hover {
+  color: var(--accent);
+}
+.agent-card-toggle svg {
+  flex: none;
+}
+.agent-card-toggle span {
+  overflow-wrap: anywhere;
+}
+.agent-card-heading p {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-2);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.agent-card-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 20px;
+  margin: 0;
+  padding: 8px 18px 18px;
+}
+.agent-card-facts > div {
+  min-width: 0;
+}
+.agent-card-facts dt {
+  color: var(--text-3);
+  font-size: 11.5px;
+  margin-bottom: 5px;
+}
+.agent-card-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.agent-card-facts small {
+  display: block;
+  color: var(--text-3);
+  font-size: 11.5px;
+  margin-top: 3px;
+}
+.agent-card-facts small.bad-text {
+  color: var(--st-failed);
+}
+.agent-card-detail {
+  border-top: 1px solid var(--border);
+}
+.agent-card-detail .catalog-detail {
+  padding: 18px;
+}
+.agent-card-detail .catalog-columns > div {
+  min-width: 0;
+}
+.agent-card-detail .kv dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.agent-card-detail code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-cap-details {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.agent-cap-details li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.agent-cap-details li > div {
+  flex: 1 1 180px;
+}
+.agent-cap-details p {
+  margin: 3px 0 0;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.agent-refresh {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.agent-read-status {
+  display: grid;
+  gap: 10px;
+}
+.agent-read-status .callout p {
+  margin: 6px 0 0;
+}
+.agent-compatibility > .agent-read-status {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.agent-compatibility .card-h {
+  flex-wrap: wrap;
+}
+@media (max-width: 900px) {
+  .agents-page .hub-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .agents-page .hub-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .agents-page .hub-stat:last-child {
+    grid-column: 1 / -1;
+  }
+  .agent-card-heading,
+  .agent-card-detail .catalog-detail {
+    padding: 14px;
+  }
+  .agent-card-facts {
+    grid-template-columns: 1fr;
+    padding: 4px 14px 14px;
+    gap: 12px;
+  }
+  .agent-filters label:nth-child(2) {
+    flex: 1 1 160px;
+  }
+  .agent-card-detail .kv {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+  .agent-card-detail .kv dd {
+    margin-bottom: 8px;
+  }
+}

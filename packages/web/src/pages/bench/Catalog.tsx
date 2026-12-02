@@ -1,6 +1,7 @@
+import type { CalibrationRequestInput, SamplePlan } from "@zjunlp/orbit/contracts";
 import { fmtCi, fmtMetric, primaryMetric, resolveMetrics } from "@zjunlp/orbit/metrics";
 import { TAXONOMY_FIELDS, TAXONOMY_GROUPS, type TaxonomyField } from "@zjunlp/orbit/taxonomy";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAlert,
   IconBan,
@@ -20,7 +21,8 @@ import {
   IconTerminal,
   IconX,
 } from "../../components/icons.tsx";
-import { Link, Loading, toast } from "../../components/ui.tsx";
+import { ReadStatus } from "../../components/ReadStatus.tsx";
+import { Link, Loading } from "../../components/ui.tsx";
 import {
   api,
   type CalibrationCheck,
@@ -41,13 +43,17 @@ import {
   toggleTaxonomyValue,
 } from "../../lib/taxonomy.ts";
 import { useAsync } from "../../lib/use.ts";
+import { calState } from "./common.tsx";
+import { parseSamplePlan } from "./new-job.ts";
+import { SubmissionRecovery, useSubmissionFlow } from "./SubmissionRecovery.tsx";
+import { submissionQuery } from "./submission-draft.ts";
+import "./launch.css";
 import { TaxonomyEditor } from "./TaxonomyEditor.tsx";
 import { TaxonomyFacets } from "./TaxonomyFacets.tsx";
 import "./catalog.css";
 import "./taxonomy.css";
 import "../hub.css";
 
-type CalState = "passed" | "failed" | "running" | "none";
 function policyOnly(e: CatalogEntry) {
   const methods = (e.listing?.capabilities ?? e.capabilities)?.methods;
   return Boolean(
@@ -56,13 +62,6 @@ function policyOnly(e: CatalogEntry) {
 }
 function lacksPolicyBatch(e: CatalogEntry) {
   return policyOnly(e) && !(e.listing?.capabilities ?? e.capabilities)?.embodied?.batch;
-}
-
-export function calState(e: CatalogEntry): CalState {
-  const r = e.calibrations[0];
-  if (!r) return "none";
-  if (r.phase !== "done") return "running";
-  return r.calibrated ? "passed" : "failed";
 }
 
 const identity = (e: CatalogEntry) =>
@@ -109,15 +108,39 @@ const EVIDENCE = [
   },
 ];
 
+function focusSetup(card: HTMLElement | null) {
+  if (!card) return;
+  card.focus({ preventScroll: true });
+  card.scrollIntoView({ block: "start", inline: "nearest" });
+}
+
 export function BenchCatalogView() {
   const loc = useLocation();
+  const submission = submissionQuery(loc.query);
+  const flow = useSubmissionFlow();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  const catalog = useAsync(() => api.benchCatalog().then((r) => r.entries), [], {
-    poll: true,
-    pollMs: 4000,
-  });
-  const entries = useMemo(() => catalog.data ?? [], [catalog.data]);
+  const request = useRef<AbortController | null>(null);
+  const selectedCard = useRef<HTMLElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const pendingJump = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      request.current?.abort();
+      request.current = null;
+    },
+    [],
+  );
+  const catalog = useAsync(
+    async (signal) => ({
+      ...(await api.benchCatalog([], signal)),
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+    { poll: true, pollMs: 4000 },
+  );
+  const entries = useMemo(() => catalog.data?.entries ?? [], [catalog.data]);
+  const checking = entries.filter((entry) => entry.refreshing).length;
   const filterKey = new URLSearchParams(
     taxonomyFields.map((field) => [field, loc.query.get(field) ?? ""]),
   ).toString();
@@ -174,6 +197,40 @@ export function BenchCatalogView() {
         ),
     [base, filters, order],
   );
+  const selected = entries.find((entry) => entry.benchmark.name === open);
+  const selectionHidden = Boolean(
+    selected && !shown.some((entry) => entry.benchmark.name === open),
+  );
+  useEffect(() => {
+    if (!pendingJump.current) return;
+    if (pendingJump.current !== open) {
+      pendingJump.current = null;
+      return;
+    }
+    if (
+      view !== "matrix" &&
+      shown.some((entry) => entry.benchmark.name === open) &&
+      selectedCard.current
+    ) {
+      pendingJump.current = null;
+      focusSetup(selectedCard.current);
+    }
+  }, [open, shown, view]);
+  const revealSelection = () => {
+    if (!selected || !open) return;
+    pendingJump.current = open;
+    setQuery({
+      view: null,
+      ...(selectionHidden
+        ? {
+            ...Object.fromEntries(taxonomyFields.map((field) => [field, null])),
+            q: null,
+            ev: null,
+            setup: open,
+          }
+        : {}),
+    });
+  };
   const families = [...new Set(shown.map(benchmarkKey))];
   const toggle = (field: TaxonomyField, value: string) =>
     setQuery({
@@ -187,28 +244,55 @@ export function BenchCatalogView() {
       setup: null,
     });
   const refresh = async () => {
+    if (request.current || !entries.length || checking || catalog.error || catalog.loading) return;
+    const controller = new AbortController();
+    request.current = controller;
     setRefreshing(true);
     setRefreshError(null);
     try {
-      await api.benchCatalog(entries.map((e) => e.benchmark.name));
-      catalog.reload();
+      await api.benchCatalog(
+        entries.map((e) => e.benchmark.name),
+        controller.signal,
+      );
+      if (request.current === controller) catalog.reload();
     } catch (error) {
-      setRefreshError((error as Error).message);
+      if (request.current === controller && !controller.signal.aborted)
+        setRefreshError((error as Error).message);
     } finally {
-      setRefreshing(false);
+      if (request.current === controller) {
+        request.current = null;
+        setRefreshing(false);
+      }
     }
   };
 
-  if (catalog.error && !catalog.data)
+  if (submission.error)
     return (
       <div className="callout" role="alert">
-        {catalog.error}
-        <button type="button" className="btn sm" onClick={catalog.reload}>
-          Try again
-        </button>
+        {submission.error} <Link href="/benchmarks?mode=local">Back to local setups</Link>
       </div>
     );
-  if (!catalog.data) return <Loading what="Loading the benchmark library" />;
+  if (submission.requestId)
+    return (
+      <>
+        <h1>Calibration request</h1>
+        <SubmissionRecovery
+          key={submission.requestId}
+          requestId={submission.requestId}
+          knownJobId={submission.jobId}
+          progress={flow.progress}
+          onRetry={flow.retry}
+        />
+      </>
+    );
+
+  if (!catalog.data)
+    return (
+      <>
+        <ReadStatus state={catalog} label="local setups" />
+        {!catalog.error && <Loading what="Loading local setups" />}
+      </>
+    );
 
   return (
     <div className="benchmark-library">
@@ -237,35 +321,107 @@ export function BenchCatalogView() {
           </div>
         </section>
       </header>
-      {(catalog.error || refreshError) && (
-        <div className="callout" role="alert">
-          Showing the last loaded catalog. {catalog.error ?? refreshError}
-        </div>
+      <ReadStatus state={catalog} label="local setups" />
+      {open && (
+        <section className="catalog-selection" aria-label="Selected local setup">
+          <div className="catalog-selection-content">
+            <span className="catalog-selection-label">Selected setup</span>
+            <strong className="mono">{open}</strong>
+            <p>
+              {!selected
+                ? "Not found in the last loaded local setups."
+                : selectionHidden
+                  ? "Hidden by current filters."
+                  : view === "matrix"
+                    ? "Details are available in the card and list views."
+                    : "Details are expanded below."}
+            </p>
+            {selectionHidden && (
+              <p>Showing it clears search, classification and evidence filters.</p>
+            )}
+          </div>
+          <div className="catalog-selection-actions">
+            {!selected ? (
+              <button
+                type="button"
+                className="btn sm"
+                disabled={catalog.loading}
+                onClick={catalog.reload}
+              >
+                Refresh selected setup
+              </button>
+            ) : selectionHidden || view === "matrix" ? (
+              <button type="button" className="btn sm" onClick={revealSelection}>
+                {selectionHidden ? "Show selected setup" : "Open setup card"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => focusSetup(selectedCard.current)}
+              >
+                Jump to setup
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => {
+                setQuery({ open: null, ptab: null });
+                searchInput.current?.focus();
+              }}
+            >
+              Clear selection
+            </button>
+          </div>
+        </section>
       )}
+      <section className="catalog-task-checks" aria-label="Task-list checks">
+        <div>
+          <strong>Task lists</strong>
+          <p className="sub" role="status">
+            {checking
+              ? `${checking} task list(s) updating…`
+              : "Task lists use the daemon's cache. Recheck them after changing a local setup."}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn sm"
+          disabled={
+            refreshing ||
+            Boolean(checking) ||
+            !entries.length ||
+            Boolean(catalog.error) ||
+            catalog.loading
+          }
+          onClick={() => void refresh()}
+        >
+          <IconLoader size={14} className={refreshing || checking ? "spin" : ""} />
+          {refreshing
+            ? "Requesting checks…"
+            : refreshError
+              ? "Retry task checks"
+              : "Recheck task lists"}
+        </button>
+        {refreshError && (
+          <div className="callout" role="alert">
+            Could not request task-list checks. {refreshError}
+          </div>
+        )}
+      </section>
       <div className="library-controls">
         <label className="library-search">
           <IconSearch size={18} />
           <input
             type="search"
             aria-label="Search benchmarks"
+            ref={searchInput}
             placeholder="Search benchmarks, task types, or capabilities…"
             value={loc.query.get("q") ?? ""}
             onChange={(e) => setQuery({ q: e.target.value || null })}
           />
         </label>
-        <button
-          type="button"
-          className="btn library-refresh"
-          disabled={refreshing}
-          onClick={() => void refresh()}
-          title="Refresh benchmark task listings"
-        >
-          <IconLoader
-            size={15}
-            className={refreshing || entries.some((e) => e.refreshing) ? "spin" : ""}
-          />
-          <span>Refresh</span>
-        </button>
       </div>
       <TaxonomyFacets entries={base} filters={filters} toggle={toggle} />
       {(active.length > 0 || q || ev !== "all" || setup) && (
@@ -390,6 +546,7 @@ export function BenchCatalogView() {
                 e={e}
                 registrations={regs.length}
                 open={open === e.benchmark.name}
+                cardRef={open === e.benchmark.name ? selectedCard : undefined}
                 filtered={active.length > 0}
                 toggle={() =>
                   setQuery({
@@ -398,6 +555,7 @@ export function BenchCatalogView() {
                   })
                 }
                 reload={catalog.reload}
+                onCalibrate={flow.beginCalibration}
               />
             ));
           })}
@@ -533,6 +691,8 @@ function BenchmarkCard({
   filtered,
   toggle,
   reload,
+  onCalibrate,
+  cardRef,
 }: {
   e: CatalogEntry;
   registrations: number;
@@ -540,6 +700,8 @@ function BenchmarkCard({
   filtered: boolean;
   toggle: () => void;
   reload: () => void;
+  onCalibrate: (request: CalibrationRequestInput) => void;
+  cardRef?: RefObject<HTMLElement | null>;
 }) {
   const [calibrating, setCalibrating] = useState(false);
   const [labeling, setLabeling] = useState(false);
@@ -562,7 +724,12 @@ function BenchmarkCard({
         ? "Manifest"
         : "Native adapter";
   return (
-    <article className={`benchmark-card${open ? " is-open" : ""}`}>
+    <article
+      ref={cardRef}
+      className={`benchmark-card${open ? " is-open" : ""}`}
+      aria-label={`Setup ${e.benchmark.name}`}
+      tabIndex={open ? -1 : undefined}
+    >
       <div className="benchmark-card-main">
         <div className="benchmark-card-header">
           <span className={`benchmark-emblem emblem-${domains[0] ?? "default"}`}>
@@ -612,6 +779,7 @@ function BenchmarkCard({
           <IconBox size={13} />
           <TaxonomyTags e={e} field="platforms" limit={2} />
         </div>
+        <TaskListingStatus e={e} />
         <div className="benchmark-card-footer">
           <div className="benchmark-task-count">
             {cov ? (
@@ -649,10 +817,12 @@ function BenchmarkCard({
                 : "Not calibrated"}
         </span>
         <span>
-          {e.jobs} evaluation{e.jobs === 1 ? "" : "s"}
+          {e.setupEvidence ? `${e.setupEvidence.matchingJobs} matching` : e.jobs} evaluation
+          {(e.setupEvidence?.matchingJobs ?? e.jobs) === 1 ? "" : "s"}
         </span>
         <span className="benchmark-format">{format}</span>
       </div>
+      <SetupEvidence e={e} />
       {open && (
         <div className="benchmark-expanded">
           <div className="benchmark-detail-actions">
@@ -696,14 +866,7 @@ function BenchmarkCard({
         />
       )}
       {calibrating && !lacksPolicyBatch(e) && (
-        <CalibrateDialog
-          e={e}
-          onClose={() => setCalibrating(false)}
-          onStarted={() => {
-            setCalibrating(false);
-            reload();
-          }}
-        />
+        <CalibrateDialog e={e} onClose={() => setCalibrating(false)} onStart={onCalibrate} />
       )}
     </article>
   );
@@ -873,6 +1036,12 @@ export function CalibrationDetail({ e }: { e: CatalogEntry }) {
   const r = e.calibrations[0];
   return (
     <div className="col" style={{ gap: 16 }}>
+      {e.setupEvidence && (
+        <p className="sub">
+          Checks shown here match registered settings. Recalibrate after changing files inside the
+          same checkout.
+        </p>
+      )}
       {r ? (
         <CalibrationResult r={r} />
       ) : lacksPolicyBatch(e) ? (
@@ -1023,6 +1192,52 @@ function CheckRow({ c, r }: { c: CalibrationCheck; r: CalibrationReport }) {
   );
 }
 
+export function SetupEvidence({ e }: { e: CatalogEntry }) {
+  const evidence = e.setupEvidence;
+  if (!evidence || (!evidence.otherJobs && !evidence.unknownJobs)) return null;
+  return (
+    <aside className="catalog-evidence-scope" aria-label="Other saved evaluations">
+      <p>
+        Saved history:{" "}
+        {[
+          evidence.otherJobs
+            ? `${evidence.otherJobs} ${evidence.otherJobs === 1 ? "evaluation" : "evaluations"} with other settings`
+            : null,
+          evidence.unknownJobs ? `${evidence.unknownJobs} without a saved setup` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+        . Checks and results here use matching registered settings.
+      </p>
+      <Link href={`/bench?q=${encodeURIComponent(e.benchmark.name)}`}>View evaluation history</Link>
+    </aside>
+  );
+}
+
+export function TaskListingStatus({ e }: { e: CatalogEntry }) {
+  if (!e.listingError && !e.refreshing) return null;
+  return (
+    <div className="catalog-listing-status" role="status">
+      {e.refreshing && <p>Updating task list…</p>}
+      {e.listingError && (
+        <p>
+          <strong>Task refresh failed.</strong> {e.listingError}
+        </p>
+      )}
+      <p>
+        {e.listing ? (
+          <>
+            Showing saved tasks · last successful check{" "}
+            <time dateTime={e.listing.at}>{dateTime(e.listing.at)}</time>.
+          </>
+        ) : (
+          "No task list loaded yet."
+        )}
+      </p>
+    </div>
+  );
+}
+
 function CoverageDetail({ e }: { e: CatalogEntry }) {
   const l = e.listing;
   if (!l) return <div className="catalog-empty">{e.listingError ?? "Listing tasks…"}</div>;
@@ -1087,8 +1302,8 @@ function MethodsDetail({ e }: { e: CatalogEntry }) {
     <div className="col" style={{ gap: 10 }}>
       {e.methods.length === 0 ? (
         <p className="muted">
-          No evaluated configurations are recorded yet. Calibration checks the integration's scoring
-          behavior separately from model evaluation.
+          No evaluated configurations with matching registered settings are recorded yet.
+          Calibration checks scoring behavior separately from model evaluation.
         </p>
       ) : (
         <table className="table">
@@ -1195,11 +1410,11 @@ function ConditionsDetail({ e }: { e: CatalogEntry }) {
 function CalibrateDialog({
   e,
   onClose,
-  onStarted,
+  onStart,
 }: {
   e: CatalogEntry;
   onClose: () => void;
-  onStarted: () => void;
+  onStart: (request: CalibrationRequestInput) => void;
 }) {
   const caps = e.listing?.capabilities;
   const policyMode = policyOnly(e);
@@ -1214,42 +1429,92 @@ function CalibrateDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [policyRef, setPolicyRef] = useState("");
-  const [plan, setPlan] = useState("");
+  const [plan, setPlan] = useState<SamplePlan>();
+  const [planFile, setPlanFile] = useState("");
+  const [readingPlan, setReadingPlan] = useState(false);
+  const planRead = useRef(0);
+  useEffect(
+    () => () => {
+      planRead.current++;
+    },
+    [],
+  );
   const [budget, setBudget] = useState(20);
-  const suites = e.listing?.coverage.suites.filter((s) => s.supported > 0) ?? [];
-  const start = async () => {
-    setBusy(true);
+  const maxEpisodes = Math.min(5, caps?.embodied?.batch?.maxEpisodes ?? 5);
+  const validPlan = Boolean(plan && plan.items.length >= 2 && plan.items.length <= maxEpisodes);
+  const validBudget = Number.isFinite(budget) && budget > 0 && budget <= 30;
+  const validControls =
+    Number.isInteger(sample) &&
+    sample >= 1 &&
+    sample <= 100 &&
+    Number.isInteger(seeds) &&
+    seeds >= 1 &&
+    seeds <= 10;
+  const readPlan = async (file: File | undefined) => {
+    const request = ++planRead.current;
+    setPlan(undefined);
+    setPlanFile("");
     setError(null);
+    setReadingPlan(Boolean(file));
+    if (!file) return;
     try {
-      const job = await api.benchCalibrate(
-        policyMode
-          ? {
-              benchmark: e.benchmark.name,
-              policyRef,
-              samplePlan: JSON.parse(plan),
-              budgetMin: budget,
-              rescore,
-            }
-          : {
-              benchmark: e.benchmark.name,
-              sample,
-              seeds,
-              oracle,
-              rescore,
-              ...(suite ? { suite } : {}),
-            },
-      );
-      toast([`Calibration started: ${job.id}`, ...(job.policyWarnings ?? [])].join(" · "));
-      onStarted();
+      if (file.size > 1024 * 1024)
+        throw new Error("Choose a sample-plan JSON file no larger than 1 MiB.");
+      const value = parseSamplePlan(await file.text());
+      if (request !== planRead.current) return;
+      if (value.items.length < 2 || value.items.length > maxEpisodes)
+        throw new Error(
+          `Choose a frozen plan with 2–${maxEpisodes} episodes for this calibration.`,
+        );
+      setPlan(value);
+      setPlanFile(file.name);
+    } catch (cause) {
+      if (request === planRead.current)
+        setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (request === planRead.current) setReadingPlan(false);
+    }
+  };
+  const suites = e.listing?.coverage.suites.filter((s) => s.supported > 0) ?? [];
+  const start = () => {
+    if (busy || readingPlan) return;
+    try {
+      let request: CalibrationRequestInput;
+      if (policyMode) {
+        if (!plan || !validPlan)
+          throw new Error(`Choose a frozen plan with 2–${maxEpisodes} episodes.`);
+        if (!policyRef.trim()) throw new Error("Enter a registered policy name.");
+        if (!validBudget) throw new Error("Use a total budget above 0 and at most 30 minutes.");
+        request = {
+          benchmark: e.benchmark.name,
+          policyRef: policyRef.trim(),
+          samplePlan: plan,
+          budgetMin: budget,
+          rescore,
+        };
+      } else {
+        if (!validControls) throw new Error("Use whole numbers: 1–100 tasks and 1–10 seeds.");
+        request = {
+          benchmark: e.benchmark.name,
+          sample,
+          seeds,
+          oracle,
+          rescore,
+          ...(suite ? { suite } : {}),
+        };
+      }
+      setBusy(true);
+      setError(null);
+      onStart(request);
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
     }
   };
   return (
-    <div className="overlay" onMouseDown={onClose}>
+    <div className="overlay calibration-overlay" onMouseDown={onClose}>
       <div
-        className="dialog"
+        className="dialog calibration-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="calibrate-title"
@@ -1284,11 +1549,8 @@ function CalibrateDialog({
                   accept=".json,application/json"
                   onChange={(ev) => {
                     const file = ev.target.files?.[0];
-                    if (file)
-                      void file
-                        .text()
-                        .then(setPlan)
-                        .catch((err) => setError(String(err)));
+                    ev.target.value = "";
+                    void readPlan(file);
                   }}
                 />
                 <label htmlFor="cal-budget">Total budget (minutes)</label>
@@ -1303,6 +1565,37 @@ function CalibrateDialog({
                   onChange={(ev) => setBudget(Number(ev.target.value))}
                 />
               </div>
+              {readingPlan && <p role="status">Reading sample plan…</p>}
+              {plan && (
+                <section className="calibration-plan-review" aria-label="Selected sample plan">
+                  <strong>{planFile}</strong>
+                  <p>{plan.items.length} frozen episodes in file order</p>
+                  <ol>
+                    {plan.items.map((item, index) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: Imported episodes form a fixed ordered list with no row state.
+                      <li key={`${index}:${item.taskId}`}>{item.taskId}</li>
+                    ))}
+                  </ol>
+                  <details>
+                    <summary>Plan digest</summary>
+                    <code>{plan.digest}</code>
+                  </details>
+                  <p className="faint">
+                    The daemon validates the complete plan, digest and registered policy before
+                    accepting the request.
+                  </p>
+                </section>
+              )}
+              {plan && !validPlan && (
+                <p className="errbox" role="alert">
+                  This registration accepts 2–{maxEpisodes} episodes per calibration.
+                </p>
+              )}
+              {!validBudget && (
+                <p className="errbox" role="alert">
+                  Use a total budget above 0 and at most 30 minutes.
+                </p>
+              )}
               <p className="faint">
                 The budget includes queueing, model startup, verification and rescore. Unfinished
                 work is stopped at the deadline; cleanup is still confirmed.
@@ -1371,12 +1664,23 @@ function CalibrateDialog({
             />
             Rescore from saved evidence afterwards
           </label>
-          {!policyMode && (
-            <p className="faint">
-              {sample * seeds * (oracle ? 2 : 1)} trial(s) · each starts its environment once.
-            </p>
+          {!policyMode &&
+            (validControls ? (
+              <p className="faint">
+                Up to {sample * seeds * (oracle ? 2 : 1)} control trials, with separate solve and
+                verification.
+                {rescore && " Rescore verifies saved evidence again."}
+              </p>
+            ) : (
+              <p className="errbox" role="alert">
+                Use whole numbers: 1–100 tasks and 1–10 seeds.
+              </p>
+            ))}
+          {error && (
+            <div className="errbox" role="alert">
+              {error}
+            </div>
           )}
-          {error && <div className="errbox">{error}</div>}
         </div>
         <div className="dialog-f">
           <button type="button" className="btn" onClick={onClose}>
@@ -1385,7 +1689,12 @@ function CalibrateDialog({
           <button
             type="button"
             className="btn primary"
-            disabled={busy || (policyMode && (!policyRef || !plan))}
+            disabled={
+              busy ||
+              readingPlan ||
+              (policyMode && (!policyRef.trim() || !validPlan || !validBudget)) ||
+              (!policyMode && !validControls)
+            }
             onClick={() => void start()}
           >
             {busy ? "Starting…" : "Start calibration"}

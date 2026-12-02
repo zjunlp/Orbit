@@ -21,8 +21,7 @@ import { ago, isActive, jobPath, runPath, runTitle } from "../lib/format.ts";
 import { useRuns } from "../lib/runs-store.ts";
 import { matchesTaxonomy, taxonomyLabel } from "../lib/taxonomy.ts";
 import { useAsync } from "../lib/use.ts";
-import { calState } from "./bench/Catalog.tsx";
-import { jobLabel } from "./bench/common.tsx";
+import { calState, jobLabel } from "./bench/common.tsx";
 import "./hub.css";
 import "./overview.css";
 

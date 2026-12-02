@@ -1,7 +1,9 @@
 import type { PreparationRecipe, PreparationStatus } from "@zjunlp/orbit/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import { Markdown } from "../src/components/Markdown.tsx";
 import { PreparationForm, PreparationResult } from "../src/pages/bench/Preparation.tsx";
+import { guideLink } from "../src/pages/bench/PreparationGuide.tsx";
 
 vi.mock("../src/lib/router.ts", () => ({
   useLocation: () => ({ query: new URLSearchParams() }),
@@ -49,7 +51,7 @@ it("shows required actions and does not describe registration as calibration", (
   } as unknown as PreparationStatus;
   const pending = renderToStaticMarkup(<PreparationResult status={fixture} />);
   expect(pending).toContain("Obtain official access");
-  expect(pending).toContain("Completed downloads are retained");
+  expect(pending).toContain("Completed downloads, if any, are retained");
   expect(pending).toContain("/runs/fixture-run");
   const registered = renderToStaticMarkup(
     <PreparationResult
@@ -59,4 +61,42 @@ it("shows required actions and does not describe registration as calibration", (
   expect(registered).toContain("benchmark calibration");
   expect(registered).toContain("remain separate checks");
   expect(registered).toContain("setup=prepared-fixture");
+});
+
+it("resolves guide links against their online source and rejects executable targets", () => {
+  const source = "https://github.com/zjunlp/Orbit/blob/main/docs/guides/textarena.md";
+  expect(guideLink(source, "benchmark-resources.md")).toBe(
+    "https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md",
+  );
+  expect(guideLink(source, "#setup")).toBe(`${source}#setup`);
+  for (const path of [
+    "javascript:alert(1)",
+    "data:text/html,test",
+    "file:///tmp/config",
+    " JAVASCRIPT:alert(1)",
+  ])
+    expect(guideLink(source, path)).toBeNull();
+  const html = renderToStaticMarkup(
+    <Markdown
+      text={"> [Setup](#setup) ![Figure](image.png) [Unsafe](javascript:test)"}
+      resolve={(path) => guideLink(source, path)}
+      resolveFragments
+      imageLinks
+    />,
+  );
+  expect(html).toContain(`href="${source}#setup"`);
+  expect(html).toContain('href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/image.png"');
+  expect(html).not.toContain("<img");
+  expect(html).not.toContain("javascript:");
+});
+
+it("preserves default Run Markdown image and fragment handling", () => {
+  const html = renderToStaticMarkup(
+    <Markdown
+      text={"> [Setup](#setup) ![Figure](image.png)"}
+      resolve={(path) => `/api/v1/run-files/${path}`}
+    />,
+  );
+  expect(html).toContain('href="#setup"');
+  expect(html).toContain('<img src="/api/v1/run-files/image.png"');
 });

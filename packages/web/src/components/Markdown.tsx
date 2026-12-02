@@ -3,6 +3,7 @@
 // cannot inject markup. Relative image and link targets resolve to files of the same run; remote
 // images are not loaded (shown as links).
 import type React from "react";
+import { CopyButton } from "./ui.tsx";
 
 type Resolve = (relPath: string) => string | null;
 
@@ -10,6 +11,10 @@ interface Props {
   text: string;
   /** Maps a path relative to the Markdown file to a URL, or null when it is not a run file. */
   resolve: Resolve;
+  /** Resolve fragments through the supplied source instead of the current page. */
+  resolveFragments?: boolean;
+  /** Link to resolved images without loading them. */
+  imageLinks?: boolean;
 }
 
 const SAFE_URL = /^(https?:|mailto:)/i;
@@ -28,7 +33,13 @@ export function joinPath(dir: string, rel: string): string | null {
 }
 
 /** Inline Markdown: code, images, links, bold, italic. */
-function inline(text: string, resolve: Resolve, key = "i"): React.ReactNode[] {
+function inline(
+  text: string,
+  resolve: Resolve,
+  key = "i",
+  resolveFragments = false,
+  imageLinks = false,
+): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   const re =
     /(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|(?<![\w])_([^_\s][^_]*)_(?![\w])/g;
@@ -43,7 +54,11 @@ function inline(text: string, resolve: Resolve, key = "i"): React.ReactNode[] {
       const src = m[4];
       const url = SAFE_URL.test(src) ? null : resolve(src);
       out.push(
-        url ? (
+        url && imageLinks ? (
+          <a key={k} href={url} target="_blank" rel="noreferrer noopener">
+            [image: {m[3] || src}]
+          </a>
+        ) : url ? (
           <img key={k} src={url} alt={m[3] ?? ""} loading="lazy" />
         ) : SAFE_URL.test(src) ? (
           <a key={k} href={src} target="_blank" rel="noreferrer noopener">
@@ -57,7 +72,11 @@ function inline(text: string, resolve: Resolve, key = "i"): React.ReactNode[] {
       );
     } else if (m[6] !== undefined) {
       const href = m[6];
-      const url = SAFE_URL.test(href) ? href : href.startsWith("#") ? href : resolve(href);
+      const url = SAFE_URL.test(href)
+        ? href
+        : !resolveFragments && href.startsWith("#")
+          ? href
+          : resolve(href);
       out.push(
         url ? (
           <a
@@ -66,15 +85,22 @@ function inline(text: string, resolve: Resolve, key = "i"): React.ReactNode[] {
             target={url.startsWith("#") ? undefined : "_blank"}
             rel="noreferrer noopener"
           >
-            {inline(m[5] ?? "", resolve, k)}
+            {inline(m[5] ?? "", resolve, k, resolveFragments, imageLinks)}
           </a>
         ) : (
           <span key={k}>{m[5]}</span>
         ),
       );
     } else if (m[7] !== undefined || m[8] !== undefined)
-      out.push(<strong key={k}>{inline(m[7] ?? m[8] ?? "", resolve, k)}</strong>);
-    else out.push(<em key={k}>{inline(m[9] ?? m[10] ?? "", resolve, k)}</em>);
+      out.push(
+        <strong key={k}>
+          {inline(m[7] ?? m[8] ?? "", resolve, k, resolveFragments, imageLinks)}
+        </strong>,
+      );
+    else
+      out.push(
+        <em key={k}>{inline(m[9] ?? m[10] ?? "", resolve, k, resolveFragments, imageLinks)}</em>,
+      );
     last = i + m[0].length;
   }
   if (last < text.length) out.push(text.slice(last));
@@ -88,7 +114,8 @@ const cells = (line: string) =>
     .split(/(?<!\\)\|/)
     .map((c) => c.trim().replace(/\\\|/g, "|"));
 
-export function Markdown({ text, resolve }: Props) {
+export function Markdown({ text, resolve, resolveFragments = false, imageLinks = false }: Props) {
+  const renderInline = (value: string) => inline(value, resolve, "i", resolveFragments, imageLinks);
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const blocks: React.ReactNode[] = [];
   let i = 0;
@@ -109,10 +136,26 @@ export function Markdown({ text, resolve }: Props) {
       while (i < lines.length && !(lines[i] as string).trim().startsWith(fence[1] as string))
         body.push(lines[i++] as string);
       i++;
+      const code = body.join("\n");
       blocks.push(
-        <pre key={key()} className="md-code" data-lang={fence[2] || undefined}>
-          {body.join("\n")}
-        </pre>,
+        <section
+          key={key()}
+          className="md-code-block"
+          aria-label={fence[2] ? `${fence[2]} code block` : "Code block"}
+        >
+          <div className="md-code-toolbar">
+            <span className="mono faint">{fence[2] || "Code"}</span>
+            <CopyButton text={code} label="Copy code" />
+          </div>
+          <pre
+            className="md-code"
+            data-lang={fence[2] || undefined}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll long code lines.
+            tabIndex={0}
+          >
+            {code}
+          </pre>
+        </section>,
       );
       continue;
     }
@@ -120,7 +163,7 @@ export function Markdown({ text, resolve }: Props) {
     if (h) {
       const level = (h[1] as string).length;
       const Tag = `h${level}` as "h1";
-      blocks.push(<Tag key={key()}>{inline(h[2] ?? "", resolve)}</Tag>);
+      blocks.push(<Tag key={key()}>{renderInline(h[2] ?? "")}</Tag>);
       i++;
       continue;
     }
@@ -135,7 +178,12 @@ export function Markdown({ text, resolve }: Props) {
         body.push((lines[i++] as string).replace(/^\s*>\s?/, ""));
       blocks.push(
         <blockquote key={key()}>
-          <Markdown text={body.join("\n")} resolve={resolve} />
+          <Markdown
+            text={body.join("\n")}
+            resolve={resolve}
+            resolveFragments={resolveFragments}
+            imageLinks={imageLinks}
+          />
         </blockquote>,
       );
       continue;
@@ -156,7 +204,7 @@ export function Markdown({ text, resolve }: Props) {
               <tr>
                 {head.map((c, j) => (
                   <th key={String(j)} style={{ textAlign: align[j] }}>
-                    {inline(c, resolve)}
+                    {renderInline(c)}
                   </th>
                 ))}
               </tr>
@@ -166,7 +214,7 @@ export function Markdown({ text, resolve }: Props) {
                 <tr key={String(ri)}>
                   {head.map((_, j) => (
                     <td key={String(j)} style={{ textAlign: align[j] }}>
-                      {inline(r[j] ?? "", resolve)}
+                      {renderInline(r[j] ?? "")}
                     </td>
                   ))}
                 </tr>
@@ -194,7 +242,7 @@ export function Markdown({ text, resolve }: Props) {
       blocks.push(
         <Tag key={key()}>
           {items.map((t, j) => (
-            <li key={String(j)}>{inline(t, resolve)}</li>
+            <li key={String(j)}>{renderInline(t)}</li>
           ))}
         </Tag>,
       );
@@ -207,7 +255,7 @@ export function Markdown({ text, resolve }: Props) {
       !(para.length && isBlockStart(lines[i] as string))
     )
       para.push((lines[i++] as string).trim());
-    blocks.push(<p key={key()}>{inline(para.join(" "), resolve)}</p>);
+    blocks.push(<p key={key()}>{renderInline(para.join(" "))}</p>);
   }
   return <div className="md">{blocks}</div>;
 }

@@ -255,3 +255,123 @@ tr.click:hover .catalog-toggle {
   background: var(--accent-soft);
   border-radius: 4px;
 }
+
+.calibration-plan-review {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.calibration-plan-review p,
+.calibration-plan-review ol {
+  margin: 0;
+}
+.calibration-plan-review ol {
+  padding-left: 22px;
+}
+.calibration-plan-review code {
+  display: block;
+  margin-top: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.overlay.calibration-overlay {
+  padding: 20px;
+  align-items: center;
+}
+.calibration-dialog {
+  width: min(560px, 100%);
+  max-height: calc(100dvh - 40px);
+  display: flex;
+  flex-direction: column;
+}
+.calibration-dialog .dialog-b {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.calibration-dialog .dialog-h,
+.calibration-dialog .dialog-f {
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+}
+.calibration-dialog .dialog-f {
+  flex-wrap: wrap;
+}
+.calibration-dialog .form-grid {
+  grid-template-columns: 100px minmax(0, 1fr);
+}
+@media (max-width: 480px) {
+  .calibration-dialog .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .calibration-dialog .form-grid label:not(:first-child) {
+    margin-top: 6px;
+  }
+}
+
+.catalog-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.catalog-selection-content {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.catalog-selection-label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.catalog-selection strong {
+  display: block;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.catalog-selection p {
+  margin: 5px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.catalog-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.catalog-selection-actions .btn {
+  min-height: 36px;
+  padding: 8px 10px;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+}
+.benchmark-card[tabindex="-1"] {
+  scroll-margin-block: 16px;
+}
+.benchmark-card[tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (max-width: 600px) {
+  .catalog-selection-actions .btn {
+    min-height: 44px;
+  }
+}

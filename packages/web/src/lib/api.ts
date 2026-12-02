@@ -17,6 +17,7 @@ import type {
   BenchInitResult,
   BenchJob,
   BenchJobDetail,
+  BenchJobFilter,
   BenchJobList,
   BenchJobSubmissionInput,
   BenchLabels,
@@ -50,6 +51,7 @@ import type {
   NotifyTarget,
   PolicyList,
   PreparationCatalog,
+  PreparationGuide,
   PreparationInput,
   PreparationStatus,
   Run,
@@ -88,6 +90,7 @@ export type {
   BenchCompatibility,
   BenchJob,
   BenchJobDetail,
+  BenchJobFilter,
   BenchJobList,
   BenchJobSpecInput,
   Benchmark,
@@ -269,12 +272,14 @@ export const api = {
     req<RunSessions>(`/runs/${enc(id)}/session`, { signal }),
   ledger: (signal?: AbortSignal) => req<Ledger>("/ledger", { signal }),
   doctor: (signal?: AbortSignal) => req<DoctorReport>("/doctor", { signal }),
-  authProfiles: () => req<{ profiles: AuthProfile[] }>("/auth").then((r) => r.profiles),
+  authProfiles: (signal?: AbortSignal) =>
+    req<{ profiles: AuthProfile[] }>("/auth", { signal }).then((r) => r.profiles),
   agents: () => req<AgentList>("/agents").then((r) => r.agents),
   authRemove: (name: string) => req<{ ok: boolean }>(`/auth/${enc(name)}`, { method: "DELETE" }),
   authTest: (name: string) =>
     req<AuthTestResult>(`/auth/${enc(name)}/test`, { method: "POST", body: "{}" }),
-  notifyTargets: () => req<{ targets: NotifyTarget[] }>("/notify").then((r) => r.targets),
+  notifyTargets: (signal?: AbortSignal) =>
+    req<{ targets: NotifyTarget[] }>("/notify", { signal }).then((r) => r.targets),
   notifyRemove: (name: string) =>
     req<{ ok: boolean }>(`/notify/${enc(name)}`, { method: "DELETE" }),
   notifyTest: (name: string) =>
@@ -288,7 +293,10 @@ export const api = {
     }),
   benchRegister: (body: BenchmarkInput) =>
     req<Benchmark>("/benchmarks?createOnly=true", { method: "POST", body: JSON.stringify(body) }),
-  benchmarks: () => req<{ benchmarks: Benchmark[] }>("/benchmarks").then((r) => r.benchmarks),
+  benchmarks: (signal?: AbortSignal) =>
+    req<{ benchmarks: Benchmark[] }>("/benchmarks", { signal, cache: "no-store" }).then(
+      (r) => r.benchmarks,
+    ),
   policies: (signal?: AbortSignal) => req<PolicyList>("/policies", { signal, cache: "no-store" }),
   benchInfo: (name: string) => req<BenchTaskList>(`/benchmarks/${enc(name)}/tasks`),
   benchTasks: (name: string) => api.benchInfo(name).then((r) => r.tasks),
@@ -306,33 +314,50 @@ export const api = {
     }),
   benchSubmission: (requestId: string, signal?: AbortSignal) =>
     req<BenchSubmissionLookup>(`/bench/submissions/${enc(requestId)}`, { signal }),
-  benchJobs: () => req<BenchJobList>("/bench/jobs").then((r) => r.jobs),
-  agentCatalog: () => req<AgentCatalog>("/agents/catalog"),
+  benchJobsPage: (filter: BenchJobFilter = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (filter.limit !== undefined) query.set("limit", String(filter.limit));
+    if (filter.search) query.set("search", filter.search);
+    if (filter.state) query.set("state", filter.state);
+    if (filter.before !== undefined) query.set("before", JSON.stringify(filter.before));
+    return req<BenchJobList>(`/bench/jobs${query.size ? `?${query}` : ""}`, {
+      signal,
+      cache: "no-store",
+    });
+  },
+  benchJobs: (signal?: AbortSignal) =>
+    req<BenchJobList>("/bench/jobs", { signal, cache: "no-store" }).then((r) => r.jobs),
+  agentCatalog: (signal?: AbortSignal) => req<AgentCatalog>("/agents/catalog", { signal }),
   benchCompatibility: (benchmark?: string, signal?: AbortSignal) =>
     req<BenchCompatibility>(
       `/bench/compatibility${benchmark === undefined ? "" : `?benchmark=${enc(benchmark)}`}`,
       { signal },
     ),
-  methods: (metric?: string) =>
-    req<MethodList>(`/methods${metric ? `?metric=${encodeURIComponent(metric)}` : ""}`).then(
-      (r) => r.methods,
-    ),
+  methods: (metric?: string, signal?: AbortSignal) =>
+    req<MethodList>(`/methods${metric ? `?metric=${encodeURIComponent(metric)}` : ""}`, {
+      signal,
+      cache: "no-store",
+    }).then((r) => r.methods),
   benchLabel: (name: string, labels: BenchLabels) =>
     req<Benchmark>(`/benchmarks/${enc(name)}/labels`, {
       method: "PATCH",
       body: JSON.stringify(labels),
     }),
-  benchCatalog: (refresh: string[] = []) =>
+  benchCatalog: (refresh: string[] = [], signal?: AbortSignal) =>
     req<BenchCatalog>(
       `/bench/catalog${refresh.length ? `?refresh=${refresh.map(enc).join(",")}` : ""}`,
+      { signal },
     ),
-  benchResources: () => req<PreparationCatalog>("/bench/resources"),
+  benchResources: (signal?: AbortSignal) => req<PreparationCatalog>("/bench/resources", { signal }),
+  benchGuide: (family: string, signal?: AbortSignal) =>
+    req<PreparationGuide>(`/bench/resources/${enc(family)}/guide`, { signal }),
   benchPrepare: (family: string, body: PreparationInput) =>
     req<Run>(`/bench/resources/${enc(family)}/prepare`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  benchPreparation: (id: string) => req<PreparationStatus>(`/bench/preparations/${enc(id)}`),
+  benchPreparation: (id: string, signal?: AbortSignal) =>
+    req<PreparationStatus>(`/bench/preparations/${enc(id)}`, { signal }),
   benchCalibrate: (body: CalibrationRequestInput) =>
     req<BenchJob>("/bench/calibrations", { method: "POST", body: JSON.stringify(body) }),
   benchJob: (id: string, signal?: AbortSignal) =>
@@ -374,8 +399,11 @@ export const api = {
       body: JSON.stringify(body),
     }),
   benchDeleteJob: (id: string) => req<RunDeletion>(`/bench/jobs/${enc(id)}`, { method: "DELETE" }),
-  benchCompare: (ids: string[]) =>
-    req<BenchCompare>(`/bench/compare?jobs=${ids.map(enc).join(",")}`),
+  benchCompare: (ids: string[], signal?: AbortSignal) =>
+    req<BenchCompare>(`/bench/compare?jobs=${ids.map(enc).join(",")}`, {
+      signal,
+      cache: "no-store",
+    }),
   folders: () => req<{ folders: FolderStat[] }>("/folders").then((r) => r.folders),
   move: (ids: string[], folder: string) =>
     req<FolderMoveResult>("/folders/move", {

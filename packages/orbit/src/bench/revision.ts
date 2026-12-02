@@ -27,6 +27,15 @@ export function benchmarkExecutionDigest(b: Benchmark): string {
   return contentDigest(benchmarkExecutionSettings(b));
 }
 
+/** Registration settings only; changing checkout contents still requires fresh evidence. */
+export function jobMatchesRegistration(job: BenchJob, benchmark: Benchmark): boolean {
+  return (
+    job.spec.benchmark === benchmark.name &&
+    job.benchmarkSnapshot !== undefined &&
+    benchmarkExecutionDigest(job.benchmarkSnapshot) === benchmarkExecutionDigest(benchmark)
+  );
+}
+
 export function benchmarkReviewDigest(b: Benchmark, resources: BenchJob["resources"]): string {
   return resources
     ? contentDigest({ registration: benchmarkExecutionSettings(b), resources })

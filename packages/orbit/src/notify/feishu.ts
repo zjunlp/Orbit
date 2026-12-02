@@ -1,6 +1,7 @@
 // Feishu self-built app over the plain OpenAPI (no SDK): tenant token, sending and Card 2.0 layouts.
 // The long connection that receives commands lives in the `feishu` module.
 import type { Ledger, Metrics, Run } from "../contracts/index.ts";
+import { resourceReadings } from "../contracts/metrics.ts";
 
 const API = "https://open.feishu.cn/open-apis";
 
@@ -167,6 +168,7 @@ function thin<T>(points: T[], max: number): T[] {
 export function runCard(run: Run, metrics: Metrics | null, logTail = ""): Card {
   const r = run.spec.resources;
   const u = run.usage;
+  const known = resourceReadings(u);
   const template: Template =
     run.state === "succeeded"
       ? "green"
@@ -179,10 +181,10 @@ export function runCard(run: Run, metrics: Metrics | null, logTail = ""): Card {
   const elements: unknown[] = [
     columns([
       `**${r.gpus ? `${r.gpus} GPU` : "no GPU"}**\n${r.cpus} cpus · ${r.memGB} GB`,
-      `**${u ? `${num(u.peakMemGB)} GB` : "—"}**\npeak memory`,
+      `**${u && known.memory ? `${num(u.peakMemGB)} GB` : "—"}**\npeak memory`,
       r.gpus
-        ? `**${u?.peakGpuMemGB != null ? `${num(u.peakGpuMemGB)} GiB` : "—"}**\npeak total GPU memory`
-        : `**${u ? num(u.peakCpus) : "—"}**\npeak cpus`,
+        ? `**${known.gpu && u?.peakGpuMemGB != null ? `${num(u.peakGpuMemGB)} GiB` : "—"}**\npeak total GPU memory`
+        : `**${u && known.cpu ? num(u.peakCpus) : "—"}**\npeak cpus`,
     ]),
   ];
   if (run.reason) elements.push(md(`**reason** ${run.reason}`));

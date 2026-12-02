@@ -7,6 +7,72 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-final-local-integration.md) Integrate resource, benchmark and Web reliability with native HarnessGrad task execution
+
+- [20261202](20261202-harnessgrad-tasks.md) Launch native HarnessGrad tasks independently while the caller owns RSI rounds
+
+- [20261202](20261202-catalog-method-counts.md) Deduplicate benchmark configuration Job counts across identical aliases
+
+- [20261202](20261202-sample-plan-import.md) Make frozen sample-plan removal, replacement and file-read recovery explicit in Web
+
+- [20261202](20261202-method-history-usage.md) Preserve configuration/Agent history and count each Job once per Agent or external entrypoint
+
+- [20261202](20261202-lineage-parent-history.md) Resolve retained RSI parent revisions beyond the recent-job list
+
+- [20261202](20261202-catalog-selection.md) Navigate and recover selected local setups across filters, matrix views and failed reads
+
+- [20261202](20261202-catalog-history.md) Preserve catalog and compatibility evidence across retained benchmark history
+
+- [20261202](20261202-history-independent-recovery.md) Recover older calibration budgets, completion and cancellation across full retained history
+
+- [20261202](20261202-policy-calibration-inputs.md) Bind policy calibration to the latest selected and reviewed sample plan
+
+- [20261202](20261202-gpu-scheduling-guidance.md) Explain GPU capacity accounting and shared request setup in Resources
+
+- [20261202](20261202-calibration-request-recovery.md) Recover ordinary benchmark calibrations using existing submission identities
+
+- [20261202](20261202-web-reading-controls.md) Improve narrow Run facts and copy individual guide/report code blocks
+
+- [20261202](20261202-resource-display-evidence.md) Keep Run and Trial resource displays consistent with independent sampling evidence
+
+- [20261202](20261202-registration-resource-preview.md) Review resource-file defaults and inherited task overrides before registering a benchmark
+
+- [20261202](20261202-resource-sampling-coverage.md) Separate resource measurement coverage from initialized records and independent failures
+
+- [20261202](20261202-configuration-history.md) Keep configuration trends attached to explicit selections and recover failed metric reads
+
+- [20261202](20261202-evaluation-comparison.md) Manage historical comparison selections and reuse saved metadata with recoverable reads
+
+- [20261202](20261202-evaluation-history.md) Search retained evaluations before pagination and continue history with stable cursors
+
+- [20261202](20261202-evaluation-list-recovery.md) Recover evaluation-list reads without losing filters or comparison selections
+
+- [20261202](20261202-resource-node-recovery.md) Preserve the selected resource node when its report disappears
+
+- [20261202](20261202-catalog-evidence-scope.md) Scope calibration and method evidence to matching registration settings
+
+- [20261202](20261202-catalog-registration-cache.md) Keep task coverage attached to its registration and ignore obsolete adapter checks
+
+- [20261202](20261202-catalog-freshness.md) Preserve successful task-list timestamps and distinguish catalog reads from adapter rechecks
+
+- [20261202](20261202-bundled-benchmark-guides.md) Read installed benchmark guides in Web and CLI without starting preparation
+
+- [20261202](20261202-failure-budget-advice.md) Keep resource-failure suggestions attached to each attempt's actual budget
+
+- [20261202](20261202-preparation-modes.md) Explain manual benchmark preparation and keep definition import inputs unambiguous
+
+- [20261202](20261202-service-sizing-advice.md) Keep aggregate service CPU/RAM use separate from main-container sizing advice
+
+- [20261202](20261202-preparation-recovery.md) Recover benchmark preparation reads and keep operations attached to the selected Run
+
+- [20261202](20261202-resource-advice-rounding.md) Keep sufficient resource budgets from being raised solely by size rounding
+
+- [20261202](20261202-resource-advice-scope.md) Keep resource advice within one frozen benchmark setup and use a repeatable request baseline
+
+- [20261202](20261202-ram-sizing-evidence.md) Require completed measurements before suggesting smaller benchmark RAM budgets
+
+- [20261202](20261202-run-setup-export.md) Reuse complete Run configurations with check-first commands and downloadable JSON
+
 - [20261202](20261202-local-integration.md) Integrate local RSI and HarnessGrad histories with combined lifecycle validation
 - [20261202](20261202-harnessgrad-usability.md) HarnessGrad interpreter/config preflight and native results by Orbit ID
 - [20261202](20261202-harnessgrad-infra.md) HarnessGrad native RSI execution, structured submissions and artifact access
@@ -303,6 +369,14 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 - [20261114](20261114-gigaworld-robocasa365.md) GigaWorld-Policy-0.1 on native RoboCasa365
 
 ## Web, catalog and taxonomy
+
+- [20261202](20261202-agent-discovery-ui.md) Responsive Agent discovery with searchable capability cards and recoverable catalog/compatibility reads
+
+- [20261202](20261202-settings-recovery.md) Recover settings lists and keep configured rows readable on small screens
+
+- [20261202](20261202-web-page-loading.md) Load Web routes on demand with visible progress and download-error recovery
+
+- [20261202](20261202-tutorial-registration.md) Check tutorial definitions before create-only registration and clarify onboarding steps
 
 - [20261126](20261126-evaluation-compatibility-feedback.md) Current benchmark compatibility feedback before submission
 

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   BenchJob,
+  type BenchJobFilter,
   type BenchReport,
   BenchReport as BenchReportSchema,
   CurriculumEvidence,
@@ -145,6 +146,7 @@ const MIGRATIONS = [
   `CREATE UNIQUE INDEX runs_submission
    ON runs(json_extract(doc, '$.submission.requestId'))
    WHERE json_extract(doc, '$.submission.requestId') IS NOT NULL;`,
+  `CREATE INDEX bench_jobs_created ON bench_jobs(created_at, id);`,
 ];
 
 /** Mirroring progress of a run placed on another node (primary only). */
@@ -183,6 +185,13 @@ export class Store {
     }
     this.db = new DatabaseSync(file);
     try {
+      this.db.function("orbit_contains", { deterministic: true }, (text, query) =>
+        Number(
+          typeof text === "string" &&
+            typeof query === "string" &&
+            text.toLowerCase().includes(query.toLowerCase()),
+        ),
+      );
       this.db.exec("PRAGMA busy_timeout = 5000;");
       this.migrationBackup = this.migrate(file);
       this.db.exec("PRAGMA journal_mode = WAL;");
@@ -554,11 +563,78 @@ export class Store {
     return row ? BenchJob.parse(JSON.parse(row.doc)) : null;
   }
 
-  listJobs(limit = 200): BenchJob[] {
+  listJobs(limit = 200, filter: Omit<BenchJobFilter, "limit"> = {}): BenchJob[] {
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (filter.before) {
+      where.push("(b.created_at < ? OR (b.created_at = ? AND b.id < ?))");
+      args.push(filter.before.createdAt, filter.before.createdAt, filter.before.id);
+    }
+    if (filter.search) {
+      where.push(`orbit_contains(
+        COALESCE(json_extract(b.doc, '$.spec.name'), b.id) || ' ' || b.id || ' ' ||
+        json_extract(b.doc, '$.spec.benchmark') || ' ' ||
+        COALESCE((SELECT group_concat(json_extract(value, '$.name'), ' ')
+          FROM json_each(b.doc, '$.spec.methods')), ''), ?) = 1`);
+      args.push(filter.search);
+    }
+    if (filter.state) {
+      const pending = `EXISTS (SELECT 1 FROM trials t WHERE t.job_id = b.id
+        AND json_extract(t.doc, '$.outcome.evaluation') IS NULL
+        AND json_extract(t.doc, '$.method') IN (
+          SELECT json_extract(value, '$.name') FROM json_each(b.doc, '$.spec.methods')))`;
+      if (filter.state === "verifying") where.push(`b.state != 'running' AND ${pending}`);
+      else {
+        where.push("b.state = ?");
+        args.push(filter.state);
+        if (filter.state !== "running") where.push(`NOT ${pending}`);
+      }
+    }
     const rows = this.db
-      .prepare("SELECT doc FROM bench_jobs ORDER BY created_at DESC, id DESC LIMIT ?")
-      .all(limit) as { doc: string }[];
+      .prepare(`SELECT b.doc FROM bench_jobs b
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+      ORDER BY b.created_at DESC, b.id DESC LIMIT ?`)
+      .all(...args, limit) as { doc: string }[];
     return rows.map((r) => BenchJob.parse(JSON.parse(r.doc)));
+  }
+
+  /** Candidate method history; builders still distinguish CLI, policy and external evidence. */
+  methodJobs(): BenchJob[] {
+    const rows = this.db
+      .prepare(
+        `SELECT b.doc FROM bench_jobs b
+         WHERE json_type(b.doc, '$.spec.calibration') IS NULL
+           AND EXISTS (SELECT 1 FROM json_each(b.doc, '$.spec.methods') m
+             WHERE json_extract(m.value, '$.agent') NOT IN ('empty', 'oracle'))
+         ORDER BY b.created_at DESC, b.id DESC`,
+      )
+      .all() as { doc: string }[];
+    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
+  }
+
+  /** Full retained history for the named registrations, excluding unrelated benchmarks. */
+  benchmarkJobs(names: string[]): BenchJob[] {
+    if (!names.length) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT doc FROM bench_jobs
+         WHERE json_extract(doc, '$.spec.benchmark') IN (SELECT value FROM json_each(?))
+         ORDER BY created_at DESC, id DESC`,
+      )
+      .all(JSON.stringify(names)) as { doc: string }[];
+    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
+  }
+
+  /** Calibration and cancellation recovery must include every retained job, regardless of age. */
+  recoveryJobs(): BenchJob[] {
+    const rows = this.db
+      .prepare(
+        `SELECT doc FROM bench_jobs
+         WHERE state = 'cancelled' OR json_type(doc, '$.spec.calibration') = 'object'
+         ORDER BY created_at DESC, id DESC`,
+      )
+      .all() as { doc: string }[];
+    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
   }
 
   curriculumOptionJobs(): BenchJob[] {

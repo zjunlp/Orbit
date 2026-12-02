@@ -207,7 +207,7 @@ function legacyDatabase(file: string, job: BenchJob, trial: Trial) {
   initial.close();
   const legacy = new DatabaseSync(file);
   legacy.exec(`PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
-    DROP INDEX runs_submission; DROP INDEX bench_jobs_submission;
+    DROP INDEX bench_jobs_created; DROP INDEX runs_submission; DROP INDEX bench_jobs_submission;
     DROP TABLE bench_curriculum_evidence;
     DROP TABLE bench_curricula;
     DROP TABLE bench_gates;
@@ -292,7 +292,7 @@ it("clears legacy warm token totals while preserving ordinary usage and trajecto
   initial.putRun(ordinary);
   initial.putRun(warm);
   initial.db.exec(
-    "DROP INDEX runs_submission; DROP INDEX bench_jobs_submission; PRAGMA user_version = 10",
+    "DROP INDEX bench_jobs_created; DROP INDEX runs_submission; DROP INDEX bench_jobs_submission; PRAGMA user_version = 10",
   );
   initial.close();
   const migrated = new Store(file);

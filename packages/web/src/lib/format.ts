@@ -1,4 +1,5 @@
 import type { RunTokens, TokenUsage } from "@zjunlp/orbit/contracts";
+import { resourceReadings } from "@zjunlp/orbit/metrics";
 import { runDisplayName } from "@zjunlp/orbit/naming";
 import type { Run, RunState } from "./api.ts";
 
@@ -123,52 +124,17 @@ export function shellQuote(args: string[]): string {
     .join(" ");
 }
 
-/** Copy a Run's launch command, including reusable-environment bounds when present. */
-export function cliCommand(r: Run): string {
-  const s = r.spec;
-  const a: string[] = s.warm ? ["orbit", "warm", "create"] : ["orbit", "run"];
-  if (s.warm)
-    a.push(
-      "--idle-timeout",
-      String(s.warm.idleTimeoutMin),
-      "--initial-timeout",
-      String(s.warm.initialStepTimeoutMin),
-      "--max-steps",
-      String(s.warm.maxSteps),
-    );
-  if (s.name) a.push("-n", s.name);
-  if (s.group) a.push("-g", s.group);
-  if (r.folder) a.push("--folder", r.folder);
-  if (s.project) a.push("--project", s.project);
-  else a.push("--no-project");
-  if (s.image) a.push("--image", s.image);
-  if (s.dockerfile) a.push("--dockerfile", s.dockerfile);
-  const res = s.resources;
-  if (res.gpus) a.push("--gpus", String(res.gpus));
-  if (res.gpuMemGB) a.push("--gpu-mem", String(res.gpuMemGB));
-  if (res.gpuReservationGB) a.push("--gpu-reserve", String(res.gpuReservationGB));
-  if (res.gpuIds?.length) a.push("--gpu-ids", res.gpuIds.join(","));
-  a.push("--cpus", String(res.cpus), "--mem", String(res.memGB));
-  for (const m of s.mounts) {
-    const rw = m.mode === "rw" ? ":rw" : "";
-    if (m.dataset) a.push("-d", `${m.dataset}:${m.target}${rw}`);
-    else a.push("-m", `${m.source}:${m.target}${rw}`);
-  }
-  if (s.resources.node) a.push("--node", s.resources.node);
-  for (const [k, v] of Object.entries(s.env)) a.push("-e", `${k}=${v}`);
-  for (const name of s.passEnv) a.push("--pass-env", name);
-  if (!s.network) a.push("--no-network");
-  else if (s.hostNetwork) a.push("--host-network");
-  if (s.auth) a.push("--auth", s.auth);
-  if (!s.snapshot) a.push("--no-snapshot");
-  if (s.root) a.push("--root");
-  if (s.trajectory) a.push("--trajectory", s.trajectory.path);
-  if (s.commandUser) a.push("--command-user", s.commandUser);
-  if (s.timeoutMin) a.push("--timeout", String(s.timeoutMin));
-  if (s.checkpoint) a.push("--checkpoint", String(s.checkpoint.maxSizeGB));
-  for (const [k, v] of Object.entries(s.tags)) a.push("-t", `${k}=${v}`);
-  a.push("--", ...s.command);
-  return shellQuote(a);
+/** The complete saved request, without the Run's identity, receipt or execution state. */
+export function launchJson(run: Run): string {
+  return JSON.stringify(run.spec, null, 2);
+}
+
+/** Quoted stdin preserves fields without CLI flags and never expands embedded shell text. */
+export function cliCommand(run: Run, check = false): string {
+  const args = ["orbit", "submit", "-"];
+  if (run.folder) args.push("--folder", run.folder);
+  if (check) args.push("--check");
+  return `${shellQuote(args)} <<'ORBIT_RUN_SPEC'\n${launchJson(run)}\nORBIT_RUN_SPEC`;
 }
 
 export function harnessLabel(h: string): string {
@@ -203,4 +169,24 @@ export function formatTokenUsage(usage: TokenUsage | undefined): string {
   return usage
     ? `${formatTokens(usage.tokens, true)} · ${usage.recordedRuns}/${usage.runs} runs recorded`
     : "Not recorded";
+}
+
+export function formatResourceUsage(run: Run): string {
+  const usage = run.usage;
+  if (!usage) return "Resource use not measured";
+  const known = resourceReadings(usage);
+  const parts = [
+    known.memory ? `${usage.peakMemGB} GiB RAM peak` : "RAM not measured",
+    known.cpu ? `CPU ${usage.peakCpus} peak / ${usage.meanCpus} mean` : "CPU not measured",
+  ];
+  if (known.gpu && usage.peakGpuMemGB !== null)
+    parts.push(`${usage.peakGpuMemGB} GiB GPU total peak`);
+  if (known.gpu && usage.peakGpuMemPerCardGB != null)
+    parts.push(`${usage.peakGpuMemPerCardGB} GiB busiest card`);
+  if (
+    !known.gpu &&
+    (run.spec.resources.gpus || run.spec.services.some((service) => service.gpus || service.gpusOf))
+  )
+    parts.push("GPU memory not measured");
+  return parts.join(" · ");
 }

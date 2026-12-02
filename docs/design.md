@@ -121,7 +121,7 @@ like external methods. Empty/reference controls stay offline; each verifier reta
 | daemon | 除 cli/mcp/client 外全部 |
 | client | contracts, lib, config |
 | cli, mcp | client, contracts, lib, config |
-| web (`packages/web/src`) | 自身文件；`@zjunlp/orbit` 只能 `import type` 自 `@zjunlp/orbit/contracts`，另可在运行时使用无依赖的 `@zjunlp/orbit/naming`（Run 显示名规则）、`@zjunlp/orbit/metrics`（bench 指标的取值、聚合与格式化）与 `@zjunlp/orbit/taxonomy`（六维词表与匹配） |
+| web (`packages/web/src`) | 自身文件；`@zjunlp/orbit` 只能 `import type` 自 `@zjunlp/orbit/contracts`，另可在运行时使用无依赖的 `@zjunlp/orbit/naming`（Run 显示名规则）、`@zjunlp/orbit/metrics`（bench 指标的取值、聚合与格式化，以及 Run 资源测量证据）与 `@zjunlp/orbit/taxonomy`（六维词表与匹配） |
 
 模块内按职责拆分，以上依赖方向不变：`contracts/index.ts` 保留统一导出，schema 分入 runs、resources、auth/notify、
 bench、adapter、cluster、records 和 folders；`RunService` 保留公共 API、调度与共享状态，远端放置/镜像、启动、服务、
@@ -222,6 +222,7 @@ NodeResources.memory 的可选 `usedByRunGB` 是测量下界，`scheduling` 是�
 实际分配使用当前已知测量、当前启动数及最新 worker/镜像状态，不固定沿用整轮开始时的快照。
 重新读取 queued Run 后，到分配、放置或保存排队原因之间不再 await，保留期间收到的取消。
 Resources 刷新时保留上一份报告、显示刷新状态并禁用重复手动刷新；失败显示原报告时间和重试入口。
+URL 选中的 worker 不在报告时保留节点选择并显示缺失提示，不回退展示本机容量；刷新恢复后仍查看原节点，也可显式切换本机。
 
 **启动容量**：数据盘少于 5 GB 或本地 starting 数达到 ORBIT_MAX_STARTING（默认 4）时，
 现有 hostProtection 让新任务等待。NodeResources.admission 可选投影包含当前本地 starting、上限及原因，
@@ -427,10 +428,12 @@ cgroup v2（`memory.peak`/`memory.current`、`cpu.stat`、`memory.events` 的 `o
 `nvidia-smi --query-compute-apps` 的显存（pid + GPU UUID + used_memory）。同一 pid 去重，先按卡合计进程显存；
 `peakGpuMemGB` 保持所有卡合计峰值，新增可选 `peakGpuMemPerCardGB` 记录最忙卡峰值，两者分别累计并跨重启保留。
 统计包含服务容器；无法读取自身进程显存或进程列表时不记为零。旧多卡合计记录不能推断单卡峰值。
-记录 `{ samples, peakMemGB, peakCpus, meanCpus, peakGpuMemGB, peakGpuMemPerCardGB?, oomKills,
-oomKilled }`，运行中写库（不发变更事件），终态前再采一次并写一条 `usage` 事件；daemon 重启后接着累计（OOM 计数
+记录 `{ samples, memorySamples?, gpuSamples?, peakMemGB, peakCpus, meanCpus, peakGpuMemGB, peakGpuMemPerCardGB?, oomKills,
+oomKilled }`。`samples` 仅统计可用 CPU 差分区间；RAM/GPU 首次读数独立有效。新 Run 分别累计 RAM/GPU 读数，
+无效内存计数不算零读数；旧记录缺失计数时跨重启仍保留未知，不补造历史次数。运行中写库（不发变更事件），终态前再采一次并写一条 `usage` 事件；daemon 重启后接着累计（OOM 计数
 不重复）。`oomKilled` = 容器被标记 OOMKilled 且非 0 退出（reason 为 `out of memory (limit N GB)`）；`oomKills` 记容器
-内被杀的进程（Run 可能照常结束）。从未读到进程的极短 Run 不记 usage。远端 Run 的 usage 随镜像同步。
+内被杀的进程（Run 可能照常结束）。极短 Run 可能只留下初始化的 usage 或 OOM 证据，对象存在不代表成功采样。远端 Run 的 usage 随镜像同步。
+`contracts/metrics.ts` 的纯函数统一判定各资源是否有读数：CLI、Run/Trial 页面、用量汇总、结束事件、OOM 说明和通知卡片均不把初始化零值当作实测值；有效零读数仍显示零。主容器申请与包含服务容器的整条 Run 用量分开标注，失败证据不依赖采样成功。
 
 **可复用开发环境**（`RunSpec.warm`，`runs/warm.ts`）：一个普通本地 Docker Run 持有一个容器和原有资源租约，
 串行执行有界开发命令，避免每轮重新创建容器。`warm` 冻结空闲期限、初始命令期限与最大步骤数，Run 自身另有
@@ -489,6 +492,11 @@ Web 历史与按目录恢复在刷新或响应丢失后提供同一评测入口�
 `GET runs` 按 `createdAt DESC, id DESC` 分页，返回 `{ runs, next }`；`next` 是 `{ createdAt, id }` 或 null，
 下一页将其 JSON 编码为 `?before=`，并保留原来的 limit/state/group/folder 条件。游标不依赖该条记录仍在库中；
 整页末尾可能再请求一次空页。客户端 `list()` 仍返回一页数组，新增 `listPage()` 保留游标。
+`GET bench/jobs` 默认每页 200 条（`limit=0…1000`），按 `createdAt DESC, id DESC` 返回 `{ jobs, next }`；
+`before` 为上一页 `next` 的 JSON，删除边界记录不影响继续翻页。`search` 在分页前匹配名称、ID、benchmark 与配置名，
+按 JavaScript Unicode 小写规则比较字面子串，不把 `%` / `_` 作为通配符。`state` 支持 running / verifying / done / cancelled；
+verifying 与 Web 原有显示一致：非 running 且当前配置的 trial 尚无 evaluation。只汇总返回页，额外读取一条判断后页。
+客户端 `benchJobs()` 保留数组返回，`benchJobsPage()` 保留游标；CLI 支持筛选、`--all` 遍历和 `--page` JSON。
 `POST /api/v1/login-code` 只接受 bearer token（cookie 不可签发），返回 `LoginCode { code, expiresAt }`：
 随机 24 字节、内存保存、30 秒有效、只能兑换一次，重启即失效。`GET /login?code=&next=` 兑换后设置与 token 登录
 相同的 HttpOnly / SameSite=Strict cookie。保留 `GET /login?token=&next=`；两者只跳转到站内路径，拒绝外站、
@@ -518,8 +526,16 @@ HTTP wait 按 Run ID 保存等待者，与全部 SSE 订阅共用一个 Run chan
 运行中的 process 日志按原始字节偏移分页；每次多读窗口前后最多 `maxSecretBytes - 1` 字节作脱敏上下文，
 只返回请求窗口，并暂缓 EOF 附近可能尚未写完的密钥尾部。`next` 可能暂时不前进；整份日志下载也不输出这段尾部。
 
+Web 按路由使用 React lazy / Suspense 加载页面，导航、鉴权与 Run store 保持在应用壳中。
+页面模块下载期间保留导航并显示加载状态；下载失败由现有页面错误边界提示重新加载当前 URL，
+普通渲染错误仍可原地重试。页面显式引入自身依赖的样式，共享状态辅助函数不依赖整页模块。
+
 Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行详情、GitHub 的 diff 视图）：
 
+- **Evaluations**：评测列表与注册数量独立读取、刷新和重试；失败保留上次数据及接收时间，首次失败不显示空列表或持续加载。
+  搜索与状态在 daemon 中先筛选，再以 50 条分页；URL 保存游标、筛选及比较选择，刷新失败保留本页数据，换筛选清除旧页且忽略迟到响应。
+  Older / Latest 与浏览器返回可恢复历史页；清空筛选保留比较选择，坏游标可返回最新，旧 daemon 明示仅提供近期记录。
+  宽结果表在窄屏局部滚动并可键盘操作。
 - **Runs**：按 group 折叠、状态筛选、全文过滤（名称/参数/标签/分支），多选对比，键盘导航。三类条目：单个 Run、
   `-g` 实验组、bench job（显示为 job 行：benchmark、trial 进度、各配置均分；展开为 trial 行，每行 solve → verify
   状态、分数、有效性，点击进入 trial 页）。顶部按 All / Experiments / Benchmarks 筛选。首次加载及 SSE 重连时逐页加载全部 Run；
@@ -533,7 +549,7 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   回放（`trajectory` / `conversation` / `episode`）与测试报告（`tests`）各占一个标签并排在最前；没有回放时 Markdown 报告和视频也各占一个；
   其余文件合并为 **Evidence**（左侧文件列表，一次看一个；只有一个文件时直接是标签）；**Rubric** 来自 `items`（逐条得分、权重、理由，
   可只看失分项）；Details 来自 `details` 与未知字段。每个 kind 由 `pages/trial/Review.tsx` 的 `FILE_VIEWS` 渲染，新增 kind 时类型检查要求补齐；
-  文件读取共用 `lib/run-file.ts`，各视图保留自己的预览上限。之后固定有 Configuration、Agent session 与 Outputs（两个 Run 的全部文件）。Markdown 只生成 React 元素，不渲染 HTML、不加载外部图片，
+  文件读取共用 `lib/run-file.ts`，各视图保留自己的预览上限。之后固定有 Configuration、Agent session 与 Outputs（两个 Run 的全部文件）。Markdown 代码块独立复制、键盘横向滚动；复制不执行命令。Markdown 只生成 React 元素，不渲染 HTML、不加载外部图片，
   图片按相对路径取同一 Run 的文件。bench 的 solve / verify Run 页面包屑为 `Bench / job / trial / phase`，带 “← Trial”。
   Runs 页选中整个 job 行可删除该 job。
 - **Run 详情**：Overview（生命周期时间线、清理核对、笔记、指标迷你图、日志尾）、Logs（虚拟列表、ANSI、
@@ -591,7 +607,9 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   launch`、`uv run`、`sh -c` 等启动器，取脚本或模块名，加 `key=value` / `--flag value` 参数，去掉路径与长文本，最多 60 字符；
   认不出时用截断的命令）。只影响显示，记录中的 name 仍为空、command 完整保留。
 - **Settings**：容器内 Agent 版本、auth profile（掩码、测试、删除）、通知目标（发测试、删除）、浏览器通知开关。
-  Web 不录入密钥：添加 profile / 目标只走 CLI。
+  Web 不录入密钥：添加 profile / 目标只走 CLI。凭据和通知列表各自显示加载、失败、空结果及刷新入口，
+  失败保留上次成功列表及其接收时间，切页取消读取。配置卡片显示掩码、可换行的非密钥信息与具名操作；
+  Agent 测试结果直接展示详情与 Run 链接，不只放在悬停提示中。
 
 > 进化判定接口：`POST /bench/gates`，`GET /bench/gates?child=REV&limit=N`，`GET /bench/gates/:id`；契约和不可变证据规则见 §7。
 
@@ -955,13 +973,31 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   把每个任务解析后的值存入 `BenchJob.resources`，之后改文件不影响已提交的 job。文件由人（或其 Agent）维护，
   Orbit 从不写它。
 - **用量建议**：`orbit bench usage <job>...`（`GET /bench/usage?jobs=`）汇总 Agent 方法 solve Run 的实测峰值（oracle /
-  empty 不计），与当时的申请对比并给出建议：RAM = 峰值 × 1.2 向上取到档位（2…256 GiB），主机 OOM 后至少升一档，
-  至少两次运行且有一半余量才建议调低；CPU 取峰值档位；超时 = 最长耗时 × 1.5 取整小时，超时过则至少 ×1.5。
+  empty 不计）。多 Job 必须属于同一登记名，且冻结的适配器、路径、配置、环境、传入变量集合、
+  源码提交/dirty 状态、options 与执行条件一致；资源文件位置、预算和 Agent 方法可不同。缺失/存在快照不能混用，
+  全部缺失时保留旧记录读取并注明环境证据不完整，不读取现登记来填补历史。按 Run 创建时间（同刻按 ID）
+  选择每个任务最新已结束 solve 的申请并注明来源，输入 Job/Trial 顺序不改变结果，重试与共享 Run 按 ID 去重。
+  上调先比较带余量的实测需求与申请，仅需求超过申请或有对应 OOM/超时证据才取整到建议档位；档位下限或取整本身
+  不能触发上调。时限决策使用未做展示舍入的真实耗时。与该申请对比并给出建议：RAM = 峰值 × 1.2 向上取到档位（2…256 GiB）。
+  OOM 使用每个失败 Run 的实际主内存限制：当前预算已超过全部失败限制时不因旧 OOM 再上调，否则建议超过其中最大限制，不能低于已知失败预算。
+  `totalRuns` 包含所有已结束尝试；`runs` 只计至少一种资源有读数的 Run，RAM/CPU/单卡 GPU 分别用
+  `memoryMeasuredRuns` / `cpuMeasuredRuns` / `gpuMeasuredRuns` 表示覆盖。峰值按对应资源证据汇总，CPU 无区间时保持未知；
+  旧 Run 的正 RAM 峰值或 CPU 区间、非空 GPU 峰值可保留已知测量，但旧服务端未返回的覆盖数不推断。
+  OOM 计数及失败预算独立于采样；没有读数时仍可上调，不能被空测量提前返回吞掉。
+  调低 RAM 要求至少两个不同 Run，全部纳入的尝试执行成功、没有内存杀进程、RAM 采样数及有效峰值均为正，且余量过半；
+  旧 Run 缺少 RAM 次数时继续要求 CPU 区间数为正，不能仅凭历史峰值放宽降低条件。
+  失败、取消、丢失、缺少测量或零采样会保留预算并在 CLI/Web 说明原因，不改变 OOM/高峰值上调规则。
+  这里的成功是执行状态，不要求评测得分通过。CPU 取峰值档位；超时需求 = max(最长耗时，各失败 Run 的实际时限) × 1.5，超过当前申请才取整小时。
+  缺少历史 spec 时限时仅从严格匹配的调度器超时原因恢复该限制。时间证据不依赖 CPU/RAM 采样，共享 solve 仍不给单 episode 建议。
+  CLI/Web 说明保留失败次数与相关最大限制，避免将旧的小预算失败套到较大的当前预算上。
+  CPU/RAM 实测包含服务容器，申请只描述主容器。纳入尝试存在声明或已记录的服务时，缺少角色级测量及覆盖，
+  不根据合计峰值建议主容器 CPU/RAM 增减；若主容器确有 OOMKilled，仍按其失败时的实际主限制判断，不能把服务峰值加到主申请。
+  汇总进程 OOM 计数仅提示检查各容器限制，不据此给主容器加内存。独立的耗时建议保持有效，CLI/Web 和 usage 事件注明合计/主申请范围。
   GPU 物理卡门槛和已显式声明的共享预留，只按单卡峰值 × 1.2 向上取档提高，不建议降低或自动启用共享；GPU 数量从不建议。
   旧单卡且没有 GPU 服务的合计可作单卡证据，旧多卡不平均分摊；`gpuMeasuredRuns` 显示单卡证据覆盖。
   存在 GPU 服务时，整次 Run 显存不能归为主角色需求，只展示并注明缺少角色级建议；未知记录保持未知。
   `--suggest` 输出资源文件片段（带 evidence），只打印不写回。Web Evaluation 的 Resource usage 按需读取同一 API，
-  搜索分页查看、明确合计/单卡/预留/物理门槛，失败可重试且保留已载数据，复制同一 CLI 建议命令。
+  搜索分页查看、明确合计/单卡/预留/物理门槛，按所有已结束尝试显示各资源覆盖；失败可重试且保留已载数据和成功读取时间，复制同一 CLI 建议命令。
 - 提交 job 与 daemon 重启后恢复 trial 都在后台依次推进（每次调用是一个进程），不阻塞 API 与 daemon 启动。
 
 内置适配器：
@@ -1025,7 +1061,27 @@ shim 同样标记原生创建的 network/volume，保留 `--internal` 等参数�
 再删除带该 Run parent 标签的快照镜像。查询或删除失败保留租约；进程组与这些资源都确认消失才释放。
 daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process Run 日志通过 API 读取时按 §5 脱敏，结束后在磁盘上统一脱敏。
 
-**HarnessGrad RSI**（`cli/harnessgrad.ts`、随包分发的 `assets/harnessgrad/runner.py`）：
+**HarnessGrad 单任务接入**（`cli/harnessgrad-task.ts`、`assets/harnessgrad/orbit_harnessgrad*.py`）：
+`OrbitTrialExecutor` 接在原生 `evaluate(..., trial_executor=...)`，每次实际 task/trial 调用对应一个本机
+process Run，内部调用原生 `run_one`，保留 setup、solve sandbox、verification。HarnessGrad 仍拥有方法、
+轮次、候选选择、缓存与汇总；缓存命中不创建 Run。`orbit harnessgrad-task` 接收
+`contracts/harnessgrad.ts` 的 `orbit.harnessgrad-task/1` JSON，经原生接口和源码身份预检编译为已有 RunSpec；
+Python SDK 通过 CLI/client 访问现有 HTTP API，不添加状态库、调度器或服务端执行路径。
+平台源码使用 Orbit 快照并检查运行期间无变动；candidate 使用调用者的同机绝对路径以保留原生 `.state`，
+提交时记录上游 candidate digest，运行前后重新核对；调用者应等该版本任务完成再修改，外部资源路径仍由调用者维护。
+每个 Run 独立预约资源，files subject 使用整份任务 CPU/内存 scope；Docker 继续遵守原生限额，
+可信 driver/verifier 没有整体父 cgroup。取消和 Docker 清理复用 process backend。
+直接提交的 Docker 任务未带 observation 时，在该 Run 中复用原生资源探测，用 Orbit ID 隔离探测资源；
+观测失败仍由原生 admission 拒绝，不伪造凭据。
+`harnessgrad/task-result.json` 原子保存 `orbit.harnessgrad-task-result/1`，包括原始 native result、
+实际 actor dispatch 观察、Run/task/request digest、资源 envelope 和执行退出码；SDK 等待 cleanup=done
+并核对身份后返回 native result，基础设施失败转成 native invalid，不补零分。
+提交 UUID 复用已有幂等 Run API；读操作、取消、日志和 artifacts 也使用已有接口。
+实时 task budget/visual/diagnostic 对象无法按 JSON 传输，显式拒绝，不弱化其约束。
+`--sdk-path` 返回随包 Python 模块目录；`--check` 只预检，`--plan` 在本地原生预检后输出 RunSpec。
+接线和支持范围见 [task guide](guides/harnessgrad-tasks.md)。
+
+**HarnessGrad 整次实验入口**（`cli/harnessgrad.ts`、随包分发的 `assets/harnessgrad/runner.py`）：
 `orbit harnessgrad [Orbit options] -- [native run options]` 将整次实验作为单个本机 process Run；
 CLI 在提交前检查源码入口、Python 3.12+、原生 config/preset/scenario 与参数；解释器按显式路径、
 活动 venv、python3.12、python3 选择，固定目录别名解析后的路径并保留 venv 入口。
@@ -1055,7 +1111,11 @@ adapter 的 solve 与 verify 独立，私有 grader 仅 verify 挂载；manifest
 `BenchInitResult.definition` 可选返回生成的 `BenchmarkInput`，供 Web 明确转入检查流程；旧 daemon 未返回时仍可上传生成文件。
 
 **登记前检查**：`POST /benchmarks/check` 复用登记校验和 adapter tasks listing，返回
-`BenchRegistrationCheck { definition, coverage, metrics, capabilities?, existing }`，不写登记、建 job 或创建 Run。
+`BenchRegistrationCheck { definition, resourceFile?, coverage, metrics, capabilities?, existing }`，不写登记、建 job 或创建 Run。
+`resourceFile` 复用本次校验读取的资源文件：null 表示未指定，缺失表示旧 daemon 未提供；不重复读文件或调用 solve。
+Web 展示文件默认值，搜索分页查看与默认值合并的任务条目；CLI 人类输出给默认值及条目数，JSON 保留完整文件。
+这些仅是 solve 主容器的文件覆盖值，不是最终 Run 需求；任务 > 文件默认 > adapter，显式评测 timeout 优先，verify/service 另定。
+预览不冻结外部文件；修改后需重新检查，提交时仍由 daemon 读取并验证。教程 README 与 Web 成功页解释零 GPU 默认会覆盖 adapter。
 检查会在 daemon 主机执行 adapter 的 tasks 代码，应仅用于可信定义；这不是隔离执行、试跑或校准。
 `POST /benchmarks?createOnly=true` 在异步 listing 前后均检查重名，再同步写既有 registry，防止检查期间产生的同名登记被覆盖。
 不指定该参数保留既有替换行为；`existing` 只是检查时事实，不能替代最终 create-only 冲突检查。
@@ -1068,6 +1128,11 @@ CLI `orbit bench add|ls|rm|tasks|run|jobs|show|cancel|rescore|compare [--metric]
 `/bench/<job>`（配置均分、有效性分布、任务 × 配置分数矩阵、问题列表与 solve/verify Run 链接）、
 `/bench/compare?jobs=`（逐任务对比、全部与配对均值 ± 95% CI、相对第一列的配对差、带参考线的排名条；`?metric=` 切换指标）。接入新 benchmark 见
 [guides/bench-adapter.md](guides/bench-adapter.md)。
+
+比较响应包含已读取的 `jobs: BenchJob[]`，用于名称及提交时条件；旧 daemon 缺少该字段时仍接受。
+Web 比较页直接管理 URL 中的已选评测，不依赖最近记录窗口；回到列表继续选择时保留 ID。
+单页最多比较 40 个不同评测，超额链接须显式缩减后才读取。相同选择的刷新失败保留带时间的结果，
+选择改变立即隐藏旧结果并取消旧请求。旧响应的条件读取最多并发 6 个，独立重试且不遮住有效比较。
 
 Web `/bench/new` 支持环境/任务选择、评测配置编辑或导入、复制已有 job、运行数量预览与提交。固定环境条件只读，复制使用当前登记并提示与原快照的差异。详情区分有效零分和评测异常，支持任务/配置/seed 筛选；重查期间根据 trial 刷新，不因 job 已结束停止更新。Compare 可选择任意配置为基线，复用共享统计函数重算配对差，按任务改善/退步筛选并链接到 seed 列表；筛选不改变整体统计。Trial 的 trajectory 查看器提供动作前后画面、步骤链接、键盘导航、原图/缩放和缺失记录提示，默认仅加载选中截图，保留 Markdown 与非 GUI review。指南：[GUI Web](guides/gui-bench-web.md)。
 
@@ -1414,7 +1479,8 @@ Unavailable originals and exact protocol gaps are recorded in [availability](gui
   每 Run 启动一次，逐 episode 重建环境并清空连接器状态。容器 watchdog 为逐 episode 预算之和。已封存且独立验证通过的 episode
   不被后续服务失败、OOM 或取消覆盖；共享文件由 Run 持有，随最后所属作业删除；重试结果采用时旧尝试存入 `Trial.priorAttempts`。
 - **取消与重启**：取消停止关联 Run 以及已持久化但尚未关联的 solve。重启时在 RunService 调度前，按启动时仍存活的 solve 快照
-  补发已取消作业的停止意图；待处理 Trial 认领自己（或所属批次）的未关联 solve，而不是重复求解，清理确认前保持 cleanup pending。
+  补发已取消作业的停止意图。恢复查询覆盖全部保留的校准和已取消作业，不受最近作业列表的数量限制；校准预算计时器与收尾重评亦如此。
+  待处理 Trial 认领自己（或所属批次）的未关联 solve，而不是重复求解，清理确认前保持 cleanup pending。
 - **存储**：SQLite 第 7 次迁移让 `trial_runs` 支持多引用。迁移前 `VACUUM INTO` 生成含已提交 WAL 的备份
   `<db>.backups/v<版本>.sqlite`（0600，重试时替换），独立校验完整性与版本后在单事务内迁移，失败回滚并停止启动。
 - **接入验收**：端点协议、benchmark 原生语义与模型完整套件成绩分别验证，互不替代。新 benchmark 先核对目录与资产，挑代表任务
@@ -1816,14 +1882,34 @@ JSON 是辅助；"能跑 / 校准通过 / 真实 Agent 或 Policy 跑过 / 与�
 **校准成为一等记录**（取代只在 CLI 内存中判定）：
 
 - 判定逻辑（抽样、方法、期望、`judgeCalibration`）移到无依赖的 `contracts/calibration.ts`，CLI 与 daemon 共用一份。
+- Web 保留 URL 中选中的 local setup，页首摘要区分已展开、被筛选隐藏、matrix 无详情和列表缺失；仅用户操作后定位卡片/清除筛选，轮询不抢焦点。缺失项通过普通目录读取恢复，不触发 adapter task 重查。
+- Catalog 与 benchmark 兼容性从当前登记名称的全部保留作业读取证据；其他 benchmark 的新作业不会挤掉旧记录。先按冻结登记设置匹配，再取每类最近五次校准；历史计数覆盖匹配、其他与未知设置。兼容性复用同一次读取及摘要。
 - `BenchJobSpec.calibration`（可选）：提交时固定 `noOracle` 任务、是否重评。带它的作业就是校准作业；不靠作业名猜测。
 - `POST /api/v1/bench/calibrations`：daemon 抽样、建作业；作业结束后若需重评，daemon 自动发起一次（重评前的分数留在 trial
   `history`），全部结束后由 `GET /bench/jobs/:id` 的 `calibration` 字段给出报告（`running` / `rescoring` / `done` + 检查列表）。
-  报告按需从 trial 计算，不另建账本。`orbit bench calibrate` 改为调用这个 API，输出不变。
+  报告按需从 trial 计算，不另建账本。`orbit bench calibrate` 调用这个 API，报告 stdout 保持原格式。
+- 校准请求可带 `requestId`，复用 §7 的提交身份、在途 promise 和精确查询；摘要绑定校准操作名及 schema 补全默认值后的原始参数，
+  在异步任务抽样前建立身份。已接受请求先返回保留 Job，不重新读取登记或 Policy；新请求的抽样配置与准入间用已有 benchmark 摘要防止变化。
+  Web **Local setups → Calibrate** 复用原始提交草稿与恢复组件；刷新只查询，同 ID 重试保留原控制参数/冻结 episode，
+  已知结果消失或结果身份不符不重提。CLI 默认生成 ID（进度 stderr / 提交错误均可找回），`--request-id` 明确重用；
+  丢失响应后的重复请求不会启动另一组 trials，删除或归并移除 Job 后保证仍结束。
+  Policy 校准的 Web 文件输入限制为 1 MiB，替换时立即清空旧计划并禁止提交，只有最近一次读取可更新摘要；
+  基础结构、episode 数量和时间预算检查不代替 daemon 的完整计划/摘要/Policy 验证。窄屏弹窗独立滚动内容并保留操作区。
 - `GET /api/v1/bench/catalog` 的 `entries[]`：每个已登记 benchmark 一行——登记信息、任务列表摘要（六维分类、supported/listed、按 suite
   的覆盖与原因；daemon 内存缓存、后台刷新，列表失败保留错误和上次成功时间）、最近 5 次校准（离散记录，不画连续健康条）、
   实际评测配置最近一次的主指标与 valid/total（配置版本按 §9.16 区分）。验证按 §9.10 只列事实：最近 5 次校准报告；
   与官方的对照由 adapter 在 `capabilities.parity` 写明证据，未声明显示"未验证"。另有 §9.18 的 `supported[]` 产品目录，与本地登记证据分开。
+
+目录的校准、Policy 检查、方法结果和 Agent 兼容性运行证据只使用 `benchmarkSnapshot` 执行配置与当前登记一致的 job。
+报告数量上限在匹配后应用；当前列表已返回时，未声明的能力不会被历史 job 填补。`setupEvidence` 区分匹配、其他配置与无快照旧 job，
+总 `jobs` 和评测历史保留；Web/CLI 解释这些计数并提供历史入口。匹配只覆盖登记字段，不证明同路径文件未变，原位修改后仍需重新校准。
+任务列表缓存绑定登记的创建时间与执行配置摘要，成功重新登记及删除时失效；只改显示标签保留缓存。
+排队中的过期检查不再启动，迟到的成功或失败回复不能写入新配置；校准列任务期间执行配置变更会要求重试。
+目录缓存的成功数据时间与失败尝试时间分开：`listing.at` 只随成功读取更新，失败尝试仍计入十分钟重试间隔。
+Web 产品库和本地登记页显示目录加载状态、最后接收时间与独立重试；失败保留筛选、比较选择和已有记录。
+本地登记的 **Refresh local setups** 读取当前目录，**Recheck task lists** 请求 adapter 重新列任务；
+后者的请求失败、后台检查状态与单项 adapter 错误分别展示。保留的任务覆盖旁注明上次成功检查时间，
+目录读取成功不表示任务重查成功；离开页面中止前端请求并忽略迟到回复，不取消 daemon 已接受的检查。
 
 **工具与模拟用户对话轨迹**：新增 review kind `conversation`，契约 `ConversationTrajectory`（`contracts/trajectory.ts`）：
 
@@ -1860,6 +1946,12 @@ Evaluations 与 Runs 保存执行记录。评测配置页面从历史评测聚�
 按配置名称归组、按内容摘要区分版本。它没有独立登记的 Method 实体，模型或推理预算的变化也不代表方法进化。
 Method 的定义与生命周期留待后续设计。[原信息架构调研](research/web-ui/information-architecture.md) 和
 [原实现验收](tasks/20261106-web-ia.md) 保留历史名称；当前实现仍复用 registry、Job、Trial、Run 与报告。
+
+**Run 配置复用**：详情页 Reuse setup 导出完整保存的 RunSpec，通过现有 `orbit submit` 路径检查或新建 Run；
+不再把部分字段翻译成 CLI flags。包含 Docker / process / warm、服务资源与 hooks，逻辑 folder 保留为提交参数；
+不导出 Run ID、执行状态或提交回执。弹窗固定打开时的配置，默认只检查，提供完整 JSON 下载、可选文本及有界预览；
+复制本身不提交。路径指向目标 daemon 当前文件，不还原历史容器或代码。Benchmark Run 提供既有评测配置复制入口，
+直接提交 Run 不建立新的 Job / Trial 评测结果。
 
 **导航**：侧栏默认展开为“图标 + 文字”，可折叠为图标栏，偏好记在本地；窄屏自动折叠。名称与快捷键在悬停或键盘聚焦时可见。
 
@@ -1912,6 +2004,9 @@ Method 的定义与生命周期留待后续设计。[原信息架构调研](rese
 **Agents**：
 
 - 列出所有注册定义（内置与用户定义），另列作业出现过的 external policy entrypoint。
+  Web 以响应式卡片呈现 Agent，名称/描述/profile/benchmark 搜索、凭据/证据/已接线能力筛选与展开状态保留在 URL；
+  能力详情及安装命令适应窄屏。目录与兼容性矩阵独立刷新/重试，请求可取消；刷新失败保留旧数据与选择并标明接收时间，
+  成功返回空列表才移除旧内容。接收时间不代表重新验证了模型连通性或历史证据。
 - 安装方式、本机探测版本、凭据 profile 数与最近测试结果分别显示；能力分为声明、接线、有效 trial 证据三态。
   未接线的 MCP 不显示为已支持；`agent ls` 同样区分。证据链接到有效 trial 或成功凭据测试，不使用硬编码 verified。
 - Agent × Benchmark 矩阵复用提交时的 `methods` / `requires` / MCP 检查，并检查凭据类型是否为 Agent 接受。
@@ -1927,8 +2022,8 @@ Method 的定义与生命周期留待后续设计。[原信息架构调研](rese
   仅使用 `checked.benchmark` 与当前环境一致的结果，旧 daemon 未提供标记时显示 unknown；切换/刷新保留配置草稿，
   迟到结果不能串到另一环境。Configurations 与 Review 均展示反馈，已知 blocked 原因和所选 profile 的
   harness/kind 不匹配会禁 Continue/提交；unknown、加载失败本身不阻断也不显示 ready，最终提交仍由 daemon 验证。
-  empty/oracle 等 controls、external 不套 CLI Agent cell。原生 Policy 评测在 Web 上传或复制冻结样本计划，
-  使用 Policy 登记和摘要确认流程。
+  empty/oracle 等 controls、external 不套 CLI Agent cell。原生 Policy 评测在 Web 上传或复制冻结样本计划，使用 Policy 登记和摘要确认流程。
+  文件区显示当前文件/样本/任务/摘要并支持移除；清空、替换、环境切换和卸载使旧异步读取失效，读取失败可重选同一文件。缺少计划时不能继续。
 - 原生 VLA 策略独立登记在 `PolicyDefinition`，已有 `GET /policies`；当前 Agents 页仍只读取 CLI 定义与历史 external
   entrypoint，尚无原生 Policy 目录。后续可增加 VLA Policies 视图，列模型版本、可用配置与按 suite/recipe 验证的关系；
   不能把历史 external 列表冒充已适配模型目录，也不能把 VLA 模型加入 benchmark 的六维词表。
@@ -1942,14 +2037,19 @@ Method 的定义与生命周期留待后续设计。[原信息架构调研](rese
   摘要不冻结可变镜像标签、安装命令或提交后的配置包，因此不能当作完整运行环境指纹。
 - 可选配置来源仍使用兼容字段 `BenchJobSpec.lineage[method] = { parent?, note?, informedBy[] }`，由用户或 Agent 显式填写
   （`orbit bench run --parent … --note … --informed-by …`）。旧作业的 approximate revision 也可作为来源版本；未改变的配置不能引用自身为来源。
+  来源版本从全部保留作业查找，不受最近列表数量限制；同次提交按需读取一次历史，多方法声明复用。已删除作业不再提供来源引用。
   Trial 的 “Adjust configuration” 只复制当前 trial 对应的配置，并保留原任务选择供调整；无效 trial 可用原配置重试。
   这些字段记录配置复用和参考证据，不定义方法谱系。
+- Configurations 与 Agents 从全部保留的非校准方法作业读取历史；存储先排除纯 empty/oracle 对照，既有 builder 继续区分方法类型与证据。Agent/外部入口的 Job 数在每个 Job 内去重，trial 数仍累计各配置的试次；校准不进入使用统计。
 - 兼容 API `GET /methods?metric=<name>` 返回配置名称下各版本及结果；缺省指标为 benchmark 主指标。结果包含评测条件摘要、随新作业保存的任务集摘要（旧作业按原方式计算）、
   指标声明与已有不可变报告修订。条件包含 benchmark 源版本、运行配置、seed 与评分规则；不同条件不自动给出进步 Δ。
   dirty 源码的内容无法由 commit 标识，跨作业不自动比较。主指标存在匹配计划的报告时，从冻结 entries 计算汇总与 Δ；
   其他指标或无报告时用当前 trial，并返回 `reportRevision: null`，不冒充不可变历史。
   同条件的不同版本按配对任务比较，公共任务的资源覆盖必须一致；显式 parent 优先且不静默替换为其他版本；严格任务子集标 “regression subset”。
   Web 按条件与任务集分开趋势，支持指标选择、固定报告链接及退步任务入口；缺少报告或证据时明确保留缺项。
+  配置读取有成功时间与独立重试；同指标刷新失败保留旧结果，指标改变立即隐藏旧数据并取消旧请求。
+  URL 中明确选中的配置、benchmark、条件、任务集或指标失效时显示缺项，用户操作后才改选；
+  搜索仅筛选配置列表，隐藏已选项时保留趋势并提示清除搜索。长名称、筛选与版本表支持窄屏和键盘滚动。
 - 迁移矩阵 `/configurations/transfer` 是已有判定的只读视图（§7 V5）；按改动 × benchmark/Agent 展示，细分模型、版本、资源、任务集和用途；缺项留空、不合计，多次评估逐条查阅，筛选和所选格子保存在 URL。
 - 重试归并也要求配置 revision 一致，不能把变更过的配置包或 CLI 的结果归入旧版本。
   用户或 Agent 可根据失败证据修复环境后重试，或调整评测配置并比较可比结果；页面不将这些变化称为方法进化。
@@ -2141,7 +2241,10 @@ Benchmarks 默认回答“Orbit 已经适配了哪些 benchmark，它们分别�
 - Web `/benchmarks?mode=add` 显式提交 name/directory/template，经现有 `POST /bench/init` 生成教学文件。
   表单校验名称和 daemon 本机绝对路径格式，最终路径与写入保护仍由 daemon 执行；pending 防止重复提交，
   错误保留输入以便修正重试，离开页面不会取消已提交写入。成功展示文件列表、目录与可复制后续命令，
-  不自动登记、下载、启动或校准；教学、manifest 信任边界与 §7 一致。
+  不自动登记、下载、启动或校准；教学、manifest 信任边界与 §7 一致。生成的后续命令先
+  `add-file --check --json`，再 `add-file --create-only`、coverage 和 calibration，README 与 Web 展示同一顺序；
+  同名冲突不覆盖已有设置；CLI 和 README 的整段命令以 `&&` 串联，失败后不继续校准同名旧环境。
+  Web 将接入路线说明折叠按需展开，提供练习场景入口及编号命令。
   通用 Import definition 可上传/粘贴最多 1 MiB JSON，生成结果可显式带入定义；调用 §7 的登记前检查后，
   展示定义、任务覆盖、suite/原因、方法和指标，用户再次明确提交 create-only 登记。编辑/换文件撤销旧 review，
   版本标记屏蔽迟到的检查响应；登记失败清空 review 要求重查。成功链接现有 setup coverage 与 Evaluate，
@@ -2176,6 +2279,13 @@ GR00T recipe 是 N1.5，LIBERO 与 SimplerEnv 使用 N1.7；矩阵中的真实�
 `contracts/preparation.ts`。配方描述官方地址、版本/校验和、许可入口、本地复用、所需环境字段及原始准备步骤；
 不另建 benchmark 注册表，也不托管或重新分发上游数据。随 npm 包分发 Orbit 自有的 adapters、SDK 和准备工具，
 保持 examples 的相对目录布局；Harbor suites TypeScript adapter 编译成可独立执行的包内入口。
+每个配方声明的用户指南也按源码相对路径随包提供，不以开发任务记录替代使用说明。
+`GET /bench/resources/:family/guide` 返回 `PreparationGuide`（family、name、sourceUrl、markdown），
+只读取已知家族声明的包内普通文件（不超过 512 KiB，真实路径仍在资源包内），不接受任意文件路径。
+CLI `bench resources <family> --guide [--json]` 与 Web 的按需展开阅读共用该接口，不创建 Run 或登记。
+Web 独立重试指南读取，家族切换中止旧请求，正文读取不覆盖准备草稿；代码与表格在窄屏内滚动。
+指南正文不依赖外网，来源、相对链接和片段链接仍解析到在线来源；图片仅作为链接，不自动下载。
+缺失指南明确提示重新安装，并保留在线来源；在线文件可能与当前安装版本不同。
 
 CLI `bench resources [family]` / `bench prepare <family>` / `bench preparation <run>` 与 Web
 **Benchmarks → Prepare resources** 共用 daemon HTTP API：`GET /bench/resources`、
@@ -2189,6 +2299,13 @@ CLI `bench resources [family]` / `bench prepare <family>` / `bench preparation <
 不符合则拒绝。原生资源的深层校验仍委托已有 configurator/adapter。需要人工申请、许可证或专用运行环境时显示
 官方说明和缺失项，保留已完成下载，不将占位数据或未准备的环境当作成功。
 
+Web 准备页将来源、输入和结果分组显示，结果及所需操作位于输入表单之前。目录和已选 Run 状态有独立刷新/重试、
+加载状态与最后读取时间；失败保留已有说明和编辑中的输入，首次恢复记录仅填充一次原提交值。
+未知家族、找不到的准备记录和 Run/家族身份不符明确显示；未核实记录不能取消或继续。
+继续需已结束的准备状态及 cleanup=done，运行中的匹配记录才显示取消；状态读取失败时先重试。
+表单按家族/Run 作用域隔离，离开页面不取消已提交任务；迟到提交/取消回复不改变其他选择，重复点击受保护。
+新准备只打开草稿，提交仍经原有准备 API，不另建状态或执行路径。
+
 worker 只产生资源与 benchmark 定义文件；daemon 在 Run 成功且 cleanup=done 后调用同一 adapter 验证路径，
 预先校验全部定义及数据映射，等待结束后再次检查冲突，然后同步写现有 BenchmarkRegistry / DatasetRegistry。
 不同配置的已有登记不覆盖。终态保存为既有 RunEvent；daemon 重启从成功 Run 补完未记录的登记步骤，不引入新的
@@ -2196,6 +2313,9 @@ worker 只产生资源与 benchmark 定义文件；daemon 在 Run 成功且 clea
 仅登记成功不代表运行可用或校准通过，覆盖与 calibration 继续使用既有接口。导入定义要求显式家族身份；CUA-Lite
 的 WebVoyager / Online-Mind2Web 入口保留原有 collection 身份与任务覆盖关联，避免重新标记其他套件。
 
+共享目录及 CLI/Web 按资源 `kind` 区分下载/复用与手动原生准备，manual 步骤不承诺自动下载。
+Web 导入完整定义时展示实际跳过的资源/命令步骤，省略无效的下载和配方输入；清空导入路径可恢复当前草稿。
+定义路径只有一个可编辑入口，旧记录的 `registrationFile` 优先于 `values.registration`，与 worker 保持一致，避免隐藏输入覆盖用户修改。
 用法与仍需人工完成的原生前提见 [资源准备指南](guides/benchmark-resources.md)。
 
 ### 9.19a 自建练习场景

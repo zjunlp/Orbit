@@ -1,6 +1,7 @@
 .preparation-page {
   max-width: 960px;
   margin: 0 auto;
+  overflow-wrap: anywhere;
 }
 .preparation-page h1 {
   margin: 12px 0;
@@ -62,8 +63,202 @@
   display: flex;
   gap: 12px;
   margin: 24px 0;
+  flex-wrap: wrap;
 }
 .preparation-result li {
   margin: 12px 0;
   overflow-wrap: anywhere;
+}
+
+.preparation-heading {
+  padding: 8px 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+.preparation-heading p {
+  color: var(--text-2);
+  max-width: 64ch;
+}
+.preparation-read-status,
+.preparation-record-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+.preparation-read-status time {
+  font-variant-numeric: tabular-nums;
+}
+.preparation-choice,
+.preparation-record,
+.preparation-empty {
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.preparation-record-heading {
+  margin-top: 0;
+}
+.preparation-record-heading strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.preparation-record .preparation-read-status {
+  margin-bottom: 0;
+}
+.preparation-record .callout {
+  margin-top: 16px;
+}
+.preparation-fields {
+  min-width: 0;
+  padding: 0;
+  margin: 24px 0 0;
+  border: 0;
+}
+.preparation-fields > legend {
+  padding: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.preparation-fields:disabled .input {
+  opacity: 0.65;
+}
+.preparation-intro h2 {
+  margin-top: 0;
+}
+.preparation-mode {
+  margin: 16px 0;
+  padding: 14px 16px;
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface);
+}
+.preparation-mode p {
+  margin-bottom: 0;
+  color: var(--text-2);
+}
+.preparation-intro ol {
+  padding-left: 22px;
+  line-height: 1.8;
+}
+.preparation-page .preparation-settings {
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.preparation-page .preparation-settings > h3 {
+  margin-top: 0;
+}
+.preparation-page .preparation-settings > summary {
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.preparation-page .preparation-field .input {
+  width: 100%;
+  min-width: 0;
+}
+.preparation-page .preparation-resource,
+.preparation-page .preparation-result {
+  background: var(--surface);
+}
+.preparation-page .preparation-result {
+  border-left: 3px solid var(--accent);
+}
+.preparation-page .preparation-result h3 {
+  margin-top: 0;
+}
+@media (max-width: 600px) {
+  .preparation-choice,
+  .preparation-record,
+  .preparation-page .preparation-resource,
+  .preparation-page .preparation-settings,
+  .preparation-page .preparation-result {
+    padding: 14px;
+  }
+  .preparation-record .preparation-result {
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    padding: 16px 0 0;
+  }
+  .preparation-record .preparation-result ul {
+    padding-left: 20px;
+  }
+  .preparation-actions .btn {
+    white-space: normal;
+    text-align: center;
+    max-width: 100%;
+  }
+}
+
+.preparation-record .preparation-result {
+  margin: 16px 0 0;
+}
+
+.preparation-guide {
+  margin: 20px 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  min-width: 0;
+}
+.preparation-guide > summary {
+  padding: 18px;
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.preparation-guide[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+.preparation-guide-body {
+  padding: 0 20px 20px;
+  min-width: 0;
+}
+.preparation-guide-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 16px 0;
+}
+.preparation-guide-text {
+  max-height: min(65vh, 720px);
+  overflow: auto;
+  padding-right: 8px;
+  scrollbar-gutter: stable;
+}
+.preparation-guide-text:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+.preparation-guide .md {
+  max-width: 76ch;
+  min-width: 0;
+}
+.preparation-guide .md h1 {
+  font-size: 24px;
+}
+.preparation-guide .md h2 {
+  margin-top: 28px;
+  font-size: 19px;
+}
+.preparation-guide .md pre,
+.preparation-guide .md-table {
+  max-width: 100%;
+}
+@media (max-width: 600px) {
+  .preparation-guide > summary {
+    padding: 14px;
+  }
+  .preparation-guide-body {
+    padding: 0 14px 14px;
+  }
 }

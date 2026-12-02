@@ -1,4 +1,10 @@
-import type { Benchmark, BenchmarkInput, BenchRegistrationCheck } from "@zjunlp/orbit/contracts";
+import type {
+  Benchmark,
+  BenchmarkInput,
+  BenchRegistrationCheck,
+  BenchResources,
+  ResourceOverride,
+} from "@zjunlp/orbit/contracts";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { Link } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
@@ -245,6 +251,7 @@ function RegistrationReview({
           </div>
         ))}
       </dl>
+      <RegistrationResources file={review.resourceFile} />
       <p>
         <b>
           {coverage.supported} supported / {coverage.total} listed tasks
@@ -287,6 +294,123 @@ function RegistrationReview({
         Review these facts, then register explicitly. Task support is declared by the adapter;
         runtime checks and calibration remain separate.
       </p>
+    </section>
+  );
+}
+
+const resourceFields = [
+  ["cpus", "CPU cores"],
+  ["memGB", "RAM (GiB)"],
+  ["gpus", "GPU count"],
+  ["gpuMemGB", "Minimum card size (GiB)"],
+  ["gpuReservationGB", "Shared reservation (GiB/card)"],
+  ["timeoutMin", "Timeout (min)"],
+] as const;
+
+function ResourceValues({ values }: { values: ResourceOverride }) {
+  const present = resourceFields.filter(([key]) => values[key] !== undefined);
+  return present.length ? (
+    <dl className="registration-resource-values">
+      {present.map(([key, label]) => (
+        <div key={key}>
+          <dt>{label}</dt>
+          <dd>{values[key]}</dd>
+        </div>
+      ))}
+    </dl>
+  ) : (
+    <p>No fields overridden; adapter values apply.</p>
+  );
+}
+
+function RegistrationResources({ file }: { file: BenchResources | null | undefined }) {
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const entries = Object.entries(file?.tasks ?? {})
+    .filter(([task]) => task.toLowerCase().includes(search.trim().toLowerCase()))
+    .sort(([a], [b]) => a.localeCompare(b));
+  const last = Math.max(0, Math.ceil(entries.length / 5) - 1);
+  const current = Math.min(page, last);
+  return (
+    <section className="registration-resources" aria-label="Solve resource overrides">
+      <h4>Solve resource overrides</h4>
+      {file === undefined ? (
+        <p>Resource preview is unavailable from this daemon. Inspect the resource file directly.</p>
+      ) : file === null ? (
+        <p>No resource file; the adapter supplies solve requests.</p>
+      ) : (
+        <>
+          <p>
+            Task entries override file defaults; file values override the adapter. The evaluation
+            timeout wins. These values apply to the main solve container; verify and service budgets
+            are separate.
+          </p>
+          <h5>File defaults</h5>
+          <ResourceValues values={file.default} />
+          <p>
+            Omitted fields use adapter values. Final Run requests are determined when solve is
+            planned; this check does not execute solve.
+          </p>
+          <details>
+            <summary>Task entries ({Object.keys(file.tasks).length})</summary>
+            {Object.keys(file.tasks).length === 0 ? (
+              <p>Every task inherits the file defaults.</p>
+            ) : (
+              <>
+                <label>
+                  Find a resource task
+                  <input
+                    className="input"
+                    type="search"
+                    value={search}
+                    onChange={(event) => {
+                      setSearch(event.target.value);
+                      setPage(0);
+                    }}
+                  />
+                </label>
+                <p className="sub" role="status">
+                  {entries.length} matching entries. Values below include file defaults.
+                </p>
+                {entries.slice(current * 5, current * 5 + 5).map(([task, overrides]) => (
+                  <article key={task}>
+                    <h5 className="mono">{task}</h5>
+                    <ResourceValues values={{ ...file.default, ...overrides }} />
+                  </article>
+                ))}
+                {entries.length === 0 && <p>No resource tasks match this search.</p>}
+                {last > 0 && (
+                  <nav className="registration-actions" aria-label="Resource task pages">
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={current === 0}
+                      onClick={() => setPage(current - 1)}
+                    >
+                      Previous resource tasks
+                    </button>
+                    <span>
+                      Page {current + 1} of {last + 1}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={current === last}
+                      onClick={() => setPage(current + 1)}
+                    >
+                      Next resource tasks
+                    </button>
+                  </nav>
+                )}
+              </>
+            )}
+          </details>
+          <p>
+            Changing this file affects future evaluations. Check again after editing to refresh this
+            preview.
+          </p>
+        </>
+      )}
     </section>
   );
 }

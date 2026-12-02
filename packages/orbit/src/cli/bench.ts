@@ -6,11 +6,13 @@ import {
   type BenchCompare,
   type BenchCoverage,
   type BenchJobDetail,
+  BenchJobFilter,
   type BenchJobList,
   type BenchLabels,
   type Benchmark,
   BenchmarkInput,
   type BenchReport,
+  type BenchResources,
   BenchSplitRequest,
   BenchSubmissionRequestId,
   type BenchTask,
@@ -265,6 +267,19 @@ function formatJob(d: BenchJobDetail): string {
   return [...lines, table(rows)].join("\n");
 }
 
+export function formatRegistrationResources(file: BenchResources | null | undefined): string {
+  if (file === undefined)
+    return "Resource file preview not returned by this daemon; inspect the file directly.";
+  if (file === null) return "No resource file; the adapter supplies solve requests.";
+  const defaults = ["cpus", "memGB", "gpus", "gpuMemGB", "gpuReservationGB", "timeoutMin"] as const;
+  const values =
+    defaults
+      .filter((key) => file.default[key] !== undefined)
+      .map((key) => `${key}=${file.default[key]}`)
+      .join(" ") || "none";
+  return `File defaults: ${values}\n${Object.keys(file.tasks).length} task-specific entries (full values in --json).\nTask entries override file defaults; file values override the adapter. Solve only; evaluation timeout wins. These are file overrides, not final Run requests.`;
+}
+
 const gb = (v: number | null | undefined) => (v == null ? "-" : String(v));
 
 export function formatUsageTable(u: BenchUsage): string {
@@ -272,12 +287,14 @@ export function formatUsageTable(u: BenchUsage): string {
   const rows = [
     [
       "TASK",
-      "RUNS",
-      "MEM GB peak/req",
+      "RUNS sampled/total",
+      "RAM RUNS",
+      "CPU RUNS",
+      "MEM GiB total/main",
       "GPU GiB total/card",
       "GPU GiB reserve/min",
       "GPU RUNS",
-      "CPU peak/req",
+      "CPU total/main",
       "MIN max/limit",
       "TOKENS",
       "SUGGEST",
@@ -288,11 +305,13 @@ export function formatUsageTable(u: BenchUsage): string {
     const q = r.requested;
     rows.push([
       r.task,
-      String(r.runs),
+      r.totalRuns === undefined ? "?/?" : `${r.runs}/${r.totalRuns}`,
+      `${r.memoryMeasuredRuns ?? "?"}/${r.totalRuns ?? "?"}`,
+      `${r.cpuMeasuredRuns ?? "?"}/${r.totalRuns ?? "?"}`,
       `${gb(r.peakMemGB)}/${gb(q.memGB)}`,
       `${gb(r.peakGpuMemGB)}/${gb(r.peakGpuMemPerCardGB)}`,
       q.gpus ? `${gb(q.gpuReservationGB)}/${gb(q.gpuMemGB)}` : "-",
-      r.gpuMeasuredRuns === undefined ? "-" : `${r.gpuMeasuredRuns}/${r.runs}`,
+      `${r.gpuMeasuredRuns ?? "?"}/${r.totalRuns ?? "?"}`,
       `${gb(r.peakCpus)}/${gb(q.cpus)}`,
       `${gb(r.maxMinutes)}/${gb(q.timeoutMin)}`,
       formatTokenUsage(r.tokenUsage),
@@ -302,7 +321,7 @@ export function formatUsageTable(u: BenchUsage): string {
       r.notes.join("; "),
     ]);
   }
-  return `${table(rows)}\nSuggestions are not applied: edit the resources file (bench add --resources) yourself.`;
+  return `${table(rows)}\nCoverage counts finished attempts with each resource measured; ? means unknown historical coverage.\nPeaks include service containers; requests describe the main container.\nSuggestions are not applied: edit the resources file (bench add --resources) yourself.`;
 }
 
 /** Suggested changes as `tasks` entries of a resources file, with the measurements as evidence. */
@@ -313,8 +332,12 @@ export function suggestFragment(u: BenchUsage): { tasks: Record<string, object> 
     tasks[r.task] = {
       ...r.suggest,
       evidence:
-        `orbit bench usage ${u.jobs.join(" ")}: ${r.runs} run(s), peak memory ${gb(r.peakMemGB)} GB, ` +
-        `peak GPU total ${gb(r.peakGpuMemGB)} GiB, per-card peak ${gb(r.peakGpuMemPerCardGB)} GiB, peak CPU ${gb(r.peakCpus)}, longest ${gb(r.maxMinutes)} min` +
+        `orbit bench usage ${u.jobs.join(" ")}: ` +
+        (r.totalRuns === undefined
+          ? `${r.runs} usage record(s), sampling coverage unknown, `
+          : `${r.runs} sampled of ${r.totalRuns} finished run(s), `) +
+        `peak total memory ${gb(r.peakMemGB)} GiB, ` +
+        `peak GPU total ${gb(r.peakGpuMemGB)} GiB, per-card peak ${gb(r.peakGpuMemPerCardGB)} GiB, total peak CPU ${gb(r.peakCpus)}, longest ${gb(r.maxMinutes)} min` +
         (r.notes.length ? `; ${r.notes.join("; ")}` : ""),
     };
   }
@@ -427,7 +450,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
             options.json,
             result,
             () =>
-              `Checked ${result.definition.name}; ${result.existing ? "name already registered" : "name available"}\n${formatCoverage(result.coverage, true)}\nNo registration or runs created.`,
+              `Checked ${result.definition.name}; ${result.existing ? "name already registered" : "name available"}\n${formatCoverage(result.coverage, true)}\n${formatRegistrationResources(result.resourceFile)}\nNo registration or runs created.`,
           );
         } else {
           const saved = await c.benchmarkPut(definition, { createOnly: options.createOnly });
@@ -582,6 +605,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     )
     .option("--timeout <min>", "solve timeout per trial in minutes", numericOption("float"))
     .option("--wait <min>", "give up waiting after this many minutes", numericOption("float"), 240)
+    .option("--request-id <uuid>", "reuse the same calibration inputs after an uncertain response")
     .option("--json", "print JSON")
     .action(
       async (
@@ -596,6 +620,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           timeout?: number;
           wait: number;
           json?: boolean;
+          requestId?: string;
           policy?: string;
           samplePlan?: string;
           budget?: number;
@@ -614,6 +639,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
               "policy checks use the frozen sample plan; --task, --suite, --sample, --seeds and --no-oracle do not apply",
             );
           const r = await calibrate(await client(), name, {
+            ...(o.requestId !== undefined ? { requestId: o.requestId } : {}),
             policyRef: o.policy,
             samplePlan: SamplePlan.parse(JSON.parse(readFileSync(resolve(o.samplePlan), "utf8"))),
             ...(o.budget === undefined ? {} : { budgetMin: o.budget }),
@@ -627,6 +653,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           return;
         }
         const r = await calibrate(await client(), name, {
+          ...(o.requestId !== undefined ? { requestId: o.requestId } : {}),
           ...(o.task ? { tasks: o.task } : {}),
           sample: o.sample,
           ...(o.suite ? { suite: o.suite } : {}),
@@ -888,11 +915,60 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
   bench
     .command("jobs")
     .description("list jobs with per-method results")
+    .option("--search <text>", "search names, IDs, benchmarks and configurations across history")
+    .option("--state <state>", "running, verifying, done or cancelled")
+    .option("--limit <n>", "jobs per page (0–1000)", numericOption(), 200)
+    .option("--before <cursor>", "JSON cursor from a previous --page response")
+    .option("--all", "read all matching pages")
+    .option("--page", "print a JSON page with the next cursor")
     .option("--json", "print JSON")
-    .action(async (o: { json?: boolean }) => {
-      const jobs = await (await client()).benchJobs();
-      print(o.json, jobs, () => formatJobs(jobs));
-    });
+    .action(
+      async (o: {
+        search?: string;
+        state?: string;
+        limit: number;
+        before?: string;
+        all?: boolean;
+        page?: boolean;
+        json?: boolean;
+      }) => {
+        const filter = BenchJobFilter.parse({
+          limit: o.limit,
+          search: o.search,
+          state: o.state,
+          before: o.before ? JSON.parse(o.before) : undefined,
+        });
+        if (o.all && (o.page || o.limit === 0))
+          throw new Error("--all requires a positive limit and cannot be combined with --page");
+        const c = await client();
+        let page = await c.benchJobsPage(filter);
+        if ((o.all || o.page || o.search || o.state || o.before) && page.next === undefined)
+          throw new Error(
+            "This daemon cannot query evaluation history; update or restart Orbit before using history options.",
+          );
+        const jobs = [...page.jobs];
+        const cursors = new Set(filter.before ? [JSON.stringify(filter.before)] : []);
+        while (o.all && page.next) {
+          const cursor = JSON.stringify(page.next);
+          if (cursors.has(cursor))
+            throw new Error("daemon returned a repeated evaluation page cursor");
+          cursors.add(cursor);
+          page = await c.benchJobsPage({ ...filter, before: page.next });
+          if (page.next === undefined)
+            throw new Error(
+              "Daemon stopped returning evaluation page cursors; retry the history query.",
+            );
+          jobs.push(...page.jobs);
+        }
+        print(
+          o.json || o.page,
+          o.page ? page : jobs,
+          () =>
+            formatJobs(jobs) +
+            (page.next ? "\nMore evaluations are available. Use --all or --page to continue." : ""),
+        );
+      },
+    );
 
   bench
     .command("submission <requestId>")
@@ -1076,9 +1152,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
 
   bench
     .command("usage <jobs...>")
-    .description(
-      "measured solve use per task and suggested resources (printed only; edit the resources file yourself)",
-    )
+    .description("measured solve use for one benchmark setup; suggested resources are printed only")
     .option("--json", "print JSON")
     .option("--suggest", "print only the suggested changes as a resources-file fragment")
     .action(async (ids: string[], o: { json?: boolean; suggest?: boolean }) => {

@@ -29,12 +29,22 @@ preempt existing processes or alter unrelated workloads.
 
 In **Evolution → Environments → New environment → Resources and networking**, request GPUs and
 choose **Share available GPU memory**. Set **Peak GPU memory per card (GiB)**. Draft refresh and
-recoverable creation retain the same reservation; **Copy as CLI** includes it. Idle warm environments
+recoverable creation retain the same reservation; [**Reuse setup**](run-setup-reuse.md) includes it together with service GPU requests. Idle warm environments
 keep their reservation until confirmed cleanup releases their lease.
+
+**Resources → GPUs → Use remaining GPU memory** explains exclusive and shared requests and
+offers copyable CLI preflight, benchmark resource-file and RunSpec examples. The examples use one
+GPU with an 8 GiB per-card reservation; replace these estimates for the actual workload. Copying
+does not start or edit a Run. The CLI example uses `--check`, and older worker reports explicitly
+identify missing shared-scheduling support.
 
 **Resources** distinguishes cards free for exclusive requests from cards with remaining shared
 capacity. Each card lists every holder, its reservation, measured occupancy, schedulable memory
-and headroom. Values remain a recent measurement, not a promise that all future allocations fit.
+and headroom. **Reserved ahead** is the portion of shared reservations not yet visible in each
+holder's observed use. For example, a 24 GiB card with 8 GiB measured use and 8 GiB reserved across
+holders using 6 GiB has another 2 GiB reserved ahead, plus headroom. The measured allocation is not
+subtracted a second time. Unknown readings remain unknown. Values remain a recent measurement,
+not a promise that all future allocations fit.
 **Refresh resources** requests the latest report. While it is loading, the button shows
 **Refreshing…** and the page keeps the last report and queue visible. Concurrent scheduler and
 API reads share an in-progress hardware probe; the short completed-report cache remains two seconds.
@@ -70,7 +80,7 @@ spikes and different inputs.
 
 For benchmark jobs, use `orbit bench usage <job>...` or open **Evaluations → a job → Resource usage**.
 The Web view loads on demand, supports task search and paging, preserves loaded measurements when
-a refresh fails, and offers the exact CLI sizing command. `--suggest` prints a resource-file
+a refresh fails, shows when those measurements were loaded, and offers the exact CLI sizing command. `--suggest` prints a resource-file
 fragment; neither interface applies changes. Review the recommendation before editing the file
 and creating another evaluation.
 
@@ -81,6 +91,24 @@ is shown explicitly. Historical multi-card totals remain unknown per card; they 
 by the card count. Whole-Run measurements that include GPU services are displayed but do not produce
 main-role GPU advice because per-role peaks are unavailable. Host RAM OOM evidence does not prove
 a CUDA memory shortage.
+
+Coverage uses all included finished solve attempts as the denominator, including retries with
+no readings. RAM, CPU and per-card GPU counts are separate: a first RAM/GPU reading can be valid
+before a CPU interval exists. Unknown CPU rates or unobserved peaks stay unknown, not zero.
+Older servers without coverage fields display unknown counts. Historical Run peaks remain
+usable where their resource is known, without inventing missing sampling counts. Confirmed OOM
+and timeout evidence remains useful even if no resource measurement was collected.
+Run details, Trial execution summaries and `orbit show` use the same evidence rule: unmeasured
+RAM/CPU/GPU readings are unknown, while a valid zero remains zero. The main-container request
+is separate from whole-Run usage, which includes service containers. New usage events and OOM
+diagnostics also retain missing readings; previously saved event text is not rewritten.
+
+RAM reductions require at least two distinct successful Runs, with positive RAM reading counts and
+RAM peaks for every included attempt. Historical Runs without a RAM count retain the conservative
+requirement of a positive CPU interval count. Failed, cancelled, lost or unmeasured attempts keep the
+existing request; CLI/Web notes explain the withheld reduction. Execution success is independent
+of the evaluation score. OOM/high-peak increases remain available, and suggestions never edit
+the resource file themselves.
 
 ## Waiting for larger experiments
 

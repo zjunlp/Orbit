@@ -1,15 +1,39 @@
 # Prepare benchmark resources
 
 Open **Benchmarks → Prepare resources**, select a benchmark, review its official sources and
-preparation steps, then choose **Download, prepare and register**. All 63 supported benchmark
-families appear here, including ones that require authorization or a specialized native environment.
-Orbit downloads from upstream; it does not host or redistribute benchmark datasets.
+preparation steps, then start preparation. Downloadable recipes offer **Download, prepare and
+register**; recipes with only manual resources show **Manual setup required** and **Check setup
+and register**. All 63 supported benchmark families appear here, including ones that require
+authorization or a specialized native environment. Manual resources are prepared using their
+linked guides. Available automatic downloads come from upstream; Orbit does not host or
+redistribute benchmark datasets.
+
+Use **Read preparation guide** to read the guide bundled with the daemon's Orbit installation,
+without leaving the page or fetching it from GitHub. It loads only when opened, can be retried
+independently and does not replace your draft inputs or start a Run. **Copy guide** copies the
+Markdown. Each fenced command or configuration block has **Copy code**, which copies only
+that block without executing it. Long lines scroll inside a keyboard-focusable code area.
+**View online source** and links inside the guide open their online sources; those
+pages can differ from the installed version and require network access. Images are offered as
+links instead of being downloaded automatically. A missing bundled guide reports an error and
+keeps the online source available; reinstall the complete package to restore its files.
+
+The Web page has separate **Refresh benchmarks** and **Refresh preparation** controls, with
+retry after failed reads. A failed refresh keeps the last loaded data, its receipt time and your
+edits. Reopening a preparation restores its submitted inputs; refreshing it does not overwrite
+new edits. The result and any required actions appear before the input form.
+
+Cancellation is available only for a matching running preparation. Continue after its status is
+known and cleanup is confirmed. If a saved link names another benchmark, use **Open matching
+benchmark**. **New preparation** opens a new draft without cancelling the previous Run or
+starting another one. A submission accepted after you change views remains available in Runs.
 
 The same workflow is available from the CLI:
 
 ```bash
 orbit bench resources                       # list every supported family
 orbit bench resources humaneval             # sources, inputs and preparation steps
+orbit bench resources humaneval --guide     # bundled Markdown guide; also supports --json
 orbit bench prepare humaneval               # returns a preparation Run ID
 orbit logs <run> -f
 orbit wait <run>
@@ -57,7 +81,16 @@ For a complete existing definition, select **Import an existing benchmark JSON d
 orbit bench prepare humaneval --registration-file /data/setup/benchmark.json
 ```
 
-Imported definitions must explicitly identify the selected family in `labels.identity.id`.
+Entering a definition switches the new-preparation action to **Validate and register**. Resource
+downloads and preparation commands are skipped; unrelated recipe inputs and download settings
+are not submitted. Clearing the definition restores your current draft of those inputs. Recipes
+that already ask for a prepared definition use that single field, including when reopening old
+preparations. If an older record supplied both input forms, the displayed path is the effective
+`registrationFile` value; editing it changes what will be submitted.
+
+The **Preparation directory** holds managed resources and generated files;
+an import does not imply a download. Imported definitions must explicitly identify the selected
+family in `labels.identity.id`.
 The CUA-Lite WebVoyager / Online-Mind2Web integration keeps its original `cua-lite` collection
 identity. Unclassified custom definitions can still use `orbit bench add-file`.
 If an imported native definition references a named dataset, register its existing path with

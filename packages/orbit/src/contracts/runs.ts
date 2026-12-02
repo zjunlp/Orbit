@@ -857,9 +857,13 @@ export const CodeSnapshot = z.object({
 });
 export type CodeSnapshot = z.infer<typeof CodeSnapshot>;
 
-/** Measured resource use of a run, sampled while it runs (null before the first sample). */
+/** Resource use and failure evidence; an initialized record may have no usable readings. */
 export const RunUsage = z.object({
+  /** Usable CPU counter intervals; the first RAM/GPU reading needs no CPU interval. */
   samples: z.number().int(),
+  /** Successful RAM/GPU readings; absent when historical coverage is unknown. */
+  memorySamples: z.number().int().nonnegative().optional(),
+  gpuSamples: z.number().int().nonnegative().optional(),
   /** Peak memory: container cgroup peak; process runs: RSS of the group plus child containers. */
   peakMemGB: z.number(),
   peakCpus: z.number(),

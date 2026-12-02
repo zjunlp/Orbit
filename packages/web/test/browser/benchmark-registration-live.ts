@@ -40,6 +40,14 @@ try {
     const definition =
       created.definition ??
       JSON.parse(await readFile(join(created.directory, "benchmark.json"), "utf8"));
+    await writeFile(
+      join(created.directory, "resources.json"),
+      JSON.stringify({
+        version: 1,
+        default: { cpus: 1, memGB: 1, gpus: 0, timeoutMin: 2 },
+        tasks: { addition: { gpus: 1, gpuReservationGB: 2 } },
+      }),
+    );
     const cliCheck = await exec(
       process.execPath,
       [cli, "bench", "add-file", join(created.directory, "benchmark.json"), "--check", "--json"],
@@ -50,6 +58,14 @@ try {
     const cliReview = JSON.parse(cliCheck.stdout);
     assert.equal(cliReview.definition.name, definition.name);
     assert.equal(cliReview.coverage.supported, 1);
+    assert.equal(cliReview.resourceFile.default.gpus, 0);
+    assert.deepEqual(cliReview.resourceFile.tasks.addition, { gpus: 1, gpuReservationGB: 2 });
+    const cliText = await exec(
+      process.execPath,
+      [cli, "bench", "add-file", join(created.directory, "benchmark.json"), "--check"],
+      { env: { ...process.env, ORBIT_HOME: paths.home, ORBIT_DATA: paths.data } },
+    );
+    assert(cliText.stdout.includes("gpus=0") && cliText.stdout.includes("1 task-specific"));
     assert.deepEqual(await client.benchmarks(), []);
     const login = await client.loginCode();
     const context: BrowserContext = await browser.newContext({
@@ -78,6 +94,22 @@ try {
     assert.equal(review.existing, false);
     assert.equal(review.coverage.total, 1);
     assert.equal(review.coverage.supported, 1);
+    assert.deepEqual(review.resourceFile, cliReview.resourceFile);
+    const resourceReview = page.getByRole("region", {
+      name: "Solve resource overrides",
+      exact: true,
+    });
+    await resourceReview.getByText("Task entries (1)", { exact: true }).click();
+    await resourceReview.getByRole("heading", { name: "addition", exact: true }).waitFor();
+    assert.equal(
+      await resourceReview.locator("article").getByText("2", { exact: true }).count(),
+      2,
+    );
+    await page.setViewportSize({ width: 320, height: 900 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await resourceReview.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(output, `${template}-resource-review-mobile.png`) });
+    await page.setViewportSize({ width: 1440, height: 1000 });
     assert.deepEqual(await client.benchmarks(), []);
     assert.deepEqual(await client.benchJobs(), []);
     assert.deepEqual(await client.list(), []);
@@ -139,7 +171,8 @@ try {
         result: "passed",
         backend: "real daemon/resource probe and built Web; no HTTP mocks",
         templates: ["adapter", "manifest"],
-        check: "real CLI and browser check; registry/jobs/runs empty",
+        check:
+          "real CLI JSON/text and browser check agree on file defaults and inherited task overrides; 320px review; registry/jobs/runs empty",
         registration: "one matching definition per isolated scenario; explicit create-only",
         conflict: "existing reported and different-path replacement rejected",
         dockerTasks: "not_run",

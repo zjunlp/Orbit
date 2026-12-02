@@ -169,7 +169,8 @@ export async function scaffoldBenchmark(
     resources: join(directory, "resources.json"),
   };
   const nextSteps = [
-    `orbit bench add-file ${quote(join(directory, "benchmark.json"))}`,
+    `orbit bench add-file ${quote(join(directory, "benchmark.json"))} --check --json`,
+    `orbit bench add-file ${quote(join(directory, "benchmark.json"))} --create-only`,
     `orbit bench coverage ${quote(request.name)}`,
     `orbit bench calibrate ${quote(request.name)} --sample 1`,
   ];
@@ -182,7 +183,54 @@ export async function scaffoldBenchmark(
       2,
     )}\n`,
     "benchmark.json": `${JSON.stringify(definition, null, 2)}\n`,
-    "README.md": `# Synthetic tutorial benchmark\n\nThis generated CPU fixture teaches Orbit integration. It is not a real benchmark, an upstream scoring comparison, or evidence of real benchmark validation. No registration, downloads, or runs have been performed.\n\nThe task is to add 17 and 25 and write answer.txt. Empty/missing answers score a valid zero; oracle scores one. Grader errors are invalid. Python uses only its standard library. Runs use the mutable python:3.12-slim image; obtain it before an offline run and pin a digest for reproducible work.\n\n${request.template === "adapter" ? "The adapter plans independent solve and verify containers. Only verify receives grader.py; Agent solve receives the instruction, not private grading files." : "The manifest supports only empty/oracle tutorial controls. The trusted native runner owns grading and writes results; manifest verify independently checks copied result evidence, but does not rerun the grader. Do not let a model write its own score. Replace this with a trusted isolated native runner before evaluating models."}\n\nNext steps (require a running local daemon and Docker):\n\n\`\`\`sh\n${nextSteps.join("\n")}\n\`\`\`\n\nReplace this fixture with your actual task enumeration, upstream runtime and original grader; calibrate those independently.\n`,
+    "README.md": `# Synthetic tutorial benchmark
+
+This CPU example teaches Orbit integration. Creation writes files only; nothing has been registered,
+downloaded or run. Tutorial calibration is not real benchmark validation or upstream scoring equivalence.
+
+## What this example evaluates
+
+The task is to add 17 and 25 and write answer.txt. Empty or incorrect answers score a valid zero;
+the oracle scores one. Grader errors are invalid. Python uses only its standard library.
+
+${request.template === "adapter" ? "The adapter plans independent solve and verify containers. Only verify receives grader.py; Agent solve receives the instruction, not private grading files." : "The manifest supports only empty/oracle tutorial controls. The trusted native runner owns grading and writes results; manifest verify checks copied result evidence, but does not rerun the grader. Do not let a model write its own score. Replace this with a trusted isolated native runner before evaluating models."}
+
+## Check, register, then calibrate
+
+Run these commands in order on a machine with an Orbit CLI connected to the intended daemon.
+The combined command stops if any step fails; resolve that error before continuing:
+
+1. Check the definition and inspect the JSON: paths, adapter, resources, supported tasks and any
+   same-name registration. Checking enumerates tasks without registering or starting experiments.
+2. Register a new local setup. If the name already exists, registration stops and preserves its
+   settings. Inspect the existing setup or choose a different name; do not remove the protection
+   merely to get past the conflict.
+3. Review task coverage. Registration and task enumeration do not establish runtime readiness.
+4. Run the one-task tutorial calibration. This step starts Docker Runs and requires the tutorial
+   image. It checks execution and grading, repetition, cleanup and rescore for this example only.
+
+\`\`\`sh
+${nextSteps.join(" &&\n")}
+\`\`\`
+
+The default resources.json requests 1 CPU, 1 GiB RAM and no GPU, with a two-minute task timeout.
+These are solve overrides: a task entry overrides file defaults, and file values override the adapter.
+An explicit evaluation timeout wins over all three. Omitted fields retain the adapter's values;
+verify and service budgets are separate. For example, changing the adapter to request a GPU will
+still produce a CPU solve while resources.json declares gpus: 0. Update the file's default or
+the relevant task entry as well; gpuReservationGB requires a positive GPU count.
+Check definition previews the file values without running solve. Review them again after editing.
+Runs use the mutable python:3.12-slim image; obtain it before offline execution and pin a digest
+for reproducible work. Paths in benchmark.json refer to files on the daemon machine.
+
+## Replace the teaching example
+
+Replace the synthetic task enumeration, runtime and grader with the actual upstream protocol.
+Describe the source version, supported and excluded tasks, scoring and private-reference boundary.
+Calibrate the real tasks independently and compare their scores with the original grader before
+claiming benchmark support. Use orbit bench usage JOB to inspect measurements before sizing a
+larger evaluation; the tutorial's resource defaults are not measurements of your benchmark.
+`,
     ...(request.template === "adapter"
       ? { "adapter.py": adapter }
       : { "orbit-bench.yaml": manifest, "manifest-runtime.py": manifestRuntime }),

@@ -4,6 +4,7 @@
 // the solve run was killed for exceeding its memory request, a service of its environment broke, or
 // its Agent could not work (credentials, model access, quota, endpoint).
 import type { FailureKind, Outcome, Run, ScoreResult } from "../contracts/index.ts";
+import { resourceReadings } from "../contracts/metrics.ts";
 import type { AgentFailure } from "../sessions/index.ts";
 
 export const cleanupOf = (...runs: (Run | null)[]): Outcome["cleanup"] => {
@@ -14,7 +15,7 @@ export const cleanupOf = (...runs: (Run | null)[]): Outcome["cleanup"] => {
 };
 
 const oomIssue = (r: Run) =>
-  `ran out of memory (limit ${r.spec.resources.memGB} GB, peak ${r.usage?.peakMemGB ?? "?"} GB)`;
+  `ran out of memory (limit ${r.spec.resources.memGB} GB, peak ${resourceReadings(r.usage).memory ? r.usage?.peakMemGB : "?"} GB)`;
 
 /** Only the Run scheduler's deadline reason denotes an execution timeout. */
 export const timedOut = (r: Run): boolean =>

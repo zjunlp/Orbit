@@ -1,4 +1,4 @@
-import type { BenchJobSubmissionInput } from "@zjunlp/orbit/contracts";
+import type { BenchJobSubmissionInput, CalibrationRequestInput } from "@zjunlp/orbit/contracts";
 
 const requestPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const jobPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -61,6 +61,7 @@ export function frozenSubmission(draft: SubmissionDraft):
     const body = JSON.parse(draft.snapshot);
     if (
       body &&
+      body.calibration === undefined &&
       typeof body.folder === "string" &&
       body.spec?.requestId === draft.requestId &&
       typeof body.spec.benchmark === "string" &&
@@ -82,6 +83,50 @@ export function frozenSubmission(draft: SubmissionDraft):
   }
 }
 
+export function freezeCalibrationSubmission(
+  requestId: string,
+  request: CalibrationRequestInput,
+  returnHref: string,
+): SubmissionDraft {
+  if (!requestPattern.test(requestId)) throw new Error("A valid request ID is required.");
+  return {
+    version: 1,
+    requestId,
+    createdAt: new Date().toISOString(),
+    returnHref,
+    snapshot: JSON.stringify({ calibration: { ...request, requestId } }),
+  };
+}
+
+export function frozenCalibrationSubmission(
+  draft: SubmissionDraft,
+): CalibrationRequestInput | undefined {
+  if (!draft.snapshot) return;
+  try {
+    const body = JSON.parse(draft.snapshot);
+    const request = body?.calibration;
+    if (
+      body.spec !== undefined ||
+      !request ||
+      request.requestId !== draft.requestId ||
+      typeof request.benchmark !== "string"
+    )
+      return;
+    if ("policyRef" in request) {
+      if (typeof request.policyRef !== "string" || !Array.isArray(request.samplePlan?.items))
+        return;
+    } else if (
+      request.tasks !== undefined &&
+      (!Array.isArray(request.tasks) ||
+        !request.tasks.every((task: unknown) => typeof task === "string"))
+    )
+      return;
+    return request;
+  } catch {
+    // A missing original body permits lookup only.
+  }
+}
+
 export function restoreSubmission(
   requestId: string,
   storage?: Pick<Storage, "getItem">,
@@ -97,7 +142,7 @@ export function restoreSubmission(
       typeof value.createdAt !== "string" ||
       !Number.isFinite(Date.parse(value.createdAt)) ||
       typeof value.returnHref !== "string" ||
-      !/^\/bench\/new(?:\?|$)/.test(value.returnHref) ||
+      !/^\/(?:bench\/new|benchmarks)(?:\?|$)/.test(value.returnHref) ||
       (value.jobId !== undefined && !jobPattern.test(value.jobId))
     )
       return;
@@ -108,7 +153,10 @@ export function restoreSubmission(
       returnHref: value.returnHref,
       ...(value.jobId ? { jobId: value.jobId } : {}),
     };
-    if (typeof value.snapshot === "string" && frozenSubmission(value))
+    if (
+      typeof value.snapshot === "string" &&
+      (frozenSubmission(value) || frozenCalibrationSubmission(value))
+    )
       result.snapshot = value.snapshot;
     return result;
   } catch {
@@ -136,8 +184,12 @@ export function persistSubmission(
   }
 }
 
-export function rememberSubmissionJob(requestId: string, jobId: string): void {
-  const previous = restoreSubmission(requestId);
+export function rememberSubmissionJob(
+  requestId: string,
+  jobId: string,
+  draft?: SubmissionDraft,
+): void {
+  const previous = restoreSubmission(requestId) ?? draft;
   if (previous?.jobId && previous.jobId !== jobId) return;
   persistSubmission({
     ...(previous ?? {

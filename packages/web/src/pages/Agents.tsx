@@ -1,6 +1,6 @@
 // Agents (design §9.16): every harness Orbit can drive, what it can do (declared / wired into
 // containers / shown by a real run), its credentials and evidence, and which benchmark it can take.
-import { Fragment, useState } from "react";
+import { useState } from "react";
 import { IconBot, IconCheck, IconChevron, IconChevronDown, IconX } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { TopBar } from "../components/TopBar.tsx";
@@ -13,8 +13,10 @@ import {
 } from "../lib/api.ts";
 import { ago, dateTime, jobPath, runPath, trialPath } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
-import { useAsync } from "../lib/use.ts";
+import { type Async, useAsync } from "../lib/use.ts";
 import "./hub.css";
+import "./agents.css";
+import "./bench/catalog.css";
 
 const CAPS: [keyof AgentCatalogEntry["capabilities"], string, string][] = [
   ["oneShot", "One-shot", "Runs one instruction to completion"],
@@ -50,7 +52,14 @@ export function AgentsPage() {
   const tab =
     (["agents", "compatibility", "external"] as const).find((t) => t === loc.query.get("tab")) ??
     "agents";
-  const cat = useAsync(() => api.agentCatalog(), [], { poll: true, pollMs: 15000 });
+  const cat = useAsync(
+    async (signal) => ({
+      ...(await api.agentCatalog(signal)),
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+    { poll: true, pollMs: 15000 },
+  );
   const agents = cat.data?.agents ?? [];
   const evidenced = agents.filter((a) => a.evidence).length;
   const mcp = agents.filter((a) => a.capabilities.mcp.wired).length;
@@ -79,61 +88,64 @@ export function AgentsPage() {
         </Link>
       </TopBar>
       <div className="page">
-        <div className="page-pad col" style={{ gap: 16 }}>
+        <div className="page-pad col agents-page" style={{ gap: 16 }}>
           <PageHeader
             title="Agents"
             description="Agent harnesses Orbit can run, what they support, their credentials on this node and the evidence that they work here."
           />
-          {cat.error && !cat.data ? (
-            <div className="callout" role="alert">
-              {cat.error}
+          <ReadStatus state={cat} label="Agents" />
+          {cat.data && (
+            <div className="hub-stats">
+              <div className="hub-stat">
+                <b className="num">{agents.length}</b>
+                <span>agents</span>
+                <small className="faint">
+                  {agents.filter((a) => a.definition.origin === "builtin").length} built in ·{" "}
+                  {agents.filter((a) => a.definition.origin !== "builtin").length} yours
+                </small>
+              </div>
+              <div className="hub-stat good">
+                <b className="num">{evidenced}</b>
+                <span>with evidence here</span>
+                <small className="faint">a valid trial or a passed auth test</small>
+              </div>
+              <div className="hub-stat">
+                <b className="num">{mcp}</b>
+                <span>MCP wired</span>
+                <small className="faint">
+                  {agents.filter((a) => a.capabilities.mcp.declared).length} declare it
+                </small>
+              </div>
+              <div className="hub-stat">
+                <b className="num">{gui}</b>
+                <span>GUI capable</span>
+                <small className="faint">can drive browser / desktop tasks</small>
+              </div>
+              <div className="hub-stat">
+                <b className="num">{withAuth}</b>
+                <span>with credentials</span>
+                <small className="faint">auth profiles on this node</small>
+              </div>
             </div>
-          ) : !cat.data ? (
-            <Loading what="Loading Agents" />
-          ) : (
-            <>
-              <div className="hub-stats">
-                <div className="hub-stat">
-                  <b className="num">{agents.length}</b>
-                  <span>agents</span>
-                  <small className="faint">
-                    {agents.filter((a) => a.definition.origin === "builtin").length} built in ·{" "}
-                    {agents.filter((a) => a.definition.origin !== "builtin").length} yours
-                  </small>
-                </div>
-                <div className="hub-stat good">
-                  <b className="num">{evidenced}</b>
-                  <span>with evidence here</span>
-                  <small className="faint">a valid trial or a passed auth test</small>
-                </div>
-                <div className="hub-stat">
-                  <b className="num">{mcp}</b>
-                  <span>MCP wired</span>
-                  <small className="faint">
-                    {agents.filter((a) => a.capabilities.mcp.declared).length} declare it
-                  </small>
-                </div>
-                <div className="hub-stat">
-                  <b className="num">{gui}</b>
-                  <span>GUI capable</span>
-                  <small className="faint">can drive browser / desktop tasks</small>
-                </div>
-                <div className="hub-stat">
-                  <b className="num">{withAuth}</b>
-                  <span>with credentials</span>
-                  <small className="faint">auth profiles on this node</small>
-                </div>
-              </div>
-              <div className="subtabs" role="tablist" aria-label="Agents view">
-                {tabBtn("agents", "Agents", agents.length)}
-                {tabBtn("compatibility", "Agent × benchmark")}
-                {tabBtn("external", "External policies", cat.data.external.length)}
-              </div>
-              {tab === "agents" && <AgentTable agents={agents} />}
-              {tab === "compatibility" && <Compatibility />}
-              {tab === "external" && <ExternalTable rows={cat.data.external} />}
-            </>
           )}
+          <div className="subtabs" role="tablist" aria-label="Agents view">
+            {tabBtn("agents", "Agents", cat.data ? agents.length : undefined)}
+            {tabBtn("compatibility", "Agent × benchmark")}
+            {tabBtn("external", "External policies", cat.data?.external.length)}
+          </div>
+          {tab === "agents" &&
+            (cat.data ? (
+              <AgentCards agents={agents} />
+            ) : (
+              !cat.error && <Loading what="Loading Agents" />
+            ))}
+          {tab === "compatibility" && <Compatibility />}
+          {tab === "external" &&
+            (cat.data ? (
+              <ExternalTable rows={cat.data.external} />
+            ) : (
+              !cat.error && <Loading what="Loading external policies" />
+            ))}
         </div>
       </div>
     </>
@@ -141,6 +153,8 @@ export function AgentsPage() {
 }
 
 function CapPills({ a }: { a: AgentCatalogEntry }) {
+  if (!CAPS.some(([key]) => a.capabilities[key].declared))
+    return <span className="faint">No capabilities declared</span>;
   return (
     <span className="cap-pills">
       {CAPS.map(([k, label, what]) => {
@@ -162,127 +176,190 @@ function CapPills({ a }: { a: AgentCatalogEntry }) {
   );
 }
 
-function AgentTable({ agents }: { agents: AgentCatalogEntry[] }) {
+function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
   const loc = useLocation();
   const open = loc.query.get("open");
-  const sorted = [...agents].sort(
-    (a, b) =>
-      Number(Boolean(b.evidence)) - Number(Boolean(a.evidence)) ||
-      b.usage.jobs - a.usage.jobs ||
-      a.definition.name.localeCompare(b.definition.name),
-  );
+  const query = loc.query.get("q") ?? "";
+  const filter =
+    ["all", "credentials", "evidence", "mcp", "gui"].find(
+      (value) => value === loc.query.get("show"),
+    ) ?? "all";
+  const needle = query.trim().toLowerCase();
+  const sorted = agents
+    .filter((a) => {
+      const text = [
+        a.definition.name,
+        a.definition.description,
+        ...a.profiles.map((p) => p.name),
+        ...a.usage.benchmarks,
+      ]
+        .join(" ")
+        .toLowerCase();
+      const matches =
+        filter === "credentials"
+          ? a.profiles.length > 0
+          : filter === "evidence"
+            ? Boolean(a.evidence)
+            : filter === "mcp"
+              ? a.capabilities.mcp.wired
+              : filter === "gui"
+                ? a.capabilities.gui.wired
+                : true;
+      return matches && text.includes(needle);
+    })
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.evidence)) - Number(Boolean(a.evidence)) ||
+        b.usage.jobs - a.usage.jobs ||
+        a.definition.name.localeCompare(b.definition.name),
+    );
   return (
-    <section className="card">
-      <div className="matrix-wrap">
-        <table className="table hub-table agent-table">
-          <colgroup>
-            <col style={{ width: 34 }} />
-            <col />
-            <col style={{ width: 170 }} />
-            <col style={{ width: 260 }} />
-            <col style={{ width: 150 }} />
-            <col style={{ width: 200 }} />
-            <col style={{ width: 130 }} />
-          </colgroup>
-          <thead>
-            <tr>
-              <th />
-              <th>Agent</th>
-              <th>On this node</th>
-              <th>Capabilities</th>
-              <th>Credentials</th>
-              <th>Evidence</th>
-              <th className="r">Used</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sorted.map((a) => {
-              const name = a.definition.name;
-              const isOpen = open === name;
-              const toggle = () => setQuery({ open: isOpen ? null : name });
-              return (
-                <Fragment key={name}>
-                  <tr className={`click${isOpen ? " sel" : ""}`} onClick={toggle}>
-                    <td className="catalog-toggle">
-                      <button
-                        type="button"
-                        className="btn ghost sm icon"
-                        aria-label={isOpen ? `Collapse ${name}` : `Expand ${name}`}
-                        aria-expanded={isOpen}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggle();
-                        }}
-                      >
-                        {isOpen ? <IconChevronDown size={15} /> : <IconChevron size={15} />}
-                      </button>
-                    </td>
-                    <td>
-                      <b className="mono">{name}</b>
-                      {a.definition.origin !== "builtin" && <span className="chip">yours</span>}
-                      <div className="catalog-sub">{a.definition.description}</div>
-                    </td>
-                    <td>
+    <section className="agent-catalog" aria-label="Agent catalog">
+      <div className="agent-filters">
+        <label>
+          Find an Agent
+          <input
+            className="input"
+            type="search"
+            aria-label="Find an Agent"
+            placeholder="Name, description, profile or benchmark"
+            value={query}
+            onChange={(event) => setQuery({ q: event.target.value || null })}
+          />
+        </label>
+        <label>
+          Show
+          <select
+            className="input"
+            value={filter}
+            onChange={(event) =>
+              setQuery({ show: event.target.value === "all" ? null : event.target.value })
+            }
+          >
+            <option value="all">All Agents</option>
+            <option value="credentials">With credentials</option>
+            <option value="evidence">With evidence here</option>
+            <option value="mcp">MCP wired</option>
+            <option value="gui">GUI wired</option>
+          </select>
+        </label>
+        <span className="sub" role="status">
+          {sorted.length} of {agents.length} Agents
+        </span>
+        {(query || filter !== "all") && (
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => setQuery({ q: null, show: null })}
+          >
+            Clear filters
+          </button>
+        )}
+      </div>
+      {!sorted.length ? (
+        <Empty title={agents.length ? "No Agents match these filters" : "No Agents available"}>
+          {agents.length
+            ? "Try another name or clear the filters."
+            : "Refresh the catalog to check the Agent registry."}
+        </Empty>
+      ) : (
+        <div className="agent-cards">
+          {sorted.map((a) => {
+            const name = a.definition.name;
+            const isOpen = open === name;
+            const detailId = `agent-detail-${encodeURIComponent(name)}`;
+            const lastTest = a.profiles
+              .map((p) => p.test)
+              .filter((t) => t !== null)
+              .sort((a, b) => b.at.localeCompare(a.at))[0];
+            return (
+              <article
+                key={name}
+                className={`card agent-card${isOpen ? " is-open" : ""}`}
+                aria-label={name}
+              >
+                <div className="agent-card-heading">
+                  <h3>
+                    <button
+                      type="button"
+                      className="agent-card-toggle"
+                      aria-label={(isOpen ? "Collapse " : "Expand ") + name}
+                      aria-expanded={isOpen}
+                      aria-controls={isOpen ? detailId : undefined}
+                      onClick={() => setQuery({ open: isOpen ? null : name })}
+                    >
+                      <span className="mono">{name}</span>
+                      {isOpen ? <IconChevronDown size={16} /> : <IconChevron size={16} />}
+                    </button>
+                  </h3>
+                  {a.definition.origin !== "builtin" && <span className="chip">Your Agent</span>}
+                  <p>{a.definition.description}</p>
+                </div>
+                <dl className="agent-card-facts">
+                  <div>
+                    <dt>On this node</dt>
+                    <dd>
                       <span className={a.available ? "" : "bad-text"}>{install(a)}</span>
-                      <div className="faint catalog-sub">{a.definition.install.kind}</div>
-                    </td>
-                    <td>
+                      <small>{a.definition.install.kind}</small>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Capabilities</dt>
+                    <dd>
                       <CapPills a={a} />
-                    </td>
-                    <td>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Credentials</dt>
+                    <dd>
                       {a.profiles.length ? (
                         <>
                           {a.profiles.length} profile{a.profiles.length === 1 ? "" : "s"}
-                          {(() => {
-                            const t = a.profiles
-                              .map((p) => p.test)
-                              .filter(Boolean)
-                              .sort((x, y) => ((x?.at ?? "") < (y?.at ?? "") ? 1 : -1))[0];
-                            return t ? (
-                              <div className={`catalog-sub ${t.ok ? "" : "bad-text"}`}>
-                                last test {t.ok ? "passed" : "failed"} {ago(t.at)}
-                              </div>
-                            ) : (
-                              <div className="faint catalog-sub">not tested</div>
-                            );
-                          })()}
+                          <small className={lastTest && !lastTest.ok ? "bad-text" : ""}>
+                            {lastTest
+                              ? "last test " +
+                                (lastTest.ok ? "passed " : "failed ") +
+                                ago(lastTest.at)
+                              : "not tested"}
+                          </small>
                         </>
                       ) : (
-                        <span className="faint">none</span>
+                        <Link href="/settings">Add credentials</Link>
                       )}
-                    </td>
-                    <td onClick={(e) => e.stopPropagation()}>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Evidence on this node</dt>
+                    <dd>
                       <Evidence a={a} />
-                    </td>
-                    <td className="r">
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Used</dt>
+                    <dd>
                       {a.usage.jobs ? (
                         <>
-                          <span className="num">{a.usage.jobs}</span> job
-                          {a.usage.jobs === 1 ? "" : "s"}
-                          <div className="faint catalog-sub">
-                            {a.usage.benchmarks.length} benchmark
-                            {a.usage.benchmarks.length === 1 ? "" : "s"}
-                          </div>
+                          {a.usage.jobs} job{a.usage.jobs === 1 ? "" : "s"} ·{" "}
+                          {a.usage.benchmarks.length} benchmark
+                          {a.usage.benchmarks.length === 1 ? "" : "s"}
                         </>
                       ) : (
-                        <span className="faint">never</span>
+                        "No evaluations yet"
                       )}
-                    </td>
-                  </tr>
-                  {isOpen && (
-                    <tr className="catalog-detail-row">
-                      <td colSpan={7}>
-                        <AgentDetail a={a} />
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      <div className="card-b faint hub-legend">
+                    </dd>
+                  </div>
+                </dl>
+                {isOpen && (
+                  <div id={detailId} className="agent-card-detail">
+                    <AgentDetail a={a} />
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+      <div className="faint hub-legend">
         <span className="cap-pill cap-evidence">
           <IconCheck size={11} />
           shown
@@ -292,6 +369,55 @@ function AgentTable({ agents }: { agents: AgentCatalogEntry[] }) {
         the definition says so, not wired yet
       </div>
     </section>
+  );
+}
+
+function ReadStatus({ state, label }: { state: Async<{ receivedAt: string }>; label: string }) {
+  return (
+    <div className="agent-read-status">
+      <div className="agent-refresh">
+        <span className="sub">
+          {state.loading ? (
+            state.data ? (
+              "Refreshing…"
+            ) : (
+              "Loading…"
+            )
+          ) : state.data ? (
+            <>
+              Received{" "}
+              <time dateTime={state.data.receivedAt}>{dateTime(state.data.receivedAt)}</time>
+            </>
+          ) : (
+            "No data received"
+          )}
+        </span>
+        <button
+          type="button"
+          className="btn sm"
+          disabled={state.loading}
+          aria-busy={state.loading}
+          onClick={state.reload}
+        >
+          {(state.error ? "Retry " : "Refresh ") + label}
+        </button>
+      </div>
+      {state.error && (
+        <div className="callout" role="alert">
+          <strong>
+            {state.data ? "Could not refresh " : "Could not load "}
+            {label}.
+          </strong>{" "}
+          {state.error}
+          {state.data && (
+            <p>
+              Showing the last received data from{" "}
+              <time dateTime={state.data.receivedAt}>{dateTime(state.data.receivedAt)}</time>.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -323,34 +449,28 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
       <div className="catalog-columns">
         <div>
           <div className="catalog-h">Capabilities</div>
-          <table className="table">
-            <tbody>
-              {CAPS.map(([k, label, what]) => {
-                const c = a.capabilities[k];
-                return (
-                  <tr key={k}>
-                    <td>
-                      <b>{label}</b>
-                      <div className="faint catalog-sub">{what}</div>
-                    </td>
-                    <td>{c.declared ? "declared" : <span className="faint">—</span>}</td>
-                    <td>
-                      {c.declared ? (
-                        c.wired ? (
-                          "wired"
-                        ) : (
-                          <span className="warn-text">not wired</span>
-                        )
-                      ) : (
-                        ""
-                      )}
-                    </td>
-                    <td>{c.evidence ? <span className="good-text">shown by a trial</span> : ""}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <ul className="agent-cap-details">
+            {CAPS.map(([key, label, description]) => {
+              const level = capLevel(a.capabilities[key]);
+              const text =
+                level === "none"
+                  ? "Not declared"
+                  : level === "declared"
+                    ? "Declared · not wired"
+                    : level === "wired"
+                      ? "Wired · no trial evidence"
+                      : "Shown by a valid trial";
+              return (
+                <li key={key}>
+                  <div>
+                    <b>{label}</b>
+                    <p>{description}</p>
+                  </div>
+                  <span className={`cap-pill cap-${level}`}>{text}</span>
+                </li>
+              );
+            })}
+          </ul>
           <div className="catalog-h" style={{ marginTop: 12 }}>
             Definition
           </div>
@@ -358,7 +478,7 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
             <dt>Install</dt>
             <dd className="mono">
               {d.install.kind}
-              {d.install.kind === "install" ? ` · ${d.install.script.slice(0, 120)}` : ""}
+              {d.install.kind === "install" ? ` · ${d.install.script}` : ""}
             </dd>
             <dt>Detail</dt>
             <dd>{a.detail}</dd>
@@ -440,13 +560,27 @@ const CELL: Record<CompatibilityCell["state"], { mark: string; label: string }> 
 };
 
 function Compatibility() {
-  const m = useAsync(() => api.benchCompatibility(), [], { poll: true, pollMs: 15000 });
+  const m = useAsync(
+    async (signal) => ({
+      ...(await api.benchCompatibility(undefined, signal)),
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+    { poll: true, pollMs: 15000 },
+  );
   const [all, setAll] = useState(false);
   const [selection, setSelection] = useState<{ agent: string; benchmark: string } | null>(null);
-  if (m.error) return <div className="callout">{m.error}</div>;
-  if (!m.data) return <Loading what="Checking compatibility" />;
-  if (!m.data.rows.length)
-    return <Empty title="No benchmarks registered" icon={<IconBot size={32} />} />;
+  if (!m.data?.rows.length)
+    return (
+      <section className="card agent-compatibility">
+        <ReadStatus state={m} label="compatibility" />
+        {m.data ? (
+          <Empty title="No benchmarks registered" icon={<IconBot size={32} />} />
+        ) : (
+          !m.error && <Loading what="Checking compatibility" />
+        )}
+      </section>
+    );
   const selected = selection
     ? m.data.rows.find((r) => r.benchmark === selection.benchmark)?.cells[selection.agent]
     : null;
@@ -461,7 +595,8 @@ function Compatibility() {
       ),
   );
   return (
-    <section className="card">
+    <section className="card agent-compatibility">
+      <ReadStatus state={m} label="compatibility" />
       <div className="card-h">
         Which Agent can take which benchmark
         <span className="sub">configuration compatibility, capabilities and credentials</span>
@@ -471,7 +606,7 @@ function Compatibility() {
           Show every Agent
         </label>
       </div>
-      <div className="matrix-wrap">
+      <section className="matrix-wrap" aria-label="Agent benchmark compatibility matrix">
         <table className="table compat">
           <thead>
             <tr>
@@ -519,7 +654,7 @@ function Compatibility() {
             ))}
           </tbody>
         </table>
-      </div>
+      </section>
       {selected && selection && (
         <div className="card-b compat-detail" role="status">
           <b>

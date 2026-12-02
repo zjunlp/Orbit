@@ -543,7 +543,9 @@ it("migrates the persistent unique identity index with an intact backup and ordi
   const ordinary = await f.client.submit(spec);
   await f.stop();
   const legacy = new DatabaseSync(f.paths.db);
-  legacy.exec("DROP INDEX runs_submission; PRAGMA user_version = 12");
+  legacy.exec(
+    "DROP INDEX bench_jobs_created; DROP INDEX runs_submission; PRAGMA user_version = 12",
+  );
   legacy.close();
   const migrated = await f.boot();
   expect(migrated.store.getRun(ordinary.id)).toEqual(ordinary);

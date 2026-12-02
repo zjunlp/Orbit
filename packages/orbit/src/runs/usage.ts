@@ -48,8 +48,8 @@ export interface CgroupReading {
 
 export function readCgroup(dir: string): CgroupReading | null {
   const current = read(join(dir, "memory.current"));
-  if (current === null) return null;
-  const memBytes = Number(current.trim()) || 0;
+  const memBytes = current?.trim() ? Number(current.trim()) : Number.NaN;
+  if (!Number.isFinite(memBytes) || memBytes < 0) return null;
   const cpuUsec = parseKeyed(read(join(dir, "cpu.stat"))).usage_usec;
   const peak = Number(read(join(dir, "memory.peak"))?.trim());
   return {
@@ -206,6 +206,8 @@ export class UsageMeter {
       ? { ...prev }
       : {
           samples: 0,
+          memorySamples: 0,
+          gpuSamples: 0,
           peakMemGB: 0,
           peakCpus: 0,
           meanCpus: 0,
@@ -291,11 +293,13 @@ export class UsageMeter {
     if (found === 0) return;
     this.readings += 1;
     const u = this.usage;
+    if (u.memorySamples !== undefined) u.memorySamples += 1;
     u.peakMemGB = round3(Math.max(u.peakMemGB, peak / GIB, mem / GIB));
     if (t.gpus) {
       const apps = await this.readGpuApps();
       const memory = apps ? gpuMemory(apps, pids) : null;
       if (memory) {
+        if (u.gpuSamples !== undefined) u.gpuSamples += 1;
         u.peakGpuMemGB = round3(Math.max(u.peakGpuMemGB ?? 0, memory.total));
         u.peakGpuMemPerCardGB = round3(Math.max(u.peakGpuMemPerCardGB ?? 0, memory.perCard));
       }

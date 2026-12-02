@@ -1,8 +1,10 @@
 // `orbit bench calibrate`: ask the daemon for a calibration job (design §9.15) and wait for its
 // report. The daemon samples tasks, runs the calibration methods, rescores from saved evidence and
 // judges the job; the CLI only prints the report it reads back.
+import { randomUUID } from "node:crypto";
 import type { OrbitClient } from "../client/index.ts";
 import {
+  type BenchJob,
   type CalibrationReport,
   CalibrationRequest,
   type CalibrationRequestInput,
@@ -21,12 +23,32 @@ export async function calibrate(
   benchmark: string,
   { waitMin, progress, ...request }: CalibrateOptions,
 ): Promise<CalibrationReport> {
-  const job = await c.benchCalibrate(CalibrationRequest.parse({ benchmark, ...request }));
+  const body = CalibrationRequest.parse({
+    benchmark,
+    ...request,
+    requestId: request.requestId ?? randomUUID(),
+  });
+  progress?.(`Calibration request ${body.requestId}`);
+  let job: BenchJob;
+  try {
+    job = await c.benchCalibrate(body);
+  } catch (error) {
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}\nCalibration request ${body.requestId}. Check with orbit bench submission ${body.requestId}; retry the same inputs with --request-id ${body.requestId}.`,
+      { cause: error },
+    );
+  }
   for (const warning of job.policyWarnings ?? []) progress?.(`Warning: ${warning}`);
   const deadline = Date.now() + waitMin * 60_000;
   let phase = "";
   for (;;) {
-    const r = (await c.benchJob(job.id)).calibration;
+    const detail = await c.benchJob(job.id).catch((error: unknown) => {
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}\nCalibration job ${job.id}, request ${body.requestId}; inspect the saved Job before starting another calibration.`,
+        { cause: error },
+      );
+    });
+    const r = detail.calibration;
     if (!r) throw new Error(`job ${job.id} is not a calibration job`);
     const stage = r.phase !== "done" && r.budget?.executionEndedAt ? "cleanup" : r.phase;
     if (stage !== phase) {

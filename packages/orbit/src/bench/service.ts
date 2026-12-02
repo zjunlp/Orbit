@@ -29,6 +29,7 @@ import {
   type BenchConsolidateResult,
   type BenchJob,
   type BenchJobDetail,
+  type BenchJobFilter,
   type BenchJobList,
   type BenchJobSpec,
   BenchJobSubmission,
@@ -41,6 +42,7 @@ import {
   BenchRescore,
   type BenchRescoreInput,
   type BenchRescoreResult,
+  type BenchResources,
   BenchSplitRequest,
   type BenchSplitResult,
   BenchSubmissionIdentity,
@@ -95,7 +97,14 @@ import {
   methodLines,
 } from "./hub.ts";
 import { BenchmarkPreparation } from "./preparation.ts";
-import { benchmarkReviewDigest, bundleDigest, methodBasis, revisionOf } from "./revision.ts";
+import {
+  benchmarkExecutionDigest,
+  benchmarkReviewDigest,
+  bundleDigest,
+  jobMatchesRegistration,
+  methodBasis,
+  revisionOf,
+} from "./revision.ts";
 import { compareJobs, summarize } from "./summary.ts";
 import { transferMatrix } from "./transfer.ts";
 
@@ -146,6 +155,12 @@ export interface BenchServiceDeps {
 /** How long a cached task listing is shown before the catalog lists the tasks again. */
 const LISTING_TTL_MS = 10 * 60_000;
 
+interface CachedListing extends Listing {
+  registrationKey: string;
+}
+
+const listingKey = (b: Benchmark) => `${b.createdAt}:${benchmarkExecutionDigest(b)}`;
+
 export class BenchSubmissionConflict extends UserError {}
 
 export class BenchService {
@@ -158,7 +173,7 @@ export class BenchService {
   private readonly trials: TrialMachine;
   private stopped = false;
   /** Task listings of registered benchmarks for the catalog, refreshed in the background. */
-  private readonly listings = new Map<string, Listing>();
+  private readonly listings = new Map<string, CachedListing>();
   private listingQueue: Promise<void> = Promise.resolve();
   private readonly submissions = new Map<string, { digest: string; promise: Promise<BenchJob> }>();
 
@@ -170,7 +185,7 @@ export class BenchService {
       self: deps.self ?? [],
       datasets: new DatasetRegistry(deps.paths.datasets),
       validate: async (input) => (await this.validateRegistration(input)).definition,
-      commit: (input) => deps.registry.put(input),
+      commit: (input) => this.putRegistration(input),
       registrations: () => deps.registry.list(),
     });
     this.agents = deps.agents ?? builtinRegistry();
@@ -207,14 +222,14 @@ export class BenchService {
   start(): void {
     this.stopped = false;
     this.preparation.recover();
-    for (const job of this.deps.store.listJobs(10_000)) this.calibrations.arm(job);
+    for (const job of this.deps.store.recoveryJobs()) this.calibrations.arm(job);
     for (const t of this.deps.store.pendingTrialCleanup()) {
       if (this.trials.reconcileCleanup(t))
         this.deps.log?.(`bench trial ${t.id}: repaired outcome cleanup`);
     }
     this.trials.advanceAll(this.deps.store.openTrials().map((t) => t.id));
     // A calibration job that ended while the daemon was down still gets its rescore step.
-    for (const j of this.deps.store.listJobs(10_000))
+    for (const j of this.deps.store.recoveryJobs())
       if (j.spec.calibration && j.state !== "running" && j.rescore?.state !== "done")
         if (!this.deps.store.hasOpenTrials(j.id)) this.calibrations.afterTrials(j.id);
   }
@@ -228,7 +243,7 @@ export class BenchService {
   /** Restore cancellation and budget stop intent before RunService schedules recovered work. */
   async enforceCalibrationBudgets(): Promise<void> {
     this.trials.captureLiveSolves();
-    for (const stored of this.deps.store.listJobs(10_000)) {
+    for (const stored of this.deps.store.recoveryJobs()) {
       if (stored.state === "cancelled" && this.trials.hasLiveSolves(stored.id))
         await this.trials.stopRuns(stored, this.deps.store.trials(stored.id));
       await this.calibrations.expireIfDue(stored);
@@ -246,7 +261,19 @@ export class BenchService {
     checkName();
     const checked = await this.validateRegistration(input);
     checkName();
-    return this.deps.registry.put(checked.definition);
+    return this.putRegistration(checked.definition);
+  }
+
+  private putRegistration(input: BenchmarkInput): Benchmark {
+    const b = this.deps.registry.put(input);
+    this.listings.delete(b.name);
+    return b;
+  }
+
+  unregister(name: string): boolean {
+    const removed = this.deps.registry.remove(name);
+    if (removed) this.listings.delete(name);
+    return removed;
   }
 
   async checkRegistration(value: unknown): Promise<BenchRegistrationCheck> {
@@ -269,10 +296,12 @@ export class BenchService {
     }
     const info = await this.infoOf({ ...input, createdAt: "", updatedAt: "" });
     const { tasks } = info;
+    let resourceFile: BenchResources | null = null;
     if (input.resources) {
       try {
         const ids = tasks.map((t) => t.id);
-        resolveResources(loadResources(input.resources), ids, ids);
+        resourceFile = loadResources(input.resources);
+        resolveResources(resourceFile, ids, ids);
       } catch (e) {
         throw new UserError((e as Error).message);
       }
@@ -280,6 +309,7 @@ export class BenchService {
     const labels = input.labels ?? this.deps.registry.get(input.name)?.labels;
     return {
       definition: { ...input, ...(labels ? { labels } : {}) },
+      resourceFile,
       coverage: benchCoverage(tasks),
       metrics: info.metrics ?? [],
       ...(info.capabilities ? { capabilities: info.capabilities } : {}),
@@ -360,7 +390,7 @@ export class BenchService {
   /** Domain requests bind their identity before resolving mutable registration or source inputs. */
   async submitPrepared(
     identity: BenchSubmissionIdentity,
-    prepare: () => BenchJobSubmissionInput,
+    prepare: () => BenchJobSubmissionInput | Promise<BenchJobSubmissionInput>,
     opts: { folder?: string } = {},
   ): Promise<BenchJob> {
     const submission = BenchSubmissionIdentity.parse(identity);
@@ -375,8 +405,8 @@ export class BenchService {
         );
       return pending.promise;
     }
-    const promise = Promise.resolve().then(() =>
-      this.createSubmission(prepare(), opts, submission),
+    const promise = Promise.resolve().then(async () =>
+      this.createSubmission(await prepare(), opts, submission),
     );
     this.submissions.set(requestId, { digest: submission.payloadDigest, promise });
     try {
@@ -677,10 +707,13 @@ export class BenchService {
   /** Lineage names methods of the job, a known parent revision and existing trials. */
   private checkLineage(spec: BenchJobSpec): void {
     const names = new Set(spec.methods.map((m) => m.name));
-    const known = (rev: string) =>
-      this.deps.store
-        .listJobs(10_000)
-        .some((j) => j.spec.methods.some((m) => jobRevision(j, m.name)?.revision === rev));
+    let history: BenchJob[] | undefined;
+    const known = (rev: string) => {
+      history ??= this.deps.store.listJobs(-1);
+      return history.some((j) =>
+        j.spec.methods.some((m) => jobRevision(j, m.name)?.revision === rev),
+      );
+    };
     for (const [name, l] of Object.entries(spec.lineage)) {
       if (!names.has(name)) throw new UserError(`lineage names no method of this job: ${name}`);
       if (l.parent && !known(l.parent))
@@ -754,9 +787,21 @@ export class BenchService {
       );
       throw new UserError(issues.map((issue) => issue.message).join("; "));
     }
-    const r = parsed.data;
+    const { requestId, ...request } = parsed.data;
+    if (requestId)
+      return this.submitPrepared(
+        {
+          requestId,
+          payloadDigest: contentDigest({ operation: "benchmark-calibration", request }),
+        },
+        () => this.prepareCalibration(request),
+      );
+    return this.submit(await this.prepareCalibration(request));
+  }
+
+  private async prepareCalibration(r: CalibrationRequest): Promise<BenchJobSubmissionInput> {
     if ("policyRef" in r)
-      return this.submit({
+      return {
         name: `policy check ${r.benchmark} / ${r.policyRef}`,
         benchmark: r.benchmark,
         methods: [{ name: "policy", agent: "policy", policyRef: r.policyRef }],
@@ -764,9 +809,15 @@ export class BenchService {
         batchSize: r.samplePlan.items.length,
         calibration: { mode: "policy", budgetMin: r.budgetMin, rescore: r.rescore },
         timeoutMin: Math.min(r.timeoutMin ?? r.budgetMin, r.budgetMin),
-      });
-    const info = await this.infoOf(this.benchmark(r.benchmark));
-    this.remember(r.benchmark, info);
+      };
+    const b = this.benchmark(r.benchmark);
+    const listing = this.listing(b);
+    const info = await this.infoOf(b);
+    if (!this.registrationMatches(b))
+      throw new UserError(
+        `${b.name}: registration changed while listing tasks. Retry calibration.`,
+      );
+    this.remember(b, info, listing);
     const oracle = r.oracle && info.capabilities?.calibration?.oracle !== "none";
     const tasks = r.tasks.length ? r.tasks : sampleTasks(info.tasks, r.sample, r.suite, oracle);
     if (!tasks.length) throw new UserError(`${r.benchmark} has no supported tasks to calibrate`);
@@ -775,7 +826,12 @@ export class BenchService {
     const noOracle = info.tasks
       .filter((t) => tasks.includes(t.id) && t.tags.oracle && t.tags.oracle !== "full")
       .map((t) => t.id);
-    return this.submit({
+    const taskIds = info.tasks.map((task) => task.id);
+    const overrides = b.resources
+      ? resolveResources(loadResources(b.resources), taskIds, taskIds)
+      : null;
+    return {
+      expectedBenchmarkDigest: benchmarkReviewDigest(b, overrides),
       name: `calibrate ${r.benchmark}`,
       benchmark: r.benchmark,
       tasks,
@@ -783,27 +839,33 @@ export class BenchService {
       seeds: r.seeds,
       calibration: { noOracle, rescore: r.rescore },
       ...(r.timeoutMin ? { timeoutMin: r.timeoutMin } : {}),
-    });
+    };
   }
 
   /** Product support plus local registrations and their separate execution evidence. */
   catalog(refresh: string[] = []): BenchCatalog {
-    const jobs = this.jobs(10_000).jobs;
-    const entries = this.deps.registry.list().map((b) => {
+    return this.catalogEvidence(refresh).catalog;
+  }
+
+  private catalogEvidence(refresh: string[] = []) {
+    const benchmarks = this.deps.registry.list();
+    const jobs = this.withSummaries(this.deps.store.benchmarkJobs(benchmarks.map((b) => b.name)));
+    const entries = benchmarks.map((b) => {
       this.refreshListing(b, refresh.includes(b.name));
       const own = jobs.filter((j) => j.spec.benchmark === b.name);
+      const matching = own.filter((job) => jobMatchesRegistration(job, b));
       const selected = [
-        ...own
+        ...matching
           .filter((j) => j.spec.calibration && j.spec.calibration.mode !== "policy")
           .slice(0, 5),
-        ...own.filter((j) => j.spec.calibration?.mode === "policy").slice(0, 5),
+        ...matching.filter((j) => j.spec.calibration?.mode === "policy").slice(0, 5),
       ];
       const calibrations = selected
         .map((j) => this.calibrations.report(j, this.deps.store.trials(j.id)))
         .filter((r) => r !== null);
-      return catalogEntry(b, this.listing(b.name), own, calibrations);
+      return catalogEntry(b, this.listing(b), own, calibrations);
     });
-    return { entries, supported: supportedBenchmarks(entries) };
+    return { catalog: { entries, supported: supportedBenchmarks(entries) }, jobs };
   }
 
   /** Every Agent with its wiring, profiles, evidence and use (design §9.16). */
@@ -820,7 +882,7 @@ export class BenchService {
     };
     return agentCatalog(
       infos,
-      this.jobs(10_000).jobs,
+      this.withSummaries(this.deps.store.methodJobs()),
       this.deps.auth?.list() ?? [],
       authTests(runs, passed),
       (job, agent) => {
@@ -856,19 +918,15 @@ export class BenchService {
 
   /** Which CLI Agent can take which registered benchmark, by the submission checks. */
   compatibility(): BenchCompatibility {
-    return compatibility(
-      this.agents.list(),
-      this.catalog().entries,
-      this.jobs(10_000).jobs,
-      this.deps.auth?.list() ?? [],
-    );
+    const { catalog, jobs } = this.catalogEvidence();
+    return compatibility(this.agents.list(), catalog.entries, jobs, this.deps.auth?.list() ?? []);
   }
 
   /** Method lines with revisions and results compared with the previous revision. */
   methods(metric?: string): MethodList {
     return {
       methods: methodLines(
-        this.jobs(10_000).jobs,
+        this.withSummaries(this.deps.store.methodJobs()),
         (id) => this.deps.store.trials(id),
         (id) => this.deps.store.reports(id),
         metric,
@@ -883,28 +941,54 @@ export class BenchService {
     return this.deps.registry.put(next);
   }
 
-  private listing(name: string): Listing {
-    return this.listings.get(name) ?? { at: null, data: null, error: null, refreshing: false };
+  private listing(b: Benchmark): CachedListing {
+    const registrationKey = listingKey(b);
+    let listing = this.listings.get(b.name);
+    if (listing?.registrationKey !== registrationKey) {
+      listing = { registrationKey, at: null, data: null, error: null, refreshing: false };
+      this.listings.set(b.name, listing);
+    }
+    return listing;
   }
 
-  private remember(name: string, data: AdapterTasksResponse): void {
-    this.listings.set(name, { at: nowIso(), data, error: null, refreshing: false });
+  private registrationMatches(b: Benchmark): boolean {
+    const current = this.deps.registry.get(b.name);
+    return current !== null && listingKey(current) === listingKey(b);
+  }
+
+  private listingCurrent(b: Benchmark, listing: CachedListing): boolean {
+    return this.listings.get(b.name) === listing && this.registrationMatches(b);
+  }
+
+  private remember(b: Benchmark, data: AdapterTasksResponse, listing: CachedListing): void {
+    if (!this.listingCurrent(b, listing)) return;
+    this.listings.set(b.name, {
+      registrationKey: listing.registrationKey,
+      at: nowIso(),
+      data,
+      error: null,
+      refreshing: false,
+    });
   }
 
   /** List a benchmark's tasks again in the background when the cached listing is old or forced. */
   private refreshListing(b: Benchmark, force: boolean): void {
-    const l = this.listing(b.name);
-    const age = l.at ? Date.now() - Date.parse(l.at) : Number.POSITIVE_INFINITY;
+    const l = this.listing(b);
+    const attemptedAt = l.attemptedAt ?? l.at;
+    const age = attemptedAt ? Date.now() - Date.parse(attemptedAt) : Number.POSITIVE_INFINITY;
     if (l.refreshing || (!force && age < LISTING_TTL_MS && (l.data || l.error))) return;
-    this.listings.set(b.name, { ...l, refreshing: true });
+    const pending = { ...l, refreshing: true };
+    this.listings.set(b.name, pending);
     // One listing at a time: adapters may start containers to list tasks.
     this.listingQueue = this.listingQueue.then(async () => {
       try {
-        this.remember(b.name, await this.infoOf(b));
+        if (!this.listingCurrent(b, pending)) return;
+        this.remember(b, await this.infoOf(b), pending);
       } catch (e) {
+        if (this.listings.get(b.name) !== pending) return;
         this.listings.set(b.name, {
-          ...this.listing(b.name),
-          at: nowIso(),
+          ...pending,
+          attemptedAt: nowIso(),
           error: (e as Error).message,
           refreshing: false,
         });
@@ -916,14 +1000,19 @@ export class BenchService {
     return this.deps.store.latestScenarioCalibrationJob(name, digest);
   }
 
-  jobs(limit = 200): BenchJobList {
-    const jobs = this.deps.store.listJobs(limit);
+  private withSummaries(jobs: BenchJob[]) {
     const summaries = this.deps.store.jobSummaries(jobs);
+    return jobs.map((job) => ({ ...job, summary: summaries.get(job.id) ?? [] }));
+  }
+
+  jobs(limit = 200, filter: Omit<BenchJobFilter, "limit"> = {}): BenchJobList {
+    const page = this.deps.store.listJobs(limit > 0 ? limit + 1 : limit, filter);
+    const more = limit > 0 && page.length > limit;
+    const jobs = more ? page.slice(0, limit) : page;
+    const last = jobs.at(-1);
     return {
-      jobs: jobs.map((job) => ({
-        ...job,
-        summary: summaries.get(job.id) ?? [],
-      })),
+      jobs: this.withSummaries(jobs),
+      next: more && last ? { createdAt: last.createdAt, id: last.id } : null,
     };
   }
 

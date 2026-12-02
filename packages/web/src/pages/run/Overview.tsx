@@ -19,6 +19,7 @@ import {
   bytes,
   dateTime,
   duration,
+  formatResourceUsage,
   formatTokens,
   isActive,
   num,
@@ -53,7 +54,7 @@ export function Overview({
     },
   );
   return (
-    <div className="page-pad">
+    <div className="page-pad run-overview">
       <Outcome run={run} />
       <RemoteCleanup run={run} />
       <Checkpoint run={run} />
@@ -381,7 +382,7 @@ function Spec({ run }: { run: Run }) {
           </dd>
           <dt>Workdir</dt>
           <dd className="mono">{s.snapshot && s.project ? workdir : "image default"}</dd>
-          <dt>Resources</dt>
+          <dt>Main request</dt>
           <dd>
             {s.resources.gpus} GPU{s.resources.gpuMemGB ? ` (≥${s.resources.gpuMemGB} GB)` : ""}
             {s.resources.gpuReservationGB
@@ -398,12 +399,8 @@ function Spec({ run }: { run: Run }) {
             <>
               <dt>Measured</dt>
               <dd>
-                {run.usage.peakMemGB} GB RAM peak · CPU {run.usage.peakCpus} peak /{" "}
-                {run.usage.meanCpus} mean
-                {run.usage.peakGpuMemGB !== null &&
-                  ` · ${run.usage.peakGpuMemGB} GiB GPU total peak`}
-                {run.usage.peakGpuMemPerCardGB != null &&
-                  ` · ${run.usage.peakGpuMemPerCardGB} GiB busiest card`}
+                {formatResourceUsage(run)}
+                <div className="faint">Whole Run; includes service containers.</div>
                 {run.usage.oomKilled ? (
                   <span className="chip bad"> out of memory</span>
                 ) : run.usage.oomKills ? (

@@ -1219,3 +1219,61 @@ dialog.taxonomy-editor {
 .supported-benchmark .benchmark-card-footer {
   flex-wrap: wrap;
 }
+
+.catalog-task-checks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.catalog-listing-status time {
+  font-variant-numeric: tabular-nums;
+}
+.catalog-task-checks {
+  padding: 14px 16px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.catalog-task-checks > div:first-child {
+  flex: 1;
+  min-width: 180px;
+}
+.catalog-task-checks p {
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+.catalog-task-checks .callout {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+.catalog-task-checks .btn {
+  white-space: normal;
+}
+.catalog-listing-status {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.catalog-listing-status p {
+  margin: 4px 0;
+}
+
+.catalog-evidence-scope {
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.catalog-evidence-scope p {
+  margin: 0 0 6px;
+}

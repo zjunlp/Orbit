@@ -28,7 +28,15 @@ import {
 } from "../src/bench/hub.ts";
 import { bundleDigest, methodBasis, revisionOf } from "../src/bench/revision.ts";
 import { buildReport, summarize } from "../src/bench/summary.ts";
-import type { AuthProfile, Benchmark, CatalogEntry, Run, Trial } from "../src/contracts/index.ts";
+import {
+  type AuthProfile,
+  BenchJob,
+  type Benchmark,
+  type CatalogEntry,
+  MethodSummary,
+  type Run,
+  type Trial,
+} from "../src/contracts/index.ts";
 import { builtinRegistry } from "../src/harness/registry.ts";
 
 const dirs: string[] = [];
@@ -136,6 +144,7 @@ const job = (id: string, at: string, methods: object[], sums: unknown[], extra: 
     id,
     createdAt: at,
     state: "done",
+    benchmarkSnapshot: bench("bfcl"),
     spec: {
       benchmark: "bfcl",
       tasks: ["t1", "t2"],
@@ -217,9 +226,70 @@ it("builds the Agents page from jobs, profiles and auth tests", () => {
   ]);
 });
 
+it("counts each Agent or external entrypoint once per job and excludes calibration usage", () => {
+  const methods = [
+    { name: "cli-a", agent: "codex", auth: "fixture" },
+    { name: "cli-b", agent: "codex", auth: "fixture" },
+    { name: "external-a", agent: "external", entrypoint: "fixture:run" },
+    { name: "external-b", agent: "external", entrypoint: "fixture:run" },
+  ];
+  const saved = BenchJob.parse({
+    id: "first",
+    spec: { benchmark: "fixture", methods },
+    state: "done",
+    createdAt: "2026-12-01T00:00:00Z",
+    endedAt: "2026-12-01T00:00:01Z",
+  });
+  const records = [
+    BenchJob.parse({
+      ...saved,
+      id: "calibration",
+      spec: { ...saved.spec, calibration: { rescore: false } },
+      createdAt: "2026-12-03T00:00:00Z",
+    }),
+    BenchJob.parse({
+      ...saved,
+      id: "second",
+      spec: { ...saved.spec, methods: [methods[0], methods[2]] },
+      createdAt: "2026-12-02T00:00:00Z",
+    }),
+    saved,
+  ].map((job) => ({
+    ...job,
+    summary: job.spec.methods.map((method) =>
+      MethodSummary.parse({
+        method: method.name,
+        trials: 1,
+        valid: 1,
+        invalid: 0,
+        unknown: 0,
+        pending: 0,
+        metrics: {},
+      }),
+    ),
+  }));
+  const catalog = agentCatalog(
+    [{ definition: def("codex"), available: true, detail: "fixture", version: null }],
+    records,
+    [],
+    new Map(),
+    () => null,
+  );
+  expect(catalog.agents[0]?.usage).toEqual({
+    jobs: 2,
+    trials: 3,
+    valid: 3,
+    benchmarks: ["fixture"],
+    lastAt: "2026-12-02T00:00:00Z",
+  });
+  expect(catalog.external).toEqual([
+    { entrypoint: "fixture:run", benchmarks: ["fixture"], jobs: 2, lastAt: "2026-12-02T00:00:00Z" },
+  ]);
+});
+
 it("answers which Agent can take which benchmark by the submission checks", () => {
   const entry = (name: string, caps: object | null) =>
-    ({ benchmark: { name }, capabilities: caps }) as unknown as CatalogEntry;
+    ({ benchmark: bench(name), capabilities: caps }) as unknown as CatalogEntry;
   const entries = [
     entry("bfcl", { methods: ["cli", "oracle"], requires: ["mcp"] }),
     entry("miniwob", { methods: ["cli", "empty"], requires: ["gui"] }),
@@ -352,7 +422,7 @@ it("hashes dereferenced bundle content and refuses cycles and oversized files be
 it("keeps historical evidence separate from current compatibility and links a valid job", () => {
   const d = def("codex");
   const entries = [
-    { benchmark: { name: "bfcl" }, capabilities: { methods: ["cli"], requires: [] } },
+    { benchmark: bench("bfcl"), capabilities: { methods: ["cli"], requires: [] } },
   ] as unknown as CatalogEntry[];
   const m = [{ name: "c", agent: "codex", auth: "p" }];
   const jobs = [

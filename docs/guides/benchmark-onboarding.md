@@ -19,6 +19,12 @@ Web 的 **Benchmarks** 卡片可选择最多四个家族，再点 **Compare sele
 对比页按家族选择一个 protocol profile，查看协议标签、支持范围、验证来源和本地 setup，
 不提供分数排名，也不表示任意模型都能运行这些任务。
 
+打开具体 **Local setup** 的链接后，页首 **Selected setup** 显示当前选择。**Jump to setup**
+将焦点和视图移到已展开卡片；在矩阵里点 **Open setup card** 切换到卡片且保留筛选。
+若筛选隐藏了选中项，**Show selected setup** 会明确清除搜索、分类与证据筛选，并只显示该登记；
+排序和详情 tab 保留。缺失项可用 **Refresh selected setup** 重读目录，不执行 adapter 的任务重查。
+**Clear selection** 仅清除选中项和详情 tab，保留筛选并回到搜索框。后台轮询不会自动跳动或移动焦点。
+
 ## 2. 准备现有 benchmark 的资源
 
 ```bash
@@ -56,12 +62,24 @@ orbit bench init my-bench /absolute/path/my-bench
 Benchmark name、daemon 机器上的新绝对目录与 Template。确认文件预览后点击
 **Create tutorial**，由 daemon 写入；目标父目录必须存在，目标不能已存在或在 Orbit
 home/data 内，路径祖先不能是 symlink。错误后可修正输入重试；离开页面不会取消已提交的创建。
-成功后显示真实生成的目录、文件列表及可复制命令，仍需自己明确执行登记和校准。
+页面提供可展开的接入路线说明，并链接无需编写 adapter 的文件处理场景生成器；
+已有 JSON 可直接选择 Import definition。成功后显示真实生成的目录、文件列表及编号命令，
+每步可单独复制，仍需自己明确执行检查、登记和校准。
 
 默认 `adapter` 模板提供独立 verify grader；`manifest` 模板由可信原生 runner 写结果，
 verify 复核记录。后者不允许任意模型自行报告分数。manifest 模板只支持 empty/oracle；adapter 模板也支持 Agent solve，校准默认先用这两个对照。
-生成 benchmark.json 和 README，不自动登记或启动。按生成输出执行 `add-file`、
-`coverage` 与 `calibrate` 命令；在真实接入前替换合成数据、runner 与评分逻辑。
+生成 benchmark.json 和 README，不自动登记或启动。按生成输出依次执行
+`add-file --check --json`、`add-file --create-only`、`coverage` 与 `calibrate`。
+前两步分开进行：先检查定义、路径、任务覆盖及同名登记，再明确新增；同名已存在时
+拒绝覆盖并保留原配置。CLI 与生成 README 的整段命令使用 `&&` 串联，前一步失败便停止，
+避免随后校准同名的旧环境。逐步复制时也应先处理错误再继续。此时查看已有 setup 或为新配置改名。
+只有校准步骤会启动教程实验，需要 Docker 和镜像。README 说明任务、评分、资源默认值
+与各步骤的作用；在真实接入前替换合成数据、runner 与评分逻辑，按实测重新设置资源。
+
+教程的 `resources.json` 默认是 1 CPU、1 GiB RAM、0 GPU、2 分钟。它会覆盖适配器的 solve 请求：
+任务条目 > 文件 `default` > 适配器；创建评测时显式指定的 timeout 优先。
+例如只把 adapter 改成一张 GPU，文件中的 `gpus: 0` 仍会使 solve 不申请 GPU；要同时修改默认或对应任务条目。
+`gpuReservationGB` 需要正数 GPU 数量。未写字段保留适配器值，verify 和 service 预算独立设置。
 
 ## 4. 检查自定义定义，再明确登记
 
@@ -73,7 +91,8 @@ orbit bench add-file /absolute/path/benchmark.json --create-only
 ```
 
 先用 `--json` 检查完整返回的定义、supported/listed、suite、unsupported 原因与方法/指标；
-不带 `--json` 的人类输出仅包含名称、重名状态与覆盖摘要。
+不带 `--json` 的人类输出包含名称、重名状态、覆盖摘要、资源文件默认值和任务条目数。
+JSON 的 `resourceFile` 保留校验过的完整文件；null 表示未指定文件，旧 daemon 未返回时覆盖值未知。
 `--check` 不登记，也不创建 job/Run；它会在 daemon 主机执行 adapter 的 tasks 代码，
 只检查可信来源的定义与适配器。检查成功仅证明任务枚举与配置校验，不证明运行就绪或校准。
 `--create-only` 是另一步明确登记，重名时拒绝覆盖；不带该参数的旧登记命令仍允许替换。
@@ -82,7 +101,10 @@ orbit bench add-file /absolute/path/benchmark.json --create-only
 Web **Add your own benchmark → Import definition** 可上传 JSON 文件或粘贴 JSON（最多 1 MiB）。
 教学生成成功后也可点 **Continue to registration** 带入定义；旧 daemon 未返回定义时使用生成的
 benchmark.json。点 **Check definition** 后审阅规范化定义中的路径、配置/env/passEnv 名称、任务覆盖、
-suite 与不支持原因，再点 **Register local setup**。修改输入会撤销旧检查结果；错误后须重新检查。
+suite 与不支持原因，再点 **Register local setup**。**Solve resource overrides** 展示文件默认值；展开
+**Task entries** 可搜索、分页审阅每个明确条目与默认值合并后的结果，0 GPU 也会明确显示。
+这些是文件覆盖值，最终 Run 请求还取决于适配器；此检查不执行 solve，不证明 GPU、镜像或模型就绪。
+修改外部资源文件后重新点 **Check definition** 刷新预览；修改 JSON 输入会撤销旧检查结果，错误后须重新检查。
 同名登记存在时显示提示并禁止登记，最终提交仍使用 create-only 保护检查后的重名竞争。
 成功后用 **View setup and task coverage** 查看，或明确选择 **Evaluate**；不会自动启动评测。
 家族专属资源准备继续使用 **Prepare resources**，不由这个通用导入流程替代。
@@ -93,6 +115,14 @@ suite 与不支持原因，再点 **Register local setup**。修改输入会撤�
 orbit bench coverage my-bench
 orbit bench calibrate my-bench --sample 1
 ```
+
+Web **Local setups → Calibrate** 与 CLI 都支持[请求恢复](evaluation-recovery.md)。连接中断后先按请求 ID 查结果；
+重试发送原参数并复用已接收的 Job。CLI 可用 `--request-id` 保留同一身份，未指定时自动生成。
+
+Web **Local setups** 和 benchmark 兼容性证据会读取该登记名称的全部保留作业，其他环境的新作业不会挤掉旧记录。
+方法表的 Jobs 按配置版本和 Job 去重：同一 Job 内相同内容的不同名称只算一次；最新结果仍链接到对应配置的汇总。
+校准只展示与当前登记设置匹配的最近五次报告，policy 接入检查单独展示；其他设置和缺少设置快照的作业只计入历史。
+删除作业后对应证据不再保留。在同一路径内更换文件内容仍须重新校准，设置匹配不能证明文件未变。
 
 模板校准只证明教学示例的执行、独立验收、重复、清理和 rescore 接线，不能作为真实
 benchmark 验证。真实接入须用官方任务检查 empty/oracle 或适合该协议的对照，

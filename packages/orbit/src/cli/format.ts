@@ -13,6 +13,7 @@ import {
   runDisplayName,
   type TokenUsage,
 } from "../contracts/index.ts";
+import { resourceReadings } from "../contracts/metrics.ts";
 
 export function duration(ms: number): string {
   if (ms < 0) ms = 0;
@@ -343,17 +344,23 @@ export function formatFolders(fs: FolderStat[]): string {
   return table(rows);
 }
 
-/** Measured use against the request, e.g. `memory 11.2/16 GB peak, CPU 3.1 peak 1.2 mean/4`. */
+/** Whole-Run measured use and independent main-container requests. */
 export function formatUsage(r: Run): string {
   const u = r.usage;
   if (!u) return "-";
   const res = r.spec.resources;
+  const known = resourceReadings(u);
   const parts = [
-    `memory ${u.peakMemGB}/${res.memGB} GB peak`,
-    `CPU ${u.peakCpus} peak ${u.meanCpus} mean/${res.cpus}`,
+    known.memory ? `memory ${u.peakMemGB} GiB total peak` : "RAM not measured",
+    known.cpu ? `CPU ${u.peakCpus} total peak / ${u.meanCpus} mean` : "CPU not measured",
+    `main request ${res.memGB} GiB RAM / ${res.cpus} CPU`,
   ];
-  if (u.peakGpuMemGB !== null) parts.push(`GPU memory ${u.peakGpuMemGB} GiB total peak`);
-  if (u.peakGpuMemPerCardGB != null) parts.push(`${u.peakGpuMemPerCardGB} GiB busiest-card peak`);
+  if (known.gpu && u.peakGpuMemGB !== null)
+    parts.push(`GPU memory ${u.peakGpuMemGB} GiB total peak`);
+  if (known.gpu && u.peakGpuMemPerCardGB != null)
+    parts.push(`${u.peakGpuMemPerCardGB} GiB busiest-card peak`);
+  if (!known.gpu && (res.gpus || r.spec.services.some((service) => service.gpus || service.gpusOf)))
+    parts.push("GPU memory not measured");
   if (u.oomKilled) parts.push("OUT OF MEMORY");
   else if (u.oomKills) parts.push(`${u.oomKills} killed for memory`);
   return parts.join(", ");

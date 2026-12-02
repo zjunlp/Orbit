@@ -179,12 +179,40 @@ Agent methods. Editing the adapter or the resources file needs no re-registratio
 
 ## 5. Revise resources from measured runs
 
-Every run records peak memory, CPU and GPU memory. After jobs with real Agent methods:
+Runs retain measured memory, CPU and GPU peaks when samples are available; missing data is not
+zero use. After jobs with real Agent methods:
 
 ```bash
-orbit bench usage <job>...            # peak vs request per task, suggestions, notes
+orbit bench usage <job>...            # one frozen benchmark setup; peak vs request, suggestions, notes
 orbit bench usage <job>... --suggest  # suggested changes as a resources-file fragment
 ```
+
+Combine only Jobs from the same registration and frozen execution setup. Resource budgets and
+Agent methods may vary; changed adapters, checkouts, configuration, source or execution conditions
+need separate commands. Each task uses its most recently created finished solve request (Run ID
+breaks timestamp ties), independent of input order. Notes identify that Run and legacy snapshot gaps.
+Matching metadata does not establish that uncommitted checkout or dataset content stayed identical.
+
+Size increases require measured demand (including headroom) to exceed the current request, or
+a corresponding OOM/timeout. Rounding to preferred sizes alone never raises an adequate budget,
+including fractional CPU requests and short timeouts. Failures retain each affected Run's own
+budget: a current RAM request already above past OOM limits is not raised again solely for those
+failures, and an increase must exceed any larger known failed limit. Timeout demand uses the
+largest elapsed duration or actual failed timeout with 1.5× headroom before comparing with the
+current request. Timing evidence remains useful without CPU/RAM samples; shared-batch timings
+still cannot size individual episodes. Notes show the affected limits.
+
+CPU/RAM peaks include services; the request and resources entry describe the main container.
+When attempts include services, aggregate peaks have no per-container attribution or coverage,
+so they do not produce main CPU/RAM increases or reductions. A confirmed main-container OOM
+still supports an increase above its failed limit when needed; aggregate process memory kills
+only prompt role inspection.
+Independent timeout advice remains available.
+
+RAM is only suggested downward when all included attempts succeeded without memory kills, have positive sampling
+counts and RAM peaks, and span at least two distinct Runs with sufficient headroom. Failed or
+unmeasured attempts keep the request; inspect the CLI/Web notes. Execution success is separate
+from benchmark score. OOM/high-peak increases remain available.
 
 Use the busiest-card peak when sizing a per-card reservation, not the sum across GPUs or that
 sum divided by the card count. The CLI and Evaluation's Resource usage view distinguish these

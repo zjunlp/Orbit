@@ -21,11 +21,14 @@ import {
   TAXONOMY_VALUES,
   type TaxonomyField,
 } from "../contracts/index.ts";
-import { methodBasis, revisionOf, stableDigest } from "./revision.ts";
+import { jobMatchesRegistration, methodBasis, revisionOf, stableDigest } from "./revision.ts";
 import { contentDigest } from "./samples.ts";
 
 export interface Listing {
+  /** Timestamp of the retained successful data. */
   at: string | null;
+  /** Last completed attempt, including failures; controls refresh backoff. */
+  attemptedAt?: string;
   data: AdapterTasksResponse | null;
   error: string | null;
   refreshing: boolean;
@@ -152,18 +155,24 @@ export function catalogEntry(
   jobs: (BenchJob & { summary: MethodSummary[] })[],
   calibrations: CalibrationReport[],
 ): CatalogEntry {
+  const matching = jobs.filter((job) => jobMatchesRegistration(job, benchmark));
+  const matchingIds = new Set(matching.map((job) => job.id));
+  const unknownJobs = jobs.filter((job) => !job.benchmarkSnapshot).length;
   const methods = new Map<string, CatalogMethod>();
-  for (const j of jobs) {
+  for (const j of matching) {
     if (j.spec.calibration) continue;
+    const counted = new Set<string>();
     for (const m of j.spec.methods) {
       if (!isAgentMethod(m)) continue;
       const revision =
         j.revisions[m.name] ??
         revisionOf(methodBasis(m, { authKind: null, cliVersion: null, bundleDigest: null }), true);
       const key = `${methodKey(m)} · ${revision.revision}${revision.approximate ? " (approximate)" : ""}`;
+      if (counted.has(key)) continue;
       const known = methods.get(key);
       if (known) {
         known.jobs++;
+        counted.add(key);
         continue;
       }
       const summary = j.summary.find((s) => s.method === m.name);
@@ -175,12 +184,16 @@ export function catalogEntry(
         jobs: 1,
         latest: { job: j.id, method: m.name, createdAt: j.createdAt, state: j.state, summary },
       });
+      counted.add(key);
     }
   }
   const view = listing.data && listing.at ? catalogListing(listing.at, listing.data) : null;
-  const benchmarkChecks = calibrations.filter((c) => c.mode !== "policy");
-  const policyChecks = calibrations.filter((c) => c.mode === "policy");
-  const capabilities = view?.capabilities ?? jobs.find((j) => j.capabilities)?.capabilities ?? null;
+  const checks = calibrations.filter((check) => matchingIds.has(check.job));
+  const benchmarkChecks = checks.filter((c) => c.mode !== "policy");
+  const policyChecks = checks.filter((c) => c.mode === "policy");
+  const capabilities = view
+    ? view.capabilities
+    : (matching.find((j) => j.capabilities)?.capabilities ?? null);
   const { identity, source } = benchIdentity(benchmark, capabilities);
   return {
     benchmark,
@@ -194,6 +207,11 @@ export function catalogEntry(
     calibrations: benchmarkChecks.slice(0, 5),
     ...(policyChecks.length ? { policyChecks: policyChecks.slice(0, 5) } : {}),
     jobs: jobs.length,
+    setupEvidence: {
+      matchingJobs: matching.length,
+      otherJobs: jobs.length - matching.length - unknownJobs,
+      unknownJobs,
+    },
     methods: [...methods.values()],
   };
 }

@@ -1,10 +1,10 @@
-// Real Chromium with explicit daemon diagnostic replies; no Docker, Agent or notification calls.
+// Real Chromium with explicit diagnostic/configuration/test replies; no actual Agent or notification calls.
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DoctorReport } from "@zjunlp/orbit/contracts";
+import type { AuthProfile, DoctorReport, NotifyTarget } from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 
@@ -28,7 +28,35 @@ const checks: string[] = [];
 const errors: string[] = [];
 const unexpected: string[] = [];
 let writes = 0;
+let authReads = 0;
+let holdAuth = false;
+const authGate = Promise.withResolvers<void>();
+const profileName = "synthetic-evaluation-profile";
+const targetName = "synthetic-notification-target";
 let fail = true;
+let failLists = true;
+const profiles: AuthProfile[] = [
+  {
+    name: profileName,
+    harness: "codex",
+    kind: "api-key",
+    baseUrl: `https://example.invalid/${"long-test-service-".repeat(8)}`,
+    model: "synthetic-long-model-configuration",
+    env: { SYNTHETIC_TEST_FLAG: "enabled" },
+    hostNetwork: true,
+    secretHint: "masked-test-hint",
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+  },
+];
+const targets: NotifyTarget[] = [
+  {
+    name: targetName,
+    kind: "webhook",
+    on: ["succeeded", "failed", "group"],
+    urlHint: `https://${"long-test-host-".repeat(8)}.example.invalid`,
+  },
+];
 let report: DoctorReport = {
   ok: false,
   checks: [
@@ -61,8 +89,27 @@ await page.route("**/api/v1/**", async (route) => {
     return fail
       ? route.fulfill({ status: 503, json: { error: "Synthetic unavailable doctor" } })
       : route.fulfill({ json: report });
-  if (path === "/api/v1/auth") return route.fulfill({ json: { profiles: [] } });
-  if (path === "/api/v1/notify") return route.fulfill({ json: { targets: [] } });
+  if (path === `/api/v1/auth/${profileName}/test` && request.method() === "POST")
+    return route.fulfill({
+      json: {
+        ok: false,
+        runId: "synthetic-auth-check",
+        detail:
+          "Synthetic Agent response failure\nTest details stay readable without a hover tooltip.",
+      },
+    });
+  if (path === "/api/v1/auth") {
+    authReads++;
+    if (holdAuth) await authGate.promise;
+  }
+  if (path === "/api/v1/auth")
+    return failLists
+      ? route.fulfill({ status: 503, json: { error: "Synthetic profile read failure" } })
+      : route.fulfill({ json: { profiles } });
+  if (path === "/api/v1/notify")
+    return failLists
+      ? route.fulfill({ status: 503, json: { error: "Synthetic notification read failure" } })
+      : route.fulfill({ json: { targets } });
   if (path === "/api/v1/runs") return route.fulfill({ json: { runs: [], next: null } });
   if (path === "/api/v1/folders") return route.fulfill({ json: { folders: [] } });
   unexpected.push(`${request.method()} ${path}`);
@@ -70,6 +117,26 @@ await page.route("**/api/v1/**", async (route) => {
 });
 try {
   await page.goto(`http://127.0.0.1:${address.port}/settings`);
+  await page
+    .getByRole("alert")
+    .getByText("Could not load notification targets.", { exact: true })
+    .waitFor();
+  const auth = page.getByRole("region", { name: "Auth profiles", exact: true });
+  const notify = page.getByRole("region", { name: "Notifications", exact: true });
+  await auth
+    .getByRole("alert")
+    .getByText("Could not load auth profiles.", { exact: true })
+    .waitFor();
+  assert.equal(await auth.getByText("No auth profiles yet.", { exact: true }).count(), 0);
+  assert.equal(await notify.getByText("No notification targets yet.", { exact: true }).count(), 0);
+  failLists = false;
+  await auth.getByRole("button", { name: "Retry auth profiles", exact: true }).click();
+  await notify.getByRole("button", { name: "Retry notification targets", exact: true }).click();
+  await auth.getByText(profileName, { exact: true }).waitFor();
+  await notify.getByText(targetName, { exact: true }).waitFor();
+  checks.push(
+    "Profile/notification failures remain explicit and recover independently without a page reload",
+  );
   const panel = page.getByRole("region", { name: "System checks", exact: true });
   await panel
     .getByRole("alert")
@@ -120,6 +187,25 @@ try {
         assert(await row.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
       await panel.scrollIntoViewIfNeeded();
       await page.screenshot({ path: join(output, `system-checks-${width}-${theme}.png`) });
+      for (const [name, section] of [
+        ["profiles", auth],
+        ["notifications", notify],
+      ] as const) {
+        assert(await section.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+        const card = section.locator(".settings-config").first();
+        assert(await card.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+        await card.scrollIntoViewIfNeeded();
+        for (const action of await card.getByRole("button").all()) {
+          await action.focus();
+          assert(
+            await action.evaluate((element) => {
+              const rect = element.getBoundingClientRect();
+              return rect.left >= 0 && rect.right <= innerWidth;
+            }),
+          );
+        }
+        await page.screenshot({ path: join(output, `${name}-${width}-${theme}.png`) });
+      }
     }
   }
   checks.push(
@@ -157,7 +243,71 @@ try {
   checks.push(
     "Recovery removes obsolete findings, and an empty report is not presented as healthy",
   );
-  assert.equal(writes, 0);
+  failLists = true;
+  await auth.getByRole("button", { name: "Refresh auth profiles", exact: true }).click();
+  await notify.getByRole("button", { name: "Refresh notification targets", exact: true }).click();
+  await auth
+    .getByRole("alert")
+    .getByText("Could not refresh auth profiles.", { exact: true })
+    .waitFor();
+  await notify
+    .getByRole("alert")
+    .getByText("Could not refresh notification targets.", { exact: true })
+    .waitFor();
+  assert(await auth.getByText(profileName, { exact: true }).isVisible());
+  assert(await notify.getByText(targetName, { exact: true }).isVisible());
+  await auth.getByRole("alert").locator("time").waitFor();
+  await notify.getByRole("alert").locator("time").waitFor();
+  checks.push(
+    "Failed list refreshes retain existing masked configurations with explicit receipt times",
+  );
+
+  failLists = false;
+  holdAuth = true;
+  const beforeReads = authReads;
+  await auth.getByRole("button", { name: "Retry auth profiles", exact: true }).click();
+  const refreshing = auth.getByRole("button", { name: "Refreshing auth profiles…", exact: true });
+  await refreshing.waitFor();
+  assert(await refreshing.isDisabled());
+  assert(await auth.getByText(profileName, { exact: true }).isVisible());
+  holdAuth = false;
+  authGate.resolve();
+  await auth.getByRole("button", { name: "Refresh auth profiles", exact: true }).waitFor();
+  assert.equal(authReads, beforeReads + 1);
+  assert.equal(await auth.getByRole("alert").count(), 0);
+  await auth
+    .getByRole("button", { name: `Run Agent test for ${profileName}`, exact: true })
+    .click();
+  await auth.getByRole("alert").getByText("Agent test failed.", { exact: true }).waitFor();
+  await auth.getByText("Test details stay readable", { exact: false }).waitFor();
+  assert.equal(
+    await auth.getByRole("link", { name: "View test run", exact: true }).getAttribute("href"),
+    "/runs/synthetic-auth-check",
+  );
+  await auth.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, "profile-test-feedback.png") });
+  checks.push(
+    "Slow list reads keep existing cards and disable repeated refresh; fixture Agent failure exposes its details and Run link",
+  );
+
+  profiles.splice(0);
+  targets.splice(0);
+  await auth.getByRole("button", { name: "Refresh auth profiles", exact: true }).click();
+  await notify.getByRole("button", { name: "Retry notification targets", exact: true }).click();
+  await auth.getByText("No auth profiles yet.", { exact: true }).waitFor();
+  await notify.getByText("No notification targets yet.", { exact: true }).waitFor();
+  assert.equal(await auth.getByText(profileName, { exact: true }).count(), 0);
+  assert.equal(await notify.getByText(targetName, { exact: true }).count(), 0);
+  assert.equal(await auth.getByRole("alert").count(), 0);
+  assert.equal(await notify.getByRole("alert").count(), 0);
+  checks.push(
+    "Successful empty refresh removes obsolete configurations and errors without implying a failed read is empty",
+  );
+  assert.equal(
+    writes,
+    1,
+    "Only the explicit fixture Agent test is invoked; no notification or deletion",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(
@@ -176,6 +326,7 @@ try {
   console.error(`System checks browser failed: ${output}`);
   throw error;
 } finally {
+  authGate.resolve();
   await browser.close();
   await server.close();
 }

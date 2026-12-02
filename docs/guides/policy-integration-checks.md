@@ -49,11 +49,20 @@ previous scores remain available. Bounded policy checks cannot adopt results thr
 An explicit later CPU rescore can inspect saved evidence, but does not erase the original exhausted
 acceptance budget or turn that incomplete check into a pass.
 
-Web Catalog → Calibrate offers a registered-policy name, a sample-plan JSON file and the total
-budget for policy-only benchmarks that support fixed batches. The Calibration tab points
-single-episode registrations to the ordinary evaluation and rescore workflow. The expanded row lists policy checks separately from benchmark
-calibration. The CLI's `--json` response includes the policy, episode count, budget/deadline,
-individual checks and any checkpoint scope warnings recorded at submission.
+Web **Benchmarks → Local setups → Calibrate** offers a registered-policy name, a sample-plan
+JSON file and the total budget for policy-only benchmarks that support fixed batches. Files may
+be at most 1 MiB. Selecting a replacement immediately removes the previous plan and disables Start
+until the latest file has been read and its basic structure and 2–5 episode count checked (or the
+registration's lower batch limit). Failed, cleared or obsolete reads cannot restore an older plan.
+The preview shows the selected filename, ordered task IDs, episode count and plan digest; the
+daemon still validates the complete plan, digest and registered policy before accepting it.
+Invalid budgets are blocked. The dialog scrolls its content while keeping Cancel and Start visible
+on narrow screens. [Request recovery](evaluation-recovery.md) retains the submitted plan unchanged.
+
+The Calibration tab points single-episode registrations to the ordinary evaluation and rescore
+workflow. The expanded row lists policy checks separately from benchmark calibration. The CLI's
+`--json` response includes the policy, episode count, budget/deadline, individual checks and any
+checkpoint scope warnings recorded at submission.
 
 These checks are intended to keep normal onboarding near a 10–30 minute validation budget once
 assets are ready. Benchmark native-semantic calibration and complete-suite statistical equivalence

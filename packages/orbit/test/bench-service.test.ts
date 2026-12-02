@@ -14,7 +14,9 @@ import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterTasksResponse,
   BenchCatalog,
+  BenchCompare,
   BenchJob,
+  BenchUsage,
   MetricSpec,
   Outcome,
   Run,
@@ -123,6 +125,353 @@ it("serves the supported benchmark library before any local registration or run"
   expect(catalog.supported.every((row) => row.registrationNames.length === 0)).toBe(true);
   expect(listing).not.toHaveBeenCalled();
   expect(f.submit).not.toHaveBeenCalled();
+});
+
+it("retains the successful task-list timestamp after a failed refresh while backing off retries", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-12-02T00:00:00Z"));
+    const f = fixture();
+    const listing = vi.spyOn(AdapterClient.prototype, "tasks").mockResolvedValue(
+      AdapterTasksResponse.parse({
+        tasks: [{ id: "old-task", title: null, supported: true, reason: null }],
+      }),
+    );
+    await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
+    const first = f.bench.catalog().entries[0]?.listing;
+    expect(first?.at).toBe("2026-12-02T00:00:00.000Z");
+    vi.setSystemTime(new Date("2026-12-02T00:11:00Z"));
+    listing.mockRejectedValueOnce(new Error("Explicit failed task refresh"));
+    await expect
+      .poll(() => f.bench.catalog().entries[0]?.listingError)
+      .toBe("Explicit failed task refresh");
+    expect(f.bench.catalog().entries[0]?.listing).toEqual(first);
+    for (let i = 0; i < 5; i++) {
+      f.bench.catalog();
+      await setImmediate();
+    }
+    expect(listing).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(new Date("2026-12-02T00:22:00Z"));
+    await expect.poll(() => f.bench.catalog().entries[0]?.listingError).toBeNull();
+    expect(f.bench.catalog().entries[0]?.listing?.at).toBe("2026-12-02T00:22:00.000Z");
+    expect(listing).toHaveBeenCalledTimes(3);
+    expect(f.submit).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("backs off a missing task list after failure and lets an explicit recheck retry it", async () => {
+  const f = fixture();
+  const listing = vi
+    .spyOn(AdapterClient.prototype, "tasks")
+    .mockRejectedValue(new Error("Explicit initial listing failure"));
+  await expect
+    .poll(() => f.bench.catalog().entries[0]?.listingError)
+    .toBe("Explicit initial listing failure");
+  expect(f.bench.catalog().entries[0]?.listing).toBeNull();
+  for (let i = 0; i < 5; i++) {
+    f.bench.catalog();
+    await setImmediate();
+  }
+  expect(listing).toHaveBeenCalledTimes(1);
+  listing.mockResolvedValue(AdapterTasksResponse.parse({ tasks: [] }));
+  expect(f.bench.catalog(["fixture"]).entries[0]?.refreshing).toBe(true);
+  await expect.poll(() => f.bench.catalog().entries[0]?.listingError).toBeNull();
+  expect(f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(0);
+  expect(listing).toHaveBeenCalledTimes(2);
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
+const catalogTasks = (count: number) =>
+  AdapterTasksResponse.parse({
+    tasks: Array.from({ length: count }, (_, index) => ({
+      id: `task-${index}`,
+      title: null,
+      supported: true,
+      reason: null,
+    })),
+  });
+
+it.each(["config", "path", "adapter"] as const)(
+  "invalidates a cached task list when the registration %s changes",
+  async (field) => {
+    const f = fixture();
+    const info = vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+    await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
+    info.mockResolvedValue(catalogTasks(2));
+    const old = f.bench.benchmark("fixture");
+    f.registry.put({ ...old, [field]: field === "config" ? { version: "new" } : "/new-fixture" });
+    expect(f.bench.catalog().entries[0]).toMatchObject({
+      listing: null,
+      listingError: null,
+      refreshing: true,
+    });
+    await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(2);
+    expect(info).toHaveBeenCalledTimes(2);
+    expect(f.submit).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps successful task evidence when only discovery labels change", async () => {
+  const f = fixture();
+  const info = vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+  await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
+  const first = f.bench.catalog().entries[0]?.listing;
+  f.bench.label("fixture", { identity: { id: "renamed", name: "New display title" } });
+  const entry = f.bench.catalog().entries[0];
+  expect(entry?.identity.name).toBe("New display title");
+  expect(entry?.listing).toEqual(first);
+  await setImmediate();
+  expect(info).toHaveBeenCalledTimes(1);
+});
+
+it("refreshes a committed replacement even when its settings are unchanged, but preserves evidence on rejected writes", async () => {
+  const f = fixture();
+  const info = vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+  await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
+  const first = f.bench.catalog().entries[0]?.listing;
+  const definition = f.bench.benchmark("fixture");
+  info.mockRejectedValueOnce(new Error("Rejected replacement"));
+  await expect(f.bench.register(definition)).rejects.toThrow("Rejected replacement");
+  expect(f.bench.catalog().entries[0]?.listing).toEqual(first);
+  info.mockResolvedValue(catalogTasks(2));
+  await f.bench.register(definition);
+  expect(f.bench.catalog().entries[0]?.listing).toBeNull();
+  await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(2);
+  expect(info).toHaveBeenCalledTimes(4);
+});
+
+it("removes cached evidence through the API before a name is reused", async () => {
+  const f = fixture();
+  const info = vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+  await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
+  const app = createApp({
+    token: "fixture",
+    runs: f.runs,
+    bench: f.bench,
+    benchmarks: f.registry,
+  } as AppDeps);
+  const request = () =>
+    app.request("/api/v1/benchmarks/fixture", {
+      method: "DELETE",
+      headers: { authorization: "Bearer fixture" },
+    });
+  expect((await request()).status).toBe(200);
+  expect((await request()).status).toBe(404);
+  expect(f.bench.catalog().entries).toEqual([]);
+  info.mockResolvedValue(catalogTasks(2));
+  f.registry.put({ name: "fixture", path: f.source, adapter: "harbor" });
+  expect(f.bench.catalog().entries[0]?.listing).toBeNull();
+  await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(2);
+});
+
+it("keeps a pending task check valid across discovery-label edits", async () => {
+  const f = fixture();
+  const result = Promise.withResolvers<AdapterTasksResponse>();
+  const info = vi.spyOn(f.bench, "infoOf").mockImplementation(() => result.promise);
+  try {
+    f.bench.catalog();
+    await expect.poll(() => info.mock.calls.length).toBe(1);
+    f.bench.label("fixture", { identity: { id: "renamed", name: "New title during check" } });
+    result.resolve(catalogTasks(1));
+    await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
+    expect(f.bench.catalog().entries[0]?.identity.name).toBe("New title during check");
+    expect(info).toHaveBeenCalledTimes(1);
+  } finally {
+    result.resolve(catalogTasks(1));
+    await setImmediate();
+  }
+});
+
+it.each(["success", "failure"] as const)(
+  "discards a previous configuration's late %s while the replacement is pending",
+  async (result) => {
+    const f = fixture();
+    const old = Promise.withResolvers<AdapterTasksResponse>();
+    const current = Promise.withResolvers<AdapterTasksResponse>();
+    const info = vi
+      .spyOn(f.bench, "infoOf")
+      .mockImplementationOnce(() => old.promise)
+      .mockImplementationOnce(() => current.promise);
+    try {
+      f.bench.catalog();
+      await expect.poll(() => info.mock.calls.length).toBe(1);
+      f.registry.put({ ...f.bench.benchmark("fixture"), config: { version: "new" } });
+      f.bench.catalog();
+      if (result === "success") old.resolve(catalogTasks(1));
+      else old.reject(new Error("Old configuration failed"));
+      await expect.poll(() => info.mock.calls.length).toBe(2);
+      for (let i = 0; i < 3; i++) {
+        expect(f.bench.catalog().entries[0]).toMatchObject({
+          listing: null,
+          listingError: null,
+          refreshing: true,
+        });
+        await setImmediate();
+      }
+      expect(info).toHaveBeenCalledTimes(2);
+      current.resolve(catalogTasks(2));
+      await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(2);
+    } finally {
+      old.resolve(catalogTasks(1));
+      current.resolve(catalogTasks(2));
+      await setImmediate();
+    }
+  },
+);
+
+it("skips obsolete queued task checks before invoking their adapter", async () => {
+  const f = fixture();
+  f.registry.put({ name: "queued", path: f.source, adapter: "harbor", config: { version: "old" } });
+  const first = Promise.withResolvers<AdapterTasksResponse>();
+  const info = vi
+    .spyOn(f.bench, "infoOf")
+    .mockImplementation((b) =>
+      b.name === "fixture" ? first.promise : Promise.resolve(catalogTasks(2)),
+    );
+  try {
+    f.bench.catalog();
+    await expect.poll(() => info.mock.calls.length).toBe(1);
+    f.registry.put({ ...f.bench.benchmark("queued"), config: { version: "new" } });
+    f.bench.catalog();
+    first.resolve(catalogTasks(1));
+    await expect
+      .poll(
+        () =>
+          f.bench.catalog().entries.find((e) => e.benchmark.name === "queued")?.listing?.coverage
+            .total,
+      )
+      .toBe(2);
+    expect(info.mock.calls.map(([b]) => [b.name, b.config.version])).toEqual([
+      ["fixture", undefined],
+      ["queued", "new"],
+    ]);
+  } finally {
+    first.resolve(catalogTasks(1));
+    await setImmediate();
+  }
+});
+
+it("does not replace current catalog data with a calibration's obsolete discovery result", async () => {
+  const f = fixture();
+  const first = Promise.withResolvers<AdapterTasksResponse>();
+  vi.spyOn(f.bench, "infoOf")
+    .mockImplementationOnce(() => first.promise)
+    .mockResolvedValue(catalogTasks(2));
+  const submit = vi.spyOn(f.bench, "submit").mockResolvedValue(f.job);
+  const calibration = f.bench.calibrate({ benchmark: "fixture", sample: 1 });
+  const checked = expect(calibration).rejects.toThrow(/registration changed/i);
+  try {
+    f.registry.put({ ...f.bench.benchmark("fixture"), config: { version: "new" } });
+    await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(2);
+    first.resolve(catalogTasks(1));
+    await checked;
+    expect(f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(2);
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    first.resolve(catalogTasks(1));
+    await calibration.catch(() => undefined);
+  }
+});
+
+it.each([7, 10_002])(
+  "selects matching calibration evidence from %i jobs before limiting reports",
+  async (count) => {
+    const f = fixture();
+    vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+    const current = f.bench.benchmark("fixture");
+    f.store.tx(() => {
+      for (let i = 0; i < count; i++) {
+        f.store.putJob(
+          BenchJob.parse({
+            ...f.job,
+            id: `check-${i}`,
+            state: "done",
+            endedAt: at,
+            createdAt: new Date(Date.parse("2026-12-02T00:00:00Z") + i * 1000).toISOString(),
+            benchmarkSnapshot: i ? { ...current, config: { old: "yes" } } : current,
+            spec: { ...f.job.spec, calibration: { rescore: false } },
+            rescore: { state: "done" },
+          }),
+        );
+      }
+    });
+    const entry = f.bench.catalog().entries[0];
+    expect(entry?.calibrations.map((c) => c.job)).toEqual(["check-0"]);
+    expect(entry?.setupEvidence).toEqual({ matchingJobs: 1, otherJobs: count - 1, unknownJobs: 0 });
+    expect(entry?.jobs).toBe(count);
+    expect(f.store.listJobs(-1)).toHaveLength(count);
+    await setImmediate();
+  },
+);
+
+it("keeps catalog and compatibility evidence when newer jobs belong to other benchmarks", async () => {
+  const f = fixture();
+  vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+  const current = f.bench.benchmark("fixture");
+  const calibration = BenchJob.parse({
+    ...f.job,
+    id: "older-check",
+    state: "done",
+    endedAt: at,
+    benchmarkSnapshot: current,
+    spec: { ...f.job.spec, calibration: { rescore: false } },
+    rescore: { state: "done" },
+  });
+  const evaluation = BenchJob.parse({
+    ...f.job,
+    id: "older-agent",
+    state: "done",
+    endedAt: at,
+    benchmarkSnapshot: current,
+    spec: { ...f.job.spec, methods: [{ name: "agent", agent: "codex", auth: "fixture" }] },
+  });
+  f.store.putJob(calibration);
+  f.store.putJob(evaluation);
+  f.store.putTrial(
+    Trial.parse({
+      ...f.trial,
+      id: `${evaluation.id}.1`,
+      jobId: evaluation.id,
+      method: "agent",
+      state: "done",
+      endedAt: at,
+      outcome: {
+        execution: "succeeded",
+        evaluation: "valid",
+        score: 1,
+        maxScore: 1,
+        cleanup: "done",
+        issues: [],
+      },
+    }),
+  );
+  f.store.tx(() => {
+    for (let i = 0; i < 10_001; i++)
+      f.store.putJob({
+        ...f.job,
+        id: `unrelated-${i}`,
+        spec: { ...f.job.spec, benchmark: "another-benchmark" },
+        state: "done",
+        createdAt: "2026-12-02T00:00:00Z",
+        endedAt: "2026-12-02T00:00:00Z",
+      });
+  });
+  const entry = f.bench.catalog().entries[0];
+  expect(entry?.jobs).toBe(2);
+  expect(entry?.setupEvidence).toEqual({ matchingJobs: 2, otherJobs: 0, unknownJobs: 0 });
+  expect(entry?.calibrations.map((c) => c.job)).toEqual([calibration.id]);
+  expect(entry?.methods).toMatchObject([
+    { jobs: 1, latest: { job: evaluation.id, summary: { valid: 1 } } },
+  ]);
+  expect(f.bench.compatibility().rows[0]?.cells.codex).toMatchObject({
+    valid: 1,
+    trials: 1,
+    job: evaluation.id,
+  });
+  expect(f.submit).not.toHaveBeenCalled();
+  await setImmediate();
 });
 
 it("creates a Run with a bounded display name and the full task ID", async () => {
@@ -447,7 +796,10 @@ it("lists jobs with one trial aggregate query and the same counts and task-weigh
   }));
   const queries = vi.spyOn(f.store.db, "prepare");
   const parse = vi.spyOn(Trial, "parse");
-  expect(f.bench.jobs(2)).toEqual({ jobs: expected });
+  expect(f.bench.jobs(2)).toEqual({
+    jobs: expected,
+    next: { createdAt: expected[1]?.createdAt, id: expected[1]?.id },
+  });
   expect(queries).toHaveBeenCalledTimes(2);
   expect(parse).not.toHaveBeenCalled();
   expect(f.bench.jobs(3).jobs[2]?.summary).toEqual(
@@ -461,7 +813,7 @@ it("lists jobs with one trial aggregate query and the same counts and task-weigh
       metrics: { score: null, quality: null },
     })),
   );
-  expect(f.bench.jobs(0)).toEqual({ jobs: [] });
+  expect(f.bench.jobs(0)).toEqual({ jobs: [], next: null });
 });
 
 it.each(["solving", "verifying"] as const)(
@@ -1082,7 +1434,78 @@ process.stdin.on("end", () => {
   expect(entry?.calibrations[0]?.job).toBe(job.id);
 });
 
-it("records method revisions and checks declared lineage at submission", async () => {
+it("keeps configuration and Agent evidence beyond newer control jobs", async () => {
+  const f = fixture();
+  vi.spyOn(AgentRegistry.prototype, "info").mockImplementation(async (definition) => ({
+    definition,
+    available: true,
+    detail: "explicit test fixture",
+    version: "fixture-cli",
+  }));
+  const saved = BenchJob.parse({
+    ...f.job,
+    id: "older-configurations",
+    state: "done",
+    endedAt: at,
+    spec: {
+      ...f.job.spec,
+      methods: [
+        { name: "solver", agent: "codex", auth: "fixture" },
+        { name: "scripted", agent: "external", entrypoint: "fixture:run" },
+      ],
+    },
+  });
+  f.store.putJob(saved);
+  for (const method of saved.spec.methods)
+    f.store.putTrial(
+      Trial.parse({
+        ...f.trial,
+        id: `${saved.id}.${method.name}`,
+        jobId: saved.id,
+        method: method.name,
+        state: "done",
+        endedAt: at,
+        outcome: {
+          execution: "succeeded",
+          evaluation: "valid",
+          score: 1,
+          maxScore: 1,
+          cleanup: "done",
+          issues: [],
+        },
+      }),
+    );
+  addNewerUnrelatedJobs(f, 10_001);
+  const methods = f.bench.methods().methods;
+  expect(methods.map((method) => method.name).sort()).toEqual(["scripted", "solver"]);
+  expect(methods.every((method) => method.revisions[0]?.results[0]?.job === saved.id)).toBe(true);
+  const catalog = await f.bench.agentCatalog();
+  expect(catalog.agents.find((agent) => agent.definition.name === "codex")).toMatchObject({
+    usage: { jobs: 1, trials: 1, valid: 1, benchmarks: ["fixture"] },
+    evidence: { kind: "trial", ref: `${saved.id}.solver`, job: saved.id },
+  });
+  expect(catalog.external).toEqual([
+    { entrypoint: "fixture:run", benchmarks: ["fixture"], jobs: 1, lastAt: at },
+  ]);
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
+function addNewerUnrelatedJobs(f: ReturnType<typeof fixture>, count: number) {
+  const createdAt = new Date(Date.now() + 60_000).toISOString();
+  f.store.tx(() => {
+    for (let i = 0; i < count; i++)
+      f.store.putJob({
+        ...f.job,
+        id: `newer-unrelated-${i}`,
+        spec: { ...f.job.spec, benchmark: "unrelated" },
+        state: "done",
+        createdAt,
+        endedAt: createdAt,
+      });
+  });
+}
+
+it.each([0, 10_001])("checks recorded lineage with %i newer unrelated jobs", async (newer) => {
   const f = fixture();
   const executable = join(f.home, "rev-adapter.cjs");
   write(
@@ -1142,6 +1565,7 @@ process.stdin.on("end", () => {
   await expect(
     f.bench.submit({ benchmark: "fixture", methods: [ext], lineage: { other: {} } }),
   ).rejects.toThrow("lineage names no method of this job: other");
+  addNewerUnrelatedJobs(f, newer);
   const c = await f.bench.submit({
     benchmark: "fixture",
     methods: [{ ...ext, config: { k: "2" } }],
@@ -1184,66 +1608,135 @@ it("persists taxonomy through the labels API and clears it without changing exec
   expect(f.registry.get("fixture")?.labels).toEqual({ identity: labels.identity });
 });
 
-it("accepts a legacy approximate parent and hashes the effective profile model without credentials", async () => {
-  const f = fixture();
-  vi.spyOn(AdapterClient.prototype, "tasks").mockResolvedValue(
-    AdapterTasksResponse.parse({
-      tasks: [{ id: "t", title: null, supported: true, reason: null }],
-    }),
-  );
-  vi.spyOn(AgentRegistry.prototype, "info").mockImplementation(async (definition) => ({
-    definition,
-    available: true,
-    detail: "explicit test fixture",
-    version: "fixture-cli 1",
-  }));
-  vi.spyOn(AdapterClient.prototype, "solve").mockResolvedValue({
-    spec: { backend: "process", command: ["true"] },
-    issues: [],
-  });
-  f.auth.put({
-    name: "p1",
-    harness: "codex",
-    kind: "api-key",
-    model: "model-one",
-    secret: "test-key-one",
-  });
-  f.auth.put({
-    name: "p2",
-    harness: "codex",
-    kind: "api-key",
-    model: "model-two",
-    secret: "test-key-two",
-  });
-  const submit = (auth: string, model?: string) =>
-    f.bench.submit({
-      benchmark: "fixture",
-      methods: [{ name: "sol", agent: "codex", auth, model }],
+it.each([0, 10_001])(
+  "accepts legacy lineage and effective profile models with %i newer jobs",
+  async (newer) => {
+    const f = fixture();
+    vi.spyOn(AdapterClient.prototype, "tasks").mockResolvedValue(
+      AdapterTasksResponse.parse({
+        tasks: [{ id: "t", title: null, supported: true, reason: null }],
+      }),
+    );
+    vi.spyOn(AgentRegistry.prototype, "info").mockImplementation(async (definition) => ({
+      definition,
+      available: true,
+      detail: "explicit test fixture",
+      version: "fixture-cli 1",
+    }));
+    vi.spyOn(AdapterClient.prototype, "solve").mockResolvedValue({
+      spec: { backend: "process", command: ["true"] },
+      issues: [],
     });
-  const one = await submit("p1");
-  const two = await submit("p2");
-  expect(one.revisions.sol?.basis.model).toBe("model-one");
-  expect(two.revisions.sol?.basis.model).toBe("model-two");
-  expect(one.revisions.sol?.revision).not.toBe(two.revisions.sol?.revision);
-  const explicit = await submit("p2", "model-one");
-  expect(explicit.revisions.sol?.revision).toBe(one.revisions.sol?.revision);
-  expect(JSON.stringify(one.revisions)).not.toContain("test-key");
-  const legacy = {
-    ...one,
-    id: "legacy",
-    revisions: {},
-    spec: {
-      ...one.spec,
-      methods: [{ name: "sol", agent: "codex", auth: "p1", model: "legacy-model" }],
-    },
-  };
-  f.store.putJob(legacy);
-  const parent = jobRevision(legacy, "sol");
-  expect(parent?.approximate).toBe(true);
-  const child = await f.bench.submit({
-    benchmark: "fixture",
-    methods: [{ name: "sol", agent: "codex", auth: "p1", model: "new-model" }],
-    lineage: { sol: { parent: parent?.revision } },
+    f.auth.put({
+      name: "p1",
+      harness: "codex",
+      kind: "api-key",
+      model: "model-one",
+      secret: "test-key-one",
+    });
+    f.auth.put({
+      name: "p2",
+      harness: "codex",
+      kind: "api-key",
+      model: "model-two",
+      secret: "test-key-two",
+    });
+    const submit = (auth: string, model?: string) =>
+      f.bench.submit({
+        benchmark: "fixture",
+        methods: [{ name: "sol", agent: "codex", auth, model }],
+      });
+    const one = await submit("p1");
+    const two = await submit("p2");
+    expect(one.revisions.sol?.basis.model).toBe("model-one");
+    expect(two.revisions.sol?.basis.model).toBe("model-two");
+    expect(one.revisions.sol?.revision).not.toBe(two.revisions.sol?.revision);
+    const explicit = await submit("p2", "model-one");
+    expect(explicit.revisions.sol?.revision).toBe(one.revisions.sol?.revision);
+    expect(JSON.stringify(one.revisions)).not.toContain("test-key");
+    const legacy = {
+      ...one,
+      id: "legacy",
+      revisions: {},
+      spec: {
+        ...one.spec,
+        methods: [{ name: "sol", agent: "codex", auth: "p1", model: "legacy-model" }],
+      },
+    };
+    f.store.putJob(legacy);
+    const parent = jobRevision(legacy, "sol");
+    expect(parent?.approximate).toBe(true);
+    addNewerUnrelatedJobs(f, newer);
+    const child = await f.bench.submit({
+      benchmark: "fixture",
+      methods: [{ name: "sol", agent: "codex", auth: "p1", model: "new-model" }],
+      lineage: { sol: { parent: parent?.revision } },
+    });
+    expect(child.spec.lineage.sol?.parent).toBe(parent?.revision);
+  },
+);
+
+it("serves repeatable usage and rejects mixed benchmark evidence through HTTP", async () => {
+  const f = fixture();
+  const snapshot = f.registry.get("fixture");
+  if (!snapshot) throw new Error("missing fixture registration");
+  const details = [64, 4].map((memGB, index) => {
+    const id = `usage-${index}`;
+    const createdAt = `2026-11-0${index + 1}T00:00:00.000Z`;
+    const job = BenchJob.parse({
+      ...f.job,
+      id,
+      createdAt,
+      state: "done",
+      spec: {
+        ...f.job.spec,
+        methods: [{ name: "agent", agent: "external", entrypoint: "usage-fixture" }],
+      },
+      benchmarkSnapshot: snapshot,
+    });
+    const run = Run.parse({
+      ...f.run,
+      id: `${id}-solve`,
+      createdAt,
+      spec: { ...f.run.spec, resources: { ...f.run.spec.resources, memGB } },
+      usage: { samples: 3, peakMemGB: 3, peakCpus: 1, meanCpus: 1, peakGpuMemGB: null },
+    });
+    f.store.putJob(job);
+    f.store.putRun(run);
+    f.store.putTrial({
+      ...f.trial,
+      id: `${id}.1`,
+      jobId: id,
+      method: "agent",
+      state: "done",
+      solveRunId: run.id,
+    });
+    return job;
   });
-  expect(child.spec.lineage.sol?.parent).toBe(parent?.revision);
+  const app = createApp({ token: "fixture", runs: f.runs, bench: f.bench } as AppDeps);
+  const headers = { authorization: "Bearer fixture" };
+  const response = await app.request("/api/v1/bench/usage?jobs=usage-1,usage-0", { headers });
+  expect(response.status).toBe(200);
+  const body = BenchUsage.parse(await response.json());
+  expect(body.rows[0]?.requested.memGB).toBe(4);
+  expect(body.rows[0]?.notes.join(" ")).toContain("usage-1-solve");
+  const wrong = details[1];
+  if (!wrong) throw new Error("missing fixture job");
+  f.store.putJob({ ...wrong, spec: { ...wrong.spec, benchmark: "other" } });
+  const denied = await app.request("/api/v1/bench/usage?jobs=usage-1,usage-0", { headers });
+  expect(denied.status).toBe(400);
+  expect(await denied.json()).toMatchObject({
+    error: expect.stringMatching(/cannot combine usage.*separately/),
+  });
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
+it("returns saved comparison metadata while accepting older replies without it", () => {
+  const f = fixture();
+  f.store.putJob(f.job);
+  const comparison = f.bench.compare([f.job.id]);
+  expect(comparison.jobs).toEqual([f.job]);
+  expect(BenchCompare.parse(comparison).jobs).toEqual([f.job]);
+  const { jobs: _jobs, ...legacy } = comparison;
+  expect(BenchCompare.parse(legacy).jobs).toBeUndefined();
 });

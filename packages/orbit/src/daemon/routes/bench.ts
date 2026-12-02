@@ -5,7 +5,12 @@ import { scaffoldBenchmark } from "../../bench/scaffold.ts";
 import { BenchSubmissionConflict } from "../../bench/service.ts";
 import { BenchInitRequest } from "../../contracts/bench-init.ts";
 import type { BenchReport, PolicyList } from "../../contracts/index.ts";
-import { BenchLabels, type Benchmark, PolicyDefinition } from "../../contracts/index.ts";
+import {
+  BenchJobFilter,
+  BenchLabels,
+  type Benchmark,
+  PolicyDefinition,
+} from "../../contracts/index.ts";
 import { NotFoundError, UserError } from "../../runs/service.ts";
 import type { AppDeps } from "../app.ts";
 import { num } from "../http.ts";
@@ -46,6 +51,9 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     );
   });
   api.get("/bench/resources", (c) => c.json(bench.preparation.catalog()));
+  api.get("/bench/resources/:family/guide", (c) =>
+    c.json(bench.preparation.guide(c.req.param("family"))),
+  );
   api.post("/bench/resources/:family/prepare", async (c) =>
     c.json(await bench.preparation.submit(c.req.param("family"), await c.req.json()), 201),
   );
@@ -53,7 +61,7 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.json(await bench.preparation.status(c.req.param("id"))),
   );
   api.delete("/benchmarks/:name", (c) => {
-    if (!benchmarks.remove(c.req.param("name"))) throw new NotFoundError("benchmark not found");
+    if (!bench.unregister(c.req.param("name"))) throw new NotFoundError("benchmark not found");
     return c.json({ ok: true });
   });
   api.get("/benchmarks/:name/tasks", async (c) =>
@@ -89,7 +97,16 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.json(bench.gates(c.req.query("child"), num(c.req.query("limit"), 100))),
   );
   api.get("/bench/gates/:id", (c) => c.json(bench.gateRecord(c.req.param("id"))));
-  api.get("/bench/jobs", (c) => c.json(bench.jobs(num(c.req.query("limit"), 200))));
+  api.get("/bench/jobs", (c) => {
+    const before = c.req.query("before");
+    const filter = BenchJobFilter.parse({
+      limit: num(c.req.query("limit"), 200),
+      before: before ? JSON.parse(before) : undefined,
+      search: c.req.query("search"),
+      state: c.req.query("state"),
+    });
+    return c.json(bench.jobs(filter.limit, filter));
+  });
   api.post("/bench/jobs", async (c) => {
     try {
       return c.json(await bench.submit(await c.req.json(), { folder: c.req.query("folder") }), 201);

@@ -9,14 +9,18 @@ import { harnessgradChecks } from "./harnessgrad-check.ts";
 import { collect, kv, num } from "./options.ts";
 import { preflight, waitAll } from "./run.ts";
 
-export function harnessgradRunner(): string {
+export function harnessgradAsset(name: string): string {
   const paths = [
-    join(import.meta.dirname, "../../assets/harnessgrad/runner.py"),
-    join(import.meta.dirname, "assets/harnessgrad/runner.py"),
+    join(import.meta.dirname, "../../assets/harnessgrad", name),
+    join(import.meta.dirname, "assets/harnessgrad", name),
   ];
   const path = paths.find(existsSync);
   if (!path) throw new Error("HarnessGrad runner asset is missing; rebuild or reinstall Orbit");
-  return readFileSync(path, "utf8");
+  return path;
+}
+
+export function harnessgradRunner(): string {
+  return readFileSync(harnessgradAsset("runner.py"), "utf8");
 }
 
 export function harnessgradSpec(

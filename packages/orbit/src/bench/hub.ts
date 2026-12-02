@@ -24,7 +24,13 @@ import {
   type Trial,
 } from "../contracts/index.ts";
 import { pairedDiff, primaryMetric, resolveMetrics, taskMeans } from "../contracts/metrics.ts";
-import { executionCapabilities, methodBasis, revisionOf, stableDigest } from "./revision.ts";
+import {
+  executionCapabilities,
+  jobMatchesRegistration,
+  methodBasis,
+  revisionOf,
+  stableDigest,
+} from "./revision.ts";
 import { planDigest } from "./summary.ts";
 
 export type JobWithSummary = BenchJob & { summary: MethodSummary[] };
@@ -72,6 +78,7 @@ function usageByAgent(jobs: JobWithSummary[]): Map<string, Usage> {
   const out = new Map<string, Usage>();
   for (const j of jobs) {
     if (j.spec.calibration) continue;
+    const counted = new Set<string>();
     for (const m of j.spec.methods) {
       if (!isCliMethod(m)) continue;
       const s = j.summary.find((x) => x.method === m.name);
@@ -84,7 +91,10 @@ function usageByAgent(jobs: JobWithSummary[]): Map<string, Usage> {
         evidenceJob: null,
         evidenced: new Set<Cap>(),
       };
-      u.jobs++;
+      if (!counted.has(m.agent)) {
+        u.jobs++;
+        counted.add(m.agent);
+      }
       u.trials += s?.trials ?? 0;
       u.valid += s?.valid ?? 0;
       u.benchmarks.add(j.spec.benchmark);
@@ -171,9 +181,12 @@ export function agentCatalog(
     };
   });
   const ext = new Map<string, ExternalMethodEntry>();
-  for (const j of jobs)
+  for (const j of jobs) {
+    if (j.spec.calibration) continue;
+    const counted = new Set<string>();
     for (const m of j.spec.methods) {
-      if (m.agent !== "external" || !m.entrypoint) continue;
+      if (m.agent !== "external" || !m.entrypoint || counted.has(m.entrypoint)) continue;
+      counted.add(m.entrypoint);
       const e = ext.get(m.entrypoint) ?? {
         entrypoint: m.entrypoint,
         benchmarks: [],
@@ -185,6 +198,7 @@ export function agentCatalog(
       if (j.createdAt > e.lastAt) e.lastAt = j.createdAt;
       ext.set(m.entrypoint, e);
     }
+  }
   return { agents, external: [...ext.values()].sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1)) };
 }
 
@@ -212,14 +226,15 @@ export function compatibility(
   const rows = entries.map((e) => {
     const caps = e.capabilities;
     const cells: Record<string, CompatibilityCell> = {};
+    const matching = jobs.filter(
+      (job) => !job.spec.calibration && jobMatchesRegistration(job, e.benchmark),
+    );
     for (const def of defs) {
-      const ran = jobs
-        .filter((j) => j.spec.benchmark === e.benchmark.name && !j.spec.calibration)
-        .flatMap((j) =>
-          j.spec.methods
-            .filter((m) => m.agent === def.name)
-            .map((m) => ({ j, s: j.summary.find((x) => x.method === m.name) })),
-        );
+      const ran = matching.flatMap((j) =>
+        j.spec.methods
+          .filter((m) => m.agent === def.name)
+          .map((m) => ({ j, s: j.summary.find((x) => x.method === m.name) })),
+      );
       const valid = ran.reduce((n, r) => n + (r.s?.valid ?? 0), 0);
       const latest = ran
         .filter((r) => (r.s?.valid ?? 0) > 0)

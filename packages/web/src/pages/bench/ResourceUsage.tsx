@@ -1,5 +1,6 @@
 import type { BenchUsageRow } from "@zjunlp/orbit/contracts";
 import { useState } from "react";
+import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { CopyButton, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
 import { useAsync } from "../../lib/use.ts";
@@ -30,10 +31,17 @@ export function ResourceUsage({ id, finished }: { id: string; finished: number }
 }
 
 function UsageDetails({ id, finished }: { id: string; finished: number }) {
-  const data = useAsync((signal) => api.benchUsage([id], signal), [id, finished], { resetKey: id });
+  const data = useAsync(
+    async (signal) => ({
+      usage: await api.benchUsage([id], signal),
+      receivedAt: new Date().toISOString(),
+    }),
+    [id, finished],
+    { resetKey: id },
+  );
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
-  const rows = (data.data?.rows ?? []).filter((r) =>
+  const rows = (data.data?.usage.rows ?? []).filter((r) =>
     r.task.toLowerCase().includes(search.trim().toLowerCase()),
   );
   const last = Math.max(0, Math.ceil(rows.length / 5) - 1);
@@ -42,28 +50,20 @@ function UsageDetails({ id, finished }: { id: string; finished: number }) {
     <div className="card-b col">
       <div className="resource-usage-toolbar">
         <p className="sub">
-          Finished Agent solve attempts, including retries. GPU peaks include service containers.
-          Suggestions need review and do not change this evaluation or its resource file.
+          Finished Agent solve attempts, including retries. Requests come from the latest finished
+          solve per task and describe its main container. CPU, RAM and GPU peaks include service
+          containers. Suggestions need review and do not change this evaluation or its resource
+          file. Coverage counts attempts with a reading for each resource; missing readings are
+          unknown.
         </p>
         <div className="row">
           <CopyButton
             text={`orbit bench usage '${id.replaceAll("'", "'\"'\"'")}' --suggest`}
             label="Copy sizing command"
           />
-          <button type="button" className="btn sm" disabled={data.loading} onClick={data.reload}>
-            Refresh usage
-          </button>
         </div>
       </div>
-      {data.error && (
-        <div className="callout" role="alert">
-          {data.error}
-          {data.data ? " Showing the last loaded measurements." : ""}
-          <button type="button" className="btn sm" disabled={data.loading} onClick={data.reload}>
-            Retry usage
-          </button>
-        </div>
-      )}
+      <ReadStatus state={data} label="usage" />
       {data.loading && !data.data && <Loading />}
       {data.data && (
         <>
@@ -81,10 +81,10 @@ function UsageDetails({ id, finished }: { id: string; finished: number }) {
             />
           </label>
           <span className="sub" role="status">
-            {rows.length} of {data.data.rows.length} tasks ·{" "}
+            {rows.length} of {data.data.usage.rows.length} tasks ·{" "}
             {data.loading ? "Refreshing…" : "Loaded measurements"}
           </span>
-          {data.data.rows.length === 0 ? (
+          {data.data.usage.rows.length === 0 ? (
             <p className="sub">
               No finished Agent solve attempts yet. Empty and oracle controls do not provide
               resource-sizing evidence.
@@ -125,6 +125,9 @@ function UsageDetails({ id, finished }: { id: string; finished: number }) {
   );
 }
 
+const coverage = (count: number | undefined, total: number | undefined) =>
+  count === undefined ? "Unknown" : `${count} of ${total ?? "unknown"} finished runs`;
+
 function UsageTask({ row: r }: { row: BenchUsageRow }) {
   const q = r.requested;
   const gpu = Boolean(q.gpus || r.peakGpuMemGB != null);
@@ -134,21 +137,31 @@ function UsageTask({ row: r }: { row: BenchUsageRow }) {
       <div className="resource-usage-task-heading">
         <h3 className="mono">{r.task}</h3>
         <span className="chip">
-          {r.runs} measured {r.runs === 1 ? "run" : "runs"}
+          {r.totalRuns === undefined
+            ? `${r.runs} usage records; total unknown`
+            : `${r.runs} of ${r.totalRuns} finished runs sampled`}
         </span>
       </div>
       <dl className="resource-usage-values">
         <div>
-          <dt>RAM peak / request</dt>
+          <dt>RAM total / main request</dt>
           <dd>
             {value(r.peakMemGB)} / {value(q.memGB)} GiB
           </dd>
         </div>
         <div>
-          <dt>CPU peak / request</dt>
+          <dt>CPU total / main request</dt>
           <dd>
             {value(r.peakCpus)} / {value(q.cpus)}
           </dd>
+        </div>
+        <div>
+          <dt>RAM evidence</dt>
+          <dd>{coverage(r.memoryMeasuredRuns, r.totalRuns)}</dd>
+        </div>
+        <div>
+          <dt>CPU evidence</dt>
+          <dd>{coverage(r.cpuMeasuredRuns, r.totalRuns)}</dd>
         </div>
         <div>
           <dt>Longest / timeout</dt>
@@ -168,11 +181,7 @@ function UsageTask({ row: r }: { row: BenchUsageRow }) {
             </div>
             <div>
               <dt>Per-card evidence</dt>
-              <dd>
-                {r.gpuMeasuredRuns === undefined
-                  ? "Unknown"
-                  : `${r.gpuMeasuredRuns} of ${r.runs} measured ${r.runs === 1 ? "run" : "runs"}`}
-              </dd>
+              <dd>{coverage(r.gpuMeasuredRuns, r.totalRuns)}</dd>
             </div>
             <div>
               <dt>Shared reservation / card</dt>

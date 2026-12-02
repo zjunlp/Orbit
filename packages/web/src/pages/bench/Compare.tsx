@@ -6,10 +6,11 @@ import {
   ScoreCell,
   useMetric,
 } from "../../components/BenchMetrics.tsx";
-import { IconCompare } from "../../components/icons.tsx";
+import { IconCompare, IconX } from "../../components/icons.tsx";
+import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
-import { api } from "../../lib/api.ts";
+import { api, type BenchJob } from "../../lib/api.ts";
 import { formatTokenUsage, jobPath } from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
@@ -17,25 +18,36 @@ import { Conditions } from "./Conditions.tsx";
 import { jobLabel } from "./common.tsx";
 import { changedRows, withBaseline } from "./conditions.ts";
 import "./workflow.css";
+
+const MAX_JOBS = 40;
+
 export function BenchComparePage() {
   const loc = useLocation();
-  const ids = (loc.query.get("jobs") ?? "").split(",").filter(Boolean);
+  const ids = [...new Set((loc.query.get("jobs") ?? "").split(",").filter(Boolean))];
   const key = ids.join(",");
-  const jobs = useAsync(() => api.benchJobs(), [], { poll: true, pollMs: 5000 });
+  const tooMany = ids.length > MAX_JOBS;
+  const enabled = ids.length > 0 && !tooMany;
   const cmp = useAsync(
-    async () => ({ key, value: ids.length ? await api.benchCompare(ids) : null }),
+    async (signal) => ({
+      value: enabled ? await api.benchCompare(ids, signal) : null,
+      receivedAt: new Date().toISOString(),
+    }),
     [key],
-    { poll: ids.length > 0, pollMs: 5000 },
+    { resetKey: key, poll: enabled, pollMs: 5000 },
   );
+  const c = cmp.data?.value;
+  const legacy = Boolean(c && !c.jobs);
   const selected = useAsync(
-    () => Promise.all(ids.map((id) => api.benchJob(id).then((detail) => detail.job))),
-    [key],
+    async (signal) => ({
+      jobs: legacy ? await readConditions(ids, signal) : [],
+      receivedAt: new Date().toISOString(),
+    }),
+    [key, legacy],
+    { resetKey: `${key}:${legacy}` },
   );
-  const toggle = (id: string) => {
-    const next = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
-    setQuery({ jobs: next.join(",") || null });
-  };
-  const c = cmp.data?.key === key ? cmp.data.value : null;
+  const jobs = c?.jobs ?? (legacy ? selected.data?.jobs : undefined);
+  const byId = new Map(jobs?.map((job) => [job.id, job]));
+  const choose = `/bench${ids.length ? `?sel=${ids.map(encodeURIComponent).join(",")}` : ""}`;
 
   return (
     <>
@@ -44,48 +56,107 @@ export function BenchComparePage() {
       />
       <div className="page">
         <div className="page-pad col" style={{ gap: 16 }}>
-          <section className="col" style={{ gap: 8 }}>
-            <h3 className="section-title">Jobs</h3>
-            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-              {(jobs.data ?? []).map((j) => (
+          <section className="col" style={{ gap: 10 }} aria-label="Selected evaluations">
+            <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+              <h3 className="section-title">Selected evaluations ({ids.length})</h3>
+              <Link className="btn sm" href={choose}>
+                Choose evaluations
+              </Link>
+              {ids.length > 0 && (
                 <button
-                  key={j.id}
                   type="button"
-                  className={`btn sm${ids.includes(j.id) ? " on" : " ghost"}`}
-                  onClick={() => toggle(j.id)}
-                  title={`${j.spec.benchmark} · ${j.state}`}
+                  className="btn sm ghost"
+                  onClick={() => setQuery({ jobs: null })}
                 >
-                  {jobLabel(j)} <span className="faint">{j.spec.benchmark}</span>
+                  Clear selection
                 </button>
-              ))}
+              )}
+            </div>
+            <div className="bench-comparison-selection">
+              {ids.slice(0, MAX_JOBS).map((id) => {
+                const job = byId.get(id);
+                return (
+                  <div key={id} className="bench-comparison-choice">
+                    <div className="col" style={{ gap: 4, minWidth: 0 }}>
+                      <Link href={jobPath(id)}>{job ? jobLabel(job) : id}</Link>
+                      <span className="faint">
+                        {job ? `${job.spec.benchmark} · ${job.state}` : "Saved evaluation"}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      aria-label={`Remove ${id} from comparison`}
+                      title="Remove from comparison"
+                      onClick={() =>
+                        setQuery({ jobs: ids.filter((value) => value !== id).join(",") || null })
+                      }
+                    >
+                      <IconX size={14} />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </section>
-          {ids.length === 0 ? (
+          {tooMany ? (
+            <div className="callout col" role="alert" style={{ gap: 8 }}>
+              Select at most {MAX_JOBS} evaluations. {ids.length} are selected; the first {MAX_JOBS}{" "}
+              are shown above.
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => setQuery({ jobs: ids.slice(0, MAX_JOBS).join(",") })}
+              >
+                Keep first {MAX_JOBS} selections
+              </button>
+            </div>
+          ) : ids.length === 0 ? (
             <Empty title="Pick jobs to compare" icon={<IconCompare size={36} />}>
-              Configurations of the selected evaluations are compared task by task on valid trials.
+              Choose evaluations to compare their configurations task by task on valid trials.
             </Empty>
-          ) : cmp.error ? (
-            <div className="callout">{cmp.error}</div>
-          ) : !c ? (
-            <Loading />
           ) : (
             <>
-              {selected.error ? (
-                <div className="callout">
-                  Could not load evaluation conditions: {selected.error}
-                </div>
-              ) : selected.data?.map((job) => job.id).join(",") === key ? (
-                <Conditions jobs={selected.data} />
-              ) : (
-                <Loading what="Loading evaluation conditions" />
-              )}
-              <CompareView c={c} />
+              <ReadStatus state={cmp} label="comparison" />
+              {legacy && <ReadStatus state={selected} label="evaluation conditions" />}
+              {c ? (
+                <>
+                  {jobs ? (
+                    <Conditions jobs={jobs} />
+                  ) : selected.loading ? (
+                    <Loading what="Loading evaluation conditions" />
+                  ) : null}
+                  <CompareView c={c} />
+                </>
+              ) : cmp.loading ? (
+                <Loading what="Loading comparison" />
+              ) : null}
             </>
           )}
         </div>
       </div>
     </>
   );
+}
+
+async function readConditions(ids: string[], signal: AbortSignal): Promise<BenchJob[]> {
+  const queue = [...ids],
+    jobs = new Map<string, BenchJob>(),
+    errors: string[] = [];
+  const worker = async () => {
+    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      signal.throwIfAborted();
+      try {
+        jobs.set(id, (await api.benchJob(id, signal)).job);
+      } catch (error) {
+        signal.throwIfAborted();
+        errors.push(`${id}: ${(error as Error).message}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
+  if (errors.length) throw new Error(errors.join("; "));
+  return ids.flatMap((id) => jobs.get(id) ?? []);
 }
 
 type Compare = NonNullable<Awaited<ReturnType<typeof api.benchCompare>>>;
@@ -184,7 +255,12 @@ function CompareView({ c: original }: { c: Compare }) {
         </span>
       </div>
       <section className="card">
-        <div style={{ overflowX: "auto" }}>
+        <section
+          className="bench-comparison-results"
+          aria-label="Evaluation comparison results"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users must scroll the comparison table
+          tabIndex={0}
+        >
           <table className="table matrix">
             <thead>
               <tr>
@@ -284,7 +360,7 @@ function CompareView({ c: original }: { c: Compare }) {
               </tr>
             </tbody>
           </table>
-        </div>
+        </section>
       </section>
       <section className="card">
         <div className="card-h">

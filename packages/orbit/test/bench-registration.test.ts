@@ -1,14 +1,16 @@
 // Explicit adapter task-list double isolates registration validation and race behavior; no runs.
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterAll, expect, it, vi } from "vitest";
 import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { scaffoldBenchmark } from "../src/bench/scaffold.ts";
 import { BenchService } from "../src/bench/service.ts";
-import { registerBench } from "../src/cli/bench.ts";
+import { formatRegistrationResources, registerBench } from "../src/cli/bench.ts";
 import { OrbitClient } from "../src/client/index.ts";
-import { BenchRegistrationCheck } from "../src/contracts/index.ts";
+import { BenchmarkInput, BenchRegistrationCheck } from "../src/contracts/index.ts";
 
 const root = mkdtempSync(join(tmpdir(), "orbit-registration-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -16,7 +18,7 @@ function fixture(name: string) {
   const file = join(root, `${name}.json`);
   const registry = new BenchmarkRegistry(file);
   const service = Object.create(BenchService.prototype) as BenchService;
-  Object.assign(service, { deps: { registry } });
+  Object.assign(service, { deps: { registry }, listings: new Map() });
   const listing = vi.spyOn(service, "infoOf").mockResolvedValue({
     tasks: [
       { id: "suite:a", title: "a", supported: true, reason: null, tags: {} },
@@ -99,4 +101,102 @@ it("CLI --check prints JSON preview and create-only forwards protection without 
   writeFileSync(file, " ".repeat(1024 * 1024 + 1));
   await expect(run(["--check"])).rejects.toThrow("exceeds");
   expect(check).toHaveBeenCalledTimes(1);
+});
+
+it.each(["adapter", "manifest"] as const)(
+  "generated %s instructions check before registering and preserve an existing setup",
+  async (template) => {
+    const f = fixture(`generated-${template}`);
+    const created = await scaffoldBenchmark(
+      { home: join(root, "home"), data: join(root, "data") },
+      { name: f.input.name, directory: join(root, `${template} with ' quotes`), template },
+    );
+    const client = new OrbitClient({ url: "http://unused", token: "test", pid: 0 });
+    vi.spyOn(client, "benchmarkCheck").mockImplementation((input) =>
+      f.service.checkRegistration(input),
+    );
+    vi.spyOn(client, "benchmarkPut").mockImplementation((input, options) =>
+      f.service.register(input, options),
+    );
+    const run = async (command: string) => {
+      const words = execFileSync("/bin/sh", ["-c", `set -- ${command}\nprintf '%s\\0' "$@"`], {
+        encoding: "utf8",
+      })
+        .split("\0")
+        .slice(0, -1);
+      expect(words.shift()).toBe("orbit");
+      const program = new Command().exitOverride();
+      registerBench(program, async () => client, vi.fn());
+      await program.parseAsync(words, { from: "user" });
+    };
+    await run(created.nextSteps[0] as string);
+    expect(f.registry.list()).toEqual([]);
+    expect(client.benchmarkCheck).toHaveBeenCalledOnce();
+    expect(client.benchmarkPut).not.toHaveBeenCalled();
+    await run(created.nextSteps[1] as string);
+    expect(f.registry.get(f.input.name)?.path).toBe(created.directory);
+    f.registry.put({
+      ...BenchmarkInput.parse(created.definition),
+      config: { retained: "original settings" },
+    });
+    const before = readFileSync(f.file, "utf8");
+    await expect(run(created.nextSteps[1] as string)).rejects.toThrow("already registered");
+    expect(readFileSync(f.file, "utf8")).toBe(before);
+    const readme = readFileSync(join(created.directory, "README.md"), "utf8");
+    for (const command of created.nextSteps) expect(readme).toContain(command);
+    vi.spyOn(client, "benchInit").mockResolvedValue(created);
+    const print = vi.fn();
+    const program = new Command().exitOverride();
+    registerBench(program, async () => client, print);
+    await program.parseAsync(["bench", "init", f.input.name, created.directory], { from: "user" });
+    const printed = print.mock.calls[0]?.[2]() as string;
+    const readmeScript = readme.match(/```sh\n([\s\S]*?)\n```/)?.[1];
+    expect(readmeScript).toBeDefined();
+    for (const script of [readmeScript, printed.slice(printed.indexOf("orbit bench add-file "))]) {
+      // Explicit failing CLI double: copying the whole recipe must stop before calibration.
+      const result = spawnSync("/bin/sh", [], {
+        input: `orbit() { printf '%s\\n' "$2"; if [ "$4" = "--create-only" ]; then return 23; fi; }\n${script}\n`,
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(23);
+      expect(result.stdout).toBe("add-file\nadd-file\n");
+    }
+  },
+);
+
+it("returns the validated resource file in read-only previews and preserves legacy unknown coverage", async () => {
+  const f = fixture("resource-preview");
+  const resources = join(root, "preview-resources.json");
+  const resourceFile = {
+    version: 1,
+    default: { cpus: 1, memGB: 1, gpus: 0, timeoutMin: 2 },
+    tasks: { "suite:a": { gpus: 1, gpuReservationGB: 4, evidence: "Explicit fixture only" } },
+  };
+  writeFileSync(resources, JSON.stringify(resourceFile));
+  const input = { ...f.input, resources };
+  const preview = BenchRegistrationCheck.parse(await f.service.checkRegistration(input));
+  expect(preview.resourceFile).toEqual(resourceFile);
+  expect(f.registry.list()).toEqual([]);
+  expect(readFileSync(resources, "utf8")).toBe(JSON.stringify(resourceFile));
+  expect((await f.service.checkRegistration(f.input)).resourceFile).toBeNull();
+  const { resourceFile: _file, ...legacy } = preview;
+  expect(BenchRegistrationCheck.parse(legacy).resourceFile).toBeUndefined();
+  writeFileSync(resources, JSON.stringify({ ...resourceFile, default: { gpus: 1 } }));
+  expect((await f.service.checkRegistration(input)).resourceFile?.default).toEqual({ gpus: 1 });
+  expect(preview.resourceFile?.default.gpus).toBe(0);
+  expect(f.registry.list()).toEqual([]);
+});
+
+it("prints resource defaults and task override counts without claiming final requests", () => {
+  const text = formatRegistrationResources({
+    version: 1,
+    default: { cpus: 1, gpus: 0 },
+    tasks: { a: { gpus: 1, gpuReservationGB: 2 } },
+  });
+  expect(text).toContain("gpus=0");
+  expect(text).toContain("1 task-specific");
+  expect(text).toContain("Task entries override file defaults; file values override the adapter");
+  expect(text).toContain("Solve only");
+  expect(formatRegistrationResources(null)).toContain("No resource file");
+  expect(formatRegistrationResources(undefined)).toContain("not returned by this daemon");
 });

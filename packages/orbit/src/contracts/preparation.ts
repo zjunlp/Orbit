@@ -51,6 +51,16 @@ export const PreparationCatalog = z.object({
   directory: z.string(),
 });
 export type PreparationCatalog = z.infer<typeof PreparationCatalog>;
+export const PreparationGuide = z.object({
+  family: BenchIdentity.shape.id,
+  name: z.string(),
+  sourceUrl: z.url(),
+  markdown: z
+    .string()
+    .min(1)
+    .max(512 * 1024),
+});
+export type PreparationGuide = z.infer<typeof PreparationGuide>;
 export const PreparationInput = z.strictObject({
   name: ProfileName.optional(),
   directory: AbsolutePath.optional(),
