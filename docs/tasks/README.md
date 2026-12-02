@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-catalog-method-counts.md) Deduplicate benchmark configuration Job counts across identical aliases
+
 - [20261202](20261202-sample-plan-import.md) Make frozen sample-plan removal, replacement and file-read recovery explicit in Web
 
 - [20261202](20261202-method-history-usage.md) Preserve configuration/Agent history and count each Job once per Agent or external entrypoint

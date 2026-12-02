@@ -163,3 +163,34 @@ it("uses only matching registration snapshots for Agent compatibility execution 
     trials: 1,
   });
 });
+
+it.each([true, false])(
+  "counts a method version once per Job across aliases (first summary: %s)",
+  (firstSummary) => {
+    const saved = job("latest", benchmark);
+    const method = saved.spec.methods[0];
+    if (!method) throw new Error("missing fixture method");
+    const methods = [
+      { ...method, name: "first" },
+      { ...method, name: "second" },
+      { ...method, name: "different", model: "different-model" },
+    ];
+    const latest = {
+      ...BenchJob.parse({ ...saved, spec: { ...saved.spec, methods } }),
+      summary: methods
+        .filter((m) => firstSummary || m.name !== "first")
+        .map((m) => MethodSummary.parse({ ...saved.summary[0], method: m.name })),
+    };
+    const earlier = job("earlier", benchmark);
+    const entry = catalogEntry(benchmark, listing, [latest, earlier], []);
+    expect(entry.jobs).toBe(2);
+    expect(entry.methods).toHaveLength(2);
+    const repeated = entry.methods.find((m) => m.model === null);
+    expect(repeated?.jobs).toBe(2);
+    expect(repeated?.latest).toMatchObject({
+      job: "latest",
+      method: firstSummary ? "first" : "second",
+    });
+    expect(entry.methods.find((m) => m.model === "different-model")?.jobs).toBe(1);
+  },
+);
