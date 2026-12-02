@@ -1098,6 +1098,11 @@ CLI `orbit bench add|ls|rm|tasks|run|jobs|show|cancel|rescore|compare [--metric]
 `/bench/compare?jobs=`（逐任务对比、全部与配对均值 ± 95% CI、相对第一列的配对差、带参考线的排名条；`?metric=` 切换指标）。接入新 benchmark 见
 [guides/bench-adapter.md](guides/bench-adapter.md)。
 
+比较响应包含已读取的 `jobs: BenchJob[]`，用于名称及提交时条件；旧 daemon 缺少该字段时仍接受。
+Web 比较页直接管理 URL 中的已选评测，不依赖最近记录窗口；回到列表继续选择时保留 ID。
+单页最多比较 40 个不同评测，超额链接须显式缩减后才读取。相同选择的刷新失败保留带时间的结果，
+选择改变立即隐藏旧结果并取消旧请求。旧响应的条件读取最多并发 6 个，独立重试且不遮住有效比较。
+
 Web `/bench/new` 支持环境/任务选择、评测配置编辑或导入、复制已有 job、运行数量预览与提交。固定环境条件只读，复制使用当前登记并提示与原快照的差异。详情区分有效零分和评测异常，支持任务/配置/seed 筛选；重查期间根据 trial 刷新，不因 job 已结束停止更新。Compare 可选择任意配置为基线，复用共享统计函数重算配对差，按任务改善/退步筛选并链接到 seed 列表；筛选不改变整体统计。Trial 的 trajectory 查看器提供动作前后画面、步骤链接、键盘导航、原图/缩放和缺失记录提示，默认仅加载选中截图，保留 Markdown 与非 GUI review。指南：[GUI Web](guides/gui-bench-web.md)。
 
 - **外部适配器示例**：ResearchClawBench（`examples/bench-adapters/researchclawbench/`）。solve 为 Ubuntu 22.04 容器，

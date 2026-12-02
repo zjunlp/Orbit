@@ -14,6 +14,7 @@ import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterTasksResponse,
   BenchCatalog,
+  BenchCompare,
   BenchJob,
   BenchUsage,
   MetricSpec,
@@ -1579,4 +1580,14 @@ it("serves repeatable usage and rejects mixed benchmark evidence through HTTP", 
     error: expect.stringMatching(/cannot combine usage.*separately/),
   });
   expect(f.submit).not.toHaveBeenCalled();
+});
+
+it("returns saved comparison metadata while accepting older replies without it", () => {
+  const f = fixture();
+  f.store.putJob(f.job);
+  const comparison = f.bench.compare([f.job.id]);
+  expect(comparison.jobs).toEqual([f.job]);
+  expect(BenchCompare.parse(comparison).jobs).toEqual([f.job]);
+  const { jobs: _jobs, ...legacy } = comparison;
+  expect(BenchCompare.parse(legacy).jobs).toBeUndefined();
 });

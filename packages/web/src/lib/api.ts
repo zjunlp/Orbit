@@ -398,8 +398,11 @@ export const api = {
       body: JSON.stringify(body),
     }),
   benchDeleteJob: (id: string) => req<RunDeletion>(`/bench/jobs/${enc(id)}`, { method: "DELETE" }),
-  benchCompare: (ids: string[]) =>
-    req<BenchCompare>(`/bench/compare?jobs=${ids.map(enc).join(",")}`),
+  benchCompare: (ids: string[], signal?: AbortSignal) =>
+    req<BenchCompare>(`/bench/compare?jobs=${ids.map(enc).join(",")}`, {
+      signal,
+      cache: "no-store",
+    }),
   folders: () => req<{ folders: FolderStat[] }>("/folders").then((r) => r.folders),
   move: (ids: string[], folder: string) =>
     req<FolderMoveResult>("/folders/move", {

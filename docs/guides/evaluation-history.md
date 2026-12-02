@@ -10,6 +10,17 @@ Web 的 **Evaluations** 搜索所有保留的评测记录，匹配评测名称�
 状态中的 **Verification in progress** 对应非 running 且当前配置仍有尚无 evaluation 的 trial，
 包括对已结束评测重新评分的情况。它与执行状态、清理状态和评测有效性是不同信息。
 
+## 调整比较对象
+
+勾选评测后打开 **Compare**，已选对象会单独列出，包括历史页中的记录。
+每项都可移除；记录已删除或读取失败时也能按 ID 移除，再恢复剩余对象的比较。
+**Choose evaluations** 返回列表继续选择，并保留已有选择；**Clear selection** 清空全部。
+Web 单页最多比较 40 个不同评测，超额链接会提示调整，不会静默截取结果。
+
+**Refresh comparison** 更新结果，失败时保留最后成功读取的数据和时间，并提供重试。
+**Evaluation conditions** 展示提交时保存的条件；当前 daemon 将它们与比较结果一起返回。
+连接旧 daemon 时会单独读取条件，失败可通过 **Retry evaluation conditions** 重试，已有比较结果仍可查看。
+
 ## CLI
 
 ```bash

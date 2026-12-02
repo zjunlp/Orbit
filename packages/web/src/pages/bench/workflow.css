@@ -44,6 +44,8 @@
   align-items: center;
 }
 .bench-filters label {
+  max-width: 100%;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -82,4 +84,32 @@
     grid-template-columns: 1fr;
     gap: 3px;
   }
+}
+
+.bench-comparison-selection {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 8px;
+}
+.bench-comparison-choice {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.bench-comparison-choice > button {
+  flex-shrink: 0;
+}
+.bench-comparison-results {
+  overflow-x: auto;
+}
+.bench-filters select {
+  min-width: 0;
+  width: auto;
 }

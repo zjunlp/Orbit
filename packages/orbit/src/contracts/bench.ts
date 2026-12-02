@@ -1186,6 +1186,8 @@ export type BenchTaskList = z.infer<typeof BenchTaskList>;
 
 /** Methods from several jobs side by side; columns are `<job>/<method>`. */
 export const BenchCompare = z.object({
+  /** Saved job metadata; absent on older daemons. */
+  jobs: z.array(BenchJob).optional(),
   columns: z.array(
     z.object({
       key: z.string(),

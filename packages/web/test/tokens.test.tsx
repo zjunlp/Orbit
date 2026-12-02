@@ -75,11 +75,13 @@ it("shows recorded coverage on comparisons without changing score statistics", (
     },
   });
   vi.mocked(useAsync)
-    .mockReturnValueOnce({ data: [], error: null } as ReturnType<typeof useAsync>)
-    .mockReturnValueOnce({ data: { key: "job", value: c }, error: null } as ReturnType<
-      typeof useAsync
-    >)
-    .mockReturnValueOnce({ data: [], error: null } as ReturnType<typeof useAsync>);
+    .mockReturnValueOnce({
+      data: { value: c, receivedAt: "2026-12-02T00:00:00Z" },
+      error: null,
+      loading: false,
+      reload: vi.fn(),
+    })
+    .mockReturnValueOnce({ data: undefined, error: null, loading: true, reload: vi.fn() });
   const html = renderToStaticMarkup(<BenchComparePage />);
   expect(html).toContain("Tokens (all solve attempts)");
   expect(html).toContain("2/3 runs recorded");

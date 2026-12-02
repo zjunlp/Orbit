@@ -465,6 +465,7 @@ export function compareJobs(
     };
   }
   return {
+    jobs: comparedJobs,
     columns: columns.map(({ key, jobId, method, trials }) => ({
       key,
       jobId,
