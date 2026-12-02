@@ -1434,7 +1434,22 @@ process.stdin.on("end", () => {
   expect(entry?.calibrations[0]?.job).toBe(job.id);
 });
 
-it("records method revisions and checks declared lineage at submission", async () => {
+function addNewerUnrelatedJobs(f: ReturnType<typeof fixture>, count: number) {
+  const createdAt = new Date(Date.now() + 60_000).toISOString();
+  f.store.tx(() => {
+    for (let i = 0; i < count; i++)
+      f.store.putJob({
+        ...f.job,
+        id: `newer-unrelated-${i}`,
+        spec: { ...f.job.spec, benchmark: "unrelated" },
+        state: "done",
+        createdAt,
+        endedAt: createdAt,
+      });
+  });
+}
+
+it.each([0, 10_001])("checks recorded lineage with %i newer unrelated jobs", async (newer) => {
   const f = fixture();
   const executable = join(f.home, "rev-adapter.cjs");
   write(
@@ -1494,6 +1509,7 @@ process.stdin.on("end", () => {
   await expect(
     f.bench.submit({ benchmark: "fixture", methods: [ext], lineage: { other: {} } }),
   ).rejects.toThrow("lineage names no method of this job: other");
+  addNewerUnrelatedJobs(f, newer);
   const c = await f.bench.submit({
     benchmark: "fixture",
     methods: [{ ...ext, config: { k: "2" } }],
@@ -1536,69 +1552,73 @@ it("persists taxonomy through the labels API and clears it without changing exec
   expect(f.registry.get("fixture")?.labels).toEqual({ identity: labels.identity });
 });
 
-it("accepts a legacy approximate parent and hashes the effective profile model without credentials", async () => {
-  const f = fixture();
-  vi.spyOn(AdapterClient.prototype, "tasks").mockResolvedValue(
-    AdapterTasksResponse.parse({
-      tasks: [{ id: "t", title: null, supported: true, reason: null }],
-    }),
-  );
-  vi.spyOn(AgentRegistry.prototype, "info").mockImplementation(async (definition) => ({
-    definition,
-    available: true,
-    detail: "explicit test fixture",
-    version: "fixture-cli 1",
-  }));
-  vi.spyOn(AdapterClient.prototype, "solve").mockResolvedValue({
-    spec: { backend: "process", command: ["true"] },
-    issues: [],
-  });
-  f.auth.put({
-    name: "p1",
-    harness: "codex",
-    kind: "api-key",
-    model: "model-one",
-    secret: "test-key-one",
-  });
-  f.auth.put({
-    name: "p2",
-    harness: "codex",
-    kind: "api-key",
-    model: "model-two",
-    secret: "test-key-two",
-  });
-  const submit = (auth: string, model?: string) =>
-    f.bench.submit({
-      benchmark: "fixture",
-      methods: [{ name: "sol", agent: "codex", auth, model }],
+it.each([0, 10_001])(
+  "accepts legacy lineage and effective profile models with %i newer jobs",
+  async (newer) => {
+    const f = fixture();
+    vi.spyOn(AdapterClient.prototype, "tasks").mockResolvedValue(
+      AdapterTasksResponse.parse({
+        tasks: [{ id: "t", title: null, supported: true, reason: null }],
+      }),
+    );
+    vi.spyOn(AgentRegistry.prototype, "info").mockImplementation(async (definition) => ({
+      definition,
+      available: true,
+      detail: "explicit test fixture",
+      version: "fixture-cli 1",
+    }));
+    vi.spyOn(AdapterClient.prototype, "solve").mockResolvedValue({
+      spec: { backend: "process", command: ["true"] },
+      issues: [],
     });
-  const one = await submit("p1");
-  const two = await submit("p2");
-  expect(one.revisions.sol?.basis.model).toBe("model-one");
-  expect(two.revisions.sol?.basis.model).toBe("model-two");
-  expect(one.revisions.sol?.revision).not.toBe(two.revisions.sol?.revision);
-  const explicit = await submit("p2", "model-one");
-  expect(explicit.revisions.sol?.revision).toBe(one.revisions.sol?.revision);
-  expect(JSON.stringify(one.revisions)).not.toContain("test-key");
-  const legacy = {
-    ...one,
-    id: "legacy",
-    revisions: {},
-    spec: {
-      ...one.spec,
-      methods: [{ name: "sol", agent: "codex", auth: "p1", model: "legacy-model" }],
-    },
-  };
-  f.store.putJob(legacy);
-  const parent = jobRevision(legacy, "sol");
-  expect(parent?.approximate).toBe(true);
-  const child = await f.bench.submit({
-    benchmark: "fixture",
-    methods: [{ name: "sol", agent: "codex", auth: "p1", model: "new-model" }],
-    lineage: { sol: { parent: parent?.revision } },
-  });
-  expect(child.spec.lineage.sol?.parent).toBe(parent?.revision);
-});
+    f.auth.put({
+      name: "p1",
+      harness: "codex",
+      kind: "api-key",
+      model: "model-one",
+      secret: "test-key-one",
+    });
+    f.auth.put({
+      name: "p2",
+      harness: "codex",
+      kind: "api-key",
+      model: "model-two",
+      secret: "test-key-two",
+    });
+    const submit = (auth: string, model?: string) =>
+      f.bench.submit({
+        benchmark: "fixture",
+        methods: [{ name: "sol", agent: "codex", auth, model }],
+      });
+    const one = await submit("p1");
+    const two = await submit("p2");
+    expect(one.revisions.sol?.basis.model).toBe("model-one");
+    expect(two.revisions.sol?.basis.model).toBe("model-two");
+    expect(one.revisions.sol?.revision).not.toBe(two.revisions.sol?.revision);
+    const explicit = await submit("p2", "model-one");
+    expect(explicit.revisions.sol?.revision).toBe(one.revisions.sol?.revision);
+    expect(JSON.stringify(one.revisions)).not.toContain("test-key");
+    const legacy = {
+      ...one,
+      id: "legacy",
+      revisions: {},
+      spec: {
+        ...one.spec,
+        methods: [{ name: "sol", agent: "codex", auth: "p1", model: "legacy-model" }],
+      },
+    };
+    f.store.putJob(legacy);
+    const parent = jobRevision(legacy, "sol");
+    expect(parent?.approximate).toBe(true);
+    addNewerUnrelatedJobs(f, newer);
+    const child = await f.bench.submit({
+      benchmark: "fixture",
+      methods: [{ name: "sol", agent: "codex", auth: "p1", model: "new-model" }],
+      lineage: { sol: { parent: parent?.revision } },
+    });
+    expect(child.spec.lineage.sol?.parent).toBe(parent?.revision);
+  },
+);
 
 it("serves repeatable usage and rejects mixed benchmark evidence through HTTP", async () => {
   const f = fixture();

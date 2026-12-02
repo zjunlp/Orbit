@@ -2017,6 +2017,7 @@ Method 的定义与生命周期留待后续设计。[原信息架构调研](rese
   摘要不冻结可变镜像标签、安装命令或提交后的配置包，因此不能当作完整运行环境指纹。
 - 可选配置来源仍使用兼容字段 `BenchJobSpec.lineage[method] = { parent?, note?, informedBy[] }`，由用户或 Agent 显式填写
   （`orbit bench run --parent … --note … --informed-by …`）。旧作业的 approximate revision 也可作为来源版本；未改变的配置不能引用自身为来源。
+  来源版本从全部保留作业查找，不受最近列表数量限制；同次提交按需读取一次历史，多方法声明复用。已删除作业不再提供来源引用。
   Trial 的 “Adjust configuration” 只复制当前 trial 对应的配置，并保留原任务选择供调整；无效 trial 可用原配置重试。
   这些字段记录配置复用和参考证据，不定义方法谱系。
 - 兼容 API `GET /methods?metric=<name>` 返回配置名称下各版本及结果；缺省指标为 benchmark 主指标。结果包含评测条件摘要、随新作业保存的任务集摘要（旧作业按原方式计算）、

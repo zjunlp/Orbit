@@ -26,6 +26,10 @@ runs, invalid attempts and retries in that budget. Reused parent evidence has hi
 which should be reported separately. Reserve the next stage's estimated tokens and outstanding
 jobs; missing cost coverage does not count as zero.
 
+Child submission checks parent revisions against all retained jobs, including legacy approximate
+revisions. Later unrelated jobs do not invalidate an older parent. Deleted jobs no longer provide
+that reference; keep the original parent and its evidence when continuing its lineage.
+
 The host handles those limits. Orbit's timeout bounds execution time, but it cannot stop a model
 call at exactly a token threshold. State and report any in-flight overshoot and stop further work.
 If the editor's host cannot report its own tokens, mark them unknown and scope the measured budget

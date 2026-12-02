@@ -707,10 +707,13 @@ export class BenchService {
   /** Lineage names methods of the job, a known parent revision and existing trials. */
   private checkLineage(spec: BenchJobSpec): void {
     const names = new Set(spec.methods.map((m) => m.name));
-    const known = (rev: string) =>
-      this.deps.store
-        .listJobs(10_000)
-        .some((j) => j.spec.methods.some((m) => jobRevision(j, m.name)?.revision === rev));
+    let history: BenchJob[] | undefined;
+    const known = (rev: string) => {
+      history ??= this.deps.store.listJobs(-1);
+      return history.some((j) =>
+        j.spec.methods.some((m) => jobRevision(j, m.name)?.revision === rev),
+      );
+    };
     for (const [name, l] of Object.entries(spec.lineage)) {
       if (!names.has(name)) throw new UserError(`lineage names no method of this job: ${name}`);
       if (l.parent && !known(l.parent))
