@@ -1076,9 +1076,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
 
   bench
     .command("usage <jobs...>")
-    .description(
-      "measured solve use per task and suggested resources (printed only; edit the resources file yourself)",
-    )
+    .description("measured solve use for one benchmark setup; suggested resources are printed only")
     .option("--json", "print JSON")
     .option("--suggest", "print only the suggested changes as a resources-file fragment")
     .action(async (ids: string[], o: { json?: boolean; suggest?: boolean }) => {

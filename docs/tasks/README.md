@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-resource-advice-scope.md) Keep resource advice within one frozen benchmark setup and use a repeatable request baseline
+
 - [20261202](20261202-ram-sizing-evidence.md) Require completed measurements before suggesting smaller benchmark RAM budgets
 
 - [20261202](20261202-run-setup-export.md) Reuse complete Run configurations with check-first commands and downloadable JSON

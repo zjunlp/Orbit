@@ -961,7 +961,11 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   把每个任务解析后的值存入 `BenchJob.resources`，之后改文件不影响已提交的 job。文件由人（或其 Agent）维护，
   Orbit 从不写它。
 - **用量建议**：`orbit bench usage <job>...`（`GET /bench/usage?jobs=`）汇总 Agent 方法 solve Run 的实测峰值（oracle /
-  empty 不计），与当时的申请对比并给出建议：RAM = 峰值 × 1.2 向上取到档位（2…256 GiB），主机 OOM 后至少升一档，
+  empty 不计）。多 Job 必须属于同一登记名，且冻结的适配器、路径、配置、环境、传入变量集合、
+  源码提交/dirty 状态、options 与执行条件一致；资源文件位置、预算和 Agent 方法可不同。缺失/存在快照不能混用，
+  全部缺失时保留旧记录读取并注明环境证据不完整，不读取现登记来填补历史。按 Run 创建时间（同刻按 ID）
+  选择每个任务最新已结束 solve 的申请并注明来源，输入 Job/Trial 顺序不改变结果，重试与共享 Run 按 ID 去重。
+  与该申请对比并给出建议：RAM = 峰值 × 1.2 向上取到档位（2…256 GiB），主机 OOM 后至少升一档，
   调低 RAM 要求至少两个不同 Run，全部纳入的尝试执行成功、采样数及有效 RAM 峰值均为正，且余量过半；
   失败、取消、丢失、缺少测量或零采样会保留预算并在 CLI/Web 说明原因，不改变 OOM/高峰值上调规则。
   这里的成功是执行状态，不要求评测得分通过。CPU 取峰值档位；超时 = 最长耗时 × 1.5 取整小时，超时过则至少 ×1.5。

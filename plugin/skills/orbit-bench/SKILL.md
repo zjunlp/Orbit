@@ -183,9 +183,15 @@ Runs retain measured memory, CPU and GPU peaks when samples are available; missi
 zero use. After jobs with real Agent methods:
 
 ```bash
-orbit bench usage <job>...            # peak vs request per task, suggestions, notes
+orbit bench usage <job>...            # one frozen benchmark setup; peak vs request, suggestions, notes
 orbit bench usage <job>... --suggest  # suggested changes as a resources-file fragment
 ```
+
+Combine only Jobs from the same registration and frozen execution setup. Resource budgets and
+Agent methods may vary; changed adapters, checkouts, configuration, source or execution conditions
+need separate commands. Each task uses its most recently created finished solve request (Run ID
+breaks timestamp ties), independent of input order. Notes identify that Run and legacy snapshot gaps.
+Matching metadata does not establish that uncommitted checkout or dataset content stayed identical.
 
 RAM is only suggested downward when all included attempts succeeded, have positive sampling
 counts and RAM peaks, and span at least two distinct Runs with sufficient headroom. Failed or

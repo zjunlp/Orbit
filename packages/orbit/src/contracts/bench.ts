@@ -1208,6 +1208,7 @@ export const BenchUsageRow = z.object({
   task: z.string(),
   /** Solve runs with usage samples. */
   runs: z.number().int(),
+  /** Request of the most recently created finished solve Run; Run ID breaks timestamp ties. */
   requested: ResourceOverride,
   peakMemGB: z.number().nullable(),
   peakGpuMemGB: z.number().nullable(),

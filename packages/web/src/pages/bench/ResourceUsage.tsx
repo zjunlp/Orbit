@@ -42,8 +42,9 @@ function UsageDetails({ id, finished }: { id: string; finished: number }) {
     <div className="card-b col">
       <div className="resource-usage-toolbar">
         <p className="sub">
-          Finished Agent solve attempts, including retries. GPU peaks include service containers.
-          Suggestions need review and do not change this evaluation or its resource file.
+          Finished Agent solve attempts, including retries. Requests come from the latest finished
+          solve per task. GPU peaks include service containers. Suggestions need review and do not
+          change this evaluation or its resource file.
         </p>
         <div className="row">
           <CopyButton

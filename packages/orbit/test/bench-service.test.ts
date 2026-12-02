@@ -15,6 +15,7 @@ import {
   AdapterTasksResponse,
   BenchCatalog,
   BenchJob,
+  BenchUsage,
   MetricSpec,
   Outcome,
   Run,
@@ -1246,4 +1247,59 @@ it("accepts a legacy approximate parent and hashes the effective profile model w
     lineage: { sol: { parent: parent?.revision } },
   });
   expect(child.spec.lineage.sol?.parent).toBe(parent?.revision);
+});
+
+it("serves repeatable usage and rejects mixed benchmark evidence through HTTP", async () => {
+  const f = fixture();
+  const snapshot = f.registry.get("fixture");
+  if (!snapshot) throw new Error("missing fixture registration");
+  const details = [64, 4].map((memGB, index) => {
+    const id = `usage-${index}`;
+    const createdAt = `2026-11-0${index + 1}T00:00:00.000Z`;
+    const job = BenchJob.parse({
+      ...f.job,
+      id,
+      createdAt,
+      state: "done",
+      spec: {
+        ...f.job.spec,
+        methods: [{ name: "agent", agent: "external", entrypoint: "usage-fixture" }],
+      },
+      benchmarkSnapshot: snapshot,
+    });
+    const run = Run.parse({
+      ...f.run,
+      id: `${id}-solve`,
+      createdAt,
+      spec: { ...f.run.spec, resources: { ...f.run.spec.resources, memGB } },
+      usage: { samples: 3, peakMemGB: 3, peakCpus: 1, meanCpus: 1, peakGpuMemGB: null },
+    });
+    f.store.putJob(job);
+    f.store.putRun(run);
+    f.store.putTrial({
+      ...f.trial,
+      id: `${id}.1`,
+      jobId: id,
+      method: "agent",
+      state: "done",
+      solveRunId: run.id,
+    });
+    return job;
+  });
+  const app = createApp({ token: "fixture", runs: f.runs, bench: f.bench } as AppDeps);
+  const headers = { authorization: "Bearer fixture" };
+  const response = await app.request("/api/v1/bench/usage?jobs=usage-1,usage-0", { headers });
+  expect(response.status).toBe(200);
+  const body = BenchUsage.parse(await response.json());
+  expect(body.rows[0]?.requested.memGB).toBe(4);
+  expect(body.rows[0]?.notes.join(" ")).toContain("usage-1-solve");
+  const wrong = details[1];
+  if (!wrong) throw new Error("missing fixture job");
+  f.store.putJob({ ...wrong, spec: { ...wrong.spec, benchmark: "other" } });
+  const denied = await app.request("/api/v1/bench/usage?jobs=usage-1,usage-0", { headers });
+  expect(denied.status).toBe(400);
+  expect(await denied.json()).toMatchObject({
+    error: expect.stringMatching(/cannot combine usage.*separately/),
+  });
+  expect(f.submit).not.toHaveBeenCalled();
 });

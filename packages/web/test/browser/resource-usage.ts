@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
-import { usageRow } from "../../../orbit/src/bench/resources.ts";
-import { Run } from "../../../orbit/src/contracts/index.ts";
+import { usageRow, usageRows } from "../../../orbit/src/bench/resources.ts";
+import { Run, Trial } from "../../../orbit/src/contracts/index.ts";
 import { fixture } from "../../../orbit/test/fixtures/gate.ts";
 import { conversationRun } from "../fixtures/conversation.ts";
 
@@ -45,6 +45,38 @@ const failedRuns = ["failed-a", "failed-b"].map((id) =>
   }),
 );
 rows.push(usageRow("ram-evidence-incomplete", { gpus: 0, memGB: 64 }, failedRuns));
+const provenanceRun = Run.parse({
+  ...failedRuns[0],
+  id: "latest-finished-solve",
+  state: "succeeded",
+});
+rows.push(
+  ...usageRows(
+    [
+      {
+        job: source,
+        summary: [],
+        trials: [
+          Trial.parse({
+            id: "provenance.1",
+            jobId: source.id,
+            task: "request-provenance",
+            method: source.spec.methods[0]?.name,
+            seed: 1,
+            state: "done",
+            solveRunId: provenanceRun.id,
+            verifyRunId: null,
+            outcome: null,
+            createdAt: provenanceRun.createdAt,
+            endedAt: provenanceRun.endedAt,
+          }),
+        ],
+      },
+    ],
+    () => provenanceRun,
+  ),
+);
+
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   logLevel: "error",
@@ -165,6 +197,18 @@ try {
   checks.push(
     "Failed low-memory attempts retain the requested budget and explain withheld RAM reduction on mobile",
   );
+  await panel
+    .getByRole("searchbox", { name: "Find a task", exact: true })
+    .fill("request-provenance");
+  await panel
+    .getByText("Request baseline: latest finished solve Run latest-finished-solve", {
+      exact: false,
+    })
+    .waitFor();
+  assert(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+  await panel.locator("article").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, "request-provenance-mobile.png") });
+  checks.push("Request provenance from production usageRows remains visible on mobile");
   await page.goto(`${base}/bench/empty-usage`);
   await page.locator(".resource-usage > summary").click();
   await page.getByText("No finished Agent solve attempts yet.", { exact: false }).waitFor();

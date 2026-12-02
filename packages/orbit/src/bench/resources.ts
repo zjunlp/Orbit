@@ -2,7 +2,9 @@
 // asks for, written by people (or their Agent) from evidence, and checked against measured use with
 // `orbit bench usage`, which only suggests changes.
 import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import {
+  type BenchJob,
   type BenchJobDetail,
   BenchResources,
   type BenchUsageRow,
@@ -16,6 +18,7 @@ import {
 import { UserError } from "../runs/errors.ts";
 import { tokenUsage } from "../sessions/tokens.ts";
 import { timedOut } from "./classify.ts";
+import { benchmarkExecutionSettings } from "./revision.ts";
 
 /** Read and validate a resources file; errors name the file and the offending field. */
 export function loadResources(file: string): BenchResources {
@@ -205,12 +208,37 @@ export function usageRow(
   return row;
 }
 
+function usageSetup(job: BenchJob) {
+  const snapshot = job.benchmarkSnapshot;
+  return {
+    name: job.spec.benchmark,
+    benchmark: snapshot
+      ? {
+          ...benchmarkExecutionSettings(snapshot),
+          resources: undefined,
+          passEnv: [...new Set(snapshot.passEnv)].sort(),
+        }
+      : null,
+    source: job.source ? { commit: job.source.commit, dirty: job.source.dirty } : null,
+    options: job.spec.options,
+    conditions: job.capabilities?.conditions ?? {},
+    embodied: job.capabilities?.embodied ?? null,
+  };
+}
+
 export function usageRows(
   jobs: BenchJobDetail[],
   getRun: (id: string) => Run | null,
 ): BenchUsageRow[] {
-  const runs = new Map<string, Run[]>();
-  const requested = new Map<string, Run["spec"]>();
+  const first = jobs[0]?.job;
+  if (!first) return [];
+  const setup = usageSetup(first);
+  for (const { job } of jobs)
+    if (!isDeepStrictEqual(setup, usageSetup(job)))
+      throw new UserError(
+        `cannot combine usage for jobs ${first.id} and ${job.id}: benchmark or frozen execution setup differs; run orbit bench usage for each setup separately`,
+      );
+  const runs = new Map<string, Map<string, Run>>();
   const sharedRunIds = new Set<string>();
   for (const d of jobs) {
     // Only Agent methods show what a task needs; oracle and empty runs say nothing about it.
@@ -221,15 +249,20 @@ export function usageRows(
         const r = id ? getRun(id) : null;
         if (!r || !isTerminal(r.state)) continue;
         if (batch && batch.plan.members.length > 1) sharedRunIds.add(r.id);
-        const own = runs.get(t.task) ?? [];
-        if (!own.some((run) => run.id === r.id)) runs.set(t.task, [...own, r]);
-        // The latest job's current request is what a suggestion is compared against.
-        requested.set(t.task, r.spec);
+        const own = runs.get(t.task) ?? new Map<string, Run>();
+        own.set(r.id, r);
+        runs.set(t.task, own);
       }
     }
   }
   return [...runs.keys()].sort().map((task) => {
-    const s = requested.get(task) as Run["spec"];
+    const own = [...(runs.get(task)?.values() ?? [])].sort(
+      (a, b) =>
+        (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+    const latest = own[own.length - 1] as Run;
+    const s = latest.spec;
     const { cpus, memGB, gpus, gpuMemGB, gpuReservationGB } = s.resources;
     const row = usageRow(
       task,
@@ -241,9 +274,16 @@ export function usageRows(
         ...(gpuReservationGB ? { gpuReservationGB } : {}),
         timeoutMin: s.timeoutMin,
       },
-      runs.get(task) ?? [],
+      own,
       sharedRunIds,
     );
+    row.notes.unshift(
+      `Request baseline: latest finished solve Run ${latest.id} (created ${latest.createdAt})`,
+    );
+    if (!first.benchmarkSnapshot)
+      row.notes.push(
+        "Legacy jobs lack frozen benchmark setup; verify that their environments match before applying suggestions",
+      );
     return row;
   });
 }
