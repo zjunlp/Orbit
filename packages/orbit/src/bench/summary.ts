@@ -55,6 +55,9 @@ export function executionBudget(
     memGB: override?.memGB ?? null,
     gpus: override?.gpus ?? null,
     gpuMemGB: override?.gpuMemGB ?? null,
+    ...(override?.gpuReservationGB !== undefined
+      ? { gpuReservationGB: override.gpuReservationGB }
+      : {}),
     timeoutMin: job.spec.timeoutMin ?? override?.timeoutMin ?? null,
   };
 }

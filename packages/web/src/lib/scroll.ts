@@ -10,7 +10,11 @@ const storageKey = (id: string) => `orbit.scroll:${id}`;
 export function rememberScroll() {
   for (const el of document.querySelectorAll<HTMLElement>("[data-scroll-key]")) {
     const key = el.dataset.scrollKey;
-    if (key) sessionStorage.setItem(storageKey(key), String(el.scrollTop));
+    if (key) {
+      try {
+        sessionStorage.setItem(storageKey(key), String(el.scrollTop));
+      } catch {}
+    }
   }
 }
 
@@ -27,7 +31,10 @@ export function useScrollRestore<T extends HTMLElement>(id: string, ready: boole
   useEffect(() => {
     const el = ref.current;
     if (!ready || !el || done.current) return;
-    const saved = Number(sessionStorage.getItem(storageKey(id)) ?? "");
+    let saved = 0;
+    try {
+      saved = Number(sessionStorage.getItem(storageKey(id)) ?? "");
+    } catch {}
     if (!Number.isFinite(saved) || saved <= 0) {
       done.current = true;
       return;

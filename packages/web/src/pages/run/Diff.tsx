@@ -4,7 +4,7 @@ import { CopyButton, Empty, Loading } from "../../components/ui.tsx";
 import { api, type Run } from "../../lib/api.ts";
 import { type DiffFile, type DiffLine, parseDiff, splitRows } from "../../lib/diff.ts";
 import { safeDecode, setHash, useLocation } from "../../lib/router.ts";
-import { useAsync } from "../../lib/use.ts";
+import { useAsync, usePreference } from "../../lib/use.ts";
 
 const pathOf = (f: DiffFile) => (f.status === "deleted" ? f.oldPath : f.newPath);
 const STATUS: Record<DiffFile["status"], [string, string]> = {
@@ -17,9 +17,7 @@ const STATUS: Record<DiffFile["status"], [string, string]> = {
 export function DiffTab({ run }: { run: Run }) {
   const diff = useAsync(() => api.diff(run.id), [run.id]);
   const files = useMemo(() => parseDiff(diff.data?.patch ?? ""), [diff.data]);
-  const [mode, setMode] = useState<"unified" | "split">(
-    () => (localStorage.getItem("orbit.diff") as "split") ?? "unified",
-  );
+  const [mode, setMode] = usePreference("orbit.diff", "unified", ["unified", "split"]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const loc = useLocation();
   const target = safeDecode(loc.hash);
@@ -68,10 +66,7 @@ export function DiffTab({ run }: { run: Run }) {
               key={m}
               type="button"
               className={mode === m ? "on" : ""}
-              onClick={() => {
-                setMode(m);
-                localStorage.setItem("orbit.diff", m);
-              }}
+              onClick={() => setMode(m)}
             >
               {m === "unified" ? "Unified" : "Split"}
             </button>

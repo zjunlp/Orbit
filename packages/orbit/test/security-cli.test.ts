@@ -121,7 +121,7 @@ it.each([false, true])("waits for new log bytes only when following: %s", async 
   const task = parse(["logs", "fixture", ...(follow ? ["--follow"] : [])]);
   await vi.advanceTimersByTimeAsync(0);
   expect(logs).toHaveBeenCalledTimes(2);
-  expect(get).toHaveBeenCalledTimes(follow ? 1 : 0);
+  expect(get).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1000);
   await task;
   expect(logs).toHaveBeenCalledTimes(follow ? 3 : 2);
@@ -134,7 +134,7 @@ it("passes negative offsets for logs --tail and rejects non-positive values", as
     .spyOn(client, "logs")
     .mockResolvedValue({ offset: 20, next: 30, size: 30, text: "tail line\n", eof: true });
   await parse(["logs", "fixture", "--tail", "128"]);
-  expect(logs).toHaveBeenCalledWith("fixture", -128);
+  expect(logs).toHaveBeenCalledWith("fixture", -128, undefined, undefined);
   expect(write).toHaveBeenCalledWith("tail line\n");
   logs.mockClear();
   for (const bad of ["0", "-5", "1.5"])

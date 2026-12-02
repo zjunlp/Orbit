@@ -15,6 +15,9 @@ export function BenchmarksPage() {
   return (
     <>
       <TopBar crumbs={[{ label: "Benchmarks" }]}>
+        <Link className="btn sm" href="/evolution?tab=scenarios">
+          Create scenario
+        </Link>
         <Link className="btn sm" href={adding ? "/benchmarks" : "/benchmarks?mode=add"}>
           {adding ? "Back to library" : "Add your own benchmark"}
         </Link>

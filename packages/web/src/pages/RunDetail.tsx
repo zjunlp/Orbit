@@ -37,7 +37,7 @@ import {
 } from "../lib/format.ts";
 import { useHotkeys } from "../lib/hotkeys.ts";
 import { navigate, setQuery, useLocation } from "../lib/router.ts";
-import { upsertRun, useRun } from "../lib/runs-store.ts";
+import { loadRun, upsertRun, useRun, useRunsState } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 import { ArtifactsTab } from "./run/Artifacts.tsx";
 import { DiffTab } from "./run/Diff.tsx";
@@ -60,33 +60,38 @@ const TAB_LABEL: Record<Tab, string> = {
 };
 
 export function RunDetail({ id }: { id: string }) {
-  const live = useRun(id);
-  const [fetched, setFetched] = useState<Run | null>(null);
-  const [failure, setFailure] = useState<{ notFound: boolean; message: string } | null>(null);
-  const run = live ?? fetched;
-
-  useEffect(() => {
-    if (live) return;
-    api.run(id).then(
-      (r) => {
-        setFetched(r);
-        upsertRun(r);
-      },
-      (e: Error) =>
-        setFailure({ notFound: e instanceof HttpError && e.status === 404, message: e.message }),
-    );
-  }, [id, live]);
+  const run = useRun(id);
+  const lookup = useAsync(
+    async (signal) => {
+      if (run) return;
+      try {
+        await loadRun(id, signal);
+      } catch (error) {
+        if (!(error instanceof HttpError && error.status === 404)) throw error;
+      }
+    },
+    [id, !!run],
+    { resetKey: id },
+  );
 
   if (!run)
     return (
       <>
         <TopBar crumbs={[{ label: "Runs", href: "/runs" }, { label: id }]} />
-        {failure ? (
-          <Empty title={failure.notFound ? "Run not found" : "Could not load run"}>
-            {failure.notFound ? id : failure.message}
-          </Empty>
-        ) : (
+        {lookup.loading ? (
           <Loading what="Loading run" />
+        ) : (
+          <Empty title={lookup.error ? "Could not load run" : "Run not found"}>
+            <div
+              className="col"
+              style={{ gap: 12, alignItems: "center", overflowWrap: "anywhere" }}
+            >
+              <span role={lookup.error ? "alert" : undefined}>{lookup.error ?? id}</span>
+              <button type="button" className="btn sm" onClick={lookup.reload}>
+                Retry run
+              </button>
+            </div>
+          </Empty>
         )}
       </>
     );
@@ -94,22 +99,41 @@ export function RunDetail({ id }: { id: string }) {
 }
 
 function RunView({ run }: { run: Run }) {
+  const { connected } = useRunsState();
   const loc = useLocation();
   const [deleting, setDeleting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const tab = (
     TABS.includes(loc.query.get("tab") as Tab) ? loc.query.get("tab") : "overview"
   ) as Tab;
   const active = isActive(run.state);
+  const recordsPending = run.recordSync === "pending";
+  const collecting = active || run.cleanup === "pending" || recordsPending;
+  const lostRemote = run.remote && run.state === "lost" && run.cleanup !== "done";
+  const cancelRequested = run.stopRequested === "cancel";
   const now = useNow(1000, active);
   // Fetched once per state change for the tab counts; polled only on the tabs that show them.
-  const metrics = useAsync(() => api.metrics(run.id), [run.id, run.state], {
-    poll: active && (tab === "overview" || tab === "metrics"),
-    pollMs: 3000,
-  });
-  const artifacts = useAsync(() => api.artifacts(run.id), [run.id, run.state], {
-    poll: active && tab === "artifacts",
-    pollMs: 5000,
-  });
+  const metrics = useAsync(
+    async (signal) => ({
+      metrics: await api.metrics(run.id, signal),
+      receivedAt: new Date().toISOString(),
+    }),
+    [run.id, run.state, run.cleanup, run.recordSync, connected],
+    {
+      poll: collecting && (tab === "overview" || tab === "metrics"),
+      pollMs: 3000,
+    },
+  );
+  const artifactPath = loc.query.get("path") ?? "";
+  const artifacts = useAsync(
+    (signal) => api.artifacts(run.id, signal, artifactPath),
+    [run.id, run.state, run.cleanup, artifactPath],
+    {
+      poll: collecting && tab === "artifacts",
+      pollMs: 5000,
+      resetKey: `${run.id}:${artifactPath}`,
+    },
+  );
   const go = (t: Tab) =>
     setQuery({ tab: t === "overview" ? null : t, err: null }, { replace: false, hash: "" });
 
@@ -124,7 +148,7 @@ function RunView({ run }: { run: Run }) {
   }, [run.state, run.id]);
 
   const counts: Partial<Record<Tab, number | string>> = {
-    metrics: metrics.data?.series.length || undefined,
+    metrics: metrics.data?.metrics.series.length || undefined,
     artifacts: artifacts.data?.files.length || undefined,
     code: run.code?.changedFiles.length || undefined,
   };
@@ -165,6 +189,14 @@ function RunView({ run }: { run: Run }) {
               ]
         }
       >
+        {run.spec.warm && (
+          <Link
+            className="btn sm"
+            href={`/evolution?tab=environments&environment=${encodeURIComponent(run.id)}`}
+          >
+            Open environment
+          </Link>
+        )}
         {bench && (
           <Link className="btn sm" href={trialPath(bench.job, bench.trial)}>
             ← Trial
@@ -173,8 +205,8 @@ function RunView({ run }: { run: Run }) {
         <button
           type="button"
           className="btn sm"
-          onClick={() => void copy(cliCommand(run), "Copied orbit run command")}
-          title="Copy an `orbit run` command that reproduces this spec"
+          onClick={() => void copy(cliCommand(run), "Copied launch command")}
+          title="Copy the launch command and supported CLI options"
         >
           <IconCopy size={13} /> Copy as CLI
         </button>
@@ -186,26 +218,43 @@ function RunView({ run }: { run: Run }) {
             <IconLayers size={13} /> Compare group
           </Link>
         )}
-        {active && (
+        {(active || lostRemote) && (
           <button
             type="button"
             className="btn danger sm"
+            disabled={cancelling || (cancelRequested && run.remote)}
             onClick={async () => {
               const scope = run.spec.tags.batch_size
                 ? ` This stops all unfinished episodes in its ${run.spec.tags.batch_size}-episode batch. Completed evidence will still be verified.`
                 : "";
-              if (!confirm(`Cancel run ${run.id}?${scope}`)) return;
+              if (
+                !confirm(
+                  `Cancel run ${run.id}?${scope}${lostRemote ? ` This asks ${run.node} to stop any remaining execution when it is connected.` : ""}`,
+                )
+              )
+                return;
+              setCancelling(true);
               try {
-                upsertRun(await api.cancel(run.id));
+                upsertRun(await api.cancel(run.id), run);
               } catch (e) {
                 toast(`Cancel failed: ${(e as Error).message}`);
+              } finally {
+                setCancelling(false);
               }
             }}
           >
-            Cancel run
+            {cancelling
+              ? "Requesting cancellation…"
+              : cancelRequested
+                ? run.remote
+                  ? "Cancellation requested"
+                  : "Retry cancellation"
+                : lostRemote
+                  ? "Cancel on worker"
+                  : "Cancel run"}
           </button>
         )}
-        {!active && run.cleanup === "done" && !run.spec.tags.bench && (
+        {!active && !recordsPending && run.cleanup === "done" && !run.spec.tags.bench && (
           <button type="button" className="btn danger sm" onClick={() => setDeleting(true)}>
             Delete run
           </button>
@@ -251,7 +300,9 @@ function RunView({ run }: { run: Run }) {
               className={`chip ${run.cleanup === "failed" ? "bad" : ""}`}
               title="Container removal and lease release"
             >
-              cleanup {run.cleanup}
+              {run.remote && run.cleanup === "failed"
+                ? "cleanup unconfirmed"
+                : `cleanup ${run.cleanup}`}
             </span>
           )}
           <span className="chip" title={gpuIds.join("\n")}>
@@ -310,6 +361,26 @@ function RunView({ run }: { run: Run }) {
           ))}
         </div>
       </div>
+      {run.remote && !active && run.recordSync !== "complete" && (
+        <section className="callout remote-recovery record-sync" aria-label="Remote records">
+          <div className="grow">
+            <strong>
+              {recordsPending ? "Records are still syncing" : "Record sync status is unknown"}
+            </strong>
+            <p>
+              {recordsPending
+                ? `Logs and metrics are still being collected from ${run.node}. This page updates automatically. Keep the original worker connected.`
+                : "Available logs and metrics may be incomplete."}
+              {run.cleanup === "done" &&
+                " Container cleanup is complete; record transfer does not hold its resource reservation."}
+            </p>
+            <span className="muted">Log downloads contain only the bytes collected so far.</span>
+          </div>
+          <Link className="btn sm" href={`/resources?node=${encodeURIComponent(run.node)}`}>
+            View worker resources
+          </Link>
+        </section>
+      )}
       <nav className="tabs">
         {TABS.map((t, i) => (
           <a
@@ -330,7 +401,7 @@ function RunView({ run }: { run: Run }) {
                 {counts[t]}
               </span>
             )}
-            {t === "logs" && active && (
+            {t === "logs" && collecting && (
               <span
                 className="dot pulse"
                 aria-hidden="true"
@@ -345,13 +416,18 @@ function RunView({ run }: { run: Run }) {
       </nav>
       <div className="page" style={{ display: "flex", flexDirection: "column" }}>
         {tab === "overview" && (
-          <Overview run={run} metrics={metrics.data} now={now} onTab={(t) => go(t as Tab)} />
+          <Overview run={run} metrics={metrics} now={now} onTab={(t) => go(t as Tab)} />
         )}
         {tab === "logs" && <LogsTab run={run} />}
-        {tab === "metrics" && (
-          <MetricsTab metrics={metrics.data} error={metrics.error} active={active} />
+        {tab === "metrics" && <MetricsTab read={metrics} active={collecting} />}
+        {tab === "artifacts" && (
+          <ArtifactsTab
+            run={run}
+            artifacts={artifacts.data}
+            error={artifacts.error}
+            reload={artifacts.reload}
+          />
         )}
-        {tab === "artifacts" && <ArtifactsTab run={run} artifacts={artifacts.data} />}
         {tab === "code" && <DiffTab run={run} />}
         {tab === "session" && <TrajectoryTab key={run.id} run={run} />}
         {tab === "events" && <EventsTab run={run} />}

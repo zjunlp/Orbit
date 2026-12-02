@@ -1,0 +1,139 @@
+.evolution-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 1440px;
+  margin: 0 auto;
+}
+.evolution-sections {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--bg) 55%, transparent);
+}
+.evolution-sections a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 62px;
+  padding: 11px 15px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--text-2);
+  text-decoration: none;
+}
+.evolution-tab-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.evolution-tab-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.evolution-tab-copy strong {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.evolution-tab-copy > span {
+  font-size: 11px;
+  line-height: 1.5;
+}
+.evolution-sections a[aria-current="page"] {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+  background: var(--accent-soft);
+}
+.evolution-sections a[aria-current="page"] .evolution-tab-icon {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+.evolution-sections a:hover {
+  background: var(--hover);
+}
+.evolution-sections a:focus-visible {
+  outline-offset: 2px;
+}
+@media (max-width: 1000px) {
+  .evolution-tab-copy > span {
+    display: none;
+  }
+  .evolution-sections a {
+    min-height: 50px;
+    padding: 9px 10px;
+  }
+}
+@media (max-width: 650px) {
+  .evolution-page {
+    padding-inline: 16px;
+    gap: 20px;
+  }
+  .evolution-sections {
+    gap: 3px;
+    padding: 4px;
+    border-radius: 10px;
+  }
+  .evolution-sections a {
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    min-height: 72px;
+    padding: 8px 4px;
+    text-align: center;
+  }
+  .evolution-tab-icon {
+    border: 0;
+    background: transparent;
+    width: 22px;
+    height: 22px;
+  }
+  .evolution-tab-copy strong {
+    font-size: 11px;
+    line-height: 1.35;
+  }
+}
+
+.evolution-created {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.evolution-created > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+.evolution-created a,
+.evolution-created code {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.evolution-created code {
+  color: var(--text-2);
+  font: 11px var(--font-mono);
+}
+.evolution-created .btn {
+  flex: none;
+}

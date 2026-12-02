@@ -7,6 +7,90 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-local-integration.md) Integrate local RSI and HarnessGrad histories with combined lifecycle validation
+- [20261202](20261202-harnessgrad-usability.md) HarnessGrad interpreter/config preflight and native results by Orbit ID
+- [20261202](20261202-harnessgrad-infra.md) HarnessGrad native RSI execution, structured submissions and artifact access
+
+- [20261202](20261202-device-capacity.md) Preserve distinct device capacity during queue protection and show shared device availability
+
+- [20261202](20261202-scheduler-freshness.md) Recheck current resources and worker state after asynchronous eligibility checks
+
+- [20261202](20261202-comparison-coverage.md) Make Run aggregate coverage and shared-step availability explicit, preserve distinct parameter groups
+
+- [20261202](20261202-bounded-metric-charts.md) Bound chart rendering and avoid sparse-step memory multiplication in Run comparison
+
+- [20261202](20261202-bounded-metric-reading.md) Bound metric parsing and sampling, expose file diagnostics and fix mobile metric charts
+
+- [20261202](20261202-metric-read-recovery.md) Retain metrics through refresh failures, reconnects and remote record collection
+
+- [20261202](20261202-live-run-read-reliability.md) Keep live Run state authoritative across delayed detail reads, comparisons and cancellation replies
+
+- [20261202](20261202-run-annotation-reliability.md) Preserve Run annotations and confirmed cleanup with reliable Web note saves
+
+- [20261202](20261202-resource-refresh-coalescing.md) Share concurrent hardware probes and keep resource refresh state visible
+
+- [20261202](20261202-curriculum-metric-selection.md) Match benchmark-order report choices to their frozen scoring metric
+
+- [20261202](20261202-scenario-protocol-identity.md) Preserve immutable scenario metadata through catalog, task splits and evolution gates
+
+- [20261202](20261202-warm-command-reuse.md) Reuse historical warm commands with editable settings and restorable drafts
+
+- [20261202](20261202-service-gpu-ownership.md) Attribute service/benchmark child GPU memory to the parent Run
+
+- [20261202](20261202-measured-cpu-admission.md) Attribute CPU capacity to recent Run measurements and expose idle/unknown usage
+
+- [20261202](20261202-bounded-log-previews.md) Bound continuous log previews and explain omitted text
+
+- [20261202](20261202-log-source-recovery.md) Recover log cursors, search and line selection after source replacement
+
+- [20261202](20261202-remote-record-draining.md) Drain final remote records and keep CLI/Web updating until collected
+
+- [20261202](20261202-remote-cleanup-recovery.md) Retain remote reservations and recover cleanup after lost contact
+
+- [20261202](20261202-docker-permission-diagnostics.md) Surface Docker namespace and system diagnostics
+
+- [20261202](20261202-startup-capacity.md) Align preflight and worker placement with startup protection
+
+- [20261202](20261202-host-memory-reservations.md) Retain host RAM reservations across scheduling passes and worker delays
+
+- [20261202](20261202-gpu-observation-reliability.md) Preserve whole-card GPU occupancy and unknown measurements
+
+- [20261202](20261202-resource-queue-navigation.md) Search queued experiments and inspect shared worker capacity
+
+- [20261202](20261202-resource-review-ui.md) Readable resource queues and reliable refresh feedback
+
+- [20261202](20261202-queue-capacity-protection.md) Protect capacity for long-waiting experiments and explain queue decisions
+
+- [20261202](20261202-gpu-usage-feedback.md) Measure per-card GPU peaks and review resource sizing in Web
+
+- [20261202](20261202-gpu-memory-scheduling.md) Share GPU capacity through per-card memory reservations and live usage
+
+- [20261202](20261202-scenario-task-review.md) Review all practice tasks and edit generated definitions directly
+
+- [20261201](20261201-warm-log-windows.md) Inspect the useful part of long warm command logs
+- [20261201](20261201-curriculum-budget-guidance.md) Explain exhausted benchmark-order budgets and available next steps
+- [20261201](20261201-scenario-package-recovery.md) Recover existing scenario packages and keep active work visible
+- [20261201](20261201-rsi-request-recovery.md) Saved candidate recovery and evaluation request identity
+- [20261201](20261201-scenario-version-and-evidence-drafts.md) Version-bound scenario calibration and persistent order evidence drafts
+- [20261201](20261201-scenario-evaluation-handoff.md) Preserve reviewed scenario versions through evaluation setup
+- [20261201](20261201-evolution-navigation-and-loading.md) Preserve environment setup navigation and reduce order-option loading work
+- [20261201](20261201-responsive-order-setup.md) Responsive order setup, admission lookup reuse and scroll-aware completion
+- [20261201](20261201-run-creation-recovery.md) Recover uncertain environment creation without duplicate Runs
+
+- [20261201](20261201-candidate-evaluation-handoff.md) Candidate evaluation handoff, bundle identity and faithful CLI copying
+
+- [20261201](20261201-rsi-validity-recovery.md) Scenario calibration validity and final evidence recovery
+
+- [20261201](20261201-web-storage-recovery.md) Web navigation and display controls with unavailable browser storage
+
+- [20261201](20261201-warm-candidate-capture.md) Warm candidate capture and scoped artifact browsing
+
+- [20261201](20261201-rsi-evidence-access.md) RSI frozen task files, historical evidence and state recovery
+
+- [20261201](20261201-rsi-usability.md) RSI native discovery, environment history and guided Web workflows
+
+- [20261130](20261130-rsi-workflows.md) RSI warm environments, generated scenarios and benchmark-order workflows
+
 - [20261128](20261128-logs-preflight-adapter-fixes.md) Log-tail callers, auth networking and adapter boundary validation
 
 - [20261123](20261123-long-run-names.md) Long Run display names

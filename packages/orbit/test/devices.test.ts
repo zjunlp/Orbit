@@ -363,3 +363,44 @@ it("rejects absent devices at submission, but queues a run behind an exclusive l
   });
   expect(store.activeLeases()).toHaveLength(1);
 });
+
+it.each([1, 0])(
+  "shows a shared device with %s present nodes independently of active holders",
+  (count) => {
+    const output = formatLedger({
+      resources: node([
+        {
+          class: "kvm",
+          count,
+          shared: true,
+          paths: count ? ["/dev/kvm"] : [],
+          ...(count ? {} : { detail: "EACCES" }),
+        },
+      ]),
+      leases: [held([{ class: "kvm", count: 1, paths: ["/dev/kvm"] }])],
+      queued: [],
+      nodes: [],
+    });
+    expect(output).toContain(
+      `device  kvm  ${count} present (shared${count ? "" : "; unavailable"})`,
+    );
+    expect(output).toMatch(/run owner\s+role main\s+1 requested/);
+    expect(output).not.toContain("0/1 free");
+    if (!count) expect(output).toContain("EACCES");
+  },
+);
+
+it("retains unknown device counts when known physical paths overlap", () => {
+  const resources = node([
+    { class: "serial", count: 3, paths: ["/dev/ttyUSB0", "/dev/ttyUSB1", "/dev/ttyUSB2"] },
+  ]);
+  const known = held([{ class: "serial", count: 1, paths: ["/dev/ttyUSB0"] }]);
+  const partlyUnknown = held([{ class: "serial", count: 2, paths: ["/dev/ttyUSB0"] }]);
+  const request = roleRequests(spec({ devices: [{ class: "serial", count: 1 }] }));
+  expect(
+    allocateRoles(request, resources, [
+      known,
+      { ...partlyUnknown, id: "lease-other", runId: "other" },
+    ]),
+  ).toMatchObject({ ok: false });
+});

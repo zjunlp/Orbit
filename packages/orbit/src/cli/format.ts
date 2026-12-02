@@ -3,8 +3,10 @@ import {
   type FolderStat,
   type GpuProcess,
   inFolder,
+  isTerminal,
   type Lease,
   type Ledger,
+  type Metrics,
   type NodeResources,
   type Run,
   type RunTokens,
@@ -64,7 +66,7 @@ export function formatRuns(runs: Run[]): string {
   return table(rows);
 }
 
-export function formatRun(r: Run, summary?: Record<string, number>): string {
+export function formatRun(r: Run, summary?: Record<string, number>, metrics?: Metrics): string {
   const lines = [
     `${r.id}  ${r.state}${r.reason ? ` (${r.reason})` : ""}`,
     `  name     ${r.spec.name ?? `${runDisplayName(r.spec)} (from the command)`}   group ${r.spec.group ?? "-"}   folder ${r.folder || "-"}`,
@@ -85,6 +87,21 @@ export function formatRun(r: Run, summary?: Record<string, number>): string {
   if (r.lease)
     lines.push(
       `  lease    ${r.lease.state} ${r.lease.gpuIds.join(", ") || "no GPUs"}${r.spec.services.length ? `, ${r.lease.cpus} CPU, ${r.lease.memGB} GB with services` : ""}`,
+    );
+  if (r.remote && isTerminal(r.state) && r.cleanup !== "done")
+    lines.push(
+      `  warning  cleanup unconfirmed on ${r.node}; resources may still be in use. Reconnect the original worker to confirm cleanup.`,
+    );
+  if (
+    r.stopRequested === "cancel" &&
+    (r.state === "lost" ? r.cleanup !== "done" : !isTerminal(r.state))
+  )
+    lines.push(`  stopping cancellation requested${r.remote ? `; waiting for ${r.node}` : ""}`);
+  if (r.remote && isTerminal(r.state) && r.recordSync !== "complete")
+    lines.push(
+      r.recordSync === "pending"
+        ? `  records  records are still syncing from ${r.node}; logs and metrics may be incomplete. Keep the original worker connected.`
+        : `  records  sync status is unknown; logs and metrics may be incomplete.`,
     );
   if (r.usage) lines.push(`  usage    ${formatUsage(r)}`);
   lines.push(`  tokens   ${formatTokens(r.tokens)}`);
@@ -123,8 +140,51 @@ export function formatRun(r: Run, summary?: Record<string, number>): string {
         .join("  ")}`,
     );
   }
+  if (metrics) {
+    if (metrics.invalidLines)
+      lines.push(
+        `  warning  metrics: skipped ${metrics.invalidLines} invalid line(s)${metrics.oversizedLines ? ` (${metrics.oversizedLines} exceed 1 MiB)` : ""}`,
+      );
+    for (const sample of metrics.invalidSamples ?? [])
+      lines.push(`           line ${sample.line}: ${metricReadReasons[sample.reason]}`);
+    if (metrics.omittedValues)
+      lines.push(
+        `  warning  metrics: omitted ${metrics.omittedValues} numeric value(s); non-finite values or unsupported keys/series limits`,
+      );
+    if (metrics.pendingLine)
+      lines.push(
+        "  metrics  waiting for the last line to finish; append a newline to $ORBIT_METRICS",
+      );
+    for (const s of metricsReadInfo(metrics).sampledSeries)
+      lines.push(
+        `  sampled  ${s.key}: ${s.shown}/${s.total} points; min ${fmtNum(s.min ?? NaN)}, max ${fmtNum(s.max ?? NaN)}; latest value retained`,
+      );
+  }
   if (r.note) lines.push(`  note     ${r.note.split("\n").join("\n           ")}`);
   return lines.join("\n");
+}
+
+const metricReadReasons = {
+  json: "invalid JSON",
+  object: "expected a JSON object",
+  step: "step must be finite",
+  size: "line exceeds 1 MiB",
+};
+
+export function metricsReadInfo(metrics: Metrics) {
+  const { series, summary: _summary, ...diagnostics } = metrics;
+  return {
+    ...diagnostics,
+    sampledSeries: series
+      .filter((s) => s.totalPoints !== undefined)
+      .map((s) => ({
+        key: s.key,
+        shown: s.points.length,
+        total: s.totalPoints,
+        min: s.min,
+        max: s.max,
+      })),
+  };
 }
 
 export function fmtNum(v: number): string {
@@ -137,22 +197,41 @@ export function fmtNum(v: number): string {
 function processLine(p: GpuProcess, now: number): string {
   const started = p.startedAt ? Date.parse(p.startedAt) : null;
   const age = started !== null && Number.isFinite(started) ? duration(now - started) : "unknown";
-  const where = p.runId ? `run ${p.runId}` : (p.container ?? "no container");
+  const where = p.runId
+    ? `run ${p.runId}${p.container ? ` (${p.container})` : ""}`
+    : (p.container ?? "no container");
   return `      pid ${p.pid}  ${p.memMiB} MiB  ${p.user ?? "unknown"}  ${p.command ?? "unknown"}  ${where}  ${age}`;
 }
 
 function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
-  const owner = new Map(leases.flatMap((x) => x.gpuIds.map((g) => [g, x.runId] as const)));
+  const owners = (uuid: string) =>
+    leases.filter((lease) => lease.state === "active" && lease.gpuIds.includes(uuid));
   const lines = [head];
   if (r.gpuError) lines.push(`gpus: unavailable (${r.gpuError})`);
   const now = Date.now();
   for (const g of r.gpus) {
-    const run = owner.get(g.uuid);
-    const state = run ? `run ${run}` : g.available ? "free" : "busy (external)";
+    const held = owners(g.uuid);
+    const state = held.length
+      ? `${held.length === 1 ? "run" : "runs"} ${held.map((lease) => lease.runId).join(", ")}`
+      : g.memoryReliable === false
+        ? "memory measurement unavailable"
+        : g.available
+          ? "free"
+          : "busy (external or unattributed)";
     const util = g.utilPct === null ? "-" : `${g.utilPct}%`;
     lines.push(
-      `  gpu${g.index} ${g.name}  ${g.memUsedMiB}/${g.memTotalMiB} MiB  util ${util.padStart(4)}  ${state}`,
+      `  gpu${g.index} ${g.name}  ${g.memoryReliable === false ? "unknown" : g.memUsedMiB}/${g.memTotalMiB} MiB  util ${util.padStart(4)}  ${state}`,
     );
+    if (g.scheduling) {
+      const capacity = g.scheduling;
+      lines.push(
+        `      shared memory: ${(Math.floor(capacity.freeMiB / 102.4) / 10).toFixed(1)} GiB schedulable; ${(capacity.reservedMiB / 1024).toFixed(1)} GiB reserved; ${(capacity.headroomMiB / 1024).toFixed(1)} GiB headroom${!g.memoryReliable ? "; measurement unavailable" : ""}`,
+      );
+      for (const item of capacity.shared)
+        lines.push(
+          `      run ${item.runId} role ${item.role}: ${(item.reservedMiB / 1024).toFixed(1)} GiB reserved, ${(item.usedMiB / 1024).toFixed(1)} GiB attributed use`,
+        );
+    }
     for (const p of g.processes) lines.push(processLine(p, now));
   }
   for (const d of r.devices ?? []) {
@@ -167,12 +246,13 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
       );
     const used = held.reduce((n, x) => n + x.count, 0);
     const free = d.exclusive && used ? 0 : Math.max(0, d.count - used);
-    lines.push(
-      `device  ${d.class}  ${free}/${d.count} free${d.exclusive ? " (exclusive)" : ""}${d.detail ? `  ${d.detail}` : ""}`,
-    );
+    const availability = d.shared
+      ? `${d.count} present (shared${d.count ? "" : "; unavailable"})`
+      : `${free}/${d.count} free${d.exclusive ? " (exclusive)" : ""}`;
+    lines.push(`device  ${d.class}  ${availability}${d.detail ? `  ${d.detail}` : ""}`);
     for (const x of held)
       lines.push(
-        `      run ${x.runId}  role ${x.role}  ${x.count} leased${x.paths.length ? `  ${x.paths.join(", ")}` : ""}`,
+        `      run ${x.runId}  role ${x.role}  ${x.count} ${d.shared ? "requested" : "leased"}${x.paths.length ? `  ${x.paths.join(", ")}` : ""}`,
       );
   }
   const leasedCpu = leases.reduce((n, x) => n + x.cpus, 0);
@@ -180,10 +260,26 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
   lines.push(
     `cpu     ${r.cpu.count} cores, ${leasedCpu} leased, ${r.cpu.busy} in use, load ${r.cpu.load1}`,
   );
+  const cpu = r.cpu.scheduling;
+  lines.push(
+    cpu
+      ? `        ${(Math.floor(cpu.freeCpus * 100) / 100).toFixed(2)} CPUs schedulable; ${cpu.creditedCpus.toFixed(2)} measured within active budgets; ${cpu.outsideCpus.toFixed(2)} outside or unattributed; readings for ${cpu.measuredRuns}/${cpu.totalRuns} active runs`
+      : "        CPU scheduling capacity not reported by this node",
+  );
   lines.push(
     `memory  ${r.memory.totalGB} GB, ${leasedMem} leased, ${r.memory.availableGB} available`,
   );
+  const memory = r.memory.scheduling;
+  if (memory)
+    lines.push(
+      `        ${(Math.floor(memory.freeGB * 100) / 100).toFixed(2)} GB schedulable; ${memory.pendingGB.toFixed(2)} GB reserved ahead; container readings for ${memory.measuredRuns}/${memory.totalRuns} active runs`,
+    );
   lines.push(`disk    ${r.disk.freeGB}/${r.disk.totalGB} GB free (${r.disk.path})`);
+  lines.push(
+    r.admission
+      ? `startup ${r.admission.starting}/${r.admission.maxStarting} preparing; ${r.admission.reason ?? "startup slots available"}`
+      : "startup capacity not reported by this node",
+  );
   return lines;
 }
 
@@ -256,7 +352,8 @@ export function formatUsage(r: Run): string {
     `memory ${u.peakMemGB}/${res.memGB} GB peak`,
     `CPU ${u.peakCpus} peak ${u.meanCpus} mean/${res.cpus}`,
   ];
-  if (u.peakGpuMemGB !== null) parts.push(`GPU memory ${u.peakGpuMemGB} GB peak`);
+  if (u.peakGpuMemGB !== null) parts.push(`GPU memory ${u.peakGpuMemGB} GiB total peak`);
+  if (u.peakGpuMemPerCardGB != null) parts.push(`${u.peakGpuMemPerCardGB} GiB busiest-card peak`);
   if (u.oomKilled) parts.push("OUT OF MEMORY");
   else if (u.oomKills) parts.push(`${u.oomKills} killed for memory`);
   return parts.join(", ");

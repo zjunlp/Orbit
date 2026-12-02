@@ -27,6 +27,7 @@ import {
 } from "../contracts/index.ts";
 import { agentCommand } from "../harness/index.ts";
 import { agentToolsBundle } from "../harness/mcp.ts";
+import { inspectBundle } from "../lib/bundle.ts";
 
 export class AdapterError extends Error {}
 
@@ -197,6 +198,7 @@ export function toRunSpec(
   phase: "solve" | "verify",
   agentDef: () => AgentDefinition,
   staging?: string,
+  expectedBundleDigest?: string | null,
 ): RunSpecInput {
   const checked = AdapterRunSpec.safeParse(s);
   if (!checked.success) throw new AdapterError(`invalid ${phase} run: ${describe(checked.error)}`);
@@ -228,7 +230,18 @@ export function toRunSpec(
   if (phase === "solve" && isCliMethod(method)) {
     // Offline adapters can provide a separate model transport; otherwise CLI agents use the network.
     spec.auth = method.auth;
-    spec.agentBundle = agentToolsBundle(agentDef(), method.bundle, agentTask?.tools, staging);
+    spec.agentBundle = agentToolsBundle(
+      agentDef(),
+      method.bundle,
+      agentTask?.tools,
+      staging,
+      expectedBundleDigest ?? undefined,
+    );
+    if (spec.agentBundle && expectedBundleDigest)
+      spec.agentBundleDigest =
+        spec.agentBundle === method.bundle
+          ? expectedBundleDigest
+          : inspectBundle(spec.agentBundle).digest;
     spec.network = (s.network as boolean | undefined) ?? true;
   }
   if (agentTask && spec.root && spec.backend !== "process") {

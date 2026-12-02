@@ -754,6 +754,9 @@ it.each([false, true, "batch-separate", "batch-shared"])(
       .poll(() => store.trials(job.id).filter((t) => t.state === "solving").length)
       .toBe(2);
     expect(job.spec.tasks).toEqual(["synthetic:task"]);
+    const submitted = submit.mock.calls[0]?.[0];
+    if (submitted && "requestId" in submitted) throw new Error("Internal trial unexpectedly keyed");
+
     if (batch) {
       const trials = store.trials(job.id);
       expect(solve).toHaveBeenCalledTimes(1);
@@ -763,7 +766,7 @@ it.each([false, true, "batch-separate", "batch-shared"])(
       expect(solve.mock.calls[0]?.[1]?.plan.members.map((member) => member.sampleRef)).toEqual(
         plan().items.map((sample) => sample.sampleId),
       );
-      expect(submit.mock.calls[0]?.[0].params?.batchDigest).toBe(trials[0]?.batch?.plan.digest);
+      expect(submitted?.params?.batchDigest).toBe(trials[0]?.batch?.plan.digest);
     }
     const changedRuntime = structuredClone(job);
     const frozenPolicy = changedRuntime.spec.methods[0]?.policySnapshot;
@@ -776,17 +779,17 @@ it.each([false, true, "batch-separate", "batch-shared"])(
     expect(planDigest(changedBinding)).not.toBe(planDigest(job));
     expect(store.trials(job.id).every((t) => !Object.hasOwn(t, "seed"))).toBe(true);
     expect(solve.mock.calls[0]?.[0].binding).toEqual(job.resolvedBindings?.p);
-    expect(submit.mock.calls[0]?.[0].services?.[0]).toMatchObject({
+    expect(submitted?.services?.[0]).toMatchObject({
       name: "policy",
       ...(shared ? { gpusOf: "main" } : { role: "policy" }),
       gpus: 0,
     });
-    if (shared) expect(submit.mock.calls[0]?.[0].services?.[0]?.role).toBeUndefined();
+    if (shared) expect(submitted?.services?.[0]?.role).toBeUndefined();
     if (shared) {
       const spec = RunSpec.parse(submit.mock.calls[0]?.[0]);
       expect(roleRequests(spec)[0]).toMatchObject({ gpus: 1, gpuMemGB: 28 });
     }
-    expect(submit.mock.calls[0]?.[0].tags?.execution_trial).toBe(store.trials(job.id)[0]?.id);
+    expect(submitted?.tags?.execution_trial).toBe(store.trials(job.id)[0]?.id);
     bench.policies.remove("synthetic-policy");
     expect(store.getJob(job.id)?.spec.methods[0]?.policySnapshot?.checkpointDigest).toBe(
       policy().checkpointDigest,
@@ -812,9 +815,11 @@ it.each([false, true, "batch-separate", "batch-shared"])(
     await expect
       .poll(() => store.trials(job.id).filter((t) => t.state === "verifying").length)
       .toBe(2);
-    expect(submit.mock.calls.slice(batch ? 1 : 2).every(([spec]) => !spec.services?.length)).toBe(
-      true,
-    );
+    expect(
+      submit.mock.calls
+        .slice(batch ? 1 : 2)
+        .every(([spec]) => !("requestId" in spec) && !spec.services?.length),
+    ).toBe(true);
     for (const trial of store.trials(job.id)) finish(trial.verifyRunId);
     await expect.poll(() => store.getJob(job.id)?.state).toBe("done");
     const before = store.trials(job.id);

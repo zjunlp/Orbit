@@ -26,6 +26,30 @@ let retry: ReturnType<typeof setTimeout> | undefined;
 let during: Map<string, Run | null> | null = null;
 let loading: Promise<void> | null = null;
 let reloadAgain = false;
+const pendingReads = new Set<{ id: string; changed: boolean }>();
+
+function invalidateReads(id: string) {
+  for (const read of pendingReads) if (read.id === id) read.changed = true;
+}
+
+/** Load into the existing store only if no update or deletion superseded this request. */
+export async function loadRun(id: string, signal?: AbortSignal): Promise<Run | undefined> {
+  signal?.throwIfAborted();
+  const read = { id, changed: false };
+  pendingReads.add(read);
+  try {
+    const run = await api.run(id, signal);
+    signal?.throwIfAborted();
+    if (!read.changed) upsertRun(run);
+    return state.runs.get(id);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (read.changed) return state.runs.get(id);
+    throw error;
+  } finally {
+    pendingReads.delete(read);
+  }
+}
 
 function load(): Promise<void> {
   if (loading) {
@@ -50,6 +74,9 @@ async function loadAll() {
     for (const [id, r] of during) {
       if (r) runs.set(id, r);
       else runs.delete(id);
+    }
+    for (const read of pendingReads) {
+      if (state.runs.get(read.id) !== runs.get(read.id)) read.changed = true;
     }
     emit({ runs, loaded: true, error: null });
   } catch (e) {
@@ -95,6 +122,11 @@ function connect() {
   });
 }
 
+/** Retry the same synchronized list load without creating a second Run cache. */
+export function reloadRuns(): Promise<void> {
+  return load();
+}
+
 export function startRunsStore() {
   if (started) return;
   started = true;
@@ -105,13 +137,17 @@ export function startRunsStore() {
 export function removeRuns(ids: string[]) {
   const runs = new Map(state.runs);
   for (const id of ids) {
+    invalidateReads(id);
     runs.delete(id);
     during?.set(id, null);
   }
   emit({ runs });
 }
 
-export function upsertRun(run: Run) {
+/** An optional expected snapshot keeps a late mutation response from replacing newer live state. */
+export function upsertRun(run: Run, expected?: Run) {
+  if (expected && state.runs.get(run.id) !== expected) return;
+  invalidateReads(run.id);
   during?.set(run.id, run);
   const runs = new Map(state.runs);
   runs.set(run.id, run);

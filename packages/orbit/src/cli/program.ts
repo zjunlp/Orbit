@@ -5,6 +5,7 @@ import {
   expandGrid,
   preflight,
   type RunOpts,
+  runRequestId,
   smokeRun,
   substitute,
   waitAll,
@@ -16,7 +17,7 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Command, Option } from "commander";
-import { type OrbitClient, tryConnect } from "../client/index.ts";
+import { ApiError, type OrbitClient, tryConnect } from "../client/index.ts";
 import {
   ensureHome,
   type OrbitPaths,
@@ -24,7 +25,7 @@ import {
   readConfig,
   writeConfig,
 } from "../config/paths.ts";
-import { isTerminal, type Run, type RunSpecInput } from "../contracts/index.ts";
+import { type Run, type RunSpecInput, RunSubmissionRequestId } from "../contracts/index.ts";
 import { acquireProcessLock, ProcessLockError } from "../lib/lock.ts";
 import { VERSION } from "../lib/version.ts";
 import { registerAgent } from "./agent.ts";
@@ -40,9 +41,14 @@ import {
   formatLedger,
   formatRun,
   formatRuns,
+  metricsReadInfo,
 } from "./format.ts";
+import { registerHarnessgrad } from "./harnessgrad.ts";
+import { registerHarnessgradResult } from "./harnessgrad-result.ts";
 import { registerPlugin } from "./plugin.ts";
+import { registerSubmission } from "./submission.ts";
 import { registerTrajectory } from "./trajectory.ts";
+import { registerWarm } from "./warm.ts";
 
 export interface ProgramDeps {
   /** Run the daemon in the foreground; provided by the composition root (src/bin.ts). */
@@ -107,6 +113,9 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .enablePositionalOptions();
   const client = () => connect(paths);
   registerTrajectory(program, client);
+  registerSubmission(program, client);
+  registerHarnessgrad(program, client);
+  registerHarnessgradResult(program, client);
   const print = (json: boolean | undefined, value: unknown, text: () => string) =>
     console.log(json ? JSON.stringify(value, null, 2) : text());
 
@@ -131,19 +140,36 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
       .description("run a command in a container: orbit run [options] -- <command...>")
       .argument("<command...>")
       .passThroughOptions(),
-  ).action(async (command: string[], o: RunOpts) => {
-    const c = await client();
-    const spec = await buildSpec(o, command);
-    if (!(await preflight(c, spec, o))) return;
-    if (o.smoke) {
-      const parentId = await smokeRun(c, spec, o);
-      if (!parentId) return;
-      spec.parentId = parentId;
-    }
-    const run = await c.submit(spec, o.folder);
-    if (o.wait) return waitAll(c, [run.id], Boolean(o.json), true);
-    print(o.json, run, () => `${run.id}  ${run.state}${run.reason ? ` (${run.reason})` : ""}`);
-  });
+  )
+    .option("--request-id <uuid>", "recover this exact Run submission across retries")
+    .action(async (command: string[], o: RunOpts) => {
+      const requestId = runRequestId(o);
+      const c = await client();
+      const spec = await buildSpec(o, command);
+      if (!requestId && !(await preflight(c, spec, o))) return;
+      if (o.smoke) {
+        const parentId = await smokeRun(c, spec, o);
+        if (!parentId) return;
+        spec.parentId = parentId;
+      }
+      const run = await c.submit(requestId ? { requestId, spec } : spec, o.folder);
+      if (o.wait) return waitAll(c, [run.id], Boolean(o.json), true);
+      print(o.json, run, () => `${run.id}  ${run.state}${run.reason ? ` (${run.reason})` : ""}`);
+    });
+
+  program
+    .command("submission <requestId>")
+    .description("look up one retained Run by its submission request ID without creating work")
+    .option("--json", "print JSON")
+    .action(async (value: string, o: { json?: boolean }) => {
+      const requestId = RunSubmissionRequestId.parse(value);
+      const result = await (await client()).runSubmission(requestId);
+      print(o.json, result, () =>
+        result.run
+          ? `${result.run.id}  ${result.run.state}\nRequest: ${requestId}`
+          : "No retained Run found; submission may still be in flight or its Run may have been deleted.",
+      );
+    });
 
   addRunOptions(
     program
@@ -215,6 +241,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .command("ps")
     .description("list runs (active by default)")
     .option("-a, --all", "include finished runs")
+    .option("--warm", "only reusable development environments")
     .option("-g, --group <group>", "only this group")
     .option("-f, --folder <path>", "only this folder and its subfolders")
     .option("-l, --limit <n>", "max runs", num, 50)
@@ -222,6 +249,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .action(
       async (o: {
         all?: boolean;
+        warm?: boolean;
         group?: string;
         folder?: string;
         limit: number;
@@ -231,6 +259,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
           o.all || o.group || o.folder ? undefined : (["queued", "starting", "running"] as const);
         const runs = await (await client()).list({
           states: states ? [...states] : undefined,
+          warm: o.warm,
           group: o.group,
           folder: o.folder,
           limit: o.limit,
@@ -315,34 +344,50 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .action(async (id: string, o: { json?: boolean }) => {
       const c = await client();
       const [run, metrics] = await Promise.all([c.get(id), c.metrics(id)]);
-      print(o.json, { run, metrics: metrics.summary }, () => formatRun(run, metrics.summary));
+      print(o.json, { run, metrics: metrics.summary, metricsRead: metricsReadInfo(metrics) }, () =>
+        formatRun(run, metrics.summary, metrics),
+      );
     });
 
   program
     .command("logs")
     .description("print run logs")
     .argument("<id>")
-    .option("-f, --follow", "keep printing until the run ends")
+    .option("-f, --follow", "keep printing until logs are fully collected")
     .option("--tail <bytes>", "start this many bytes before the end", num)
     .action(async (id: string, o: { follow?: boolean; tail?: number }) => {
       if (o.tail !== undefined && (!Number.isSafeInteger(o.tail) || o.tail <= 0))
         throw new Error("--tail must be a positive integer");
       const c = await client();
       let offset = o.tail ? -o.tail : 0;
+      let revision: string | undefined;
       for (;;) {
-        const chunk = await c.logs(id, offset);
+        let chunk: Awaited<ReturnType<OrbitClient["logs"]>>;
+        try {
+          chunk = await c.logs(id, offset, undefined, revision);
+        } catch (error) {
+          if (!o.follow || !(error instanceof ApiError) || error.status !== 409) throw error;
+          await new Promise((r) => setTimeout(r, 1000));
+          continue;
+        }
+        const replaced =
+          chunk.reset ||
+          offset > chunk.size ||
+          (revision !== undefined && chunk.revision !== undefined && revision !== chunk.revision);
+        revision = chunk.revision;
+        if (replaced) {
+          process.stderr.write(
+            "[orbit] Log was replaced or shortened; replaying the current log.\n",
+          );
+          if (!chunk.reset) {
+            offset = 0;
+            continue;
+          }
+        }
         if (chunk.text) process.stdout.write(chunk.text);
         offset = chunk.next;
         if (chunk.next > chunk.offset && chunk.next < chunk.size) continue;
         if (!o.follow || chunk.eof) break;
-        const run = await c.get(id);
-        if (isTerminal(run.state) && run.cleanup !== "pending") {
-          const last = await c.logs(id, offset);
-          process.stdout.write(last.text);
-          if (last.next >= last.size) break;
-          offset = last.next;
-          continue;
-        }
         await new Promise((r) => setTimeout(r, 1000));
       }
     });
@@ -467,6 +512,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
       if (r.failed.length || r.skipped) process.exitCode = 1;
     });
 
+  registerWarm(program, client, print);
   registerAgent(program, client, print);
   registerAuth(program, client, print);
   registerNotify(program, client, print);

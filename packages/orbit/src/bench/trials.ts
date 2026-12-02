@@ -428,6 +428,7 @@ export class TrialMachine {
         "solve",
         () => this.deps.agentDef(trial.method),
         trial.staging,
+        job.revisions[trial.method.name]?.basis.bundleDigest,
       ),
       batch && job.resources?.[t.task]?.timeoutMin
         ? {

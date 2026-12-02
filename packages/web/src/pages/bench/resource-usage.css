@@ -1,0 +1,91 @@
+.resource-usage > summary {
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+.resource-usage > .card-b {
+  gap: 14px;
+}
+.resource-usage-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.resource-usage-toolbar p {
+  flex: 1 1 320px;
+  margin: 0;
+  max-width: 75ch;
+}
+.resource-usage-toolbar .row {
+  flex-wrap: wrap;
+}
+.resource-usage-search {
+  display: grid;
+  gap: 6px;
+  max-width: 360px;
+}
+.resource-usage-task {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  min-width: 0;
+}
+.resource-usage-task-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.resource-usage-task h3 {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.resource-usage-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px 20px;
+  margin: 16px 0;
+}
+.resource-usage-values dt {
+  color: var(--text-2);
+  font-size: 11px;
+}
+.resource-usage-values dd {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.resource-usage-advice {
+  border-left: 3px solid var(--accent);
+  padding: 6px 12px;
+}
+.resource-usage-advice ul,
+.resource-usage-notes {
+  padding-left: 18px;
+  margin: 6px 0;
+}
+.resource-usage-notes {
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .resource-usage-task {
+    padding: 12px;
+  }
+  .resource-usage-values {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .resource-usage-values > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .resource-usage-values dd {
+    text-align: right;
+  }
+}

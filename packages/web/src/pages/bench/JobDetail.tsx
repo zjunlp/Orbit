@@ -14,6 +14,7 @@ import { JobState, jobLabel } from "./common.tsx";
 import { TrialBrowser } from "./TrialBrowser.tsx";
 import "./workflow.css";
 import { MethodCard } from "./MethodCard.tsx";
+import { ResourceUsage } from "./ResourceUsage.tsx";
 export function BenchJobDetail({ id }: { id: string }) {
   const [deleting, setDeleting] = useState(false);
   const [merging, setMerging] = useState(false);
@@ -212,6 +213,8 @@ export function BenchJobDetail({ id }: { id: string }) {
           </div>
 
           {job.state !== "running" && <Reports id={job.id} version={trials.length - active} />}
+
+          <ResourceUsage key={job.id} id={job.id} finished={trials.length - active} />
 
           <TrialBrowser
             job={job}

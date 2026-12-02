@@ -16,12 +16,14 @@ import type { AgentDefinition, Run } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
 import { agentHomeDir, containerPath, type Prepared, prepareAgent } from "../harness/index.ts";
 import { installAgentTools } from "../harness/mcp.ts";
+import { copyInspectedBundle } from "../lib/bundle.ts";
 import { nowIso } from "../lib/ids.ts";
 import { copyTreeInto, readRegular, realDirs } from "../lib/safe-fs.ts";
 import type { RunContext } from "./context.ts";
 import { type Control, containerName, GENERIC_DIRS, usesRunNetworks } from "./execution.ts";
 import { keepsContainer, runCommand, stopMain, WatchStopped, writePhaseScript } from "./phases.ts";
 import { volumeName } from "./services.ts";
+import { prepareWarm } from "./warm.ts";
 
 type Context = Pick<
   RunContext,
@@ -90,6 +92,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
         .filter((n) => run.spec.runNetworks.includes(n.short))
         .map((n) => ({ name: n.name, aliases: ["main"] }));
     }
+    if (run.spec.warm) prepareWarm(ctx, id, spec);
     const secretEnv = ctx.passEnv(run);
     if (run.spec.auth) {
       const h = await ctx.prepareAuth(run, dirs);
@@ -114,6 +117,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
       writeFileSync(envFile, docker.envFileText(secretEnv), { mode: 0o600 });
       spec.envFile = envFile;
     }
+    const containerStart = performance.now();
     const containerId = await docker
       .startContainer(spec)
       .finally(() => rmSync(envFile, { force: true }));
@@ -121,6 +125,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     run.image = image;
     run.imageId = imageId;
     run.containerId = containerId;
+    if (run.warm) run.warm.startupMs = Math.max(0, performance.now() - containerStart);
     run.state = "running";
     run.startedAt = nowIso();
     ctx.save(run, "started", `container ${containerId.slice(0, 12)}`);
@@ -205,7 +210,7 @@ export async function prepareAuth(ctx: Context, run: Run, dirs: RunDirs): Promis
   if (!def) throw new Error(`unknown Agent: ${entry.profile.harness}`);
   const h = await prepareAgent(def, entry, dirs.agent, { hostCli: (d) => agents.host(d) });
   if (run.spec.agentBundle) {
-    installBundle(run.spec.agentBundle, dirs.agent, def);
+    installBundle(run.spec.agentBundle, dirs.agent, def, run.spec.agentBundleDigest);
     ctx.store.addEvent(run.id, "bundle", `method bundle ${run.spec.agentBundle}`);
   }
   ctx.store.addEvent(
@@ -321,6 +326,9 @@ export function containerSpec(
     ORBIT_RUN_ID: run.id,
     ORBIT_OUTPUT: "/orbit/output",
     ORBIT_METRICS: "/orbit/metrics.jsonl",
+    ORBIT_RUN_CPUS: String(s.resources.cpus),
+    ORBIT_RUN_MEM_GB: String(s.resources.memGB),
+    ORBIT_RUN_GPUS: String(mainGpus(run).length),
     PYTHONUNBUFFERED: "1",
   };
   let user: string | null = null;
@@ -355,11 +363,17 @@ export function containerSpec(
  * Copy a method bundle into the Agent home. AGENTS.md and CLAUDE.md stand in for each other, so one
  * bundle serves every Agent; each home gets both names.
  */
-export function installBundle(bundle: string, agentDir: string, def: AgentDefinition) {
+export function installBundle(
+  bundle: string,
+  agentDir: string,
+  def: AgentDefinition,
+  expectedDigest?: string,
+) {
   const home = agentHomeDir(def, agentDir);
   mkdirSync(agentDir, { recursive: true });
   realDirs(agentDir, home);
-  copyTreeInto(realpathSync(bundle), home);
+  if (expectedDigest) copyInspectedBundle(bundle, home, expectedDigest);
+  else copyTreeInto(realpathSync(bundle), home);
   installAgentTools(def, home);
   const names = ["AGENTS.md", "CLAUDE.md"];
   for (const [from, to] of [

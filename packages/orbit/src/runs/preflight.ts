@@ -9,10 +9,21 @@ import {
 } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
 
-import { allocateRoles, gpuCapabilityWarnings, infeasible } from "../resources/allocate.ts";
+import {
+  allocateRoles,
+  gpuCapabilityWarnings,
+  hostProtection,
+  infeasible,
+} from "../resources/allocate.ts";
 import { diskCheck, lowFreeGB } from "../resources/disk.ts";
 import type { RunContext } from "./context.ts";
-import { joinReasons, nodeLeases, type RemoteNode, remoteBlocker } from "./placement.ts";
+import {
+  joinReasons,
+  nodeLeases,
+  type RemoteNode,
+  remoteBlocker,
+  remoteStartBlocker,
+} from "./placement.ts";
 
 type Context = Pick<
   RunContext,
@@ -141,6 +152,10 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
   });
   if (local && candidates.length === 0) add("placement", false, joinReasons(reasons));
   else if (full) checks.push(await ctx.startCheck(spec, local === null, candidates));
+  if (full && spec.backend === "docker" && local === null) {
+    const { permissions } = await docker.dockerHostInfo();
+    checks.push({ ...permissions, name: `docker permissions (${ctx.node})` });
+  }
   return checks;
 }
 
@@ -154,24 +169,25 @@ export async function startCheck(
   const ahead = ctx.store.queuedRuns().length;
   const queue = ahead ? `; ${ahead} run(s) already queued may go first` : "";
   if (here) {
-    const a = allocateRoles(
-      roleRequests(spec),
-      await ctx.resources(true),
-      ctx.store.activeLeases(),
-    );
+    const resources = await ctx.resources(true);
+    const blocked = hostProtection(resources);
+    const a = blocked
+      ? { ok: false as const, reason: blocked }
+      : allocateRoles(roleRequests(spec), resources, ctx.store.activeLeases());
     if (a.ok)
       return {
         name: "placement",
         ok: true,
-        warn: false,
-        detail: `starts now on ${ctx.node}${a.gpuIds.length ? ` with ${a.gpuIds.length} GPU(s)` : ""}${queue}`,
+        warn: ahead > 0,
+        detail: `resources fit on ${ctx.node}${a.gpuIds.length ? ` with ${a.gpuIds.length} GPU(s)` : ""}; checked again at start${queue}`,
       };
     waits.push([ctx.node, a.reason]);
   }
   const mirrors = candidates.length ? ctx.mirrors() : [];
   for (const n of candidates) {
-    if (!n.online) {
-      waits.push([n.name, "offline"]);
+    const blocked = remoteStartBlocker(n, mirrors);
+    if (blocked) {
+      waits.push([n.name, blocked]);
       continue;
     }
     const r = n.resources as NodeResources;
@@ -184,8 +200,8 @@ export async function startCheck(
     return {
       name: "placement",
       ok: true,
-      warn: low,
-      detail: `starts now on ${n.name}${low ? ` (its data disk has ${Math.round(r.disk.freeGB)} GB free)` : ""}${queue}`,
+      warn: low || ahead > 0 || !r.admission,
+      detail: `resources fit on ${n.name}${low ? ` (its data disk has ${Math.round(r.disk.freeGB)} GB free)` : ""}; ${r.admission ? "checked again at start" : "worker startup limit not reported; checked by worker at start"}${queue}`,
     };
   }
   return { name: "placement", ok: true, warn: true, detail: `queues: ${joinReasons(waits)}` };

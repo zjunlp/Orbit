@@ -15,18 +15,35 @@ export const GpuProcess = z.object({
 });
 export type GpuProcess = z.infer<typeof GpuProcess>;
 
+export const GpuMemoryCapacity = z.object({
+  headroomMiB: z.number(),
+  observedMiB: z.number(),
+  externalMiB: z.number(),
+  reservedMiB: z.number(),
+  freeMiB: z.number(),
+  exclusive: z.array(z.string()),
+  shared: z.array(
+    z.object({ runId: z.string(), role: z.string(), reservedMiB: z.number(), usedMiB: z.number() }),
+  ),
+});
+export type GpuMemoryCapacity = z.infer<typeof GpuMemoryCapacity>;
+
 export const Gpu = z.object({
   index: z.number().int(),
   uuid: z.string(),
   name: z.string(),
   memTotalMiB: z.number(),
   memUsedMiB: z.number(),
+  /** False when the driver could not report a usable memory measurement. */
+  memoryReliable: z.boolean().optional(),
   utilPct: z.number().nullable(),
-  /** Memory used on the GPU by any process; the allocator treats leased GPUs separately. */
+  /** Whole-card or process-reported occupancy, including unattributed use; leases are accounted separately. */
   externalMemMiB: z.number(),
   available: z.boolean(),
   /** Compute processes on this GPU, largest first (empty when the driver does not list them). */
   processes: z.array(GpuProcess).default([]),
+  /** Read-only projection of current leases and this measurement. */
+  scheduling: GpuMemoryCapacity.optional(),
 });
 export type Gpu = z.infer<typeof Gpu>;
 
@@ -74,6 +91,16 @@ export type DeviceAllocation = z.infer<typeof DeviceAllocation>;
 export const NodeResources = z.object({
   node: z.string(),
   probedAt: z.string(),
+  /** Node understands per-card memory reservations; absent on older workers. */
+  gpuSharingVersion: z.literal(1).optional(),
+  /** Current local startup protection; absent in older worker reports. */
+  admission: z
+    .object({
+      starting: z.number().int().nonnegative(),
+      maxStarting: z.number().int().positive(),
+      reason: z.string().nullable(),
+    })
+    .optional(),
   gpus: z.array(Gpu),
   gpuError: z.string().nullable(),
   devices: z.array(NodeDevice).default([]),
@@ -82,10 +109,35 @@ export const NodeResources = z.object({
     load1: z.number(),
     /** CPUs in use by all processes (Orbit's and others'), measured from /proc/stat and smoothed. */
     busy: z.number(),
+    /** Recent CPU rates from known Run cgroups/processes; missing readings remain unknown. */
+    usedByRunCpus: z.record(z.string(), z.number().nonnegative()).optional(),
+    /** Current lease budgets and measured attribution; absent in old worker reports. */
+    scheduling: z
+      .object({
+        freeCpus: z.number().nonnegative(),
+        reservedCpus: z.number().nonnegative(),
+        creditedCpus: z.number().nonnegative(),
+        outsideCpus: z.number().nonnegative(),
+        measuredRuns: z.number().int().nonnegative(),
+        totalRuns: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   memory: z.object({
     totalGB: z.number(),
     availableGB: z.number(),
+    /** Lower-bound resident anonymous memory from known Run container cgroups, never usage peaks. */
+    usedByRunGB: z.record(z.string(), z.number().nonnegative()).optional(),
+    /** Current leases applied to the observed host memory; absent in old worker reports. */
+    scheduling: z
+      .object({
+        freeGB: z.number().nonnegative(),
+        reservedGB: z.number().nonnegative(),
+        pendingGB: z.number().nonnegative(),
+        measuredRuns: z.number().int().nonnegative(),
+        totalRuns: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   disk: z.object({
     path: z.string(),
@@ -123,6 +175,8 @@ export const ResourceRequest = z.object({
   gpus: z.number().int().min(0).default(0),
   /** Minimum total memory per GPU. */
   gpuMemGB: z.number().positive().optional(),
+  /** Per-card peak reservation for shared scheduling; not a driver-enforced memory cap. */
+  gpuReservationGB: z.number().positive().optional(),
   /** Pin specific GPUs by UUID or index. */
   gpuIds: z.array(z.string()).optional(),
   /** Acceptable GPU models, any of them (case-insensitive part of the card name, e.g. `L40S`). */
@@ -149,6 +203,8 @@ export const RoleAllocation = z.object({
   role: LeaseRole,
   devices: z.array(DeviceAllocation).default([]),
   gpuIds: z.array(z.string()),
+  /** Absent means exclusive. Retained until the owning lease is released. */
+  gpuReservationGB: z.number().positive().optional(),
   cpus: z.number(),
   memGB: z.number(),
 });

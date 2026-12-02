@@ -119,20 +119,32 @@ export class NodeClient {
     kind: "log" | "metrics",
     offset: number,
     limit: number,
-  ): Promise<{ data: Buffer; size: number } | null> {
+  ): Promise<{ data: Buffer; size: number; exists?: boolean } | null> {
     const res = await this.request(
       `/runs/${encodeURIComponent(id)}/raw/${kind}?offset=${offset}&limit=${limit}`,
       { timeoutMs: 120_000 },
     );
     if (res.status === 404) return null;
-    return {
-      data: Buffer.from(await res.arrayBuffer()),
-      size: Number(res.headers.get("x-orbit-size") ?? 0),
-    };
+    const header = res.headers.get("x-orbit-size");
+    const size = Number(header);
+    const present = res.headers.get("x-orbit-file-exists");
+    const data = Buffer.from(await res.arrayBuffer());
+    if (
+      header === null ||
+      !/^\d+$/.test(header) ||
+      !Number.isSafeInteger(size) ||
+      data.length > Math.min(limit, Math.max(0, size - offset)) ||
+      (present !== null && present !== "0" && present !== "1") ||
+      (present === "0" && (size !== 0 || data.length !== 0))
+    )
+      throw new NodeError(`invalid ${kind} byte range from ${this.url}`, 502);
+    return { data, size, ...(present === null ? {} : { exists: present === "1" }) };
   }
 
-  async artifacts(id: string): Promise<Artifacts | null> {
-    const res = await this.request(`/runs/${encodeURIComponent(id)}/artifacts`);
+  async artifacts(id: string, path?: string): Promise<Artifacts | null> {
+    const res = await this.request(
+      `/runs/${encodeURIComponent(id)}/artifacts${path ? `?path=${encodeURIComponent(path)}` : ""}`,
+    );
     if (res.status === 404) return null;
     return (await res.json()) as Artifacts;
   }

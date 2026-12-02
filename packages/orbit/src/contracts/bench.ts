@@ -15,7 +15,7 @@ import { TaskFileInput, TaskFileRecord, TaskSetDigest } from "./task-sets.ts";
 import { TAXONOMY_VALUES } from "./taxonomy.ts";
 
 /** Adapters shipped with Orbit (`orbit __adapter <name>`). */
-export const BUILTIN_ADAPTERS = ["harbor", "asi", "manifest"] as const;
+export const BUILTIN_ADAPTERS = ["harbor", "asi", "manifest", "scenario"] as const;
 
 /**
  * What a benchmark is, independent of how it is registered (design §9.16): registrations with the
@@ -508,12 +508,22 @@ export const BenchJobSpec = z
   );
 export type BenchJobSpec = z.infer<typeof BenchJobSpec>;
 export type BenchJobSpecInput = z.input<typeof BenchJobSpec>;
+export const BenchSubmissionRequestId = z.uuid().transform((value) => value.toLowerCase());
+export const BenchSubmissionIdentity = z.strictObject({
+  requestId: BenchSubmissionRequestId,
+  payloadDigest: ContentDigest,
+});
+export type BenchSubmissionIdentity = z.infer<typeof BenchSubmissionIdentity>;
 export const BenchJobSubmission = BenchJobSpec.and(
   z.object({
+    /** Retry identity, retained with the accepted Job; not part of its execution spec. */
+    requestId: BenchSubmissionRequestId.optional(),
     tasksFile: TaskFileInput.optional(),
     taskSet: TaskSetDigest.optional(),
     /** Submission guard only; never persisted in BenchJob.spec. */
     expectedRevisions: z.record(ProfileName, z.string().regex(/^[a-f0-9]{12}$/)).optional(),
+    /** Expected method bundle content digests keyed by CLI method name, for submission only. */
+    expectedBundleDigests: z.record(ProfileName, z.string().regex(/^[a-f0-9]{64}$/)).optional(),
     /** Reviewed policy snapshot digests keyed by method name, for submission only. */
     expectedPolicyDigests: z.record(ProfileName, ContentDigest).optional(),
     /** Reviewed benchmark registration digest, for submission only. */
@@ -828,6 +838,7 @@ export const TaskResources = z.strictObject({
   memGB: z.number().positive().optional(),
   gpus: z.number().int().min(0).optional(),
   gpuMemGB: z.number().positive().optional(),
+  gpuReservationGB: z.number().positive().optional(),
   timeoutMin: z.number().positive().optional(),
   evidence: z.string().optional(),
   confidence: z.string().optional(),
@@ -853,12 +864,14 @@ export const ResourceOverride = TaskResources.pick({
   memGB: true,
   gpus: true,
   gpuMemGB: true,
+  gpuReservationGB: true,
   timeoutMin: true,
 });
 export type ResourceOverride = z.infer<typeof ResourceOverride>;
 
 export const BenchJob = z.object({
   id: z.string(),
+  submission: BenchSubmissionIdentity.optional(),
   taskSet: TaskSetDigest.optional(),
   taskFile: TaskFileRecord.optional(),
   spec: BenchJobSpec,
@@ -902,6 +915,9 @@ export const BenchJob = z.object({
   endedAt: z.string().nullable(),
 });
 export type BenchJob = z.infer<typeof BenchJob>;
+/** Null means no retained Job was found; a request may still be in flight. */
+export const BenchSubmissionLookup = z.strictObject({ job: BenchJob.nullable() });
+export type BenchSubmissionLookup = z.infer<typeof BenchSubmissionLookup>;
 
 /** A metric over tasks (see `contracts/metrics.ts`): SE clustered by task, 95% CI. */
 export const MetricStat = z.object({
@@ -1195,6 +1211,9 @@ export const BenchUsageRow = z.object({
   requested: ResourceOverride,
   peakMemGB: z.number().nullable(),
   peakGpuMemGB: z.number().nullable(),
+  peakGpuMemPerCardGB: z.number().nonnegative().nullable().optional(),
+  /** Runs with per-card evidence, including unambiguous historical single-card runs. */
+  gpuMeasuredRuns: z.number().int().nonnegative().optional(),
   peakCpus: z.number().nullable(),
   meanCpus: z.number().nullable(),
   /** Longest solve run, in minutes. */

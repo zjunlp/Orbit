@@ -33,7 +33,7 @@ export function loadResources(file: string): BenchResources {
   return r.data;
 }
 
-const FIELDS = ["cpus", "memGB", "gpus", "gpuMemGB", "timeoutMin"] as const;
+const FIELDS = ["cpus", "memGB", "gpus", "gpuMemGB", "gpuReservationGB", "timeoutMin"] as const;
 
 /** The overrides for one task: its entry over `default`, without the human-only fields. */
 export function taskOverride(r: BenchResources, task: string): ResourceOverride {
@@ -90,9 +90,17 @@ const sharedSolve = (r: Run) => Number(r.spec.tags?.batch_size ?? 1) > 1;
 const durationMinutes = (r: Run) =>
   r.startedAt && r.endedAt ? (Date.parse(r.endedAt) - Date.parse(r.startedAt)) / 60_000 : null;
 
+const gpuServices = (r: Run) =>
+  (r.spec.services ?? []).some((s) => (s.gpus ?? 0) > 0 || s.gpusOf !== undefined);
+const perCardPeak = (r: Run) => {
+  if (r.usage?.peakGpuMemPerCardGB != null) return r.usage.peakGpuMemPerCardGB;
+  if (r.spec.resources?.gpus === 1 && !gpuServices(r)) return r.usage?.peakGpuMemGB ?? null;
+  return null;
+};
+
 /**
  * Measured solve use of one task over its runs, and the resource fields worth changing: memory and
- * GPU memory from peak × 1.2 rounded up to a step (raised after an OOM), CPUs from the peak, the
+ * per-card GPU memory from peak × 1.2 rounded up to a step, RAM raised after a host OOM, CPUs from the peak, the
  * timeout from the longest standalone episode × 1.5 rounded to hours (raised after a timeout); memory is lowered
  * only from two or more runs. GPUs are never suggested: whether a task needs one is a decision
  * about the task, not a measurement.
@@ -104,6 +112,7 @@ export function usageRow(
   sharedRunIds?: ReadonlySet<string>,
 ): BenchUsageRow {
   const measured = runs.filter((r) => r.usage);
+  const gpuMeasured = measured.filter((r) => perCardPeak(r) !== null);
   const maxMinutes = max(runs.map(durationMinutes));
   const timeouts = runs.filter(timedOut);
   const hasSharedSolve = runs.some((r) => sharedSolve(r) || sharedRunIds?.has(r.id));
@@ -113,6 +122,8 @@ export function usageRow(
     requested,
     peakMemGB: max(measured.map((r) => r.usage?.peakMemGB)),
     peakGpuMemGB: max(measured.map((r) => r.usage?.peakGpuMemGB)),
+    peakGpuMemPerCardGB: max(gpuMeasured.map(perCardPeak)),
+    gpuMeasuredRuns: gpuMeasured.length,
     peakCpus: max(measured.map((r) => r.usage?.peakCpus)),
     meanCpus: max(measured.map((r) => r.usage?.meanCpus)),
     maxMinutes: maxMinutes === null ? null : Math.round(maxMinutes * 10) / 10,
@@ -142,12 +153,30 @@ export function usageRow(
     // Lowering needs several runs and room to spare, so one quiet run does not shrink a request.
     else if (measured.length >= 2 && want <= memReq / 2) row.suggest.memGB = want;
   }
-  if (row.peakGpuMemGB !== null && requested.gpuMemGB !== undefined) {
-    const want = step(MEM_STEPS, row.peakGpuMemGB * MARGIN);
-    if (want > requested.gpuMemGB) row.suggest.gpuMemGB = want;
+  if (requested.gpus) {
+    const hasGpuServices = runs.some(gpuServices);
+    if (gpuMeasured.length < runs.length)
+      row.notes.push(
+        `per-card GPU memory measured in ${gpuMeasured.length}/${runs.length} run(s); missing peaks are unknown`,
+      );
+    if (hasGpuServices)
+      row.notes.push("GPU peaks include services; per-role GPU sizing advice unavailable");
+    else if (row.peakGpuMemPerCardGB != null) {
+      const want = step(MEM_STEPS, row.peakGpuMemPerCardGB * MARGIN);
+      if (requested.gpuMemGB !== undefined && want > requested.gpuMemGB)
+        row.suggest.gpuMemGB = want;
+      if (requested.gpuReservationGB !== undefined && want > requested.gpuReservationGB)
+        row.suggest.gpuReservationGB = want;
+      if (row.peakGpuMemPerCardGB < 0.3)
+        row.notes.push(
+          "GPU leased but hardly used in sampled runs; check whether the task needs one",
+        );
+    }
+    if (requested.gpuReservationGB !== undefined)
+      row.notes.push(
+        "shared GPU reservations are raised from observed per-card peaks, never lowered automatically or enforced as memory limits",
+      );
   }
-  if (requested.gpus && row.peakGpuMemGB !== null && row.peakGpuMemGB < 0.3)
-    row.notes.push("GPU leased but hardly used; check whether the task needs one");
   if (row.peakCpus !== null && requested.cpus !== undefined) {
     const want = step(CPU_STEPS, row.peakCpus);
     if (want > requested.cpus) row.suggest.cpus = want;
@@ -188,10 +217,17 @@ export function usageRows(
   }
   return [...runs.keys()].sort().map((task) => {
     const s = requested.get(task) as Run["spec"];
-    const { cpus, memGB, gpus, gpuMemGB } = s.resources;
+    const { cpus, memGB, gpus, gpuMemGB, gpuReservationGB } = s.resources;
     const row = usageRow(
       task,
-      { cpus, memGB, gpus, ...(gpuMemGB ? { gpuMemGB } : {}), timeoutMin: s.timeoutMin },
+      {
+        cpus,
+        memGB,
+        gpus,
+        ...(gpuMemGB ? { gpuMemGB } : {}),
+        ...(gpuReservationGB ? { gpuReservationGB } : {}),
+        timeoutMin: s.timeoutMin,
+      },
       runs.get(task) ?? [],
       sharedRunIds,
     );

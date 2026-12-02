@@ -32,6 +32,7 @@ export const TransferCondition = z.strictObject({
       memGB: z.number().nullable(),
       gpus: z.number().nullable(),
       gpuMemGB: z.number().nullable(),
+      gpuReservationGB: z.number().positive().optional(),
       timeoutMin: z.number().nullable(),
     }),
   ),

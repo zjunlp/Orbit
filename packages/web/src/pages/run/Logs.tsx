@@ -13,57 +13,55 @@ import { Empty, Kbd, Loading } from "../../components/ui.tsx";
 import { api, logUrl, type Run } from "../../lib/api.ts";
 import { bytes, isActive } from "../../lib/format.ts";
 import { useHotkeys } from "../../lib/hotkeys.ts";
-import { ansiSpans, canReadMoreLogs, type LogLine, toLines } from "../../lib/log.ts";
+import {
+  ansiSpans,
+  appendLogBuffer,
+  canReadMoreLogs,
+  emptyLogBuffer,
+  type LogBuffer,
+  type LogLine,
+  toLines,
+} from "../../lib/log.ts";
 import { setHash, setQuery, useLocation } from "../../lib/router.ts";
 import { usePageVisible } from "../../lib/use.ts";
 
-/** Load at most this much of a log into the browser; older bytes are available via download. */
+/** Skip older source bytes on initial load; the live text buffer is bounded separately. */
 const MAX_BYTES = 48 * 1024 * 1024;
 const CHUNK = 2 * 1024 * 1024;
-/** A live log keeps at most this many lines in memory; older ones are dropped from the view. */
-const MAX_LINES = 400_000;
-
-interface LogState {
-  lines: LogLine[];
-  /** Bytes after the last complete line; rendered as a trailing partial line. */
-  partial: string;
+interface LogState extends LogBuffer {
   next: number;
   size: number;
   /** Byte offset where the loaded window starts (>0 when the head was skipped). */
   start: number;
   eof: boolean;
   loaded: boolean;
-  /** Lines dropped from the head of the view to bound memory. */
-  dropped: number;
-  /** Number of the next complete line. */
-  nextN: number;
   error: string | null;
+  revision?: string;
+  resets: number;
 }
 
 function useLog(run: Run) {
   const visible = usePageVisible();
   const [st, setSt] = useState<LogState>({
-    lines: [],
-    partial: "",
+    ...emptyLogBuffer(),
     next: 0,
     size: 0,
     start: 0,
     eof: false,
     loaded: false,
-    dropped: 0,
-    nextN: 1,
     error: null,
+    resets: 0,
   });
   const ref = useRef(st);
   ref.current = st;
   const busy = useRef(false);
   const alive = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true;
+    return () => {
       alive.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const active = isActive(run.state);
 
   const pull = useCallback(async () => {
@@ -74,65 +72,81 @@ function useLog(run: Run) {
       // First fetch: learn the size; skip the head of very large logs.
       if (!s.loaded) {
         const probe = await api.logs(run.id, 0, 1);
+        if (!alive.current) return;
         const start = probe.size > MAX_BYTES ? probe.size - MAX_BYTES : 0;
-        s = { ...s, next: start, start, size: probe.size };
-      }
-      for (let i = 0; i < 64 && alive.current && document.visibilityState !== "hidden"; i++) {
-        const c = await api.logs(run.id, s.next, CHUNK);
-        let text = s.partial + c.text;
-        // When starting mid-file, drop the first (partial) line.
-        if (s.start > 0 && s.next === s.start && s.lines.length === 0)
-          text = text.slice(text.indexOf("\n") + 1);
-        const cut = text.lastIndexOf("\n");
-        const complete = cut >= 0 ? text.slice(0, cut + 1) : "";
-        const partial = cut >= 0 ? text.slice(cut + 1) : text;
-        const add = complete ? toLines(complete, s.nextN) : [];
-        let lines = add.length ? s.lines.concat(add) : s.lines;
-        const over = lines.length - MAX_LINES;
-        if (over > 0) lines = lines.slice(over);
         s = {
           ...s,
-          lines,
-          partial,
+          ...emptyLogBuffer(start > 0),
+          next: start,
+          start,
+          size: probe.size,
+          revision: probe.revision,
+        };
+      }
+      for (let i = 0; i < 64 && alive.current && document.visibilityState !== "hidden"; i++) {
+        const c = await api.logs(run.id, s.next, CHUNK, s.revision);
+        if (!alive.current) return;
+        if (
+          c.reset ||
+          c.size < s.next ||
+          (s.revision !== undefined && c.revision !== undefined && s.revision !== c.revision)
+        ) {
+          const start = Math.max(0, c.size - MAX_BYTES);
+          s = {
+            ...emptyLogBuffer(start > 0),
+            next: start,
+            size: c.size,
+            start,
+            eof: false,
+            loaded: true,
+            error: null,
+            revision: c.revision,
+            resets: s.resets + (s.loaded && s.size > 0 ? 1 : 0),
+          };
+          ref.current = s;
+          setSt(s);
+          continue;
+        }
+        s = {
+          ...s,
+          ...appendLogBuffer(s, c.text),
           next: c.next,
           size: c.size,
+          revision: c.revision,
           eof: c.eof,
           loaded: true,
-          dropped: s.dropped + Math.max(0, over),
-          nextN: s.nextN + add.length,
           error: null,
         };
+        ref.current = s;
         if (alive.current) setSt(s);
         if (!canReadMoreLogs(c)) break;
       }
     } catch (e) {
-      // Shown only until something loads; a live run's next poll retries.
+      // Preserve loaded text while subsequent polls retry a failed request.
       if (alive.current) setSt({ ...ref.current, error: (e as Error).message });
     } finally {
       busy.current = false;
     }
   }, [run.id]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pull again when the state changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: final sync/cleanup transitions need a fresh read
   useEffect(() => {
     if (visible) void pull();
-  }, [pull, run.state, visible]);
+  }, [pull, run.state, run.cleanup, run.recordSync, visible]);
   useEffect(() => {
-    if (!active || !visible) return;
-    const t = setInterval(() => void pull(), 1000);
-    return () => clearInterval(t);
-  }, [active, pull, visible]);
-  // After the run ends, keep pulling until the daemon reports EOF (logs are drained before cleanup).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: st.next re-arms the timer after each pull
-  useEffect(() => {
-    if (active || st.eof || !st.loaded || !visible) return;
-    const t = setTimeout(() => void pull(), 800);
-    return () => clearTimeout(t);
-  }, [active, st.eof, st.loaded, st.next, pull, visible]);
+    if ((!active && st.eof) || !visible) return;
+    const timer = setInterval(() => void pull(), 1000);
+    return () => clearInterval(timer);
+  }, [active, st.eof, pull, visible]);
 
   const lines = useMemo(
-    () => (st.partial ? st.lines.concat(toLines(st.partial, st.nextN)) : st.lines),
-    [st.lines, st.partial, st.nextN],
+    () =>
+      st.partial
+        ? st.lines.concat(
+            toLines(st.partial, st.nextN).map((line) => ({ ...line, clipped: st.partialClipped })),
+          )
+        : st.lines,
+    [st.lines, st.partial, st.partialClipped, st.nextN],
   );
   return { ...st, lines, retry: pull };
 }
@@ -161,7 +175,9 @@ export function LogsTab({ run }: { run: Run }) {
   const [filter, setFilter] = useState(false);
   const [hideSys, setHideSys] = useState(false);
   const [wrap, setWrap] = useState(false);
-  const running = isActive(run.state);
+  const running = isActive(run.state) || run.cleanup === "pending" || run.recordSync === "pending";
+  const downloadLabel =
+    run.remote && run.recordSync !== "complete" ? "Download collected log" : "Download full log";
   const [follow, setFollow] = useState(running);
   const [cur, setCur] = useState(0);
   const [seen, setSeen] = useState(0);
@@ -184,10 +200,10 @@ export function LogsTab({ run }: { run: Run }) {
   }, [q, regex, caseSens]);
   const badRegex = Boolean(q) && !re;
 
-  // Lines only grow (plus a changing trailing partial line and a dropped head), so a poll scans
-  // just the lines after the last complete one already searched.
-  const searched = useRef<{ re: RegExp | null; upTo: number; out: number[] }>({
+  // Within one source, only scan new complete lines and the changing partial line.
+  const searched = useRef<{ re: RegExp | null; resets: number; upTo: number; out: number[] }>({
     re: null,
+    resets: 0,
     upTo: 0,
     out: [],
   });
@@ -195,13 +211,21 @@ export function LogsTab({ run }: { run: Run }) {
     if (!re) return [];
     const c = searched.current;
     const first = log.lines[0]?.n ?? 0;
-    const prev = c.re === re ? c.out.filter((n) => n >= first && n <= c.upTo) : [];
-    const from = c.re === re ? c.upTo : 0;
+    const sameSource = c.re === re && c.resets === log.resets;
+    const prev = sameSource ? c.out.filter((n) => n >= first && n <= c.upTo) : [];
+    const from = sameSource ? c.upTo : 0;
     const out = prev;
     for (const l of log.lines) if (l.n > from && hasMatch(re, l.plain)) out.push(l.n);
-    searched.current = { re, upTo: log.nextN - 1, out: out.filter((n) => n < log.nextN) };
+    searched.current = {
+      re,
+      resets: log.resets,
+      upTo: log.nextN - 1,
+      out: out.filter((n) => n < log.nextN),
+    };
     return out;
-  }, [log.lines, log.nextN, re]);
+  }, [log.lines, log.nextN, log.resets, re]);
+
+  const selectedMatch = Math.min(cur, Math.max(0, matchLines.length - 1));
 
   const shown = useMemo(() => {
     let ls = log.lines;
@@ -254,9 +278,18 @@ export function LogsTab({ run }: { run: Run }) {
   useEffect(() => {
     if (follow && shown.length) {
       v.scrollToIndex(shown.length - 1, { align: "end" });
-      setSeen(shown.length);
+      setSeen(shown.at(-1)?.n ?? 0);
     }
-  }, [follow, shown.length, v]);
+  }, [follow, shown, v]);
+
+  useEffect(() => {
+    if (log.resets === 0) return;
+    setCur(0);
+    setSeen(0);
+    jumpedHash.current = true;
+    jumpedErr.current = true;
+    setQuery({ err: null }, { hash: "" });
+  }, [log.resets]);
 
   // Deep links: #L10-L20 and ?err=1 (from Overview).
   useEffect(() => {
@@ -292,8 +325,8 @@ export function LogsTab({ run }: { run: Run }) {
   useHotkeys({
     "/": () => searchRef.current?.focus(),
     "mod+f": () => searchRef.current?.focus(),
-    n: () => gotoMatch(cur + 1),
-    "shift+N": () => gotoMatch(cur - 1),
+    n: () => gotoMatch(selectedMatch + 1),
+    "shift+N": () => gotoMatch(selectedMatch - 1),
     e: jumpError,
     f: () => setFollow((f) => !f),
     w: () => setWrap((w) => !w),
@@ -304,7 +337,7 @@ export function LogsTab({ run }: { run: Run }) {
     if (!el) return;
     const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
     if (atBottom !== follow) setFollow(atBottom);
-    if (atBottom) setSeen(shown.length);
+    if (atBottom) setSeen(shown.at(-1)?.n ?? 0);
   };
 
   const onLineClick = (n: number, e: React.MouseEvent) => {
@@ -314,8 +347,9 @@ export function LogsTab({ run }: { run: Run }) {
   };
 
   // Only live output counts as "new"; a finished log loads all at once.
-  const newLines = follow || !running ? 0 : Math.max(0, shown.length - seen);
-  const curLine = matchLines[cur];
+  const newLines =
+    follow || !running ? 0 : shown.reduce((count, line) => count + Number(line.n > seen), 0);
+  const curLine = matchLines[selectedMatch];
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
@@ -334,7 +368,11 @@ export function LogsTab({ run }: { run: Run }) {
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter")
-                gotoMatch(e.shiftKey ? cur - 1 : cur + (matchLines[cur] === undefined ? 0 : 1));
+                gotoMatch(
+                  e.shiftKey
+                    ? selectedMatch - 1
+                    : selectedMatch + (matchLines[selectedMatch] === undefined ? 0 : 1),
+                );
               if (e.key === "Escape") e.currentTarget.blur();
             }}
           />
@@ -343,7 +381,7 @@ export function LogsTab({ run }: { run: Run }) {
               badRegex ? (
                 "invalid"
               ) : (
-                `${matchLines.length ? cur + 1 : 0}/${matchLines.length}`
+                `${matchLines.length ? selectedMatch + 1 : 0}/${matchLines.length}`
               )
             ) : (
               <Kbd>/</Kbd>
@@ -373,7 +411,7 @@ export function LogsTab({ run }: { run: Run }) {
         <button
           type="button"
           className="btn sm icon"
-          onClick={() => gotoMatch(cur - 1)}
+          onClick={() => gotoMatch(selectedMatch - 1)}
           title="Previous match (N)"
           disabled={!matchLines.length}
         >
@@ -382,7 +420,7 @@ export function LogsTab({ run }: { run: Run }) {
         <button
           type="button"
           className="btn sm icon"
-          onClick={() => gotoMatch(cur + 1)}
+          onClick={() => gotoMatch(selectedMatch + 1)}
           title="Next match (n)"
           disabled={!matchLines.length}
         >
@@ -439,26 +477,45 @@ export function LogsTab({ run }: { run: Run }) {
         >
           <IconArrowDown size={13} /> Follow
         </button>
-        <a className="btn sm icon" href={logUrl(run.id, true)} title="Download full log">
+        <a className="btn sm icon" href={logUrl(run.id, true)} title={downloadLabel}>
           <IconDownload size={14} />
         </a>
       </div>
-      {log.start > 0 && (
+      {(log.start > 0 || log.dropped > 0 || log.clipped) && (
         <div
           className="callout"
-          style={{ borderRadius: 0, "--c": "var(--st-cancelled)" } as React.CSSProperties}
+          role="status"
+          style={
+            {
+              display: "block",
+              borderRadius: 0,
+              "--c": "var(--st-cancelled)",
+            } as React.CSSProperties
+          }
         >
-          Showing the last {bytes(log.size - log.start)} of {bytes(log.size)}.{" "}
-          <a href={logUrl(run.id, true)}>Download the full log</a>.
+          <div>Limited log preview. Search covers retained text only.</div>
+          {log.start > 0 && (
+            <div>The beginning was skipped; line numbers are relative to this window.</div>
+          )}
+          {log.dropped > 0 && (
+            <div>{log.dropped.toLocaleString()} older lines were removed from this view.</div>
+          )}
+          {log.clipped && <div>Lines marked … show their ending; the beginning was omitted.</div>}
+          <a href={logUrl(run.id, true)}>{downloadLabel}</a>.
         </div>
       )}
-      {log.dropped > 0 && (
-        <div
-          className="callout"
-          style={{ borderRadius: 0, "--c": "var(--st-cancelled)" } as React.CSSProperties}
-        >
-          {log.dropped.toLocaleString()} older lines were dropped from this view to bound memory.{" "}
-          <a href={logUrl(run.id, true)}>Download the full log</a>.
+      {log.resets > 0 && (
+        <div className="callout" role="status">
+          Log was replaced or shortened. Showing the current version; previous line selection was
+          cleared.
+        </div>
+      )}
+      {log.loaded && log.error && (
+        <div className="callout" role="status">
+          Log refresh failed: {log.error}. Retrying automatically while this tab is visible.
+          <button type="button" className="btn sm" onClick={() => void log.retry()}>
+            Retry now
+          </button>
         </div>
       )}
       {!log.loaded && log.error ? (
@@ -513,6 +570,11 @@ export function LogsTab({ run }: { run: Run }) {
                     {l.n}
                   </span>
                   <span className="tx">
+                    {l.clipped && (
+                      <span className="faint" title="Beginning of line omitted from this preview">
+                        …{" "}
+                      </span>
+                    )}
                     <LineText line={l} re={re} current={l.n === curLine} />
                   </span>
                 </div>

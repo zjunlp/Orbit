@@ -44,6 +44,43 @@ registrations, jobs or Runs and does not prove calibration. After review, use
 `orbit bench add-file benchmark.json --create-only` to reject a name conflict instead of replacing
 an existing registration. These flags cannot be combined.
 
+### Author new practice scenarios
+
+For a new file-processing practice benchmark, use the trusted declarative scenario adapter:
+
+```sh
+orbit bench scenario preview --difficulty aggregate --tasks 6 --seed 1 --json
+orbit bench scenario create practice-ledger /outside/practice-ledger --difficulty aggregate --tasks 6 --seed 1
+orbit bench add-file /outside/practice-ledger/benchmark.json --create-only
+orbit bench scenario calibrate practice-ledger --sample 3 --expected-digest SCENARIO_DIGEST
+orbit bench scenario status JOB --json
+orbit bench scenario latest practice-ledger --json
+```
+
+If creation's response is lost, inspect the original directory with
+`orbit bench scenario inspect DIRECTORY --json`. This reads and verifies the existing frozen package
+without Docker, package execution, file changes or registration. Review its actual name, path and
+digest before the separate create-only registration; inspection does not prove which request created
+it or that calibration passed. Never overwrite an existing package to recover it. The returned
+preview includes private references and must not enter a solve or RSI editor.
+
+Use the digest returned by creation. For recoverable calibration, generate and retain a UUID, then
+add `--request-id UUID` with `--expected-digest`. Query an uncertain result with
+`orbit bench submission UUID --json`; retry the same name, sample and digest under that UUID.
+The original retained Job survives restart and later registration changes; new requests reject a
+changed scenario version. Explicit deletion or consolidation that removes the Job ends recovery.
+
+An Agent can author task instructions, input files and expected text/JSON outputs in a draft, then
+use `preview FILE --json` and `create NAME DIRECTORY --file FILE`. Derive practice only from authorized
+training evidence, and record sources in `provenance`. Creation pins an already available local image;
+expected outputs enter only the verifier and explicit calibration controls. Do not mount the source
+package into a solve or RSI editor. Changing inputs, references, image or grading requires a new
+package/version. Empty, incorrect and reference-output controls validate grading; reference replay
+does not independently prove that instructions are solvable. A passed calibration requires every
+control and its independent rescore to be valid, with cleanup confirmed. Check the latest calibration
+for the current package digest; a newer failed or running calibration is not replaced by an older
+pass. Measure learning on separate frozen benchmarks. Web: Evolution → Scenarios provides the same preview, registration and calibration steps.
+
 ## 1. Study the benchmark first
 
 Before writing anything, find out from the benchmark's own code and docs (and write it down for the
@@ -114,7 +151,9 @@ adapter asks for, so the adapter can keep simple defaults.
 ```
 
 - Fields: `cpus`, `memGB` (also the hard memory limit), `gpus`, `gpuMemGB` (minimum GPU memory
-  size), `timeoutMin`; `evidence`, `confidence`, `note` are for people. Unknown fields are errors.
+  size), `gpuReservationGB` (explicit shared peak in GiB per card), `timeoutMin`; `evidence`,
+  `confidence`, `note` are for people. Unknown fields are errors. Omit the reservation to keep
+  exclusive allocation; it is not a driver memory limit.
 - List only tasks that differ from `default`, and only the fields that differ.
 - `gpus: 1` only when the task really trains or infers on a GPU and would not finish on CPU;
   importing torch is not evidence. Memory: generous (too little kills the run); CPU: modest (too
@@ -146,6 +185,12 @@ Every run records peak memory, CPU and GPU memory. After jobs with real Agent me
 orbit bench usage <job>...            # peak vs request per task, suggestions, notes
 orbit bench usage <job>... --suggest  # suggested changes as a resources-file fragment
 ```
+
+Use the busiest-card peak when sizing a per-card reservation, not the sum across GPUs or that
+sum divided by the card count. The CLI and Evaluation's Resource usage view distinguish these
+measurements and show missing per-card evidence. GPU advice only raises an existing reservation
+or minimum card size; it never enables sharing or lowers a reservation. Peaks include services,
+so GPU service runs need role-specific inspection before changing the main budget.
 
 Suggestions are never applied automatically. Merge them into the resources file yourself when the
 user agrees, keep the `evidence`, and decide GPU needs from the task (a run that did not use its GPU

@@ -20,6 +20,7 @@ export const BenchSplitRequest = z
     seed: z.number().int().nonnegative(),
     stratify: z.literal("suite").optional(),
     out: z.string().min(1).max(4096),
+    includeContent: z.boolean().optional(),
   })
   .refine(
     (p) => SplitProportions.safeParse(pickProportions(p)).success,
@@ -72,8 +73,6 @@ export const BenchSplitManifest = z
       ctx.addIssue({ code: "custom", message: "split file counts must cover the population" });
   });
 export type BenchSplitManifest = z.infer<typeof BenchSplitManifest>;
-export const BenchSplitResult = z.strictObject({ out: z.string(), manifest: BenchSplitManifest });
-export type BenchSplitResult = z.infer<typeof BenchSplitResult>;
 
 export const TaskFileRecord = z.strictObject({
   sha256: Sha256,
@@ -84,6 +83,15 @@ export const TaskFileInput = TaskFileRecord.extend({
   content: z.string().max(TASK_FILE_MAX_BYTES),
 });
 export type TaskFileInput = z.infer<typeof TaskFileInput>;
+
+export const BenchSplitResult = z.strictObject({
+  out: z.string(),
+  manifest: BenchSplitManifest,
+  taskFiles: z
+    .strictObject({ evolve: TaskFileInput, gate: TaskFileInput, final: TaskFileInput })
+    .optional(),
+});
+export type BenchSplitResult = z.infer<typeof BenchSplitResult>;
 const TaskId = z
   .string()
   .min(1)

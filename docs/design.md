@@ -146,7 +146,8 @@ CLI 的运行/试跑/等待共用 `cli/run.ts`，表格与选项解析共用 for
   HttpOnly cookie（token 比较为常数时间；凭 cookie 的写请求须同源，否则 403）。`ORBIT_HOME` 可覆盖 `~/.orbit`。
   打开数据库前独占 `<home>/daemon.lock`，记录 PID、启动时刻与 boot ID；活跃持有者阻止第二个 daemon，退出时释放，
   失效或 PID 被复用的锁可接管。锁记录原子发布，失效锁回收也串行化；CLI 用 `daemon.spawn.lock` 串行自动启动，
-  取得锁后重新检查连接。不同 home 仍可使用端口回退。
+  取得锁后重新检查连接。不同 home 仍可使用端口回退。停止调度后不再分配新租约；资源探测或放置检查
+  在停止期间返回时同样中止本轮调度，保留 queued 任务供新 daemon 恢复。
 - **事务与通知**：Store 的嵌套事务用 SAVEPOINT；Run change 事件只在最外层提交后发出，回滚丢弃相应事件。
   监听器可开始自己的事务，SSE 和 bench 不会读到未提交状态；数据库版本高于当前程序支持的 migration 时拒绝打开并提示更新。
 - **小状态与大数据分开**：`ORBIT_HOME`（默认 `~/.orbit`）只放数据库、profile、配置与 daemon 端点；Run 目录、bench
@@ -160,27 +161,94 @@ CLI 的运行/试跑/等待共用 `cli/run.ts`，表格与选项解析共用 for
   若 home 本身是当前用户拥有的符号链接，检查并收紧其同属当前用户的目标目录；不跟随根目录下的链接，不递归进入 Run，
   不改独立的已有数据根目录或其他用户拥有的路径。修改记入 daemon 日志；EPERM / EACCES 不阻止启动，`doctor` 对仍不私有或无法检查
   的路径给 `warn`。这会撤销这些路径原有的组/ACL 访问，适用于 Orbit 的单用户状态。
+- **环境诊断**：executor 的只读 Docker info 探测在 5 秒内返回存储路径和命名空间诊断，doctor 复用一次读取。
+  userns-remap / rootless 给明确提示，缺失或异常配置保留未检查语义；正常配置也不声称已验证输出写权限。
+  完整 Run 预检仅对本机可承载的 Docker 请求附加带节点名的检查，不把主节点配置当作远程 worker 的结果。
+  Settings 展示所有检查，失败/警告在前、正常项可展开，保留原存储展示；读取失败可重试，旧报告保留接收时间并标记过期。
+  缺少宿主机挂载型 Agent CLI 产生警告，不阻断不使用该 Agent 的任务。
+  探测不创建 Run 或变更权限；需要写入证据时走已有普通 Run / --smoke、资源调度和清理路径。
 - `src/` 根目录下的文件（如 `bin.ts`）是组合根，可引用任意模块，但不能被模块引用。
 - 同类能力只有一份实现：一个 Run 状态机、一个资源账本、一个记录库。
 - Docker、sqlite 句柄不出现在 contracts 中。
 
 ## 4. 核心契约（R1 目标，字段以 `contracts/` 为准）
 
-**ResourceRequest**：`{ gpus, gpuMemGB?, gpuIds?, cpus, memGB, node? }`。Agent 按任务估算后提交；
+**ResourceRequest**：`{ gpus, gpuMemGB?, gpuReservationGB?, gpuIds?, cpus, memGB, node? }`。Agent 按任务估算后提交；
 没有可满足要求的节点时预检拒绝，符合条件的设备暂时被占用时排队。
 `gpuMemGB` 按每张卡总显存筛选。共享服务的显存预算由 `roleRequests` 加到 `gpusOf` 指定的拥有者，
 不增加 GPU 数量；拥有者和各独立角色分别检查容量、型号与指定卡，避免把主角色的门槛套到其他角色。
 预检与实际分配共用 GPU 筛选及联合匹配，确认独立角色能同时获得不同的卡；预检使用全部探测到的卡，
-实际分配排除忙碌与已租用的卡，区分硬件无法满足和暂时等待。
+实际分配区分硬件无法满足和暂时等待。未声明 gpuReservationGB 的请求与旧租约保持独占；
+显式 gpuReservationGB 是每卡共享峰值预留，按剩余实测容量和现有角色租约判定，仍分别获得不同卡。
+每卡保留 max(1 GiB, 5%) 余量。持有者计费为 max(预留, 可归属实测)，未归属的实测显存另外扣除，
+启动尚未体现在驱动中的预留不能释放；未知归属保守处理。共享候选按最紧凑可容纳容量排序后使用原联合匹配。
+`RoleAllocation.gpuReservationGB?` 随原租约持久化，没有该字段的角色/不完整旧角色仍阻止共享。
+共享 gpusOf 角色要求各消费者显式声明额外预算并累计；未声明消费者拒绝准入。
+NodeResources.gpuSharingVersion=1 表示支持该契约，旧 worker 不接收共享请求；Gpu.memoryReliable 缺失/false 禁止共享。
+Gpu.scheduling 是现有遥测与当前租约的只读容量投影，缓存只缓存遥测，读取时更新租约投影；不增加账本。
+GPU 进程归属读取 Docker 的 orbit.run，缺少时回退 orbit.parent，与现有服务/benchmark 子容器及清理标签一致；
+服务实测显存抵扣对应父 Run 的 GPU 预留，未标记、不可读或已消失的容器仍未知。CLI/Web 同时保留容器名称和父 Run。
+CLI --gpu-reserve、manifest/benchmark 覆盖与 Web 使用同一字段；共享条件参与评测摘要，旧独占摘要形状不变。
+这是调度预留，不提供 CUDA 显存硬限额、算力份额或 MIG/MPS，外部用量仍可能在探测后增长。
 
 **Lease**：`{ id, runId, node, gpuIds, cpus, memGB, state: active|released }`。
 只有确认容器已清理才释放。
 
 **资源可用性**：可用 = 探测到的硬件 − Orbit 活动租约 − 外部占用。外部进程占用显存超过阈值
-（默认 1 GiB）的 GPU 视为不可用；外部进程退出后自动变为可用。CPU 的外部占用 = 实测使用中的 CPU
-（`/proc/stat`，上升立即生效、下降按 30 s 时间常数衰减）− 已创建满 60 s 的租约 − 噪声余量
-（5% 核数，至少 1 核）；刚创建的租约尚未体现在实测中，故不扣除（偏向排队）。内存同时受
-`MemAvailable` 约束。只影响准入，不抢占运行中的 Run。
+（默认 1 GiB）的 GPU 不能供独占请求使用；显式共享请求按上述容量判定。占用取整卡实测与计算进程总量的较大值，
+部分进程列表不能抹掉其他占用；明确无效的显存读数同时阻止独占准入与队列容量推算，CLI/Web 显示未知，
+旧 worker 未带可靠性字段时保留其独占报告语义。外部进程退出后自动更新。CPU 的外部占用 = 实测使用中的 CPU
+（`/proc/stat`，上升立即生效、下降按 30 s 时间常数衰减）− 当前活动 Run 的已测 CPU 用量 − 噪声余量
+（5% 核数，至少 1 核）。不再根据租约年龄假定满负荷：暖环境空闲时仍持有预算，但不能用预算抵扣外部负载。
+现有 UsageMeter 对每个去重后的 cgroup、PID + 启动时间分别做计数器差分，新来源先建基线，计数器重置、缺失、
+重复/嵌套 cgroup 不产生额外抵扣；无法排除与容器重叠的进程计数不额外计入。采样间隔超过 15 s 或最近读数超过 15 s
+时不用于准入；daemon 重启从新基线开始，历史峰值/均值只用于使用记录。资源缓存至多 2 s，容量投影每次按当前租约重算。
+NodeResources.cpu 的可选 `usedByRunCpus` 是近期采样下界，`scheduling` 记录可调度、预留、预算内实测、外部或未归属
+用量及测量覆盖数，沿用原 HTTP/worker 报告；每个活动 Run 的抵扣最多为其预算，不重复抵扣。旧 worker 或缺失读数
+不按年龄推断已用量，可能保守排队。CLI/Web 明确区分未知与空闲。内存同时受
+`MemAvailable` 约束。RAM 每次准入均取 `min(0.9 × 总量 − 活动预算总量, MemAvailable − 未实测预留)`，
+每个租约的未实测预留为 `max(0, memGB − 已知容器匿名驻留量)`，不能只在同一调度轮次扣减。
+现有 UsageSampler 复用已发现的容器 cgroup 身份，资源探测时读取当前 memory.stat/anon 与 memory.current 的较小值；
+不使用历史峰值，也不把文件缓存当作抵扣（MemAvailable 已考虑可回收缓存）。未知、未启动或未取得 cgroup 的部分保留预算。
+NodeResources.memory 的可选 `usedByRunGB` 是测量下界，`scheduling` 是当前租约的只读投影，复用原 HTTP/worker 报告；
+旧报告缺少测量时保守保留全部预算，缓存仅保存测量、租约变化即时更新投影。CLI/Web 分开显示系统可用、未实测预留与可调度 RAM。
+远程未报告的预测租约不会因时间变长而抵扣 worker 的实测 CPU 占用；执行结束但仍在同步清理的活动租约也继续计费。
+只影响准入，不抢占运行中的 Run。
+
+同一个 RunService 的调度、预检与 API 读取共享正在执行的硬件探测；强制刷新绕过已完成的缓存，
+但仍加入同一次在途探测，避免重复查询及旧探测迟到覆盖。完成后保留原有 2 s 测量缓存；失败清除在途请求，
+不延长上一份报告的有效期，后续可重试。每个调用者收到测量后按当前租约与启动数重新计算容量，
+不缓存准入结论。每个排队请求在异步可执行性检查前后读取该共享缓存，缓存过期时合并重新探测；
+实际分配使用当前已知测量、当前启动数及最新 worker/镜像状态，不固定沿用整轮开始时的快照。
+重新读取 queued Run 后，到分配、放置或保存排队原因之间不再 await，保留期间收到的取消。
+Resources 刷新时保留上一份报告、显示刷新状态并禁用重复手动刷新；失败显示原报告时间和重试入口。
+
+**启动容量**：数据盘少于 5 GB 或本地 starting 数达到 ORBIT_MAX_STARTING（默认 4）时，
+现有 hostProtection 让新任务等待。NodeResources.admission 可选投影包含当前本地 starting、上限及原因，
+不缓存计数、不持久化第二份状态；远程镜像不计入本地启动数。预检与主节点远程放置使用同一保护规则。
+远程放置在 worker 报告的 starting 数之外，加上该节点尚未报告租约的 starting 镜像；已报告租约不重复加，
+running 和清理中的任务仍保留资源预算，但不占用预测启动名额。若 worker 暂时不能启动，尝试其他符合条件的节点。
+旧 worker 没有该投影时仍检查已知磁盘条件，不猜测其启动上限；预检与 CLI/Web 明确标注未报告。
+预检只报告当前资源可容纳并提示队列/再次检查，不承诺立即执行；worker 最终从本机状态执行准入。
+
+**排队容量保护**：继续按显式 priority 降序、提交时间及 ID 排序；等待达到 `ORBIT_QUEUE_GRACE_SEC`
+（默认 300 秒，0 为立即保护）的请求，在节点具备认证、放置和主机启动条件、但当前资源不足时，
+使用现有联合分配器推算 Orbit 活动租约清理后的可容纳分配。每节点最多保护一个请求，每请求只保护一个节点；
+如果能在其他节点立即启动，则不留下保护。规划时只减去可归属当前租约的 GPU 进程用量，保留外部/未知占用；
+CPU 沿用外部占用估计，RAM 只增加已知活动容器的匿名驻留量，不推定未知预算已经占用或能够归还；均不是未来容量保证。
+后续请求必须在现有租约和受保护分配之外仍可容纳；其他卡、节点及不竞争的剩余容量可以继续使用。
+物理设备按路径去重：保护与活动租约指向同一设备时只占一个位置，不阻塞其他空闲路径；
+未知路径的数量仍保留，不能推定哪个物理设备空闲，exclusive 类仍由单个 Run 占有。
+保护只在本轮调度内以临时分配表示，不写入 lease 表、不启动容器，也不提前释放真实租约。
+实际启动始终重新通过现有遥测和租约准入；清理、取消、恢复仍走原 Run 生命周期。daemon 重启按持久化队列重新推导保护。
+Run 的可选 `queue={protectedOn?, blockedBy:[{node,runId}]}` 记录最近一次排队解释，只有 queued 时有效，
+启动时清除；旧记录不需要迁移。CLI 显示 reason，Web Resources 展示保护节点、等待对象链接和各容器声明需求；
+窄屏队列与租约字段纵向呈现。队列可按名称/ID/group/等待原因搜索并分页，URL 保存视图；筛选保留主节点原始位置，
+队列缩短时纠正页码，切换节点清空筛选。依赖 Run 详情的搜索在详情就绪后才纠正页码；读取失败可重试原同步列表，
+未加载的 Run 计数不显示为零。worker 镜像的 starting 同时涵盖排队与容器准备，不声称其 worker 队列位置。
+worker 卡片同时展示可独占数、可共享数及最大单卡余量；缺失、部分测量、旧协议和离线快照明确区分。
+资源读取失败保留上次报告并明确标识时间、失败原因与重试入口。
+这是无抢占的容量保护，不承诺预计开始时间；显式高优先级仍优先，不协调独立 daemon 的队列。
 
 **谁占着 GPU**（`resources/gpu-procs.ts`）：把 `nvidia-smi --query-compute-apps` 的每个 pid 补成
 `Gpu.processes` 的一项 `{ pid, memMiB, user, command, startedAt, container, runId }`：用户取自
@@ -188,7 +256,7 @@ CLI 的运行/试跑/等待共用 `cli/run.ts`，表格与选项解析共用 for
 `/proc/<pid>/stat` 第 22 字段的时钟节拍（`getconf CLK_TCK`）；命令只记进程名和它跑的脚本或模块
 （`python -m vllm...`），**不记参数**（可能含 key）；容器名与 `orbit.run` 来自一次缓存的
 `docker ps`（5 s）。读不到的字段（别的 PID namespace、进程已退出、无权限）为 null，界面显示
-unknown。纯粹用于展示：准入只看显存占用。
+unknown。进程身份用于共享预留的实测归属；缺失身份保守计入外部占用，不推断为空闲。
 
 **RunSpec**：
 ```
@@ -201,19 +269,40 @@ unknown。纯粹用于展示：准入只看显存占用。
 
 Run 的展示名长度上限为 512。自动生成的名称在上限内原样保留。超长的 benchmark Run 名称保留方法名、样本编号和运行阶段，并缩短展示的任务部分。完整任务 ID 保存在 `params.task`。
 
-**Run**：`{ id, spec, state, exitCode?, node, remote, origin?, leaseId?, containerId?, code{commit, dirty, diffRef},
+**Run**：`{ id, submission?, spec, state, exitCode?, node, remote, origin?, leaseId?, containerId?, code{commit, dirty, diffRef},
 createdAt/startedAt/endedAt, cleanup: pending|done|failed, usage?, trajectory, tokens }`
 
 - `state`: `queued → starting → running → succeeded | failed | cancelled | lost`。
 - `trajectory`：`{ schema, steps, completeness, importer: { name, version } } | null`，仅存摘要；完整 ATIF 和媒体留在 Run 文件中（§9.8）。旧记录默认 null。
 - `tokens`：`{ input, cachedInput, cacheWrite, output, reasoning, calls, costUsd?, source: "session" } | null`；由 ATIF 记账，未知字段为 null，费用只保留 CLI 自报值（§9.8）。旧记录默认 null。
 - 执行结果（state/exitCode）、清理状态（cleanup）、评测有效性（bench 中）是三个独立字段。
+- 结束执行、清理及已存轨迹的 token 补记在异步等待后读取当前 Run，只更新所属字段；执行快照携带最后一次用量采样，
+  不覆盖等待期间保存的 note/folder 或回退已确认的终态。Web Notes 同时只允许一次保存；等待时可继续编辑，
+  迟到响应仅在原 Run 快照仍为当前值时写入现有同步列表，防止覆盖更新的 SSE 状态或复活已删除记录。
+  新编辑不会被旧保存关闭；失败保留草稿，成功后未保存的新内容须再次明确保存。重叠清理请求的迟到结果不能
+  回退已确认的 cleanup done，也不重复记录释放事件。现有 HTTP 契约和存储形状不变。
+- **Run 创建身份**：`POST /runs` 可用 `{requestId: UUID, spec: RunSpecInput}` 封装，原始无身份 flat spec 保持兼容；
+  顶层 `Run.submission={requestId,payloadDigest}` 保存在现有 Run 文档，不进入 spec。摘要绑定原始 spec JSON 与初始 folder；
+  键顺序无关，数组顺序及显式默认值仍参与。受理前先查已保留身份及并发请求，再走同一准备/保存/调度路径；
+  同身份不同输入拒绝，事务内二次查找与唯一索引兜底。接受后重试不重做源码、认证或资源预检。
+  `GET /runs/submissions/:requestId` 仅精确查找且禁缓存；找不到不证明请求未到达，删除 Run 后保证结束，无额外账本。
+  移动 folder 不改变原请求摘要；主节点镜像更新保留本地提交身份，worker 继续按原有 Run ID 协议工作，不传播 UUID。
+  `OrbitClient` 先确认查询协议，再提交原封装核对输入；旧 daemon 因缺少顶层 command 拒绝封装，不回退为 flat 请求。
+  Web 冻结原封装与 folder，刷新只查询；缺少原文只允许查找，任何已观察到的 Run ID 都阻止再次创建。
 - `remote`：主节点上的镜像记录，Run 实际在 `node` 上执行；`origin`：worker 上替主节点执行的 Run 的主节点名（§8）。
 - mount 二选一：`source`（本机绝对路径）或 `dataset`（命名数据集，在执行节点解析为本地路径）；
   `target` 为绝对路径、互不重复、不含 `..`，且不能落在 `/orbit` 下（有 project 时也不能落在 `/workspace` 下）。
   mount target 与各阶段 `collect` 路径先拒绝原始 `..`，再按 POSIX 规范化；保留路径与 mount 重复检查使用规范化后的值。
 - `env` 的值随 Run 记录保存，只放非密钥配置；密钥用 `passEnv`（只记变量名，启动时从 daemon 环境读取，
   值按名字规则在日志中脱敏）。CLI：`-e KEY=VALUE` / `--pass-env VAR`。
+- Docker 与 process Run 都注入不可被 `env` 覆盖的 `ORBIT_RUN_CPUS`、`ORBIT_RUN_MEM_GB`、
+  `ORBIT_RUN_GPUS`，表示主 Run 的已分配资源，供原生 runner 设置内部并发限额。
+
+**外部编排入口**：`orbit submit <file|->` 以最大 1 MiB UTF-8 JSON 接收 `RunSpec`，拒绝未知顶层字段，
+经现有 client preflight 与 `POST /runs` 提交；`--check` 只检查，`--wait` 等待执行和清理。
+`orbit artifacts <id>` 与 `orbit artifact <id> <path> [--output <file>]` 复用 artifacts/files API；
+文件按原始字节流式返回，下载到新文件拒绝覆盖，传输失败删除本次不完整下载。`wait` 只有执行 succeeded
+且 cleanup done 才返回零退出码。路径依然指 daemon 主机，不引入新状态存储或第二种实验对象。
 
 **服务容器**（`RunSpec.services`，Harbor 的 docker-compose 环境用）：Run 容器旁边的附属容器（如模拟器、评测服务），
 `{ name, image | dockerfile + context, command?, env, workdir?, cpus?, memGB?, healthcheck?, dependsOn, networks,
@@ -256,6 +345,19 @@ network?, collect }`，在 `command` 结束（或到时被停）后于**同一�
 | `$ORBIT_OUTPUT` = `/orbit/output` | 产物目录，自动归档 |
 | `$ORBIT_METRICS` = `/orbit/metrics.jsonl` | 每行一个 JSON：`{"step": 10, "loss": 0.3}`，Web 画曲线 |
 | `$ORBIT_RUN_ID` | 当前 Run ID |
+
+**Run 指标读取**（`records.readMetrics`）：只读打开常规文件，不跟随符号链接；每次读取开始时的文件长度，
+按 64 KiB 块扫描并支持取消，不追赶持续追加的文件；只有 ENOENT 作为尚无指标，其余读取错误显式返回。
+单行至多 1 MiB，超长行丢弃到下个换行后继续。最多保留 1,000 个指标名（每个 1,024 个 UTF-16 code units，
+`__proto__` 保留），非有限数值与超限的新键计入 `omittedValues`；已保留的键仍继续更新。
+数值 step 必须有限，缺失/非数字 step 使用物理行号（含空行）；坏 JSON、非对象、非有限 step 与超长行计入
+`invalidLines`，至多五条 `invalidSamples` 只给行号/原因，不复制原始文本。`oversizedLines` 单独说明超长行数。
+执行、cleanup 或远端 recordSync 仍 pending 时，未换行尾部暂缓并返回 `pendingLine`；收集结束后接受无换行的
+完整末行。按点序号做倍增步长的在线采样，每序列最多 5,000 点，全部序列合计最多 100,000 点，保留首末点；
+采样序列附可选 `totalPoints/min/max`，最后值、极值与计数由全部接受的点计算，曲线可能省去窄峰。
+这些上限限制解析缓冲和保留的数据点，不是进程 RSS 上限；仍每次扫描初始文件范围，不建立持久指标缓存。
+HTTP 与 typed client 保留旧 `series/summary/invalidLines`，诊断字段均为可选；`orbit show --json` 保持原 `metrics`
+摘要并增加紧凑的 `metricsRead` 诊断/采样信息，不复制曲线。读取失败不会冒充成功空结果。
 
 **运行前检查**：`RunService.preflight` 是提交校验的唯一实现：`submit` 遇到第一个失败项即拒绝；`POST runs/check`
 （`orbit run|sweep --check`）不建 Run，返回完整清单（`DoctorReport` 形状）：spec、project、镜像是否已在本机、每个
@@ -322,10 +424,57 @@ daemon 重启时仅对仍在运行的任务重新计时。bench 的超时 issue 
 **实测用量**（`Run.usage`，`runs/usage.ts`）：执行节点每 5 s 采样一次运行中的 Run：docker Run 读容器的
 cgroup v2（`memory.peak`/`memory.current`、`cpu.stat`、`memory.events` 的 `oom_kill`）；process Run 读其进程组
 的 `/proc` RSS 与 CPU 时间，加上带 `orbit.parent` 标签的子容器的 cgroup；租到 GPU 时按这些进程的 host pid 匹配
-`nvidia-smi --query-compute-apps` 的显存。记录 `{ samples, peakMemGB, peakCpus, meanCpus, peakGpuMemGB, oomKills,
+`nvidia-smi --query-compute-apps` 的显存（pid + GPU UUID + used_memory）。同一 pid 去重，先按卡合计进程显存；
+`peakGpuMemGB` 保持所有卡合计峰值，新增可选 `peakGpuMemPerCardGB` 记录最忙卡峰值，两者分别累计并跨重启保留。
+统计包含服务容器；无法读取自身进程显存或进程列表时不记为零。旧多卡合计记录不能推断单卡峰值。
+记录 `{ samples, peakMemGB, peakCpus, meanCpus, peakGpuMemGB, peakGpuMemPerCardGB?, oomKills,
 oomKilled }`，运行中写库（不发变更事件），终态前再采一次并写一条 `usage` 事件；daemon 重启后接着累计（OOM 计数
 不重复）。`oomKilled` = 容器被标记 OOMKilled 且非 0 退出（reason 为 `out of memory (limit N GB)`）；`oomKills` 记容器
 内被杀的进程（Run 可能照常结束）。从未读到进程的极短 Run 不记 usage。远端 Run 的 usage 随镜像同步。
+
+**可复用开发环境**（`RunSpec.warm`，`runs/warm.ts`）：一个普通本地 Docker Run 持有一个容器和原有资源租约，
+串行执行有界开发命令，避免每轮重新创建容器。`warm` 冻结空闲期限、初始命令期限与最大步骤数，Run 自身另有
+总寿命上限；每步有请求幂等键、独立期限、输出目录、退出收据与状态。daemon 先保存请求再原子发布到只读控制目录，
+容器内 supervisor 认领后执行，daemon 重启读取收据而不重放；缺失结束收据标为 lost，不能当成功或自动重试。
+Run 仍走原来的排队、启动、取消、用量采集和 cleanup；空闲时继续占用资源，容器清理确认后才释放租约。
+步骤结果与整个环境 Run 的执行/清理状态分开。Docker 启动实测时间与复用次数分别展示，不推算总节省时间。
+`GET /runs/:id/warm/steps/:requestId/log` 支持 signed `offset` 与 1 MiB 上限的 `limit`，默认仍为首 64 KiB；
+`WarmLog` 保留 text/truncated，并复用 LogChunk 的 offset/next/size/eof 原文件字节元数据，禁缓存。
+records 将安全 output descriptor 打开与日志窗口算法分别复用，暖日志不重新打开已检查路径、不读取全文件，
+沿用 UTF-8 边界、跨窗口 secret 上下文与未结束尾部暂缓。已确认步骤终态可 EOF；Run 终态仅在 cleanup done 后作为兜底。
+Web 默认显示末尾，可翻到开头/前后窗口并暂停跟随；CLI logs 支持 --tail/--offset/--limit。执行与日志存储路径不变。
+
+可选工作区复位只恢复 `/workspace` 的初始副本，Agent home、安装的依赖、`/tmp` 等状态保留；步骤间停止遗留进程。
+因此它是开发与候选试验环境，不能代替正式 benchmark 的独立 solve/verify 或 V3 隔离编辑器，也不证明完整环境复位。
+首版限制本地 Docker、无 services/after/hooks/checkpoint/custom entrypoint、无外部可写挂载，保留普通 auth 注入。
+禁用覆盖 supervisor 依赖的系统路径并保证私有 PID namespace。adapter 不能声明 warm。
+CLI `orbit warm create/show/step/logs/close/cancel-step/export-bundle/exports/recover-bundle` 与 `/runs/:id/warm` API 共用 RunService。
+`RunFilter.warm` 是可选公共筛选：`GET /runs?warm=true|false` 在分页前筛选，CLI `ps --warm` 与 Web 共用它。
+Web Evolution → Environments 提供创建、串行命令、工作区复位、日志、资源占用与关闭入口；Run 与 Resources 可直接跳转。
+Web 的命令编辑器可载入同环境已完成、失败或取消的历史命令，保留参数、期限和复位选项；加载只创建新的草稿请求身份，
+仍需显式提交。原草稿与其幂等键以单层备份随环境草稿保存，接受请求后清除；备份不进入 API 请求，存储不可用时仅在当前页恢复。
+Web 创建的 `/bin/sh -c` 命令恢复为脚本文本，其他 argv 使用 shell 引用保持空参数、引号与字面量花括号。
+创建成功只在原表单与选择上下文仍有效时自动打开；切换流程后的完成结果通过 Evolution 内可关闭的瞬时链接呈现，
+不覆盖新选择或草稿。隐藏表单不取消已请求创建；页面提示不是持久化回执，实际环境仍以 Run 记录为准。
+warm 可启动多个独立 Agent 主会话，目前轨迹只选择最新主会话，不代表全部调用；warm 的 Run.tokens 保持 null，
+包括轨迹写入/重建与旧数据库派生值迁移，保留原会话与轨迹证据。正式 curriculum editor 明确拒绝 warm，
+warm 辅助 Run 的成本记 unknown，不能用部分 token 使预算判为完整；导出清单同样不把单会话 token 当 Run 总量。
+已有不可变 curriculum 证据快照不重写；若包含 warm，读取投影阻止后续阶段/终测准入，并把相关终测比较标为 incomplete。
+`POST /runs/:id/warm/steps/:requestId/export-bundle` 接受 `{ path, out, expectedDigest? }`：从已成功步骤的
+输出子目录捕获当前 bundle，限无 pending/running/lost 步骤且环境空闲，或 Run 终态且清理完成。
+只创建 Orbit home/data 之外的新目录，输出只读 `bundle/` 与 `export.json` 收据；复制与复查沿用 method bundle digest，
+拒绝链接、源变化与摘要不符，发布失败只清理自己的临时目录。记录捕获时间，不把捕获当作步骤结束时的快照、
+独立评分、gate 判定或隔离 editor 证据；目录所有者仍可更改权限与内容。Web 保留草稿和收据，提供独立评测配置入口。
+候选链接携带目录/摘要/Run/步骤/捕获时间作为不可信配置上下文，不建立血缘或新的实体；评测草稿按完整候选身份隔离，
+明确选择 CLI Agent 与冻结任务分区，切换 benchmark 清除旧分区。浏览器存储不可用时要求重新选择，不退回默认全部任务。
+新捕获将版本化收据保存在现有 `warm_export` Run event；`GET /runs/:id/warm/exports` 按事件序号倒序分页，
+先过滤类型再分页，不读取宿主机导出目录；旧文字事件保持原样且不猜测收据。
+`POST /runs/:id/warm/steps/:requestId/recover-bundle` 接受 `{ out, eventSeq? }`，有界读取独立副本的收据并核对
+Run/成功步骤/规范路径、文件摘要、数量和字节；指定事件时必须与该事件一致，未指定时匹配已有事件。
+未匹配时只报告收据校验，不能冒充记录中的捕获来源；无复制、执行或新状态写入。
+关闭、忙碌或后来丢失的本地环境仍可检查此前副本；远程环境不在主节点读取路径。
+Web 历史与按目录恢复在刷新或响应丢失后提供同一评测入口，重新校验失败会清除旧结果链接。
+使用范围见 [暖开发环境](guides/warm-environments.md)。
 
 ## 5. HTTP API 与 Web
 
@@ -348,12 +497,21 @@ URL 解析后 pathname 以 `//` 开头的目标（含 `/.//x` 与同源绝对 UR
 （30 秒 code 不适合打印后长期使用）。两种方式都支持定位到 Run，Web 后续请求仍使用 cookie。
 `files/*` 以 `O_RDONLY | O_NOFOLLOW` 打开文件，校验同一 fd 为普通文件，且 `/proc/self/fd/<fd>` 的 realpath
 仍位于输出根目录内，然后直接从该 fd 发送（完成或取消时关闭），daemon 与 worker 共用；拒绝最后一级符号链接。
-`GET runs/:id/artifacts` 的 `path` 是与平台无关的 `/` 分隔相对路径（Windows 上同样如此），Web 据此折叠目录树，
-`files/*` 也接受同样形式，两者因此可以直接互相引用。
+`GET runs/:id/artifacts?path=` 可选查询限定输出子目录，在 2,000 文件上限前筛选；省略或空值列出整个输出目录。
+返回文件的 `path` 始终是完整 Run 输出相对路径，以 `/` 分隔，能直接用于 `files/*`。查询拒绝绝对路径、遍历与链接目录，
+通过目录 fd 定位并限制遍历深度与条目数；worker 转发同一查询。Web 支持目录导航、返回全部产物、截断提示与 URL 恢复，
+暖环境每个步骤可直接打开自己的输出目录。
 以 `Content-Security-Policy: sandbox`、
 `nosniff` 返回，避免产物中的 HTML 以 Web UI 的身份执行脚本。非法百分号编码返回 400；数字查询参数
 （`limit`、`offset`、`after`、`timeout`）必须是安全整数，否则返回 400，省略或空值仍取默认值。
 其中只有日志的 `offset` 允许负数，表示从文件末尾往前读该字节数的尾部；其余参数必须非负。
+Run 日志回复可含 `revision`（64 个十六进制字符、不透明）和 `reset`。客户端续读时回传 `revision`；
+文件身份改变、已有 `recovered` 事件序号改变，或请求偏移超过当前长度时，从零重读并返回 `reset: true`。
+版本由同一打开文件的身份和已有恢复事件序号生成，普通追加不改变版本，不新增持久化状态。
+一次请求跨越恢复时最多读取三次，仍变化则返回 409；CLI follow 和 Web 稍后重试。
+Web 清空旧行、半行、搜索缓存与行号选择，保留搜索词并重新搜索，重新选择最后 48 MiB 窗口；
+CLI 向 stderr 提示后重新输出当前日志。旧客户端可忽略可选字段；旧服务端只能依靠长度缩短检测重置。
+这不检测无恢复事件且沿用同一文件身份、在两次读取间重新增长到旧偏移以上的手工重写。
 `wait` 在 Run 终态且清理结束后返回；CLI `wait -g` 与 `rm -g` 使用相同的 10000 条组内 Run 查询上限。
 HTTP wait 按 Run ID 保存等待者，与全部 SSE 订阅共用一个 Run change 监听器；SSE 删除通知也共用一个监听器。
 完成、超时或断开后删除对应等待者、计时器与 abort 回调，不随请求数量增加 RunService 监听器。
@@ -366,6 +524,9 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   `-g` 实验组、bench job（显示为 job 行：benchmark、trial 进度、各配置均分；展开为 trial 行，每行 solve → verify
   状态、分数、有效性，点击进入 trial 页）。顶部按 All / Experiments / Benchmarks 筛选。首次加载及 SSE 重连时逐页加载全部 Run；
   加载期间的 SSE 更新和删除覆盖快照，加载途中断线重连会再取一遍，文件夹计数与筛选不再受 1000 条上限影响。
+  单个 Run 的补读也进入同一 store；仅在请求期间没有收到该 Run 的更新、删除或替换列表时应用响应，
+  明确删除即使发生在该 Run 首次入缓存前也有效。页面卸载或换选项中止旧读取；相关详情、Trial 不保留可复活删除记录的本地副本。
+  迟到的取消响应与 Notes 一样，只在提交时的 Run 快照仍为当前值时应用。
 - **Trial**（`/bench/<job>/trials/<trial>`）：页头只有一个结论（进行中的状态、评测无效/未知、二元 benchmark 的完成与否；标量只显示分数）、
   issues、非正常的 execution / cleanup，以及与分数不重复的指标；solve → verify 时间线、实测用量和历次评分收在 Execution details
   （有回放视图时默认折叠）。标签由 adapter 的 `review` 决定，按证据形态而不是 benchmark 名称（`lib/review.ts` 的 `reviewTabs`）：
@@ -376,9 +537,35 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   图片按相对路径取同一 Run 的文件。bench 的 solve / verify Run 页面包屑为 `Bench / job / trial / phase`，带 “← Trial”。
   Runs 页选中整个 job 行可删除该 job。
 - **Run 详情**：Overview（生命周期时间线、清理核对、笔记、指标迷你图、日志尾）、Logs（虚拟列表、ANSI、
-  搜索、跟随）、Metrics（uPlot，平滑、同步十字线）、Artifacts、Code（相对快照 commit 的 diff）、
+  搜索、跟随）；预览首次只读取最后 48 MiB 源窗口，持续缓冲另受 100,000 行（含半行）、
+  8,388,608 个 UTF-16 code units（raw + plain + 半行双份）和单行 16,384 code units 上限约束。
+  老行从头移除但不重编号；超长行保留末尾并标记省略，保留常规 ANSI 显示、跨块 CR 重绘及 Unicode 字符边界。
+  保留的片段复制为独立字符串，避免切片引用大响应；这限制文本负载，不代表整个 JS 堆的固定大小。
+  预览提示说明搜索只覆盖保留文本、文件头被跳过时行号相对窗口，并提供完整/已收集日志下载。
+  暂停跟随的新行提示按保留行号计算，淘汰旧行后搜索索引仍在有效范围。
+  Metrics（uPlot，平滑、同步十字线）、Artifacts、Code（相对快照 commit 的 diff）、
   Trajectory（ATIF 逐步复盘，另保留提交者会话）、Events。
+  概览与 Metrics 区分读取失败、尚未加载和成功的空结果；失败时保留上次成功的数值/曲线，显示接收时间、过期说明及原地重试。
+  概览及完整指标表在窄屏中局部滚动，支持键盘；详情和对比图表适配可用宽度，长指标名换行。
+  三个指标视图均显示坏行/超限/待换行尾部诊断及采样说明，即使没有可用数值也不隐藏；完整指标表使用采样元数据展示真实极值和总点数。
+  刷新保留筛选与图表选项，不把筛选无匹配解释成没有记录指标。详情与对比的曲线/统计每页最多 12 个指标，
+  可前后/首尾翻页；筛选或更换 Run 选择回到第一页，刷新失败保留页码，指标减少时限制到最后可用页。
+  共享 Chart 使用已安装 uPlot 的 mode 2 独立 X/Y 序列，避免不同步长产生跨序列空值矩阵；保持排序、重复 step 的末值、
+  原观察顺序的 EMA、原始/平滑曲线与缺失值。共用 step 索引只用于悬停定位，不复制成稠密曲线。
+  悬停只显示选中实际 step 的值；raw 曲线用显式元数据识别，合法名称以 `(raw)` 结尾也能读取。缩放后按可视 X 范围
+  重算 Y，刷新保留缩放；主题、平滑和 log 切换重建时释放旧实例，离开页面释放全部图表。
+  复用 [uPlot 数据模式](https://leeoniya.github.io/uPlot/docs/data-modes.html)，mode 2 的光标和可视窗口缩放由现有 Chart 包装器补齐。
 - **Compare**：`?ids=` / `?group=`，按 seed 聚合 mean ± std、相对基线的变化、曲线叠加、配置差异。
+  显式 ID 去重后最多选择 40 个，缺失 Run 最多 6 个并发补读；显示已加载覆盖率、未找到/读取失败原因并可重试缺失项，保留已有对比。
+  Run 详情页的初次读取失败与未找到也可原地重试；加载中不重复提交。
+  指标批量读取复用 `useAsync`，最多 6 个并发；部分失败保留对应 Run 的旧数据及时间，逐项说明并标记受影响行，提示曲线/均值可能不完整或过期。
+  聚合使用剩余参数的结构化键，区分缺失值与空字符串；参数文本中的空格、等号不改变组身份。
+  汇总表使用各 Run 最后记录的数值（不要求相同步），逐指标显示参与 Run / 组内 Run 数及保留旧读取的数量；标准差为样本标准差。
+  分组曲线只在所有有点的成员共有的显示 step 上计算均值，按 step 排序且重复 step 取末值；不插值。
+  展示缺失、保留、采样及共有 step 覆盖率；无公共显示 step 时说明原因并显示带 ID 和独立颜色的单 Run 曲线，不生成空的均值图例。
+  光标以原序列索引识别辅助曲线，图例键也使用序列身份，不依据标签后缀或显示文字；配置差异在聚合模式仍可检查，空值/缺失值分别显示。
+  对比中的同名 Run 曲线带 ID。执行、清理或远端记录仍在收集时轮询，收集完成后再读最终结果；连接状态改变触发刷新。
+  隐藏页面暂停后续轮询，重新可见时刷新；离开/换选项取消在途请求并停止队列。
 - **Resources**：GPU 卡片（Orbit 租约 / 外部占用 / 空闲、显存与利用率，以及占用显存的每个进程：用户、
   命令、PID、容器或 Run、已运行多久）、租约与队列、worker 节点表（§8）。
 - **Bench**：job 列表、job 详情（分数矩阵，格子进入 trial 页）、配置对比（§7）。Merge retries 对话框提供来源 ID 和选项解释，
@@ -387,7 +574,7 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
 - **页面框架**：一级页面在面包屑下有统一的 `PageHeader`（标题 + 一句说明），内容区最宽 `--content-max`（1600px）居中；
   侧栏底部为连接状态与快捷键 / 主题 / 折叠三个图标；job 状态用彩色徽标，`<details class="card">` 统一带折叠箭头。
 - **地址**：旧地址先由 `legacyHref` 重定向；`routes.ts` 之外的路径显示 “Page not found”，不再回落到 Overview。
-- **轮询**：`useAsync` 与 Logs 在隐藏标签页暂停轮询，重新可见时刷新一次后恢复；隐藏页面不取消当前读取，SSE 继续接收。`useAsync` 为每次读取提供 `AbortSignal`，依赖变化、主动刷新和卸载时取消旧请求，同时保留过期响应保护；取消不作为业务错误。Conversation 与关联 Trial / ATIF 环境的读取传递该信号；`resetKey` 按资源身份立即隐藏上一资源的数据和错误，同一资源刷新仍保留已显示内容。
+- **轮询**：`useAsync` 与 Logs 在隐藏标签页暂停轮询，重新可见时刷新一次后恢复；隐藏页面不取消当前读取，SSE 继续接收。`useAsync` 为每次读取提供 `AbortSignal`，依赖变化、主动刷新和卸载时取消旧请求，同时保留过期响应保护；取消不作为业务错误。Conversation 与关联 Trial / ATIF 环境的读取传递该信号；`resetKey` 按资源身份立即隐藏上一资源的数据和错误，同一资源刷新仍保留已显示内容。 loader 的可选使用方式是读取第二个参数中同一 `resetKey` 上次成功的数据，用于部分刷新保留旧值；资源身份改变时该参数为 undefined。
 - **删除**（不可恢复）：`POST runs/delete` 只删已终态且清理完成、不属于 bench trial 的 Run（远端 Run 须镜像同步结束）；
   全部校验通过才动手，删除记录、事件、租约与 Run 目录（容器以 root 写下的文件用该镜像的临时容器清掉；仍删不掉的
   目录在结果中列出）。bench job 只能整体删（`DELETE bench/jobs/:id`，非 running）：trial、全部 solve/verify Run 与
@@ -407,6 +594,9 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   Web 不录入密钥：添加 profile / 目标只走 CLI。
 
 > 进化判定接口：`POST /bench/gates`，`GET /bench/gates?child=REV&limit=N`，`GET /bench/gates/:id`；契约和不可变证据规则见 §7。
+
+主题、侧栏与代码布局偏好以及滚动位置是可选浏览器状态：读取失败使用默认视图，写入失败仍完成当前交互与导航。
+桌面通知故障不阻断 Run 流更新；通知开关保存失败时显示原因。冻结任务文件等必需输入继续执行各自的完整性与恢复检查。
 
 ## 6. 认证（auth）、Agent 注册表与通知
 
@@ -469,6 +659,9 @@ CLI：`orbit agent ls|show|add|rm|check`。`orbit doctor` 为每个定义报告�
 **Harness**：`RunSpec.auth = <profile>` 时，`prepareAgent` 按定义准备那次 Run：`host` 定义把宿主 CLI 只读挂载进容器
 （codex 为静态 musl 二进制，挂到 `/opt/orbit/codex`；Claude Code 原生二进制需 glibc，挂到 `/opt/orbit/claude`），
 `install` 定义在执行前跑安装脚本，`image` 定义依赖任务镜像。按镜像的 `PATH` 追加这些目录，并在事件中记录版本。
+Codex 自动发现会跳过宿主 shell 包装器，继续检查 PATH 中的原生 ELF 或受支持 npm 安装的 vendor 二进制；
+不执行或解析任意包装脚本。显式 `ORBIT_CODEX_DIR` 覆盖保留，依赖解释器的覆盖需由调用者保证容器兼容。
+原生版本探测失败时标为不可用并返回诊断，不能将失败探测视为安装成功。
 Agent 的 home 放在 `/orbit/agent/<name>`，会话轨迹随 Run 记录保留。
 容器本身就是沙箱：容器内 codex 用 `--dangerously-bypass-approvals-and-sandbox`，claude 用
 `--dangerously-skip-permissions`；其他 Agent 的免确认参数写在各自定义里。profile 的 `hostNetwork` 由执行节点在本地租约分配或 worker 接收时生效，
@@ -533,7 +726,11 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   process Run 拒绝 `install` 型 Agent。ASI 与 LongDS 的原生 runner 只启动 codex / claude-code，由 adapter 在 `capabilities.methods` 中声明，
   提交与兼容矩阵按同一声明拒绝其他 Agent（`<benchmark> does not support <agent> methods`）。
   `bundle` 目录（AGENTS.md / CLAUDE.md、skills）复制进 Agent home（`RunSpec.agentBundle`）；Agent 版本由 Run 的
-  `harness` 事件记录。`external` 必须有 adapter 解释的 `entrypoint`，可带非密钥 `config`、`model`、`effort`，
+  `harness` 事件记录。提交可选 `expectedBundleDigests`（方法名 → 原有 bundle 的 64 位十六进制 SHA-256），
+  在保存 job/任务文件前与实际修订比较；此提交约束不写入 job spec。已有修订中的 bundle digest 传入 solve 的
+  `RunSpec.agentBundleDigest`（Orbit 自有字段，须有 bundle/auth，adapter 不可声明）。MCP 合并前核验原包并为合并产物
+  计算安装摘要；安装使用同次有界读取并验证的文件字节与可执行位，排队期间变更会失败，不能在旧修订下运行新内容。
+  旧 Run 未带安装摘要时保持兼容，不回填历史；不新增 bundle store 或执行路径。`external` 必须有 adapter 解释的 `entrypoint`，可带非密钥 `config`、`model`、`effort`，
   不接受 CLI 的 auth/bundle；其 `passEnv` 只把 daemon 环境中的指定变量注入 solve，变量值不进入 Method。
   `entrypoint/config/passEnv` 仅用于 external；这些方法计入 Agent 资源用量统计。核心不实现新的 Agent 循环。
 - **Benchmark 登记**：`~/.orbit/benchmarks.json`（0600，daemon 写）存 `{ name, adapter, path, config, env, passEnv[] }`。
@@ -551,6 +748,17 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   SQL 聚合查询取得各方法计数和有效 trial 的精简指标字段，再用共享指标函数计算逐任务均值与跨任务统计，
   保留原来的浮点累加顺序与响应形状，不加载或 zod 解析完整 trial。
   取消先保存 cancelled job 并取消关联 Run，再在后台串行推进 trial；HTTP 不等待适配器评分，CLI / Web 仍显示 job 状态。已持久化 cancel 意图的 Run 不重复取消，避免更新事件反复触发同一请求。
+- **提交恢复**：`BenchJobSubmission.requestId?` 是规范化 UUID；`BenchJob.submission` 在 spec 外保存请求 ID 与
+  原始请求 JSON（去除 requestId）加规范 folder 的摘要。对象键顺序不影响身份，数组顺序、任务文件原文、准入 guards
+  和显式默认值仍属于请求；重试须发送同一输入。已有 job 优先返回，不因后来 bundle/登记变化而重新准入。
+  同 ID 不同输入返回 409；同 ID 并发请求共享准入 promise，在原 job/trial 事务内再次查询，`bench_jobs` 的部分唯一索引
+  保证一个保留 job 对应一个 ID。不新增提交表或执行路径，无 ID 的调用仍各自创建作业。
+  `GET /bench/submissions/:requestId` 经认证、禁缓存精确查询，不受最近 job 列表限制；`job:null` 只表示当前无保留记录，
+  不证明旧请求从未到达。显式删除或归并移除该 job 后，身份保证结束。
+  Web 在 POST 前将 UUID 放入 URL，保存实际请求/目录的快照；刷新只查询，不自动重提。重试使用原快照，
+  不读取后来表单值；存储不可用时当前页内存可重试，刷新后只查询。已观察到 job ID 后不再重提；
+  迟到响应不能导航离开另一请求。CLI `bench run --request-id` 与 `bench submission` 使用同一接口。
+  使用见 [提交恢复](guides/evaluation-recovery.md)。
 - **任务集划分与冻结（E1）**：`orbit bench split <benchmark> --evolve p --gate p --final p --seed n [--stratify suite] --out DIR`
   经 `POST /benchmarks/:name/split` 读取当前 supported 任务，由 daemon 在用户新目录生成 evolve/gate/final.txt 与 split.json；比例为 0–1 且和为 1。
   `bench/task-sets.ts` 以 SHA-256(seed, suite, task ID) 排序，用最大余数法确定全局任务数，suite 配额和余数调整保持总数精确；不依赖 listing 顺序或平台 PRNG。
@@ -558,7 +766,9 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   无时间戳或输出路径；未声明版本/非 Git 来源为 null，dirty 不代表冻结了完整源码。文件归用户管理，不新增任务集实体。
   `bench run --tasks-file` 与 `-t` 互斥；CLI 读取 UTF-8 内容快照并核对相邻 split.json，daemon 验证原始字节哈希、任务集/任务数、benchmark 元数据及清单，并按种子/比例/分层重算三个集合的摘要。
   `BenchJobSubmission` 在既有 job spec 外接收 transient tasksFile 与可选预期 taskSet；不一致时在创建作业/trial 前拒绝。已有样本计划仍校验所选任务。
-  新作业持久化 `BenchJob.taskSet`，沿用原 Hub 的有序去重 ID 规范 JSON SHA-256 前 12 位；文件提交还保存 taskFile 的完整文件哈希和可选清单，不保存内容或客户端路径。
+  新作业持久化 `BenchJob.taskSet`，沿用原 Hub 的有序去重 ID 规范 JSON SHA-256 前 12 位；文件提交在 job 中保存 taskFile 的完整哈希和可选清单，在既有 job 目录的 `tasks.txt` 保存已验证原文，不保存客户端路径。
+  `GET /bench/jobs/:id/tasks-file` 认证后有界读回原文，核对哈希、任务集与冻结记录并禁用缓存；旧作业缺原文时明确拒绝，不从任务 ID 重拼冒充原文件。
+  split 请求可选 `includeContent`，响应按需附相同输出的三个 `TaskFileInput`，供 Web 选分区；CLI 默认响应不携带原文。Web 新建/复制评测复用既有提交与划分路径，冻结后必须显式解除才能手选任务。
   Hub 优先读已保存摘要；旧作业缺省回退既有计算且不在读取时重写。文件作业禁止归并追加任务；普通作业追加时更新摘要，无任务变动的旧作业保持原样。
   任务文件 8 MiB、清单 1 MiB、至多 100000 个任务；普通文件有界读取。输出必须不存在、父目录存在且位于 Orbit home/data 之外，私有临时目录验证后发布，文件 0600、目录 0700。
   详细使用见 [任务集指南](guides/task-sets.md)。准入判定与记录见下文 E2/E3。
@@ -600,6 +810,35 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 - **跨环境实验工具（V4）**：仓库脚本冻结双臂链、E1 划分、共同编辑器/评测条件与全局/单链/终测预算；运行仍经 V3 与既有 bench / E3，脚本不创建 daemon 进化状态。
   采集器只读 HTTP API 导出真实 job/report/Run，保留失败与重试；离线复算不可变判定，只有 accept 推进父包，核对所有已开始编辑的 evolve-only 来源与时序。终测须在所有链关闭后开始，按原指标逐格计算完整种子配对差与任务级区间；相同端点复用结果不产生差值区间或新增样本，缺项与未知用量不补 0。
   正式比较要求各链独立 Orbit home，避免共享家族的 alpha 支出互相影响；共享历史仅限明确标记的预演。当前限 Codex、非批处理固定任务集；第二 Agent 与正式效果验证另行开展。所有研究结果留在源码外，[方法说明](guides/evolution-study.md)。
+- **Benchmark 顺序研究**：`bench/curriculum.ts` 冻结共同初始配置、各 benchmark 的 E1 练习与准入条件、
+  同额阶段预算、不同排列、重复次数、编辑器条件与共同终测模板；不启动 Agent 或新增进化调度循环。
+  `bench_curricula` 与 `bench_curriculum_evidence` 是现有 Store 中的计划/证据文档，执行仍用 Run、Job、报告和 Gate。
+  每阶段检查 V3 编辑器输入与输出包、训练来源、父子血缘、冻结判定策略及成本，只由 accept 延续版本。
+  不完整记录可追加更正，保留原记录、已评审轮次和成本；不改冻结预算。
+  `CurriculumNext.budgetBlockers` 从当前有效证据推导 `{kind,stage,stageId,evidence,charged,limit,excess}`：
+  stage 绑定原顺序位置对应的冻结额度，final 按同 order/replicate 的所有有效终测记录共用预留额度；
+  superseded 成本已保留在修订中，不再重复累计。只返回已知记账超额，不写入新表或改变原计费/准入/complete。
+  未知用量、待完成作业、提前停止与评分无效仍分别说明；含历史 warm 证据的链不投影可信预算数值。
+  Web/CLI 显示超额数额和独立证据问题；同样重提不能解除超额。仅既有可修订记录可在真实用量纠正后追加记账修正，
+  完整有效记录仍冻结。新比较入口复用现有编辑器并保留草稿，原计划和证据保留。
+  共同终测基线必须覆盖每个冻结 task×seed 的有效评分；历史不完整基线保持原文档，读取时阻止继续并标为 incomplete。
+  Evidence.complete 表达轮次与成本完整性，终测评分覆盖单独推导；无效终测允许同端点、数据集与冻结条件下追加 supersedes
+  修订，保留历次报告、执行与成本。已有完整有效终测不能换报告，防止按分数挑选。修订终测不放开训练闭合后的时间限制。
+  options 同时返回每个报告完整有效的任务数和原报告的 `metric`，CLI JSON 与 Web 共用该字段，不从当前登记配置推断。
+  Web 报告选项和已选摘要显示指标；准入候选按 dataset metric → policy metric → `score` 匹配，保留同指标多候选的显式选择。
+  练习证据按冻结模板的任务文件/指标与当轮父版本筛选，终测按冻结基线的指标、任务文件、benchmark 与端点筛选。
+  已恢复的失配选择保留为不可选提示，不能静默替换或提交；完整执行条件仍由 daemon 核对。终测仅提供待录入数据集。
+  options 先在 Store 查询完成且含冻结任务元数据的 Job，再解析候选及读取报告；不截断历史合格记录，不省略证据校验。
+  自动查找准入基线只在本次同步创建请求内复用第一次读到的完整候选；显式指定所有引用时不扫描全库。
+  不跨请求缓存，也不提前滤掉无效匹配：先保留原有歧义计数，再检查唯一候选的证据、分区和时间。
+  原样配置按顺序跑多个 benchmark 不能冒充 RSI。终测保留原生指标、共同基线配对差、覆盖与缺项，不合成总分。
+  同一 daemon 的 gate 历史和 alpha 支出共享；页面明确这些是条件性的描述比较，未建立顺序因果效果。
+  CLI `orbit bench curriculum` 与 Web Evolution → Benchmark order 共用 API，支持冻结顺序、读取下一阶段和附加已有证据。
+  Web 最近证据列表另支持按完整 Run/Gate ID 查询并显式选用；检查基础 parent/模型/任务关联，完整策略、产物、来源与预算仍由 daemon 验证。
+  证据表单草稿按 plan/order/replicate/阶段/父版本端点/supersedes 隔离保存，仅保留输入和选择 ID。
+  切链与刷新可恢复当前有效表单；重新读取实际证据，缺失或不兼容引用不能当作已核验。
+  成功响应只清除与提交快照一致的草稿；迟到响应不关闭或清除新的编辑，存储不可用不阻碍当前页操作。
+  [使用指南](guides/benchmark-order.md)。
 - **迁移证据矩阵（V5）**：`GET /bench/transfer` 从已有 E3 不可变记录生成只读投影，不新增实体、回填报告或发起评测。可同时按完整 `parentBundle` / `childBundle` SHA-256 筛选；CLI 为 `orbit bench transfer --parent-bundle … --child-bundle … [--json]`。
   行按精确父/子 bundle，列按 benchmark 身份/版本、Agent/模型与 basis（除 bundle）、冻结执行条件/资源、指标、任务文件/任务集和 gate/guard/final 用途区分；不兼容的父子证据单独列出且无差值。A/A、相同包和无法确定精确包摘要的记录列为排除项。
   只使用每条记录显式选择的报告及保存的配对统计；不自动挑选当前、最新或最优报告，同一格多条判定逐条保留。差值统一显示原指标的 child−parent，95% 正态区间仅用于描述，判定仍采用保存的单侧 t 检验；条件/来源前提不通过时无估计，覆盖不足可显示描述性差值但标证据不足。
@@ -708,7 +947,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   verify 不能请求 Agent 或声明 `after` 阶段。显式 `passEnv` 在对应阶段优先于 adapter 的同名环境默认值，避免 Harbor 模板空值遮住凭据；变量值仍不入记录。Orbit 再加上 benchmark `env`（两个 Run）、`passEnv` 与 `priority = 1`（verify），
   `snapshot = false`，最后按 RunSpec 校验。
 - **任务资源文件**（`contracts.BenchResources`，`bench/resources.ts`）：`orbit bench add --resources <file>` 登记一个
-  JSON：`{ version: 1, default, tasks: { <task>: { cpus?, memGB?, gpus?, gpuMemGB?, timeoutMin?, evidence?, confidence?,
+  JSON：`{ version: 1, default, tasks: { <task>: { cpus?, memGB?, gpus?, gpuMemGB?, gpuReservationGB?, timeoutMin?, evidence?, confidence?,
   note? } } }`，未知字段报错，`evidence` 等只给人看。只覆盖 solve Run：任务条目 > `default` > 适配器给的值，
   `orbit bench run --timeout` 仍优先于 `timeoutMin`。在调用适配器前按 CLI > 任务条目 > `default` 解析 solve 时限，
   通过 `trial.timeoutMin` 传入，返回的 solve spec 也使用该值；都未设置时保留适配器默认值。verify 时限不受此覆盖。
@@ -716,9 +955,13 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   把每个任务解析后的值存入 `BenchJob.resources`，之后改文件不影响已提交的 job。文件由人（或其 Agent）维护，
   Orbit 从不写它。
 - **用量建议**：`orbit bench usage <job>...`（`GET /bench/usage?jobs=`）汇总 Agent 方法 solve Run 的实测峰值（oracle /
-  empty 不计），与当时的申请对比并给出建议：内存与显存 = 峰值 × 1.2 向上取到档位（2…256 GB），OOM 后至少升一档，
-  至少两次运行且有一半余量才建议调低；CPU 取峰值档位；超时 = 最长耗时 × 1.5 取整小时，超时过则至少 ×1.5；
-  GPU 数量从不建议（是否需要 GPU 是对任务的判断）。`--suggest` 输出资源文件片段（带 evidence），只打印不写回。
+  empty 不计），与当时的申请对比并给出建议：RAM = 峰值 × 1.2 向上取到档位（2…256 GiB），主机 OOM 后至少升一档，
+  至少两次运行且有一半余量才建议调低；CPU 取峰值档位；超时 = 最长耗时 × 1.5 取整小时，超时过则至少 ×1.5。
+  GPU 物理卡门槛和已显式声明的共享预留，只按单卡峰值 × 1.2 向上取档提高，不建议降低或自动启用共享；GPU 数量从不建议。
+  旧单卡且没有 GPU 服务的合计可作单卡证据，旧多卡不平均分摊；`gpuMeasuredRuns` 显示单卡证据覆盖。
+  存在 GPU 服务时，整次 Run 显存不能归为主角色需求，只展示并注明缺少角色级建议；未知记录保持未知。
+  `--suggest` 输出资源文件片段（带 evidence），只打印不写回。Web Evaluation 的 Resource usage 按需读取同一 API，
+  搜索分页查看、明确合计/单卡/预留/物理门槛，失败可重试且保留已载数据，复制同一 CLI 建议命令。
 - 提交 job 与 daemon 重启后恢复 trial 都在后台依次推进（每次调用是一个进程），不阻塞 API 与 daemon 启动。
 
 内置适配器：
@@ -777,8 +1020,29 @@ cwd 默认为代码快照（有快照时），否则 `project`，再否则 Run �
 `CUDA_VISIBLE_DEVICES`（租约中的 GPU）。PATH 最前面是 Run 私有的 `docker` shim（`orbit __docker-shim`，
 `runs/shim.ts`）：给 runner 启动的容器加 `orbit.parent=<run>` 标签，把 `--gpus` 换成租约中的 GPU（没有租到 GPU 则拒绝），
 有 auth 时注入 Agent CLI 与凭据挂载；Agent home 参数位于 runner 参数之后、镜像之前，使原生 runner 的 home 设置不会覆盖 Orbit 的认证与会话目录；其他 profile 环境默认值仍可被 runner 覆盖。`hostNetwork` 时 build 用宿主网络，其余参数原样传给真实 docker。
-取消 / 超时向进程组发 SIGTERM（宽限后 SIGKILL）并停止子容器；只有进程组与带标签的子容器都消失才释放租约。
+shim 同样标记原生创建的 network/volume，保留 `--internal` 等参数；`docker commit` 的镜像继承容器的 parent 标签。
+取消 / 超时向进程组发 SIGTERM（宽限后 SIGKILL）并停止子容器；复用服务清理顺序删除带标签的容器、网络、卷，
+再删除带该 Run parent 标签的快照镜像。查询或删除失败保留租约；进程组与这些资源都确认消失才释放。
 daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process Run 日志通过 API 读取时按 §5 脱敏，结束后在磁盘上统一脱敏。
+
+**HarnessGrad RSI**（`cli/harnessgrad.ts`、随包分发的 `assets/harnessgrad/runner.py`）：
+`orbit harnessgrad [Orbit options] -- [native run options]` 将整次实验作为单个本机 process Run；
+CLI 在提交前检查源码入口、Python 3.12+、原生 config/preset/scenario 与参数；解释器按显式路径、
+活动 venv、python3.12、python3 选择，固定目录别名解析后的路径并保留 venv 入口。
+这些本地检查不写状态，不替代 daemon admission 或 Run 内的原生资源检查。
+`--plan` 仅生成 RunSpec，不做本地探测，外部编排器应显式指定解释器。源码使用 Orbit 快照；上游 parser 展开 config/preset，
+原生 driver 保留方法、候选版本、沙箱、独立判分与完成语义。输出根固定到 `ORBIT_OUTPUT/harnessgrad/{runs,work}`，
+强制 `--fail-on-incomplete`，在启动/退出时原子写入执行凭据，关联 Orbit/native ID、曲线路径与退出码；
+未指定原生 ID 时使用 Orbit ID，显式 ID 必须为单个目录名。`orbit harnessgrad-result <id> --json`
+只组合现有 Run/files/artifacts API，保留原始凭据与曲线点（`orbit.harnessgrad-result/1`）；
+缺失曲线明确标记 available=false，运行中的 JSONL 尾行未完成时标记 partial=true，完整坏行报错。
+每个结果文件最多读取 16 MiB，超限指向流式 artifact 命令；兼容旧凭据但拒绝歧义曲线。
+曲线和有效性不重新解释为 Orbit bench 结果；结果读取成功不代表实验成功。
+内部 jobs 默认 1，files subject 的 CPU/内存按主 Run 资源除以 jobs，通过原生 systemd scope 强制执行；
+不可施加限制就拒绝启动。可信 driver/verifier 无整体父 cgroup；Docker task 使用上游限额，调用者必须为并发和
+额外开销预留资源。保留 Bubblewrap，拒绝关闭 sandbox；Python/runtime 位于快照外，env/passEnv 显式提供配置。
+便利入口仅支持新实验；`--resume` 因上游绝对 workspace 路径而拒绝，不承诺跨 Run 可移植恢复或远程路径搬运。
+实际接线验证与 mock/scripted 控制的范围见 [guide](guides/harnessgrad.md)。
 
 **教学模板**：`orbit bench init <name> <directory> [--template adapter|manifest]` 经 client 调用
 `POST /bench/init`（`BenchInitRequest` / `BenchInitResult`）。daemon 是文件写者，在父目录已存在的全新绝对路径
@@ -842,7 +1106,9 @@ Web `/bench/new` 支持环境/任务选择、评测配置编辑或导入、复�
 `Authorization: Bearer <cluster token>`；token 在 `cluster.json`（0600），与本机 daemon token 无关），
 主节点 `orbit node add <url>` 登记（终端里提示输入 token，不回显；也可 `--token-stdin` 管道或 `--token-env`）（`nodes.json`，0600）。协议为明文 HTTP，只用于
 Tailscale / 内网 / SSH 隧道；cluster token 等同于在该节点运行容器的权限。节点名取 `ORBIT_NODE` 或主机名，
-`ORBIT_GPUS` 限定本 daemon 管理的 GPU（同机仿真多节点时使用）。
+`ORBIT_GPUS` 限定本 daemon 管理的 GPU（同机仿真多节点时使用）。集群协议当前为 2，HTTP 路径仍为 `/cluster/v1`；
+主节点与 worker 需同时更新；登记、心跳及实际派发前都检查协议，避免重启后的未确认派发绕过版本检查，
+也避免旧 worker 忽略安装摘要约束。
 
 **放置**（`runs/service.ts` 决定，`cluster/` 实现 `RemotePlacement`）：先本机，再按名字顺序的在线 worker；
 都不能运行时排队，原因按节点列出。以下 Run 只在提交节点运行：process 后端（含 bench 与 `auth test`）、
@@ -855,8 +1121,10 @@ Tailscale / 内网 / SSH 隧道；cluster token 等同于在该节点运行容�
 不可达则重新排队，结果未知由同步循环判定。worker 以同一 ID 保存 Run（`origin` = 主节点名，钉在本节点），
 按本机规则排队和执行；密钥、passEnv 与 auth 取 worker 上的同名配置。
 
-**代码**：工作区快照、仓库外的 Dockerfile 目录、agent bundle 按目录树内容哈希（路径、类型、可执行位、
+**代码**：工作区快照、仓库外的 Dockerfile 目录、agent bundle 按目录树内容哈希（路径、类型、完整 `0o111` 可执行位、
 链接目标、文件 sha256）打包传输，worker 校验哈希后缓存在 `cache/bundles/<hash>`，已有则跳过上传。
+树哈希使用 v2 域，旧缓存保留但不命中新哈希；不迁移或改写历史 Run。解包保留文件权限、不恢复原 owner，
+避免 worker 的 umask 改变方法 bundle 摘要。
 上传时同时限制压缩字节数和解压后的 tar 字节数（含元数据）不超过 `MAX_BUNDLE_BYTES`（2 GiB），
 提取出的文件总大小也须通过同一上限的树校验；超限或上传失败会停止解包进程、取消输入流并删除临时目录。
 Dockerfile 在仓库内时用快照中的文件（gitignored 文件不在快照中）；本机运行同样如此（以快照为构建上下文，镜像与提交时的代码一致；快照中没有该 Dockerfile 时才用原文件）。Run 记录镜像名（`image`）与启动时的镜像内容 ID（`imageId`，`sha256:…`）。
@@ -867,7 +1135,20 @@ Dockerfile 在仓库内时用快照中的文件（gitignored 文件不在快照�
 **镜像同步**：主节点每个周期对未完成的远端 Run 拉取状态、事件（保留原时间）、日志与指标增量
 （按本地文件长度续传），并转发待发的取消。worker 上 `queued` 映射为主节点的 `starting`（原因注明）。
 worker 返回 404：已确认的 Run 记为 `lost`，未确认的重新排队。产物与文件不复制，通过主节点 API 代理读取，
-worker 不可达时返回 502。终态且 worker 已完成清理后同步结束。
+worker 不可达时返回 502。只有终态、worker 已完成清理，且日志与指标都追上最终文件长度，才关闭已有同步行。
+每个文件每轮最多拉取 16 × 4 MiB；额度用尽、无进展或传输失败保留续传，清理确认不等待记录传输。
+恢复事件的日志重置在推进事件游标前执行，游标在传输前保存，避免失败重试反复丢弃已拉取的前缀。
+worker 区分缺失文件与空文件，只返回实际读到的字节；主节点校验范围，缺失或旧协议的零长度回复不擦除已有证据。
+Run.recordSync 是已有 remote_sync.done 的读取投影（pending / complete；无行时 unknown），不另存账本；
+只描述日志/指标镜像，不表示产物已复制或评测有效。完成通过既有 Run 事件流通知 Web。
+远程日志 EOF 需同步完成，本地 EOF 需终态且清理不再 pending；CLI follow 等待 EOF，Web 继续刷新并明确部分下载。
+wait 仍等待执行/清理状态；需要完整远程日志时使用 logs --follow。旧的已关闭同步行不自动重写。
+失去 worker 或已确认 Run 返回 404 不作为清理证据：`cleanup: failed` 表示无法确认，保留已有活动租约和同步行。
+原 worker 重新登记后继续收集清理状态；已记录的 `lost` 执行结果与原因不因迟到回复而恢复为运行中或成功。
+worker 未确认终态清理时，无租约或提前标成 released 的回复不能释放主节点预留。
+已有取消 API 可为尚未确认清理的远程 lost Run 保存取消意图，原 worker 重接后继续转发；
+Run.stopRequested 与已有 remote_sync.cancel 同事务持久化，迟到的运行中回复不覆盖取消意图。
+CLI/Web 展示清理未确认、保留的预留、取消等待与回到原 worker 的操作；lost 日志保留不完整语义。
 
 **已知限制**：bundle 缓存不自动回收；worker 离线期间其上的镜像 Run 保持原状态，直到它恢复或被
 `orbit node rm`（此时记为 `lost`）；worker 重启并重新附着 Run 时镜像日志可能被截断重拉，以 worker 上的
@@ -1228,6 +1509,9 @@ hook、after 与可选 `after.render` 用容器内原子 claim / PID / exit 标�
 设备类可扩展，已知 /dev 路径由 probe 提供，随角色租约保存并传给主/服务容器的 `--device`。
 `RunSpec.devices` 与 `resources.devices` 二选一；服务设备要求显式且唯一的 role。设备缺失在提交期拒绝，
 数量已占用则排队，exclusive 类只给一个 Run；adb 仅代表可用性能力槽位，不声称枚举或转发 Android 硬件。
+shared 类（KVM、DRI、TUN）仅按存在性准入，不扣减其他 Run 的使用量。CLI/Web 展示共享可用性、
+存在的节点数及使用者；探测失败仍显示不可用和原因。非共享设备保留空闲数量与独占标记。
+Web 设备表复用租约表的窄屏纵向布局，长名称、设备路径和错误说明换行，不需横向滚动查看状态。
 按 GPU 名称匹配角色 gpuFeatures；EGL/Vulkan/CUDA 只保留声明并提示未验证。整组匹配可重新安排未限定型号的角色，
 避免占住其他角色唯一能用的卡；没有 role 的服务 CPU/内存也计入准入。Compose 只翻译 NVIDIA count + capabilities:[gpu]
 reservation 与 x-gpu-memory-gb，其他 deploy 设置继续拒绝。带 `x-orbit-role` 的服务独占自己的卡（P4/P5 规则）。
@@ -1913,6 +2197,50 @@ worker 只产生资源与 benchmark 定义文件；daemon 在 Run 成功且 clea
 的 WebVoyager / Online-Mind2Web 入口保留原有 collection 身份与任务覆盖关联，避免重新标记其他套件。
 
 用法与仍需人工完成的原生前提见 [资源准备指南](guides/benchmark-resources.md)。
+
+### 9.19a 自建练习场景
+
+`contracts/scenarios.ts` 定义声明式场景：任务指令、输入文件、期望 text/JSON 产物、来源和版本。
+`bench/scenario-template.ts` 提供可按 seed 复现的过滤、更新去重和聚合任务；Agent 也能提交自行编写的声明。
+`scenario` 是内置可信 adapter，沿用统一 adapter 协议与独立 solve/verify；生成内容不作为宿主可执行 adapter。
+adapter 通过 `capabilities.identity/taxonomy` 声明冻结版本与分类，不能放在协议顶层。场景 ID 为
+`scenario-` 加冻结内容摘要的前 55 个十六进制字符，完整摘要作为 `identity.version`；相同内容的登记别名归为一个场景，
+名称大小写、长度与源目录不改变该身份，定义或可信 runtime 变化则产生新身份。已有 Job 与 split 证据不回写；
+旧任务划分若缺少版本/分类元数据，仍由原有冻结检查拒绝与新元数据混用，需重新划分并生成用于新比较的基线证据。
+CLI `bench scenario preview/create/inspect/draft/calibrate/status` 与 Web Evolution → Scenarios 共用 HTTP API。
+认证后的 `GET /bench/scenarios/:name/draft` 校验登记的冻结内容、镜像及可信 runtime 后返回完整定义，
+包含私有参考，使用 `Cache-Control: no-store`。Web 新版本复制它并记 `provenance.parentDigest`，
+仍需预览、使用新名称和新目录创建及登记，不覆盖原版本。
+预览不写文件；创建在新目录写出冻结包，将已存在本地镜像解析为不可变 image ID，随后显式 create-only 登记。
+认证后的 `POST /bench/scenarios/inspect` 接受 `{directory}`，只读检查一个已有目录并返回
+`{scenario: ScenarioCreated, preview: ScenarioPreview}`，禁缓存；其内容是实际文件包，不是原创建请求的成功回执。
+检查定义的内置 adapter、实际路径、配置及冻结摘要，并复用场景 schema、固定 image ID 和可信 runtime 校验。
+固定文件通过有界 descriptor 读取；检查入口拒绝目录/祖先符号链接、Orbit home/data 内目录及链接文件，
+不读取 README 作为依据、不调用 Docker 或 adapter、不写文件、不登记或创建作业。已有包不能被 Create 覆盖。
+Web 先展示实际包的名称、目录、版本和任务概况，明确采用后才进入原有登记/校准流程；新草稿和切页不接受迟到结果。
+摘要覆盖任务、参考、运行镜像和可信评分器版本；变化须创建新版本，排队执行使用受控 staging 输入。
+源包包含私有期望输出，仅公开输入挂入 Agent solve，verify 离线独立检查产物；只接受声明路径下的普通文件。
+
+校准复用现有 Bench/Run 路线，运行 empty、wrong 和 oracle 三类对照、两次重复与 rescore；评分、重复和清理
+都确认后才显示 sampled calibration passed。每格必须有已完成的独立重评与原始评分，两次均为有效预期值，
+原始与重评 verifier 不得共用 Run；跳过、拒绝或缺失重评都不能通过。读取既有 Run 的当前 cleanup/lease 确认清理，
+历史评分快照不因清理重试而改写；普通 benchmark 的可选重评语义不变。参考输出重放证明评分接线，不能独立证明任务可解或能力提高。
+`GET /bench/scenarios/:name/calibration` 按当前已验证场景摘要查询既有 job 表的最新校准，先过滤版本和对照标记再取最新；返回摘要与 nullable 结果，使用 no-store。
+无匹配显示未校准，新运行中/失败记录不能回退成旧的通过记录；Web 恢复旧会话时先核验此结果，不另建校准状态库。
+校准请求支持 `expectedDigest` 与 `requestId`，有请求 ID 必须给预期版本。版本不符在创建 Job/Run 前拒绝。
+场景专用请求以操作种类、benchmark 名、规范 sample 与预期摘要绑定身份，复用 BenchService 的同一提交协调、
+事务与 `BenchJob.submission`。先恢复已接受请求，再解析当前登记；普通评测请求与场景校准的同 ID 输入互不混用。
+状态响应的 `digest` 取自 Job 冻结登记快照；旧记录缺少合法摘要时为 null，Web 不将其显示为当前版本通过。
+Web 在 URL 保存校准请求 ID，冻结实际版本/sample；刷新只查询、重试复用原请求。已知 Job 消失不自动重提，
+迟到响应不切换其他场景；新的再次校准需显式发起新请求。CLI `calibrate --expected-digest --request-id` 使用同一契约。
+场景页的评测入口携带 `benchmark` 与 `scenarioDigest`；Web 将名称/摘要作为不可信但必须满足的用户选择，
+核对当前 registration 的 name/内置 scenario adapter/config.digest、可信任务能力中的 scenarioDigest，缺失或变化时阻止继续。
+普通场景评测也传既有 `expectedBenchmarkDigest`（注册及有效资源配置的 review digest，不是场景内容摘要），
+覆盖读取页面后登记变化的准入检查。候选与任务草稿作用域包含场景版本，复制上下文冲突需显式选择；
+退出场景约束必须使用普通设置入口。已有请求恢复仍优先使用原 payload/guards，不根据新 URL 或登记重新构造。
+新场景用于练习，改进须在独立冻结任务上衡量。Web 保留草稿，输入改变撤销旧预览，登记和校准显示当前版本及证据。
+登记请求在切页后完成会刷新当前登记列表，不覆盖新的草稿；按名称、目录与摘要核对登记身份，冲突不当作成功。
+[自建场景指南](guides/generated-scenarios.md)。
 
 ### 9.20 Additional native question and utility adapters (2026-11-16)
 

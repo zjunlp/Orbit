@@ -1,5 +1,17 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   type AgentDefinition,
   type AgentDefinitionInput,
@@ -42,24 +54,88 @@ function which(cmd: string, env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
-/** Find a directory containing `codex-package.json` (the npm vendor layout) below `root`. */
-function findCodexVendor(root: string, depth = 6): string | null {
-  if (existsSync(join(root, "codex-package.json"))) return root;
-  if (depth === 0) return null;
-  let names: string[] = [];
+type CliLocation = Omit<HostCli, "version">;
+
+/** Inspect a bounded file header; automatic discovery must never execute a shell wrapper. */
+function executableKind(file: string): "native" | "script" | "other" | null {
+  let fd: number | undefined;
   try {
-    names = readdirSync(root);
+    accessSync(file, constants.X_OK);
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return null;
+    const header = Buffer.alloc(4);
+    readSync(fd, header, 0, header.length, 0);
+    if (header.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) return "native";
+    return header.subarray(0, 2).toString() === "#!" ? "script" : "other";
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function within(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function codexVendor(root: string): CliLocation | null {
+  try {
+    const file = join(root, "codex-package.json");
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size > 64 * 1024) return null;
+    const meta = JSON.parse(readFileSync(file, "utf8")) as {
+      entrypoint?: unknown;
+      pathDir?: unknown;
+    };
+    const entry = meta.entrypoint ?? "bin/codex";
+    if (
+      typeof entry !== "string" ||
+      isAbsolute(entry) ||
+      !within(root, join(root, entry)) ||
+      (meta.pathDir !== undefined &&
+        (typeof meta.pathDir !== "string" ||
+          isAbsolute(meta.pathDir) ||
+          !within(root, join(root, meta.pathDir))))
+    )
+      return null;
+    const source = realpathSync(root);
+    const hostBin = realpathSync(join(root, entry));
+    if (!within(source, hostBin) || executableKind(hostBin) !== "native") return null;
+    return {
+      name: "codex",
+      source,
+      hostBin,
+      target: "/opt/orbit/codex",
+      pathDirs: [
+        join("/opt/orbit/codex", dirname(entry)),
+        ...(typeof meta.pathDir === "string" ? [join("/opt/orbit/codex", meta.pathDir)] : []),
+      ],
+    };
   } catch {
     return null;
   }
-  for (const n of names) {
-    const p = join(root, n);
+}
+
+/** Find a usable npm vendor layout, including optional platform packages nested under node_modules. */
+function findCodexVendor(root: string, depth = 6): CliLocation | null {
+  const vendor = codexVendor(root);
+  if (vendor) return vendor;
+  if (depth === 0) return null;
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return null;
+  }
+  for (const name of entries) {
+    const path = join(root, name);
     try {
-      if (!statSync(p).isDirectory()) continue;
+      if (!statSync(path).isDirectory()) continue;
     } catch {
       continue;
     }
-    const hit = findCodexVendor(p, depth - 1);
+    const hit = findCodexVendor(path, depth - 1);
     if (hit) return hit;
   }
   return null;
@@ -70,42 +146,66 @@ export function hostNode(env: NodeJS.ProcessEnv = process.env): string | null {
   return realpathSync(process.execPath) ?? (which("node", env) as string | null);
 }
 
-/**
- * Locate the Codex CLI on the host. Codex ships a static musl binary, so it runs in any Linux image.
- * `ORBIT_CODEX_DIR` may point at the vendor directory (with `codex-package.json`) or a `codex` binary.
- */
-export function locateCodex(env: NodeJS.ProcessEnv = process.env): Omit<HostCli, "version"> | null {
+function discoverCodex(env: NodeJS.ProcessEnv): { cli: CliLocation | null; detail: string | null } {
   const override = env.ORBIT_CODEX_DIR;
-  const start = override ?? which("codex", env);
-  if (!start || !existsSync(start)) return null;
-  if (statSync(start).isFile() && !start.endsWith(".js")) {
-    return {
-      name: "codex",
-      source: start,
-      hostBin: start,
-      target: "/opt/orbit/codex/bin/codex",
-      pathDirs: ["/opt/orbit/codex/bin"],
-    };
+  const starts =
+    override !== undefined
+      ? [override]
+      : [
+          ...new Set(
+            (env.PATH ?? "")
+              .split(delimiter)
+              .filter(Boolean)
+              .map((dir) => join(dir, "codex")),
+          ),
+        ];
+  let wrapper: string | null = null;
+  for (const start of starts) {
+    try {
+      const resolved = realpathSync(start);
+      const stat = statSync(resolved);
+      const kind = stat.isFile() ? executableKind(resolved) : null;
+      if (kind === "native" || (override !== undefined && kind && !resolved.endsWith(".js"))) {
+        return {
+          cli: {
+            name: "codex",
+            source: resolved,
+            hostBin: resolved,
+            target: "/opt/orbit/codex/bin/codex",
+            pathDirs: ["/opt/orbit/codex/bin"],
+          },
+          detail:
+            kind === "script"
+              ? "explicit script override; its interpreter and dependencies must exist in the task image"
+              : null,
+        };
+      }
+      if (stat.isDirectory() || (kind === "script" && resolved.endsWith(".js"))) {
+        const pkg = stat.isDirectory() ? resolved : dirname(dirname(resolved));
+        const vendor = findCodexVendor(pkg);
+        if (vendor) return { cli: vendor, detail: null };
+      }
+      if (kind === "script") wrapper ??= resolved;
+    } catch {
+      // Broken links, unavailable directories and malformed installs are diagnostic failures.
+    }
   }
-  // npm install: <pkg>/bin/codex.js with the binary in <pkg>/node_modules/@openai/codex-<platform>/vendor/<triple>.
-  const pkg = statSync(start).isDirectory() ? start : dirname(dirname(start));
-  const vendor = findCodexVendor(pkg);
-  if (!vendor) return null;
-  const meta = JSON.parse(readFileSync(join(vendor, "codex-package.json"), "utf8")) as {
-    entrypoint?: string;
-    pathDir?: string;
-  };
-  const entry = meta.entrypoint ?? "bin/codex";
+  const remedy =
+    "Set ORBIT_CODEX_DIR to an executable Linux Codex binary or its npm vendor directory.";
   return {
-    name: "codex",
-    source: vendor,
-    hostBin: join(vendor, entry),
-    target: "/opt/orbit/codex",
-    pathDirs: [
-      join("/opt/orbit/codex", dirname(entry)),
-      ...(meta.pathDir ? [join("/opt/orbit/codex", meta.pathDir)] : []),
-    ],
+    cli: null,
+    detail:
+      override !== undefined
+        ? `ORBIT_CODEX_DIR is not a usable executable or Codex vendor directory: ${override}. ${remedy}`
+        : wrapper
+          ? `Codex script wrapper found at ${wrapper}; no standalone Linux Codex binary was found on PATH. ${remedy}`
+          : `Codex executable not found on the daemon's PATH. ${remedy}`,
   };
+}
+
+/** Automatic PATH discovery skips wrappers; an explicit file override remains caller-controlled. */
+export function locateCodex(env: NodeJS.ProcessEnv = process.env): CliLocation | null {
+  return discoverCodex(env).cli;
 }
 
 /** Locate the native Claude Code binary (needs glibc in the image). `ORBIT_CLAUDE_BIN` overrides. */
@@ -258,9 +358,19 @@ export class AgentRegistry {
     const cached = this.cache.get(key);
     if (cached) return cached;
     const p: Promise<HostCli | null> = (async () => {
-      const loc = locateHost(def, this.env);
+      const codex = def.name === "codex" ? discoverCodex(this.env) : null;
+      const loc = codex ? codex.cli : locateHost(def, this.env);
+      if (codex?.detail) this.hostDetails.set(key, codex.detail);
+      else this.hostDetails.delete(key);
       if (!loc) return null;
       const r = await exec(loc.hostBin, ["--version"]);
+      if (def.name === "codex" && r.code !== 0) {
+        this.hostDetails.set(
+          key,
+          `Codex executable ${loc.hostBin} failed --version (exit ${r.code}); check its platform and dependencies, or set ORBIT_CODEX_DIR to a working native binary.`,
+        );
+        return null;
+      }
       const version = r.code === 0 ? (r.stdout.trim().split("\n")[0] ?? "unknown") : "unknown";
       return { ...loc, version };
     })();
@@ -277,10 +387,11 @@ export class AgentRegistry {
         definition: def,
         available: Boolean(cli),
         detail: cli
-          ? `${cli.version} (${cli.hostBin})`
-          : def.install.pathEnv
-            ? `not found on the daemon's PATH (set ${def.install.pathEnv})`
-            : "not found on the daemon's PATH",
+          ? `${cli.version} (${cli.hostBin})${this.hostDetails.has(def.name) ? `; ${this.hostDetails.get(def.name)}` : ""}`
+          : (this.hostDetails.get(def.name) ??
+            (def.install.pathEnv
+              ? `not found on the daemon's PATH (set ${def.install.pathEnv})`
+              : "not found on the daemon's PATH")),
         version: cli?.version ?? null,
       };
     }
@@ -301,6 +412,7 @@ export class AgentRegistry {
   }
 
   private cache = new Map<string, Promise<HostCli | null>>();
+  private hostDetails = new Map<string, string>();
 }
 
 /**

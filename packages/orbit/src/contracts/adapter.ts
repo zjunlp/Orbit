@@ -49,6 +49,7 @@ export type AdapterOp = z.infer<typeof AdapterOp>;
 
 /** RunSpec fields Orbit sets itself; an adapter's run spec may not contain them. */
 export const ORBIT_OWNED_SPEC_FIELDS = [
+  "warm",
   "name",
   "group",
   "params",
@@ -56,6 +57,7 @@ export const ORBIT_OWNED_SPEC_FIELDS = [
   "snapshot",
   "auth",
   "agentBundle",
+  "agentBundleDigest",
   "agent",
   "parentId",
   "priority",

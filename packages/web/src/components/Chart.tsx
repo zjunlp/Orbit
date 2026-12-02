@@ -3,8 +3,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
-import { ema } from "../lib/ema.ts";
+import {
+  type ChartSeries,
+  type ChartValue,
+  exactStepIndex,
+  nearestChartStep,
+  prepareChartData,
+  visibleChartRange,
+} from "../lib/chart-data.ts";
+
 import { num } from "../lib/format.ts";
+
+export type { ChartSeries, ChartValue } from "../lib/chart-data.ts";
 
 export const PALETTE = [
   "#58a6ff",
@@ -21,25 +31,13 @@ export const PALETTE = [
   "#56d364",
 ];
 
-export interface ChartSeries {
-  label: string;
-  color: string;
-  points: [number, number][];
-  /** Draw thicker (e.g. baseline or aggregated mean). */
-  emphasis?: boolean;
-  faint?: boolean;
-}
-
 export interface ChartProps {
   series: ChartSeries[];
   smoothing: number;
   logY?: boolean;
   syncKey?: string;
   height?: number;
-  onHover?: (
-    vals: { label: string; color: string; value: number | null }[],
-    step: number | null,
-  ) => void;
+  onHover?: (vals: ChartValue[], step: number | null) => void;
 }
 
 const ids = new WeakMap<object, number>();
@@ -56,20 +54,6 @@ function pointsId(p: object): number {
 const css = (name: string) =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-/** Merge series with different x values into uPlot's aligned table (null where missing). */
-function align(series: ChartSeries[]): { xs: number[]; ys: (number | null)[][] } {
-  const xsSet = new Set<number>();
-  for (const s of series) for (const [x] of s.points) xsSet.add(x);
-  const xs = [...xsSet].sort((a, b) => a - b);
-  const index = new Map(xs.map((x, i) => [x, i]));
-  const ys = series.map((s) => {
-    const col: (number | null)[] = new Array(xs.length).fill(null);
-    for (const [x, y] of s.points) col[index.get(x) as number] = Number.isFinite(y) ? y : null;
-    return col;
-  });
-  return { xs, ys };
-}
-
 export function Chart({ series, smoothing, logY, syncKey, height = 220, onHover }: ChartProps) {
   const el = useRef<HTMLDivElement>(null);
   const plot = useRef<uPlot | null>(null);
@@ -77,6 +61,7 @@ export function Chart({ series, smoothing, logY, syncKey, height = 220, onHover 
   const hoverRef = useRef(onHover);
   hoverRef.current = onHover;
   const dataRef = useRef<uPlot.AlignedData>([[]]);
+  const fitYRef = useRef<() => void>(() => {});
   const [theme, setTheme] = useState(document.documentElement.dataset.theme);
 
   useEffect(() => {
@@ -88,9 +73,9 @@ export function Chart({ series, smoothing, logY, syncKey, height = 220, onHover 
   // Callers may pass fresh arrays every render; key the memo on content identity instead so hover
   // re-renders don't rebuild the plot. Styles and data are keyed separately so polling only
   // swaps data (keeping zoom) instead of recreating the chart.
-  const styleSig = series
-    .map((s) => `${s.label}|${s.color}|${s.emphasis}|${s.faint}|${s.points.length < 40}`)
-    .join(";");
+  const styleSig = JSON.stringify(
+    series.map((s) => [s.label, s.color, s.emphasis, s.faint, s.points.length < 40]),
+  );
   const dataSig = `${series.map((s) => pointsId(s.points)).join(",")}|${smoothing}`;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by styleSig
@@ -117,28 +102,49 @@ export function Chart({ series, smoothing, logY, syncKey, height = 220, onHover 
     return defs;
   }, [styleSig, smoothing > 0]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by dataSig
-  const data = useMemo(() => {
-    const smooth = smoothing > 0;
-    const expanded: ChartSeries[] = [];
-    for (const s of series) {
-      if (smooth && !s.faint) {
-        expanded.push(s);
-        const ys = ema(
-          s.points.map((p) => p[1]),
-          smoothing,
-        );
-        expanded.push({ ...s, points: s.points.map(([x], i) => [x, ys[i] as number]) });
-      } else expanded.push(s);
-    }
-    const { xs, ys } = align(expanded);
-    return [xs, ...ys] as uPlot.AlignedData;
-  }, [dataSig]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: point identity and style determine the expanded curves.
+  const prepared = useMemo(() => prepareChartData(series, smoothing), [dataSig, styleSig]);
+  const preparedRef = useRef(prepared);
+  preparedRef.current = prepared;
+  // uPlot 1.6 supports faceted data at runtime, but its bundled type only declares aligned data.
+  const data = prepared.data as unknown as uPlot.AlignedData;
+  dataRef.current = data;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: theme changes rebuild axes colors
   useEffect(() => {
     const node = el.current;
-    if (!node) return;
+    if (!node || sdefs.length < 2) return;
+    let disposed = false;
+    let fitQueued = false;
+    const fitY = (u: uPlot) => {
+      if (fitQueued) return;
+      fitQueued = true;
+      // uPlot clears pending scales after setScale hooks; fit Y after that commit.
+      queueMicrotask(() => {
+        fitQueued = false;
+        if (disposed) return;
+        const min = u.scales.x?.min;
+        const max = u.scales.x?.max;
+        if (min === undefined || max === undefined || min === null || max === null) return;
+        const range = visibleChartRange(preparedRef.current.curves, min, max, Boolean(logY));
+        if (!range) return;
+        const [low, high] = logY
+          ? uPlot.rangeLog(range[0], range[1], 10, false)
+          : uPlot.rangeNum(range[0], range[1], 0.1, true);
+        if (low === null || high === null || !Number.isFinite(low) || !Number.isFinite(high))
+          return;
+        u.setScale("y", { min: low, max: high });
+      });
+    };
+    const cursorStep = (u: uPlot) => {
+      if ((u.cursor.left ?? -1) < 0 || (u.cursor.top ?? -1) < 0) return null;
+      return nearestChartStep(
+        preparedRef.current.steps,
+        u.posToVal(u.cursor.left as number, "x"),
+        u.scales.x?.min ?? -Infinity,
+        u.scales.x?.max ?? Infinity,
+      );
+    };
     const grid = css("--border");
     const text = css("--text-3");
     const axis: uPlot.Axis = {
@@ -149,9 +155,20 @@ export function Chart({ series, smoothing, logY, syncKey, height = 220, onHover 
       values: (_u, vals) => vals.map((v) => num(v)),
     };
     const opts: uPlot.Options = {
+      mode: 2,
       width: node.clientWidth,
       height,
-      series: sdefs,
+      series: sdefs.map((s, i) =>
+        i === 0
+          ? s
+          : {
+              ...s,
+              facets: [
+                { scale: "x", sorted: 1 },
+                { scale: "y", sorted: 0 },
+              ],
+            },
+      ),
       scales: { x: { time: false }, y: logY ? { distr: 3 } : {} },
       axes: [
         { ...axis },
@@ -164,12 +181,22 @@ export function Chart({ series, smoothing, logY, syncKey, height = 220, onHover 
       ],
       legend: { show: false },
       cursor: {
+        dataIdx: (u, i) => {
+          const step = cursorStep(u);
+          const curve = preparedRef.current.curves[i - 1];
+          return step === null || !curve ? null : exactStepIndex(curve.xs, step);
+        },
         sync: syncKey ? { key: syncKey } : undefined,
         points: { size: 6 },
         drag: { x: true, y: false },
       },
       padding: [8, 12, 0, 0],
       hooks: {
+        setScale: [
+          (u, key) => {
+            if (key === "x") fitY(u);
+          },
+        ],
         // A drag selection zooms x; remember it so polled data doesn't reset the view.
         setSelect: [
           (u) => {
@@ -180,20 +207,22 @@ export function Chart({ series, smoothing, logY, syncKey, height = 220, onHover 
           (u) => {
             const h = hoverRef.current;
             if (!h) return;
-            const i = u.cursor.idx;
-            if (i === null || i === undefined) return h([], null);
-            const vals = u.series.slice(1).flatMap((s, k) =>
-              (sdefs[k + 1]?.label as string | undefined)?.endsWith("(raw)")
-                ? []
-                : [
-                    {
-                      label: String(s.label),
-                      color: String(sdefs[k + 1]?.stroke),
-                      value: (u.data[k + 1]?.[i] as number | null | undefined) ?? null,
-                    },
-                  ],
-            );
-            h(vals, (u.data[0][i] as number | undefined) ?? null);
+            const step = cursorStep(u);
+            if (step === null) return h([], null);
+            const vals = u.series.slice(1).flatMap((s, i) => {
+              const curve = preparedRef.current.curves[i];
+              if (!curve || curve.raw) return [];
+              const index = exactStepIndex(curve.xs, step);
+              return [
+                {
+                  label: String(s.label),
+                  seriesIndex: curve.seriesIndex,
+                  color: String(sdefs[i + 1]?.stroke),
+                  value: index === null ? null : (curve.ys[index] ?? null),
+                },
+              ];
+            });
+            h(vals, step);
           },
         ],
       },
@@ -201,18 +230,21 @@ export function Chart({ series, smoothing, logY, syncKey, height = 220, onHover 
     zoomed.current = false;
     const p = new uPlot(opts, dataRef.current, node);
     plot.current = p;
+    fitYRef.current = () => fitY(p);
     const ro = new ResizeObserver(() => p.setSize({ width: node.clientWidth, height }));
     ro.observe(node);
     return () => {
+      disposed = true;
+      fitYRef.current = () => {};
       ro.disconnect();
       p.destroy();
       plot.current = null;
     };
   }, [sdefs, logY, syncKey, height, theme]);
 
-  dataRef.current = data;
   useEffect(() => {
     plot.current?.setData(data, !zoomed.current);
+    fitYRef.current();
   }, [data]);
 
   return (

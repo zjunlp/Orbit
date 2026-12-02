@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { formatLedger } from "../src/cli/format.ts";
 import type { Lease, NodeResources } from "../src/contracts/index.ts";
 import { ResourceRequest } from "../src/contracts/index.ts";
 import {
   allocate,
   allocateRoles,
-  CPU_RAMP_MS,
+  cpuCapacity,
   cpuOutside,
   infeasible,
+  memoryCapacity,
 } from "../src/resources/allocate.ts";
 import { CpuMeter, parseProcStat } from "../src/resources/probe.ts";
+import { queueReservation } from "../src/resources/queue.ts";
 
 const gpu = (index: number, over: Partial<NodeResources["gpus"][number]> = {}) => ({
   index,
@@ -106,20 +109,64 @@ describe("CPU use outside Orbit", () => {
     expect(allocate(req({ cpus: 16 }), busy(48), []).ok).toBe(true);
     expect(allocate(req({ cpus: 40 }), busy(48), [])).toEqual({
       ok: false,
-      reason: "waiting for CPUs (36/40 free, ~44 busy outside Orbit)",
+      reason: "waiting for CPUs (36/40 free, ~44 busy outside Orbit or unattributed)",
     });
     // Background noise (≤ 5% of the cores) does not block a whole-node request.
     expect(allocate(req({ cpus: 80 }), busy(3), []).ok).toBe(true);
   });
 
-  it("does not count settled leases twice, but does count starting runs", () => {
-    // 32 CPUs leased long ago and busy: the other 16 busy CPUs are outside Orbit.
-    expect(cpuOutside(busy(48), [leaseAt(32, CPU_RAMP_MS)])).toBe(12);
-    // A run leased in this pass is not in the measurement yet: it adds its lease on top.
-    const fresh = [leaseAt(32, 0)];
-    expect(cpuOutside(busy(48), fresh)).toBe(44);
-    expect(allocate(req({ cpus: 8 }), busy(48), fresh)).toMatchObject({ ok: false });
-    expect(allocate(req({ cpus: 4 }), busy(48), fresh).ok).toBe(true);
+  it("does not let an idle warm environment hide external CPU use after its lease ages", () => {
+    const resources = busy(48);
+    resources.cpu.usedByRunCpus = { r: 0 };
+    expect(allocate(req({ cpus: 8 }), resources, [leaseAt(32, 120_000)])).toEqual({
+      ok: false,
+      reason: "waiting for CPUs (4/8 free, ~44 busy outside Orbit or unattributed)",
+    });
+  });
+
+  it("credits measured use immediately and keeps unmeasured budgets regardless of age", () => {
+    const resources = busy(48);
+    resources.cpu.usedByRunCpus = { r: 32 };
+    expect(cpuOutside(resources, [leaseAt(32, 0)])).toBe(12);
+    expect(cpuCapacity(resources.cpu, [leaseAt(32, 0)])).toEqual({
+      freeCpus: 36,
+      reservedCpus: 32,
+      creditedCpus: 32,
+      outsideCpus: 12,
+      measuredRuns: 1,
+      totalRuns: 1,
+    });
+    for (const age of [0, 120_000]) {
+      const unmeasured = [leaseAt(32, age)];
+      expect(cpuOutside(busy(48), unmeasured)).toBe(44);
+      expect(allocate(req({ cpus: 8 }), busy(48), unmeasured)).toMatchObject({ ok: false });
+      expect(allocate(req({ cpus: 4 }), busy(48), unmeasured).ok).toBe(true);
+    }
+  });
+
+  it("credits only active owned budgets once and preserves unknown values", () => {
+    const resources = busy(48);
+    const held = leaseAt(16, 120_000);
+    resources.cpu.usedByRunCpus = { r: 99, unrelated: 99 };
+    expect(cpuCapacity(resources.cpu, [held, held])).toMatchObject({
+      reservedCpus: 32,
+      creditedCpus: 16,
+      outsideCpus: 28,
+      measuredRuns: 1,
+    });
+    expect(cpuCapacity(resources.cpu, [{ ...held, state: "released" }])).toMatchObject({
+      reservedCpus: 0,
+      creditedCpus: 0,
+      outsideCpus: 44,
+      measuredRuns: 0,
+    });
+    for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+      resources.cpu.usedByRunCpus = { r: invalid };
+      expect(cpuCapacity(resources.cpu, [held])).toMatchObject({
+        creditedCpus: 0,
+        measuredRuns: 0,
+      });
+    }
   });
 
   it("measures /proc/stat: rises at once, falls slowly", () => {
@@ -175,4 +222,70 @@ describe("role allocation", () => {
     const a = allocateRoles([req("main", 1)], busy, [held]);
     expect(a.ok && a.roles[0]?.gpuIds).toEqual(["GPU-2"]);
   });
+});
+
+describe("RAM reservations not yet observed in host use", () => {
+  const budget = { ...lease([], 1, 12), runId: "held" };
+  const memory = { totalGB: 100, availableGB: 20 };
+  it("retains startup budgets until measured use or confirmed lease release", () => {
+    expect(memoryCapacity(memory, [budget])).toMatchObject({
+      freeGB: 8,
+      reservedGB: 12,
+      pendingGB: 12,
+      measuredRuns: 0,
+    });
+    expect(memoryCapacity({ ...memory, usedByRunGB: { held: 4 } }, [budget])).toMatchObject({
+      freeGB: 12,
+      pendingGB: 8,
+      measuredRuns: 1,
+    });
+    expect(memoryCapacity(memory, [{ ...budget, state: "released" }])).toMatchObject({
+      freeGB: 20,
+      reservedGB: 0,
+      pendingGB: 0,
+    });
+  });
+  it("does not add observed use twice or lend it to a different Run", () => {
+    expect(memoryCapacity({ ...memory, usedByRunGB: { held: 20 } }, [budget]).freeGB).toBe(20);
+    expect(memoryCapacity({ ...memory, usedByRunGB: { other: 20 } }, [budget]).freeGB).toBe(8);
+    expect(
+      memoryCapacity({ ...memory, usedByRunGB: { held: 12 } }, [
+        budget,
+        { ...budget, id: "duplicate" },
+      ]).pendingGB,
+    ).toBe(12);
+    expect(memoryCapacity({ ...memory, usedByRunGB: { held: 0 } }, [budget])).toMatchObject({
+      pendingGB: 12,
+      measuredRuns: 1,
+    });
+  });
+  it("keeps the total lease ceiling and clamps unavailable memory at zero", () => {
+    expect(
+      memoryCapacity({ totalGB: 20, availableGB: 20, usedByRunGB: { held: 12 } }, [budget]).freeGB,
+    ).toBe(6);
+    expect(memoryCapacity({ ...memory, availableGB: 4 }, [budget]).freeGB).toBe(0);
+    expect(memoryCapacity({ ...memory, usedByRunGB: { held: Number.NaN } }, [budget]).freeGB).toBe(
+      8,
+    );
+  });
+});
+
+it("keeps CPU capacity consistent in CLI output and queue recovery projections", () => {
+  const resources: NodeResources = {
+    ...node,
+    cpu: { count: 16, busy: 12, load1: 12, usedByRunCpus: { r: 0 } },
+  };
+  const held = lease([], 8, 1);
+  resources.cpu.scheduling = cpuCapacity(resources.cpu, [held]);
+  expect(formatLedger({ resources, leases: [held], queued: [], nodes: [] })).toContain(
+    "0.00 CPUs schedulable; 0.00 measured within active budgets; 11.00 outside or unattributed; readings for 1/1 active runs",
+  );
+  const role = { role: "main", gpus: 0, cpus: 8, memGB: 1, devices: [] };
+  expect(queueReservation("next", [role], resources, [held])).toBeNull();
+  resources.cpu.usedByRunCpus = { r: 8 };
+  expect(queueReservation("next", [role], resources, [held])?.cpus).toBe(8);
+  delete resources.cpu.scheduling;
+  expect(formatLedger({ resources, leases: [held], queued: [], nodes: [] })).toContain(
+    "CPU scheduling capacity not reported by this node",
+  );
 });

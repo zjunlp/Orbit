@@ -45,7 +45,14 @@ const run = Run.parse({
 });
 it("renders unreported usage distinctly from reported zero on Run details", () => {
   const render = (r: Run) =>
-    renderToStaticMarkup(<Overview run={r} metrics={undefined} now={0} onTab={() => {}} />);
+    renderToStaticMarkup(
+      <Overview
+        run={r}
+        metrics={{ data: undefined, error: null, loading: false, reload: () => {} }}
+        now={0}
+        onTab={() => {}}
+      />,
+    );
   expect(render(run)).toContain("Not recorded");
   const html = render({ ...run, tokens });
   expect(html).toContain("input 0");

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
+import { NodeClient } from "../src/cluster/client.ts";
 import { createWorkerApp } from "../src/cluster/worker.ts";
 import { orbitPaths, runDirs } from "../src/config/paths.ts";
 import { LogChunk, LoginCode, Run } from "../src/contracts/index.ts";
@@ -50,6 +51,7 @@ const runs = Object.assign(new EventEmitter(), {
   get: (id: string) => (id === run.id ? run : null),
   dirs: () => dirs,
   redactor: () => new Redactor([secret]),
+  logGeneration: () => 0,
 }) as unknown as RunService;
 const app = createApp({ token, runs, paths, webDir: null, startedAt: run.createdAt } as AppDeps);
 const worker = createWorkerApp({
@@ -65,6 +67,63 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+describe("artifact directory scope", () => {
+  it("validates the directory query and keeps download paths relative to the Run", async () => {
+    mkdirSync(join(dirs.output, "scope/some folder"), { recursive: true });
+    writeFileSync(join(dirs.output, "scope/some folder/result.txt"), "scoped fixture");
+    vi.stubGlobal("fetch", (input: string, init: RequestInit) => app.request(input, init));
+    const client = new OrbitClient({ url: "http://orbit.test", token, pid: 0 });
+    const listing = await client.artifacts(run.id, "scope/some folder");
+    expect(listing.files.map((file) => file.path)).toEqual(["scope/some folder/result.txt"]);
+    const file = await app.request("/api/v1/runs/fixture/files/scope/some%20folder/result.txt", {
+      headers,
+    });
+    expect(await file.text()).toBe("scoped fixture");
+    for (const path of ["../outside", "/etc", "scope/../outside", "scope\\outside"]) {
+      const response = await app.request(
+        `/api/v1/runs/fixture/artifacts?path=${encodeURIComponent(path)}`,
+        { headers },
+      );
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it("forwards the exact scope through the primary and worker APIs", async () => {
+    mkdirSync(join(dirs.output, "forwarded/some folder"), { recursive: true });
+    writeFileSync(join(dirs.output, "forwarded/some folder/answer.txt"), "remote fixture");
+    const node = new NodeClient("http://worker.test", token);
+    const remoteRuns = Object.assign(new EventEmitter(), {
+      get: (id: string) => (id === run.id ? { ...run, remote: true } : null),
+    }) as unknown as RunService;
+    const remoteApp = createApp({
+      token,
+      runs: remoteRuns,
+      paths,
+      webDir: null,
+      startedAt: run.createdAt,
+      cluster: { artifacts: (remote: Run, path?: string) => node.artifacts(remote.id, path) },
+    } as unknown as AppDeps);
+    const forwarded: string[] = [];
+    vi.stubGlobal("fetch", (input: string, init: RequestInit) => {
+      if (input.startsWith("http://worker.test")) {
+        forwarded.push(input);
+        return worker.request(input, init);
+      }
+      return remoteApp.request(input, init);
+    });
+    const client = new OrbitClient({ url: "http://primary.test", token, pid: 0 });
+    const listing = await client.artifacts(run.id, "forwarded/some folder");
+    expect(listing.files.map((file) => file.path)).toEqual(["forwarded/some folder/answer.txt"]);
+    expect(forwarded).toEqual([
+      "http://worker.test/cluster/v1/runs/fixture/artifacts?path=forwarded%2Fsome%20folder",
+    ]);
+    const invalid = await worker.request("/cluster/v1/runs/fixture/artifacts?path=..%2Foutside", {
+      headers,
+    });
+    expect(invalid.status).toBe(400);
+  });
+});
 
 describe("browser login", () => {
   it("mints through the typed bearer client and redeems a code only once for the Web cookie", async () => {
@@ -205,6 +264,7 @@ it("serves the log tail from a negative offset and rejects a fractional one", as
       get: (id: string) => (id === done.id ? done : null),
       dirs: () => doneDirs,
       redactor: () => new Redactor([secret]),
+      logGeneration: () => 0,
     }) as unknown as RunService,
     paths,
     webDir: null,

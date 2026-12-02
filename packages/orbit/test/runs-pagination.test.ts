@@ -2,7 +2,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
-import { Run } from "../src/contracts/index.ts";
+import { Run, RunFilter as RunFilterSchema } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import type { RunService } from "../src/runs/service.ts";
 import { type RunFilter, Store } from "../src/store/index.ts";
@@ -45,7 +45,18 @@ function fixture(count: number) {
   const app = createApp({ runs, token, webDir: null, startedAt: at } as AppDeps);
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) => app.request(url, init));
   const client = new OrbitClient({ url: "http://orbit.test", token, pid: 0 });
-  return { store, app, client, token, make };
+  const makeWarm = (id: string) => {
+    const run = make(id);
+    return Run.parse({
+      ...run,
+      spec: { ...run.spec, backend: "docker", image: "fixture", timeoutMin: 10, warm: {} },
+      state: "running",
+      cleanup: "pending",
+      createdAt: "2026-10-15T00:00:00.000Z",
+      endedAt: null,
+    });
+  };
+  return { store, app, client, token, make, makeWarm };
 }
 
 it("loads more than 1000 runs without omissions when creation times tie and the cursor row is deleted", async () => {
@@ -93,3 +104,62 @@ it.each(["bad-json", "null", "{}", '{"createdAt":"","id":"x"}', '{"createdAt":"a
     expect(res.status).toBe(400);
   },
 );
+
+it("finds an older active warm environment behind more than 300 ordinary benchmark runs", async () => {
+  const { store, client, makeWarm } = fixture(350);
+  const warm = makeWarm("old-active-environment");
+  store.putRun(warm);
+  expect((await client.list({ limit: 300 })).some((run) => run.id === warm.id)).toBe(false);
+  expect(
+    (await client.list({ warm: true, states: ["running"], limit: 300 })).map((run) => run.id),
+  ).toEqual([warm.id]);
+  expect(await client.list({ warm: false, limit: 400 })).toHaveLength(350);
+  expect(await client.list({ limit: 400 })).toHaveLength(351);
+});
+
+it.each([true, false])(
+  "paginates warm=%s before limiting, with no omissions or duplicate tied timestamps",
+  async (warm) => {
+    const { store, client, makeWarm } = fixture(23);
+    for (let i = 0; i < 9; i++) store.putRun(makeWarm(`warm-${i}`));
+    const query = {
+      warm,
+      limit: 4,
+      group: "fixture",
+      folder: "parent",
+      states: [warm ? ("running" as const) : ("succeeded" as const)],
+    };
+    const rows: Run[] = [];
+    let page = await client.listPage(query);
+    for (let i = 0; ; i++) {
+      if (i > 10) throw new Error("pagination did not finish");
+      rows.push(...page.runs);
+      if (!page.next) break;
+      page = await client.listPage({ ...query, before: page.next });
+    }
+    const expected = warm
+      ? Array.from({ length: 9 }, (_, i) => `warm-${8 - i}`)
+      : Array.from({ length: 23 }, (_, i) => `run-${String(22 - i).padStart(4, "0")}`);
+    expect(rows.map((run) => run.id)).toEqual(expected);
+    expect(new Set(rows.map((run) => run.id)).size).toBe(expected.length);
+    expect(rows.every((run) => Boolean(run.spec.warm) === warm)).toBe(true);
+    expect(await client.list({ ...query, folder: "other" })).toEqual([]);
+  },
+);
+
+it.each(["", "1", "0", "yes", "FALSE", "null"])(
+  "rejects invalid warm query %s instead of silently broadening the list",
+  async (warm) => {
+    const { app, token } = fixture(1);
+    const response = await app.request(`/api/v1/runs?warm=${warm}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.status).toBe(400);
+  },
+);
+
+it("shares a boolean warm filter contract with false distinct from omission", () => {
+  expect(RunFilterSchema.parse({ warm: false })).toEqual({ warm: false });
+  expect(RunFilterSchema.parse({})).toEqual({});
+  expect(RunFilterSchema.safeParse({ warm: "false" }).success).toBe(false);
+});

@@ -119,16 +119,26 @@ export function shortId(id: string): string {
 /** Shell-quote argv for copyable commands. */
 export function shellQuote(args: string[]): string {
   return args
-    .map((a) => (/^[\w@%+=:,./{}-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`))
+    .map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`))
     .join(" ");
 }
 
-/** The `orbit run` invocation that reproduces a run's spec. */
+/** Copy a Run's launch command, including reusable-environment bounds when present. */
 export function cliCommand(r: Run): string {
   const s = r.spec;
-  const a: string[] = ["orbit", "run"];
+  const a: string[] = s.warm ? ["orbit", "warm", "create"] : ["orbit", "run"];
+  if (s.warm)
+    a.push(
+      "--idle-timeout",
+      String(s.warm.idleTimeoutMin),
+      "--initial-timeout",
+      String(s.warm.initialStepTimeoutMin),
+      "--max-steps",
+      String(s.warm.maxSteps),
+    );
   if (s.name) a.push("-n", s.name);
   if (s.group) a.push("-g", s.group);
+  if (r.folder) a.push("--folder", r.folder);
   if (s.project) a.push("--project", s.project);
   else a.push("--no-project");
   if (s.image) a.push("--image", s.image);
@@ -136,6 +146,8 @@ export function cliCommand(r: Run): string {
   const res = s.resources;
   if (res.gpus) a.push("--gpus", String(res.gpus));
   if (res.gpuMemGB) a.push("--gpu-mem", String(res.gpuMemGB));
+  if (res.gpuReservationGB) a.push("--gpu-reserve", String(res.gpuReservationGB));
+  if (res.gpuIds?.length) a.push("--gpu-ids", res.gpuIds.join(","));
   a.push("--cpus", String(res.cpus), "--mem", String(res.memGB));
   for (const m of s.mounts) {
     const rw = m.mode === "rw" ? ":rw" : "";
@@ -144,6 +156,7 @@ export function cliCommand(r: Run): string {
   }
   if (s.resources.node) a.push("--node", s.resources.node);
   for (const [k, v] of Object.entries(s.env)) a.push("-e", `${k}=${v}`);
+  for (const name of s.passEnv) a.push("--pass-env", name);
   if (!s.network) a.push("--no-network");
   else if (s.hostNetwork) a.push("--host-network");
   if (s.auth) a.push("--auth", s.auth);
@@ -152,6 +165,7 @@ export function cliCommand(r: Run): string {
   if (s.trajectory) a.push("--trajectory", s.trajectory.path);
   if (s.commandUser) a.push("--command-user", s.commandUser);
   if (s.timeoutMin) a.push("--timeout", String(s.timeoutMin));
+  if (s.checkpoint) a.push("--checkpoint", String(s.checkpoint.maxSizeGB));
   for (const [k, v] of Object.entries(s.tags)) a.push("-t", `${k}=${v}`);
   a.push("--", ...s.command);
   return shellQuote(a);

@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
-import { Lease, Run } from "../src/contracts/index.ts";
+import { Lease, Run, RunUsage } from "../src/contracts/index.ts";
 import * as docker from "../src/executor/docker.ts";
-import { cleanup } from "../src/runs/cleanup.ts";
+import { cleanup, finalize } from "../src/runs/cleanup.ts";
 import { Store } from "../src/store/index.ts";
 
 vi.mock("../src/executor/docker.ts", async (original) => ({
@@ -155,3 +155,91 @@ it("persists the generated summary before cleanup and keeps execution and cleanu
   });
   expect(failed.store.activeLeases()).toEqual([]);
 });
+
+it("keeps annotations saved while cleanup waits for trajectory generation", async () => {
+  const f = fixture();
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<null>();
+  vi.mocked(f.ctx.trajectory).mockImplementationOnce(() => {
+    entered.resolve();
+    return gate.promise;
+  });
+  const cleaning = cleanup(f.ctx, f.run);
+  await entered.promise;
+  f.store.putRun({ ...f.ctx.mustGet("r"), note: "Keep this finding", folder: "reviewed" });
+  expect(f.store.activeLeases()).toHaveLength(1);
+  gate.resolve(null);
+  await cleaning;
+  expect(f.store.getRun("r")).toMatchObject({
+    state: "succeeded",
+    cleanup: "done",
+    note: "Keep this finding",
+    folder: "reviewed",
+    lease: { state: "released" },
+  });
+  expect(f.store.activeLeases()).toEqual([]);
+});
+
+it.each(["docker", "process"] as const)(
+  "preserves newer Run metadata when finalizing a %s run from an earlier execution snapshot",
+  async (backend) => {
+    const f = fixture(backend);
+    const running = { ...f.run, state: "running" as const, exitCode: null, endedAt: null };
+    f.store.putRun(running);
+    f.store.putRun({ ...running, note: "Edited while usage was sampled", folder: "first" });
+    const ctx = {
+      ...f.ctx,
+      disarmTimeout: vi.fn(),
+      redactor: () => ({ apply: (text: string) => text }),
+      finishAuth: vi.fn(),
+      redactLog: vi.fn(async () => {
+        f.store.putRun({
+          ...f.ctx.mustGet("r"),
+          note: "Edited while logs were collected",
+          folder: "second",
+        });
+      }),
+      cleanup: (run: Run) => cleanup(f.ctx, run),
+      tick: vi.fn(async () => {}),
+    } as unknown as Parameters<typeof finalize>[0];
+    running.usage = RunUsage.parse({
+      samples: 2,
+      peakMemGB: 0.4,
+      peakCpus: 0.8,
+      meanCpus: 0.3,
+      peakGpuMemGB: null,
+    });
+    const done = await finalize(ctx, running, "succeeded", 0, null);
+    expect(done.usage).toEqual(running.usage);
+    expect(done).toMatchObject({
+      state: "succeeded",
+      exitCode: 0,
+      cleanup: "done",
+      lease: { state: "released" },
+      note:
+        backend === "process"
+          ? "Edited while logs were collected"
+          : "Edited while usage was sampled",
+      folder: backend === "process" ? "second" : "first",
+    });
+    expect(f.store.activeLeases()).toEqual([]);
+  },
+);
+
+it.each([false, true])(
+  "keeps confirmed cleanup when an overlapping removal returns %s later",
+  async (removed) => {
+    const f = fixture();
+    const gate = Promise.withResolvers<boolean>();
+    vi.mocked(docker.removeContainer).mockReturnValueOnce(gate.promise);
+    const delayed = cleanup(f.ctx, f.run);
+    await cleanup(f.ctx, f.run);
+    const confirmed = f.store.getRun("r");
+    expect(confirmed?.cleanup).toBe("done");
+    expect(f.store.activeLeases()).toEqual([]);
+    gate.resolve(removed);
+    await delayed;
+    expect(f.store.getRun("r")).toEqual(confirmed);
+    expect(f.events).toEqual(["container removed, lease released"]);
+  },
+);

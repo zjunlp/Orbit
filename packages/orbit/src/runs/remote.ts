@@ -51,9 +51,10 @@ export function refusal(ctx: Context, key: string): string | null {
 }
 
 export function mirrors(ctx: Context): Run[] {
-  return ctx.store
-    .listRuns({ states: ["starting", "running"], limit: 100_000 })
-    .filter((r) => r.remote);
+  return ctx.store.openSyncs().flatMap((sync) => {
+    const run = ctx.store.getRun(sync.runId);
+    return run?.remote && run.lease?.state === "active" ? [run] : [];
+  });
 }
 
 export function placeRemote(ctx: Context, run: Run, node: string, roles: RoleAllocation[]): Run {
@@ -146,40 +147,53 @@ export function requeueRemote(ctx: Context, id: string, why: string): void {
 
 export function loseRemote(ctx: Context, id: string, why: string): void {
   const run = ctx.mustGet(id);
+  if (!run.remote) return;
   const sync = ctx.store.getSync(id);
-  if (sync) ctx.store.putSync({ ...sync, done: true });
-  if (!run.remote || isTerminal(run.state)) return;
-  run.state = "lost";
-  run.reason = why;
-  run.endedAt = nowIso();
-  run.cleanup = "done";
-  if (run.lease?.state === "active")
-    run.lease = { ...run.lease, state: "released", releasedAt: nowIso() };
-  ctx.save(run, "lost", why);
-  void ctx.tick();
+  const lost = !isTerminal(run.state);
+  const unconfirmed = run.cleanup !== "done";
+  const changed = lost || (unconfirmed && run.cleanup !== "failed");
+  if (lost) {
+    run.state = "lost";
+    run.reason = why;
+    run.endedAt = nowIso();
+  }
+  if (unconfirmed) run.cleanup = "failed";
+  ctx.store.tx(() => {
+    // Losing contact is not evidence of removal. A returning worker can still confirm cleanup.
+    if (sync) ctx.store.putSync({ ...sync, done: unconfirmed ? false : sync.done });
+    if (changed) ctx.save(run, lost ? "lost" : "cleanup", why);
+  });
+  if (changed) void ctx.tick();
 }
 
 export function applyRemote(ctx: Context, id: string, remote: Run, events: RunEvent[]): Run {
   const run = ctx.mustGet(id);
   const sync = ctx.store.getSync(id);
-  // Lost or requeued meanwhile (node removed, run unknown there): keep the local outcome.
+  // Requeued or already synchronized: ignore a late worker response.
   if (!run.remote || !sync || sync.done) return run;
   const queuedThere = remote.state === "queued";
-  run.state = queuedThere ? "starting" : remote.state;
-  run.reason = queuedThere ? `queued on ${run.node}: ${remote.reason ?? ""}` : remote.reason;
-  run.exitCode = remote.exitCode;
+  const lost = run.state === "lost";
+  if (!lost) {
+    run.state = queuedThere ? "starting" : remote.state;
+    run.reason = queuedThere ? `queued on ${run.node}: ${remote.reason ?? ""}` : remote.reason;
+    run.exitCode = remote.exitCode;
+    run.startedAt = remote.startedAt;
+    run.endedAt = remote.endedAt;
+  }
   run.image = remote.image ?? run.image;
   run.imageId = remote.imageId ?? run.imageId;
   run.containerId = remote.containerId;
-  run.startedAt = remote.startedAt;
-  run.endedAt = remote.endedAt;
-  run.cleanup = remote.cleanup;
+  const cleaned = isTerminal(remote.state) && remote.cleanup === "done";
+  run.cleanup = lost && !cleaned ? "failed" : remote.cleanup;
+  run.stopRequested = sync.cancel ? "cancel" : (remote.stopRequested ?? run.stopRequested);
   run.usage = remote.usage;
   run.trajectory = remote.trajectory;
   run.tokens = remote.tokens;
-  if (remote.lease) run.lease = remote.lease;
-  else if (isTerminal(remote.state) && run.lease?.state === "active")
-    run.lease = { ...run.lease, state: "released", releasedAt: remote.endedAt ?? nowIso() };
+  const lease = remote.lease ?? run.lease;
+  if (lease)
+    run.lease = cleaned
+      ? { ...lease, state: "released", releasedAt: lease.releasedAt ?? remote.endedAt ?? nowIso() }
+      : { ...lease, state: "active", releasedAt: null };
   const fresh = events.filter((e) => e.seq > (sync?.eventSeq ?? 0));
   const saved = ctx.store.tx(() => {
     ctx.store.putRun(run);
@@ -216,6 +230,7 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
   }
   const spec = RunSpec.parse(input.spec);
   if (spec.backend !== "docker") throw new UserError("only docker runs can run on another node");
+  if (spec.warm) throw new UserError("warm environments stay on the submitting node");
   if (spec.checkpoint) throw new UserError("checkpoint runs stay on the submitting node");
   if (spec.services.length) throw new UserError("runs with services stay on the submitting node");
   if (spec.mounts.some((m) => m.source)) throw new UserError("host path mounts are not portable");

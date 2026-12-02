@@ -2,10 +2,12 @@ import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import {
+  type DoctorCheck,
   fitRunName,
   isTerminal,
   type Run,
   type RunSpecInput,
+  RunSubmissionRequestId,
   runDisplayName,
 } from "../contracts/index.ts";
 import { exec } from "../lib/exec.ts";
@@ -22,6 +24,7 @@ export interface RunOpts {
   dockerfile?: string;
   gpus: number;
   gpuMem?: number;
+  gpuReserve?: number;
   gpuIds?: string;
   cpus: number;
   mem: number;
@@ -46,6 +49,14 @@ export interface RunOpts {
   check?: boolean;
   smoke?: string;
   smokeTimeout: number;
+  requestId?: string;
+}
+
+export function runRequestId(o: RunOpts): string | undefined {
+  if (o.requestId === undefined) return undefined;
+  if (o.check || o.smoke !== undefined)
+    throw new Error("--request-id cannot be combined with --check or --smoke");
+  return RunSubmissionRequestId.parse(o.requestId);
 }
 
 export function addRunOptions(cmd: Command): Command {
@@ -61,7 +72,12 @@ export function addRunOptions(cmd: Command): Command {
     .option("--image <image>", "docker image")
     .option("--dockerfile <path>", "build the image from this Dockerfile (context: its directory)")
     .option("--gpus <n>", "number of GPUs", num, 0)
-    .option("--gpu-mem <GB>", "minimum memory per GPU", num)
+    .option("--gpu-mem <GB>", "minimum physical memory per GPU", num)
+    .option(
+      "--gpu-reserve <GiB>",
+      "share GPUs with this peak memory reservation per card (not a hard limit)",
+      num,
+    )
     .option("--gpu-ids <ids>", "pin GPUs (comma-separated UUIDs or indexes)")
     .option("--cpus <n>", "CPU limit", num, 4)
     .option("--mem <GB>", "memory limit in GB", num, 16)
@@ -122,8 +138,15 @@ export function addRunOptions(cmd: Command): Command {
  * Pre-flight checks of `spec` on the daemon. Prints them all with --check, else only warnings and
  * failures. False when nothing should be submitted.
  */
-export async function preflight(c: OrbitClient, spec: RunSpecInput, o: RunOpts): Promise<boolean> {
+export async function preflight(
+  c: OrbitClient,
+  spec: RunSpecInput,
+  o: Pick<RunOpts, "check" | "json">,
+  additional: DoctorCheck[] = [],
+): Promise<boolean> {
   const r = await c.check(spec);
+  r.checks.unshift(...additional);
+  r.ok = r.ok && additional.every((check) => check.ok);
   if (o.check) {
     console.log(o.json ? JSON.stringify(r, null, 2) : formatDoctor(r));
     if (!r.ok) process.exitCode = 1;
@@ -160,7 +183,7 @@ export async function smokeRun(
   );
   console.error(`smoke run ${run.id} submitted; waiting for it`);
   const r = await waitUntilCleaned(c, run.id);
-  if (r.state === "succeeded") {
+  if (r.state === "succeeded" && r.cleanup === "done") {
     console.error(`smoke run ${r.id} succeeded`);
     return r.id;
   }
@@ -206,6 +229,7 @@ export async function buildSpec(
       // Pinned GPUs without a count: one per pinned id.
       gpus: o.gpus || (gpuIds?.length ?? 0),
       gpuMemGB: o.gpuMem,
+      gpuReservationGB: o.gpuReserve,
       gpuIds,
       cpus: o.cpus,
       memGB: o.mem,
@@ -240,10 +264,13 @@ export async function waitAll(
   for (const id of ids) {
     const r = await waitUntilCleaned(client, id);
     done.push(r);
-    if (!json) console.log(`${r.id}  ${r.state}${r.reason ? ` (${r.reason})` : ""}`);
+    if (!json)
+      console.log(
+        `${r.id}  ${r.state}${r.reason ? ` (${r.reason})` : ""}${r.cleanup !== "done" ? `; cleanup ${r.cleanup}` : ""}`,
+      );
   }
   if (json) console.log(JSON.stringify(single ? done[0] : done, null, 2));
-  if (done.some((r) => r.state !== "succeeded")) process.exitCode = 1;
+  if (done.some((r) => r.state !== "succeeded" || r.cleanup !== "done")) process.exitCode = 1;
 }
 
 /** Expand `a=1,2 b=x,y` into the cartesian product of parameter assignments. */

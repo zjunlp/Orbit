@@ -573,9 +573,15 @@ function BenchmarkCard({
               <h2>{e.identity.name}</h2>
             </button>
             <div>
-              {e.identity.variant || e.identity.version || e.benchmark.name}
-              {e.identity.variant && e.identity.version ? ` · ${e.identity.version}` : ""}
-              {registrations > 1 && <span> · {registrations} registrations</span>}
+              <div>Setup · {e.benchmark.name}</div>
+              {(e.identity.variant || e.identity.version) && (
+                <div>
+                  {e.identity.variant && <>Variant · {e.identity.variant}</>}
+                  {e.identity.variant && e.identity.version && " · "}
+                  {e.identity.version && <>Version · {e.identity.version}</>}
+                </div>
+              )}
+              {registrations > 1 && <div>{registrations} registrations of this benchmark</div>}
             </div>
           </div>
           <button

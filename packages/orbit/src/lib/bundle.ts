@@ -1,15 +1,21 @@
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
+  mkdirSync,
   openSync,
   readdirSync,
   readSync,
   realpathSync,
+  rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
+import { realDirs } from "./safe-fs.ts";
 
 export const BUNDLE_MAX_FILES = 2000;
 export const BUNDLE_MAX_BYTES = 64 * 1024 * 1024;
@@ -17,10 +23,24 @@ export const BUNDLE_MAX_BYTES = 64 * 1024 * 1024;
 /** Hash exactly the paths, executable bits and bytes installed from a method bundle. */
 export function inspectBundle(
   directory: string,
-  visit?: (file: string, body: Buffer) => void,
-  options: { maxFiles?: number; maxBytes?: number; confined?: boolean } = {},
+  visit?: (file: string, body: Buffer, mode: number) => void,
+  options: {
+    maxFiles?: number;
+    maxBytes?: number;
+    confined?: boolean;
+    confinedTo?: string;
+    rejectLinks?: boolean;
+  } = {},
 ) {
+  const inside = (root: string, path: string) => {
+    const part = relative(root, path);
+    return part !== ".." && !part.startsWith(`..${sep}`);
+  };
+  if (options.rejectLinks && lstatSync(directory).isSymbolicLink())
+    throw new Error("method bundle contains a symlink");
   const root = realpathSync(directory);
+  if (options.confinedTo && !inside(options.confinedTo, root))
+    throw new Error("method bundle root leaves its permitted directory");
   if (!statSync(root).isDirectory()) throw new Error("method bundle must be a directory");
   const hash = createHash("sha256");
   const ancestors = new Set<string>();
@@ -29,9 +49,10 @@ export function inspectBundle(
     entries = 0;
   const walk = (dir: string, depth: number) => {
     if (depth > 64) throw new Error("method bundle exceeds 64 directory levels");
+    if (options.rejectLinks && lstatSync(dir).isSymbolicLink())
+      throw new Error("method bundle contains a symlink");
     const real = realpathSync(dir);
-    const inside = relative(root, real);
-    if (options.confined && (inside === ".." || inside.startsWith(`..${sep}`)))
+    if (options.confined && !inside(root, real))
       throw new Error("method bundle contains a link outside its directory");
     if (ancestors.has(real)) throw new Error("method bundle contains a symlink cycle");
     const stat = statSync(real);
@@ -50,6 +71,10 @@ export function inspectBundle(
     const fd = openSync(real, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
     try {
       const before = fstatSync(fd);
+      if (options.confined && !inside(root, realpathSync(`/proc/self/fd/${fd}`)))
+        throw new Error("method bundle opened file leaves its directory");
+      if (options.rejectLinks && before.nlink !== 1)
+        throw new Error("method bundle contains a hard link");
       if (!before.isFile()) throw new Error("method bundle contains a non-regular file");
       if (bytes + before.size > (options.maxBytes ?? BUNDLE_MAX_BYTES))
         throw new Error(
@@ -65,7 +90,16 @@ export function inspectBundle(
         offset += count;
       }
       const after = fstatSync(fd);
-      if (offset !== before.size || before.mtimeMs !== after.mtimeMs || before.mode !== after.mode)
+      if (
+        offset !== before.size ||
+        before.dev !== after.dev ||
+        before.ino !== after.ino ||
+        before.size !== after.size ||
+        before.mtimeMs !== after.mtimeMs ||
+        before.ctimeMs !== after.ctimeMs ||
+        before.mode !== after.mode ||
+        before.nlink !== after.nlink
+      )
         throw new Error("method bundle changed during inspection");
       const data = body.subarray(0, offset);
       const file = relative(directory, dir);
@@ -78,11 +112,33 @@ export function inspectBundle(
         .update(String(offset))
         .update("\0")
         .update(data);
-      visit?.(file, data);
+      visit?.(file, data, before.mode);
     } finally {
       closeSync(fd);
     }
   };
   walk(directory, 0);
   return { digest: hash.digest("hex"), files, bytes };
+}
+
+/** Install only the bytes whose digest was checked; never reopen a changing source to copy it. */
+export function copyInspectedBundle(
+  source: string,
+  destination: string,
+  expectedDigest: string,
+): void {
+  const captured: { file: string; body: Buffer; mode: number }[] = [];
+  const snapshot = inspectBundle(source, (file, body, mode) => captured.push({ file, body, mode }));
+  if (snapshot.digest !== expectedDigest)
+    throw new Error(
+      `method bundle digest changed: expected ${expectedDigest}, got ${snapshot.digest}`,
+    );
+  mkdirSync(destination, { recursive: true });
+  for (const { file, body, mode } of captured) {
+    const target = join(destination, file);
+    realDirs(destination, dirname(target));
+    rmSync(target, { recursive: true, force: true });
+    writeFileSync(target, body, { flag: "wx", mode: mode & 0o777 });
+    chmodSync(target, mode & 0o777);
+  }
 }

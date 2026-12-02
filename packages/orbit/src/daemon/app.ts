@@ -20,10 +20,13 @@ import type { DatasetRegistry } from "../workspace/datasets.ts";
 import { errorResponse } from "./http.ts";
 import { registerBenchRoutes } from "./routes/bench.ts";
 import { registerClusterRoutes } from "./routes/cluster.ts";
+import { registerCurriculumRoutes } from "./routes/curriculum.ts";
 import { registerFoldersRoutes } from "./routes/folders.ts";
 import { registerRunsRoutes } from "./routes/runs.ts";
+import { registerScenarioRoutes } from "./routes/scenarios.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerTrajectoryExportRoutes } from "./routes/trajectory-export.ts";
+import { registerWarmRoutes } from "./routes/warm.ts";
 
 export interface AppDeps {
   token: string;
@@ -76,11 +79,14 @@ export function createApp(deps: AppDeps): Hono {
     return c.json<LoginCode>({ code, expiresAt: new Date(expires).toISOString() });
   });
   registerRunsRoutes(api, deps);
+  registerWarmRoutes(api, deps);
   registerTrajectoryExportRoutes(api, deps);
   registerFoldersRoutes(api, deps);
   registerClusterRoutes(api, deps);
   registerSettingsRoutes(api, deps);
   registerBenchRoutes(api, deps);
+  registerScenarioRoutes(api, deps);
+  registerCurriculumRoutes(api, deps);
 
   app.route(API_PREFIX, api);
 

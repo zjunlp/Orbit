@@ -68,6 +68,31 @@ describe("docker shim", () => {
     auth: null,
   };
 
+  it("owns native runner networks and volumes without changing their restrictions", () => {
+    for (const kind of ["network", "volume"])
+      expect(rewriteDockerArgs([kind, "create", "--label", "native=true", "fixture"], cfg)).toEqual(
+        [
+          kind,
+          "create",
+          "--label",
+          "orbit.parent=r1",
+          "--label",
+          "orbit.home=abc",
+          "--label",
+          "native=true",
+          "fixture",
+        ],
+      );
+    expect(rewriteDockerArgs(["network", "create", "--internal", "isolated"], cfg)).toContain(
+      "--internal",
+    );
+    expect(rewriteDockerArgs(["network", "rm", "isolated"], cfg)).toEqual([
+      "network",
+      "rm",
+      "isolated",
+    ]);
+  });
+
   it("labels containers, maps --gpus to the lease and keeps the command intact", () => {
     const out = rewriteDockerArgs(
       ["run", "--rm", "-v", "/a:/b", "--gpus", "all", "img", "--gpus", "x"],
@@ -1237,8 +1262,14 @@ describe("resources file", () => {
 
   it("suggests from measured peaks with headroom, after OOMs and timeouts, never GPUs", () => {
     const req = { cpus: 4, memGB: 16, gpus: 1, gpuMemGB: 8, timeoutMin: 60 };
+    const gpuSpec = RunSpec.parse({
+      image: "alpine:latest",
+      command: ["true"],
+      resources: { gpus: 1 },
+    });
     const measured = (u: Partial<NonNullable<Run["usage"]>>, p: Partial<Run> = {}) =>
       run({
+        spec: gpuSpec,
         startedAt: "2026-01-01T00:00:00Z",
         endedAt: "2026-01-01T01:00:00Z",
         usage: {
@@ -1275,7 +1306,7 @@ describe("resources file", () => {
         state: "failed",
         reason: "timeout after 80 min",
         endedAt: "2026-01-01T01:20:00Z",
-        spec: { ...run({}).spec, timeoutMin: 80, tags: { batch_size: "8" } },
+        spec: { ...gpuSpec, timeoutMin: 80, tags: { batch_size: "8" } },
       },
     );
     const batchOnly = usageRow("t", { ...req, timeoutMin: 80 }, [shared]);
@@ -1287,7 +1318,7 @@ describe("resources file", () => {
       {
         id: "single",
         endedAt: "2026-01-01T00:10:00Z",
-        spec: { ...run({}).spec, timeoutMin: 10 },
+        spec: { ...gpuSpec, timeoutMin: 10 },
       },
     );
     const mixed = usageRow("t", { ...req, timeoutMin: 80 }, [dedicated, shared]);

@@ -2,6 +2,7 @@
 // App.tsx maps each route name to its component; the type checker keeps that map complete.
 import {
   IconBot,
+  IconBranch,
   IconChip,
   IconCompare,
   IconDashboard,
@@ -79,6 +80,15 @@ export const PAGES = [
     rail: "Evaluate",
     terms: "evaluations bench jobs trials",
     covers: /^\/bench\//,
+  },
+  {
+    name: "evolution",
+    path: "/evolution",
+    label: "Evolution",
+    key: "v",
+    icon: IconBranch,
+    rail: "Evaluate",
+    terms: "evolution RSI environments warm reuse scenarios curriculum benchmark order",
   },
   {
     name: "runs",

@@ -25,7 +25,7 @@ export type NodeProfile = z.infer<typeof NodeProfile>;
 
 export const CLUSTER_PREFIX = "/cluster/v1";
 /** Bumped when the node-to-node protocol changes incompatibly. */
-export const CLUSTER_PROTOCOL = 1;
+export const CLUSTER_PROTOCOL = 2;
 
 /** A worker's answer to the primary's heartbeat. */
 export const NodeInfo = z.object({

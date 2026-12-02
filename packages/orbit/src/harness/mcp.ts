@@ -10,6 +10,7 @@ import {
 import { join } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { type AgentDefinition, type AgentTool, AgentTools } from "../contracts/index.ts";
+import { copyInspectedBundle, inspectBundle } from "../lib/bundle.ts";
 import { readRegular, writePrivateFile } from "../lib/safe-fs.ts";
 import { AgentError } from "./registry.ts";
 
@@ -89,17 +90,28 @@ export function agentToolsBundle(
   bundle: string | undefined,
   tools: AgentTool[] | undefined,
   staging: string | undefined,
+  expectedDigest?: string,
 ): string | undefined {
   if (bundle && existsSync(join(bundle, MCP_TOOLS_FILE)))
     throw new AgentError(`method bundles may not contain reserved ${MCP_TOOLS_FILE}`);
-  if (!tools?.length || def.command.mcp.kind === "none") return bundle;
+  if (!tools?.length || def.command.mcp.kind === "none") {
+    if (expectedDigest && (!bundle || inspectBundle(bundle).digest !== expectedDigest))
+      throw new AgentError("method bundle digest changed since submission");
+    return bundle;
+  }
   if (!staging) throw new AgentError("MCP tools need a private trial staging directory");
   // Catch collisions before submitting the Run, including dotted or quoted TOML table names.
   renderMcpConfig(def, tools, bundle ? read(join(bundle, configName(def))) : "");
   mkdirSync(staging, { recursive: true, mode: 0o700 });
   const generated = mkdtempSync(join(staging, "agent-mcp-"));
   try {
-    if (bundle) cpSync(bundle, generated, { recursive: true, dereference: true });
+    if (bundle) {
+      if (expectedDigest) copyInspectedBundle(bundle, generated, expectedDigest);
+      else cpSync(bundle, generated, { recursive: true, dereference: true });
+    }
+    if (existsSync(join(generated, MCP_TOOLS_FILE)))
+      throw new AgentError(`method bundles may not contain reserved ${MCP_TOOLS_FILE}`);
+    renderMcpConfig(def, tools, read(join(generated, configName(def))));
     chmodSync(generated, 0o700);
     writeFileSync(join(generated, MCP_TOOLS_FILE), JSON.stringify(tools), { mode: 0o600 });
     return generated;

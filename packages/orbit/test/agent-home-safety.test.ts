@@ -14,6 +14,7 @@ import { afterEach, expect, it } from "vitest";
 import { AuthProfile } from "../src/contracts/index.ts";
 import { prepareAgent } from "../src/harness/index.ts";
 import { AgentRegistry } from "../src/harness/registry.ts";
+import { inspectBundle } from "../src/lib/bundle.ts";
 import { installBundle } from "../src/runs/launch.ts";
 import { parseClaude } from "../src/sessions/index.ts";
 import { requireAgent } from "../test-support/agents.ts";
@@ -70,22 +71,30 @@ it("replaces links planted in the Agent home instead of reading or writing throu
   expect(lstatSync(join(root, "config.toml"), { throwIfNoEntry: false })).toBeUndefined();
 });
 
-it("copies a method bundle without writing through links planted in the home", () => {
-  const root = temp();
-  const bundle = join(root, "bundle");
-  mkdirSync(bundle);
-  writeFileSync(join(bundle, "AGENTS.md"), "method notes");
-  const agent = join(root, "agent");
-  const outside = join(root, "victim");
-  writeFileSync(outside, "keep");
-  mkdirSync(join(agent, "claude"), { recursive: true });
-  symlinkSync(outside, join(agent, "claude", "CLAUDE.md"));
-  symlinkSync(outside, join(agent, "claude", "AGENTS.md"));
-  installBundle(bundle, agent, requireAgent("claude-code"));
-  expect(readFileSync(outside, "utf8")).toBe("keep");
-  expect(readFileSync(join(agent, "claude", "AGENTS.md"), "utf8")).toBe("method notes");
-  expect(lstatSync(join(agent, "claude", "CLAUDE.md")).isSymbolicLink()).toBe(true);
-});
+it.each([false, true])(
+  "copies a method bundle without following planted links (digest checked: %s)",
+  (checked) => {
+    const root = temp();
+    const bundle = join(root, "bundle");
+    mkdirSync(bundle);
+    writeFileSync(join(bundle, "AGENTS.md"), "method notes");
+    const agent = join(root, "agent");
+    const outside = join(root, "victim");
+    writeFileSync(outside, "keep");
+    mkdirSync(join(agent, "claude"), { recursive: true });
+    symlinkSync(outside, join(agent, "claude", "CLAUDE.md"));
+    symlinkSync(outside, join(agent, "claude", "AGENTS.md"));
+    installBundle(
+      bundle,
+      agent,
+      requireAgent("claude-code"),
+      checked ? inspectBundle(bundle).digest : undefined,
+    );
+    expect(readFileSync(outside, "utf8")).toBe("keep");
+    expect(readFileSync(join(agent, "claude", "AGENTS.md"), "utf8")).toBe("method notes");
+    expect(lstatSync(join(agent, "claude", "CLAUDE.md")).isSymbolicLink()).toBe(true);
+  },
+);
 
 it("refuses user Agent homes outside /orbit/agent at registration", () => {
   const reg = new AgentRegistry(join(temp(), "agents.json"));

@@ -1,0 +1,307 @@
+// Real SQLite, RunService and mirror loop; worker replies below are explicit transport fixtures.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hono } from "hono";
+import { afterEach, expect, it, vi } from "vitest";
+import { formatRun } from "../src/cli/format.ts";
+import { NodeClient } from "../src/cluster/client.ts";
+import { ClusterService } from "../src/cluster/service.ts";
+import { createWorkerApp } from "../src/cluster/worker.ts";
+import { ensureHome, orbitPaths } from "../src/config/paths.ts";
+import { CLUSTER_PROTOCOL, NodeResources, Run } from "../src/contracts/index.ts";
+import type { AppDeps } from "../src/daemon/app.ts";
+import { registerRunsRoutes } from "../src/daemon/routes/runs.ts";
+import { RunService } from "../src/runs/service.ts";
+import { Store } from "../src/store/index.ts";
+import { DatasetRegistry } from "../src/workspace/datasets.ts";
+
+const fixtures: { home: string; store: Store; runs: RunService }[] = [];
+afterEach(async () => {
+  for (const f of fixtures.splice(0)) {
+    await f.runs.stop();
+    f.store.close();
+    rmSync(f.home, { recursive: true, force: true });
+  }
+  vi.restoreAllMocks();
+});
+async function fixture() {
+  const home = mkdtempSync(join(tmpdir(), "orbit-remote-records-"));
+  const paths = orbitPaths({ ORBIT_HOME: home, ORBIT_NODE: "primary" });
+  ensureHome(paths);
+  const store = new Store(paths.db);
+  const resources = NodeResources.parse({
+    node: "worker",
+    probedAt: new Date().toISOString(),
+    gpus: [],
+    gpuError: null,
+    cpu: { count: 8, busy: 0, load1: 0 },
+    memory: { totalGB: 64, availableGB: 60 },
+    disk: { path: home, totalGB: 1000, freeGB: 900 },
+  });
+  const runs = new RunService({ store, paths, probe: async () => resources });
+  fixtures.push({ home, store, runs });
+  const run = Run.parse({
+    id: "record-fixture",
+    node: "worker",
+    remote: true,
+    state: "running",
+    spec: { image: "fixture", command: ["true"], resources: { gpus: 0, cpus: 1, memGB: 1 } },
+    image: "fixture",
+    containerId: null,
+    code: null,
+    reason: null,
+    exitCode: null,
+    cleanup: "pending",
+    note: "",
+    createdAt: "2026-01-01T00:00:00Z",
+    startedAt: "2026-01-01T00:00:01Z",
+    endedAt: null,
+    lease: {
+      id: "lease-fixture",
+      runId: "record-fixture",
+      node: "worker",
+      gpuIds: [],
+      cpus: 1,
+      memGB: 1,
+      state: "active",
+      createdAt: "2026-01-01T00:00:01Z",
+      releasedAt: null,
+    },
+  });
+  store.putRun(run);
+  store.putSync({
+    runId: run.id,
+    node: "worker",
+    eventSeq: 0,
+    confirmed: true,
+    cancel: false,
+    done: false,
+  });
+  const dirs = runs.dirs(run.id);
+  mkdirSync(dirs.root, { recursive: true });
+  mkdirSync(join(dirs.metrics, ".."), { recursive: true });
+  const remote = {
+    ...run,
+    remote: false,
+    origin: "primary",
+    state: "succeeded" as const,
+    cleanup: "done" as const,
+    exitCode: 0,
+    endedAt: "2026-01-01T00:00:02Z",
+  };
+  vi.spyOn(NodeClient.prototype, "info").mockResolvedValue({
+    name: "worker",
+    version: "fixture",
+    protocol: CLUSTER_PROTOCOL,
+    resources,
+    leases: [],
+    queued: 0,
+    datasets: [],
+    profiles: [],
+  });
+  vi.spyOn(NodeClient.prototype, "run").mockImplementation(async () => remote);
+  const events = vi.spyOn(NodeClient.prototype, "events").mockResolvedValue([]);
+  const raw = vi
+    .spyOn(NodeClient.prototype, "raw")
+    .mockResolvedValue({ size: 0, data: Buffer.alloc(0) });
+  const cluster = new ClusterService({
+    store,
+    runs,
+    datasets: new DatasetRegistry(paths.datasets),
+    profiles: async () => [],
+    files: { nodes: paths.nodes, cluster: paths.cluster, bundles: paths.bundles },
+  });
+  await cluster.addNode("http://fixture.invalid", "synthetic-records-token");
+  const app = new Hono();
+  registerRunsRoutes(app, { runs, cluster, store } as AppDeps);
+  return { home, store, runs, run, remote, dirs, events, raw, cluster, app };
+}
+
+it.each(["log", "metrics"] as const)(
+  "drains a final %s backlog over bounded passes before closing sync",
+  async (kind) => {
+    const f = await fixture();
+    const body = Buffer.from("01234567".repeat(20));
+    f.raw.mockImplementation(async (_id, requested, offset) =>
+      requested === kind
+        ? { size: body.length, data: body.subarray(offset, offset + 8) }
+        : { size: 0, data: Buffer.alloc(0) },
+    );
+    await f.cluster.syncAll();
+    expect(readFileSync(f.dirs[kind]).length).toBe(16 * 8);
+    expect(f.store.getSync(f.run.id)?.done).toBe(false);
+    expect(f.runs.get(f.run.id)).toMatchObject({
+      state: "succeeded",
+      cleanup: "done",
+      lease: { state: "released" },
+    });
+    expect(f.runs.deleteBlocker(f.runs.get(f.run.id) as Run)).toContain("mirrored");
+    await f.cluster.syncAll();
+    expect(readFileSync(f.dirs[kind])).toEqual(body);
+    expect(f.store.getSync(f.run.id)?.done).toBe(true);
+  },
+);
+
+it("keeps no-progress reads and vanished runs pending instead of treating them as EOF", async () => {
+  const f = await fixture();
+  f.raw.mockResolvedValue({ size: 20, data: Buffer.alloc(0) });
+  await f.cluster.syncAll();
+  expect(f.store.getSync(f.run.id)?.done).toBe(false);
+  f.raw.mockResolvedValue(null);
+  await f.cluster.syncAll();
+  expect(f.store.getSync(f.run.id)?.done).toBe(false);
+  f.cluster.removeNode("worker");
+  expect(f.store.getSync(f.run.id)?.done).toBe(false);
+  expect(f.runs.get(f.run.id)?.state).toBe("succeeded");
+});
+
+it("accepts cleanup before a record transfer fails and does not replay a recovery reset", async () => {
+  const f = await fixture();
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  f.events.mockImplementation(async (_id, after) =>
+    after < 1
+      ? [
+          {
+            seq: 1,
+            runId: f.run.id,
+            kind: "recovered",
+            at: f.run.createdAt,
+            message: "fixture restart",
+          },
+        ]
+      : [],
+  );
+  const body = Buffer.from("new worker log after restart");
+  writeFileSync(f.dirs.log, "previous incarnation");
+  let attempt = 0;
+  f.raw.mockImplementation(async (_id, kind, offset) => {
+    if (kind === "metrics") return { size: 0, data: Buffer.alloc(0) };
+    if (++attempt === 2) throw new Error("synthetic transfer interruption");
+    return { size: body.length, data: body.subarray(offset, offset + 8) };
+  });
+  await f.cluster.syncAll();
+  expect(error).toHaveBeenCalled();
+  expect(f.runs.get(f.run.id)).toMatchObject({ cleanup: "done", lease: { state: "released" } });
+  expect(f.store.getSync(f.run.id)).toMatchObject({ done: false, eventSeq: 1 });
+  expect(readFileSync(f.dirs.log).toString()).toBe(body.subarray(0, 8).toString());
+  f.raw.mockClear();
+  await f.cluster.syncAll();
+  expect(f.raw.mock.calls.find((call) => call[1] === "log")?.[2]).toBe(8);
+  expect(readFileSync(f.dirs.log)).toEqual(body);
+  expect(f.runs.events(f.run.id).filter((event) => event.kind === "recovered")).toHaveLength(1);
+});
+
+it("projects sync progress through API, CLI and change events and withholds log EOF until complete", async () => {
+  const f = await fixture();
+  f.runs.applyRemote(f.run.id, f.remote, []);
+  writeFileSync(f.dirs.log, "partial\n");
+  expect(f.runs.get(f.run.id)).toMatchObject({ recordSync: "pending" });
+  expect(f.runs.storeList({})[0]).toMatchObject({ recordSync: "pending" });
+  expect(formatRun(f.runs.get(f.run.id) as Run)).toContain("records are still syncing");
+  expect(await (await f.app.request(`/runs/${f.run.id}/logs`)).json()).toMatchObject({
+    text: "partial\n",
+    eof: false,
+  });
+  const changes: Run[] = [];
+  f.runs.on("change", ({ run }) => changes.push(run));
+  await f.cluster.syncAll();
+  expect(changes.at(-1)).toMatchObject({ recordSync: "complete" });
+  expect(await (await f.app.request(`/runs/${f.run.id}`)).json()).toMatchObject({
+    recordSync: "complete",
+  });
+  expect(await (await f.app.request(`/runs/${f.run.id}/logs`)).json()).toMatchObject({ eof: true });
+  const value = f.runs.get(f.run.id) as Run;
+  f.store.putRun(value);
+  f.store.deleteSync(value.id);
+  expect(f.runs.get(value.id)).toMatchObject({ recordSync: "unknown" });
+  expect(await (await f.app.request(`/runs/${f.run.id}/logs`)).json()).toMatchObject({
+    eof: false,
+  });
+});
+
+it("keeps cleanup current even when fetching events fails", async () => {
+  const f = await fixture();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  f.events.mockRejectedValue(new Error("synthetic events interruption"));
+  await f.cluster.syncAll();
+  expect(f.runs.get(f.run.id)).toMatchObject({
+    cleanup: "done",
+    lease: { state: "released" },
+    recordSync: "pending",
+  });
+  expect(f.raw).not.toHaveBeenCalled();
+});
+
+it.each([true, false, undefined])(
+  "handles zero-length files with existence evidence %s",
+  async (exists) => {
+    const f = await fixture();
+    writeFileSync(f.dirs.log, "retained evidence\n");
+    f.raw.mockResolvedValue({
+      size: 0,
+      data: Buffer.alloc(0),
+      ...(exists === undefined ? {} : { exists }),
+    });
+    await f.cluster.syncAll();
+    expect(readFileSync(f.dirs.log, "utf8")).toBe(exists === true ? "" : "retained evidence\n");
+    expect(f.store.getSync(f.run.id)?.done).toBe(true);
+  },
+);
+
+it.each([null, "", "-1", "NaN", "1.5", "9007199254740992"])(
+  "rejects invalid worker byte size %s",
+  async (size) => {
+    const client = new NodeClient("http://fixture.invalid", "synthetic-token");
+    vi.spyOn(client, "request").mockResolvedValue(
+      new Response("", { headers: size === null ? {} : { "x-orbit-size": size } }),
+    );
+    await expect(client.raw("fixture", "log", 0, 4)).rejects.toThrow("invalid log byte range");
+  },
+);
+
+it("rejects oversized range bodies while accepting a short read for continuation", async () => {
+  const client = new NodeClient("http://fixture.invalid", "synthetic-token");
+  const response = vi.spyOn(client, "request");
+  response.mockResolvedValueOnce(new Response("12345", { headers: { "x-orbit-size": "10" } }));
+  await expect(client.raw("fixture", "log", 0, 4)).rejects.toThrow("invalid log byte range");
+  response.mockResolvedValueOnce(new Response("1234", { headers: { "x-orbit-size": "3" } }));
+  await expect(client.raw("fixture", "log", 0, 4)).rejects.toThrow("invalid log byte range");
+  response.mockResolvedValueOnce(
+    new Response("12", { headers: { "x-orbit-size": "10", "x-orbit-file-exists": "1" } }),
+  );
+  expect(await client.raw("fixture", "log", 0, 4)).toEqual({
+    size: 10,
+    exists: true,
+    data: Buffer.from("12"),
+  });
+});
+
+it("serves exact worker byte ranges, distinguishes missing files and preserves read failures", async () => {
+  const f = await fixture();
+  f.store.putRun(f.remote);
+  const app = createWorkerApp({
+    runs: f.runs,
+    datasets: new DatasetRegistry(join(f.home, "datasets.json")),
+    profiles: async () => [],
+    bundles: join(f.home, "bundles"),
+    token: () => "synthetic-token",
+  });
+  const read = () =>
+    app.request(`/cluster/v1/runs/${f.run.id}/raw/log?offset=2&limit=4`, {
+      headers: { authorization: "Bearer synthetic-token" },
+    });
+  const missing = await read();
+  expect(missing.headers.get("x-orbit-file-exists")).toBe("0");
+  writeFileSync(f.dirs.log, "0123456789");
+  const range = await read();
+  expect(range.headers.get("x-orbit-size")).toBe("10");
+  expect(range.headers.get("x-orbit-file-exists")).toBe("1");
+  expect(await range.text()).toBe("2345");
+  writeFileSync(f.dirs.log, "");
+  expect((await read()).headers.get("x-orbit-file-exists")).toBe("1");
+  rmSync(f.dirs.log);
+  mkdirSync(f.dirs.log);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  expect((await read()).status).toBe(500);
+});

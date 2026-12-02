@@ -53,7 +53,8 @@ export async function stopUsage(ctx: Context, run: Run, oomKilled: boolean): Pro
     "usage",
     `peak memory ${u.peakMemGB} GB of ${run.spec.resources.memGB} GB` +
       `, CPU peak ${u.peakCpus} / mean ${u.meanCpus} of ${run.spec.resources.cpus}` +
-      (u.peakGpuMemGB !== null ? `, GPU memory peak ${u.peakGpuMemGB} GB` : "") +
+      (u.peakGpuMemGB !== null ? `, GPU total peak ${u.peakGpuMemGB} GiB` : "") +
+      (u.peakGpuMemPerCardGB != null ? `, busiest-card peak ${u.peakGpuMemPerCardGB} GiB` : "") +
       (u.oomKills ? `, ${u.oomKills} process(es) killed for memory` : ""),
   );
 }

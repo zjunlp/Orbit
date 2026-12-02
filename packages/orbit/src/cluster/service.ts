@@ -14,6 +14,7 @@ import {
   type NodeStatus,
   type RemoteSubmit,
   type Run,
+  type RunEvent,
 } from "../contracts/index.ts";
 import { nowIso } from "../lib/ids.ts";
 import type { DispatchResult, RemoteNode, RemotePlacement } from "../runs/placement.ts";
@@ -216,8 +217,7 @@ export class ClusterService implements RemotePlacement {
     this.seen.delete(name);
     for (const s of this.deps.store.openSyncs())
       if (s.node === name) {
-        const run = this.deps.runs.get(s.runId);
-        if (run && !isTerminal(run.state) && !this.dispatching.has(s.runId))
+        if (!this.dispatching.has(s.runId))
           this.deps.runs.loseRemote(s.runId, `node ${name} was removed`);
         else this.deps.store.putSync({ ...s, done: true });
       }
@@ -274,13 +274,25 @@ export class ClusterService implements RemotePlacement {
     if (!entry) return { ok: false, kind: "rejected", message: "node is not registered" };
     this.dispatching.add(run.id);
     try {
+      const c = this.client(entry);
+      try {
+        const info = await c.info();
+        if (info.protocol !== CLUSTER_PROTOCOL) {
+          const message = `node ${info.name} speaks cluster protocol ${info.protocol}, this node ${CLUSTER_PROTOCOL}; upgrade Orbit on both`;
+          this.markOffline(entry.name, message);
+          return { ok: false, kind: "rejected", message };
+        }
+      } catch (e) {
+        const err = e as NodeError;
+        this.markOffline(entry.name, err.message);
+        return { ok: false, kind: "unreachable", message: err.message };
+      }
       let prepared: { input: RemoteSubmit; bundles: Map<string, string> };
       try {
         prepared = await this.prepare(run);
       } catch (e) {
         return { ok: false, kind: "rejected", message: (e as Error).message };
       }
-      const c = this.client(entry);
       let packing: ReturnType<typeof packBundle> | null = null;
       try {
         for (const [hash, dir] of prepared.bundles)
@@ -389,28 +401,37 @@ export class ClusterService implements RemotePlacement {
       return;
     }
     if (sync.cancel && !isTerminal(remote.state)) await c.cancel(sync.runId).catch(() => {});
-    const events = await c.events(sync.runId, sync.eventSeq);
     const dirs = this.deps.runs.dirs(sync.runId);
-    // A worker restart re-reads the container log from the start.
-    if (events.some((e) => e.kind === "recovered") && existsSync(dirs.log))
-      truncateSync(dirs.log, 0);
-    await this.pull(c, sync.runId, "log", dirs.log);
-    await this.pull(c, sync.runId, "metrics", dirs.metrics);
-    this.deps.runs.applyRemote(sync.runId, remote, events);
-    // Mirroring ends once the worker has cleaned up; a failed cleanup there may still succeed.
-    if (isTerminal(remote.state) && remote.cleanup === "done") {
-      const fresh = this.deps.store.getSync(sync.runId);
-      if (fresh) this.deps.store.putSync({ ...fresh, done: true });
+    let events: RunEvent[];
+    try {
+      events = await c.events(sync.runId, sync.eventSeq);
+      // Consume recovery events after their reset, before transfers that may fail.
+      if (events.some((e) => e.kind === "recovered") && existsSync(dirs.log))
+        truncateSync(dirs.log, 0);
+    } catch (error) {
+      this.deps.runs.applyRemote(sync.runId, remote, []);
+      throw error;
     }
+    this.deps.runs.applyRemote(sync.runId, remote, events);
+    const logDone = await this.pull(c, sync.runId, "log", dirs.log);
+    const metricsDone = await this.pull(c, sync.runId, "metrics", dirs.metrics);
+    if (isTerminal(remote.state) && remote.cleanup === "done" && logDone && metricsDone)
+      this.deps.runs.completeRemoteSync(sync.runId);
   }
 
-  /** Append what the worker has beyond the local copy (restarting if the worker's file shrank). */
-  private async pull(c: NodeClient, id: string, kind: "log" | "metrics", file: string) {
+  /** Append a bounded pass; true only when caught up to the worker's reported file size. */
+  private async pull(
+    c: NodeClient,
+    id: string,
+    kind: "log" | "metrics",
+    file: string,
+  ): Promise<boolean> {
     let offset = existsSync(file) ? statSync(file).size : 0;
     for (let i = 0; i < MAX_CHUNKS_PER_PASS; i++) {
       const r = await c.raw(id, kind, offset, MAX_RAW_CHUNK);
-      // Size 0 is also what a missing file reports: keep the local copy rather than wipe it.
-      if (!r || r.size === 0) return;
+      if (!r) return false;
+      // Missing files (including legacy zero-size replies) must not erase retained evidence.
+      if (r.exists === false || (r.size === 0 && r.exists === undefined)) return true;
       if (r.size < offset) {
         truncateSync(file, 0);
         offset = 0;
@@ -420,8 +441,10 @@ export class ClusterService implements RemotePlacement {
         appendFileSync(file, r.data);
         offset += r.data.length;
       }
-      if (r.data.length === 0 || offset >= r.size) return;
+      if (offset >= r.size) return true;
+      if (r.data.length === 0) return false;
     }
+    return false;
   }
 
   // ---- records kept on the worker ----
@@ -432,8 +455,8 @@ export class ClusterService implements RemotePlacement {
     return this.client(entry);
   }
 
-  artifacts(run: Run) {
-    return this.runClient(run).artifacts(run.id);
+  artifacts(run: Run, path?: string) {
+    return this.runClient(run).artifacts(run.id, path);
   }
 
   trajectory(run: Run, rebuild = false, source?: AtifSource) {

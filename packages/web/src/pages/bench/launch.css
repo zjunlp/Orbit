@@ -110,6 +110,29 @@
 .bench-environment-details {
   overflow-wrap: anywhere;
 }
+.bench-submission {
+  max-width: 880px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bench-submission .row {
+  flex-wrap: wrap;
+}
+.bench-submission .kv dd {
+  min-width: 0;
+}
+.bench-scenario-context {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.bench-scenario-context code,
+.bench-scenario-context p {
+  overflow-wrap: anywhere;
+  margin: 0;
+}
 @media (max-width: 900px) {
   .bench-launch-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -129,6 +152,7 @@
   }
 }
 .bench-lineage {
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 10px 14px 12px;

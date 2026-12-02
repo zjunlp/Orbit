@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { PALETTE } from "../components/Chart.tsx";
 import { IconAlert, IconChip } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
@@ -14,62 +15,86 @@ import {
 } from "../lib/api.ts";
 import { ago, dateTime, duration, queuedFor, runPath, runTitle } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
-import { useRuns } from "../lib/runs-store.ts";
+import { reloadRuns, useRuns, useRunsState } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 
 const pct = (a: number, b: number) => (b > 0 ? Math.max(0, Math.min(100, (a / b) * 100)) : 0);
 const gib = (mib: number) => (mib / 1024).toFixed(mib >= 10240 ? 0 : 1);
 
 export function Resources() {
-  const ledger = useAsync(() => api.ledger(), [], { poll: true, pollMs: 3000 });
+  const ledger = useAsync((signal) => api.ledger(signal), [], { poll: true, pollMs: 3000 });
   const runs = useRuns();
+  const runDetails = useRunsState();
+  const [retryingDetails, setRetryingDetails] = useState(false);
+  const retryDetails = async () => {
+    setRetryingDetails(true);
+    try {
+      await reloadRuns();
+    } finally {
+      setRetryingDetails(false);
+    }
+  };
   const loc = useLocation();
   const byId = new Map(runs.map((r) => [r.id, r]));
   const d = ledger.data;
   if (!d)
     return ledger.error ? (
-      <Empty title="Could not read resources">{ledger.error}</Empty>
+      <Empty title="Could not read resources">
+        <span role="alert">{ledger.error}</span>
+        <button type="button" className="btn sm" disabled={ledger.loading} onClick={ledger.reload}>
+          Retry resources
+        </button>
+      </Empty>
     ) : (
       <Loading />
     );
 
   const local = d.resources.node;
   const worker = d.nodes.find((n) => n.name === loc.query.get("node")) ?? null;
-  const pick = (name: string | null) => setQuery({ node: name });
+  const pick = (name: string | null) => setQuery({ node: name, queue: null, queue_page: null });
   const probedAt = worker ? worker.info?.resources.probedAt : d.resources.probedAt;
 
   return (
     <>
       <TopBar crumbs={[{ label: "Resources" }, { label: worker?.name ?? local }]}>
+        <button
+          type="button"
+          className="btn sm"
+          aria-label="Refresh resources"
+          aria-busy={ledger.loading}
+          disabled={ledger.loading}
+          onClick={ledger.reload}
+        >
+          {ledger.loading ? "Refreshing…" : "Refresh resources"}
+        </button>
+        <Link className="btn sm" href="/evolution?tab=environments">
+          Warm environments
+        </Link>
         {d.nodes.length > 0 && (
-          <div className="seg" role="tablist" aria-label="Node">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!worker}
-              className={worker ? "" : "on"}
-              onClick={() => pick(null)}
-              title="This node"
+          <div className="resource-node-picker">
+            <label htmlFor="resource-node-select">Node</label>
+            <select
+              id="resource-node-select"
+              className="input"
+              value={worker?.name ?? ""}
+              onChange={(event) => pick(event.currentTarget.value || null)}
             >
-              {local}
-            </button>
-            {d.nodes.map((n) => (
-              <button
-                key={n.name}
-                type="button"
-                role="tab"
-                aria-selected={worker?.name === n.name}
-                className={worker?.name === n.name ? "on" : ""}
-                onClick={() => pick(n.name)}
-                title={`${n.url} · ${n.online ? "online" : "offline"}`}
-              >
-                <NodeDot online={n.online} /> {n.name}
-              </button>
-            ))}
+              <option value="">{local} (local)</option>
+              {d.nodes.map((node) => (
+                <option key={node.name} value={node.name}>
+                  {node.name}
+                  {node.online ? "" : " (offline)"}
+                </option>
+              ))}
+            </select>
           </div>
         )}
-        <span className="faint" style={{ fontSize: 12 }}>
-          {probedAt ? `probed ${ago(probedAt)}` : "no report yet"} · refreshes every 3 s
+        <span className={ledger.error ? "warn-text" : "faint"} style={{ fontSize: 12 }}>
+          {ledger.loading
+            ? `Refreshing resources · showing last report${probedAt ? ` (${ago(probedAt)})` : ""}`
+            : ledger.error
+              ? "Refresh failed · showing last report"
+              : `${probedAt ? `probed ${ago(probedAt)}` : "no report yet"} · refreshes every 3 s`}
         </span>
       </TopBar>
       <div className="page">
@@ -78,6 +103,42 @@ export function Resources() {
             title={worker ? `Resources · ${worker.name}` : "Resources"}
             description="GPUs, CPUs, memory, disk and devices Orbit can lease, who holds them and what is waiting."
           />
+          {ledger.error && (
+            <div className="callout resource-refresh-error" role="alert">
+              <IconAlert size={16} />
+              <div className="grow">
+                <strong>Resource refresh failed.</strong> {ledger.error}
+                <div className="muted">
+                  Showing the last received report{probedAt ? ` (${dateTime(probedAt)})` : ""}.
+                  Capacity may have changed.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={ledger.loading}
+                onClick={ledger.reload}
+              >
+                Retry resources
+              </button>
+            </div>
+          )}
+          {runDetails.error && (
+            <div className="callout resource-queue-metadata-error" role="alert">
+              <span>
+                Run details could not be loaded. {runDetails.error} Search results and Run counts
+                may be incomplete.
+              </span>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={retryingDetails}
+                onClick={() => void retryDetails()}
+              >
+                Retry run details
+              </button>
+            </div>
+          )}
           {worker ? (
             <WorkerDetail n={worker} runs={runs} byId={byId} />
           ) : (
@@ -98,7 +159,7 @@ export function Resources() {
                     Nothing waiting. Runs that cannot get resources wait here instead of failing.
                   </div>
                 ) : (
-                  <QueueTable
+                  <ResourceQueue
                     rows={d.queued.map((q) => ({ id: q.runId, reason: q.reason }))}
                     byId={byId}
                   />
@@ -135,21 +196,52 @@ function NodeDetail({
   byId: Map<string, Run>;
 }) {
   const active = leases.filter((l) => l.state === "active");
-  const owner = new Map<string, Lease>();
-  for (const l of active) for (const g of l.gpuIds) owner.set(g, l);
+  const owner = new Map<string, Lease[]>();
+  for (const lease of active)
+    for (const uuid of lease.gpuIds) owner.set(uuid, [...(owner.get(uuid) ?? []), lease]);
   const leaseColor = new Map(active.map((l, i) => [l.id, PALETTE[i % PALETTE.length] as string]));
   const leasedCpus = active.reduce((a, l) => a + l.cpus, 0);
   const leasedMem = active.reduce((a, l) => a + l.memGB, 0);
-  const freeGpus = res.gpus.filter((g) => g.available && !owner.has(g.uuid)).length;
-  const external = res.gpus.filter((g) => !g.available && !owner.has(g.uuid)).length;
+  const freeGpus = res.gpus.filter(
+    (g) => g.available && g.memoryReliable !== false && !owner.has(g.uuid),
+  ).length;
+  const external = res.gpus.filter(
+    (g) => !g.available && g.memoryReliable !== false && !owner.has(g.uuid),
+  ).length;
+  const unknown = res.gpus.filter((g) => g.memoryReliable === false).length;
+  const measured = res.gpus.filter((gpu) => gpu.memoryReliable && gpu.scheduling);
+  const sharing = measured.filter((gpu) => (gpu.scheduling?.freeMiB ?? 0) > 0).length;
+  const partial = measured.length !== res.gpus.length;
+  const memory = res.memory.scheduling;
+  const cpu = res.cpu.scheduling;
 
   return (
     <>
       <div className="stats">
         <Stat
           v={`${freeGpus} / ${res.gpus.length}`}
-          l={`GPUs free${external ? ` · ${external} busy outside Orbit` : ""}`}
+          l={`GPUs exclusive-free${external ? ` · ${external} externally occupied` : ""}${unknown ? ` · ${unknown} unknown` : ""}`}
           frac={res.gpus.length ? 1 - freeGpus / res.gpus.length : 0}
+        />
+        <Stat
+          v={
+            res.gpuError
+              ? "Unknown"
+              : res.gpuSharingVersion !== 1
+                ? "Unavailable"
+                : partial
+                  ? measured.length
+                    ? `${sharing} known`
+                    : "Unknown"
+                  : `${sharing} / ${res.gpus.length}`
+          }
+          l={
+            res.gpuSharingVersion !== 1
+              ? "Shared scheduling unavailable"
+              : partial
+                ? `Shared GPU memory · ${measured.length}/${res.gpus.length} measured`
+                : "GPUs with shared memory capacity"
+          }
         />
         <Stat
           v={`${leasedCpus} / ${res.cpu.count}`}
@@ -170,6 +262,94 @@ function NodeDetail({
         <Stat v={String(queued)} l="runs queued" />
       </div>
 
+      <section className="card" aria-label="Startup capacity">
+        <div className="card-h">Environment preparation</div>
+        <div className="card-b col" style={{ gap: 8 }}>
+          {res.admission ? (
+            <>
+              <div className="row" style={{ flexWrap: "wrap", gap: 12 }}>
+                <strong className="num">
+                  {res.admission.starting} / {res.admission.maxStarting} starting
+                </strong>
+                <span className={res.admission.reason ? "warn-text" : "muted"}>
+                  {res.admission.reason ? "New starts are waiting" : "Startup slots available"}
+                </span>
+              </div>
+              {res.admission.reason && (
+                <p className="resource-report-status warn-text">{res.admission.reason}</p>
+              )}
+              <span className="muted" style={{ fontSize: 12 }}>
+                Preparation includes image pulls, builds and service readiness. Each run also needs
+                enough CPU, RAM and GPU capacity.
+              </span>
+            </>
+          ) : (
+            <span className="muted">Startup capacity not reported by this node.</span>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-label="CPU scheduling">
+        <div className="card-h">CPU capacity</div>
+        <div className="card-b col" style={{ gap: 10 }}>
+          {cpu ? (
+            <>
+              <div className="row" style={{ gap: 24, flexWrap: "wrap" }}>
+                {[
+                  ["Schedulable CPUs", Math.floor(cpu.freeCpus * 100) / 100],
+                  ["Reserved CPUs", cpu.reservedCpus],
+                  ["Measured within budgets", cpu.creditedCpus],
+                  ["Outside or unattributed", cpu.outsideCpus],
+                ].map(([label, value]) => (
+                  <div key={label} className="col" style={{ gap: 4 }}>
+                    <span className="muted">{label}</span>
+                    <strong className="num">{Number(value).toFixed(2)}</strong>
+                  </div>
+                ))}
+              </div>
+              <span className="muted" style={{ fontSize: 12 }}>
+                Recent CPU readings for {cpu.measuredRuns}/{cpu.totalRuns} active runs. Idle
+                environments keep their budgets; only measured use is attributed to Orbit.
+                {cpu.measuredRuns < cpu.totalRuns &&
+                  " Missing readings stay unattributed and may make tasks wait until measurements recover."}
+              </span>
+            </>
+          ) : (
+            <span className="muted">CPU scheduling capacity not reported by this node.</span>
+          )}
+        </div>
+      </section>
+
+      {memory && (
+        <section className="card" aria-label="RAM scheduling">
+          <div className="card-h">Memory capacity</div>
+          <div className="card-b col" style={{ gap: 10 }}>
+            <div className="row" style={{ gap: 24, flexWrap: "wrap" }}>
+              <div className="col" style={{ gap: 4 }}>
+                <span className="muted">Schedulable RAM</span>
+                <strong className="num">
+                  {(Math.floor(memory.freeGB * 100) / 100).toFixed(2)} GB
+                </strong>
+              </div>
+              <div className="col" style={{ gap: 4 }}>
+                <span className="muted">System available</span>
+                <span className="num">{res.memory.availableGB.toFixed(1)} GB</span>
+              </div>
+              <div className="col" style={{ gap: 4 }}>
+                <span className="muted">Reserved ahead</span>
+                <span className="num">{memory.pendingGB.toFixed(2)} GB</span>
+              </div>
+            </div>
+            <span className="muted" style={{ fontSize: 12 }}>
+              Reserved ahead is the portion of active memory budgets not yet observed in resident
+              container usage.
+              {memory.measuredRuns < memory.totalRuns &&
+                ` ${memory.totalRuns - memory.measuredRuns} active run(s) have no usable container reading; their full budgets remain reserved.`}
+            </span>
+          </div>
+        </section>
+      )}
+
       <section className="col" style={{ gap: 8 }}>
         <h3 className="section-title">GPUs</h3>
         {res.gpuError && (
@@ -185,9 +365,8 @@ function NodeDetail({
               <GpuTile
                 key={g.uuid}
                 g={g}
-                lease={owner.get(g.uuid)}
-                run={byId.get(owner.get(g.uuid)?.runId ?? "")}
-                color={leaseColor.get(owner.get(g.uuid)?.id ?? "")}
+                leases={owner.get(g.uuid) ?? []}
+                color={leaseColor.get(owner.get(g.uuid)?.[0]?.id ?? "")}
                 byId={byId}
               />
             ))}
@@ -200,55 +379,87 @@ function NodeDetail({
         {!res.devices?.length ? (
           <div className="card-b faint">No device capabilities reported.</div>
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Class</th>
-                <th>Available</th>
-                <th>Held by</th>
-                <th>Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {res.devices.map((device) => {
-                const held = active.flatMap((lease) =>
-                  lease.roles.flatMap((role) =>
-                    (role.devices ?? [])
-                      .filter((d) => d.class === device.class)
-                      .map((d) => ({ lease, role: role.role, count: d.count, paths: d.paths })),
-                  ),
-                );
-                const used = held.reduce((n, d) => n + d.count, 0);
-                const free = device.exclusive && used ? 0 : Math.max(0, device.count - used);
-                return (
-                  <tr key={device.class}>
-                    <td className="mono">
-                      {device.class}
-                      {device.exclusive && <span className="faint"> · exclusive</span>}
-                    </td>
-                    <td className="num">
-                      {free} / {device.count}
-                    </td>
-                    <td>
-                      {held.length ? (
-                        held.map((d) => (
-                          <div key={`${d.lease.id}-${d.role}`} title={d.paths.join(", ")}>
-                            <RunCell id={d.lease.runId} run={byId.get(d.lease.runId)} />
-                            <span className="faint mono">
-                              {d.role} · {d.count} leased
+          <section
+            className="resource-table-scroll"
+            aria-label="Device availability"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll wide tables inside this region.
+            tabIndex={0}
+          >
+            <table className="table resource-lease-table resource-device-table">
+              <thead>
+                <tr>
+                  <th>Class</th>
+                  <th>Available</th>
+                  <th>Used by</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {res.devices.map((device) => {
+                  const held = active.flatMap((lease) =>
+                    lease.roles.flatMap((role) =>
+                      (role.devices ?? [])
+                        .filter((d) => d.class === device.class)
+                        .map((d) => ({ lease, role: role.role, count: d.count, paths: d.paths })),
+                    ),
+                  );
+                  const used = held.reduce((n, d) => n + d.count, 0);
+                  const free = device.exclusive && used ? 0 : Math.max(0, device.count - used);
+                  return (
+                    <tr key={device.class}>
+                      <td className="mono" data-label="Class">
+                        {device.class}
+                        {device.shared ? (
+                          <span className="faint"> · shared</span>
+                        ) : device.exclusive ? (
+                          <span className="faint"> · exclusive</span>
+                        ) : null}
+                      </td>
+                      <td className={device.shared ? undefined : "num"} data-label="Available">
+                        {device.shared ? (
+                          <>
+                            <span className={`chip ${device.count ? "good" : "warn"}`}>
+                              {device.count ? "Shared access" : "Unavailable"}
                             </span>
-                          </div>
-                        ))
-                      ) : (
-                        <span className="faint">—</span>
-                      )}
-                    </td>
-                    <td className="muted">{device.detail ?? device.paths.join(", ")}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                            <div className="faint">
+                              {device.count} node{device.count === 1 ? "" : "s"} present
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            {free} / {device.count}
+                          </>
+                        )}
+                      </td>
+                      <td className="resource-wide resource-device-users" data-label="Used by">
+                        {held.length ? (
+                          held.map((d) => (
+                            <div key={`${d.lease.id}-${d.role}`} title={d.paths.join(", ")}>
+                              <RunCell id={d.lease.runId} run={byId.get(d.lease.runId)} />
+                              <span className="faint mono">
+                                {d.role} · {d.count} {device.shared ? "requested" : "leased"}
+                              </span>
+                            </div>
+                          ))
+                        ) : (
+                          <span className="faint">—</span>
+                        )}
+                      </td>
+                      <td className="muted resource-wide" data-label="Details">
+                        {device.detail ?? (device.paths.join(", ") || "—")}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </section>
+        )}
+        {res.devices?.some((device) => device.shared) && (
+          <p className="card-b faint">
+            Shared devices support concurrent runs when available. Each run still needs enough CPU,
+            memory and GPU capacity.
+          </p>
         )}
       </section>
 
@@ -259,42 +470,55 @@ function NodeDetail({
         {active.length === 0 ? (
           <div className="card-b faint">No active leases.</div>
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Run</th>
-                <th>GPUs</th>
-                <th>Devices</th>
-                <th className="r">CPUs</th>
-                <th className="r">Memory</th>
-                <th className="r">Held for</th>
-              </tr>
-            </thead>
-            <tbody>
-              {active.map((l) => (
-                <tr key={l.id}>
-                  <td>
-                    <RunCell id={l.runId} run={byId.get(l.runId)} color={leaseColor.get(l.id)} />
-                  </td>
-                  <td className="mono">
-                    {l.gpuIds
-                      .map((u) => `#${res.gpus.find((g) => g.uuid === u)?.index ?? "?"}`)
-                      .join(" ") || "—"}
-                  </td>
-                  <td className="mono">
-                    {l.roles
-                      .flatMap((r) =>
-                        (r.devices ?? []).map((d) => `${r.role}: ${d.count} ${d.class}`),
-                      )
-                      .join(", ") || "—"}
-                  </td>
-                  <td className="r num">{l.cpus}</td>
-                  <td className="r num">{l.memGB} GB</td>
-                  <td className="r num muted">{duration(Date.now() - Date.parse(l.createdAt))}</td>
+          <section
+            className="resource-table-scroll"
+            aria-label="Active resource leases"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll wide tables inside this region.
+            tabIndex={0}
+          >
+            <table className="table resource-lease-table">
+              <thead>
+                <tr>
+                  <th>Run</th>
+                  <th>GPUs</th>
+                  <th>Devices</th>
+                  <th className="r">CPUs</th>
+                  <th className="r">Memory</th>
+                  <th className="r">Held for</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {active.map((l) => (
+                  <tr key={l.id}>
+                    <td data-label="Run" className="resource-wide">
+                      <RunCell id={l.runId} run={byId.get(l.runId)} color={leaseColor.get(l.id)} />
+                    </td>
+                    <td className="mono resource-wide" data-label="GPUs">
+                      {l.gpuIds
+                        .map((u) => `#${res.gpus.find((g) => g.uuid === u)?.index ?? "?"}`)
+                        .join(" ") || "—"}
+                    </td>
+                    <td className="mono resource-wide" data-label="Devices">
+                      {l.roles
+                        .flatMap((r) =>
+                          (r.devices ?? []).map((d) => `${r.role}: ${d.count} ${d.class}`),
+                        )
+                        .join(", ") || "—"}
+                    </td>
+                    <td className="r num" data-label="CPUs">
+                      {l.cpus}
+                    </td>
+                    <td className="r num" data-label="Memory">
+                      {l.memGB} GB
+                    </td>
+                    <td className="r num muted resource-wide" data-label="Held for">
+                      {duration(Date.now() - Date.parse(l.createdAt))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
         )}
       </section>
     </>
@@ -304,8 +528,9 @@ function NodeDetail({
 /** A worker as its last heartbeat reported it, with the runs this node has waiting there. */
 function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map<string, Run> }) {
   const i = n.info;
+  const metadata = useRunsState();
   const ours = runs.filter((r) => r.remote && r.node === n.name);
-  // A run placed there but still waiting in the worker's own queue.
+  // Mirrored starting state includes both worker queueing and container preparation.
   const waiting = ours.filter((r) => r.state === "starting" && !r.startedAt);
   const running = ours.filter(
     (r) => r.state === "running" || (r.state === "starting" && r.startedAt),
@@ -335,7 +560,9 @@ function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map
             <dd>{n.lastSeen ? `${ago(n.lastSeen)} (${dateTime(n.lastSeen)})` : "never"}</dd>
             <dt>Our runs there</dt>
             <dd>
-              {running.length} running · {waiting.length} waiting in its queue
+              {metadata.loaded && !metadata.error
+                ? `${running.length} running · ${waiting.length} starting or queued`
+                : "Run details unavailable"}
               {i ? ` · ${i.queued} queued there in total` : ""}
             </dd>
             <dt>Datasets</dt>
@@ -376,67 +603,243 @@ function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map
       {waiting.length > 0 && (
         <section className="card">
           <div className="card-h">
-            Our runs waiting on {n.name} <span className="sub">{waiting.length}</span>
+            Our runs starting or queued on {n.name} <span className="sub">{waiting.length}</span>
           </div>
-          <QueueTable rows={waiting.map((r) => ({ id: r.id, reason: r.reason }))} byId={byId} />
+          <ResourceQueue
+            rows={waiting.map((r) => ({ id: r.id, reason: r.reason }))}
+            byId={byId}
+            ordered={false}
+          />
         </section>
       )}
     </>
   );
 }
 
-function QueueTable({
+function ResourceQueue({
   rows,
   byId,
+  ordered = true,
 }: {
   rows: { id: string; reason: string | null }[];
   byId: Map<string, Run>;
+  ordered?: boolean;
 }) {
+  const region = useRef<HTMLElement>(null);
+  const { query } = useLocation();
+  const search = query.get("queue") ?? "";
+  const term = search.trim().toLowerCase();
+  const metadata = useRunsState();
+  const searchReady = !term || (metadata.loaded && !metadata.error);
+  const matches = rows
+    .map((row, index) => ({ ...row, position: index + 1 }))
+    .filter((row) => {
+      const run = byId.get(row.id);
+      return [row.id, run?.spec.name, run?.spec.group, row.reason].some((text) =>
+        text?.toLowerCase().includes(term),
+      );
+    });
+  const rawPage = query.get("queue_page") ?? "1";
+  const requested =
+    /^[1-9]\d*$/.test(rawPage) && Number.isSafeInteger(Number(rawPage)) ? Number(rawPage) : 1;
+  const pages = Math.max(1, Math.ceil(matches.length / 10));
+  const current = Math.min(requested, pages);
+  const visible = matches.slice((current - 1) * 10, current * 10);
+  useEffect(() => {
+    if (!searchReady || rawPage === String(current)) return;
+    if (new URLSearchParams(location.search).get("queue_page") !== rawPage) return;
+    setQuery({ queue_page: current === 1 ? null : String(current) });
+  }, [rawPage, current, searchReady]);
+  const changePage = (page: number) => {
+    setQuery({ queue_page: page === 1 ? null : String(page) });
+    region.current?.scrollIntoView({ block: "start" });
+  };
   return (
-    <table className="table">
-      <thead>
-        <tr>
-          <th style={{ width: 40 }}>#</th>
-          <th>Run</th>
-          <th>Requested</th>
-          <th>Waiting because</th>
-          <th className="r">Waiting</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((q, i) => {
-          const r = byId.get(q.id);
-          const rq = r?.spec.resources;
-          const devices = r
-            ? [
-                ...(r.spec.devices?.length ? r.spec.devices : (rq?.devices ?? [])),
-                ...r.spec.services.flatMap((s) => s.devices ?? []),
-              ]
-                .map((d) => `${d.count} ${d.class}`)
-                .join(", ")
-            : "";
+    <section aria-label="Queued resource requests" ref={region}>
+      <div className="resource-queue-tools">
+        <label>
+          Find a waiting run
+          <input
+            className="input"
+            type="search"
+            placeholder="Name, ID, group or waiting reason"
+            value={search}
+            onChange={(event) =>
+              setQuery({ queue: event.currentTarget.value || null, queue_page: null })
+            }
+          />
+        </label>
+        <span className="muted" role="status">
+          {!searchReady
+            ? metadata.error
+              ? "Search results may be incomplete"
+              : "Loading run details for this search"
+            : `${matches.length} of ${rows.length} ${ordered ? "queued" : "starting or queued"} runs${matches.length ? ` · showing ${(current - 1) * 10 + 1}–${Math.min(current * 10, matches.length)}` : ""}`}
+        </span>
+        {search && (
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => setQuery({ queue: null, queue_page: null })}
+          >
+            Clear queue search
+          </button>
+        )}
+      </div>
+      {searchReady && !visible.length && (
+        <p className="card-b muted">No waiting runs match this search.</p>
+      )}
+      <ol className="resource-queue">
+        {visible.map((q) => {
+          const run = byId.get(q.id);
           return (
-            <tr key={q.id}>
-              <td className="faint num">{i + 1}</td>
-              <td>
-                <RunCell id={q.id} run={r} />
-              </td>
-              <td className="mono muted">
-                {rq
-                  ? `${rq.gpus} GPU${rq.gpuMemGB ? ` ≥${rq.gpuMemGB}G` : ""} · ${rq.cpus} CPU · ${rq.memGB} GB${devices ? ` · ${devices}` : ""}`
-                  : "—"}
-              </td>
-              <td>{q.reason ?? "—"}</td>
-              <td className="r num muted">{r ? duration(queuedFor(r)) : "—"}</td>
-            </tr>
+            <li key={q.id} className="queue-entry" value={ordered ? q.position : undefined}>
+              <div className="queue-entry-header">
+                {ordered && (
+                  <span className="queue-position num" title={`Queue position ${q.position}`}>
+                    {q.position}
+                  </span>
+                )}
+                <RunCell id={q.id} run={run} />
+                <span className="queue-age muted num">
+                  {ordered ? "Waiting" : "Since submission"} {run ? duration(queuedFor(run)) : "—"}
+                </span>
+              </div>
+              <div className="queue-entry-content">
+                <div>
+                  <h4>Requested resources</h4>
+                  {run ? (
+                    <RequestedResources run={run} />
+                  ) : (
+                    <span className="faint">Run details unavailable</span>
+                  )}
+                </div>
+                <div>
+                  <h4>Waiting because</h4>
+                  <div className="queue-explanation">
+                    {run?.queue?.protectedOn && (
+                      <span className="chip">Capacity protected · {run.queue.protectedOn}</span>
+                    )}
+                    <span>
+                      {q.reason ??
+                        (ordered
+                          ? "Awaiting the next scheduling decision"
+                          : "Awaiting worker status")}
+                    </span>
+                    {run?.queue?.blockedBy.map((owner) => (
+                      <Link
+                        key={`${owner.node}/${owner.runId}`}
+                        className="link"
+                        href={runPath(owner.runId)}
+                      >
+                        Waiting for {byId.get(owner.runId)?.spec.name ?? owner.runId} · {owner.node}
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </li>
           );
         })}
-      </tbody>
-    </table>
+      </ol>
+      {pages > 1 && (
+        <nav className="resource-queue-pages" aria-label="Resource queue pages">
+          <button
+            type="button"
+            className="btn sm"
+            disabled={current === 1}
+            onClick={() => changePage(current - 1)}
+          >
+            Previous queued runs
+          </button>
+          <span className="muted">
+            Page {current} of {pages}
+          </span>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={current === pages}
+            onClick={() => changePage(current + 1)}
+          >
+            Next queued runs
+          </button>
+        </nav>
+      )}
+    </section>
   );
 }
 
-/** Worker nodes this daemon places runs on: their resources as last reported; a row opens its detail. */
+/** Show each container's declared demand; allocation and shared-owner totals remain daemon-owned. */
+function RequestedResources({ run }: { run: Run }) {
+  const spec = run.spec;
+  const containers = [
+    {
+      name: "Main",
+      ...spec.resources,
+      devices: spec.devices.length ? spec.devices : spec.resources.devices,
+    },
+    ...spec.services.map((service) => ({
+      name: `Service ${service.name}${service.role ? ` · ${service.role}` : ""}`,
+      cpus: service.cpus ?? 1,
+      memGB: service.memGB ?? 1,
+      gpus: service.role ? (service.gpus ?? 0) : 0,
+      gpusOf: service.gpusOf,
+      gpuReservationGB: service.gpuReservationGB,
+      gpuMemGB: service.gpuMemGB,
+      gpuModels: service.gpuModels,
+      gpuFeatures: service.gpuFeatures,
+      devices: service.devices,
+    })),
+  ];
+  return (
+    <dl className="resource-requests">
+      {containers.map((container) => {
+        const shares = "gpusOf" in container ? container.gpusOf : undefined;
+        const features = "gpuFeatures" in container ? container.gpuFeatures : undefined;
+        const ids = "gpuIds" in container ? container.gpuIds : undefined;
+        return (
+          <div key={container.name}>
+            <dt>{container.name}</dt>
+            <dd>
+              <span>
+                {container.cpus} CPU · {container.memGB} GB RAM
+              </span>
+              {(container.gpus > 0 || shares) && (
+                <span>
+                  {shares
+                    ? `Uses ${shares} GPUs`
+                    : `${container.gpus} GPU${container.gpus === 1 ? "" : "s"}`}
+                  {container.gpuReservationGB
+                    ? shares
+                      ? ` · +${container.gpuReservationGB} GiB/card budget`
+                      : ` · ${container.gpuReservationGB} GiB shared/card`
+                    : shares
+                      ? ""
+                      : " · exclusive"}
+                  {container.gpuMemGB
+                    ? shares
+                      ? ` · +${container.gpuMemGB} GiB to card-size requirement`
+                      : ` · minimum card ${container.gpuMemGB} GiB`
+                    : ""}
+                </span>
+              )}
+              {ids?.length ? <span>Cards: {ids.join(", ")}</span> : null}
+              {container.gpuModels?.length ? (
+                <span>Models: {container.gpuModels.join(" / ")}</span>
+              ) : null}
+              {features?.length ? <span>Features: {features.join(", ")}</span> : null}
+              {container.devices?.length ? (
+                <span>{container.devices.map((d) => `${d.count} ${d.class}`).join(", ")}</span>
+              ) : null}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+/** Worker reports are snapshots, not placement promises. */
 function Nodes({
   nodes,
   runs,
@@ -446,81 +849,159 @@ function Nodes({
   runs: Run[];
   onOpen: (name: string) => void;
 }) {
+  const metadata = useRunsState();
   return (
-    <section className="card">
-      <div className="card-h">
-        Worker nodes{" "}
-        <span className="sub">
-          {nodes.filter((n) => n.online).length} online · click a node for its detail
-        </span>
-      </div>
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Node</th>
-            <th>GPUs free</th>
-            <th className="r">CPUs leased · in use</th>
-            <th className="r">Memory</th>
-            <th className="r">Our runs</th>
-            <th>Datasets</th>
-            <th className="r">Seen</th>
-          </tr>
-        </thead>
-        <tbody>
-          {nodes.map((n) => {
-            const i = n.info;
-            const active = i?.leases.filter((l) => l.state === "active") ?? [];
-            const held = new Set(active.flatMap((l) => l.gpuIds));
-            const free = i?.resources.gpus.filter((g) => g.available && !held.has(g.uuid)).length;
-            const external = i?.resources.gpus.filter(
-              (g) => !g.available && !held.has(g.uuid),
-            ).length;
-            const ours = runs.filter(
-              (r) =>
-                r.remote && r.node === n.name && (r.state === "running" || r.state === "starting"),
-            ).length;
-            return (
-              <tr key={n.name} className="click" onClick={() => onOpen(n.name)}>
-                <td>
-                  <div className="row" style={{ gap: 8 }}>
-                    <NodeDot online={n.online} />
-                    <b>{n.name}</b>
-                    <span className="faint mono" style={{ fontSize: 11 }}>
-                      {n.url}
-                    </span>
+    <section aria-label="Worker nodes" className="col">
+      <h3 className="section-title">
+        Worker nodes · {nodes.filter((node) => node.online).length} online
+      </h3>
+      <div className="resource-nodes">
+        {nodes.map((node) => {
+          const info = node.info;
+          const active = info?.leases.filter((lease) => lease.state === "active") ?? [];
+          const held = new Set(active.flatMap((lease) => lease.gpuIds));
+          const free = info?.resources.gpus.filter(
+            (gpu) => gpu.available && gpu.memoryReliable !== false && !held.has(gpu.uuid),
+          ).length;
+          const reported =
+            info?.resources.gpus.filter((gpu) => gpu.memoryReliable && gpu.scheduling) ?? [];
+          const sharing = reported.filter((gpu) => (gpu.scheduling?.freeMiB ?? 0) > 0);
+          const largest = Math.max(0, ...sharing.map((gpu) => gpu.scheduling?.freeMiB ?? 0));
+          const ours = runs.filter(
+            (run) =>
+              run.remote &&
+              run.node === node.name &&
+              (run.state === "running" || run.state === "starting"),
+          ).length;
+          return (
+            <article key={node.name} className="card resource-node" aria-label={node.name}>
+              <header className="card-h">
+                <button
+                  type="button"
+                  className="resource-node-open"
+                  onClick={() => onOpen(node.name)}
+                  aria-label={`Open node ${node.name}`}
+                >
+                  <NodeDot online={node.online} /> {node.name}
+                </button>
+                <span className="chip">{node.online ? "Online" : "Offline"}</span>
+              </header>
+              <div className="card-b col">
+                <span className="mono muted resource-node-url">{node.url}</span>
+                <p
+                  className="resource-report-status muted"
+                  title={node.lastSeen ? dateTime(node.lastSeen) : undefined}
+                >
+                  {info
+                    ? `${node.online ? "Reported" : "Last report"} ${node.lastSeen ? ago(node.lastSeen) : "at an unknown time"}`
+                    : "No resource report yet"}
+                  {!node.online && info ? " · current capacity unknown" : ""}
+                </p>
+                {node.error && <p className="resource-report-status warn-text">{node.error}</p>}
+                <dl className="resource-node-values">
+                  <div className="resource-wide">
+                    <dt>GPUs free for exclusive use</dt>
+                    <dd>
+                      {info
+                        ? info.resources.gpuError
+                          ? "GPU report unavailable"
+                          : `${free} / ${info.resources.gpus.length}`
+                        : "Unknown"}
+                    </dd>
                   </div>
-                  {n.error && (
-                    <div className="faint" style={{ fontSize: 12 }}>
-                      {n.error}
-                    </div>
-                  )}
-                </td>
-                <td className="num">
-                  {i ? `${free} / ${i.resources.gpus.length}` : "—"}
-                  {external ? (
-                    <span className="faint"> · {external} busy outside Orbit</span>
-                  ) : null}
-                </td>
-                <td className="r num">
-                  {i
-                    ? `${active.reduce((a, l) => a + l.cpus, 0)} · ${i.resources.cpu.busy.toFixed(0)} / ${i.resources.cpu.count}`
-                    : "—"}
-                </td>
-                <td className="r num">
-                  {i
-                    ? `${i.resources.memory.availableGB.toFixed(0)} / ${i.resources.memory.totalGB.toFixed(0)} GB free`
-                    : "—"}
-                </td>
-                <td className="r num">{ours}</td>
-                <td className="mono muted" style={{ fontSize: 12 }}>
-                  {i?.datasets.join(", ") || "—"}
-                </td>
-                <td className="r num muted">{n.lastSeen ? ago(n.lastSeen) : "never"}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+                  <div className="resource-wide">
+                    <dt>Shared GPU capacity</dt>
+                    <dd>
+                      {!info || info.resources.gpuError ? (
+                        "Unknown"
+                      ) : info.resources.gpuSharingVersion !== 1 ? (
+                        "Shared scheduling unsupported by this report"
+                      ) : !info.resources.gpus.length ? (
+                        "No GPUs reported"
+                      ) : !reported.length ? (
+                        "GPU memory measurement unavailable"
+                      ) : (
+                        <>
+                          {sharing.length} GPU{sharing.length === 1 ? "" : "s"} with room · up to{" "}
+                          {(Math.floor(largest / 102.4) / 10).toFixed(1)} GiB per GPU
+                          {reported.length < info.resources.gpus.length && (
+                            <span className="muted">
+                              {" "}
+                              · {reported.length}/{info.resources.gpus.length} GPUs measured
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>CPUs leased / total</dt>
+                    <dd>
+                      {info
+                        ? `${active.reduce((sum, lease) => sum + lease.cpus, 0)} / ${info.resources.cpu.count} · ${info.resources.cpu.busy.toFixed(0)} in use`
+                        : "Unknown"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>CPUs schedulable</dt>
+                    <dd>
+                      {info?.resources.cpu.scheduling
+                        ? `${(Math.floor(info.resources.cpu.scheduling.freeCpus * 100) / 100).toFixed(2)} · ${info.resources.cpu.scheduling.outsideCpus.toFixed(2)} outside or unattributed`
+                        : "Capacity not reported"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>RAM available / total</dt>
+                    <dd>
+                      {info
+                        ? `${info.resources.memory.availableGB.toFixed(0)} / ${info.resources.memory.totalGB.toFixed(0)} GB`
+                        : "Unknown"}
+                    </dd>
+                  </div>
+                  <div className="resource-wide">
+                    <dt>RAM schedulable</dt>
+                    <dd>
+                      {info?.resources.memory.scheduling
+                        ? `${(Math.floor(info.resources.memory.scheduling.freeGB * 100) / 100).toFixed(2)} GB · ${info.resources.memory.scheduling.pendingGB.toFixed(2)} GB reserved ahead`
+                        : "Capacity not reported"}
+                    </dd>
+                  </div>
+                  <div className="resource-wide">
+                    <dt>Environment preparation</dt>
+                    <dd>
+                      {info?.resources.admission ? (
+                        <>
+                          {info.resources.admission.starting} /{" "}
+                          {info.resources.admission.maxStarting} starting
+                          {info.resources.admission.reason && (
+                            <p className="resource-report-status warn-text">
+                              {info.resources.admission.reason}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        "Startup capacity not reported"
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Runs from this daemon</dt>
+                    <dd>{metadata.loaded && !metadata.error ? ours : "Unknown"}</dd>
+                  </div>
+                  <div>
+                    <dt>Worker queue</dt>
+                    <dd>{info ? info.queued : "Unknown"}</dd>
+                  </div>
+                  <div className="resource-wide">
+                    <dt>Datasets</dt>
+                    <dd>{info ? info.datasets.join(", ") || "None reported" : "Unknown"}</dd>
+                  </div>
+                </dl>
+              </div>
+            </article>
+          );
+        })}
+      </div>
     </section>
   );
 }
@@ -570,26 +1051,23 @@ function Stat({ v, l, frac, used }: { v: string; l: string; frac?: number; used?
 
 function RunCell({ id, run, color }: { id: string; run?: Run; color?: string }) {
   return (
-    <div className="row" style={{ gap: 8, minWidth: 0 }}>
+    <div className="resource-run">
       {color && (
         <span style={{ width: 8, height: 8, borderRadius: 2, background: color, flex: "none" }} />
       )}
       {run && <StateIcon state={run.state} size={12} />}
-      {run ? (
-        <Link href={`${runPath(id)}`} className="ellipsis" style={{ color: "var(--text)" }}>
-          {runTitle(run)}
-        </Link>
-      ) : (
-        <span
-          className="muted"
-          title="Not a run of this node (the worker's own, or another primary's)"
-        >
-          not ours
-        </span>
-      )}
-      <span className="faint mono" style={{ fontSize: 11 }}>
-        {id}
-      </span>
+      <div className="resource-run-identity">
+        {run ? (
+          <Link href={runPath(id)} style={{ color: "var(--text)" }}>
+            {runTitle(run)}
+          </Link>
+        ) : (
+          <span className="muted" title="This Run is not in this daemon's loaded records">
+            Run details unavailable
+          </span>
+        )}
+        <span className="faint mono">{id}</span>
+      </div>
     </div>
   );
 }
@@ -643,22 +1121,35 @@ function GpuProcessRow({ p, run, now }: { p: GpuProcess; run?: Run; now: number 
 
 function GpuTile({
   g,
-  lease,
-  run,
+  leases,
   color,
   byId,
 }: {
   g: Gpu;
-  lease?: Lease;
-  run?: Run;
+  leases: Lease[];
   color?: string;
   /** Runs of this node, to link the processes that belong to one. */
   byId: Map<string, Run>;
 }) {
   const now = Date.now();
-  const external = !lease && !g.available;
-  const status = lease ? "leased" : external ? "busy (external)" : "free";
-  const c = lease ? color : external ? "var(--st-cancelled)" : "var(--st-succeeded)";
+  const unknown = g.memoryReliable === false;
+  const external = !leases.length && !g.available && !unknown;
+  const capacity = g.scheduling;
+  const shared = Boolean(leases.length && capacity?.shared.length && !capacity.exclusive.length);
+  const status = leases.length
+    ? shared
+      ? "shared"
+      : "exclusive"
+    : unknown
+      ? "unknown"
+      : external
+        ? "external use"
+        : "free";
+  const c = leases.length
+    ? color
+    : external || unknown
+      ? "var(--st-cancelled)"
+      : "var(--st-succeeded)";
   return (
     <div className="gpu" style={{ "--c": c } as React.CSSProperties}>
       <div className="row" style={{ gap: 10 }}>
@@ -679,27 +1170,34 @@ function GpuTile({
         <div className="row muted" style={{ fontSize: 12, justifyContent: "space-between" }}>
           <span>memory</span>
           <span className="num">
-            {gib(g.memUsedMiB)} / {gib(g.memTotalMiB)} GiB
+            {unknown ? "Unknown" : gib(g.memUsedMiB)} / {gib(g.memTotalMiB)} GiB
           </span>
         </div>
-        <div className="bar">
-          <span
-            style={
-              {
-                width: `${pct(g.memUsedMiB - g.externalMemMiB, g.memTotalMiB)}%`,
-                "--c": color ?? "var(--accent)",
-              } as React.CSSProperties
-            }
-          />
-          <span
-            style={
-              {
-                width: `${pct(g.externalMemMiB, g.memTotalMiB)}%`,
-                "--c": "var(--st-cancelled)",
-              } as React.CSSProperties
-            }
-          />
-        </div>
+        {!unknown && (
+          <div className="bar">
+            <span
+              style={
+                {
+                  width: `${pct(g.memUsedMiB - g.externalMemMiB, g.memTotalMiB)}%`,
+                  "--c": color ?? "var(--accent)",
+                } as React.CSSProperties
+              }
+            />
+            <span
+              style={
+                {
+                  width: `${pct(g.externalMemMiB, g.memTotalMiB)}%`,
+                  "--c": "var(--st-cancelled)",
+                } as React.CSSProperties
+              }
+            />
+          </div>
+        )}
+        {unknown && (
+          <span className="faint" style={{ fontSize: 12 }}>
+            GPU memory measurement unavailable; new placements wait.
+          </span>
+        )}
         <div className="row muted" style={{ fontSize: 12, justifyContent: "space-between" }}>
           <span>utilization</span>
           <span className="num">{g.utilPct === null ? "—" : `${g.utilPct}%`}</span>
@@ -709,16 +1207,54 @@ function GpuTile({
         </div>
       </div>
       <div style={{ fontSize: 12, minHeight: 18 }}>
-        {lease ? (
-          <RunCell id={lease.runId} run={run} />
+        {leases.length ? (
+          <div className="col gpu-lease-holders" style={{ gap: 6 }}>
+            {leases.map((lease) => {
+              const reservation = capacity?.shared.find((item) => item.runId === lease.runId);
+              return (
+                <div key={lease.id}>
+                  <RunCell id={lease.runId} run={byId.get(lease.runId)} />
+                  <span className="faint">
+                    {reservation
+                      ? ` · ${gib(reservation.reservedMiB)} GiB reserved`
+                      : " · exclusive"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
         ) : external ? (
           <span className="faint">
-            used by a process Orbit does not own ({gib(g.externalMemMiB)} GiB)
+            external or unattributed memory use ({gib(g.externalMemMiB)} GiB)
           </span>
         ) : (
-          <span className="faint">available</span>
+          <span className="faint">{unknown ? "Availability unknown" : "available"}</span>
         )}
       </div>
+      {capacity && (
+        <div className="col" style={{ gap: 4, fontSize: 12 }}>
+          <div
+            className="row"
+            style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+          >
+            <span>Shared memory capacity</span>
+            <strong>
+              {g.memoryReliable
+                ? `${(Math.floor(capacity.freeMiB / 102.4) / 10).toFixed(1)} GiB schedulable`
+                : "Measurement unavailable"}
+            </strong>
+          </div>
+          <span className="faint">
+            {gib(capacity.reservedMiB)} GiB reserved · {gib(capacity.headroomMiB)} GiB headroom
+          </span>
+          {capacity.exclusive.length > 0 && (
+            <span className="faint">An exclusive lease prevents shared placement.</span>
+          )}
+          <span className="faint">
+            Reservations guide scheduling; they do not enforce a GPU memory limit.
+          </span>
+        </div>
+      )}
       {g.processes.length > 0 && (
         <div className="col gpuprocs">
           {g.processes.map((p) => (

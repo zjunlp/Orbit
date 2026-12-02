@@ -24,7 +24,13 @@ describe("resource probe parsing", () => {
   });
 
   it("rejects malformed rows instead of guessing", () => {
-    expect(() => parseGpuCsv("garbage")).toThrow(/unexpected/);
+    for (const row of [
+      "garbage",
+      "-1, GPU-test, Synthetic, 24576, 0, 0",
+      "0, GPU-test, Synthetic, 0, 0, 0",
+      "0, GPU-test, Synthetic, -1, 0, 0",
+    ])
+      expect(() => parseGpuCsv(row)).toThrow(/unexpected/);
   });
 
   it("sums compute app memory per GPU, lists its processes and marks busy GPUs", () => {
@@ -46,7 +52,7 @@ describe("resource probe parsing", () => {
     ]);
     const gpus = classifyGpus(parseGpuCsv(GPUS), apps, who);
     expect(gpus.map((g) => g.available)).toEqual([true, false, true]);
-    expect(gpus[1]?.externalMemMiB).toBe(20000);
+    expect(gpus[1]?.externalMemMiB).toBe(20480);
     // Largest first; a process that could not be described keeps its pid and memory.
     expect(gpus[1]?.processes).toEqual([
       {
@@ -99,4 +105,34 @@ describe("resource probe parsing", () => {
     );
     expect(m).toEqual({ totalGB: 16, availableGB: 8 });
   });
+});
+
+it("keeps missing or invalid GPU memory measurements unusable for sharing", () => {
+  for (const used of ["[N/A]", "", "Infinity", "-1", "24577"])
+    expect(parseGpuCsv(`0, GPU-test, Synthetic, 24576, ${used}, 0`)[0]?.memoryReliable).toBe(false);
+  expect(parseGpuCsv("0, GPU-test, Synthetic, 24576, 4096, 0")[0]?.memoryReliable).toBe(true);
+});
+
+it("retains whole-card occupancy when compute processes explain only part of GPU memory", () => {
+  const raw = parseGpuCsv("0, GPU-test, Synthetic, 24576, 8192, 0");
+  const apps = parseComputeApps("GPU-test, 11, 256");
+  const [gpu] = classifyGpus(raw, apps);
+  expect(gpu).toMatchObject({ memUsedMiB: 8192, externalMemMiB: 8192, available: false });
+  expect(gpu?.processes).toHaveLength(1);
+  expect(gpu?.processes[0]?.memMiB).toBe(256);
+  const [later] = classifyGpus(parseGpuCsv("0, GPU-test, Synthetic, 24576, 12, 0"), []);
+  expect(later?.available).toBe(true);
+  const [racing] = classifyGpus(
+    parseGpuCsv("0, GPU-test, Synthetic, 24576, 12, 0"),
+    parseComputeApps("GPU-test, 11, 2048"),
+  );
+  expect(racing).toMatchObject({ externalMemMiB: 2048, available: false });
+});
+
+it("does not advertise missing or invalid memory readings as an idle GPU", () => {
+  for (const used of ["[N/A]", "", "Infinity", "-1", "24577"]) {
+    const [gpu] = classifyGpus(parseGpuCsv(`0, GPU-test, Synthetic, 24576, ${used}, 0`), []);
+    expect(gpu).toMatchObject({ memoryReliable: false, available: false });
+    expect(gpu?.memUsedMiB).toBeGreaterThanOrEqual(0);
+  }
 });

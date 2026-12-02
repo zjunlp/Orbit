@@ -3,14 +3,16 @@
 // on the worker; this checks registration, authentication, code transfer, placement and mirroring
 // without touching Docker. Real containers across nodes are an operator check (docs/guides/multi-node.md).
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type OrbitClient, tryConnect } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
-import { isTerminal, type Run } from "../src/contracts/index.ts";
+import { CLUSTER_PROTOCOL, isTerminal, NodeInfo, Run } from "../src/contracts/index.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
 import { probeNode } from "../src/resources/probe.ts";
 
@@ -102,12 +104,78 @@ describe("multi-node", () => {
       headers: { authorization: `Bearer ${worker.cluster.clusterToken()}` },
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ name: "w1", protocol: 1 });
+    expect(await res.json()).toMatchObject({ name: "w1", protocol: CLUSTER_PROTOCOL });
     // The daemon API token is not a cluster token.
     const other = await fetch(`${workerUrl}/cluster/v1/info`, {
       headers: { authorization: `Bearer ${worker.token}` },
     });
     expect(other.status).toBe(401);
+  });
+
+  it("rejects an older cluster protocol before registering or sending work to the node", async () => {
+    const res = await fetch(`${workerUrl}/cluster/v1/info`, {
+      headers: { authorization: `Bearer ${worker.cluster.clusterToken()}` },
+    });
+    const info = NodeInfo.parse(await res.json());
+    let protocol = CLUSTER_PROTOCOL - 1;
+    let workRequests = 0;
+    const legacy = createHttpServer((request, response) => {
+      if (request.url !== "/cluster/v1/info") workRequests++;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ ...info, name: "legacy", protocol }));
+    });
+    await new Promise<void>((resolve) => legacy.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = legacy.address();
+      if (!address || typeof address === "string") throw new Error("fixture listener unavailable");
+      const url = `http://127.0.0.1:${address.port}`;
+      await expect(client.nodeAdd(url, worker.cluster.clusterToken())).rejects.toThrow(
+        /cluster protocol 1, this node 2; upgrade Orbit on both/,
+      );
+      expect((await client.ledger()).nodes).toHaveLength(0);
+      protocol = CLUSTER_PROTOCOL;
+      await client.nodeAdd(url, worker.cluster.clusterToken());
+      protocol = CLUSTER_PROTOCOL - 1;
+      // Recovery dispatches unconfirmed Runs directly, without placement's heartbeat check.
+      const run = Run.parse({
+        id: "protocol-recovery-fixture",
+        node: "legacy",
+        spec: {
+          command: ["true"],
+          image: "fixture/must-not-start",
+          auth: "fixture",
+          agentBundle: "/fixture/must-not-be-packed",
+          agentBundleDigest: "a".repeat(64),
+        },
+        state: "starting",
+        reason: null,
+        exitCode: null,
+        image: null,
+        containerId: null,
+        lease: null,
+        code: null,
+        cleanup: "pending",
+        remote: true,
+        note: "",
+        createdAt: "2026-01-01T00:00:00Z",
+        startedAt: null,
+        endedAt: null,
+      });
+      expect(await primary.cluster.dispatch(run)).toMatchObject({
+        ok: false,
+        kind: "rejected",
+        message: expect.stringContaining("upgrade Orbit on both"),
+      });
+      expect(workRequests).toBe(0);
+      expect(primary.cluster.nodeStatus().find((node) => node.name === "legacy")?.online).toBe(
+        false,
+      );
+    } finally {
+      primary.cluster.removeNode("legacy");
+      await new Promise<void>((resolve, reject) =>
+        legacy.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
   });
 
   it("adds a worker by URL and token", async () => {
@@ -148,7 +216,7 @@ describe("multi-node", () => {
     expect(byName["mount /d"]?.detail).toMatch(/dataset only-here \(ro\) on p0:/);
     expect(byName.image).toMatchObject({ ok: true, warn: true });
     expect(byName.output?.detail).toContain(pPaths.runs);
-    expect(byName.placement?.detail).toMatch(/^starts now on p0/);
+    expect(byName.placement?.detail).toMatch(/^resources fit on p0/);
 
     const pinned = await client.check({
       ...base,
@@ -178,17 +246,25 @@ describe("multi-node", () => {
   });
 
   it("sends the code snapshot, places the run on the worker and mirrors its outcome", async () => {
-    const r = await client.submit({
-      command: ["python", "train.py"],
-      image: "orbit-test/none:1",
-      project: repo,
-      resources: { node: "w1", cpus: 1, memGB: 1 },
-    });
+    const input = {
+      requestId: randomUUID(),
+      spec: {
+        command: ["python", "train.py"],
+        image: "orbit-test/none:1",
+        project: repo,
+        resources: { node: "w1", cpus: 1, memGB: 1 },
+      },
+    };
+    const r = await client.submit(input);
     const done = await until(
       () => client.get(r.id),
       (x: Run) => isTerminal(x.state) && x.cleanup !== "pending",
     );
     expect(done).toMatchObject({ remote: true, node: "w1", state: "failed", origin: null });
+    expect(done.submission).toEqual(r.submission);
+    expect(done.submission?.requestId).toBe(input.requestId);
+    expect((await client.runSubmission(input.requestId)).run?.id).toBe(r.id);
+    expect((await client.submit(input)).id).toBe(r.id);
     expect(done.reason).toMatch(/image|pull|fake docker/);
     expect(done.lease?.state).not.toBe("active");
     const events = (await client.events(r.id)).map((e) => e.kind);
@@ -198,6 +274,7 @@ describe("multi-node", () => {
     // The worker holds the same run, marked with its origin, and the code bundle it received.
     const w = worker.runs.get(r.id);
     expect(w).toMatchObject({ origin: "p0", node: "w1", remote: false });
+    expect(w?.submission).toBeUndefined();
     expect(done.code?.commit).toBeTruthy();
     expect(w?.code?.commit).toBe(done.code?.commit);
     expect(existsSync(join(wPaths.runs, r.id, "workspace", "train.py"))).toBe(true);

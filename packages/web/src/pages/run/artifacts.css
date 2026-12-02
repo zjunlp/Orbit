@@ -1,0 +1,68 @@
+.artifact-browser {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.artifact-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.artifact-scope > span,
+.artifact-scope a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.artifact-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.artifact-browser .sidetree button.f {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-family: inherit;
+}
+.artifact-browser .sidetree button.f.on {
+  background: var(--selected);
+}
+.artifact-browser .empty {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.artifact-browser .preview .toolbar {
+  flex-wrap: wrap;
+}
+.artifact-browser .preview .toolbar > .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 680px) {
+  .artifact-browser .split-pane {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(100px, 32vh) minmax(220px, 1fr);
+  }
+  .artifact-browser .sidetree {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+}

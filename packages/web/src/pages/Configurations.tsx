@@ -81,6 +81,9 @@ export function ConfigurationsPage() {
   return (
     <>
       <TopBar crumbs={[{ label: "Evaluation configurations" }]}>
+        <Link className="btn sm" href="/evolution?tab=order">
+          Benchmark order
+        </Link>
         <Link className="btn" href="/configurations/transfer">
           Transfer matrix
         </Link>

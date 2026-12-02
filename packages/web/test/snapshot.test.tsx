@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { DiffTab } from "../src/pages/run/Diff.tsx";
 
-vi.mock("../src/lib/use.ts", () => ({
+vi.mock("../src/lib/use.ts", async (original) => ({
+  ...(await original<typeof import("../src/lib/use.ts")>()),
   useAsync: () => ({ data: { patch: "", truncated: false }, loading: false }),
 }));
 vi.mock("../src/lib/router.ts", () => ({

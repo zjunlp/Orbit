@@ -43,6 +43,9 @@ import {
   type BenchRescoreResult,
   BenchSplitRequest,
   type BenchSplitResult,
+  BenchSubmissionIdentity,
+  type BenchSubmissionLookup,
+  BenchSubmissionRequestId,
   type BenchTask,
   type BenchTaskList,
   type BenchUsage,
@@ -64,6 +67,7 @@ import {
   type Run,
   type RunDeletion,
   sampleTasks,
+  type TaskFileInput,
   TransferQuery,
   type Trial,
   trialRunIds,
@@ -116,7 +120,9 @@ import {
 } from "./submit-validation.ts";
 import { buildReport, sameReport } from "./summary.ts";
 import {
+  readJobTaskFile,
   resolveTaskFile,
+  saveJobTaskFile,
   splitTasks,
   taskBenchmark,
   taskSetDigest,
@@ -140,6 +146,8 @@ export interface BenchServiceDeps {
 /** How long a cached task listing is shown before the catalog lists the tasks again. */
 const LISTING_TTL_MS = 10 * 60_000;
 
+export class BenchSubmissionConflict extends UserError {}
+
 export class BenchService {
   readonly policies: PolicyRegistry;
   readonly preparation: BenchmarkPreparation;
@@ -152,6 +160,7 @@ export class BenchService {
   /** Task listings of registered benchmarks for the catalog, refreshed in the background. */
   private readonly listings = new Map<string, Listing>();
   private listingQueue: Promise<void> = Promise.resolve();
+  private readonly submissions = new Map<string, { digest: string; promise: Promise<BenchJob> }>();
 
   constructor(deps: BenchServiceDeps) {
     this.deps = deps;
@@ -331,19 +340,92 @@ export class BenchService {
 
   // ---- jobs ----
 
+  taskFile(id: string): TaskFileInput {
+    const job = this.deps.store.getJob(id);
+    if (!job) throw new NotFoundError(`bench job not found: ${id}`);
+    return readJobTaskFile(this.deps.paths, job);
+  }
+
   async submit(input: BenchJobSubmissionInput, opts: { folder?: string } = {}): Promise<BenchJob> {
+    if (input?.requestId === undefined) return this.createSubmission(input, opts);
+    const requestId = BenchSubmissionRequestId.parse(input.requestId);
+    const folder = Folder.parse(opts.folder ?? "");
+    const snapshot = structuredClone(input);
+    const body = { ...snapshot };
+    delete body.requestId;
+    const submission = { requestId, payloadDigest: contentDigest({ body, folder }) };
+    return this.submitPrepared(submission, () => snapshot, { folder });
+  }
+
+  /** Domain requests bind their identity before resolving mutable registration or source inputs. */
+  async submitPrepared(
+    identity: BenchSubmissionIdentity,
+    prepare: () => BenchJobSubmissionInput,
+    opts: { folder?: string } = {},
+  ): Promise<BenchJob> {
+    const submission = BenchSubmissionIdentity.parse(identity);
+    const { requestId } = submission;
+    const accepted = this.acceptedSubmission(submission);
+    if (accepted) return accepted;
+    const pending = this.submissions.get(requestId);
+    if (pending) {
+      if (pending.digest !== submission.payloadDigest)
+        throw new BenchSubmissionConflict(
+          "requestId already belongs to a different evaluation request",
+        );
+      return pending.promise;
+    }
+    const promise = Promise.resolve().then(() =>
+      this.createSubmission(prepare(), opts, submission),
+    );
+    this.submissions.set(requestId, { digest: submission.payloadDigest, promise });
+    try {
+      return await promise;
+    } finally {
+      this.submissions.delete(requestId);
+    }
+  }
+
+  submission(requestId: string): BenchSubmissionLookup {
+    return { job: this.deps.store.jobBySubmission(BenchSubmissionRequestId.parse(requestId)) };
+  }
+
+  private acceptedSubmission(identity: BenchSubmissionIdentity): BenchJob | null {
+    const accepted = this.deps.store.jobBySubmission(identity.requestId);
+    if (accepted && accepted.submission?.payloadDigest !== identity.payloadDigest)
+      throw new BenchSubmissionConflict(
+        "requestId already belongs to a different evaluation request",
+      );
+    return accepted;
+  }
+
+  private async createSubmission(
+    input: BenchJobSubmissionInput,
+    opts: { folder?: string },
+    submission?: BenchSubmissionIdentity,
+  ): Promise<BenchJob> {
     const parsed = BenchJobSubmission.safeParse(input);
     if (!parsed.success) throw new UserError(parsed.error.issues.map((i) => i.message).join("; "));
     const folder = Folder.safeParse(opts.folder ?? "");
     if (!folder.success) throw new UserError(folder.error.issues[0]?.message ?? "invalid folder");
     const {
+      requestId: _requestId,
       tasksFile,
       taskSet: expectedTaskSet,
       expectedRevisions,
+      expectedBundleDigests,
       expectedPolicyDigests,
       expectedBenchmarkDigest,
       ...spec
     } = parsed.data;
+    for (const name of Object.keys(expectedBundleDigests ?? {})) {
+      const method = spec.methods.find((item) => item.name === name);
+      if (!method) throw new UserError(`${name}: expected bundle digest has no matching method`);
+      if (!isCliMethod(method))
+        throw new UserError(`${name}: expected bundle digest requires a CLI Agent method`);
+      if (!method.bundle)
+        throw new UserError(`${name}: expected bundle digest requires a method bundle`);
+    }
     const b = this.benchmark(spec.benchmark);
     const info = await this.infoOf(b);
     const all = info.tasks;
@@ -471,6 +553,11 @@ export class BenchService {
     }
     this.checkLineage(spec);
     const revisions = await this.revisions(spec.methods);
+    for (const [name, expected] of Object.entries(expectedBundleDigests ?? {}))
+      if (revisions[name]?.basis.bundleDigest !== expected)
+        throw new UserError(
+          `${name}: expected bundle digest ${expected}, got ${revisions[name]?.basis.bundleDigest ?? "none"}; the method bundle changed since capture or review`,
+        );
     for (const [name, expected] of Object.entries(expectedRevisions ?? {}))
       if (revisions[name]?.revision !== expected)
         throw new UserError(
@@ -485,6 +572,7 @@ export class BenchService {
       overrides && Object.fromEntries(spec.tasks.map((task) => [task, overrides[task] ?? {}]));
     const job: BenchJob = {
       id: newId(),
+      ...(submission ? { submission } : {}),
       spec,
       taskSet,
       ...(file ? { taskFile: file.record } : {}),
@@ -505,34 +593,49 @@ export class BenchService {
     let n = 0;
     const ids: string[] = [];
     const created: Trial[] = [];
-    this.deps.store.tx(() => {
-      this.deps.store.putJob(job);
-      const slots = trialSlots(spec);
-      for (const { sample, method } of slots) {
-        const t: Trial = {
-          ...sample,
-          id: `${job.id}.${String(++n).padStart(5, "0")}`,
-          jobId: job.id,
-          method: method.name,
-          state: "pending",
-          solveRunId: null,
-          verifyRunId: null,
-          issues: [],
-          outcome: null,
-          history: [],
-          createdAt: job.createdAt,
-          endedAt: null,
-        };
-        this.deps.store.putTrial(t);
-        ids.push(t.id);
-        created.push(t);
-      }
-      if (spec.batchSize) {
-        // Plan order, not ID order: zero-padded IDs stop sorting numerically past 99,999 trials.
-        assignSolveBatches(job, created);
-        for (const trial of created) this.deps.store.putTrial(trial);
-      }
-    });
+    if (tasksFile) saveJobTaskFile(this.deps.paths, job, tasksFile);
+    let accepted: BenchJob | null = null;
+    try {
+      accepted = this.deps.store.tx(() => {
+        const existing = submission && this.acceptedSubmission(submission);
+        if (existing) return existing;
+        this.deps.store.putJob(job);
+        const slots = trialSlots(spec);
+        for (const { sample, method } of slots) {
+          const t: Trial = {
+            ...sample,
+            id: `${job.id}.${String(++n).padStart(5, "0")}`,
+            jobId: job.id,
+            method: method.name,
+            state: "pending",
+            solveRunId: null,
+            verifyRunId: null,
+            issues: [],
+            outcome: null,
+            history: [],
+            createdAt: job.createdAt,
+            endedAt: null,
+          };
+          this.deps.store.putTrial(t);
+          ids.push(t.id);
+          created.push(t);
+        }
+        if (spec.batchSize) {
+          // Plan order, not ID order: zero-padded IDs stop sorting numerically past 99,999 trials.
+          assignSolveBatches(job, created);
+          for (const trial of created) this.deps.store.putTrial(trial);
+        }
+        return null;
+      });
+    } catch (error) {
+      if (tasksFile && !this.deps.store.getJob(job.id))
+        rmSync(join(this.deps.paths.bench, job.id), { recursive: true, force: true });
+      throw error;
+    }
+    if (accepted) {
+      if (tasksFile) rmSync(join(this.deps.paths.bench, job.id), { recursive: true, force: true });
+      return accepted;
+    }
     this.calibrations.arm(job);
     this.trials.advanceAll(ids);
     return job;
@@ -807,6 +910,10 @@ export class BenchService {
         });
       }
     });
+  }
+
+  latestScenarioCalibrationJob(name: string, digest: string): BenchJob | null {
+    return this.deps.store.latestScenarioCalibrationJob(name, digest);
   }
 
   jobs(limit = 200): BenchJobList {

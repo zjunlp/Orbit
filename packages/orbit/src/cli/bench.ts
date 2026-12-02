@@ -12,6 +12,7 @@ import {
   BenchmarkInput,
   type BenchReport,
   BenchSplitRequest,
+  BenchSubmissionRequestId,
   type BenchTask,
   BenchTaxonomy,
   type BenchUsage,
@@ -36,10 +37,12 @@ import { registerBenchCatalog } from "./bench-catalog.ts";
 import { registerBenchInit } from "./bench-init.ts";
 import { calibrate } from "./calibrate.ts";
 import { confirmTyped } from "./confirm.ts";
+import { registerCurriculum } from "./curriculum.ts";
 import { formatTokens, formatTokenUsage, compactTable as table } from "./format.ts";
 import { registerGate } from "./gate.ts";
 import { kv, numericOption } from "./options.ts";
 import { registerPreparation } from "./preparation.ts";
+import { registerScenarioCommands } from "./scenarios.ts";
 import { readBounded, readTaskFile } from "./task-file.ts";
 import { registerTransfer } from "./transfer.ts";
 
@@ -264,14 +267,16 @@ function formatJob(d: BenchJobDetail): string {
 
 const gb = (v: number | null | undefined) => (v == null ? "-" : String(v));
 
-function formatUsageTable(u: BenchUsage): string {
+export function formatUsageTable(u: BenchUsage): string {
   if (u.rows.length === 0) return "no finished solve runs";
   const rows = [
     [
       "TASK",
       "RUNS",
       "MEM GB peak/req",
-      "GPU GB peak/req",
+      "GPU GiB total/card",
+      "GPU GiB reserve/min",
+      "GPU RUNS",
       "CPU peak/req",
       "MIN max/limit",
       "TOKENS",
@@ -285,7 +290,9 @@ function formatUsageTable(u: BenchUsage): string {
       r.task,
       String(r.runs),
       `${gb(r.peakMemGB)}/${gb(q.memGB)}`,
-      q.gpus ? `${gb(r.peakGpuMemGB)}/${gb(q.gpuMemGB)}` : "-",
+      `${gb(r.peakGpuMemGB)}/${gb(r.peakGpuMemPerCardGB)}`,
+      q.gpus ? `${gb(q.gpuReservationGB)}/${gb(q.gpuMemGB)}` : "-",
+      r.gpuMeasuredRuns === undefined ? "-" : `${r.gpuMeasuredRuns}/${r.runs}`,
       `${gb(r.peakCpus)}/${gb(q.cpus)}`,
       `${gb(r.maxMinutes)}/${gb(q.timeoutMin)}`,
       formatTokenUsage(r.tokenUsage),
@@ -307,7 +314,7 @@ export function suggestFragment(u: BenchUsage): { tasks: Record<string, object> 
       ...r.suggest,
       evidence:
         `orbit bench usage ${u.jobs.join(" ")}: ${r.runs} run(s), peak memory ${gb(r.peakMemGB)} GB, ` +
-        `peak GPU memory ${gb(r.peakGpuMemGB)} GB, peak CPU ${gb(r.peakCpus)}, longest ${gb(r.maxMinutes)} min` +
+        `peak GPU total ${gb(r.peakGpuMemGB)} GiB, per-card peak ${gb(r.peakGpuMemPerCardGB)} GiB, peak CPU ${gb(r.peakCpus)}, longest ${gb(r.maxMinutes)} min` +
         (r.notes.length ? `; ${r.notes.join("; ")}` : ""),
     };
   }
@@ -390,6 +397,8 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     .description("benchmarks: planned samples or task × method × seed as solve + verify runs");
 
   registerGate(bench, client, print);
+  registerCurriculum(bench, client, print);
+  registerScenarioCommands(bench, client, print);
   registerTransfer(bench, client, print);
   registerPreparation(bench, client, print);
   registerBenchInit(bench, client, print);
@@ -679,8 +688,18 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     .option("-n, --name <name>", "job name")
     .option("-f, --folder <path>", "file the job and its runs in a folder, e.g. rcb/noskills")
     .option(
+      "--request-id <uuid>",
+      "retry identity; reuse with identical input to recover the same retained job",
+    )
+    .option(
       "--expect-revision <revision>",
       "require one method to resolve to this exact content revision",
+    )
+    .option(
+      "--expect-bundle-digest <method=sha256>",
+      "require this CLI method bundle to match its captured digest (repeatable)",
+      (value, previous: string[]) => [...previous, value],
+      [],
     )
     .option("--expect-tasks-sha256 <hash>", "require --tasks-file to match this SHA-256")
     .option("--parent <revision>", "the method revision these methods were derived from")
@@ -698,6 +717,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
         o: {
           parent?: string;
           expectRevision?: string;
+          expectBundleDigest: string[];
           expectTasksSha256?: string;
           note?: string;
           informedBy: string[];
@@ -713,6 +733,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           option: string[];
           name?: string;
           folder?: string;
+          requestId?: string;
           json?: boolean;
         },
       ) => {
@@ -739,6 +760,10 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           throw new Error("give at least one --method (e.g. --method oracle)");
         if (o.expectRevision && (methods.length !== 1 || !/^[a-f0-9]{12}$/.test(o.expectRevision)))
           throw new Error("--expect-revision requires exactly one method and a 12-digit revision");
+        const expectedBundleDigests = kv(o.expectBundleDigest, "--expect-bundle-digest");
+        for (const [method, digest] of Object.entries(expectedBundleDigests))
+          if (!/^[a-f0-9]{64}$/.test(digest))
+            throw new Error(`${method}: --expect-bundle-digest requires a 64-digit SHA-256`);
         // Lineage applies to the methods under test, not to the calibration baselines.
         const lineage =
           o.parent || o.note || o.informedBy.length
@@ -757,6 +782,9 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
             : undefined;
         const job = await (await client()).benchSubmit(
           {
+            ...(o.requestId === undefined
+              ? {}
+              : { requestId: BenchSubmissionRequestId.parse(o.requestId) }),
             name: o.name,
             benchmark: name,
             tasks: taskFile?.tasks ?? o.task,
@@ -769,6 +797,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
                 }
               : {}),
             methods: methods as never,
+            ...(o.expectBundleDigest.length ? { expectedBundleDigests } : {}),
             ...(o.expectRevision
               ? { expectedRevisions: { [(methods[0] as { name: string }).name]: o.expectRevision } }
               : {}),
@@ -784,7 +813,8 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
         );
         print(o.json, job, () =>
           [
-            `started ${job.id}: ${job.spec.methods.length} methods × ${job.spec.samplePlan ? `${job.spec.samplePlan.items.length} planned samples` : `${job.spec.tasks.length} tasks × ${job.spec.seeds} seeds`}`,
+            `${o.requestId === undefined ? `started ${job.id}` : `evaluation ${job.id} (${job.state})`}: ${job.spec.methods.length} methods × ${job.spec.samplePlan ? `${job.spec.samplePlan.items.length} planned samples` : `${job.spec.tasks.length} tasks × ${job.spec.seeds} seeds`}`,
+            ...(job.submission ? [`request ${job.submission.requestId}`] : []),
             ...(job.policyWarnings ?? []).map((warning) => `Warning: ${warning}`),
           ].join("\n"),
         );
@@ -862,6 +892,21 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     .action(async (o: { json?: boolean }) => {
       const jobs = await (await client()).benchJobs();
       print(o.json, jobs, () => formatJobs(jobs));
+    });
+
+  bench
+    .command("submission <requestId>")
+    .description("find the retained job for an exact submission request UUID")
+    .option("--json", "print JSON")
+    .action(async (requestId: string, o: { json?: boolean }) => {
+      const result = await (await client()).benchSubmission(
+        BenchSubmissionRequestId.parse(requestId),
+      );
+      print(o.json, result, () =>
+        result.job
+          ? `${result.job.id}: ${result.job.state}`
+          : "No retained job found. The request may still be in flight or its job may have been removed.",
+      );
     });
 
   bench

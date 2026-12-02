@@ -20,12 +20,13 @@ interface RawGpu {
   name: string;
   memTotalMiB: number;
   memUsedMiB: number;
+  memoryReliable: boolean;
   utilPct: number | null;
 }
 
 function num(s: string | undefined): number | null {
   const n = Number(s?.trim());
-  return s === undefined || Number.isNaN(n) ? null : n;
+  return s === undefined || s.trim() === "" || !Number.isFinite(n) ? null : n;
 }
 
 /** Parse `nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu`. */
@@ -38,7 +39,14 @@ export function parseGpuCsv(csv: string): RawGpu[] {
       const [index, uuid, name, total, used, util] = line.split(",").map((f) => f.trim());
       const idx = num(index);
       const memTotal = num(total);
-      if (idx === null || !uuid || memTotal === null) {
+      if (
+        idx === null ||
+        !Number.isInteger(idx) ||
+        idx < 0 ||
+        !uuid ||
+        memTotal === null ||
+        memTotal <= 0
+      ) {
         throw new Error(`unexpected nvidia-smi line: ${line}`);
       }
       return {
@@ -46,7 +54,9 @@ export function parseGpuCsv(csv: string): RawGpu[] {
         uuid,
         name: name ?? "",
         memTotalMiB: memTotal,
-        memUsedMiB: num(used) ?? 0,
+        memUsedMiB: Math.max(0, num(used) ?? 0),
+        memoryReliable:
+          memTotal > 0 && num(used) !== null && Number(used) >= 0 && Number(used) <= memTotal,
         utilPct: num(util),
       };
     });
@@ -63,8 +73,11 @@ export function classifyGpus(
 ): Gpu[] {
   return raw.map((g) => {
     const mine = apps.filter((a) => a.uuid === g.uuid);
-    // Some drivers (e.g. in containers) hide processes; fall back to total used memory.
-    const external = mine.length ? mine.reduce((n, a) => n + a.memMiB, 0) : g.memUsedMiB;
+    // Compute-process reports can omit graphics, driver allocations and hidden processes.
+    const external = Math.max(
+      g.memUsedMiB,
+      mine.reduce((n, a) => n + Math.max(0, a.memMiB), 0),
+    );
     const processes = mine
       .map((a) => ({
         ...(described.get(a.pid) ?? {
@@ -78,7 +91,12 @@ export function classifyGpus(
         memMiB: a.memMiB,
       }))
       .sort((x, y) => y.memMiB - x.memMiB);
-    return { ...g, externalMemMiB: external, available: external < EXTERNAL_BUSY_MIB, processes };
+    return {
+      ...g,
+      externalMemMiB: external,
+      available: g.memoryReliable && external < EXTERNAL_BUSY_MIB,
+      processes,
+    };
   });
 }
 
@@ -285,6 +303,7 @@ export async function probeNode(
   return {
     node: opts.node ?? hostname(),
     probedAt: new Date().toISOString(),
+    gpuSharingVersion: 1,
     gpus: filterGpus(gpu.gpus, opts.gpus ?? null),
     gpuError: gpu.error,
     devices,

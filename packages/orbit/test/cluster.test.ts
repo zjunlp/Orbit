@@ -1,6 +1,7 @@
 // Multi-node building blocks without daemons: bundle hashing and transfer, placement rules, node
 // configuration parsing and the dataset registry.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -24,8 +25,16 @@ import { parseListen } from "../src/cluster/registry.ts";
 import { tokenMatches } from "../src/cluster/worker.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { type Lease, type NodeResources, type Run, RunSpec } from "../src/contracts/index.ts";
+import { inspectBundle } from "../src/lib/bundle.ts";
+import { allocate } from "../src/resources/allocate.ts";
 import { filterGpus } from "../src/resources/probe.ts";
-import { joinReasons, nodeLeases, type RemoteNode, remoteBlocker } from "../src/runs/placement.ts";
+import {
+  joinReasons,
+  nodeLeases,
+  type RemoteNode,
+  remoteBlocker,
+  remoteStartBlocker,
+} from "../src/runs/placement.ts";
 import { packBundle, receiveBundle, treeHash } from "../src/workspace/bundle.ts";
 import { DatasetRegistry } from "../src/workspace/datasets.ts";
 
@@ -72,6 +81,66 @@ describe("bundles", () => {
     await expect(receiveBundle(root, wrong, packBundle(src))).rejects.toThrow(/mismatch/);
     expect(existsSync(join(root, wrong))).toBe(false);
     await expect(receiveBundle(root, "../x", packBundle(src))).rejects.toThrow(/bad bundle/);
+  });
+
+  it("keeps distinct executable masks in separate caches without reusing an old owner-bit entry", async () => {
+    const source = join(tmp, "mode-source");
+    const root = join(tmp, "mode-cache");
+    const body = "#!/bin/sh\nexit 0\n";
+    mkdirSync(source);
+    writeFileSync(join(source, "skill.sh"), body, { mode: 0o755 });
+    chmodSync(join(source, "skill.sh"), 0o755);
+    const legacy = createHash("sha256")
+      .update(`f "skill.sh" x ${createHash("sha256").update(body).digest("hex")}`)
+      .digest("hex");
+    const legacyEntry = join(root, legacy);
+    mkdirSync(legacyEntry, { recursive: true });
+    writeFileSync(join(legacyEntry, "skill.sh"), body, { mode: 0o700 });
+
+    const hash = await treeHash(source);
+    expect(hash).not.toBe(legacy);
+    const first = await receiveBundle(root, hash, packBundle(source));
+    expect(inspectBundle(first).digest).toBe(inspectBundle(source).digest);
+    chmodSync(join(source, "skill.sh"), 0o700);
+    const privateHash = await treeHash(source);
+    expect(privateHash).not.toBe(hash);
+    const second = await receiveBundle(root, privateHash, packBundle(source));
+    expect(second).not.toBe(first);
+    expect(inspectBundle(second).digest).toBe(inspectBundle(source).digest);
+    expect(statSync(join(first, "skill.sh")).mode & 0o111).toBe(0o111);
+    expect(statSync(join(legacyEntry, "skill.sh")).mode & 0o777).toBe(0o700);
+  });
+
+  it("preserves every executable mask through real tar extraction under a restrictive worker umask", async () => {
+    const source = join(tmp, "umask-source");
+    const root = join(tmp, "umask-cache");
+    mkdirSync(source);
+    const masks = [0o000, 0o001, 0o010, 0o011, 0o100, 0o101, 0o110, 0o111];
+    for (const mode of masks) {
+      const file = join(source, `mode-${mode.toString(8)}`);
+      writeFileSync(file, "checked bytes\n");
+      chmodSync(file, 0o600 | mode);
+    }
+    const hash = await treeHash(source);
+    const moduleUrl = new URL("../src/workspace/bundle.ts", import.meta.url).href;
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { packBundle, receiveBundle } from ${JSON.stringify(moduleUrl)};
+process.umask(0o077);
+await receiveBundle(process.argv[1], process.argv[2], packBundle(process.argv[3]));`,
+        root,
+        hash,
+        source,
+      ],
+      { stdio: "pipe" },
+    );
+    const received = join(root, hash);
+    expect(inspectBundle(received).digest).toBe(inspectBundle(source).digest);
+    for (const mode of masks)
+      expect(statSync(join(received, `mode-${mode.toString(8)}`)).mode & 0o111).toBe(mode);
   });
 
   it("keeps a bundle that is read only after tar has exited", async () => {
@@ -312,4 +381,59 @@ describe("node configuration", () => {
     expect(reg.remove("d1")).toBe(true);
     expect(reg.list()).toEqual([]);
   });
+});
+
+it("does not explain away worker CPU use with an aged lease the worker never reported", () => {
+  const n = worker();
+  if (!n.resources) throw new Error("missing fixture resources");
+  n.resources.cpu.busy = 8;
+  const pending = {
+    id: "pending",
+    node: "w1",
+    lease: {
+      id: "lease-pending",
+      runId: "pending",
+      node: "w1",
+      roles: [],
+      gpuIds: [],
+      cpus: 8,
+      memGB: 1,
+      state: "active",
+      releasedAt: null,
+      createdAt: new Date(Date.parse(n.resources.probedAt) - 3_600_000).toISOString(),
+    },
+  } as unknown as Run;
+  const leases = nodeLeases(n, [pending]);
+  expect(
+    allocate(spec({ resources: { gpus: 0, cpus: 2, memGB: 1 } }).resources, n.resources, leases).ok,
+  ).toBe(false);
+});
+
+it("counts unreported preparation once, with explicit legacy and offline behavior", () => {
+  const n = worker();
+  if (!n.resources) throw new Error("missing fixture resources");
+  n.resources.admission = { starting: 1, maxStarting: 2, reason: null };
+  const mirror = (id: string, state: Run["state"] = "starting", node = n.name) =>
+    ({
+      id,
+      state,
+      node,
+      lease: { runId: id, state: "active" },
+    }) as Run;
+  const known = mirror("known");
+  n.leases = [known.lease as Lease];
+  const others = [
+    known,
+    mirror("running", "running"),
+    mirror("cleanup", "failed"),
+    mirror("other", "starting", "elsewhere"),
+  ];
+  expect(remoteStartBlocker(n, others)).toBeNull();
+  expect(remoteStartBlocker(n, [...others, mirror("new")])).toContain("at most 2 start at once");
+  delete n.resources.admission;
+  expect(remoteStartBlocker(n, [...others, mirror("new")])).toBeNull();
+  n.resources.disk.freeGB = 2;
+  expect(remoteStartBlocker(n, [])).toContain("under 5 GB");
+  n.online = false;
+  expect(remoteStartBlocker(n, [])).toBe("offline");
 });

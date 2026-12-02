@@ -107,7 +107,11 @@ export function RunRow(props: {
           <span className="faint mono ellipsis" style={{ fontSize: 11 }}>
             {run.id}
           </span>
-          {run.cleanup === "failed" && <span className="chip bad">cleanup failed</span>}
+          {run.cleanup === "failed" && (
+            <span className="chip bad">
+              {run.remote ? "cleanup unconfirmed" : "cleanup failed"}
+            </span>
+          )}
           {run.folder && (
             <span className="chip mono faint" title={`folder ${run.folder}`}>
               <IconFolder size={11} /> {run.folder}

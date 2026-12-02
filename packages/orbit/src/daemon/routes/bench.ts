@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { executionPolicySnapshot } from "../../bench/policies.ts";
 import { contentDigest } from "../../bench/samples.ts";
 import { scaffoldBenchmark } from "../../bench/scaffold.ts";
+import { BenchSubmissionConflict } from "../../bench/service.ts";
 import { BenchInitRequest } from "../../contracts/bench-init.ts";
 import type { BenchReport, PolicyList } from "../../contracts/index.ts";
 import { BenchLabels, type Benchmark, PolicyDefinition } from "../../contracts/index.ts";
@@ -89,10 +90,23 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
   );
   api.get("/bench/gates/:id", (c) => c.json(bench.gateRecord(c.req.param("id"))));
   api.get("/bench/jobs", (c) => c.json(bench.jobs(num(c.req.query("limit"), 200))));
-  api.post("/bench/jobs", async (c) =>
-    c.json(await bench.submit(await c.req.json(), { folder: c.req.query("folder") }), 201),
-  );
+  api.post("/bench/jobs", async (c) => {
+    try {
+      return c.json(await bench.submit(await c.req.json(), { folder: c.req.query("folder") }), 201);
+    } catch (error) {
+      if (error instanceof BenchSubmissionConflict) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+  });
+  api.get("/bench/submissions/:requestId", (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(bench.submission(c.req.param("requestId")));
+  });
   api.get("/bench/jobs/:id", (c) => c.json(bench.job(c.req.param("id"))));
+  api.get("/bench/jobs/:id/tasks-file", (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(bench.taskFile(c.req.param("id")));
+  });
   api.get("/bench/jobs/:id/reports", (c) =>
     c.json<{ reports: BenchReport[] }>({ reports: bench.reports(c.req.param("id")) }),
   );

@@ -6,14 +6,15 @@ import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import {
+  ArtifactQuery,
   AtifSource,
   EnvironmentKind,
   isTerminal,
+  LogRevision,
   type Run,
-  RunCursor,
+  RunFilter,
   type RunList,
   type RunSessions,
-  RunState,
 } from "../../contracts/index.ts";
 import {
   decodePath,
@@ -23,6 +24,7 @@ import {
   readLog,
   readMetrics,
 } from "../../records/index.ts";
+import { RunSubmissionConflict } from "../../runs/service.ts";
 import { alignEnvironment } from "../../sessions/environment.ts";
 import { loadTranscript, projectTranscript } from "../../sessions/index.ts";
 import type { AppDeps } from "../app.ts";
@@ -48,16 +50,20 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
   });
 
   api.get("/runs", (c) => {
-    const states = c.req
-      .query("state")
-      ?.split(",")
-      .filter(Boolean)
-      .map((s) => RunState.parse(s));
+    const states = c.req.query("state")?.split(",").filter(Boolean);
     const limit = num(c.req.query("limit"), 500);
     const folder = c.req.query("folder") || undefined;
     const cursor = c.req.query("before");
-    const before = cursor ? RunCursor.parse(JSON.parse(cursor)) : undefined;
-    const page = runs.storeList({ states, group: c.req.query("group"), folder, limit, before });
+    const warm = z.enum(["true", "false"]).optional().parse(c.req.query("warm"));
+    const filter = RunFilter.parse({
+      states,
+      group: c.req.query("group"),
+      folder,
+      limit,
+      before: cursor ? JSON.parse(cursor) : undefined,
+      warm: warm === undefined ? undefined : warm === "true",
+    });
+    const page = runs.storeList(filter);
     const last = page.at(-1);
     return c.json<RunList>({
       runs: page,
@@ -67,9 +73,20 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
           : null,
     });
   });
-  api.post("/runs", async (c) =>
-    c.json(await runs.submit(await c.req.json(), { folder: c.req.query("folder") }), 201),
-  );
+  api.post("/runs", async (c) => {
+    c.header("cache-control", "no-store");
+    try {
+      return c.json(await runs.submit(await c.req.json(), { folder: c.req.query("folder") }), 201);
+    } catch (error) {
+      if (error instanceof RunSubmissionConflict) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+  });
+
+  api.get("/runs/submissions/:requestId", (c) => {
+    c.header("cache-control", "no-store");
+    return c.json(runs.submission(c.req.param("requestId")));
+  });
 
   api.post("/runs/check", async (c) => c.json(await runs.check(await c.req.json())));
 
@@ -122,14 +139,20 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
     const limit = num(c.req.query("limit"), 256 * 1024);
     // Process runs write straight to the log; it is redacted in place only when they end.
     const terminal = isTerminal(run.state);
-    const chunk = await readLog(
-      runs.dirs(run.id).log,
-      offset,
-      limit,
-      terminal,
-      run.spec.backend === "process" && !terminal ? runs.redactor(run) : undefined,
-    );
-    return c.json(chunk);
+    const expectedRevision = LogRevision.optional().parse(c.req.query("revision"));
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const generation = runs.logGeneration(run.id);
+      const chunk = await readLog(
+        runs.dirs(run.id).log,
+        offset,
+        limit,
+        terminal && (run.remote ? run.recordSync === "complete" : run.cleanup !== "pending"),
+        run.spec.backend === "process" && !terminal ? runs.redactor(run) : undefined,
+        { expectedRevision, generation },
+      );
+      if (generation === runs.logGeneration(run.id)) return c.json(chunk);
+    }
+    return c.json({ error: "Log changed during recovery; retry the read." }, 409);
   });
 
   /** The whole combined log as plain text (for download). */
@@ -161,14 +184,20 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
 
   api.get("/runs/:id/metrics", async (c) => {
     const run = must(runs.get(c.req.param("id")));
-    return c.json(await readMetrics(runs.dirs(run.id).metrics));
+    return c.json(
+      await readMetrics(runs.dirs(run.id).metrics, {
+        live: !isTerminal(run.state) || run.cleanup === "pending" || run.recordSync === "pending",
+        signal: c.req.raw.signal,
+      }),
+    );
   });
 
   // Outputs of a run on another node stay there and are read through it on demand.
   api.get("/runs/:id/artifacts", async (c) => {
     const run = must(runs.get(c.req.param("id")));
-    if (run.remote) return c.json(must(await remoteRecords(() => cluster.artifacts(run))));
-    return c.json(await listArtifacts(runs.dirs(run.id).output));
+    const { path } = ArtifactQuery.parse({ path: c.req.query("path") });
+    if (run.remote) return c.json(must(await remoteRecords(() => cluster.artifacts(run, path))));
+    return c.json(await listArtifacts(runs.dirs(run.id).output, path));
   });
 
   api.get("/runs/:id/files/*", async (c) => {

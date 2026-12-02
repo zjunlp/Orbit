@@ -188,6 +188,102 @@ describe("deterministic task splits", () => {
 });
 
 describe("frozen task files", () => {
+  it("returns the exact generated partitions on request and copies saved files after split deletion", async () => {
+    const f = fixture();
+    const split = await f.client.benchSplit(
+      "fixture",
+      request({ out: f.out, includeContent: true }),
+    );
+    expect(split.taskFiles).toBeDefined();
+    for (const [partition, input] of Object.entries(split.taskFiles ?? {})) {
+      expect(input.content).toBe(readFileSync(join(f.out, `${partition}.txt`), "utf8"));
+      expect(input.sha256).toBe(fileSha256(input.content));
+      expect(input.frozen).toEqual({ partition, manifest: split.manifest });
+    }
+    const input = split.taskFiles?.gate;
+    const job = await f.submit({ tasksFile: input });
+    rmSync(f.out, { recursive: true });
+    const copied = await f.client.benchTaskFile(job.id);
+    expect(copied).toEqual(input);
+    expect(statSync(join(f.paths.bench, job.id, "tasks.txt")).mode & 0o777).toBe(0o600);
+    const response = await f.app.request(`/api/v1/bench/jobs/${job.id}/tasks-file`, {
+      headers: { Authorization: "Bearer fixture" },
+    });
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const copy = await f.submit({ tasksFile: copied });
+    expect(copy.taskFile).toEqual(job.taskFile);
+    expect(copy.taskSet).toBe(job.taskSet);
+    expect(copy.spec.tasks).toEqual(job.spec.tasks);
+  });
+
+  it("preserves BOM, CRLF and whitespace exactly and rejects corrupt or missing saved files", async () => {
+    const f = fixture();
+    const content = "\uFEFF  suite-0/0  \r\n\r\nsuite-1/0\r\n";
+    const input = { content, sha256: fileSha256(content) };
+    const job = await f.submit({ tasksFile: input });
+    expect(await f.client.benchTaskFile(job.id)).toEqual(input);
+    const path = join(f.paths.bench, job.id, "tasks.txt");
+    writeFileSync(path, content.replace(/\r/g, ""));
+    await expect(f.client.benchTaskFile(job.id)).rejects.toThrow(/integrity.*SHA-256/);
+    rmSync(path);
+    await expect(f.client.benchTaskFile(job.id)).rejects.toThrow(
+      /original task file is unavailable/,
+    );
+    symlinkSync(join(f.source, "catalog.json"), path);
+    await expect(f.client.benchTaskFile(job.id)).rejects.toThrow(/cannot be read safely/);
+    const plain = await f.submit({ tasks: ["suite-0/0"] });
+    await expect(f.client.benchTaskFile(plain.id)).rejects.toThrow(/no task file/);
+  });
+
+  it("rejects a saved file whose job task set or frozen record has changed", async () => {
+    const f = fixture();
+    const split = await f.client.benchSplit(
+      "fixture",
+      request({ out: f.out, includeContent: true }),
+    );
+    const job = await f.submit({ tasksFile: split.taskFiles?.gate });
+    f.store.putJob({ ...job, spec: { ...job.spec, tasks: ["suite-0/0"] } });
+    await expect(f.client.benchTaskFile(job.id)).rejects.toThrow(/task set differs/);
+    assert(job.taskFile?.frozen);
+    const altered = structuredClone(job);
+    assert(altered.taskFile?.frozen);
+    altered.taskFile.frozen.manifest.files.gate.count++;
+    altered.taskFile.frozen.manifest.population.count++;
+    f.store.putJob(altered);
+    await expect(f.client.benchTaskFile(job.id)).rejects.toThrow(/frozen partition differs/);
+  });
+
+  it("retains a committed job's task file when an after-commit callback throws", async () => {
+    const f = fixture();
+    const original = f.store.putJob.bind(f.store);
+    vi.spyOn(f.store, "putJob").mockImplementationOnce((job) => {
+      original(job);
+      f.store.afterCommit(() => {
+        throw new Error("fixture listener failure");
+      });
+    });
+    const content = "suite-0/0\n";
+    const input = { content, sha256: fileSha256(content) };
+    await expect(f.submit({ tasksFile: input })).rejects.toThrow(/after-commit callback failed/);
+    const job = f.store.listJobs(100)[0];
+    assert(job);
+    expect(await f.client.benchTaskFile(job.id)).toEqual(input);
+  });
+
+  it("rolls back a task-file directory when job persistence fails", async () => {
+    const f = fixture();
+    const before = readdirSync(f.paths.bench);
+    vi.spyOn(f.store, "putJob").mockImplementationOnce(() => {
+      throw new Error("fixture store failure");
+    });
+    const content = "suite-0/0\n";
+    await expect(f.submit({ tasksFile: { content, sha256: fileSha256(content) } })).rejects.toThrow(
+      /fixture store failure/,
+    );
+    expect(readdirSync(f.paths.bench)).toEqual(before);
+    expect(f.store.listJobs(100)).toEqual([]);
+  });
+
   it("writes a portable manifest without storing task-set entities and records jobs durably", async () => {
     const f = fixture();
     const saved = await f.split();

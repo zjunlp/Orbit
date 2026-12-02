@@ -13,6 +13,7 @@ if (!existsSync(join(from, "index.html"))) {
 rmSync(to, { recursive: true, force: true });
 cpSync(from, to, { recursive: true });
 cpSync(join(pkg, "../../LICENSE"), join(pkg, "LICENSE"));
+cpSync(join(pkg, "assets"), join(pkg, "dist/assets"), { recursive: true });
 const plugin = join(pkg, "../../plugin");
 cpSync(join(plugin, "skills"), join(pkg, "dist/plugin/skills"), { recursive: true });
 cpSync(join(plugin, "cordis.patch.yml"), join(pkg, "dist/plugin/cordis.patch.yml"));

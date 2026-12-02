@@ -47,7 +47,7 @@ import {
   reviewTabs,
 } from "../lib/review.ts";
 import { navigate, setQuery, useLocation } from "../lib/router.ts";
-import { upsertRun, useRun } from "../lib/runs-store.ts";
+import { loadRun, useRun } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 import { ArtifactsTab } from "./run/Artifacts.tsx";
 import { TrajectoryTab } from "./run/Trajectory.tsx";
@@ -65,17 +65,14 @@ interface TabDef {
 /** A run from the live store, else fetched once. */
 function useRunOnce(id: string | null): Run | undefined {
   const live = useRun(id ?? "");
-  const fetched = useAsync(
+  useAsync(
     async (signal) => {
-      if (!id || live) return undefined;
-      const run = await api.run(id, signal);
-      if (!signal.aborted) upsertRun(run);
-      return run;
+      if (id && !live) await loadRun(id, signal);
     },
     [id, !!live],
     { resetKey: id },
   );
-  return id ? (live ?? fetched.data) : undefined;
+  return id ? live : undefined;
 }
 
 /** The trial's other metrics; the score itself is the headline of the page. */
@@ -633,7 +630,8 @@ function PhaseCard(props: { label: string; run: Run | undefined; id: string | nu
           <>
             {" "}
             · peak {u.peakMemGB} GB RAM
-            {u.peakGpuMemGB !== null ? ` · ${u.peakGpuMemGB} GB GPU` : ""}
+            {u.peakGpuMemGB !== null ? ` · ${u.peakGpuMemGB} GiB GPU total` : ""}
+            {u.peakGpuMemPerCardGB != null && ` · ${u.peakGpuMemPerCardGB} GiB busiest card`}
             {u.oomKilled ? " · out of memory" : ""}
           </>
         )}

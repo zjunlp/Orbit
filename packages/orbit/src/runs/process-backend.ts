@@ -34,6 +34,7 @@ type Context = Pick<
   | "active"
   | "armTimeout"
   | "containerCgroups"
+  | "cleanupServices"
   | "control"
   | "deps"
   | "dirs"
@@ -108,6 +109,9 @@ export async function launchProcess(
         ORBIT_RUN_ID: id,
         ORBIT_OUTPUT: dirs.output,
         ORBIT_METRICS: dirs.metrics,
+        ORBIT_RUN_CPUS: String(run.spec.resources.cpus),
+        ORBIT_RUN_MEM_GB: String(run.spec.resources.memGB),
+        ORBIT_RUN_GPUS: String(gpuIds.length),
         PYTHONUNBUFFERED: "1",
         CUDA_VISIBLE_DEVICES: gpuIds.join(","),
       },
@@ -200,13 +204,14 @@ export async function cleanupProcess(ctx: Context, run: Run): Promise<boolean> {
     for (let i = 0; i < 20 && groupAlive(proc); i++) await sleep(250);
   }
   rmSync(ctx.envFile(run.id), { force: true });
-  const children = await docker.containersWithLabel(docker.LABEL_PARENT, run.id);
-  if (children === null) return false;
-  const removed = await Promise.all(children.map((c) => docker.removeContainer(c)));
-  const ok = removed.every(Boolean) && !(proc && groupAlive(proc));
-  if (ok && children.length > 0)
-    ctx.store.addEvent(run.id, "cleanup", `removed ${children.length} child container(s)`);
-  return ok;
+  if (proc && groupAlive(proc)) return false;
+  if (!(await ctx.cleanupServices(run))) return false;
+  const snapshots = await docker.imagesWithLabel(docker.LABEL_PARENT, run.id);
+  if (snapshots === null) return false;
+  const removed = await Promise.all(snapshots.map((id) => docker.removeImage(id)));
+  if (snapshots.length && removed.every(Boolean))
+    ctx.store.addEvent(run.id, "cleanup", `removed ${snapshots.length} native snapshot image(s)`);
+  return removed.every(Boolean);
 }
 
 export async function recoverProcess(ctx: Context, run: Run): Promise<void> {

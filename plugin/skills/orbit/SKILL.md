@@ -26,13 +26,15 @@ Pick the smallest request that fits; runs that cannot get resources **wait in th
 | Flag | How to estimate |
 | --- | --- |
 | `--gpus N` | 0 for CPU-only work. 1 unless the code actually uses multiple GPUs (DDP, `device_map`, tensor parallel). |
-| `--gpu-mem GB` | Minimum memory per GPU. Rough guide: fp16/bf16 inference ≈ 2 × params(B) GB + activations; full fine-tuning with Adam ≈ 16–20 × params(B) GB unless sharded/LoRA. |
+| `--gpu-reserve GiB` | Expected peak memory per card, with headroom; explicitly enables shared GPU scheduling. A card with existing use can fit when measured remaining capacity and all reservations allow it. This is not a driver memory cap. |
+| `--gpu-mem GB` | Minimum physical card size; alone this keeps exclusive allocation. Rough guide: fp16/bf16 inference ≈ 2 × params(B) GB + activations; full fine-tuning with Adam ≈ 16–20 × params(B) GB unless sharded/LoRA. |
 | `--cpus N` | Data loader workers + 1–2. Default 4. |
 | `--mem GB` | Host RAM: dataset held in memory + model loading peak (≈ weights size) + headroom. Default 16. |
 | `--timeout MIN` | Set one for anything that could hang. |
 
 Run `orbit resources` first to see free GPUs, their memory, active leases and the queue, on this
 machine and on any worker nodes. State the estimate and its reasoning briefly to the user.
+Use `--gpu-reserve` when you can estimate the per-card peak and shared compute is acceptable. Otherwise keep exclusive allocation. Web Resources shows all lease holders, reservations and schedulable memory; do not bypass a queued reservation.
 Every finished run records its measured peak memory, CPU and GPU memory (`usage` in `orbit show`):
 size the next run of the same job from it instead of guessing again. A run killed for memory says
 `out of memory` — raise `--mem` rather than changing the code.
@@ -68,6 +70,53 @@ orbit sweep --image python:3.12-slim --gpus 1 -g lr-sweep \
   `lr 3e-4 warmup`, `noskills xhigh random8`), groups as the question they answer (`lr-sweep`). No
   timestamps, ids or full paths in names: Orbit shows times and ids itself. Without `-n`, Orbit derives
   a name from the command (`train.py lr=3e-4`), which says what ran but not why.
+
+### Reuse Docker startup during iterative development
+
+When repeated development commands use the same image and resources, use one bounded warm Run:
+
+```sh
+create_request=$(node -p 'crypto.randomUUID()')
+orbit warm create --request-id "$create_request" --image python:3.12-slim --timeout 120 --idle-timeout 10 --wait -- true
+orbit warm step RUN --name candidate-a --request-id candidate-a --timeout 5 --wait -- sh -c 'python /workspace/check.py'
+orbit warm show RUN --json
+orbit warm close RUN
+```
+
+Keep the creation UUID and exact command. If its response is uncertain, query
+`orbit submission UUID --json`; an unchanged retry with that UUID returns the retained Run. A missing
+lookup is not proof of failure. Use lookup if the original inputs are unavailable, and never silently
+switch to a new UUID or an unkeyed submission. Run deletion ends retention. The creation UUID is
+separate from the per-command request ID below; `--request-id` cannot combine with `--check` or `--smoke`.
+Commands run serially in the same container. Keep the same step request ID and command when retrying
+an uncertain command submission. `--reset-workspace` restores only `/workspace` to the initial snapshot; installed
+packages, Agent home and other container state persist. Keep formal benchmark evaluation on its
+ordinary isolated solve/verify path. Warm commands are development evidence, not accepted evolution
+verdicts. Idle environments still hold their lease; close them when finished. The Evolution Web page
+shows startup time, commands, outputs and resource ownership. The initial command has its own timeout.
+For a long or failed step, read `orbit warm logs RUN STEP --tail 65536`. Use `--offset` and
+`--limit` (up to 1 MiB) with `--json` to page through it using the returned `next` byte cursor.
+`--tail` and `--offset` are mutually exclusive. These are redacted windows, not complete-log evidence;
+keep the original Run. Web opens the latest step output and supports beginning/previous/next views.
+
+To retain a candidate, write its method files under the step's `$ORBIT_OUTPUT/bundle`, then capture
+it before continuing with another command:
+
+```sh
+orbit warm export-bundle RUN candidate-a --path bundle --out /outside/new-candidate --json
+```
+
+The destination must be new, with an existing parent outside Orbit home/data. Keep the returned
+`directory` and `bundleDigest`; the capture contains the files present now, which later commands may
+have changed since the step ended. In an independent benchmark submission use that directory as the
+method bundle and `--expect-bundle-digest METHOD=SHA256`; Orbit rejects a changed digest at submission
+and checks the recorded bytes again before installation. Web **Open evaluation setup** carries this
+candidate into a draft; choose an Agent, benchmark and frozen task partition before starting. A warm
+Run's total Agent token use remains unknown and it cannot serve as formal isolated-editor evidence.
+If capture's response was lost, use `orbit warm exports RUN --json` and
+`orbit warm recover-bundle RUN candidate-a --out /outside/new-candidate --json` to check the saved
+copy. Recovery does not repeat the command or export; it distinguishes a matching recorded capture
+from an on-disk receipt alone. Web **Saved candidates** provides the same history and recovery.
 
 ## 3. Inside the container
 
@@ -127,6 +176,12 @@ orbit bench compare <job> <job>...                       # all-valid and paired 
 orbit bench usage <job>...                               # measured peaks per task, suggestions
 orbit bench rescore <job> [-t <task>] [-m <method>]      # verify + score again, no Agent rerun
 ```
+
+For recoverable submissions, generate a UUID before running, pass `--request-id UUID`, and retain
+the exact command. Query an uncertain result with `orbit bench submission UUID --json`; retry only
+with the same UUID and unchanged inputs. Matching retries return the original retained Job, including
+after restart; changed inputs conflict. A missing lookup is not proof that the request never reached
+the daemon. Deletion or consolidation that removes the Job ends this guarantee.
 
 Each trial is a solve run plus a separate verify run. Only `valid` trials count; read the issues of
 `invalid` ones (environment or scorer failures, unusable model) instead of treating them as zeros.

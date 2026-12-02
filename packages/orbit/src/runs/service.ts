@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { z } from "zod";
 import type { AuthStore } from "../auth/index.ts";
 import { type OrbitPaths, type RunDirs, runDirs } from "../config/paths.ts";
 import type { AtifSource, AtifTrajectory } from "../contracts/index.ts";
@@ -25,15 +26,35 @@ import {
   RunSpec,
   type RunSpecInput,
   type RunState,
+  RunSubmissionEnvelope,
+  type RunSubmissionIdentity,
+  type RunSubmissionInput,
+  type RunSubmissionLookup,
+  RunSubmissionRequestId,
   roleRequests,
   type ServiceSpec,
+  type WarmBundleExportHistory,
+  type WarmBundleExportHistoryInput,
+  type WarmBundleExportInput,
+  type WarmBundleExportResult,
+  type WarmBundleRecoveryInput,
+  type WarmBundleRecoveryResult,
+  type WarmStepInput,
 } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
 import type { Prepared } from "../harness/index.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
-import { allocateRoles, hostProtection } from "../resources/allocate.ts";
+import {
+  allocateRoles,
+  cpuCapacity,
+  hostProtection,
+  memoryCapacity,
+} from "../resources/allocate.ts";
+import { gpuCapacity } from "../resources/gpu-capacity.ts";
+import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import { resolveAgentRef } from "../sessions/index.ts";
 import { trajectoryTokens } from "../sessions/tokens.ts";
 import { redactTrajectory, trajectorySummary } from "../sessions/trajectory.ts";
@@ -43,7 +64,7 @@ import { snapshotProject } from "../workspace/snapshot.ts";
 import * as checkpoint from "./checkpoint.ts";
 import * as cleanup from "./cleanup.ts";
 import type { RunContext } from "./context.ts";
-import { NotFoundError, UserError } from "./errors.ts";
+import { NotFoundError, RunSubmissionConflict, UserError } from "./errors.ts";
 import { type Control, containerName, DOCKER_RETRY_MS } from "./execution.ts";
 import * as launch from "./launch.ts";
 import * as phases from "./phases.ts";
@@ -54,6 +75,7 @@ import {
   type RemoteNode,
   type RemotePlacement,
   remoteBlocker,
+  remoteStartBlocker,
 } from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import { SECRET_NAME } from "./process.ts";
@@ -64,9 +86,11 @@ import * as sampling from "./sampling.ts";
 import * as services from "./services.ts";
 import { runTrajectory } from "./trajectory.ts";
 import type { Targets, UsageSampler } from "./usage.ts";
+import * as warm from "./warm.ts";
+import { exportWarmBundle, recoverWarmBundle, warmBundleExports } from "./warm-export.ts";
 import * as watch from "./watch.ts";
 
-export { NotFoundError, UserError } from "./errors.ts";
+export { NotFoundError, RunSubmissionConflict, UserError } from "./errors.ts";
 export { installBundle } from "./launch.ts";
 
 export interface RunServiceDeps {
@@ -88,6 +112,8 @@ export interface RunServiceDeps {
    * node; more wait (default `ORBIT_MAX_STARTING` or 4). Heavy environments unpack images and VMs.
    */
   maxStarting?: number;
+  /** Grace before queued requests protect capacity; default 5 minutes. */
+  queueGraceMs?: number;
   /**
    * Command prefix that runs this orbit binary (`node [execArgv] <entry>`); process runs get a
    * `docker` shim calling `<prefix> __docker-shim`. Without it process runs are rejected.
@@ -103,6 +129,7 @@ export interface RunChange {
 }
 
 const PROBE_TTL_MS = 2000;
+const SubmissionEnvelope = RunSubmissionEnvelope.extend({ spec: z.unknown() });
 /** Group of the runs created by `testAuth`. */
 export const AUTH_TEST_GROUP = "auth-test";
 
@@ -128,8 +155,10 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   private readonly samplers = new Map<string, UsageSampler>();
   /** Runs from a primary still being received (see `submitRemote`). */
   private readonly receiving = new Map<string, Promise<Run>>();
+  private readonly submissions = new Map<string, { digest: string; promise: Promise<Run> }>();
   private readonly gpuMode = docker.gpuModeProbe();
   private cached: { at: number; value: NodeResources } | null = null;
+  private resourceProbe: Promise<NodeResources> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private reconcileTimer: NodeJS.Timeout | null = null;
   private reconciling: Promise<ReconcileResult> | null = null;
@@ -322,12 +351,51 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     for (const u of this.samplers.values()) u.halt();
   }
 
-  async resources(force = false): Promise<NodeResources> {
-    if (!force && this.cached && Date.now() - this.cached.at < PROBE_TTL_MS)
-      return this.cached.value;
-    const value = await this.probeFn();
+  private async probeResources(): Promise<NodeResources> {
+    const readings = [...this.samplers].map(
+      ([id, sampler]) => [id, sampler.residentMemoryGB()] as const,
+    );
+    const probed = await this.probeFn();
+    const usedByRunGB = { ...probed.memory.usedByRunGB };
+    for (const [id, used] of readings) {
+      if (used === null) delete usedByRunGB[id];
+      else usedByRunGB[id] = used;
+    }
+    const usedByRunCpus = { ...probed.cpu.usedByRunCpus };
+    for (const [id, sampler] of this.samplers) {
+      const used = sampler.meter.currentCpus();
+      if (used === null) delete usedByRunCpus[id];
+      else usedByRunCpus[id] = used;
+    }
+    const value = {
+      ...probed,
+      cpu: { ...probed.cpu, usedByRunCpus },
+      memory: { ...probed.memory, usedByRunGB },
+    };
     this.cached = { at: Date.now(), value };
     return value;
+  }
+
+  async resources(force = false): Promise<NodeResources> {
+    let value: NodeResources;
+    if (!force && this.cached && Date.now() - this.cached.at < PROBE_TTL_MS) {
+      value = this.cached.value;
+    } else {
+      this.resourceProbe ??= this.probeResources().finally(() => {
+        this.resourceProbe = null;
+      });
+      value = await this.resourceProbe;
+    }
+    const leases = this.store.activeLeases();
+    const starting = this.localStarting;
+    const maxStarting = this.maxStarting;
+    return {
+      ...value,
+      admission: { starting, maxStarting, reason: hostProtection(value, starting, maxStarting) },
+      cpu: { ...value.cpu, scheduling: cpuCapacity(value.cpu, leases) },
+      memory: { ...value.memory, scheduling: memoryCapacity(value.memory, leases) },
+      gpus: value.gpus.map((gpu) => ({ ...gpu, scheduling: gpuCapacity(gpu, leases) })),
+    };
   }
 
   get(id: string): Run | null {
@@ -404,13 +472,60 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return this.store.listRuns(filter);
   }
 
+  logGeneration(id: string): number {
+    return this.store.eventsPage(id, { kind: "recovered", limit: 1 })[0]?.seq ?? 0;
+  }
+
   events(id: string, afterSeq = 0): RunEvent[] {
     return this.store.events(id, afterSeq);
   }
 
   async submit(
-    input: RunSpecInput,
+    input: RunSubmissionInput,
     opts: { folder?: string; restoreFrom?: Run } = {},
+  ): Promise<Run> {
+    if (input?.requestId === undefined) return this.createSubmission(input, opts);
+    if (opts.restoreFrom) throw new UserError("requestId cannot be used with checkpoint restore");
+    const envelope = SubmissionEnvelope.parse(structuredClone(input));
+    const folder = Folder.parse(opts.folder ?? "");
+    const submission = {
+      requestId: envelope.requestId,
+      payloadDigest: contentDigest({ spec: envelope.spec, folder }),
+    };
+    const accepted = this.acceptedSubmission(submission);
+    if (accepted) return accepted;
+    const pending = this.submissions.get(submission.requestId);
+    if (pending) {
+      if (pending.digest !== submission.payloadDigest)
+        throw new RunSubmissionConflict("requestId already belongs to a different Run request");
+      return pending.promise;
+    }
+    const promise = Promise.resolve().then(() =>
+      this.createSubmission(envelope.spec, { folder }, submission),
+    );
+    this.submissions.set(submission.requestId, { digest: submission.payloadDigest, promise });
+    try {
+      return await promise;
+    } finally {
+      this.submissions.delete(submission.requestId);
+    }
+  }
+
+  submission(requestId: string): RunSubmissionLookup {
+    return { run: this.store.runBySubmission(RunSubmissionRequestId.parse(requestId)) };
+  }
+
+  private acceptedSubmission(identity: RunSubmissionIdentity): Run | null {
+    const accepted = this.store.runBySubmission(identity.requestId);
+    if (accepted && accepted.submission?.payloadDigest !== identity.payloadDigest)
+      throw new RunSubmissionConflict("requestId already belongs to a different Run request");
+    return accepted;
+  }
+
+  private async createSubmission(
+    input: unknown,
+    opts: { folder?: string; restoreFrom?: Run },
+    submission?: RunSubmissionIdentity,
   ): Promise<Run> {
     const spec = RunSpec.parse(input);
     const folder = Folder.safeParse(opts.folder ?? "");
@@ -435,6 +550,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     }
     const run: Run = {
       id,
+      ...(submission ? { submission } : {}),
       spec,
       state: "queued",
       reason: null,
@@ -472,13 +588,28 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         throw new UserError(`checkpoint restore failed: ${(e as Error).message}`);
       }
     }
-    this.save(
-      run,
-      "submitted",
-      code
-        ? `snapshot ${code.commit?.slice(0, 8) ?? "(no commit)"}${code.dirty ? " +dirty" : ""}, ${code.fileCount} files`
-        : "no snapshot",
-    );
+    let accepted: Run | null = null;
+    try {
+      accepted = this.store.tx(() => {
+        const existing = submission && this.acceptedSubmission(submission);
+        if (existing) return existing;
+        this.save(
+          run,
+          "submitted",
+          code
+            ? `snapshot ${code.commit?.slice(0, 8) ?? "(no commit)"}${code.dirty ? " +dirty" : ""}, ${code.fileCount} files`
+            : "no snapshot",
+        );
+        return null;
+      });
+    } catch (error) {
+      if (!this.store.getRun(id)) rmSync(dirs.root, { recursive: true, force: true });
+      throw error;
+    }
+    if (accepted) {
+      rmSync(dirs.root, { recursive: true, force: true });
+      return accepted;
+    }
     if (code?.skippedSubmodules.length) {
       const event = this.store.addEvent(
         run.id,
@@ -489,6 +620,43 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     }
     void this.tick();
     return run;
+  }
+
+  warm(id: string): Run {
+    return warm.getWarm(this.context, id);
+  }
+
+  warmStep(id: string, input: WarmStepInput): Run {
+    return warm.submitWarmStep(this.context, id, input);
+  }
+
+  exportWarmBundle(
+    id: string,
+    requestId: string,
+    input: WarmBundleExportInput,
+  ): WarmBundleExportResult {
+    if (this.deleting.has(id)) throw new UserError("run is being deleted");
+    return exportWarmBundle(this.context, id, requestId, input);
+  }
+
+  warmBundleExports(id: string, input: WarmBundleExportHistoryInput = {}): WarmBundleExportHistory {
+    return warmBundleExports(this.context, id, input);
+  }
+
+  recoverWarmBundle(
+    id: string,
+    requestId: string,
+    input: WarmBundleRecoveryInput,
+  ): WarmBundleRecoveryResult {
+    return recoverWarmBundle(this.context, id, requestId, input);
+  }
+
+  closeWarm(id: string): Run {
+    return warm.closeWarm(this.context, id);
+  }
+
+  cancelWarmStep(id: string, requestId: string): Run {
+    return warm.cancelWarmStep(this.context, id, requestId);
   }
 
   async resume(id: string, input: RunResumeInput = {}): Promise<Run> {
@@ -518,15 +686,25 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   async cancel(id: string): Promise<Run> {
     const run = this.mustGet(id);
-    if (isTerminal(run.state)) return run;
+    const sync = run.remote ? this.store.getSync(id) : null;
+    const lostRemote =
+      run.remote && run.state === "lost" && run.cleanup !== "done" && sync?.done === false;
+    if (isTerminal(run.state) && !lostRemote) return run;
     if (run.state === "queued") {
       return this.finalize(run, "cancelled", null, "cancelled while queued");
     }
     if (run.remote) {
-      const sync = this.store.getSync(id);
-      if (sync) this.store.putSync({ ...sync, cancel: true });
-      const event = this.store.addEvent(id, "cancel", `cancel requested on ${run.node}`);
-      this.changed(run, event);
+      if (!sync?.cancel || run.stopRequested !== "cancel") {
+        run.stopRequested = "cancel";
+        this.store.tx(() => {
+          if (sync) this.store.putSync({ ...sync, cancel: true });
+          this.save(
+            run,
+            "cancel",
+            `cancel requested on ${run.node}; waiting for worker confirmation`,
+          );
+        });
+      }
       void this.remote?.cancel(run).catch(() => {});
       return this.mustGet(id);
     }
@@ -625,6 +803,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   /** Run one scheduling pass; concurrent calls coalesce into at most one extra pass. */
   tick(): Promise<void> {
+    if (this.stopped) return this.ticking ?? Promise.resolve();
     if (this.ticking) {
       this.tickAgain = true;
       return this.ticking;
@@ -634,8 +813,9 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         do {
           this.tickAgain = false;
           await this.schedule();
+          if (this.stopped) return;
           await this.retryCleanup();
-        } while (this.tickAgain);
+        } while (this.tickAgain && !this.stopped);
       } catch (e) {
         console.error("orbit scheduler:", e);
       } finally {
@@ -682,35 +862,68 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
    * name) that can. Runs received from a primary stay here.
    */
   private async schedule(): Promise<void> {
+    if (this.stopped) return;
     const queued = this.store.queuedRuns();
     if (queued.length === 0) return;
-    // A copy: memory granted in this pass is taken off what the probe saw as available.
-    const res = structuredClone(await this.resources(true));
-    const nodes = this.remoteNodes();
-    const mirrors = nodes.length ? this.mirrors() : [];
-    let starting = this.store
-      .listRuns({ states: ["starting"], limit: 10_000 })
-      .filter((r) => !r.remote).length;
+    await this.resources(true);
+    if (this.stopped) return;
+    const protections = new Map<string, Lease>();
     for (const q of queued) {
       const reasons: [string, string][] = [];
-      const blocked =
-        hostProtection(res, starting, this.maxStarting) ?? (await this.localBlocker(q.spec));
+      let res = await this.resources();
+      if (this.stopped) return;
+      const hostBlocked = hostProtection(res, this.localStarting, this.maxStarting);
+      const blocked = hostBlocked ?? (await this.localBlocker(q.spec));
+      if (!hostBlocked) res = await this.resources();
+      if (this.stopped) return;
+      const nodes = this.remoteNodes();
+      const mirrors = nodes.length ? this.mirrors() : [];
       // Re-read after the awaits: a cancel may have ended the run meanwhile. No await from here on
       // until it is leased, placed or its reason saved.
       const run = this.store.getRun(q.id);
       if (run?.state !== "queued") continue;
+      const decision: NonNullable<Run["queue"]> = { blockedBy: [] };
+      let candidate: Lease | null = null;
+      const mature = Date.now() - Date.parse(run.createdAt) >= this.queueGraceMs;
+      const allocateHere = (node: string, resources: NodeResources, leases: Lease[]) => {
+        let protection = protections.get(node);
+        if (protection && this.store.getRun(protection.runId)?.state !== "queued") {
+          protections.delete(node);
+          protection = undefined;
+        }
+        const roles = roleRequests(run.spec);
+        const actual = allocateRoles(roles, resources, leases);
+        if (protection) {
+          if (!actual.ok) return actual;
+          const guarded = allocateRoles(roles, resources, [...leases, protection]);
+          if (!guarded.ok) {
+            decision.blockedBy.push({ node, runId: protection.runId });
+            return {
+              ok: false as const,
+              reason: `waiting for queued run ${protection.runId}; its needed capacity is protected`,
+            };
+          }
+          return guarded;
+        }
+        if (!actual.ok && mature && !candidate) {
+          candidate = queueReservation(run.id, roles, resources, leases);
+          if (candidate) candidate.node = node;
+        }
+        return actual;
+      };
       const localHostNet = Boolean(
         run.spec.auth && this.deps.auth?.get(run.spec.auth)?.profile.hostNetwork,
       );
-      const localErr = blocked ?? (localHostNet ? preflight.hostNetworkError(run.spec) : null);
+      const localErr =
+        hostProtection(res, this.localStarting, this.maxStarting) ??
+        blocked ??
+        (localHostNet ? preflight.hostNetworkError(run.spec) : null);
       if (localErr) reasons.push([this.node, localErr]);
       else {
-        const a = allocateRoles(roleRequests(run.spec), res, this.store.activeLeases());
+        const a = allocateHere(this.node, res, this.store.activeLeases());
         if (a.ok) {
           if (localHostNet) run.spec.hostNetwork = true;
           this.leaseLocal(run, a.roles);
-          res.memory.availableGB -= leaseRequest(run.spec).memGB;
-          starting++;
           continue;
         }
         reasons.push([this.node, a.reason]);
@@ -720,31 +933,48 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         const why =
           this.refusal(`${run.id}@${n.name}`) ??
           remoteBlocker(run.spec, n) ??
-          (n.online ? null : "offline");
+          remoteStartBlocker(n, mirrors);
         if (why) {
           reasons.push([n.name, why]);
           continue;
         }
-        const a = allocateRoles(
-          roleRequests(run.spec),
-          n.resources as NodeResources,
-          nodeLeases(n, mirrors),
-        );
+        const a = allocateHere(n.name, n.resources as NodeResources, nodeLeases(n, mirrors));
         if (!a.ok) {
           reasons.push([n.name, a.reason]);
           continue;
         }
-        mirrors.push(this.placeRemote(run, n.name, a.roles));
+        delete run.queue;
+        this.placeRemote(run, n.name, a.roles);
         placed = true;
         break;
       }
       if (placed) continue;
-      const reason = joinReasons(reasons);
-      if (run.reason !== reason) {
+      let reason = joinReasons(reasons);
+      const claim = candidate as Lease | null;
+      if (claim) {
+        protections.set(claim.node, claim);
+        decision.protectedOn = claim.node;
+        reason += `; capacity protected on ${claim.node} while active leases clear`;
+      }
+      const nextQueue = decision.protectedOn || decision.blockedBy.length ? decision : undefined;
+      if (run.reason !== reason || JSON.stringify(run.queue) !== JSON.stringify(nextQueue)) {
         run.reason = reason;
+        run.queue = nextQueue;
         this.save(run);
       }
     }
+  }
+
+  private get queueGraceMs(): number {
+    if (this.deps.queueGraceMs !== undefined) return Math.max(0, this.deps.queueGraceMs);
+    const raw = process.env.ORBIT_QUEUE_GRACE_SEC;
+    const seconds = raw?.trim() ? Number(raw) : Number.NaN;
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : QUEUE_GRACE_MS;
+  }
+
+  private get localStarting(): number {
+    return this.store.listRuns({ states: ["starting"], limit: 10_000 }).filter((r) => !r.remote)
+      .length;
   }
 
   private get maxStarting(): number {
@@ -770,6 +1000,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       createdAt: nowIso(),
       releasedAt: null,
     };
+    delete run.queue;
     run.lease = lease;
     run.state = "starting";
     run.reason = null;
@@ -784,7 +1015,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   // ---- runs on other nodes (primary side) ----
 
-  /** Non-terminal runs this node placed on workers. */
+  /** Remote Runs with active predicted reservations still awaiting synchronization. */
   private mirrors(): Run[] {
     return remoteRuns.mirrors(this.context);
   }
@@ -818,6 +1049,21 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
    */
   applyRemote(id: string, remote: Run, events: RunEvent[]): Run {
     return remoteRuns.applyRemote(this.context, id, remote, events);
+  }
+
+  /** Close the existing mirror after final log and metric bytes have been drained. */
+  completeRemoteSync(id: string): void {
+    const run = this.mustGet(id);
+    const sync = this.store.getSync(id);
+    if (!run.remote || !sync || sync.done || !isTerminal(run.state) || run.cleanup !== "done")
+      return;
+    this.store.tx(() => {
+      this.store.putSync({ ...sync, done: true });
+      this.changed(
+        run,
+        this.store.addEvent(id, "records", `logs and metrics synced from ${run.node}`),
+      );
+    });
   }
 
   // ---- runs from a primary (worker side) ----
@@ -1133,7 +1379,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     const run = this.mustGet(id);
     if (!isTerminal(run.state) || run.cleanup !== "done") return;
     const summary = trajectory ? trajectorySummary(trajectory) : null;
-    const tokens = trajectory ? trajectoryTokens(trajectory) : null;
+    const tokens = trajectory && !run.spec.warm ? trajectoryTokens(trajectory) : null;
     if (
       JSON.stringify(run.trajectory) === JSON.stringify(summary) &&
       JSON.stringify(run.tokens) === JSON.stringify(tokens)
@@ -1273,7 +1519,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   }
 
   private changed(run: Run, event?: RunEvent): void {
-    const change = { run: structuredClone(run), event };
+    const change = { run: structuredClone(run.remote ? (this.get(run.id) ?? run) : run), event };
     this.store.afterCommit(() => this.emit("change", change));
   }
 }

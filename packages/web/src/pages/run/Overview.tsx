@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Sparkline } from "../../components/Chart.tsx";
 import {
   IconAlert,
@@ -12,8 +12,9 @@ import {
   IconLoader,
   IconX,
 } from "../../components/icons.tsx";
+import { type MetricSnapshot, MetricsFeedback } from "../../components/MetricControls.tsx";
 import { CopyButton, Link, StateIcon, stateColor, toast } from "../../components/ui.tsx";
-import { api, type Metrics, type Run, type RunEvent } from "../../lib/api.ts";
+import { api, type Run, type RunEvent } from "../../lib/api.ts";
 import {
   bytes,
   dateTime,
@@ -28,7 +29,8 @@ import {
 } from "../../lib/format.ts";
 import { toLines } from "../../lib/log.ts";
 import { upsertRun } from "../../lib/runs-store.ts";
-import { useAsync } from "../../lib/use.ts";
+import { type Async, useAsync } from "../../lib/use.ts";
+import { eventMessage } from "./event-message.ts";
 
 export function Overview({
   run,
@@ -37,18 +39,23 @@ export function Overview({
   onTab,
 }: {
   run: Run;
-  metrics: Metrics | undefined;
+  metrics: Async<MetricSnapshot>;
   now: number;
   onTab: (t: string) => void;
 }) {
   const active = isActive(run.state);
-  const events = useAsync(() => api.events(run.id), [run.id, run.state, run.cleanup], {
-    poll: active,
-    pollMs: 4000,
-  });
+  const events = useAsync(
+    () => api.events(run.id),
+    [run.id, run.state, run.cleanup, run.recordSync],
+    {
+      poll: active || run.cleanup === "pending" || run.recordSync === "pending",
+      pollMs: 4000,
+    },
+  );
   return (
     <div className="page-pad">
       <Outcome run={run} />
+      <RemoteCleanup run={run} />
       <Checkpoint run={run} />
       <div className="grid-2" style={{ marginTop: 14 }}>
         <div className="col" style={{ gap: 14 }}>
@@ -120,8 +127,53 @@ function Checkpoint({ run }: { run: Run }) {
   );
 }
 
+function RemoteCleanup({ run }: { run: Run }) {
+  if (!run.remote || isActive(run.state) || run.cleanup === "done") return null;
+  return (
+    <section
+      className="callout remote-recovery"
+      aria-label="Remote cleanup"
+      style={{ marginTop: 12 }}
+    >
+      <IconAlert size={16} />
+      <div className="grow">
+        <strong>Remote cleanup is unconfirmed</strong>
+        <p>
+          This run may still be using resources on {run.node}.
+          {run.lease?.state === "active" ? " Its resource reservation remains active." : ""}
+        </p>
+        <p>
+          Reconnect the original worker to refresh this status. You can also inspect or cancel the
+          run directly on that worker.
+        </p>
+        {run.stopRequested === "cancel" && (
+          <p role="status">Cancellation requested; waiting for worker confirmation.</p>
+        )}
+        <div className="row remote-recovery-actions">
+          <Link className="btn sm" href={`/resources?node=${encodeURIComponent(run.node)}`}>
+            View worker resources
+          </Link>
+          <span className="row">
+            Inspect on worker <CopyButton text={`orbit show ${run.id}`} />
+          </span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Outcome({ run }: { run: Run }) {
   const s = run.state;
+  if (isActive(s) && run.stopRequested === "cancel")
+    return (
+      <div className="callout" role="status">
+        <IconLoader size={16} className="spin" />
+        <div className="grow">
+          <b>Cancellation requested.</b> Waiting for {run.remote ? run.node : "execution"} to stop.
+          Resources are released after cleanup is confirmed.
+        </div>
+      </div>
+    );
   if (s === "succeeded")
     return (
       <div className="callout" style={{ "--c": stateColor(s) } as React.CSSProperties}>
@@ -170,7 +222,13 @@ function Outcome({ run }: { run: Run }) {
           <> — exit code {run.exitCode}</>
         ) : null}
         <div className="muted" style={{ marginTop: 2 }}>
-          Logs, metrics and outputs collected before cleanup are kept.{" "}
+          {s === "lost"
+            ? "Available evidence is kept, but logs and outputs may be incomplete."
+            : "Logs, metrics and outputs collected before cleanup are kept."}{" "}
+          {s === "lost" &&
+            run.remote &&
+            run.cleanup === "done" &&
+            "Cleanup is marked complete; the lost outcome is retained. "}
           <Link href="?tab=logs&err=1">Jump to the first error →</Link>
         </div>
       </div>
@@ -231,7 +289,7 @@ function Lifecycle({ run, events, now }: { run: Run; events: RunEvent[]; now: nu
                   <span className="ic">{icon}</span>
                   <span>
                     <b style={{ fontWeight: 500 }}>{e.kind}</b>{" "}
-                    <span className="muted">{e.message}</span>
+                    <span className="muted">{eventMessage(e)}</span>
                   </span>
                   <span className="faint mono num" title={dateTime(e.at)}>
                     +{duration(Date.parse(e.at) - created)}
@@ -260,7 +318,23 @@ function Lifecycle({ run, events, now }: { run: Run; events: RunEvent[]; now: nu
             bad={run.cleanup === "failed"}
             label="lease released"
           />
-          <Check ok={!isActive(run.state) && run.cleanup !== "pending"} label="logs collected" />
+          <Check
+            ok={
+              run.state !== "lost" &&
+              !isActive(run.state) &&
+              run.cleanup !== "pending" &&
+              (!run.remote || run.recordSync === "complete")
+            }
+            label={
+              run.state === "lost"
+                ? "logs may be incomplete"
+                : run.recordSync === "pending"
+                  ? "logs syncing"
+                  : run.remote && run.recordSync !== "complete"
+                    ? "logs available"
+                    : "logs collected"
+            }
+          />
         </div>
       </div>
     </section>
@@ -309,8 +383,11 @@ function Spec({ run }: { run: Run }) {
           <dd className="mono">{s.snapshot && s.project ? workdir : "image default"}</dd>
           <dt>Resources</dt>
           <dd>
-            {s.resources.gpus} GPU{s.resources.gpuMemGB ? ` (≥${s.resources.gpuMemGB} GB)` : ""} ·{" "}
-            {s.resources.cpus} CPU · {s.resources.memGB} GB RAM
+            {s.resources.gpus} GPU{s.resources.gpuMemGB ? ` (≥${s.resources.gpuMemGB} GB)` : ""}
+            {s.resources.gpuReservationGB
+              ? ` · ${s.resources.gpuReservationGB} GiB shared reservation/card`
+              : ""}{" "}
+            · {s.resources.cpus} CPU · {s.resources.memGB} GB RAM
             {run.lease?.gpuIds.length ? (
               <div className="mono faint" style={{ fontSize: 11 }}>
                 {run.lease.gpuIds.join(", ")}
@@ -323,7 +400,10 @@ function Spec({ run }: { run: Run }) {
               <dd>
                 {run.usage.peakMemGB} GB RAM peak · CPU {run.usage.peakCpus} peak /{" "}
                 {run.usage.meanCpus} mean
-                {run.usage.peakGpuMemGB !== null && ` · ${run.usage.peakGpuMemGB} GB GPU peak`}
+                {run.usage.peakGpuMemGB !== null &&
+                  ` · ${run.usage.peakGpuMemGB} GiB GPU total peak`}
+                {run.usage.peakGpuMemPerCardGB != null &&
+                  ` · ${run.usage.peakGpuMemPerCardGB} GiB busiest card`}
                 {run.usage.oomKilled ? (
                   <span className="chip bad"> out of memory</span>
                 ) : run.usage.oomKills ? (
@@ -450,19 +530,40 @@ function Code({ run }: { run: Run }) {
 function Note({ run }: { run: Run }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(run.note);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [savedOlderDraft, setSavedOlderDraft] = useState(false);
+  const pending = useRef(false);
+  const revision = useRef(0);
   useEffect(() => {
     if (!editing) setText(run.note);
   }, [run.note, editing]);
   const save = async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setSaving(true);
+    setError(null);
+    setSavedOlderDraft(false);
+    const submittedRevision = revision.current;
     try {
-      upsertRun(await api.note(run.id, text));
-      setEditing(false);
+      upsertRun(await api.note(run.id, text), run);
+      if (revision.current === submittedRevision) setEditing(false);
+      else setSavedOlderDraft(true);
     } catch (e) {
-      toast(`Could not save the note: ${(e as Error).message}`);
+      setError(`Could not save the note: ${(e as Error).message}`);
+    } finally {
+      pending.current = false;
+      setSaving(false);
     }
   };
+  const cancel = () => {
+    if (pending.current) return;
+    setEditing(false);
+    setError(null);
+    setSavedOlderDraft(false);
+  };
   return (
-    <section className="card">
+    <section className="card" aria-label="Run notes">
       <div className="card-h">
         Notes <span className="sub">conclusions, hypotheses, what to try next</span>
         <div className="spacer" />
@@ -477,21 +578,47 @@ function Note({ run }: { run: Run }) {
           <div className="col">
             <textarea
               className="input"
+              aria-label="Run note"
               rows={6}
               value={text}
+              maxLength={100_000}
               // biome-ignore lint/a11y/noAutofocus: user just clicked Edit
               autoFocus
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                revision.current++;
+                setText(e.target.value);
+                setError(null);
+                setSavedOlderDraft(false);
+              }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void save();
-                if (e.key === "Escape") setEditing(false);
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  void save();
+                }
+                if (e.key === "Escape") cancel();
               }}
             />
-            <div className="row">
-              <button type="button" className="btn primary sm" onClick={() => void save()}>
-                Save
+            {error && (
+              <div className="callout" role="alert">
+                {error}
+              </div>
+            )}
+            {savedOlderDraft && (
+              <div className="muted" role="status">
+                Saved the submitted note. Your newer edits are not saved yet.
+              </div>
+            )}
+            <div className="row" style={{ flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn primary sm"
+                disabled={saving}
+                aria-busy={saving}
+                onClick={() => void save()}
+              >
+                {saving ? "Saving…" : "Save"}
               </button>
-              <button type="button" className="btn ghost sm" onClick={() => setEditing(false)}>
+              <button type="button" className="btn ghost sm" disabled={saving} onClick={cancel}>
                 Cancel
               </button>
               <span className="faint" style={{ fontSize: 12 }}>
@@ -501,7 +628,7 @@ function Note({ run }: { run: Run }) {
             </div>
           </div>
         ) : run.note ? (
-          <div style={{ whiteSpace: "pre-wrap" }}>{run.note}</div>
+          <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.note}</div>
         ) : (
           <div className="faint">
             No notes yet. Agents can record findings with{" "}
@@ -514,47 +641,65 @@ function Note({ run }: { run: Run }) {
 }
 
 function MetricsSummary({
-  metrics,
+  metrics: read,
   onTab,
 }: {
-  metrics: Metrics | undefined;
+  metrics: Async<MetricSnapshot>;
   onTab: (t: string) => void;
 }) {
-  if (!metrics?.series.length)
-    return (
-      <section className="card">
-        <div className="card-h">Metrics</div>
-        <div className="card-b faint">
-          <IconInfo size={13} style={{ verticalAlign: -2 }} /> No metrics. Append JSON lines like{" "}
-          <span className="mono">{'{"step": 10, "loss": 0.3}'}</span> to{" "}
-          <span className="mono">$ORBIT_METRICS</span>.
-        </div>
-      </section>
-    );
-  const series = metrics.series.slice(0, 10);
+  const metrics = read.data?.metrics;
+  const series = metrics?.series.slice(0, 10) ?? [];
   return (
-    <section className="card">
+    <section className="card" aria-label="Run metrics summary">
       <div className="card-h">
-        Metrics <span className="sub">last value</span>
+        Metrics {series.length > 0 && <span className="sub">last value</span>}
         <div className="spacer" />
-        <button type="button" className="btn ghost sm" onClick={() => onTab("metrics")}>
-          Charts →
-        </button>
+        {series.length > 0 && (
+          <button type="button" className="btn ghost sm" onClick={() => onTab("metrics")}>
+            Charts →
+          </button>
+        )}
       </div>
-      <table className="table compact">
-        <tbody>
-          {series.map((s) => (
-            <tr key={s.key} className="click" onClick={() => onTab("metrics")}>
-              <td className="mono">{s.key}</td>
-              <td className="r num mono">{num(metrics.summary[s.key])}</td>
-              <td style={{ width: 130 }}>
-                <Sparkline points={s.points} />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {metrics.series.length > 10 && (
+      <div className="card-b">
+        <MetricsFeedback read={read} />
+        {metrics && !series.length && (
+          <p className="faint">
+            <IconInfo size={13} style={{ verticalAlign: -2 }} />{" "}
+            {read.error
+              ? "No metrics in the last successful read."
+              : metrics.invalidLines || metrics.omittedValues
+                ? "No usable metric values in this read."
+                : metrics.pendingLine
+                  ? "Waiting for a complete metrics line."
+                  : "No metrics."}{" "}
+            Append JSON lines like <span className="mono">{'{"step": 10, "loss": 0.3}'}</span> to{" "}
+            <span className="mono">$ORBIT_METRICS</span>.
+          </p>
+        )}
+      </div>
+      {metrics && series.length > 0 && (
+        <section
+          style={{ overflow: "auto" }}
+          aria-label="Metric values"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll wide tables inside this region.
+          tabIndex={0}
+        >
+          <table className="table compact">
+            <tbody>
+              {series.map((s) => (
+                <tr key={s.key} className="click" onClick={() => onTab("metrics")}>
+                  <td className="mono">{s.key}</td>
+                  <td className="r num mono">{num(metrics.summary[s.key])}</td>
+                  <td style={{ width: 130 }}>
+                    <Sparkline points={s.points} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      {metrics && metrics.series.length > 10 && (
         <div className="card-b faint">+{metrics.series.length - 10} more keys</div>
       )}
     </section>
@@ -563,10 +708,14 @@ function MetricsSummary({
 
 function LogPeek({ run, onTab }: { run: Run; onTab: (t: string) => void }) {
   const active = isActive(run.state);
-  const tail = useAsync(() => api.logs(run.id, -16 * 1024, 16 * 1024), [run.id, run.state], {
-    poll: active,
-    pollMs: 2000,
-  });
+  const tail = useAsync(
+    () => api.logs(run.id, -16 * 1024, 16 * 1024),
+    [run.id, run.state, run.cleanup, run.recordSync],
+    {
+      poll: active || run.cleanup === "pending" || run.recordSync === "pending",
+      pollMs: 2000,
+    },
+  );
   const lines = toLines(tail.data?.text ?? "").slice(-25);
   return (
     <section className="card">

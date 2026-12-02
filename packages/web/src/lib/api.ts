@@ -28,7 +28,9 @@ import type {
   BenchRescoreResult,
   BenchSplitRequest,
   BenchSplitResult,
+  BenchSubmissionLookup,
   BenchTaskList,
+  BenchUsage,
   CalibrationRequestInput,
   DoctorReport,
   EnvironmentByKind,
@@ -54,12 +56,25 @@ import type {
   RunCursor,
   RunDeletion,
   RunEvent,
+  RunFilter,
   RunList,
   RunSessions,
+  RunSubmissionInput,
+  RunSubmissionLookup,
+  TaskFileInput,
   TrajectoryExportInput,
   TrajectoryExportResult,
   TransferMatrix,
   TransferQuery,
+  WarmBundleExportHistory,
+  WarmBundleExportHistoryInput,
+  WarmBundleExportInput,
+  WarmBundleExportResult,
+  WarmBundleRecoveryInput,
+  WarmBundleRecoveryResult,
+  WarmLog,
+  WarmLogInput,
+  WarmStepInput,
 } from "@zjunlp/orbit/contracts";
 
 export type {
@@ -129,7 +144,7 @@ export class HttpError extends Error {
 /** Set when any request returns 401; the shell then shows the login hint. */
 export const authState = { unauthorized: false, listeners: new Set<() => void>() };
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(API + path, {
     ...init,
     headers: { "content-type": "application/json", ...init?.headers },
@@ -150,8 +165,12 @@ const enc = encodeURIComponent;
 export const api = {
   health: () => req<{ ok: boolean }>("/health"),
   runs: (limit = 1000) => api.runsPage(limit).then((r) => r.runs),
-  runsPage: (limit = 1000, before?: RunCursor) =>
-    req<RunList>(`/runs?limit=${limit}${before ? `&before=${enc(JSON.stringify(before))}` : ""}`),
+  runsPage: (limit = 1000, before?: RunCursor, filter: Pick<RunFilter, "warm"> = {}) =>
+    req<RunList>(
+      `/runs?limit=${limit}${before ? `&before=${enc(JSON.stringify(before))}` : ""}${filter.warm === undefined ? "" : `&warm=${filter.warm}`}`,
+    ),
+  warmRuns: (limit = 100, before?: RunCursor): Promise<RunList> =>
+    api.runsPage(limit, before, { warm: true }),
   allRuns: async (): Promise<Run[]> => {
     const runs: Run[] = [];
     let before: RunCursor | undefined;
@@ -163,6 +182,48 @@ export const api = {
     return runs;
   },
   run: (id: string, signal?: AbortSignal) => req<Run>(`/runs/${enc(id)}`, { signal }),
+  submit: (input: RunSubmissionInput, folder = "") =>
+    req<Run>(`/runs${folder ? `?folder=${enc(folder)}` : ""}`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  runSubmission: (requestId: string, signal?: AbortSignal) =>
+    req<RunSubmissionLookup>(`/runs/submissions/${enc(requestId)}`, { signal, cache: "no-store" }),
+  warm: (id: string, signal?: AbortSignal) => req<Run>(`/runs/${enc(id)}/warm`, { signal }),
+  warmLog: (id: string, requestId: string, query: WarmLogInput = {}, signal?: AbortSignal) => {
+    const search = new URLSearchParams();
+    if (query.offset !== undefined) search.set("offset", String(query.offset));
+    if (query.limit !== undefined) search.set("limit", String(query.limit));
+    return req<WarmLog>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/log?${search}`, {
+      signal,
+      cache: "no-store",
+    });
+  },
+  warmStep: (id: string, input: WarmStepInput) =>
+    req<Run>(`/runs/${enc(id)}/warm/steps`, { method: "POST", body: JSON.stringify(input) }),
+  exportWarmBundle: (id: string, requestId: string, input: WarmBundleExportInput) =>
+    req<WarmBundleExportResult>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/export-bundle`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  warmBundleExports: (
+    id: string,
+    query: WarmBundleExportHistoryInput = {},
+    signal?: AbortSignal,
+  ) => {
+    const params = new URLSearchParams();
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    if (query.before !== undefined) params.set("before", String(query.before));
+    return req<WarmBundleExportHistory>(`/runs/${enc(id)}/warm/exports?${params}`, { signal });
+  },
+  recoverWarmBundle: (id: string, requestId: string, input: WarmBundleRecoveryInput) =>
+    req<WarmBundleRecoveryResult>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/recover-bundle`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  closeWarm: (id: string) => req<Run>(`/runs/${enc(id)}/warm/close`, { method: "POST" }),
+  cancelWarmStep: (id: string, requestId: string) =>
+    req<Run>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/cancel`, { method: "POST" }),
   resume: (id: string) =>
     req<Run>(`/runs/${enc(id)}/resume`, { method: "POST", body: JSON.stringify({}) }),
   cancel: (id: string) => req<Run>(`/runs/${enc(id)}/cancel`, { method: "POST" }),
@@ -172,11 +233,14 @@ export const api = {
     req<Run>(`/runs/${enc(id)}/note`, { method: "PUT", body: JSON.stringify({ note }) }),
   events: (id: string) =>
     req<{ events: RunEvent[] }>(`/runs/${enc(id)}/events`).then((r) => r.events),
-  logs: (id: string, offset: number, limit = 1024 * 1024) =>
-    req<LogChunk>(`/runs/${enc(id)}/logs?offset=${offset}&limit=${limit}`),
-  metrics: (id: string) => req<Metrics>(`/runs/${enc(id)}/metrics`),
-  artifacts: (id: string, signal?: AbortSignal) =>
-    req<Artifacts>(`/runs/${enc(id)}/artifacts`, { signal }),
+  logs: (id: string, offset: number, limit = 1024 * 1024, revision?: string) =>
+    req<LogChunk>(
+      `/runs/${enc(id)}/logs?offset=${offset}&limit=${limit}${revision ? `&revision=${enc(revision)}` : ""}`,
+    ),
+  metrics: (id: string, signal?: AbortSignal) =>
+    req<Metrics>(`/runs/${enc(id)}/metrics`, { signal }),
+  artifacts: (id: string, signal?: AbortSignal, path?: string) =>
+    req<Artifacts>(`/runs/${enc(id)}/artifacts${path ? `?path=${enc(path)}` : ""}`, { signal }),
   diff: (id: string) => req<{ patch: string; truncated: boolean }>(`/runs/${enc(id)}/diff`),
   environment: <K extends EnvironmentKind>(
     id: string,
@@ -203,8 +267,8 @@ export const api = {
     }),
   session: (id: string, signal?: AbortSignal) =>
     req<RunSessions>(`/runs/${enc(id)}/session`, { signal }),
-  ledger: () => req<Ledger>("/ledger"),
-  doctor: () => req<DoctorReport>("/doctor"),
+  ledger: (signal?: AbortSignal) => req<Ledger>("/ledger", { signal }),
+  doctor: (signal?: AbortSignal) => req<DoctorReport>("/doctor", { signal }),
   authProfiles: () => req<{ profiles: AuthProfile[] }>("/auth").then((r) => r.profiles),
   agents: () => req<AgentList>("/agents").then((r) => r.agents),
   authRemove: (name: string) => req<{ ok: boolean }>(`/auth/${enc(name)}`, { method: "DELETE" }),
@@ -233,11 +297,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  benchTaskFile: (id: string, signal?: AbortSignal) =>
+    req<TaskFileInput>(`/bench/jobs/${enc(id)}/tasks-file`, { signal, cache: "no-store" }),
   benchSubmit: (spec: BenchJobSubmissionInput, folder = "") =>
     req<BenchJob>(`/bench/jobs${folder ? `?folder=${enc(folder)}` : ""}`, {
       method: "POST",
       body: JSON.stringify(spec),
     }),
+  benchSubmission: (requestId: string, signal?: AbortSignal) =>
+    req<BenchSubmissionLookup>(`/bench/submissions/${enc(requestId)}`, { signal }),
   benchJobs: () => req<BenchJobList>("/bench/jobs").then((r) => r.jobs),
   agentCatalog: () => req<AgentCatalog>("/agents/catalog"),
   benchCompatibility: (benchmark?: string, signal?: AbortSignal) =>
@@ -269,6 +337,8 @@ export const api = {
     req<BenchJob>("/bench/calibrations", { method: "POST", body: JSON.stringify(body) }),
   benchJob: (id: string, signal?: AbortSignal) =>
     req<BenchJobDetail>(`/bench/jobs/${enc(id)}`, { signal }),
+  benchUsage: (ids: string[], signal?: AbortSignal) =>
+    req<BenchUsage>(`/bench/usage?jobs=${ids.map(enc).join(",")}`, { signal }),
   benchReports: (id: string) =>
     req<{ reports: BenchReport[] }>(`/bench/jobs/${enc(id)}/reports`).then((r) => r.reports),
   benchTransfer: (query: TransferQuery = {}, signal?: AbortSignal) => {

@@ -10,7 +10,7 @@ import {
   type RunSpec,
   roleRequests,
 } from "../contracts/index.ts";
-import { infeasible } from "../resources/allocate.ts";
+import { hostProtection, infeasible } from "../resources/allocate.ts";
 
 /** A worker node as last reported by its heartbeat. */
 export interface RemoteNode {
@@ -48,7 +48,13 @@ export function remoteBlocker(spec: RunSpec, node: RemoteNode): string | null {
   if (spec.resources.node && spec.resources.node !== node.name)
     return `pinned to ${spec.resources.node}`;
   if (!node.resources) return "not reachable yet";
+  if (
+    roleRequests(spec).some((role) => role.gpuReservationGB) &&
+    node.resources.gpuSharingVersion !== 1
+  )
+    return "shared GPU reservations require an updated worker";
   if (spec.backend === "process") return "process runs stay on the submitting node";
+  if (spec.warm) return "warm environments stay on the submitting node";
   if (spec.checkpoint) return "checkpoint runs stay on the submitting node";
   if (spec.services.length) return "runs with services stay on the submitting node";
   const host = spec.mounts.find((m) => m.source);
@@ -65,6 +71,22 @@ export function remoteBlocker(spec: RunSpec, node: RemoteNode): string | null {
     if (!p.cli) return `${p.harness} CLI not installed there`;
   }
   return infeasible(leaseRequest(spec), node.resources, roleRequests(spec));
+}
+
+/** Temporary worker startup limits, including dispatches not in its last lease report. */
+export function remoteStartBlocker(node: RemoteNode, mirrors: Run[]): string | null {
+  if (!node.online) return "offline";
+  const resources = node.resources;
+  if (!resources) return "not reachable yet";
+  const reported = new Set(node.leases.map((lease) => lease.runId));
+  const pending = mirrors.filter(
+    (run) =>
+      run.node === node.name &&
+      run.state === "starting" &&
+      run.lease?.state === "active" &&
+      !reported.has(run.id),
+  ).length;
+  return hostProtection(resources, (resources.admission?.starting ?? 0) + pending);
 }
 
 /**

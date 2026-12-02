@@ -90,6 +90,9 @@ function fixture() {
 
 it("captures immutable output and native session, clears credentials and resets phase markers on restore", async () => {
   const { ctx, run } = fixture();
+  run.spec.auth = "fixture";
+  run.spec.agentBundle = "/original-method-bundle";
+  run.spec.agentBundleDigest = "a".repeat(64);
   await capture(ctx, run.id, "container");
   expect(run.checkpoint).toMatchObject({
     state: "ready",
@@ -115,6 +118,8 @@ it("captures immutable output and native session, clears credentials and resets 
   expect(next.spec.command.slice(0, 3)).toEqual(["codex", "exec", "resume"]);
   expect(next.spec.tags).toEqual({ resumedFrom: run.id });
   expect(next.spec.group).toBeUndefined();
+  expect(next.spec.agentBundle).toBeUndefined();
+  expect(next.spec.agentBundleDigest).toBeUndefined();
 });
 
 it("rejects oversized layers before copying or committing and leaves an explicit failure", async () => {

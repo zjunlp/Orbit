@@ -6,15 +6,16 @@ import {
   BenchJob,
   type BenchReport,
   BenchReport as BenchReportSchema,
+  CurriculumEvidence,
+  CurriculumPlan,
   type FolderStat,
   GateRecord,
   type GateRecordSummary,
   Lease,
   type MethodSummary,
   Run,
-  type RunCursor,
   RunEvent,
-  type RunState,
+  type RunFilter,
   Trial,
 } from "../contracts/index.ts";
 import { aggregate, resolveMetrics, taskMeans } from "../contracts/metrics.ts";
@@ -121,6 +122,29 @@ const MIGRATIONS = [
      doc TEXT NOT NULL
    );
    CREATE INDEX bench_gates_child ON bench_gates(child, created_at, id);`,
+  `CREATE TABLE bench_curricula (
+     id TEXT PRIMARY KEY,
+     created_at TEXT NOT NULL,
+     doc TEXT NOT NULL
+   );
+   CREATE TABLE bench_curriculum_evidence (
+     id TEXT PRIMARY KEY,
+     curriculum TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     doc TEXT NOT NULL
+   );
+   CREATE INDEX bench_curriculum_evidence_plan
+     ON bench_curriculum_evidence(curriculum, created_at, id);`,
+  // Warm Run trajectories contain only the latest main session, not all command usage.
+  `UPDATE runs SET doc = json_set(doc, '$.tokens', NULL)
+   WHERE json_type(doc, '$.spec.warm') = 'object'
+     AND json_type(doc, '$.tokens') = 'object';`,
+  `CREATE UNIQUE INDEX bench_jobs_submission
+   ON bench_jobs(json_extract(doc, '$.submission.requestId'))
+   WHERE json_extract(doc, '$.submission.requestId') IS NOT NULL;`,
+  `CREATE UNIQUE INDEX runs_submission
+   ON runs(json_extract(doc, '$.submission.requestId'))
+   WHERE json_extract(doc, '$.submission.requestId') IS NOT NULL;`,
 ];
 
 /** Mirroring progress of a run placed on another node (primary only). */
@@ -137,14 +161,7 @@ export interface RemoteSync {
   done: boolean;
 }
 
-export interface RunFilter {
-  before?: RunCursor;
-  states?: RunState[];
-  group?: string;
-  /** This folder and its subfolders. */
-  folder?: string;
-  limit?: number;
-}
+export type { RunFilter } from "../contracts/index.ts";
 
 const FOLDER = "COALESCE(json_extract(doc, '$.folder'), '')";
 /** `folder` or inside it, as SQL on `FOLDER` with two parameters. */
@@ -268,19 +285,25 @@ export class Store {
   // runs
 
   putRun(run: Run): void {
+    const { recordSync: _recordSync, ...stored } = run;
     this.db
       .prepare(
         `INSERT INTO runs (id, state, grp, created_at, doc) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET state = excluded.state, grp = excluded.grp, doc = excluded.doc`,
       )
-      .run(run.id, run.state, run.spec.group ?? null, run.createdAt, JSON.stringify(run));
+      .run(run.id, run.state, run.spec.group ?? null, run.createdAt, JSON.stringify(stored));
   }
 
   getRun(id: string): Run | null {
-    const row = this.db.prepare("SELECT doc FROM runs WHERE id = ?").get(id) as
-      | { doc: string }
-      | undefined;
-    return row ? Run.parse(JSON.parse(row.doc)) : null;
+    const row = this.db.prepare(`${RUN_VIEW} WHERE id = ?`).get(id) as RunRow | undefined;
+    return row ? runOf(row) : null;
+  }
+
+  runBySubmission(requestId: string): Run | null {
+    const row = this.db
+      .prepare(`${RUN_VIEW} WHERE json_extract(doc, '$.submission.requestId') = ?`)
+      .get(requestId) as RunRow | undefined;
+    return row ? runOf(row) : null;
   }
 
   listRuns(filter: RunFilter = {}): Run[] {
@@ -298,14 +321,18 @@ export class Store {
       where.push(IN_FOLDER);
       args.push(filter.folder, filter.folder, filter.folder);
     }
+    if (filter.warm !== undefined) {
+      where.push("COALESCE(json_type(doc, '$.spec.warm') = 'object', 0) = ?");
+      args.push(filter.warm ? 1 : 0);
+    }
     if (filter.before) {
       where.push("(created_at < ? OR (created_at = ? AND id < ?))");
       args.push(filter.before.createdAt, filter.before.createdAt, filter.before.id);
     }
-    const sql = `SELECT doc FROM runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    const sql = `${RUN_VIEW} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
                  ORDER BY created_at DESC, id DESC LIMIT ${Math.max(1, filter.limit ?? 500)}`;
-    const rows = this.db.prepare(sql).all(...args) as { doc: string }[];
-    return rows.map((r) => Run.parse(JSON.parse(r.doc)));
+    const rows = this.db.prepare(sql).all(...args) as unknown as RunRow[];
+    return rows.map(runOf);
   }
 
   /** Cleaned-up local runs whose directory size has not been measured. */
@@ -425,6 +452,39 @@ export class Store {
     );
   }
 
+  eventsPage(runId: string, filter: { kind?: string; before?: number; limit: number }): RunEvent[] {
+    const where = ["run_id = ?"];
+    const values: (string | number)[] = [runId];
+    if (filter.kind !== undefined) {
+      where.push("kind = ?");
+      values.push(filter.kind);
+    }
+    if (filter.before !== undefined) {
+      where.push("seq < ?");
+      values.push(filter.before);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT seq, run_id, at, kind, message FROM events WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`,
+      )
+      .all(...values, filter.limit) as {
+      seq: number;
+      run_id: string;
+      at: string;
+      kind: string;
+      message: string;
+    }[];
+    return rows.map((row) =>
+      RunEvent.parse({
+        seq: row.seq,
+        runId: row.run_id,
+        at: row.at,
+        kind: row.kind,
+        message: row.message,
+      }),
+    );
+  }
+
   // remote runs
 
   putSync(s: RemoteSync): void {
@@ -487,11 +547,44 @@ export class Store {
     return row ? BenchJob.parse(JSON.parse(row.doc)) : null;
   }
 
+  jobBySubmission(requestId: string): BenchJob | null {
+    const row = this.db
+      .prepare("SELECT doc FROM bench_jobs WHERE json_extract(doc, '$.submission.requestId') = ?")
+      .get(requestId) as { doc: string } | undefined;
+    return row ? BenchJob.parse(JSON.parse(row.doc)) : null;
+  }
+
   listJobs(limit = 200): BenchJob[] {
     const rows = this.db
       .prepare("SELECT doc FROM bench_jobs ORDER BY created_at DESC, id DESC LIMIT ?")
       .all(limit) as { doc: string }[];
     return rows.map((r) => BenchJob.parse(JSON.parse(r.doc)));
+  }
+
+  curriculumOptionJobs(): BenchJob[] {
+    const rows = this.db
+      .prepare(
+        `SELECT doc FROM bench_jobs
+         WHERE state = 'done' AND json_type(doc, '$.taskFile.frozen') = 'object'
+         ORDER BY created_at DESC, id DESC`,
+      )
+      .all() as { doc: string }[];
+    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
+  }
+
+  latestScenarioCalibrationJob(name: string, digest: string): BenchJob | null {
+    const row = this.db
+      .prepare(
+        `SELECT doc FROM bench_jobs
+         WHERE json_extract(doc, '$.spec.benchmark') = ?
+           AND json_extract(doc, '$.benchmarkSnapshot.adapter') = 'scenario'
+           AND json_extract(doc, '$.benchmarkSnapshot.config.digest') = ?
+           AND json_extract(doc, '$.spec.options.scenarioControl') = 'v1'
+           AND json_type(doc, '$.spec.calibration') = 'object'
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+      )
+      .get(name, digest) as { doc: string } | undefined;
+    return row ? BenchJob.parse(JSON.parse(row.doc)) : null;
   }
 
   jobSummaries(jobs: BenchJob[]): Map<string, MethodSummary[]> {
@@ -633,6 +726,46 @@ export class Store {
     return rows.map((row) => JSON.parse(row.doc) as GateRecordSummary);
   }
 
+  addCurriculum(plan: CurriculumPlan): void {
+    const value = CurriculumPlan.parse(plan);
+    this.db
+      .prepare("INSERT INTO bench_curricula (id, created_at, doc) VALUES (?, ?, ?)")
+      .run(value.id, value.createdAt, JSON.stringify(value));
+  }
+
+  getCurriculum(id: string): CurriculumPlan | null {
+    const row = this.db.prepare("SELECT doc FROM bench_curricula WHERE id = ?").get(id) as
+      | { doc: string }
+      | undefined;
+    return row ? CurriculumPlan.parse(JSON.parse(row.doc)) : null;
+  }
+
+  listCurricula(): CurriculumPlan[] {
+    const rows = this.db
+      .prepare("SELECT doc FROM bench_curricula ORDER BY created_at DESC, id DESC")
+      .all() as { doc: string }[];
+    return rows.map((row) => CurriculumPlan.parse(JSON.parse(row.doc)));
+  }
+
+  addCurriculumEvidence(record: CurriculumEvidence): void {
+    const value = CurriculumEvidence.parse(record);
+    if (!this.getCurriculum(value.curriculum)) throw new Error("curriculum not found");
+    this.db
+      .prepare(
+        "INSERT INTO bench_curriculum_evidence (id, curriculum, created_at, doc) VALUES (?, ?, ?, ?)",
+      )
+      .run(value.id, value.curriculum, value.createdAt, JSON.stringify(value));
+  }
+
+  curriculumEvidence(id: string): CurriculumEvidence[] {
+    const rows = this.db
+      .prepare(
+        "SELECT doc FROM bench_curriculum_evidence WHERE curriculum = ? ORDER BY created_at, id",
+      )
+      .all(id) as { doc: string }[];
+    return rows.map((row) => CurriculumEvidence.parse(JSON.parse(row.doc)));
+  }
+
   /** Atomically replace a finished job's trial records and remove consumed source jobs. */
   consolidateJob(job: BenchJob, trials: Trial[], sources: string[], runs: Run[]): void {
     this.tx(() => {
@@ -771,3 +904,14 @@ const syncOf = (r: SyncRow): RemoteSync => ({
   cancel: r.cancel === 1,
   done: r.done === 1,
 });
+
+const RUN_VIEW = `SELECT doc, remote_sync.done AS sync_done FROM runs
+  LEFT JOIN remote_sync ON remote_sync.run_id = runs.id`;
+type RunRow = { doc: string; sync_done: number | null };
+function runOf(row: RunRow): Run {
+  const run = Run.parse(JSON.parse(row.doc));
+  if (run.remote)
+    run.recordSync = row.sync_done === null ? "unknown" : row.sync_done ? "complete" : "pending";
+  else delete run.recordSync;
+  return run;
+}
