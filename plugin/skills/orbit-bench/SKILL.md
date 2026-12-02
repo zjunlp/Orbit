@@ -197,6 +197,12 @@ Size increases require measured demand (including headroom) to exceed the curren
 a corresponding OOM/timeout. Rounding to preferred sizes alone never raises an adequate budget,
 including fractional CPU requests and short timeouts.
 
+CPU/RAM peaks include services; the request and resources entry describe the main container.
+When attempts include services, aggregate peaks have no per-container attribution or coverage,
+so they do not produce main CPU/RAM increases or reductions. A confirmed main-container OOM
+still raises its request by a step; aggregate process memory kills only prompt role inspection.
+Independent timeout advice remains available.
+
 RAM is only suggested downward when all included attempts succeeded, have positive sampling
 counts and RAM peaks, and span at least two distinct Runs with sufficient headroom. Failed or
 unmeasured attempts keep the request; inspect the CLI/Web notes. Execution success is separate

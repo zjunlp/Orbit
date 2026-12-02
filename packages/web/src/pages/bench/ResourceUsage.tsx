@@ -43,8 +43,9 @@ function UsageDetails({ id, finished }: { id: string; finished: number }) {
       <div className="resource-usage-toolbar">
         <p className="sub">
           Finished Agent solve attempts, including retries. Requests come from the latest finished
-          solve per task. GPU peaks include service containers. Suggestions need review and do not
-          change this evaluation or its resource file.
+          solve per task and describe its main container. CPU, RAM and GPU peaks include service
+          containers. Suggestions need review and do not change this evaluation or its resource
+          file.
         </p>
         <div className="row">
           <CopyButton
@@ -140,13 +141,13 @@ function UsageTask({ row: r }: { row: BenchUsageRow }) {
       </div>
       <dl className="resource-usage-values">
         <div>
-          <dt>RAM peak / request</dt>
+          <dt>RAM total / main request</dt>
           <dd>
             {value(r.peakMemGB)} / {value(q.memGB)} GiB
           </dd>
         </div>
         <div>
-          <dt>CPU peak / request</dt>
+          <dt>CPU total / main request</dt>
           <dd>
             {value(r.peakCpus)} / {value(q.cpus)}
           </dd>

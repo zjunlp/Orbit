@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-service-sizing-advice.md) Keep aggregate service CPU/RAM use separate from main-container sizing advice
+
 - [20261202](20261202-preparation-recovery.md) Recover benchmark preparation reads and keep operations attached to the selected Run
 
 - [20261202](20261202-resource-advice-rounding.md) Keep sufficient resource budgets from being raised solely by size rounding

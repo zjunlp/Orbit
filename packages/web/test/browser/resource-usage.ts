@@ -95,6 +95,21 @@ rows.push(
   ),
 );
 
+const serviceRequest = { gpus: 0, cpus: 0.25, memGB: 0.125, timeoutMin: 10 };
+const serviceRun = Run.parse({
+  ...provenanceRun,
+  id: "service-sizing-run",
+  spec: {
+    image: "synthetic",
+    command: ["true"],
+    resources: { gpus: 0, cpus: 0.25, memGB: 0.125 },
+    timeoutMin: 10,
+    services: [{ name: "worker", image: "synthetic", cpus: 1, memGB: 1 }],
+  },
+  usage: { samples: 3, peakMemGB: 0.25, peakCpus: 0.8, meanCpus: 0.7, peakGpuMemGB: null },
+});
+rows.push(usageRow("service-sizing", serviceRequest, [serviceRun]));
+
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   logLevel: "error",
@@ -235,6 +250,17 @@ try {
   checks.push(
     "Request provenance and adequate small budgets remain visible without rounding-only increases on mobile",
   );
+  await panel.getByRole("searchbox", { name: "Find a task", exact: true }).fill("service-sizing");
+  await panel.getByRole("heading", { name: "service-sizing", exact: true }).waitFor();
+  await panel.getByText("CPU/RAM peaks include services", { exact: false }).waitFor();
+  assert.equal(await panel.getByText("Suggested changes", { exact: true }).count(), 0);
+  await panel.getByText("RAM total / main request", { exact: true }).waitFor();
+  await panel.getByText("CPU total / main request", { exact: true }).waitFor();
+  assert.match((await panel.locator("article").textContent()) ?? "", /0.25 \/ 0.125 GiB/);
+  assert(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await panel.locator("article").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, "service-sizing-mobile.png") });
+  checks.push("Aggregate service use remains visible without false main-container CPU/RAM advice");
   await page.goto(`${base}/bench/empty-usage`);
   await page.locator(".resource-usage > summary").click();
   await page.getByText("No finished Agent solve attempts yet.", { exact: false }).waitFor();

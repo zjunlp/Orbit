@@ -1208,13 +1208,15 @@ export const BenchUsageRow = z.object({
   task: z.string(),
   /** Solve runs with usage samples. */
   runs: z.number().int(),
-  /** Request of the most recently created finished solve Run; Run ID breaks timestamp ties. */
+  /** Main-container request of the most recently created finished solve Run; Run ID breaks ties. */
   requested: ResourceOverride,
+  /** Whole-Run peak, including services; no per-container coverage is implied. */
   peakMemGB: z.number().nullable(),
   peakGpuMemGB: z.number().nullable(),
   peakGpuMemPerCardGB: z.number().nonnegative().nullable().optional(),
   /** Runs with per-card evidence, including unambiguous historical single-card runs. */
   gpuMeasuredRuns: z.number().int().nonnegative().optional(),
+  /** Whole-Run CPU peak, including services. */
   peakCpus: z.number().nullable(),
   meanCpus: z.number().nullable(),
   /** Longest solve run, in minutes. */

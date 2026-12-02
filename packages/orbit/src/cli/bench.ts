@@ -273,11 +273,11 @@ export function formatUsageTable(u: BenchUsage): string {
     [
       "TASK",
       "RUNS",
-      "MEM GB peak/req",
+      "MEM GiB total/main",
       "GPU GiB total/card",
       "GPU GiB reserve/min",
       "GPU RUNS",
-      "CPU peak/req",
+      "CPU total/main",
       "MIN max/limit",
       "TOKENS",
       "SUGGEST",
@@ -302,7 +302,7 @@ export function formatUsageTable(u: BenchUsage): string {
       r.notes.join("; "),
     ]);
   }
-  return `${table(rows)}\nSuggestions are not applied: edit the resources file (bench add --resources) yourself.`;
+  return `${table(rows)}\nPeaks include service containers; requests describe the main container.\nSuggestions are not applied: edit the resources file (bench add --resources) yourself.`;
 }
 
 /** Suggested changes as `tasks` entries of a resources file, with the measurements as evidence. */
@@ -313,8 +313,8 @@ export function suggestFragment(u: BenchUsage): { tasks: Record<string, object> 
     tasks[r.task] = {
       ...r.suggest,
       evidence:
-        `orbit bench usage ${u.jobs.join(" ")}: ${r.runs} run(s), peak memory ${gb(r.peakMemGB)} GB, ` +
-        `peak GPU total ${gb(r.peakGpuMemGB)} GiB, per-card peak ${gb(r.peakGpuMemPerCardGB)} GiB, peak CPU ${gb(r.peakCpus)}, longest ${gb(r.maxMinutes)} min` +
+        `orbit bench usage ${u.jobs.join(" ")}: ${r.runs} run(s), peak total memory ${gb(r.peakMemGB)} GiB, ` +
+        `peak GPU total ${gb(r.peakGpuMemGB)} GiB, per-card peak ${gb(r.peakGpuMemPerCardGB)} GiB, total peak CPU ${gb(r.peakCpus)}, longest ${gb(r.maxMinutes)} min` +
         (r.notes.length ? `; ${r.notes.join("; ")}` : ""),
     };
   }

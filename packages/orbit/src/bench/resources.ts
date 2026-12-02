@@ -103,11 +103,12 @@ const perCardPeak = (r: Run) => {
 
 /**
  * Measured solve use of one task over its runs, and the resource fields worth changing: memory and
- * per-card GPU memory from peak × 1.2 rounded up to a step, RAM raised after a host OOM, CPUs from the peak, the
+ * per-card GPU memory from peak × 1.2 rounded up to a step, RAM raised after an OOM, CPUs from the peak, the
  * timeout from the longest standalone episode × 1.5 rounded to hours (raised after a timeout); memory is lowered
  * only when all included attempts succeeded with samples and positive RAM peaks, across at least two
  * distinct runs. Rounding alone never justifies increasing an adequate request. GPU counts are never
- * suggested: whether a task needs one is a task decision.
+ * suggested: whether a task needs one is a task decision. Service CPU/RAM totals cannot size main;
+ * a confirmed main-container OOM remains independent evidence.
  */
 export function usageRow(
   task: string,
@@ -115,6 +116,9 @@ export function usageRow(
   runs: Run[],
   sharedRunIds?: ReadonlySet<string>,
 ): BenchUsageRow {
+  const hasServices = runs.some(
+    (r) => (r.spec.services?.length ?? 0) > 0 || (r.services?.length ?? 0) > 0,
+  );
   const measured = runs.filter((r) => r.usage);
   const gpuMeasured = measured.filter((r) => perCardPeak(r) !== null);
   const maxMinutes = max(runs.map(durationMinutes));
@@ -142,12 +146,27 @@ export function usageRow(
     row.notes.push(
       "shared solve timings cover the entire batch; per-episode timeout advice unavailable",
     );
+  if (hasServices)
+    row.notes.push(
+      "CPU/RAM peaks include services; main-container sizing from peaks is unavailable",
+    );
   if (measured.length === 0) {
     row.notes.push("no measured runs");
     return row;
   }
   const memReq = requested.memGB;
-  if (row.peakMemGB !== null && memReq !== undefined) {
+  if (hasServices) {
+    if (row.oomKilled > 0) {
+      if (memReq !== undefined) row.suggest.memGB = step(MEM_STEPS, memReq + 0.01);
+      row.notes.push(
+        `main container killed for memory in ${row.oomKilled} run(s); inspect service budgets separately`,
+      );
+    } else if (row.oomKills > 0) {
+      row.notes.push(
+        "memory kills observed across Run containers; inspect main and service limits",
+      );
+    }
+  } else if (row.peakMemGB !== null && memReq !== undefined) {
     const needed = row.peakMemGB * MARGIN;
     let want = step(MEM_STEPS, needed);
     const oom = row.oomKilled > 0 || row.oomKills > 0;
@@ -197,7 +216,12 @@ export function usageRow(
         "shared GPU reservations are raised from observed per-card peaks, never lowered automatically or enforced as memory limits",
       );
   }
-  if (row.peakCpus !== null && requested.cpus !== undefined && row.peakCpus > requested.cpus)
+  if (
+    !hasServices &&
+    row.peakCpus !== null &&
+    requested.cpus !== undefined &&
+    row.peakCpus > requested.cpus
+  )
     row.suggest.cpus = step(CPU_STEPS, row.peakCpus);
   const timeoutMin = requested.timeoutMin;
   if (row.timeouts) row.notes.push(`timed out in ${row.timeouts} run(s)`);
