@@ -5,6 +5,7 @@ import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import {
   type ChartSeries,
+  type ChartValue,
   exactStepIndex,
   nearestChartStep,
   prepareChartData,
@@ -13,7 +14,7 @@ import {
 
 import { num } from "../lib/format.ts";
 
-export type { ChartSeries } from "../lib/chart-data.ts";
+export type { ChartSeries, ChartValue } from "../lib/chart-data.ts";
 
 export const PALETTE = [
   "#58a6ff",
@@ -36,10 +37,7 @@ export interface ChartProps {
   logY?: boolean;
   syncKey?: string;
   height?: number;
-  onHover?: (
-    vals: { label: string; color: string; value: number | null }[],
-    step: number | null,
-  ) => void;
+  onHover?: (vals: ChartValue[], step: number | null) => void;
 }
 
 const ids = new WeakMap<object, number>();
@@ -218,6 +216,7 @@ export function Chart({ series, smoothing, logY, syncKey, height = 220, onHover 
               return [
                 {
                   label: String(s.label),
+                  seriesIndex: curve.seriesIndex,
                   color: String(sdefs[i + 1]?.stroke),
                   value: index === null ? null : (curve.ys[index] ?? null),
                 },

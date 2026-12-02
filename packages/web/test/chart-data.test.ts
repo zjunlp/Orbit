@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   type ChartSeries,
   exactStepIndex,
+  meanCurve,
   nearestChartStep,
   prepareChartData,
   visibleChartRange,
@@ -124,4 +125,85 @@ it("fits visible Y data, including raw curves, and excludes nonpositive log valu
   expect(visibleChartRange(curves, 1, 1, true)).toBeNull();
   expect(visibleChartRange(curves, 10, 20, false)).toBeNull();
   expect(visibleChartRange([], 0, 1, false)).toBeNull();
+});
+
+it("averages only common displayed steps, sorts them and retains the last duplicate", () => {
+  expect(
+    meanCurve([
+      [
+        [2, 4],
+        [0, 2],
+        [2, 6],
+        [1, 100],
+      ],
+      [
+        [0, 4],
+        [2, 8],
+        [3, 200],
+      ],
+    ]),
+  ).toEqual([
+    [0, 3],
+    [2, 7],
+  ]);
+});
+
+it("never invents overlap for missing or differently sampled curves", () => {
+  expect(meanCurve([])).toEqual([]);
+  expect(meanCurve([[[0, 1]], []])).toEqual([]);
+  expect(
+    meanCurve([
+      [
+        [0, 1],
+        [2, 3],
+      ],
+      [
+        [1, 2],
+        [3, 4],
+      ],
+    ]),
+  ).toEqual([]);
+  expect(
+    meanCurve([
+      [
+        [2, 3],
+        [0, 1],
+      ],
+    ]),
+  ).toEqual([
+    [0, 1],
+    [2, 3],
+  ]);
+});
+
+it("excludes invalid final observations and avoids overflow when averaging finite values", () => {
+  expect(
+    meanCurve([
+      [
+        [0, 1],
+        [0, Infinity],
+        [1, 1e308],
+        [NaN, 9],
+      ],
+      [
+        [0, 3],
+        [1, 1e308],
+      ],
+    ]),
+  ).toEqual([[1, 1e308]]);
+});
+
+it("keeps original series identity across raw, smooth and faint curve expansion", () => {
+  const result = prepareChartData(
+    [
+      series([[0, 1]], { label: "network #1" }),
+      series([[1, 2]], { label: "network #1", faint: true }),
+    ],
+    0.6,
+  );
+  expect(result.curves.map((c) => [c.seriesIndex, c.raw])).toEqual([
+    [0, true],
+    [0, false],
+    [1, false],
+  ]);
 });

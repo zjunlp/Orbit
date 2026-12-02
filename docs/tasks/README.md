@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-comparison-coverage.md) Make Run aggregate coverage and shared-step availability explicit, preserve distinct parameter groups
+
 - [20261202](20261202-bounded-metric-charts.md) Bound chart rendering and avoid sparse-step memory multiplication in Run comparison
 
 - [20261202](20261202-bounded-metric-reading.md) Bound metric parsing and sampling, expose file diagnostics and fix mobile metric charts

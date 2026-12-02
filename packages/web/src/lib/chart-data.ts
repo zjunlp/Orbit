@@ -8,16 +8,24 @@ export interface ChartSeries {
   faint?: boolean;
 }
 
+export interface ChartValue {
+  label: string;
+  color: string;
+  value: number | null;
+  seriesIndex: number;
+}
+
 export interface ChartCurve {
   xs: number[];
   ys: (number | null)[];
   raw: boolean;
+  seriesIndex: number;
 }
 
 export function prepareChartData(series: ChartSeries[], smoothing: number) {
   const curves: ChartCurve[] = [];
   const steps = new Set<number>();
-  for (const s of series) {
+  for (const [seriesIndex, s] of series.entries()) {
     const indices = new Map<number, number>();
     for (const [i, [x]] of s.points.entries()) if (Number.isFinite(x)) indices.set(x, i);
     const xs = [...indices.keys()].sort((a, b) => a - b);
@@ -29,9 +37,9 @@ export function prepareChartData(series: ChartSeries[], smoothing: number) {
         return value !== undefined && Number.isFinite(value) ? value : null;
       });
     if (smoothing > 0 && !s.faint) {
-      curves.push({ xs, ys: aligned(values), raw: true });
-      curves.push({ xs, ys: aligned(ema(values, smoothing)), raw: false });
-    } else curves.push({ xs, ys: aligned(values), raw: false });
+      curves.push({ xs, ys: aligned(values), raw: true, seriesIndex });
+      curves.push({ xs, ys: aligned(ema(values, smoothing)), raw: false, seriesIndex });
+    } else curves.push({ xs, ys: aligned(values), raw: false, seriesIndex });
   }
   const data: [null, ...[number[], (number | null)[]][]] = [
     null,
@@ -91,4 +99,17 @@ export function visibleChartRange(
     }
   }
   return Number.isFinite(low) && Number.isFinite(high) ? ([low, high] as [number, number]) : null;
+}
+
+/** Average only steps present in every supplied curve; never interpolate missing observations. */
+export function meanCurve(series: [number, number][][]): [number, number][] {
+  if (!series.length) return [];
+  const maps = series.map((points) => new Map(points.filter(([x]) => Number.isFinite(x))));
+  const steps = [...(maps[0] as Map<number, number>).keys()]
+    .filter((x) => maps.every((m) => Number.isFinite(m.get(x))))
+    .sort((a, b) => a - b);
+  return steps.map((x) => [
+    x,
+    maps.reduce((sum, m) => sum + (m.get(x) as number) / maps.length, 0),
+  ]);
 }

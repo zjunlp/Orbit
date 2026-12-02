@@ -245,6 +245,229 @@ async function check(
 }
 
 try {
+  await check(
+    "aggregate-metric-coverage",
+    async ({ page, list, metricDetails, metricFailures }) => {
+      const runs = Array.from({ length: 4 }, (_, i) => {
+        const run = conversationRun(`metric-group-${i}`);
+        run.spec.params = { seed: String(i), arch: `network #${i === 3 ? 2 : 1}` };
+        return run;
+      });
+      list.push(...runs);
+      const setMetrics = (i: number, loss: [number, number][], sparse: [number, number][]) => {
+        const series = [
+          { key: "loss", points: loss },
+          { key: "sparse", points: sparse },
+        ].filter((s) => s.points.length);
+        const run = runs[i];
+        assert(run);
+        metricDetails.set(run.id, {
+          series: series.map((s) =>
+            i === 0 && s.key === "loss" ? { ...s, totalPoints: 4000, min: 0, max: 100 } : s,
+          ),
+          summary: Object.fromEntries(series.map((s) => [s.key, s.points.at(-1)?.[1] ?? 0])),
+        });
+      };
+      setMetrics(
+        0,
+        [
+          [0, 2],
+          [2, 4],
+        ],
+        [
+          [0, 10],
+          [2, 20],
+        ],
+      );
+      setMetrics(
+        1,
+        [
+          [0, 4],
+          [2, 8],
+        ],
+        [
+          [1, 30],
+          [3, 40],
+        ],
+      );
+      setMetrics(2, [], []);
+      setMetrics(
+        3,
+        [
+          [0, 10],
+          [2, 12],
+        ],
+        [],
+      );
+      await page.goto(`${origin}/compare?ids=${runs.map((r) => r.id).join(",")}&agg=seed`);
+      await page.getByText("Last refresh: 4 of 4 reads succeeded", { exact: true }).waitFor();
+      const table = page.locator("table.table").first();
+      console.log(
+        JSON.stringify({
+          case: "aggregate-metric-coverage",
+          initialSummary: await table.innerText(),
+        }),
+      );
+      assert.match(
+        await table.innerText(),
+        /2\/3 runs/,
+        "A mean must disclose the Runs that actually contributed to this metric",
+      );
+      const card = (key: string) =>
+        page
+          .locator(".chart-card")
+          .filter({ has: page.locator(".card-h").getByText(key, { exact: true }) });
+      const loss = card("loss");
+      const sparse = card("sparse");
+      await loss
+        .getByText("2/3 runs with points · 2 shared displayed steps", { exact: true })
+        .waitFor();
+      await loss
+        .getByText("Curves sampled for display; shared steps cover only the displayed points.", {
+          exact: true,
+        })
+        .waitFor();
+      await sparse.getByText(/No shared displayed steps/).waitFor();
+      assert.match(await sparse.locator(".legend").innerText(), /metric-group-0/);
+      assert.match(await sparse.locator(".legend").innerText(), /metric-group-1/);
+      await page.getByRole("slider").focus();
+      await page.getByRole("slider").press("Home");
+      await loss.scrollIntoViewIfNeeded();
+      const point = await page.evaluate(() => {
+        const p = [...(window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots].find(
+          (p) =>
+            p.root
+              .closest(".chart-card")
+              ?.querySelector(".card-h")
+              ?.textContent?.startsWith("loss"),
+        );
+        const box = p?.root.querySelector(".u-over")?.getBoundingClientRect();
+        if (!p || !box) throw new Error("Missing real mean chart");
+        return { x: Math.min(box.right - 2, box.left + p.valToPos(2, "x")), y: box.top + 30 };
+      });
+      await page.mouse.move(point.x, point.y);
+      await loss.locator(".legend").getByText("arch=network #1", { exact: true }).waitFor();
+      await loss.locator(".legend").getByText("6", { exact: true }).waitFor();
+      const failedRun = runs[1];
+      assert(failedRun);
+      metricFailures.add(failedRun.id);
+      await page.getByRole("button", { name: "Refresh metrics", exact: true }).click();
+      await page.getByText("Last refresh: 3 of 4 reads succeeded", { exact: true }).waitFor();
+      assert.match(await table.innerText(), /2\/3 runs · 1 retained/);
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        const scroll = page.getByRole("region", { name: "Latest metric comparison", exact: true });
+        await scroll.focus();
+        await scroll.press("ArrowRight");
+        await flush(page);
+        assert(
+          await scroll.evaluate((el) => el.scrollLeft > 0),
+          "Keyboard users can scroll the wide comparison table",
+        );
+        await sparse.scrollIntoViewIfNeeded();
+        assert(await sparse.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        const box = await sparse.boundingBox();
+        assert(box && box.x >= 0 && box.x + box.width <= width + 1);
+        await page.setViewportSize({ width, height: 1600 });
+        await sparse.screenshot({ path: join(output, `aggregate-coverage-${width}.png`) });
+      }
+      await page.setViewportSize({ width: 1280, height: 900 });
+      metricFailures.delete(failedRun.id);
+      setMetrics(
+        1,
+        [
+          [0, 4],
+          [2, 8],
+        ],
+        [
+          [0, 30],
+          [2, 40],
+        ],
+      );
+      setMetrics(
+        2,
+        [
+          [0, 6],
+          [2, 12],
+        ],
+        [
+          [0, 50],
+          [2, 60],
+        ],
+      );
+      await page.getByRole("button", { name: "Retry metrics", exact: true }).click();
+      await page.getByText("Last refresh: 4 of 4 reads succeeded", { exact: true }).waitFor();
+      assert.match(await table.innerText(), /3\/3 runs/);
+      assert.doesNotMatch(await table.innerText(), /retained/);
+      assert.equal(await sparse.getByText(/No shared displayed steps/).count(), 0);
+      const mean = await page.evaluate(() => {
+        const p = [...(window as unknown as { __metricPlots: Set<uPlot> }).__metricPlots].find(
+          (p) =>
+            p.root
+              .closest(".chart-card")
+              ?.querySelector(".card-h")
+              ?.textContent?.startsWith("sparse"),
+        );
+        if (!p) throw new Error("Missing real mean chart");
+        return p.data[p.series.findIndex((s) => s.label === "arch=network #1")];
+      });
+      assert.deepEqual(mean, [
+        [0, 2],
+        [30, 40],
+      ]);
+      await page.getByRole("combobox", { name: "Aggregate over" }).selectOption("");
+      assert.equal(await table.locator("tbody tr").count(), 4);
+      assert.doesNotMatch(await table.innerText(), /\d\/\d runs/);
+      assert.equal(await page.locator("details[aria-label='loss aggregate coverage']").count(), 0);
+      await page.getByRole("combobox", { name: "Aggregate over" }).selectOption("seed");
+      assert.equal(await table.locator("tbody tr").count(), 2);
+    },
+  );
+  await check("aggregate-parameter-identity", async ({ page, list, metricValues }) => {
+    const variants: Record<string, string>[] = [
+      { a: "x b=y", b: "z" },
+      { a: "x", b: "y b=z" },
+      {},
+      { mode: "" },
+      { a: "x · b=y", b: "z" },
+      { a: "x", b: "y · b=z" },
+    ];
+    const runs = variants.flatMap((params, group) =>
+      Array.from({ length: 2 }, (_, seed) => {
+        const run = conversationRun(`metric-identity-${group}-${seed}`);
+        run.spec.params = { ...params, seed: String(seed) };
+        metricValues.set(run.id, seed + 1);
+        return run;
+      }),
+    );
+    list.push(...runs);
+    for (const selected of [runs.slice(0, 4), runs.slice(4, 8), runs.slice(8)]) {
+      await page.goto(`${origin}/compare?ids=${selected.map((r) => r.id).join(",")}&agg=seed`);
+      await page.getByText("Last refresh: 4 of 4 reads succeeded", { exact: true }).waitFor();
+      const rows = page.locator("table.table").first().locator("tbody tr");
+      console.log(
+        JSON.stringify({
+          case: "aggregate-parameter-identity",
+          ids: selected.map((r) => r.id),
+          groups: await rows.count(),
+        }),
+      );
+      assert.equal(
+        await rows.count(),
+        2,
+        "Distinct remaining parameter values must not merge into one aggregate",
+      );
+      assert.equal(await rows.getByText("2/2 runs", { exact: true }).count(), 2);
+      if (selected[0]?.id === "metric-identity-2-0") {
+        const field = page
+          .locator("table.compact tbody tr")
+          .filter({ has: page.getByText("param mode", { exact: true }) });
+        await field.waitFor();
+        assert.match(await field.innerText(), /\(missing\)/);
+        assert.match(await field.innerText(), /""/);
+      }
+    }
+  });
   for (const view of ["detail", "compare"]) {
     await check(`${view}-many-metrics`, async ({ page, list, metricDetails, metricFailures }) => {
       const run = conversationRun(`metric-many-${view}`);

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Chart, type ChartSeries, PALETTE } from "../components/Chart.tsx";
+import { Chart, type ChartSeries, type ChartValue, PALETTE } from "../components/Chart.tsx";
 import { IconCompare, IconLayers, IconStar } from "../components/icons.tsx";
 import {
   keyMatcher,
@@ -12,6 +12,7 @@ import {
 import { TopBar } from "../components/TopBar.tsx";
 import { Empty, Link, Loading, StateBadge, StateIcon } from "../components/ui.tsx";
 import { api, HttpError, type Metrics, type Run } from "../lib/api.ts";
+import { meanCurve } from "../lib/chart-data.ts";
 import { stats } from "../lib/ema.ts";
 import {
   ago,
@@ -33,6 +34,9 @@ const MAX_RUNS = 40;
 const lowerIsBetter = (k: string) =>
   /loss|err|perplex|ppl|mse|mae|rmse|time|latency|wer|cer/i.test(k);
 
+const parameterValue = (value: string | undefined) =>
+  value === undefined ? "(missing)" : value === "" ? '""' : value;
+
 interface MetricRead {
   metrics?: Metrics;
   receivedAt?: string;
@@ -45,7 +49,7 @@ interface Row {
   color: string;
   runs: Run[];
   params: Record<string, string>;
-  summary: Record<string, { mean: number; std: number; n: number }>;
+  summary: Record<string, { mean: number; std: number; n: number; retained: number }>;
 }
 
 export function Compare() {
@@ -145,7 +149,7 @@ export function Compare() {
     [runs],
   );
   const varying = useMemo(
-    () => paramKeys.filter((k) => new Set(runs.map((r) => r.spec.params[k] ?? "")).size > 1),
+    () => paramKeys.filter((k) => new Set(runs.map((r) => r.spec.params[k])).size > 1),
     [paramKeys, runs],
   );
   const aggKey =
@@ -180,10 +184,9 @@ export function Compare() {
     const groups = new Map<string, Run[]>();
     for (const r of runs) {
       const k = aggKey
-        ? varying
-            .filter((p) => p !== aggKey)
-            .map((p) => `${p}=${r.spec.params[p] ?? ""}`)
-            .join(" ") || "all"
+        ? JSON.stringify(
+            varying.filter((p) => p !== aggKey).map((p) => [p, r.spec.params[p] ?? null]),
+          )
         : r.id;
       groups.set(k, [...(groups.get(k) ?? []), r]);
     }
@@ -192,26 +195,34 @@ export function Compare() {
       for (const mk of pageKeys) {
         const vals = rs
           .map((r) => metrics[r.id]?.summary[mk])
-          .filter((v): v is number => v !== undefined);
+          .filter((v): v is number => v !== undefined && Number.isFinite(v));
         if (!vals.length) continue;
         const s = stats(vals);
-        summary[mk] = { mean: s.mean, std: s.std, n: vals.length };
+        summary[mk] = {
+          mean: s.mean,
+          std: s.std,
+          n: vals.length,
+          retained: rs.filter(
+            (r) => metricReads.data?.[r.id]?.error && Number.isFinite(metrics[r.id]?.summary[mk]),
+          ).length,
+        };
       }
       const first = rs[0] as Run;
       return {
         key: k,
-        label: aggKey ? k : runTitle(first),
+        label: aggKey
+          ? varying
+              .filter((p) => p !== aggKey)
+              .map((p) => `${p}=${parameterValue(first.spec.params[p])}`)
+              .join(" · ") || "all"
+          : runTitle(first),
         color: aggKey ? (PALETTE[i % PALETTE.length] as string) : (colorOf.get(first.id) as string),
         runs: rs,
-        params: aggKey
-          ? Object.fromEntries(
-              varying.filter((p) => p !== aggKey).map((p) => [p, first.spec.params[p] ?? ""]),
-            )
-          : first.spec.params,
+        params: first.spec.params,
         summary,
       };
     });
-  }, [runs, aggKey, varying, pageKeys, metrics, colorOf]);
+  }, [runs, aggKey, varying, pageKeys, metrics, metricReads.data, colorOf]);
 
   const baseRow = rows.find((r) => r.runs.some((x) => x.id === base?.id)) ?? rows[0];
 
@@ -371,123 +382,139 @@ export function Compare() {
             <Empty title="No runs to compare" />
           ) : (
             <>
-              <section className="card" style={{ overflow: "auto" }}>
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: 30 }} title="Baseline for deltas">
-                        <IconStar size={12} />
-                      </th>
-                      <th>{aggKey ? "Group" : "Run"}</th>
-                      {varying
-                        .filter((p) => p !== aggKey)
-                        .map((p) => (
-                          <th key={p}>{p}</th>
-                        ))}
-                      <th>Tokens</th>
-                      {tableKeys.map((k) => (
-                        <th
-                          key={k}
-                          className="r"
-                          title={lowerIsBetter(k) ? "lower is better" : "higher is better"}
-                        >
-                          {k} {lowerIsBetter(k) ? "↓" : "↑"}
+              <section className="card" style={{ minWidth: 0 }}>
+                <div className="card-h col" style={{ alignItems: "stretch", gap: 4 }}>
+                  <strong>Latest metric values</strong>
+                  <span className="muted" style={{ fontSize: 12, overflowWrap: "anywhere" }}>
+                    Each Run contributes its last recorded value, possibly at a different step.
+                    {aggKey &&
+                      " Groups use the other recorded parameters. Mean ± sample standard deviation covers only runs with this metric; counts show coverage. Review configuration differences below."}
+                  </span>
+                </div>
+                <section
+                  aria-label="Latest metric comparison"
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard access to the horizontal comparison table.
+                  tabIndex={0}
+                  style={{ overflowX: "auto" }}
+                >
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 30 }} title="Baseline for deltas">
+                          <IconStar size={12} />
                         </th>
-                      ))}
-                      {!aggKey && <th className="r">Duration</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((row) => {
-                      const isBase = row === baseRow;
-                      const first = row.runs[0] as Run;
-                      return (
-                        <tr key={row.key} className={isBase ? "sel" : ""}>
-                          <td>
-                            <button
-                              type="button"
-                              className="btn ghost sm icon"
-                              title="Use as baseline"
-                              onClick={() => setQuery({ base: first.id })}
-                              style={{ color: isBase ? "var(--st-cancelled)" : undefined }}
-                            >
-                              <IconStar size={13} fill={isBase ? "currentColor" : "none"} />
-                            </button>
-                          </td>
-                          <td>
-                            <div className="row" style={{ gap: 8 }}>
-                              <span
-                                style={{
-                                  width: 10,
-                                  height: 10,
-                                  borderRadius: 3,
-                                  background: row.color,
-                                  flex: "none",
-                                }}
-                              />
-                              {aggKey ? (
-                                <>
-                                  <span>{row.label}</span>
-                                  <span className="row" style={{ gap: 3 }}>
-                                    {row.runs.map((r) => (
-                                      <Link
-                                        key={r.id}
-                                        href={`${runPath(r.id)}`}
-                                        title={`${aggKey}=${r.spec.params[aggKey]} · ${r.state}`}
-                                      >
-                                        <StateIcon state={r.state} size={12} />
-                                      </Link>
-                                    ))}
-                                  </span>
-                                </>
-                              ) : (
-                                <>
-                                  <StateIcon state={first.state} size={12} />
-                                  <Link
-                                    href={`${runPath(first.id)}`}
-                                    style={{ color: "var(--text)" }}
-                                    className="ellipsis"
-                                  >
-                                    {row.label}
-                                  </Link>
-                                </>
-                              )}
-                            </div>
-                            {row.runs.some((run) => metricReads.data?.[run.id]?.error) && (
-                              <span className="faint">Metrics read failed</span>
-                            )}
-                          </td>
-                          {varying
-                            .filter((p) => p !== aggKey)
-                            .map((p) => (
-                              <td key={p} className="mono">
-                                {row.params[p] ?? "—"}
-                              </td>
-                            ))}
-                          <td>
-                            {row.runs.map((run) => (
-                              <div key={run.id} title={`${run.id}: ${formatTokens(run.tokens)}`}>
-                                {formatTokens(run.tokens, true)}
-                              </div>
-                            ))}
-                          </td>
-                          {tableKeys.map((k) => (
-                            <MetricCell
-                              key={k}
-                              k={k}
-                              v={row.summary[k]}
-                              base={isBase ? undefined : baseRow?.summary[k]}
-                              showStd={Boolean(aggKey)}
-                            />
+                        <th>{aggKey ? "Group" : "Run"}</th>
+                        {varying
+                          .filter((p) => p !== aggKey)
+                          .map((p) => (
+                            <th key={p}>{p}</th>
                           ))}
-                          {!aggKey && (
-                            <td className="r num muted">{duration(runDuration(first))}</td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                        <th>Tokens</th>
+                        {tableKeys.map((k) => (
+                          <th
+                            key={k}
+                            className="r"
+                            title={lowerIsBetter(k) ? "lower is better" : "higher is better"}
+                          >
+                            {k} {lowerIsBetter(k) ? "↓" : "↑"}
+                          </th>
+                        ))}
+                        {!aggKey && <th className="r">Duration</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((row) => {
+                        const isBase = row === baseRow;
+                        const first = row.runs[0] as Run;
+                        return (
+                          <tr key={row.key} className={isBase ? "sel" : ""}>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn ghost sm icon"
+                                title="Use as baseline"
+                                onClick={() => setQuery({ base: first.id })}
+                                style={{ color: isBase ? "var(--st-cancelled)" : undefined }}
+                              >
+                                <IconStar size={13} fill={isBase ? "currentColor" : "none"} />
+                              </button>
+                            </td>
+                            <td>
+                              <div className="row" style={{ gap: 8 }}>
+                                <span
+                                  style={{
+                                    width: 10,
+                                    height: 10,
+                                    borderRadius: 3,
+                                    background: row.color,
+                                    flex: "none",
+                                  }}
+                                />
+                                {aggKey ? (
+                                  <>
+                                    <span>{row.label}</span>
+                                    <span className="row" style={{ gap: 3 }}>
+                                      {row.runs.map((r) => (
+                                        <Link
+                                          key={r.id}
+                                          href={`${runPath(r.id)}`}
+                                          title={`${aggKey}=${r.spec.params[aggKey]} · ${r.state}`}
+                                        >
+                                          <StateIcon state={r.state} size={12} />
+                                        </Link>
+                                      ))}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <StateIcon state={first.state} size={12} />
+                                    <Link
+                                      href={`${runPath(first.id)}`}
+                                      style={{ color: "var(--text)" }}
+                                      className="ellipsis"
+                                    >
+                                      {row.label}
+                                    </Link>
+                                  </>
+                                )}
+                              </div>
+                              {row.runs.some((run) => metricReads.data?.[run.id]?.error) && (
+                                <span className="faint">Metrics read failed</span>
+                              )}
+                            </td>
+                            {varying
+                              .filter((p) => p !== aggKey)
+                              .map((p) => (
+                                <td key={p} className="mono">
+                                  {parameterValue(row.params[p])}
+                                </td>
+                              ))}
+                            <td>
+                              {row.runs.map((run) => (
+                                <div key={run.id} title={`${run.id}: ${formatTokens(run.tokens)}`}>
+                                  {formatTokens(run.tokens, true)}
+                                </div>
+                              ))}
+                            </td>
+                            {tableKeys.map((k) => (
+                              <MetricCell
+                                key={k}
+                                k={k}
+                                v={row.summary[k]}
+                                base={isBase ? undefined : baseRow?.summary[k]}
+                                showStd={Boolean(aggKey)}
+                                total={row.runs.length}
+                              />
+                            ))}
+                            {!aggKey && (
+                              <td className="r num muted">{duration(runDuration(first))}</td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </section>
               </section>
 
               {metricKeys.length > 0 && (
@@ -500,6 +527,7 @@ export function Compare() {
                       metrics={metrics}
                       view={view}
                       aggregate={Boolean(aggKey)}
+                      reads={metricReads.data ?? {}}
                       colorOf={colorOf}
                     />
                   ))}
@@ -525,15 +553,13 @@ export function Compare() {
                     }
                   />
                 )}
-              {!aggKey && (
-                <ConfigDiff
-                  runs={runs}
-                  base={base}
-                  colorOf={colorOf}
-                  onlyDiff={onlyDiff}
-                  setOnlyDiff={setOnlyDiff}
-                />
-              )}
+              <ConfigDiff
+                runs={runs}
+                base={base}
+                colorOf={colorOf}
+                onlyDiff={onlyDiff}
+                setOnlyDiff={setOnlyDiff}
+              />
             </>
           )}
         </div>
@@ -547,13 +573,20 @@ function MetricCell({
   v,
   base,
   showStd,
+  total,
 }: {
   k: string;
-  v?: { mean: number; std: number; n: number };
+  v?: Row["summary"][string];
   base?: { mean: number };
   showStd: boolean;
+  total: number;
 }) {
-  if (!v) return <td className="r faint">—</td>;
+  const coverage = showStd ? (
+    <div className="faint" style={{ fontSize: 11, fontFamily: "var(--font-sans)" }}>
+      {v?.n ?? 0}/{total} runs{v?.retained ? ` · ${v.retained} retained` : ""}
+    </div>
+  ) : null;
+  if (!v) return <td className="r faint">—{coverage}</td>;
   let delta: React.ReactNode = null;
   if (base && Number.isFinite(base.mean) && base.mean !== 0) {
     const d = (v.mean - base.mean) / Math.abs(base.mean);
@@ -573,17 +606,9 @@ function MetricCell({
       {num(v.mean)}
       {showStd && v.n > 1 && <span className="faint"> ±{num(v.std)}</span>}
       {delta}
+      {coverage}
     </td>
   );
-}
-
-function meanCurve(series: [number, number][][]): [number, number][] {
-  if (!series.length) return [];
-  const maps = series.map((s) => new Map(s));
-  const steps = [...(maps[0] as Map<number, number>).keys()].filter((x) =>
-    maps.every((m) => m.has(x)),
-  );
-  return steps.map((x) => [x, maps.reduce((a, m) => a + (m.get(x) as number), 0) / maps.length]);
 }
 
 function CompareChart(props: {
@@ -592,59 +617,143 @@ function CompareChart(props: {
   metrics: Record<string, Metrics>;
   view: MetricView;
   aggregate: boolean;
+  reads: Record<string, MetricRead>;
   colorOf: Map<string, string>;
 }) {
-  const { k, rows, metrics, view, aggregate } = props;
-  const [hover, setHover] = useState<{
-    step: number | null;
-    vals: { label: string; color: string; value: number | null }[];
-  }>({ step: null, vals: [] });
-  const series = useMemo<ChartSeries[]>(() => {
-    const out: ChartSeries[] = [];
-    for (const row of rows) {
-      const label = aggregate ? row.label : `${row.label} · ${row.key}`;
-      const pts = row.runs
-        .map((r) => metrics[r.id]?.series.find((s) => s.key === k)?.points)
-        .filter((p): p is [number, number][] => Boolean(p));
-      if (!pts.length) continue;
+  const { k, rows, metrics, view, aggregate, reads, colorOf } = props;
+  const [hover, setHover] = useState<{ step: number | null; vals: ChartValue[] }>({
+    step: null,
+    vals: [],
+  });
+  const prepared = useMemo(() => {
+    const series: ChartSeries[] = [];
+    const coverage = rows.map((row) => {
+      const entries = row.runs.flatMap((run) => {
+        const metric = metrics[run.id]?.series.find((s) => s.key === k);
+        return metric?.points.length ? [{ run, metric }] : [];
+      });
+      const mean = aggregate ? meanCurve(entries.map(({ metric }) => metric.points)) : [];
       if (aggregate) {
-        for (const [i, p] of pts.entries())
-          out.push({ label: `${label} #${i}`, color: row.color, points: p, faint: true });
-        out.push({ label, color: row.color, points: meanCurve(pts), emphasis: true });
-      } else out.push({ label, color: row.color, points: pts[0] as [number, number][] });
-    }
-    return out;
-  }, [rows, metrics, k, aggregate]);
-  if (!series.length) return null;
+        if (entries.length > 1 || !mean.length)
+          for (const { run, metric } of entries)
+            series.push({
+              label: `${runTitle(run)} · ${run.id}`,
+              color: mean.length ? row.color : (colorOf.get(run.id) ?? row.color),
+              points: metric.points,
+              faint: mean.length > 0,
+            });
+        if (mean.length)
+          series.push({ label: row.label, color: row.color, points: mean, emphasis: true });
+      } else {
+        const first = entries[0];
+        if (first)
+          series.push({
+            label: `${row.label} · ${row.key}`,
+            color: row.color,
+            points: first.metric.points,
+          });
+      }
+      return {
+        key: row.key,
+        label: row.label,
+        total: row.runs.length,
+        available: entries.length,
+        shared: mean.length,
+        retained: entries.filter(({ run }) => reads[run.id]?.error).length,
+        sampled: entries.some(
+          ({ metric }) => (metric.totalPoints ?? metric.points.length) > metric.points.length,
+        ),
+        limitedSteps: aggregate && entries.some(({ metric }) => mean.length < metric.points.length),
+      };
+    });
+    return { series, coverage };
+  }, [rows, metrics, k, aggregate, reads, colorOf]);
+  const { series, coverage } = prepared;
+  if (!series.length && !aggregate) return null;
+  const unavailable = coverage.filter((g) => g.available > 0 && g.shared === 0);
+  const partial = coverage.some(
+    (g) => g.available < g.total || g.retained > 0 || g.sampled || g.limitedSteps || !g.shared,
+  );
   const shown = hover.vals
-    .filter((v) => v.value !== null && !/ #\d+$/.test(v.label))
+    .filter((v) => v.value !== null && !series[v.seriesIndex]?.faint)
     .sort((a, b) => (b.value as number) - (a.value as number));
+  const legend =
+    hover.step !== null
+      ? shown
+      : series.flatMap((s, seriesIndex) => (s.faint ? [] : [{ ...s, seriesIndex }]));
   return (
     <div className="card chart-card">
       <div className="card-h">
         <span className="mono">{k}</span>
         <span className="hover-val">{hover.step !== null ? `step ${num(hover.step)}` : ""}</span>
       </div>
-      <div className="plot">
-        <Chart
-          series={series}
-          smoothing={view.smoothing}
-          logY={view.logY}
-          syncKey="compare"
-          onHover={(vals, step) => setHover({ vals, step })}
-        />
-      </div>
-      <div className="legend" style={{ padding: "4px 12px 10px", minHeight: 26 }}>
-        {(hover.step !== null ? shown : series.filter((s) => !s.faint)).slice(0, 8).map((s) => (
-          <span key={s.label} style={{ "--c": s.color } as React.CSSProperties}>
-            <i />
-            <span className="ellipsis" title={s.label} style={{ maxWidth: 180 }}>
-              {s.label}
+      {series.length > 0 && (
+        <>
+          <div className="plot">
+            <Chart
+              series={series}
+              smoothing={view.smoothing}
+              logY={view.logY}
+              syncKey="compare"
+              onHover={(vals, step) => setHover({ vals, step })}
+            />
+          </div>
+          <div className="legend" style={{ padding: "4px 12px 10px", minHeight: 26 }}>
+            {legend.slice(0, 8).map((s) => (
+              <span key={s.seriesIndex} style={{ "--c": s.color } as React.CSSProperties}>
+                <i />
+                <span className="ellipsis" title={s.label} style={{ maxWidth: 180 }}>
+                  {s.label}
+                </span>
+                {"value" in s && <b className="mono">{num(s.value as number)}</b>}
+              </span>
+            ))}
+          </div>
+        </>
+      )}
+      {aggregate && (
+        <div className="card-b col" style={{ gap: 8, minWidth: 0, overflowWrap: "anywhere" }}>
+          {unavailable.length > 0 && (
+            <span className="muted" role="status">
+              No shared displayed steps for {unavailable.length} group
+              {unavailable.length === 1 ? "" : "s"}; showing individual Run curves.
             </span>
-            {"value" in s && <b className="mono">{num(s.value as number)}</b>}
-          </span>
-        ))}
-      </div>
+          )}
+          <details open={partial} aria-label={`${k} aggregate coverage`}>
+            <summary>
+              {coverage.filter((g) => g.shared > 0).length}/{coverage.length} group mean curves ·
+              coverage
+            </summary>
+            <div className="col" style={{ gap: 8, paddingTop: 8 }}>
+              <span className="muted">
+                Means use shared displayed steps from available runs. Retained = last successful
+                read.
+              </span>
+              {coverage.map((g) => (
+                <div key={g.key} className="col" style={{ gap: 2 }}>
+                  <b>{g.label}</b>
+                  <span>
+                    {g.available}/{g.total} runs with points ·{" "}
+                    {g.available
+                      ? `${g.shared} shared displayed step${g.shared === 1 ? "" : "s"}`
+                      : "No recorded points"}
+                  </span>
+                  {g.retained > 0 && (
+                    <span className="muted">
+                      {g.retained} retained read{g.retained === 1 ? "" : "s"}
+                    </span>
+                  )}
+                  {g.sampled && (
+                    <span className="muted">
+                      Curves sampled for display; shared steps cover only the displayed points.
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </details>
+        </div>
+      )}
     </div>
   );
 }
@@ -684,7 +793,7 @@ function ConfigDiff({
 }) {
   const cfg = runs.map(configRows);
   const keys = [...new Set(cfg.flatMap((c) => Object.keys(c)))];
-  const differs = (k: string) => new Set(cfg.map((c) => c[k] ?? "")).size > 1;
+  const differs = (k: string) => new Set(cfg.map((c) => c[k])).size > 1;
   const shown = onlyDiff ? keys.filter(differs) : keys;
   const bi = Math.max(
     0,
@@ -723,9 +832,14 @@ function ConfigDiff({
                         background: colorOf.get(r.id),
                       }}
                     />
-                    <span className="ellipsis" style={{ maxWidth: 160 }}>
-                      {runTitle(r)}
-                    </span>
+                    <Link
+                      href={runPath(r.id)}
+                      className="ellipsis"
+                      title={`${runTitle(r)} · ${r.id}`}
+                      style={{ maxWidth: 160 }}
+                    >
+                      {runTitle(r)} · {r.id}
+                    </Link>
                   </span>
                 </th>
               ))}
@@ -736,8 +850,8 @@ function ConfigDiff({
               <tr key={k}>
                 <td className="muted">{k}</td>
                 {cfg.map((c, i) => {
-                  const v = c[k] ?? "—";
-                  const diff = i !== bi && v !== (cfg[bi]?.[k] ?? "—");
+                  const v = parameterValue(c[k]);
+                  const diff = i !== bi && c[k] !== cfg[bi]?.[k];
                   return (
                     <td
                       key={String(i)}
