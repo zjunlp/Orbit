@@ -1,4 +1,13 @@
-import type { BenchJob, MethodSummary } from "../../lib/api.ts";
+import type { BenchJob, CatalogEntry, MethodSummary } from "../../lib/api.ts";
+
+type CalState = "passed" | "failed" | "running" | "none";
+
+export function calState(e: CatalogEntry): CalState {
+  const r = e.calibrations[0];
+  if (!r) return "none";
+  if (r.phase !== "done") return "running";
+  return r.calibrated ? "passed" : "failed";
+}
 
 export const jobLabel = (j: BenchJob) => j.spec.name ?? j.id;
 

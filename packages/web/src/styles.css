@@ -124,6 +124,9 @@ textarea {
   font-size: 12px;
   font-feature-settings: normal;
 }
+.warn-text {
+  color: var(--st-cancelled);
+}
 .muted {
   color: var(--text-2);
 }

@@ -15,6 +15,7 @@ import { ago, dateTime, jobPath, runPath, trialPath } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
 import { useAsync } from "../lib/use.ts";
 import "./hub.css";
+import "./bench/catalog.css";
 
 const CAPS: [keyof AgentCatalogEntry["capabilities"], string, string][] = [
   ["oneShot", "One-shot", "Runs one instruction to completion"],

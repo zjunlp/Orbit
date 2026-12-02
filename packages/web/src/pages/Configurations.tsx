@@ -15,6 +15,7 @@ import { setQuery, useLocation } from "../lib/router.ts";
 import { useAsync } from "../lib/use.ts";
 import { VersionGates } from "./Gates.tsx";
 import "./hub.css";
+import "./bench/catalog.css";
 
 const SCORE = primaryMetric(resolveMetrics([]));
 type Result = MethodRevisionEntry["results"][number];

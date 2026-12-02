@@ -41,13 +41,13 @@ import {
   toggleTaxonomyValue,
 } from "../../lib/taxonomy.ts";
 import { useAsync } from "../../lib/use.ts";
+import { calState } from "./common.tsx";
 import { TaxonomyEditor } from "./TaxonomyEditor.tsx";
 import { TaxonomyFacets } from "./TaxonomyFacets.tsx";
 import "./catalog.css";
 import "./taxonomy.css";
 import "../hub.css";
 
-type CalState = "passed" | "failed" | "running" | "none";
 function policyOnly(e: CatalogEntry) {
   const methods = (e.listing?.capabilities ?? e.capabilities)?.methods;
   return Boolean(
@@ -56,13 +56,6 @@ function policyOnly(e: CatalogEntry) {
 }
 function lacksPolicyBatch(e: CatalogEntry) {
   return policyOnly(e) && !(e.listing?.capabilities ?? e.capabilities)?.embodied?.batch;
-}
-
-export function calState(e: CatalogEntry): CalState {
-  const r = e.calibrations[0];
-  if (!r) return "none";
-  if (r.phase !== "done") return "running";
-  return r.calibrated ? "passed" : "failed";
 }
 
 const identity = (e: CatalogEntry) =>

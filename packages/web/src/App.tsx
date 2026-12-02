@@ -1,26 +1,12 @@
-import { Component, useEffect, useState, useSyncExternalStore } from "react";
+import { Component, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { IconKeyboard, IconLogo, IconMoon, IconSidebar, IconSun } from "./components/icons.tsx";
 import { Palette } from "./components/Palette.tsx";
-import { Empty, Kbd, Link, Toaster } from "./components/ui.tsx";
+import { Empty, Kbd, Link, Loading, Toaster } from "./components/ui.tsx";
 import { authState } from "./lib/api.ts";
 import { useHotkeys } from "./lib/hotkeys.ts";
 import { legacyHref, navigate, safeDecode, useLocation } from "./lib/router.ts";
 import { startRunsStore, useRunsState } from "./lib/runs-store.ts";
 import { usePreference } from "./lib/use.ts";
-import { AgentsPage } from "./pages/Agents.tsx";
-import { BenchComparePage, BenchJobDetail, BenchJobs, NewBenchJob } from "./pages/Bench.tsx";
-import { BenchmarksPage } from "./pages/Benchmarks.tsx";
-import { Compare } from "./pages/Compare.tsx";
-import { ConfigurationsPage } from "./pages/Configurations.tsx";
-import { EvolutionPage } from "./pages/Evolution.tsx";
-import { GatePage, GatesPage } from "./pages/Gates.tsx";
-import { Overview } from "./pages/Overview.tsx";
-import { Resources } from "./pages/Resources.tsx";
-import { RunDetail } from "./pages/RunDetail.tsx";
-import { Runs } from "./pages/Runs.tsx";
-import { Settings } from "./pages/Settings.tsx";
-import { TransferPage } from "./pages/Transfer.tsx";
-import { TrialPage } from "./pages/Trial.tsx";
 import {
   matchRoute,
   PAGES,
@@ -29,6 +15,84 @@ import {
   type RouteName,
   railActive,
 } from "./routes.ts";
+
+class PageLoadError extends Error {
+  constructor(cause: unknown) {
+    super("The files for this page could not be downloaded.", { cause });
+    this.name = "PageLoadError";
+  }
+}
+
+function pageModule<T>(promise: Promise<T>): Promise<T> {
+  return promise.catch((cause: unknown) => {
+    throw new PageLoadError(cause);
+  });
+}
+
+const AgentsPage = lazy(() =>
+  pageModule(import("./pages/Agents.tsx")).then((module) => ({ default: module.AgentsPage })),
+);
+const BenchComparePage = lazy(() =>
+  pageModule(import("./pages/bench/Compare.tsx")).then((module) => ({
+    default: module.BenchComparePage,
+  })),
+);
+const BenchJobDetail = lazy(() =>
+  pageModule(import("./pages/bench/JobDetail.tsx")).then((module) => ({
+    default: module.BenchJobDetail,
+  })),
+);
+const BenchJobs = lazy(() =>
+  pageModule(import("./pages/bench/Jobs.tsx")).then((module) => ({ default: module.BenchJobs })),
+);
+const NewBenchJob = lazy(() =>
+  pageModule(import("./pages/bench/NewJob.tsx")).then((module) => ({
+    default: module.NewBenchJob,
+  })),
+);
+const BenchmarksPage = lazy(() =>
+  pageModule(import("./pages/Benchmarks.tsx")).then((module) => ({
+    default: module.BenchmarksPage,
+  })),
+);
+const Compare = lazy(() =>
+  pageModule(import("./pages/Compare.tsx")).then((module) => ({ default: module.Compare })),
+);
+const ConfigurationsPage = lazy(() =>
+  pageModule(import("./pages/Configurations.tsx")).then((module) => ({
+    default: module.ConfigurationsPage,
+  })),
+);
+const EvolutionPage = lazy(() =>
+  pageModule(import("./pages/Evolution.tsx")).then((module) => ({ default: module.EvolutionPage })),
+);
+const GatePage = lazy(() =>
+  pageModule(import("./pages/Gates.tsx")).then((module) => ({ default: module.GatePage })),
+);
+const GatesPage = lazy(() =>
+  pageModule(import("./pages/Gates.tsx")).then((module) => ({ default: module.GatesPage })),
+);
+const Overview = lazy(() =>
+  pageModule(import("./pages/Overview.tsx")).then((module) => ({ default: module.Overview })),
+);
+const Resources = lazy(() =>
+  pageModule(import("./pages/Resources.tsx")).then((module) => ({ default: module.Resources })),
+);
+const RunDetail = lazy(() =>
+  pageModule(import("./pages/RunDetail.tsx")).then((module) => ({ default: module.RunDetail })),
+);
+const Runs = lazy(() =>
+  pageModule(import("./pages/Runs.tsx")).then((module) => ({ default: module.Runs })),
+);
+const Settings = lazy(() =>
+  pageModule(import("./pages/Settings.tsx")).then((module) => ({ default: module.Settings })),
+);
+const TransferPage = lazy(() =>
+  pageModule(import("./pages/Transfer.tsx")).then((module) => ({ default: module.TransferPage })),
+);
+const TrialPage = lazy(() =>
+  pageModule(import("./pages/Trial.tsx")).then((module) => ({ default: module.TrialPage })),
+);
 
 /** The component of every route; `params` are the decoded path parameters. */
 const VIEWS: Record<RouteName, (params: string[]) => React.ReactNode> = {
@@ -239,7 +303,17 @@ export function App() {
         </span>
       )}
       <main className="main">
-        <PageBoundary key={loc.path}>{page}</PageBoundary>
+        <PageBoundary key={loc.path}>
+          <Suspense
+            fallback={
+              <div role="status" aria-live="polite">
+                <Loading what="Loading page" />
+              </div>
+            }
+          >
+            {page}
+          </Suspense>
+        </PageBoundary>
       </main>
       {palette && <Palette onClose={() => setPalette(false)} />}
       {help && <Help onClose={() => setHelp(false)} />}
@@ -257,12 +331,22 @@ class PageBoundary extends Component<{ children: React.ReactNode }, { error: Err
   override render() {
     const { error } = this.state;
     if (!error) return this.props.children;
+    const loadingFailed = error instanceof PageLoadError;
     return (
-      <Empty title="This page failed to render">
+      <Empty title={loadingFailed ? "This page could not be loaded" : "This page failed to render"}>
         <p className="mono">{error.message}</p>
+        {loadingFailed && (
+          <p>Check your connection, then reload this page. Your Orbit runs keep running.</p>
+        )}
         <p>
-          <button type="button" className="btn" onClick={() => this.setState({ error: null })}>
-            Retry
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              loadingFailed ? window.location.reload() : this.setState({ error: null })
+            }
+          >
+            {loadingFailed ? "Reload page" : "Retry"}
           </button>
         </p>
       </Empty>

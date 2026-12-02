@@ -234,9 +234,6 @@
 .good-text {
   color: var(--st-succeeded);
 }
-.warn-text {
-  color: var(--st-cancelled);
-}
 .compat td {
   font-size: 12.5px;
 }
@@ -560,12 +557,6 @@ td.compat-unknown {
   gap: 5px;
   border-top: 1px solid var(--border);
   overflow-wrap: anywhere;
-}
-.report-card {
-  scroll-margin-top: 12px;
-}
-.report-card .card-b {
-  overflow-x: auto;
 }
 .trend a:hover .pt,
 .trend a:focus .pt {

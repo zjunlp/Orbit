@@ -1,0 +1,272 @@
+// Built Web and real isolated daemon. Only slow/failed asset downloads are intercepted.
+// No fake API, experiment submission, benchmark calibration or model execution.
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium, type Page } from "playwright-core";
+import { OrbitClient } from "../../../orbit/src/client/index.ts";
+import { orbitPaths } from "../../../orbit/src/config/paths.ts";
+import { startDaemon } from "../../../orbit/src/daemon/server.ts";
+
+const output = await mkdtemp(join(tmpdir(), "orbit-page-loading-browser-"));
+const daemon = await startDaemon(orbitPaths({ ORBIT_HOME: join(output, "home") }), { port: 0 });
+const client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
+const browser = await chromium.launch({
+  ...(process.env.ORBIT_CHROMIUM_PATH ? { executablePath: process.env.ORBIT_CHROMIUM_PATH } : {}),
+  args: ["--no-sandbox"],
+});
+const assets = fileURLToPath(new URL("../../dist/assets", import.meta.url));
+const files = await readdir(assets);
+assert(
+  files.some((name) => /^Evolution-.*\.js$/.test(name)),
+  "Build the split Web application first",
+);
+const errors: string[] = [];
+const mutations: string[] = [];
+const checks: string[] = [];
+let initialBytes = 0;
+const initialAssets: string[] = [];
+const watch = (page: Page) => {
+  page.setDefaultTimeout(15000);
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("request", (request) => {
+    if (request.url().includes("/api/") && request.method() !== "GET")
+      mutations.push(request.url());
+  });
+};
+const login = async (page: Page) => {
+  const code = await client.loginCode();
+  await page.goto(`${daemon.url}/login?code=${encodeURIComponent(code.code)}&next=%2F`);
+  await page.getByRole("heading", { name: "Explore. Evaluate. Improve.", exact: true }).waitFor();
+  await page.getByText("Loading overview…", { exact: true }).waitFor({ state: "hidden" });
+};
+const rail = (page: Page, path: string) => page.locator(`.rail a[href="${path}"]`);
+async function routeReady(page: Page, path: string) {
+  await page.evaluate((value) => {
+    history.pushState(null, "", value);
+    dispatchEvent(new PopStateEvent("popstate"));
+  }, path);
+  await page.waitForFunction(() => {
+    const main = document.querySelector("main");
+    return Boolean(main?.textContent?.trim()) && !main?.textContent?.includes("Loading page…");
+  });
+  assert.equal(
+    await page.getByRole("heading", { name: "This page could not be loaded", exact: true }).count(),
+    0,
+    path,
+  );
+  assert.equal(
+    await page.getByRole("heading", { name: "This page failed to render", exact: true }).count(),
+    0,
+    path,
+  );
+  await page.waitForFunction(() =>
+    Boolean(document.querySelector("main .topbar, main .page, main .empty h3")),
+  );
+}
+try {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  watch(page);
+  const scripts = new Set<string>();
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/assets/") && request.url().endsWith(".js"))
+      scripts.add(basename(new URL(request.url()).pathname));
+  });
+  await login(page);
+  initialAssets.push(...scripts);
+  for (const name of initialAssets) initialBytes += (await stat(join(assets, name))).size;
+  assert(
+    !initialAssets.some((name) => /^(Evolution|Trial|RunDetail|Trajectory|NewJob)-/.test(name)),
+    "Unopened workflow pages must not load with Overview",
+  );
+  await page.screenshot({ path: join(output, "overview-desktop.png") });
+  const paths = [
+    "/benchmarks",
+    "/benchmarks?mode=add",
+    "/benchmarks?mode=resources",
+    "/benchmarks?mode=local",
+    "/agents",
+    "/configurations",
+    "/evolution",
+    "/evolution?tab=scenarios",
+    "/evolution?tab=order",
+    "/configurations/gates",
+    "/configurations/gates/missing",
+    "/configurations/transfer",
+    "/bench",
+    "/bench/new",
+    "/bench/compare",
+    "/bench/missing",
+    "/bench/missing/trials/missing",
+    "/runs",
+    "/runs/missing",
+    "/compare",
+    "/resources",
+    "/settings",
+  ];
+  for (const path of paths) {
+    await routeReady(page, path);
+    await page.setViewportSize({ width: 390, height: 900 });
+    assert(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `Page overflow: ${path}`,
+    );
+    await page.setViewportSize({ width: 1280, height: 900 });
+  }
+  await rail(page, "/benchmarks").click();
+  await page.getByRole("heading", { name: "Benchmarks.", exact: true }).waitFor();
+  await page.getByRole("searchbox", { name: "Search benchmarks" }).fill("humaneval");
+  await rail(page, "/resources").click();
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).waitFor();
+  await page.goBack();
+  await page.getByRole("searchbox", { name: "Search benchmarks" }).waitFor();
+  assert.equal(
+    await page.getByRole("searchbox", { name: "Search benchmarks" }).inputValue(),
+    "humaneval",
+  );
+  await page.reload();
+  await page.getByRole("searchbox", { name: "Search benchmarks" }).waitFor();
+  assert.equal(
+    await page.getByRole("searchbox", { name: "Search benchmarks" }).inputValue(),
+    "humaneval",
+  );
+  await page.getByRole("button", { name: "Toggle theme", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.screenshot({ path: join(output, "library-mobile-light.png") });
+  checks.push(
+    `initial Overview ${initialBytes} JavaScript bytes; ${paths.length} routes/subviews, mobile width, back navigation and direct refresh`,
+  );
+  console.log(`passed: ${checks.at(-1)}`);
+  await context.close();
+
+  const slowContext = await browser.newContext({ viewport: { width: 390, height: 900 } });
+  const slow = await slowContext.newPage();
+  watch(slow);
+  await login(slow);
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  await slow.route("**/assets/Evolution-*.js", async (route) => {
+    entered.resolve();
+    await gate.promise;
+    await route.continue();
+  });
+  try {
+    await rail(slow, "/evolution").click();
+    await entered.promise;
+    await slow.getByRole("status").filter({ hasText: "Loading page" }).waitFor();
+    assert(await rail(slow, "/settings").isVisible());
+    await slow.screenshot({ path: join(output, "loading-mobile.png") });
+    await rail(slow, "/settings").click();
+    await slow.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+    const arrived = slow.waitForResponse((response) =>
+      /\/assets\/Evolution-.*\.js$/.test(response.url()),
+    );
+    gate.resolve();
+    await (await arrived).finished();
+    assert(await slow.getByRole("heading", { name: "Settings", exact: true }).isVisible());
+    assert.equal(new URL(slow.url()).pathname, "/settings");
+    await rail(slow, "/evolution").click();
+    await slow.getByRole("navigation", { name: "Evolution workflows", exact: true }).waitFor();
+    await slow.getByRole("button", { name: "New environment", exact: true }).click();
+    const field = slow.locator(".warm-form .preparation-field").first();
+    assert.deepEqual(
+      await field.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return [style.display, style.flexDirection];
+      }),
+      ["flex", "column"],
+    );
+    await slow.screenshot({ path: join(output, "environment-form-mobile.png") });
+    checks.push(
+      "slow asset keeps navigation available; late load does not replace the selected page; later revisit succeeds",
+    );
+    console.log(`passed: ${checks.at(-1)}`);
+  } finally {
+    gate.resolve();
+    await slowContext.close();
+  }
+
+  const retryContext = await browser.newContext({ viewport: { width: 900, height: 900 } });
+  const retry = await retryContext.newPage();
+  watch(retry);
+  await login(retry);
+  let blocked = false;
+  await retry.route("**/assets/Resources-*.js", async (route) => {
+    if (!blocked) {
+      blocked = true;
+      return route.abort("failed");
+    }
+    return route.continue();
+  });
+  await rail(retry, "/resources").click();
+  await retry
+    .getByRole("heading", { name: "This page could not be loaded", exact: true })
+    .waitFor();
+  assert(blocked);
+  assert(await rail(retry, "/benchmarks").isVisible());
+  await retry.screenshot({ path: join(output, "load-failure.png") });
+  await retry.getByRole("button", { name: "Reload page", exact: true }).click();
+  await retry.getByRole("button", { name: "Refresh resources", exact: true }).waitFor();
+  assert.equal(new URL(retry.url()).pathname, "/resources");
+  checks.push("failed asset displays local recovery; explicit reload restores the same route");
+  console.log(`passed: ${checks.at(-1)}`);
+  await retryContext.close();
+
+  const directContext = await browser.newContext({ viewport: { width: 1200, height: 900 } });
+  const direct = await directContext.newPage();
+  watch(direct);
+  const code = await client.loginCode();
+  await direct.goto(`${daemon.url}/login?code=${encodeURIComponent(code.code)}&next=%2Fagents`);
+  await direct.getByRole("heading", { name: "Agents", exact: true }).waitFor();
+  await direct.locator(".catalog-toggle button").first().click();
+  const columns = direct.locator(".catalog-columns").first();
+  assert.equal(await columns.evaluate((element) => getComputedStyle(element).display), "grid");
+  await columns.scrollIntoViewIfNeeded();
+  await direct.screenshot({ path: join(output, "agents-direct-desktop.png") });
+  await direct.setViewportSize({ width: 390, height: 900 });
+  assert.equal(
+    await columns.evaluate(
+      (element) => getComputedStyle(element).gridTemplateColumns.split(" ").length,
+    ),
+    1,
+  );
+  assert(await direct.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await direct.screenshot({ path: join(output, "agents-direct-mobile.png") });
+  await directContext.close();
+  checks.push(
+    "fresh direct Agent entry and warm environment form retain their shared styles on desktop and mobile",
+  );
+  console.log(`passed: ${checks.at(-1)}`);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(mutations, []);
+  assert.deepEqual(await client.list(), []);
+  assert.deepEqual(await client.benchJobs(), []);
+  await writeFile(
+    join(output, "result.json"),
+    JSON.stringify(
+      { status: "passed", checks, initialAssets, initialBytes, errors, mutations },
+      null,
+      2,
+    ),
+  );
+} catch (error) {
+  await writeFile(
+    join(output, "failure.json"),
+    JSON.stringify(
+      { error: String(error), checks, initialAssets, initialBytes, errors, mutations },
+      null,
+      2,
+    ),
+  );
+  for (const context of browser.contexts())
+    for (const page of context.pages())
+      await page.screenshot({ path: join(output, "failure.png") }).catch(() => undefined);
+  throw error;
+} finally {
+  console.log(`artifacts: ${output}`);
+  await browser.close();
+  await daemon.stop();
+}

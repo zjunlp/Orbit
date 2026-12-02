@@ -1,3 +1,9 @@
+.report-card {
+  scroll-margin-top: 12px;
+}
+.report-card .card-b {
+  overflow-x: auto;
+}
 .bench-conditions summary {
   cursor: pointer;
 }

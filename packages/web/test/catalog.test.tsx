@@ -5,8 +5,8 @@ import {
   BenchCatalogView,
   CalibrationCell,
   CalibrationDetail,
-  calState,
 } from "../src/pages/bench/Catalog.tsx";
+import { calState } from "../src/pages/bench/common.tsx";
 
 const state = vi.hoisted(() => ({ query: "", entries: [] as CatalogEntry[] }));
 vi.mock("../src/lib/use.ts", async (original) => ({
