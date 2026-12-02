@@ -105,10 +105,11 @@ const perCardPeak = (r: Run) => {
  * Measured solve use of one task over its runs, and the resource fields worth changing: memory and
  * per-card GPU memory from peak × 1.2 rounded up to a step, RAM raised after an OOM, CPUs from the peak, the
  * timeout from the longest standalone episode × 1.5 rounded to hours (raised after a timeout); memory is lowered
- * only when all included attempts succeeded with samples and positive RAM peaks, across at least two
+ * only when all included attempts succeeded without memory kills, with samples and positive RAM peaks, across at least two
  * distinct runs. Rounding alone never justifies increasing an adequate request. GPU counts are never
  * suggested: whether a task needs one is a task decision. Service CPU/RAM totals cannot size main;
- * a confirmed main-container OOM remains independent evidence.
+ * a confirmed main-container OOM remains independent evidence. Failure increases use each
+ * affected Run's own budget. Timing evidence does not depend on resource samples.
  */
 export function usageRow(
   task: string,
@@ -150,44 +151,64 @@ export function usageRow(
     row.notes.push(
       "CPU/RAM peaks include services; main-container sizing from peaks is unavailable",
     );
+  const timeoutMin = requested.timeoutMin;
+  const failedTimeout = max(
+    timeouts.map((r) => r.spec.timeoutMin ?? Number(r.reason?.split(" ")[2])),
+  );
+  if (row.timeouts)
+    row.notes.push(
+      `timed out in ${row.timeouts} run(s); largest affected timeout ${failedTimeout} min`,
+    );
+  if (!hasSharedSolve && timeoutMin !== undefined) {
+    const needed = Math.max(maxMinutes ?? 0, failedTimeout ?? 0) * 1.5;
+    if (needed > timeoutMin) row.suggest.timeoutMin = roundHour(needed);
+  }
   if (measured.length === 0) {
     row.notes.push("no measured runs");
     return row;
   }
   const memReq = requested.memGB;
+  const oomRuns = measured.filter(
+    (r) => r.usage?.oomKilled || (!hasServices && (r.usage?.oomKills ?? 0) > 0),
+  );
+  const failedMemory = max(oomRuns.map((r) => r.spec.resources.memGB));
+  const oomIncrease =
+    memReq !== undefined && failedMemory !== null && failedMemory >= memReq
+      ? step(MEM_STEPS, failedMemory + 0.01)
+      : null;
+  if (oomRuns.length) {
+    row.notes.push(
+      `${hasServices ? "main container " : ""}killed for memory in ${oomRuns.length} run(s); largest affected main limit ${failedMemory} GiB` +
+        (hasServices ? "; inspect service budgets separately" : ""),
+    );
+    if (memReq !== undefined && failedMemory !== null && memReq > failedMemory)
+      row.notes.push("current RAM request already exceeds the affected limits");
+  }
   if (hasServices) {
-    if (row.oomKilled > 0) {
-      if (memReq !== undefined) row.suggest.memGB = step(MEM_STEPS, memReq + 0.01);
-      row.notes.push(
-        `main container killed for memory in ${row.oomKilled} run(s); inspect service budgets separately`,
-      );
-    } else if (row.oomKills > 0) {
+    if (oomIncrease !== null) row.suggest.memGB = oomIncrease;
+    if (oomRuns.length === 0 && row.oomKills > 0)
       row.notes.push(
         "memory kills observed across Run containers; inspect main and service limits",
       );
-    }
   } else if (row.peakMemGB !== null && memReq !== undefined) {
     const needed = row.peakMemGB * MARGIN;
-    let want = step(MEM_STEPS, needed);
-    const oom = row.oomKilled > 0 || row.oomKills > 0;
-    if (oom) {
-      want = Math.max(want, step(MEM_STEPS, memReq + 0.01));
-      row.notes.push(`killed for memory in ${row.oomKilled || row.oomKills} run(s)`);
-    }
-    if ((needed > memReq || oom) && want > memReq) row.suggest.memGB = want;
+    const want = Math.max(step(MEM_STEPS, needed), oomIncrease ?? 0);
+    if ((needed > memReq || oomIncrease !== null) && want > memReq) row.suggest.memGB = want;
     else if (want <= memReq / 2) {
-      const complete = runs.every(
-        (r) =>
-          r.state === "succeeded" &&
-          r.usage &&
-          r.usage.samples > 0 &&
-          Number.isFinite(r.usage.peakMemGB) &&
-          r.usage.peakMemGB > 0,
-      );
+      const complete =
+        oomRuns.length === 0 &&
+        runs.every(
+          (r) =>
+            r.state === "succeeded" &&
+            r.usage &&
+            r.usage.samples > 0 &&
+            Number.isFinite(r.usage.peakMemGB) &&
+            r.usage.peakMemGB > 0,
+        );
       if (complete && new Set(runs.map((r) => r.id)).size >= 2) row.suggest.memGB = want;
       else
         row.notes.push(
-          "RAM reduction withheld: all included attempts must succeed and report measured RAM; at least two distinct runs are required",
+          "RAM reduction withheld: all included attempts must succeed without memory kills and report measured RAM; at least two distinct runs are required",
         );
     }
   }
@@ -223,13 +244,6 @@ export function usageRow(
     row.peakCpus > requested.cpus
   )
     row.suggest.cpus = step(CPU_STEPS, row.peakCpus);
-  const timeoutMin = requested.timeoutMin;
-  if (row.timeouts) row.notes.push(`timed out in ${row.timeouts} run(s)`);
-  if (!hasSharedSolve && maxMinutes !== null && timeoutMin !== undefined) {
-    let needed = maxMinutes * 1.5;
-    if (row.timeouts) needed = Math.max(needed, timeoutMin * 1.5);
-    if (needed > timeoutMin) row.suggest.timeoutMin = roundHour(needed);
-  }
   if (measured.length < 3) row.notes.push(`only ${measured.length} run(s) measured`);
   return row;
 }

@@ -110,6 +110,48 @@ const serviceRun = Run.parse({
 });
 rows.push(usageRow("service-sizing", serviceRequest, [serviceRun]));
 
+const historyRequest = { gpus: 0, cpus: 0.5, memGB: 8, timeoutMin: 240 };
+const oldOom = Run.parse({
+  ...provenanceRun,
+  id: "older-memory-failure",
+  state: "failed",
+  exitCode: 137,
+  spec: {
+    image: "synthetic",
+    command: ["true"],
+    resources: { gpus: 0, cpus: 0.5, memGB: 1 },
+    timeoutMin: 60,
+  },
+  usage: {
+    samples: 2,
+    peakMemGB: 0.1,
+    peakCpus: 0.1,
+    meanCpus: 0.1,
+    peakGpuMemGB: null,
+    oomKilled: true,
+    oomKills: 1,
+  },
+});
+const oldTimeout = Run.parse({
+  ...provenanceRun,
+  id: "older-timeout",
+  state: "failed",
+  exitCode: 137,
+  reason: "timeout after 60 min",
+  spec: { ...oldOom.spec, resources: { ...oldOom.spec.resources, memGB: 8 } },
+  usage: { samples: 2, peakMemGB: 0.1, peakCpus: 0.1, meanCpus: 0.1, peakGpuMemGB: null },
+});
+const latestBudget = Run.parse({
+  ...provenanceRun,
+  id: "larger-current-budget",
+  spec: { ...oldOom.spec, resources: { gpus: 0, cpus: 0.5, memGB: 8 }, timeoutMin: 240 },
+  usage: { samples: 2, peakMemGB: 0.1, peakCpus: 0.1, meanCpus: 0.1, peakGpuMemGB: null },
+});
+rows.push(usageRow("historical-failures", historyRequest, [oldOom, oldTimeout, latestBudget]));
+rows.push(
+  usageRow("unsampled-timeout", { gpus: 0, timeoutMin: 60 }, [{ ...oldTimeout, usage: null }]),
+);
+
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   logLevel: "error",
@@ -261,6 +303,31 @@ try {
   await panel.locator("article").scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(output, "service-sizing-mobile.png") });
   checks.push("Aggregate service use remains visible without false main-container CPU/RAM advice");
+  await panel
+    .getByRole("searchbox", { name: "Find a task", exact: true })
+    .fill("historical-failures");
+  await panel.getByText("largest affected timeout 60 min", { exact: false }).waitFor();
+  await panel.getByText("largest affected main limit 1 GiB", { exact: false }).waitFor();
+  await panel
+    .getByText("current RAM request already exceeds the affected limits", { exact: true })
+    .waitFor();
+  assert.equal(await panel.getByText("Suggested changes", { exact: true }).count(), 0);
+  assert(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await panel.locator("article").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, "historical-failures-mobile.png") });
+  checks.push(
+    "Historical failure limits remain visible without repeatedly increasing larger current budgets",
+  );
+  await panel
+    .getByRole("searchbox", { name: "Find a task", exact: true })
+    .fill("unsampled-timeout");
+  await panel.getByText("no measured runs", { exact: true }).waitFor();
+  await panel.getByText("Suggested changes", { exact: true }).waitFor();
+  await panel.getByText("Timeout (min):", { exact: false }).waitFor();
+  assert.match((await panel.locator("article").textContent()) ?? "", /120/);
+  checks.push(
+    "Deadline evidence supports timeout advice while unavailable resource measurements remain unknown",
+  );
   await page.goto(`${base}/bench/empty-usage`);
   await page.locator(".resource-usage > summary").click();
   await page.getByText("No finished Agent solve attempts yet.", { exact: false }).waitFor();

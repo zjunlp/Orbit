@@ -79,6 +79,7 @@ describe("evidence before resource-size rounding", () => {
     (field) => {
       const run = measured(1, field === "oomKilled" ? { oomKilled: true } : { oomKills: 1 });
       run.state = "failed";
+      run.spec.resources.memGB = 0.5;
       const row = usageRow("task", { gpus: 0, memGB: 0.5, cpus: 0.5 }, [run]);
       expect(row.suggest).toEqual({ memGB: 2 });
       expect(row.notes.join(" ")).toContain("killed for memory");

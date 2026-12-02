@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-failure-budget-advice.md) Keep resource-failure suggestions attached to each attempt's actual budget
+
 - [20261202](20261202-preparation-modes.md) Explain manual benchmark preparation and keep definition import inputs unambiguous
 
 - [20261202](20261202-service-sizing-advice.md) Keep aggregate service CPU/RAM use separate from main-container sizing advice
