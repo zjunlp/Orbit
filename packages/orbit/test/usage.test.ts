@@ -86,16 +86,32 @@ describe("usage sampling", () => {
     });
   });
 
+  it("does not count malformed memory counters as successful zero readings", async () => {
+    const d = cgroup("invalid-memory", 0, 0, 0);
+    const meter = new UsageMeter(null);
+    const targets = { cgroups: [d], group: null, gpus: false };
+    for (const text of ["", " ", "invalid", "Infinity", "-1"]) {
+      put(join(d, "memory.current"), text);
+      expect(readCgroup(d)).toBeNull();
+      await meter.sample(targets, 0);
+    }
+    expect(meter.usage.memorySamples).toBe(0);
+    put(join(d, "memory.current"), "0\n");
+    await meter.sample(targets, 0);
+    expect(meter.usage).toMatchObject({ memorySamples: 1, peakMemGB: 0, samples: 0 });
+  });
+
   it("keeps peaks, CPU rate from deltas and OOM kills without double counting", async () => {
     const d = cgroup("b", 1 * GIB, 1 * GIB, 0);
     const m = new UsageMeter(null);
     const t = { cgroups: [d], group: null, gpus: false };
     await m.sample(t, 0);
-    expect(m.usage).toMatchObject({ samples: 0, peakMemGB: 1 });
+    expect(m.usage).toMatchObject({ samples: 0, memorySamples: 1, gpuSamples: 0, peakMemGB: 1 });
     expect(m.readings).toBe(1);
     const gone = new UsageMeter(null);
     await gone.sample({ cgroups: [join(tmp, "removed")], group: null, gpus: false }, 0);
     expect(gone.readings).toBe(0);
+    expect(gone.usage).toMatchObject({ memorySamples: 0, gpuSamples: 0 });
     cgroup("b", 0.5 * GIB, 6 * GIB, 4e6, 1);
     await m.sample(t, 2000);
     expect(m.usage).toMatchObject({
@@ -111,7 +127,12 @@ describe("usage sampling", () => {
     // After a daemon restart the same counters are read again by a meter seeded with the old usage.
     const again = new UsageMeter(m.usage);
     await again.sample(t, 10_000);
-    expect(again.usage).toMatchObject({ oomKills: 1, samples: 2, peakMemGB: 6 });
+    expect(again.usage).toMatchObject({ oomKills: 1, samples: 2, memorySamples: 4, peakMemGB: 6 });
+    const { memorySamples: _memory, gpuSamples: _gpu, ...legacy } = m.usage;
+    const old = new UsageMeter(legacy);
+    await old.sample(t, 10_000);
+    expect(old.usage.memorySamples).toBeUndefined();
+    expect(old.usage.gpuSamples).toBeUndefined();
   });
 });
 
@@ -146,17 +167,33 @@ describe("per-card GPU measurement", () => {
     const t = { cgroups: [d], group: null, gpus: true };
     const meter = new UsageMeter(null, read);
     await meter.sample(t, 0);
-    expect(meter.usage).toMatchObject({ peakGpuMemGB: 12, peakGpuMemPerCardGB: 7 });
+    expect(meter.usage).toMatchObject({
+      samples: 0,
+      memorySamples: 1,
+      gpuSamples: 1,
+      peakGpuMemGB: 12,
+      peakGpuMemPerCardGB: 7,
+    });
     csv = "7, GPU-b, 8192";
     await meter.sample(t, 2000);
     expect(meter.usage).toMatchObject({ peakGpuMemGB: 12, peakGpuMemPerCardGB: 8 });
     const restored = new UsageMeter(meter.usage, read);
     csv = "7, GPU-b, [N/A]";
     await restored.sample(t, 4000);
-    expect(restored.usage).toMatchObject({ peakGpuMemGB: 12, peakGpuMemPerCardGB: 8 });
+    expect(restored.usage).toMatchObject({
+      memorySamples: 3,
+      gpuSamples: 2,
+      peakGpuMemGB: 12,
+      peakGpuMemPerCardGB: 8,
+    });
     const unknown = new UsageMeter(null, read);
     await unknown.sample(t, 4000);
-    expect(unknown.usage).toMatchObject({ peakGpuMemGB: null, peakGpuMemPerCardGB: null });
+    expect(unknown.usage).toMatchObject({
+      memorySamples: 1,
+      gpuSamples: 0,
+      peakGpuMemGB: null,
+      peakGpuMemPerCardGB: null,
+    });
   });
 });
 

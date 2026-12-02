@@ -152,6 +152,59 @@ rows.push(
   usageRow("unsampled-timeout", { gpus: 0, timeoutMin: 60 }, [{ ...oldTimeout, usage: null }]),
 );
 
+const firstReading = Run.parse({
+  ...provenanceRun,
+  id: "first-reading",
+  usage: {
+    samples: 0,
+    memorySamples: 1,
+    gpuSamples: 1,
+    peakMemGB: 0.1,
+    peakCpus: 0,
+    meanCpus: 0,
+    peakGpuMemGB: 0.1,
+    peakGpuMemPerCardGB: 0.1,
+  },
+});
+const initialized = Run.parse({
+  ...firstReading,
+  id: "initialized",
+  usage: {
+    samples: 0,
+    memorySamples: 0,
+    gpuSamples: 0,
+    peakMemGB: 0,
+    peakCpus: 0,
+    meanCpus: 0,
+    peakGpuMemGB: null,
+  },
+});
+rows.push(usageRow("coverage-first-reading", firstReading.spec.resources, [firstReading]));
+rows.push(
+  usageRow("coverage-mixed", firstReading.spec.resources, [
+    firstReading,
+    initialized,
+    { ...initialized, id: "no-usage", usage: null },
+  ]),
+);
+rows.push(
+  usageRow("coverage-unobserved-oom", initialized.spec.resources, [
+    Run.parse({
+      ...initialized,
+      state: "failed",
+      exitCode: 137,
+      usage: { ...initialized.usage, oomKilled: true, oomKills: 1 },
+    }),
+  ]),
+);
+const {
+  totalRuns: _total,
+  memoryMeasuredRuns: _memory,
+  cpuMeasuredRuns: _cpu,
+  ...legacy
+} = usageRow("coverage-old-server", firstReading.spec.resources, [firstReading]);
+rows.push(legacy);
+
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   logLevel: "error",
@@ -210,6 +263,8 @@ try {
   await panel.getByRole("button", { name: "Retry usage", exact: true }).click();
   await panel.getByRole("heading", { name: "task-1", exact: true }).waitFor();
   assert.equal(await panel.locator("article").count(), 5);
+  const loadedAt = await panel.locator(".read-status time").getAttribute("datetime");
+  assert(loadedAt);
   const task = panel.locator("article").first();
   assert.match((await task.textContent()) ?? "", /Shared reservation \(GiB\/card\): 4 → 8/);
   assert.equal(await task.getByText("12 GiB", { exact: true }).count(), 1);
@@ -229,18 +284,16 @@ try {
     .fill("  LAST-UNMEASURED  ");
   assert.equal(await panel.locator("article").count(), 1);
   await panel.getByText("Unknown", { exact: true }).waitFor();
-  await panel.getByText("0 of 1 measured run", { exact: true }).waitFor();
+  await panel.getByText("0 of 1 finished runs", { exact: true }).waitFor();
   assert.equal(await panel.getByText("Suggested changes", { exact: true }).count(), 0);
   checks.push(
     "All tasks are reachable, search trims and ignores case, and old multi-card totals never become invented per-card advice",
   );
   fail = true;
   await panel.getByRole("button", { name: "Refresh usage", exact: true }).click();
-  await panel
-    .getByRole("alert")
-    .filter({ hasText: "Showing the last loaded measurements" })
-    .waitFor();
+  await panel.getByRole("alert").filter({ hasText: "Showing the last loaded usage" }).waitFor();
   assert.equal(await panel.locator("article").count(), 1);
+  assert.equal(await panel.locator(".read-status time").getAttribute("datetime"), loadedAt);
   fail = false;
   await panel.getByRole("button", { name: "Retry usage", exact: true }).click();
   await panel.getByRole("alert").waitFor({ state: "detached" });
@@ -251,7 +304,7 @@ try {
   await page.locator(".toast").waitFor({ state: "detached" });
   await panel.screenshot({ path: join(output, "desktop.png") });
   for (const theme of ["light", "dark"]) {
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({ width: 320, height: 900 });
     await page.evaluate((theme) => {
       document.documentElement.dataset.theme = theme;
     }, theme);
@@ -327,6 +380,51 @@ try {
   assert.match((await panel.locator("article").textContent()) ?? "", /120/);
   checks.push(
     "Deadline evidence supports timeout advice while unavailable resource measurements remain unknown",
+  );
+  const evidence = (label: string) =>
+    panel
+      .locator(".resource-usage-values > div")
+      .filter({
+        has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }),
+      })
+      .locator("dd");
+  await panel.getByRole("searchbox", { name: "Find a task", exact: true }).fill("coverage-first");
+  await panel.getByText("1 of 1 finished runs sampled", { exact: true }).waitFor();
+  assert.equal(await evidence("RAM evidence").textContent(), "1 of 1 finished runs");
+  assert.equal(await evidence("CPU evidence").textContent(), "0 of 1 finished runs");
+  assert.equal(await evidence("Per-card evidence").textContent(), "1 of 1 finished runs");
+  assert.equal(await evidence("CPU total / main request").textContent(), "Unknown / 0.5");
+  assert.equal(await evidence("RAM total / main request").textContent(), "0.1 / 1 GiB");
+  await panel.getByRole("searchbox", { name: "Find a task", exact: true }).fill("coverage-mixed");
+  await panel.getByText("1 of 3 finished runs sampled", { exact: true }).waitFor();
+  assert.equal(await evidence("RAM evidence").textContent(), "1 of 3 finished runs");
+  assert.equal(await evidence("CPU evidence").textContent(), "0 of 3 finished runs");
+  assert.equal(await evidence("Per-card evidence").textContent(), "1 of 3 finished runs");
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => {
+      document.documentElement.dataset.theme = theme;
+    }, theme);
+    assert(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    await panel.locator("article").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(output, `coverage-${theme}.png`) });
+  }
+  checks.push(
+    "RAM/GPU first readings stay valid before a CPU interval; mixed coverage includes every finished attempt and fits 320px themes",
+  );
+  await panel
+    .getByRole("searchbox", { name: "Find a task", exact: true })
+    .fill("coverage-unobserved");
+  await panel.getByText("0 of 1 finished runs sampled", { exact: true }).waitFor();
+  assert.equal(await evidence("RAM total / main request").textContent(), "Unknown / 1 GiB");
+  await panel.getByText("RAM (GiB): 1 → 2", { exact: true }).waitFor();
+  await panel.getByText("no measured runs", { exact: true }).waitFor();
+  await panel.getByRole("searchbox", { name: "Find a task", exact: true }).fill("coverage-old");
+  await panel.getByText("1 usage records; total unknown", { exact: true }).waitFor();
+  assert.equal(await evidence("RAM evidence").textContent(), "Unknown");
+  assert.equal(await evidence("CPU evidence").textContent(), "Unknown");
+  assert.equal(await evidence("Per-card evidence").textContent(), "1 of unknown finished runs");
+  checks.push(
+    "Unsampled OOM retains failure-budget advice; old servers keep unknown coverage explicit",
   );
   await page.goto(`${base}/bench/empty-usage`);
   await page.locator(".resource-usage > summary").click();

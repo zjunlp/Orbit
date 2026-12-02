@@ -428,10 +428,11 @@ cgroup v2（`memory.peak`/`memory.current`、`cpu.stat`、`memory.events` 的 `o
 `nvidia-smi --query-compute-apps` 的显存（pid + GPU UUID + used_memory）。同一 pid 去重，先按卡合计进程显存；
 `peakGpuMemGB` 保持所有卡合计峰值，新增可选 `peakGpuMemPerCardGB` 记录最忙卡峰值，两者分别累计并跨重启保留。
 统计包含服务容器；无法读取自身进程显存或进程列表时不记为零。旧多卡合计记录不能推断单卡峰值。
-记录 `{ samples, peakMemGB, peakCpus, meanCpus, peakGpuMemGB, peakGpuMemPerCardGB?, oomKills,
-oomKilled }`，运行中写库（不发变更事件），终态前再采一次并写一条 `usage` 事件；daemon 重启后接着累计（OOM 计数
+记录 `{ samples, memorySamples?, gpuSamples?, peakMemGB, peakCpus, meanCpus, peakGpuMemGB, peakGpuMemPerCardGB?, oomKills,
+oomKilled }`。`samples` 仅统计可用 CPU 差分区间；RAM/GPU 首次读数独立有效。新 Run 分别累计 RAM/GPU 读数，
+无效内存计数不算零读数；旧记录缺失计数时跨重启仍保留未知，不补造历史次数。运行中写库（不发变更事件），终态前再采一次并写一条 `usage` 事件；daemon 重启后接着累计（OOM 计数
 不重复）。`oomKilled` = 容器被标记 OOMKilled 且非 0 退出（reason 为 `out of memory (limit N GB)`）；`oomKills` 记容器
-内被杀的进程（Run 可能照常结束）。从未读到进程的极短 Run 不记 usage。远端 Run 的 usage 随镜像同步。
+内被杀的进程（Run 可能照常结束）。极短 Run 可能只留下初始化的 usage 或 OOM 证据，对象存在不代表成功采样。远端 Run 的 usage 随镜像同步。
 
 **可复用开发环境**（`RunSpec.warm`，`runs/warm.ts`）：一个普通本地 Docker Run 持有一个容器和原有资源租约，
 串行执行有界开发命令，避免每轮重新创建容器。`warm` 冻结空闲期限、初始命令期限与最大步骤数，Run 自身另有
@@ -978,7 +979,12 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   上调先比较带余量的实测需求与申请，仅需求超过申请或有对应 OOM/超时证据才取整到建议档位；档位下限或取整本身
   不能触发上调。时限决策使用未做展示舍入的真实耗时。与该申请对比并给出建议：RAM = 峰值 × 1.2 向上取到档位（2…256 GiB）。
   OOM 使用每个失败 Run 的实际主内存限制：当前预算已超过全部失败限制时不因旧 OOM 再上调，否则建议超过其中最大限制，不能低于已知失败预算。
-  调低 RAM 要求至少两个不同 Run，全部纳入的尝试执行成功、没有内存杀进程、采样数及有效 RAM 峰值均为正，且余量过半；
+  `totalRuns` 包含所有已结束尝试；`runs` 只计至少一种资源有读数的 Run，RAM/CPU/单卡 GPU 分别用
+  `memoryMeasuredRuns` / `cpuMeasuredRuns` / `gpuMeasuredRuns` 表示覆盖。峰值按对应资源证据汇总，CPU 无区间时保持未知；
+  旧 Run 的正 RAM 峰值或 CPU 区间、非空 GPU 峰值可保留已知测量，但旧服务端未返回的覆盖数不推断。
+  OOM 计数及失败预算独立于采样；没有读数时仍可上调，不能被空测量提前返回吞掉。
+  调低 RAM 要求至少两个不同 Run，全部纳入的尝试执行成功、没有内存杀进程、RAM 采样数及有效峰值均为正，且余量过半；
+  旧 Run 缺少 RAM 次数时继续要求 CPU 区间数为正，不能仅凭历史峰值放宽降低条件。
   失败、取消、丢失、缺少测量或零采样会保留预算并在 CLI/Web 说明原因，不改变 OOM/高峰值上调规则。
   这里的成功是执行状态，不要求评测得分通过。CPU 取峰值档位；超时需求 = max(最长耗时，各失败 Run 的实际时限) × 1.5，超过当前申请才取整小时。
   缺少历史 spec 时限时仅从严格匹配的调度器超时原因恢复该限制。时间证据不依赖 CPU/RAM 采样，共享 solve 仍不给单 episode 建议。
@@ -990,7 +996,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   旧单卡且没有 GPU 服务的合计可作单卡证据，旧多卡不平均分摊；`gpuMeasuredRuns` 显示单卡证据覆盖。
   存在 GPU 服务时，整次 Run 显存不能归为主角色需求，只展示并注明缺少角色级建议；未知记录保持未知。
   `--suggest` 输出资源文件片段（带 evidence），只打印不写回。Web Evaluation 的 Resource usage 按需读取同一 API，
-  搜索分页查看、明确合计/单卡/预留/物理门槛，失败可重试且保留已载数据，复制同一 CLI 建议命令。
+  搜索分页查看、明确合计/单卡/预留/物理门槛，按所有已结束尝试显示各资源覆盖；失败可重试且保留已载数据和成功读取时间，复制同一 CLI 建议命令。
 - 提交 job 与 daemon 重启后恢复 trial 都在后台依次推进（每次调用是一个进程），不阻塞 API 与 daemon 启动。
 
 内置适配器：

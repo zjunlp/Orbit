@@ -70,7 +70,7 @@ spikes and different inputs.
 
 For benchmark jobs, use `orbit bench usage <job>...` or open **Evaluations → a job → Resource usage**.
 The Web view loads on demand, supports task search and paging, preserves loaded measurements when
-a refresh fails, and offers the exact CLI sizing command. `--suggest` prints a resource-file
+a refresh fails, shows when those measurements were loaded, and offers the exact CLI sizing command. `--suggest` prints a resource-file
 fragment; neither interface applies changes. Review the recommendation before editing the file
 and creating another evaluation.
 
@@ -82,8 +82,16 @@ by the card count. Whole-Run measurements that include GPU services are displaye
 main-role GPU advice because per-role peaks are unavailable. Host RAM OOM evidence does not prove
 a CUDA memory shortage.
 
-RAM reductions require at least two distinct successful Runs, with positive sampling counts and
-RAM peaks for every included attempt. Failed, cancelled, lost or unmeasured attempts keep the
+Coverage uses all included finished solve attempts as the denominator, including retries with
+no readings. RAM, CPU and per-card GPU counts are separate: a first RAM/GPU reading can be valid
+before a CPU interval exists. Unknown CPU rates or unobserved peaks stay unknown, not zero.
+Older servers without coverage fields display unknown counts. Historical Run peaks remain
+usable where their resource is known, without inventing missing sampling counts. Confirmed OOM
+and timeout evidence remains useful even if no resource measurement was collected.
+
+RAM reductions require at least two distinct successful Runs, with positive RAM reading counts and
+RAM peaks for every included attempt. Historical Runs without a RAM count retain the conservative
+requirement of a positive CPU interval count. Failed, cancelled, lost or unmeasured attempts keep the
 existing request; CLI/Web notes explain the withheld reduction. Execution success is independent
 of the evaluation score. OOM/high-peak increases remain available, and suggestions never edit
 the resource file themselves.

@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261202](20261202-resource-sampling-coverage.md) Separate resource measurement coverage from initialized records and independent failures
+
 - [20261202](20261202-configuration-history.md) Keep configuration trends attached to explicit selections and recover failed metric reads
 
 - [20261202](20261202-evaluation-comparison.md) Manage historical comparison selections and reuse saved metadata with recoverable reads

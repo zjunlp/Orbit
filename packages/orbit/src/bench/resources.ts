@@ -95,6 +95,17 @@ const durationMinutes = (r: Run) =>
 
 const gpuServices = (r: Run) =>
   (r.spec.services ?? []).some((s) => (s.gpus ?? 0) > 0 || s.gpusOf !== undefined);
+const hasMemoryReading = (r: Run) =>
+  r.usage &&
+  (r.usage.memorySamples === undefined
+    ? r.usage.peakMemGB > 0 || r.usage.samples > 0
+    : r.usage.memorySamples > 0);
+const hasCpuReading = (r: Run) => (r.usage?.samples ?? 0) > 0;
+const hasGpuReading = (r: Run) =>
+  r.usage &&
+  (r.usage.gpuSamples === undefined
+    ? r.usage.peakGpuMemGB !== null || r.usage.peakGpuMemPerCardGB != null
+    : r.usage.gpuSamples > 0);
 const perCardPeak = (r: Run) => {
   if (r.usage?.peakGpuMemPerCardGB != null) return r.usage.peakGpuMemPerCardGB;
   if (r.spec.resources?.gpus === 1 && !gpuServices(r)) return r.usage?.peakGpuMemGB ?? null;
@@ -120,24 +131,30 @@ export function usageRow(
   const hasServices = runs.some(
     (r) => (r.spec.services?.length ?? 0) > 0 || (r.services?.length ?? 0) > 0,
   );
-  const measured = runs.filter((r) => r.usage);
-  const gpuMeasured = measured.filter((r) => perCardPeak(r) !== null);
+  const measured = runs.filter((r) => hasMemoryReading(r) || hasCpuReading(r) || hasGpuReading(r));
+  const memoryMeasured = runs.filter(hasMemoryReading);
+  const cpuMeasured = runs.filter(hasCpuReading);
+  const gpuTotalMeasured = runs.filter(hasGpuReading);
+  const gpuMeasured = gpuTotalMeasured.filter((r) => perCardPeak(r) !== null);
   const maxMinutes = max(runs.map(durationMinutes));
   const timeouts = runs.filter(timedOut);
   const hasSharedSolve = runs.some((r) => sharedSolve(r) || sharedRunIds?.has(r.id));
   const row: BenchUsageRow = {
     task,
     runs: measured.length,
+    totalRuns: runs.length,
+    memoryMeasuredRuns: memoryMeasured.length,
+    cpuMeasuredRuns: cpuMeasured.length,
     requested,
-    peakMemGB: max(measured.map((r) => r.usage?.peakMemGB)),
-    peakGpuMemGB: max(measured.map((r) => r.usage?.peakGpuMemGB)),
+    peakMemGB: max(memoryMeasured.map((r) => r.usage?.peakMemGB)),
+    peakGpuMemGB: max(gpuTotalMeasured.map((r) => r.usage?.peakGpuMemGB)),
     peakGpuMemPerCardGB: max(gpuMeasured.map(perCardPeak)),
     gpuMeasuredRuns: gpuMeasured.length,
-    peakCpus: max(measured.map((r) => r.usage?.peakCpus)),
-    meanCpus: max(measured.map((r) => r.usage?.meanCpus)),
+    peakCpus: max(cpuMeasured.map((r) => r.usage?.peakCpus)),
+    meanCpus: max(cpuMeasured.map((r) => r.usage?.meanCpus)),
     maxMinutes: maxMinutes === null ? null : Math.round(maxMinutes * 10) / 10,
-    oomKilled: measured.filter((r) => r.usage?.oomKilled).length,
-    oomKills: measured.filter((r) => (r.usage?.oomKills ?? 0) > 0).length,
+    oomKilled: runs.filter((r) => r.usage?.oomKilled).length,
+    oomKills: runs.filter((r) => (r.usage?.oomKills ?? 0) > 0).length,
     timeouts: timeouts.length,
     suggest: {},
     notes: [],
@@ -163,12 +180,8 @@ export function usageRow(
     const needed = Math.max(maxMinutes ?? 0, failedTimeout ?? 0) * 1.5;
     if (needed > timeoutMin) row.suggest.timeoutMin = roundHour(needed);
   }
-  if (measured.length === 0) {
-    row.notes.push("no measured runs");
-    return row;
-  }
   const memReq = requested.memGB;
-  const oomRuns = measured.filter(
+  const oomRuns = runs.filter(
     (r) => r.usage?.oomKilled || (!hasServices && (r.usage?.oomKills ?? 0) > 0),
   );
   const failedMemory = max(oomRuns.map((r) => r.spec.resources.memGB));
@@ -184,8 +197,8 @@ export function usageRow(
     if (memReq !== undefined && failedMemory !== null && memReq > failedMemory)
       row.notes.push("current RAM request already exceeds the affected limits");
   }
+  if (oomIncrease !== null) row.suggest.memGB = oomIncrease;
   if (hasServices) {
-    if (oomIncrease !== null) row.suggest.memGB = oomIncrease;
     if (oomRuns.length === 0 && row.oomKills > 0)
       row.notes.push(
         "memory kills observed across Run containers; inspect main and service limits",
@@ -201,7 +214,7 @@ export function usageRow(
           (r) =>
             r.state === "succeeded" &&
             r.usage &&
-            r.usage.samples > 0 &&
+            (r.usage.memorySamples ?? r.usage.samples) > 0 &&
             Number.isFinite(r.usage.peakMemGB) &&
             r.usage.peakMemGB > 0,
         );
@@ -211,6 +224,10 @@ export function usageRow(
           "RAM reduction withheld: all included attempts must succeed without memory kills and report measured RAM; at least two distinct runs are required",
         );
     }
+  }
+  if (measured.length === 0) {
+    row.notes.push("no measured runs");
+    return row;
   }
   if (requested.gpus) {
     const hasGpuServices = runs.some(gpuServices);

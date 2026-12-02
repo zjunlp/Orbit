@@ -38,6 +38,13 @@
   gap: 12px;
   flex-wrap: wrap;
 }
+.resource-usage-task-heading .chip {
+  height: auto;
+  min-height: 22px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .resource-usage-task h3 {
   margin: 0;
   font-size: 13px;
@@ -87,5 +94,13 @@
   }
   .resource-usage-values dd {
     text-align: right;
+  }
+}
+@media (max-width: 380px) {
+  .resource-usage-values > div {
+    display: block;
+  }
+  .resource-usage-values dd {
+    text-align: left;
   }
 }

@@ -273,7 +273,9 @@ export function formatUsageTable(u: BenchUsage): string {
   const rows = [
     [
       "TASK",
-      "RUNS",
+      "RUNS sampled/total",
+      "RAM RUNS",
+      "CPU RUNS",
       "MEM GiB total/main",
       "GPU GiB total/card",
       "GPU GiB reserve/min",
@@ -289,11 +291,13 @@ export function formatUsageTable(u: BenchUsage): string {
     const q = r.requested;
     rows.push([
       r.task,
-      String(r.runs),
+      r.totalRuns === undefined ? "?/?" : `${r.runs}/${r.totalRuns}`,
+      `${r.memoryMeasuredRuns ?? "?"}/${r.totalRuns ?? "?"}`,
+      `${r.cpuMeasuredRuns ?? "?"}/${r.totalRuns ?? "?"}`,
       `${gb(r.peakMemGB)}/${gb(q.memGB)}`,
       `${gb(r.peakGpuMemGB)}/${gb(r.peakGpuMemPerCardGB)}`,
       q.gpus ? `${gb(q.gpuReservationGB)}/${gb(q.gpuMemGB)}` : "-",
-      r.gpuMeasuredRuns === undefined ? "-" : `${r.gpuMeasuredRuns}/${r.runs}`,
+      `${r.gpuMeasuredRuns ?? "?"}/${r.totalRuns ?? "?"}`,
       `${gb(r.peakCpus)}/${gb(q.cpus)}`,
       `${gb(r.maxMinutes)}/${gb(q.timeoutMin)}`,
       formatTokenUsage(r.tokenUsage),
@@ -303,7 +307,7 @@ export function formatUsageTable(u: BenchUsage): string {
       r.notes.join("; "),
     ]);
   }
-  return `${table(rows)}\nPeaks include service containers; requests describe the main container.\nSuggestions are not applied: edit the resources file (bench add --resources) yourself.`;
+  return `${table(rows)}\nCoverage counts finished attempts with each resource measured; ? means unknown historical coverage.\nPeaks include service containers; requests describe the main container.\nSuggestions are not applied: edit the resources file (bench add --resources) yourself.`;
 }
 
 /** Suggested changes as `tasks` entries of a resources file, with the measurements as evidence. */
@@ -314,7 +318,11 @@ export function suggestFragment(u: BenchUsage): { tasks: Record<string, object> 
     tasks[r.task] = {
       ...r.suggest,
       evidence:
-        `orbit bench usage ${u.jobs.join(" ")}: ${r.runs} run(s), peak total memory ${gb(r.peakMemGB)} GiB, ` +
+        `orbit bench usage ${u.jobs.join(" ")}: ` +
+        (r.totalRuns === undefined
+          ? `${r.runs} usage record(s), sampling coverage unknown, `
+          : `${r.runs} sampled of ${r.totalRuns} finished run(s), `) +
+        `peak total memory ${gb(r.peakMemGB)} GiB, ` +
         `peak GPU total ${gb(r.peakGpuMemGB)} GiB, per-card peak ${gb(r.peakGpuMemPerCardGB)} GiB, total peak CPU ${gb(r.peakCpus)}, longest ${gb(r.maxMinutes)} min` +
         (r.notes.length ? `; ${r.notes.join("; ")}` : ""),
     };

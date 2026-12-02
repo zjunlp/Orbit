@@ -1232,8 +1232,12 @@ export type BenchCompare = z.infer<typeof BenchCompare>;
 /** Measured solve use per task over one or more jobs, with a suggested resources entry. */
 export const BenchUsageRow = z.object({
   task: z.string(),
-  /** Solve runs with usage samples. */
+  /** Solve runs with at least one measured resource; old servers counted usage objects. */
   runs: z.number().int(),
+  /** All included finished solve attempts, including missing resource measurements. */
+  totalRuns: z.number().int().nonnegative().optional(),
+  memoryMeasuredRuns: z.number().int().nonnegative().optional(),
+  cpuMeasuredRuns: z.number().int().nonnegative().optional(),
   /** Main-container request of the most recently created finished solve Run; Run ID breaks ties. */
   requested: ResourceOverride,
   /** Whole-Run peak, including services; no per-container coverage is implied. */
