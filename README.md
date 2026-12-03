@@ -21,13 +21,6 @@
 environments, evaluate its work independently, and keep evidence you can review. When you change
 prompts, skills, memory or runtime configuration, use experiments to find out whether the change helped.
 
-| Orbit provides | What it means | Status |
-| --- | --- | --- |
-| **Hands** | Isolated Docker runs under GPU / CPU / memory leases | Implemented |
-| **Evidence** | Code snapshot, logs, metrics, outputs and agent sessions for every run | Implemented |
-| **Acceptance** | Independent verification, validity kept apart from execution, paired comparison with confidence intervals | Implemented |
-| **Evolution gate** | Each change to an agent is a version with lineage, accepted only if it beats its parent on unseen tasks and does not regress in other environments | Frozen-evidence gate, lineage, workflow helpers and review implemented; cross-environment improvement remains unproven |
-
 Orbit connects code, science, GUI, tool-use and embodied benchmarks through a shared experiment
 workflow. Its registry includes **12 CLI agent definitions**, with support for custom agents; see
 the [agent support table](#agent-integration) for execution and trajectory coverage. Most benchmark
