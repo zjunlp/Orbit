@@ -1,96 +1,143 @@
-/* Design system tokens — Linear / Vercel workbench aesthetic.
-   Dark is the default; [data-theme="light"] overrides surfaces, borders, text and semantic hues. */
+/* Design system tokens — Deep-space Linear / Raycast workbench (Dark) & Architectural Slate (Light).
+   Dark is the default; [data-theme="light"] overrides surfaces, borders, elevation, text and hues. */
 :root {
   --font-sans: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono:
     "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Surface elevation (charcoal slate) */
-  --bg: #090a0d;
-  --bg-sunken: #0d0e13;
-  --surface: #111319;
-  --surface-2: #161922;
-  --surface-3: #1d212c;
-  --hover: rgba(255, 255, 255, 0.045);
-  --selected: rgba(94, 158, 255, 0.14);
+  /* Surface elevation hierarchy (deep obsidian -> elevated slate cards) */
+  --bg: #07080c;
+  --bg-rail: #0b0d14;
+  --bg-sunken: #0a0c12;
+  --bg-glow: radial-gradient(
+    ellipse 78% 340px at 50% -120px,
+    rgba(99, 102, 241, 0.12),
+    rgba(59, 130, 246, 0.045) 55%,
+    transparent 100%
+  );
+  --surface: #12151f;
+  --surface-header: rgba(255, 255, 255, 0.028);
+  --surface-2: #171b27;
+  --surface-3: #202536;
+  --hover: rgba(255, 255, 255, 0.055);
+  --selected: rgba(99, 149, 255, 0.16);
+  --topbar-bg: rgba(7, 8, 12, 0.78);
 
-  /* Hairline borders */
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.15);
+  /* Architectural card depth */
+  --card-bg:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.032) 0%, rgba(255, 255, 255, 0) 44%),
+    var(--surface);
+  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.42);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.48), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-card-hover: 0 2px 6px rgba(0, 0, 0, 0.52), 0 12px 30px rgba(0, 0, 0, 0.36);
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.62);
 
-  /* Typography contrast */
-  --text: #ededef;
-  --text-2: #a1a8b5;
-  --text-3: #788192;
+  /* Crisp hairline borders */
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.17);
 
-  /* Brand & focus accent */
-  --accent: #5e9eff;
-  --accent-strong: #2563eb;
-  --accent-soft: rgba(94, 158, 255, 0.13);
-  --focus: rgba(94, 158, 255, 0.48);
+  /* High-legibility typography contrast */
+  --text: #f3f5f9;
+  --text-2: #b4bccb;
+  --text-3: #848ea3;
 
-  /* Run & evaluation semantic states */
-  --st-queued: #8b94a3;
+  /* Brand & multi-hue semantic palette */
+  --accent: #6aa6ff;
+  --accent-strong: #3b82f6;
+  --accent-soft: rgba(106, 166, 255, 0.15);
+  --focus: rgba(106, 166, 255, 0.5);
+
+  --hue-indigo: #818cf8;
+  --hue-violet: #a78bfa;
+  --hue-cyan: #38bdf8;
+  --hue-emerald: #34d399;
+  --hue-amber: #fbbf24;
+  --hue-rose: #fb7185;
+
+  /* Run & evaluation states */
+  --st-queued: #94a3b8;
   --st-starting: #a78bfa;
-  --st-running: #5e9eff;
+  --st-running: #60a5fa;
   --st-succeeded: #34d399;
   --st-failed: #f87171;
   --st-cancelled: #fbbf24;
   --st-lost: #c084fc;
 
   /* Diff & highlight */
-  --add-bg: rgba(52, 211, 153, 0.12);
-  --add-bg-strong: rgba(52, 211, 153, 0.28);
-  --del-bg: rgba(248, 113, 113, 0.12);
-  --del-bg-strong: rgba(248, 113, 113, 0.28);
+  --add-bg: rgba(52, 211, 153, 0.14);
+  --add-bg-strong: rgba(52, 211, 153, 0.3);
+  --del-bg: rgba(248, 113, 113, 0.14);
+  --del-bg-strong: rgba(248, 113, 113, 0.3);
   --add-fg: #34d399;
   --del-fg: #f87171;
-  --mark: rgba(251, 191, 36, 0.28);
-  --mark-current: rgba(251, 191, 36, 0.72);
+  --mark: rgba(251, 191, 36, 0.3);
+  --mark-current: rgba(251, 191, 36, 0.75);
 
-  /* Unified scale tokens */
-  --radius-sm: 6px;
-  --radius: 8px;
-  --radius-lg: 10px;
+  /* Comfortable, readable scale tokens */
+  --radius-sm: 7px;
+  --radius: 10px;
+  --radius-lg: 14px;
   --radius-pill: 999px;
 
-  --ctrl-sm: 26px;
-  --ctrl-md: 32px;
-  --ctrl-lg: 36px;
+  --ctrl-sm: 30px;
+  --ctrl-md: 34px;
+  --ctrl-lg: 40px;
 
-  --row: 36px;
-  --content-max: 1440px;
-  --page-pad-x: 28px;
-  --page-pad-y: 22px;
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.26);
-  --shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --row: 42px;
+  --content-max: 1480px;
+  --page-pad-x: 32px;
+  --page-pad-y: 26px;
 
   color-scheme: dark;
 }
 
 [data-theme="light"] {
-  --bg: #fafafa;
-  --bg-sunken: #f3f4f6;
+  /* Tinted slate canvas so pure white cards pop with crisp architectural depth */
+  --bg: #eef1f7;
+  --bg-rail: #e6ebf3;
+  --bg-sunken: #e9edf5;
+  --bg-glow: radial-gradient(
+    ellipse 78% 320px at 50% -110px,
+    rgba(59, 130, 246, 0.085),
+    rgba(99, 102, 241, 0.03) 55%,
+    transparent 100%
+  );
   --surface: #ffffff;
-  --surface-2: #f7f8fa;
-  --surface-3: #eceef2;
-  --hover: rgba(15, 23, 42, 0.04);
-  --selected: rgba(37, 99, 235, 0.1);
+  --surface-header: #f7f9fc;
+  --surface-2: #f4f6fa;
+  --surface-3: #e7ecf4;
+  --hover: rgba(15, 23, 42, 0.045);
+  --selected: rgba(37, 99, 235, 0.11);
+  --topbar-bg: rgba(238, 241, 247, 0.82);
 
-  --border: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.17);
+  --card-bg: #ffffff;
+  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 20px rgba(15, 23, 42, 0.055);
+  --shadow-card-hover: 0 2px 6px rgba(15, 23, 42, 0.08), 0 12px 28px rgba(15, 23, 42, 0.08);
+  --shadow: 0 16px 36px rgba(15, 23, 42, 0.14);
 
-  --text: #111827;
-  --text-2: #4b5563;
-  --text-3: #6b7280;
+  --border: #dce2ee;
+  --border-strong: #c5cedf;
+
+  --text: #0f172a;
+  --text-2: #3e4a5e;
+  --text-3: #647187;
 
   --accent: #2563eb;
   --accent-strong: #1d4ed8;
-  --accent-soft: rgba(37, 99, 235, 0.09);
-  --focus: rgba(37, 99, 235, 0.35);
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --focus: rgba(37, 99, 235, 0.36);
 
-  --st-queued: #6b7280;
+  --hue-indigo: #4f46e5;
+  --hue-violet: #7c3aed;
+  --hue-cyan: #0284c7;
+  --hue-emerald: #059669;
+  --hue-amber: #d97706;
+  --hue-rose: #e11d48;
+
+  --st-queued: #64748b;
   --st-starting: #7c3aed;
   --st-running: #2563eb;
   --st-succeeded: #15803d;
@@ -106,9 +153,6 @@
   --del-fg: #dc2626;
   --mark: #fef3c7;
   --mark-current: #fde047;
-
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
 
   color-scheme: light;
 }

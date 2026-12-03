@@ -1,32 +1,37 @@
 /* Overview, Benchmarks, Agents and Methods (design §9.16). */
 .hub-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 14px;
 }
 .hub-stat {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 14px 16px;
+  gap: 5px;
+  padding: 18px 20px;
   border: 1px solid var(--border);
+  border-top: 2px solid color-mix(in srgb, var(--accent) 42%, var(--border));
   border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  background: var(--card-bg);
+  box-shadow: var(--card-highlight), var(--shadow-card);
 }
 .hub-stat b {
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1.15;
+  font-size: 30px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
 }
 .hub-stat > span {
   color: var(--text);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 13.5px;
+  font-weight: 550;
 }
 .hub-stat small {
-  font-size: 11.5px;
+  font-size: 12.5px;
+}
+.hub-stat.good {
+  border-top-color: color-mix(in srgb, var(--st-succeeded) 58%, var(--border));
 }
 .hub-stat.good b {
   color: var(--st-succeeded);
@@ -34,42 +39,42 @@
 
 .hub-layout {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 18px;
   align-items: start;
 }
 .facets {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   position: sticky;
   top: 0;
 }
 .facet {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 .facet-h {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-3);
-  margin: 0 8px 4px;
+  margin: 0 10px 5px;
 }
 .facet-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 8px 11px;
   border: 0;
   border-radius: var(--radius-sm);
   background: none;
   color: var(--text-2);
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   text-align: left;
   cursor: pointer;
   transition:
@@ -77,7 +82,7 @@
     color 0.12s ease;
 }
 .facet-item.tall {
-  padding: 8px 10px;
+  padding: 9px 11px;
 }
 .facet-item:hover {
   background: var(--hover);
@@ -86,6 +91,7 @@
 .facet-item.on {
   background: var(--selected);
   color: var(--text);
+  font-weight: 600;
 }
 .active-filters {
   display: flex;
@@ -209,11 +215,11 @@
 .cap-pill {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 11.5px;
-  padding: 0 8px;
-  border-radius: 10px;
-  line-height: 19px;
+  gap: 4px;
+  font-size: 12px;
+  padding: 1px 9px;
+  border-radius: var(--radius-pill);
+  line-height: 21px;
   border: 1px solid var(--border-strong);
   color: var(--text-2);
 }
@@ -230,20 +236,20 @@
 .cap-evidence {
   color: var(--st-succeeded);
   border-color: color-mix(in srgb, var(--st-succeeded) 50%, transparent);
-  background: color-mix(in srgb, var(--st-succeeded) 10%, transparent);
+  background: color-mix(in srgb, var(--st-succeeded) 11%, transparent);
 }
 .hub-legend {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 7px;
+  font-size: 12.5px;
 }
 .good-text {
   color: var(--st-succeeded);
 }
 .compat td {
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .compat-ran {
   color: var(--st-succeeded);
@@ -260,7 +266,7 @@ td.compat-allowed {
 }
 td.compat-needs-auth {
   color: var(--st-cancelled);
-  font-size: 11px;
+  font-size: 12px;
 }
 td.compat-blocked {
   color: var(--text-3);
@@ -272,21 +278,27 @@ td.compat-unknown {
 /* Methods */
 .trend {
   width: 100%;
-  height: 170px;
+  height: 190px;
 }
 .trend .grid {
   stroke: var(--border);
   stroke-width: 1;
+  stroke-dasharray: 3 4;
 }
 .trend .axis {
   fill: var(--text-3);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-family: var(--font-mono);
+}
+.trend .area {
+  fill: url(#orbit-trend-fill);
 }
 .trend .line {
   fill: none;
   stroke: var(--accent);
-  stroke-width: 2;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .trend .ci {
   stroke: var(--accent);
@@ -316,7 +328,8 @@ td.compat-unknown {
   padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  font-size: 13.5px;
   color: var(--text-2);
 }
 
@@ -350,8 +363,8 @@ td.compat-unknown {
 }
 
 .hub-table td {
-  padding-top: 10px;
-  padding-bottom: 10px;
+  padding-top: 11px;
+  padding-bottom: 11px;
   overflow-wrap: anywhere;
 }
 .method-table {
@@ -364,21 +377,22 @@ td.compat-unknown {
   display: flex;
   align-items: end;
   flex-wrap: wrap;
-  gap: 10px 16px;
-  margin-bottom: 12px;
+  gap: 12px 16px;
+  margin-bottom: 14px;
 }
 .method-filters label {
   display: grid;
   gap: 5px;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 500;
 }
 .method-filters .input {
-  min-width: 150px;
+  min-width: 156px;
 }
 .method-filters > .faint {
-  padding-bottom: 7px;
-  font-size: 12px;
+  padding-bottom: 8px;
+  font-size: 12.5px;
 }
 .hub-layout .card-h {
   flex-wrap: wrap;

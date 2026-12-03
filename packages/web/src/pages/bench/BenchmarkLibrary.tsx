@@ -417,8 +417,14 @@ export function SupportedCard({
         : domains.includes("machine-learning")
           ? IconBrain
           : IconLayers;
+  const hasLocal = entry.registrationNames.length > 0;
+  const setupLabel = hasLocal
+    ? `${entry.registrationNames.length} local setup${entry.registrationNames.length === 1 ? "" : "s"} registered`
+    : "No local setup registered";
   return (
-    <article className={`benchmark-card supported-benchmark${open ? " is-open" : ""}`}>
+    <article
+      className={`benchmark-card supported-benchmark${hasLocal ? " is-ready" : ""}${open ? " is-open" : ""}`}
+    >
       <div className="benchmark-card-main">
         <div className="benchmark-card-header">
           <span className={`benchmark-emblem emblem-${domains[0] ?? "default"}`}>
@@ -430,6 +436,10 @@ export function SupportedCard({
             </button>
             <div>{entry.integrations.map((route) => route.name).join(" · ")}</div>
           </div>
+          <span className={`benchmark-setup-pill${hasLocal ? " is-ready" : ""}`}>
+            <i aria-hidden="true" />
+            {setupLabel}
+          </span>
           <button
             type="button"
             className="btn ghost icon benchmark-expand"
@@ -458,11 +468,6 @@ export function SupportedCard({
           <IconBox size={13} />
           <TaxonomyTags e={entry} field="platforms" limit={2} />
         </div>
-        <p className="muted">
-          {entry.registrationNames.length
-            ? `${entry.registrationNames.length} local setup${entry.registrationNames.length === 1 ? "" : "s"} registered`
-            : "No local setup registered"}
-        </p>
         {hasFilters && (
           <p className="muted">
             Matching protocol{matching.length === 1 ? "" : "s"}:{" "}
@@ -491,21 +496,21 @@ export function SupportedCard({
           {entry.registrationNames.length === 1 ? (
             <>
               <Link
+                className="btn sm primary"
+                href={`/bench/new?benchmark=${encodeURIComponent(entry.registrationNames[0] ?? "")}`}
+              >
+                Evaluate
+              </Link>
+              <Link
                 className="btn sm"
                 href={`/benchmarks?mode=local&setup=${encodeURIComponent(entry.registrationNames[0] ?? "")}&open=${encodeURIComponent(entry.registrationNames[0] ?? "")}`}
               >
                 View setup
               </Link>
-              <Link
-                className="btn sm"
-                href={`/bench/new?benchmark=${encodeURIComponent(entry.registrationNames[0] ?? "")}`}
-              >
-                Evaluate
-              </Link>
             </>
           ) : (
             entry.registrationNames.length > 1 && (
-              <button type="button" className="btn sm" onClick={toggle}>
+              <button type="button" className="btn sm primary" onClick={toggle}>
                 {open ? "Hide local setup choices" : "Choose local setup"}
               </button>
             )

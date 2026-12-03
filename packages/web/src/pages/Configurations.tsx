@@ -534,8 +534,8 @@ function Trend({
 }) {
   if (!series.length) return <p className="faint">No result on this benchmark.</p>;
   const W = 720;
-  const H = 170;
-  const P = 42;
+  const H = 190;
+  const P = 44;
   const values = series.flatMap(({ x }) => {
     const s = x.summary.metrics[metric.name];
     return s ? [s.mean, ...(s.ci ?? [])] : [];
@@ -567,6 +567,14 @@ function Trend({
       return command;
     })
     .join(" ");
+  const validPts = pts.filter((p): p is typeof p & { py: number } => p.py !== null);
+  const firstPt = validPts[0];
+  const lastPt = validPts[validPts.length - 1];
+  const baseline = H - P;
+  const area =
+    firstPt && lastPt && validPts.length >= 2
+      ? `M${firstPt.px},${baseline} ${validPts.map((p) => `L${p.px},${p.py}`).join(" ")} L${lastPt.px},${baseline} Z`
+      : "";
   return (
     <svg
       className="trend"
@@ -574,6 +582,12 @@ function Trend({
       role="img"
       aria-label={`${metric.label} by evaluation`}
     >
+      <defs>
+        <linearGradient id="orbit-trend-fill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+        </linearGradient>
+      </defs>
       {[low, (low + high) / 2, high].map((v) => (
         <g key={v}>
           <line x1={P} x2={W - P} y1={y(v)} y2={y(v)} className="grid" />
@@ -583,6 +597,7 @@ function Trend({
           </text>
         </g>
       ))}
+      {area && <path d={area} className="area" />}
       <path d={path} className="line" />
       {pts.map((p) => (
         <g key={p.x.job + p.r.revision}>
@@ -594,7 +609,12 @@ function Trend({
               href={resultHref(p.x)}
               aria-label={`${p.r.revision}: ${fmtMetric(p.x.summary.metrics[metric.name]?.mean, metric)}, open ${p.x.reportRevision ? `report revision ${p.x.reportRevision}` : "evaluation"}`}
             >
-              <circle cx={p.px} cy={p.py} r={5} className={p.x.versus?.subset ? "pt subset" : "pt"}>
+              <circle
+                cx={p.px}
+                cy={p.py}
+                r={5.5}
+                className={p.x.versus?.subset ? "pt subset" : "pt"}
+              >
                 <title>
                   {p.r.revision} · {fmtMetric(p.x.summary.metrics[metric.name]?.mean, metric)} ·{" "}
                   {p.x.summary.valid}/{p.x.summary.trials} valid · {ago(p.x.at)}

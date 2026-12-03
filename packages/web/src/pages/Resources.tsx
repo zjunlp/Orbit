@@ -253,11 +253,15 @@ function NodeDetail({
     <>
       <div className="stats">
         <Stat
+          eyebrow="GPU exclusive"
+          tone={freeGpus > 0 ? "emerald" : "rose"}
           v={`${freeGpus} / ${res.gpus.length}`}
           l={`GPUs exclusive-free${external ? ` · ${external} externally occupied` : ""}${unknown ? ` · ${unknown} unknown` : ""}`}
           frac={res.gpus.length ? 1 - freeGpus / res.gpus.length : 0}
         />
         <Stat
+          eyebrow="GPU shared"
+          tone="indigo"
           v={
             res.gpuError
               ? "Unknown"
@@ -278,22 +282,28 @@ function NodeDetail({
           }
         />
         <Stat
+          eyebrow="CPU leases"
+          tone="cyan"
           v={`${leasedCpus} / ${res.cpu.count}`}
           l={`CPUs leased · ${res.cpu.busy.toFixed(0)} in use · load ${res.cpu.load1.toFixed(1)}`}
           frac={leasedCpus / res.cpu.count}
           used={res.cpu.busy / res.cpu.count}
         />
         <Stat
+          eyebrow="System memory"
+          tone="violet"
           v={`${(res.memory.totalGB - res.memory.availableGB).toFixed(0)} / ${res.memory.totalGB.toFixed(0)} GB`}
           l={`memory used · ${leasedMem} GB leased`}
           frac={1 - res.memory.availableGB / res.memory.totalGB}
         />
         <Stat
+          eyebrow="Disk storage"
+          tone="amber"
           v={`${res.disk.freeGB.toFixed(0)} GB`}
           l={`disk free · ${res.disk.path}`}
           frac={1 - res.disk.freeGB / res.disk.totalGB}
         />
-        <Stat v={String(queued)} l="runs queued" />
+        <Stat eyebrow="Scheduler queue" tone="emerald" v={String(queued)} l="runs queued" />
       </div>
 
       <div className="resource-capacity-grid">
@@ -1044,7 +1054,21 @@ function Nodes({
 }
 
 /** `frac` fills the main bar; `used` (measured use, e.g. CPUs) is drawn as a thin bar under it. */
-function Stat({ v, l, frac, used }: { v: string; l: string; frac?: number; used?: number }) {
+function Stat({
+  eyebrow,
+  tone,
+  v,
+  l,
+  frac,
+  used,
+}: {
+  eyebrow?: string;
+  tone?: "indigo" | "cyan" | "violet" | "amber" | "emerald" | "rose";
+  v: string;
+  l: string;
+  frac?: number;
+  used?: number;
+}) {
   const f =
     frac === undefined || !Number.isFinite(frac) ? undefined : Math.max(0, Math.min(1, frac));
   const c =
@@ -1056,7 +1080,8 @@ function Stat({ v, l, frac, used }: { v: string; l: string; frac?: number; used?
           ? "var(--st-cancelled)"
           : "var(--accent)";
   return (
-    <div className="card card-b stat">
+    <div className={`card card-b stat${tone ? ` tone-${tone}` : ""}`}>
+      {eyebrow && <span className="k">{eyebrow}</span>}
       <span className="v num">{v}</span>
       <span className="l" title={l}>
         {l}

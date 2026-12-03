@@ -216,7 +216,7 @@ export function Environments({
       ) : environments.length === 0 && !selected && !creating && !list.error ? (
         <section className="warm-empty">
           <div className="warm-empty-icon">
-            <IconBox size={27} />
+            <IconBox size={28} />
           </div>
           <h2>A workspace for repeated experiments</h2>
           <p>
@@ -224,16 +224,26 @@ export function Environments({
             output, and continue in the same container.
           </p>
           <ol className="warm-empty-flow" aria-label="Environment workflow">
-            <li>Start once</li>
-            <li>
-              <span aria-hidden="true">→</span> Run candidates
+            <li className="warm-step-card">
+              <span className="warm-step-num">01</span>
+              <strong>Start once</strong>
+              <span>Boot a Docker workspace with your image, CPU, RAM and optional GPU share.</span>
             </li>
-            <li>
-              <span aria-hidden="true">→</span> Review outputs
+            <li className="warm-step-card">
+              <span className="warm-step-num">02</span>
+              <strong>Run candidates</strong>
+              <span>
+                Execute fast iterations inside the warm container and label each candidate.
+              </span>
+            </li>
+            <li className="warm-step-card">
+              <span className="warm-step-num">03</span>
+              <strong>Review outputs</strong>
+              <span>Inspect logs, compare diffs and export winning patches to evaluations.</span>
             </li>
           </ol>
-          <button className="btn" type="button" onClick={toggleForm}>
-            Create your first environment
+          <button className="btn primary" type="button" onClick={toggleForm}>
+            <IconTerminal size={15} /> Create your first environment
           </button>
           <small>Independent benchmark evaluation stays available from Evaluations.</small>
         </section>

@@ -1,11 +1,19 @@
 import { Component, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
-import { IconKeyboard, IconLogo, IconMoon, IconSidebar, IconSun } from "./components/icons.tsx";
+import {
+  IconKeyboard,
+  IconLogo,
+  IconMoon,
+  IconSearch,
+  IconSidebar,
+  IconSun,
+} from "./components/icons.tsx";
 import { Palette } from "./components/Palette.tsx";
 import { Empty, Kbd, Link, Loading, Toaster } from "./components/ui.tsx";
 import { authState } from "./lib/api.ts";
+import { isActive } from "./lib/format.ts";
 import { useHotkeys } from "./lib/hotkeys.ts";
 import { legacyHref, navigate, safeDecode, useLocation } from "./lib/router.ts";
-import { startRunsStore, useRunsState } from "./lib/runs-store.ts";
+import { startRunsStore, useRuns, useRunsState } from "./lib/runs-store.ts";
 import { usePreference } from "./lib/use.ts";
 import {
   matchRoute,
@@ -142,6 +150,8 @@ export function App() {
   const loc = useLocation();
   const unauthorized = useUnauthorized();
   const { connected, loaded } = useRunsState();
+  const runs = useRuns();
+  const activeRunsCount = runs.filter((r) => isActive(r.state)).length;
   const [palette, setPalette] = useState(false);
   const [help, setHelp] = useState(false);
   const [railTip, setRailTip] = useState<{ text: string; top: number; left: number } | null>(null);
@@ -150,7 +160,7 @@ export function App() {
     if (!(e.target instanceof Element)) return;
     const item = e.target.closest("a, button, .rail-status");
     const iconOnly =
-      e.currentTarget.getBoundingClientRect().width <= 60 || item?.closest(".rail-tools");
+      e.currentTarget.getBoundingClientRect().width <= 64 || item?.closest(".rail-tools");
     const text = item?.querySelector(".tip")?.textContent;
     if (!item || !text || !iconOnly) return;
     const rect = item.getBoundingClientRect();
@@ -204,6 +214,11 @@ export function App() {
     >
       <p.icon />
       <span className="label">{p.label}</span>
+      {p.name === "runs" && activeRunsCount > 0 && (
+        <span className="rail-badge" title={`${activeRunsCount} active`}>
+          {activeRunsCount}
+        </span>
+      )}
       <span className="tip">
         {p.label} <span className="faint">g {p.key}</span>
       </span>
@@ -238,9 +253,22 @@ export function App() {
         onClick={() => setRailTip(null)}
       >
         <div className="logo" title="Orbit">
-          <IconLogo size={28} />
+          <IconLogo size={30} />
           <span className="label brand">Orbit</span>
         </div>
+        <button
+          type="button"
+          className="rail-search"
+          onClick={() => setPalette(true)}
+          aria-label="Quick jump"
+        >
+          <IconSearch size={14} />
+          <span className="label">Quick jump…</span>
+          <Kbd>⌘K</Kbd>
+          <span className="tip">
+            Quick jump <span className="faint">⌘K</span>
+          </span>
+        </button>
         {rail("top")}
         <div className="rail-group">Evaluate</div>
         {rail("Evaluate")}

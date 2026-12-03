@@ -102,6 +102,46 @@ export function BenchJobs() {
               </>
             }
           />
+          {jobs.data && jobs.data.jobs.length > 0 && (
+            <section className="eval-summary-strip" aria-label="Evaluation summary">
+              <div className="eval-stat tone-indigo">
+                <span>Shown evaluations</span>
+                <b className="num">{filtered.length}</b>
+                <small className="faint">
+                  {filtered.length === jobs.data.jobs.length
+                    ? "in current page"
+                    : `of ${jobs.data.jobs.length} loaded`}
+                </small>
+              </div>
+              <div className="eval-stat tone-cyan">
+                <span>Active / verifying</span>
+                <b className="num">
+                  {
+                    filtered.filter(
+                      (j) => j.state === "running" || j.summary.some((s) => s.pending > 0),
+                    ).length
+                  }
+                </b>
+                <small className="faint">live jobs or pending verification</small>
+              </div>
+              <div className="eval-stat tone-emerald">
+                <span>Completed</span>
+                <b className="num">
+                  {
+                    filtered.filter(
+                      (j) => j.state === "done" && !j.summary.some((s) => s.pending > 0),
+                    ).length
+                  }
+                </b>
+                <small className="faint">all trials verified</small>
+              </div>
+              <div className="eval-stat tone-violet">
+                <span>Benchmarks covered</span>
+                <b className="num">{new Set(filtered.map((j) => j.spec.benchmark)).size}</b>
+                <small className="faint">distinct environments in view</small>
+              </div>
+            </section>
+          )}
           <div className="evaluation-read-status">
             <ReadStatus state={jobs} label="evaluations" />
             <ReadStatus state={benchmarks} label="registrations" />
@@ -293,17 +333,42 @@ function JobTable({
               <td className="wrap">
                 <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                   <span className="faint">{m.label}</span>
-                  {j.summary.map((s) => (
-                    <span key={s.method} className="chip" title={summaryTitle(s)}>
-                      {s.method} <b>{fmtMetric(s.metrics[m.name]?.mean, m)}</b>
-                      {fmtCi(s.metrics[m.name], m) && (
-                        <span className="faint">{fmtCi(s.metrics[m.name], m)}</span>
-                      )}
-                      <span className="faint">
-                        {s.valid}/{s.trials}
+                  {j.summary.map((s) => {
+                    const mean = s.metrics[m.name]?.mean;
+                    const range = m.range;
+                    const pct =
+                      mean === undefined || mean === null
+                        ? null
+                        : range && range[1] > range[0]
+                          ? ((mean - range[0]) / (range[1] - range[0])) * 100
+                          : mean;
+                    const oriented = pct === null ? null : m.higherIsBetter ? pct : 100 - pct;
+                    const tone =
+                      s.invalid > 0
+                        ? "bad"
+                        : oriented === null
+                          ? ""
+                          : oriented >= 80
+                            ? "score-hi"
+                            : oriented >= 40
+                              ? "score-mid"
+                              : "score-lo";
+                    return (
+                      <span
+                        key={s.method}
+                        className={`chip${tone ? ` ${tone}` : ""}`}
+                        title={summaryTitle(s)}
+                      >
+                        {s.method} <b>{fmtMetric(mean, m)}</b>
+                        {fmtCi(s.metrics[m.name], m) && (
+                          <span className="faint">{fmtCi(s.metrics[m.name], m)}</span>
+                        )}
+                        <span className="faint">
+                          {s.valid}/{s.trials}
+                        </span>
                       </span>
-                    </span>
-                  ))}
+                    );
+                  })}
                 </div>
               </td>
               <td className="r faint">{ago(j.createdAt)}</td>
