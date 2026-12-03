@@ -4,8 +4,8 @@
 
 # Orbit: Learn and Evolve in Any Environment.
 
-Orbit is the lab for agents that work and improve on their own: a place to run experiments, the
-evidence to check them, and independent verification of the result. Today, Orbit runs experiments in
+Orbit is an open-source lab for self-improving agents: run experiments, keep evidence and independently
+evaluate changes to prompts, skills, memory or runtime configuration. Today, Orbit runs experiments in
 Docker with GPU / CPU / memory leases, keeps code snapshots, logs, metrics, outputs and agent sessions
 for review in the bundled local Web UI, and evaluates agents on benchmarks with paired comparison.
 Orbit records unified ATIF trajectories and can use frozen benchmark evidence to decide
@@ -33,7 +33,14 @@ npx -y @zjunlp/orbit plugin install pi
 Restart the agent to load `orbit`, `orbit-bench` and `orbit-evolve`. The skills use `npx` when no global `orbit`
 command is available. dsh needs pnpm and a profile with its skills service; pi means pi coding
 agent. [Plugin guide](https://github.com/zjunlp/Orbit/blob/main/plugin/README.md) covers versions,
-updates and removal. Orbit converts native Codex and Claude Code sessions to ATIF.
+updates and removal.
+
+The agent registry includes **12 built-in CLI definitions**: Codex, Claude Code, DeepSeek Harness
+(`dsh`), pi, OpenCode, Kimi CLI, Gemini CLI, Qwen Code, Aider, Goose, GitHub Copilot CLI and
+Mini-SWE-agent. Use `orbit agent ls` to inspect them, or `orbit agent add ./my-agent.json` to register
+your own. Codex, Claude Code and dsh have recorded real runs; the other nine container definitions
+still need real validation. Native session conversion to ATIF supports Codex and Claude Code.
+See the [full support table](https://github.com/zjunlp/Orbit#agent-integration) for scope and setup.
 
 ```bash
 npx -y @zjunlp/orbit run --image python:3.12-slim -- python -c 'print("hello")'

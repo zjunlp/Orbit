@@ -407,6 +407,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Docs, presentation and integration merges
 
+- [20261203](20261203-readme-agent-support.md) Refresh project introductions and document all 12 agent definitions with validation scope
+
 - [20261129](20261129-remote-branch-integration.md) Integrate native evaluations and run hardening
 
 - [20261125](20261125-remote-branch-integration.md) Integrate pending embodied and Web/API branches

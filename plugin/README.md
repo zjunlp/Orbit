@@ -97,6 +97,12 @@ plugins to avoid duplicate skill names.
 
 The CLI needs permission to reach the local daemon at `127.0.0.1`; for a Codex workspace sandbox,
 enable `sandbox_workspace_write.network_access` when submitting experiments.
-Session capture and agents running inside containers currently support **Codex and Claude Code**.
-dsh and pi can submit ordinary runs from the host using these skills; their session capture and
-in-container auth/harnesses are not implemented. MCP is also still a separate gap.
+These host plugins let **Codex, Claude Code, dsh and pi** submit experiments through the Orbit CLI.
+Container execution uses a separate registry with **12 built-in agent definitions** and custom JSON
+definitions. Codex, Claude Code and dsh have recorded real runs; the other nine definitions still
+need real validation. See the [agent support table](../README.md#agent-integration) for the full list.
+
+Native session conversion to ATIF supports **Codex and Claude Code**; dsh and pi do not yet have native
+session parsers. The pi host plugin was checked with `@earendil-works/pi-coding-agent`, while the
+unverified container definition installs `@mariozechner/pi-coding-agent`. Host plugin validation
+does not establish container compatibility. The Orbit MCP server remains unimplemented.

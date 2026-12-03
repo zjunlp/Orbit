@@ -17,11 +17,9 @@
 
 ---
 
-**Orbit is the lab for agents that work and improve on their own.** Agents now run long tasks and
-rewrite their own prompts, skills and memory, while people step back to review. Two questions follow:
-**was this piece of work done right, and did that change really make the agent better?** An agent's
-own report answers neither. Orbit sits between the agent that decides and the sandbox that isolates,
-and makes both answers checkable.
+**Orbit is an open-source lab for self-improving agents.** Run your existing agent in different task
+environments, evaluate its work independently, and keep evidence you can review. When you change
+prompts, skills, memory or runtime configuration, use experiments to find out whether the change helped.
 
 | Orbit provides | What it means | Status |
 | --- | --- | --- |
@@ -30,10 +28,11 @@ and makes both answers checkable.
 | **Acceptance** | Independent verification, validity kept apart from execution, paired comparison with confidence intervals | Implemented |
 | **Evolution gate** | Each change to an agent is a version with lineage, accepted only if it beats its parent on unseen tasks and does not regress in other environments | Frozen-evidence gate, lineage, workflow helpers and review implemented; cross-environment improvement remains unproven |
 
-A change tested only where it was made has not been tested. That is why Orbit spans code, science,
-GUI, tool-use and embodied benchmarks, and more than one agent. Today it runs agents such as Codex
-and Claude Code; most benchmark families are validated on small calibration samples only. The agent
-plans, analyzes and iterates; Orbit provides execution and evidence. See the [roadmap](#roadmap).
+Orbit connects code, science, GUI, tool-use and embodied benchmarks through a shared experiment
+workflow. Its registry includes **12 CLI agent definitions**, with support for custom agents; see
+the [agent support table](#agent-integration) for execution and trajectory coverage. Most benchmark
+families are validated on small calibration samples only. The agent plans, analyzes and iterates;
+Orbit provides execution and evidence. See the [roadmap](#roadmap).
 
 <p align="center"><strong>Run → Keep evidence → Verify independently → Accept or reject the change → Run again</strong></p>
 
@@ -46,7 +45,7 @@ plans, analyzes and iterates; Orbit provides execution and evidence. See the [ro
 | 🧪 **Reproducible execution** | Docker isolation, code snapshots and resource limits for experiments you can inspect. [Runs & sweeps](#usage) |
 | ⚙️ **Shared resource scheduling** | GPU, CPU and memory leases that account for external use, with clear queue reasons. [Multiple machines](#several-machines) |
 | 🧭 **Evidence for review** | Agent sessions alongside code diffs, logs, metrics, artifacts and notes, so a result can be checked instead of taken on trust. [Web UI](#web-ui) |
-| 🤖 **Your existing agents** | Shared skills for Codex, Claude Code, dsh and pi; in-container agents for Codex / Claude Code. [Agent integration](#agent-integration) |
+| 🤖 **Your existing agents** | 12 built-in CLI agent definitions plus custom agents; shared host skills for Codex, Claude Code, dsh and pi. [Support and validation](#agent-integration) |
 | 📊 **Independent acceptance** | Task × method × seed jobs verified apart from the agent, with execution and score validity tracked separately; Harbor, ASI and external adapters. [Benchmarks](#benchmarks) |
 | 🧬 **Versioned changes** | Evaluation configurations are versioned by content and record their parent, a note and the trials that informed the change; versions are compared on paired tasks. [Benchmarks](#benchmarks) |
 | 📱 **Progress wherever you are** | Local Web review, Feishu cards and read-only queries, plus DingTalk, WeCom, Slack and webhooks. [Notifications](#notifications) |
@@ -134,6 +133,31 @@ Once the skills below are installed, ask your agent:
 
 ## 🤖 Agent integration
 
+Orbit ships **12 agent definitions** for container execution. Four agents also have a native host
+plugin for submitting experiments through Orbit's CLI. Native session conversion to ATIF is
+available for Codex and Claude Code.
+
+| Agent | Registry name | Host plugin | In-container validation | Native session → ATIF |
+| --- | --- | --- | --- | --- |
+| OpenAI Codex | `codex` | ✅ | Real runs validated | ✅ |
+| Claude Code | `claude-code` | ✅ | Real runs validated | ✅ |
+| DeepSeek Harness | `dsh` | ✅ | Real Harbor sample validated | Not implemented |
+| pi coding agent | `pi` | ✅ | Definition provided; not run | Not implemented |
+| OpenCode | `opencode` | — | Definition provided; not run | Not implemented |
+| Kimi CLI | `kimi-cli` | — | Definition provided; not run | Not implemented |
+| Gemini CLI | `gemini-cli` | — | Definition provided; not run | Not implemented |
+| Qwen Code | `qwen-code` | — | Definition provided; not run | Not implemented |
+| Aider | `aider` | — | Definition provided; not run | Not implemented |
+| Goose | `goose` | — | Definition provided; not run | Not implemented |
+| GitHub Copilot CLI | `copilot-cli` | — | Definition provided; not run | Not implemented |
+| Mini-SWE-agent | `mini-swe-agent` | — | Definition provided; not run | Not implemented |
+
+The validation column reflects recorded development checks; see [current scope](docs/status.md).
+Each benchmark checks the selected agent's capabilities before submission. A host-plugin dash
+means there is no dedicated installer; agents with shell access can still call the Orbit CLI.
+
+### Host plugins
+
 Install your agent CLI, then choose its host plugin:
 
 ```bash
@@ -146,19 +170,32 @@ orbit plugin install pi
 
 Restart the agent to load `orbit` for experiment execution/review, `orbit-bench` for benchmark integration, and `orbit-evolve` for bounded configuration improvement and no-change/notes/ACE baselines with frozen gate evidence.
 
-| Agent | Host skills | In-container execution & session capture |
-| --- | --- | --- |
-| Codex / Claude Code | ✅ | ✅ |
-| dsh / pi | ✅ | Not yet implemented |
-
 See the [plugin guide](plugin/README.md) for local and npm installation, updates and removal.
-dsh requires pnpm and an explicit profile with its skills service. Agents need network access to the local daemon; MCP is not implemented yet.
+dsh requires pnpm and an explicit profile with its skills service. Agents need network access to
+the local daemon; the Orbit MCP server is not implemented yet.
+
+### Agent registry and custom agents
+
+```bash
+orbit agent ls                        # built-in and user definitions
+orbit agent show opencode             # installation, auth and command templates
+orbit agent check codex               # local availability; does not run a task
+orbit agent add ./my-agent.json       # register your own CLI agent
+```
+
+A custom JSON definition describes installation (`host`, `install` or `image`), authentication,
+command templates and capabilities. See the [definition schema](packages/orbit/src/contracts/agent.ts)
+and [built-in examples](packages/orbit/src/harness/definitions.ts); no Orbit rebuild is needed.
+Container-installed agents need network access and the required toolchain in the task image.
+`agent check` reports discovery or the planned installation, not a successful model call;
+`orbit auth test <profile>` submits a real small run using that profile.
 
 <details>
 <summary><strong>In-container agents and credentials</strong></summary>
 
-A run can execute Codex or Claude Code inside its container (for agent experiments and benchmarks).
-Orbit mounts the CLI installed on the host and injects credentials from a profile:
+Runs and compatible benchmarks can execute registered agents inside containers. Codex and Claude Code
+use host-mounted CLIs; the other built-in definitions install their CLI inside the container.
+Credentials are injected according to the selected agent definition and auth profile. For example:
 
 ```bash
 orbit auth add codex --harness codex --kind login     # `codex login --device-auth` in a private home
@@ -341,10 +378,11 @@ orbit bench rm-job <job>        # delete a finished job with its trials and runs
 ```
 
 Evaluation configurations use the existing `--method` syntax
-`name=agent[,auth=P,model=M,effort=E,bundle=DIR]` with agent `codex`, `claude-code`,
-`oracle` (reference solution) or `empty` (submits nothing; checks that the verifier gives 0). Every
-trial records execution (how the solve run ended), evaluation (`valid` / `invalid` / `unknown`) and
-cleanup separately; only valid scores count. The Web UI shows jobs, a task × configuration matrix and
+`name=agent[,auth=P,model=M,effort=E,bundle=DIR]`, where `agent` can be any registered agent accepted
+by the benchmark. `oracle` (reference solution) and `empty` (submits nothing; checks that the verifier
+gives 0) are control methods. Every trial records execution (how the solve run ended), evaluation
+(`valid` / `invalid` / `unknown`) and cleanup separately; only valid scores count. The Web UI shows
+jobs, a task × configuration matrix and
 cross-job comparison under **Evaluations**. **Configurations** groups previously evaluated settings
 by name and content revision; changing the model or reasoning effort creates a configuration version.
 An independent Method concept remains future design. Grader secrets given with `--pass-env` reach
@@ -529,7 +567,7 @@ pnpm verify                           # lint + typecheck + module boundaries + t
 packages/orbit/   the `@zjunlp/orbit` package (CLI `orbit`, daemon, modules)
 packages/web/     the Web UI (React + Vite, served by the daemon)
 assets/           shared project logo and icon
-plugin/           the Orbit skill for Codex / Claude Code
+plugin/           shared Orbit skills and host plugin manifests
 scripts/          repository checks (module boundaries)
 docs/             design.md, status.md, tasks/, guides/, ppt/
 ```

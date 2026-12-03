@@ -17,9 +17,8 @@
 
 ---
 
-**Orbit 是自进化 Agent 的实验室。** Agent 开始自己干活、自己改进自己：长时间执行任务，改写自己的提示词、技能和记忆，
-人退到验收的位置。随之而来两个问题：**这件活干对了吗？这次改动真的让它变强了吗？** Agent 的自述回答不了。
-Orbit 位于做决策的 Agent 与负责隔离的沙箱之间，让这两个问题有据可依。
+**Orbit 是面向自进化 Agent 的开源实验室。** 让你熟悉的 Agent 在不同任务环境中运行实验、接受独立评测，
+并留下可复盘的证据。修改 prompt、skills、memory 或运行配置后，用实验检验这些改动是否真的有效。
 
 | Orbit 提供 | 含义 | 状态 |
 | --- | --- | --- |
@@ -28,9 +27,9 @@ Orbit 位于做决策的 Agent 与负责隔离的沙箱之间，让这两个问�
 | **验收** | 独立评测，评分有效性与执行结果分开，带置信区间的配对比较 | 已实现 |
 | **进化门** | Agent 的每次改动都是一个带血缘的版本；在没见过的任务上胜过父版本、在其他环境不退步，才被接受 | 冻结证据的准入判定、血缘、流程辅助和复盘已实现；跨环境改进效果尚未证实 |
 
-只在诞生地测过的改进，等于没测。所以 Orbit 覆盖代码、科学、GUI、工具调用与具身等多类 benchmark，并接入不止一种 Agent。
-今天，Orbit 可运行 Codex、Claude Code 等 Agent；多数 benchmark 族目前只做过小样本校准。
-Agent 负责规划、分析和迭代，Orbit 提供执行与证据。详见[愿景与进展](#roadmap)。
+从代码、科研到 GUI、工具调用与具身，Orbit 用统一的实验流程接入多类 benchmark。
+Agent 注册表内置 **12 个 CLI Agent 定义**，也支持自定义 Agent；实跑与轨迹解析范围见下方的[Agent 接入表](#agent-integration)。
+多数 benchmark 族目前只做过小样本校准。Agent 负责规划、分析和迭代，Orbit 提供执行与证据。详见[愿景与进展](#roadmap)。
 
 <p align="center"><strong>运行实验 → 留下证据 → 独立验收 → 接受或拒绝改动 → 再次运行</strong></p>
 
@@ -44,7 +43,7 @@ Agent 负责规划、分析和迭代，Orbit 提供执行与证据。详见[愿�
 | 🧪 **可复现的执行** | Docker 隔离、代码快照与资源限制，让实验有据可查。[运行与 Sweep](#usage) |
 | ⚙️ **统一资源调度** | 按需分配 GPU、CPU 和内存，考虑外部占用，排队时说明原因。[多机运行](#several-machines) |
 | 🧭 **可复核的证据** | 关联 Agent 会话、代码 diff、日志、指标、产物和笔记，结果可以核对，不必只听自述。[Web 界面](#web-ui) |
-| 🤖 **接入已有 Agent** | Codex、Claude Code、dsh、pi 共享实验 skills；Codex / Claude Code 也可在容器内运行。[Agent 接入](#agent-integration) |
+| 🤖 **接入已有 Agent** | 内置 12 个 CLI Agent 定义，支持自定义 Agent；Codex、Claude Code、dsh、pi 共享宿主 skills。[接入与验证范围](#agent-integration) |
 | 📊 **独立验收** | 任务 × 方法 × 种子，评测独立于 Agent 进行，执行状态与评分有效性分开；支持 Harbor 格式、ASI 与外部适配器。[基准评测](#benchmarks) |
 | 🧬 **带版本的改动** | 评测配置按内容区分版本，记录父版本、说明和促成改动的 trial；版本之间按配对任务比较。[基准评测](#benchmarks) |
 | 📱 **随时了解进度** | 本地 Web、飞书结果卡片与只读查询，以及钉钉、企业微信、Slack 和 webhook 通知。[通知设置](#notifications) |
@@ -132,6 +131,29 @@ orbit web --open                # 在浏览器中复盘
 
 ## 🤖 Agent 接入
 
+Orbit 内置 **12 个 Agent 定义**，用于在容器内运行 Agent。其中 4 个 Agent 还提供宿主插件，
+可以通过 Orbit CLI 提交实验。Codex 和 Claude Code 的原生会话可转换为统一的 ATIF 轨迹。
+
+| Agent | 注册名称 | 宿主插件 | 容器实跑验证 | 原生会话 → ATIF |
+| --- | --- | --- | --- | --- |
+| OpenAI Codex | `codex` | ✅ | 已实跑验证 | ✅ |
+| Claude Code | `claude-code` | ✅ | 已实跑验证 | ✅ |
+| DeepSeek Harness | `dsh` | ✅ | 已通过 Harbor 样本验证 | 未实现 |
+| pi coding agent | `pi` | ✅ | 已有定义，尚未实跑 | 未实现 |
+| OpenCode | `opencode` | — | 已有定义，尚未实跑 | 未实现 |
+| Kimi CLI | `kimi-cli` | — | 已有定义，尚未实跑 | 未实现 |
+| Gemini CLI | `gemini-cli` | — | 已有定义，尚未实跑 | 未实现 |
+| Qwen Code | `qwen-code` | — | 已有定义，尚未实跑 | 未实现 |
+| Aider | `aider` | — | 已有定义，尚未实跑 | 未实现 |
+| Goose | `goose` | — | 已有定义，尚未实跑 | 未实现 |
+| GitHub Copilot CLI | `copilot-cli` | — | 已有定义，尚未实跑 | 未实现 |
+| Mini-SWE-agent | `mini-swe-agent` | — | 已有定义，尚未实跑 | 未实现 |
+
+实跑列依据项目已有开发验证记录，详见[当前范围](docs/status.md)。每个 benchmark 会在提交前检查
+所选 Agent 的能力。宿主插件列的「—」表示暂无专用安装器；能执行 shell 命令的 Agent 仍可调用 Orbit CLI。
+
+### 宿主插件
+
 安装对应 Agent CLI 后，选择宿主插件：
 
 ```bash
@@ -142,21 +164,31 @@ orbit plugin install dsh --profile headless
 orbit plugin install pi
 ```
 
-重启 Agent 后加载 `orbit` 和 `orbit-bench`。前者用于实验执行与复盘，后者用于 benchmark 适配、资源配置与验证。
-
-| Agent | 宿主 skills | 容器内运行与会话采集 |
-| --- | --- | --- |
-| Codex / Claude Code | ✅ | ✅ |
-| dsh / pi | ✅ | 尚未实现 |
+重启 Agent 后加载三个共享 skills：`orbit` 用于实验执行与复盘，`orbit-bench` 用于 benchmark 适配、
+资源配置与验证，`orbit-evolve` 用于有界配置改进、no-change/notes/ACE 基线与冻结证据的准入判定。
 
 插件的本地安装、npm 安装、更新和卸载见[插件指南](plugin/README.md)。dsh 需要 pnpm 和带 skills 服务的显式 profile。
-Agent 需要允许访问本地 daemon；MCP 接口尚未实现。
+Agent 需要允许访问本地 daemon；Orbit MCP server 尚未实现。
+
+### Agent 注册表与自定义接入
+
+```bash
+orbit agent ls                        # 内置和用户定义的 Agent
+orbit agent show opencode             # 查看安装、认证与命令模板
+orbit agent check codex               # 检查本机可用性，不执行任务
+orbit agent add ./my-agent.json       # 注册自己的 CLI Agent
+```
+
+自定义 JSON 定义包含安装方式（`host`、`install` 或 `image`）、认证、命令模板与能力声明。
+可以参考[定义 schema](packages/orbit/src/contracts/agent.ts) 和[内置示例](packages/orbit/src/harness/definitions.ts)，无需重新构建 Orbit。
+在容器内安装的 Agent 需要网络，以及任务镜像中相应的工具链。
+`agent check` 报告 CLI 发现结果或安装计划；`orbit auth test <profile>` 才会用该凭据配置提交一个真实的小任务。
 
 <details>
 <summary><strong>容器内 Agent 与凭据配置</strong></summary>
 
-Run 可以在容器内执行 Codex 或 Claude Code（用于 Agent 实验和刷榜）。Orbit 挂载宿主机上安装的 CLI，
-并按 profile 注入凭据：
+Run 和兼容的 benchmark 可以在容器内执行已注册的 Agent。Codex、Claude Code 挂载宿主机已有的 CLI，
+其他内置定义在容器内安装 CLI。Orbit 按 Agent 定义和 auth profile 注入凭据，例如：
 
 ```bash
 orbit auth add codex --harness codex --kind login     # 在私有目录中执行 `codex login --device-auth`
@@ -321,8 +353,8 @@ orbit bench cancel <job>
 orbit bench rm-job <job>        # 删除已结束的 job 及其 trial 和 Run（需输入 job id 确认）
 ```
 
-方法格式为 `name=agent[,auth=P,model=M,effort=E,bundle=DIR]`，agent 可为 `codex`、`claude-code`、
-`oracle`（参考解）或 `empty`（不提交任何内容，用于检查 verifier 给 0 分）。每个 trial 分别记录执行结果
+方法格式为 `name=agent[,auth=P,model=M,effort=E,bundle=DIR]`，`agent` 可以是该 benchmark 接受的任意已注册 Agent。
+`oracle`（参考解）和 `empty`（不提交任何内容，用于检查 verifier 给 0 分）是对照方法。每个 trial 分别记录执行结果
 （solve Run 如何结束）、评测有效性（`valid` / `invalid` / `unknown`）与清理状态；只有有效分数计入统计。
 Web 的 **Bench** 页面展示 job、任务 × 方法矩阵和跨 job 对比。`--pass-env` 传入的评审密钥只给 verify
 Run。每个任务的 solve 资源（GPU、内存、CPU、超时）可由 `orbit bench add --resources` 指定的 JSON 文件给出；
@@ -492,7 +524,7 @@ pnpm verify                           # lint + 类型检查 + 模块边界 + 测
 packages/orbit/   `@zjunlp/orbit` 包（CLI `orbit`、daemon、各模块）
 packages/web/     Web 界面（React + Vite，由 daemon 提供）
 assets/           项目共享的 Logo 与图标
-plugin/           给 Codex / Claude Code 的 Orbit skill
+plugin/           共享 Orbit skills 与宿主插件清单
 scripts/          仓库检查（模块边界）
 docs/             design.md、status.md、tasks/、guides/、ppt/
 ```
