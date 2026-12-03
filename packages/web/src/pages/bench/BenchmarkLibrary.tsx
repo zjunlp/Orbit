@@ -158,12 +158,7 @@ export function BenchmarkLibrary() {
     <div className="benchmark-library">
       <header className="library-heading">
         <div>
-          <div className="library-eyebrow">
-            <span /> BENCHMARK LIBRARY
-          </div>
-          <h1>
-            Benchmarks<span className="library-title-dot">.</span>
-          </h1>
+          <h1>Benchmarks</h1>
           <p>Explore the benchmarks integrated with Orbit, by what they evaluate.</p>
         </div>
         <section className="library-totals" aria-label="Library totals">
@@ -182,7 +177,7 @@ export function BenchmarkLibrary() {
       <ReadStatus state={catalog} label="library" />
       <div className="library-controls">
         <label className="library-search">
-          <IconSearch size={18} />
+          <IconSearch size={15} />
           <input
             type="search"
             aria-label="Search benchmarks"
@@ -191,10 +186,8 @@ export function BenchmarkLibrary() {
             onChange={(event) => setQuery({ q: event.target.value || null })}
           />
         </label>
-      </div>
-      <div className="library-display-options">
         <select
-          className="library-select"
+          className="input library-select"
           aria-label="Filter by local setup"
           value={local}
           onChange={(event) =>

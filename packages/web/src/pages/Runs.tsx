@@ -30,6 +30,23 @@ export function Runs() {
   const flat = loc.query.get("flat") === "1";
   const folder = loc.query.get("folder") ?? "";
   const folders = useAsync(() => api.folders(), [], { poll: true, pollMs: 10_000 });
+  const [foldersOpen, setFoldersOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("orbit.runs.folders") !== "closed";
+    } catch {
+      return true;
+    }
+  });
+  const toggleFolders = () =>
+    setFoldersOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("orbit.runs.folders", next ? "open" : "closed");
+      } catch {
+        // Ignore storage errors in restricted contexts.
+      }
+      return next;
+    });
   const [moving, setMoving] = useState<string[] | null>(null);
   const kind = (
     KINDS.includes(loc.query.get("kind") as Kind) ? loc.query.get("kind") : "all"
@@ -193,14 +210,19 @@ export function Runs() {
         setStates={setStates}
         kind={kind}
         flat={flat}
+        foldersOpen={foldersOpen}
+        onToggleFolders={toggleFolders}
+        folder={folder}
       />
       <div className="runs-body">
-        <FolderSidebar
-          stats={folders.data ?? []}
-          total={runs.length}
-          value={folder}
-          onChange={(f) => setQuery({ folder: f || null })}
-        />
+        {foldersOpen && (
+          <FolderSidebar
+            stats={folders.data ?? []}
+            total={runs.length}
+            value={folder}
+            onChange={(f) => setQuery({ folder: f || null })}
+          />
+        )}
         <div className="page" ref={list} data-scroll-key="runs">
           {!loaded ? (
             <Loading what="Loading runs" />

@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261203](20261203-web-ui-redesign.md) Unify Web UI design system, shell navigation and core page layouts
+
 - [20261202](20261202-scenario-ci-timeout.md) Bound real-adapter scenario lifecycle tests consistently with daemon integration checks
 
 - [20261202](20261202-final-local-integration.md) Integrate resource, benchmark and Web reliability with native HarnessGrad task execution

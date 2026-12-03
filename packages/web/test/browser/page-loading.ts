@@ -117,7 +117,7 @@ try {
     await page.setViewportSize({ width: 1280, height: 900 });
   }
   await rail(page, "/benchmarks").click();
-  await page.getByRole("heading", { name: "Benchmarks.", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Benchmarks", exact: true }).waitFor();
   await page.getByRole("searchbox", { name: "Search benchmarks" }).fill("humaneval");
   await rail(page, "/resources").click();
   await page.getByRole("button", { name: "Refresh resources", exact: true }).waitFor();

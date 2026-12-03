@@ -60,16 +60,16 @@
 .bench-more-actions {
   position: absolute;
   right: 0;
-  top: 100%;
+  top: calc(100% + 4px);
   z-index: 5;
-  min-width: 160px;
-  padding: 8px;
-  border: 1px solid var(--border);
+  min-width: 168px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
   background: var(--surface);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   display: grid;
-  gap: 6px;
+  gap: 4px;
 }
 .bench-trial-table {
   overflow-x: auto;
@@ -89,7 +89,7 @@
 .bench-comparison-selection {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 .bench-comparison-choice {
   display: flex;
@@ -97,10 +97,11 @@
   justify-content: space-between;
   align-items: flex-start;
   min-width: 0;
-  padding: 12px;
+  padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
+  box-shadow: var(--shadow-sm);
   overflow-wrap: anywhere;
 }
 .bench-comparison-choice > button {

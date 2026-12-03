@@ -137,12 +137,11 @@ export function Overview() {
         <div className="overview-page">
           <header className="overview-intro">
             <div>
-              <p className="overview-eyebrow">ORBIT WORKSPACE</p>
               <h1>Explore. Evaluate. Improve.</h1>
               <p>Find a benchmark, configure an Agent or policy, and compare evaluation results.</p>
             </div>
-            <Link className="btn overview-browse" href="/benchmarks">
-              Browse benchmarks <IconChevron size={15} />
+            <Link className="btn sm overview-browse" href="/benchmarks">
+              Browse benchmarks <IconChevron size={14} />
             </Link>
           </header>
           {failures.map(({ label, request }) => (
@@ -165,7 +164,7 @@ export function Overview() {
               <section className="overview-summary" aria-label="Workspace overview">
                 <SummaryCard
                   href="/benchmarks"
-                  icon={<IconLibrary size={19} />}
+                  icon={<IconLibrary size={18} />}
                   label="Benchmark library"
                   value={families}
                   unit="benchmark families"
@@ -174,7 +173,7 @@ export function Overview() {
                 />
                 <SummaryCard
                   href="/agents"
-                  icon={<IconBot size={19} />}
+                  icon={<IconBot size={18} />}
                   label="Agents"
                   value={agentList.length}
                   unit="registered harnesses"
@@ -182,7 +181,7 @@ export function Overview() {
                 />
                 <SummaryCard
                   href="/configurations"
-                  icon={<IconLayers size={19} />}
+                  icon={<IconLayers size={18} />}
                   label="Evaluation configurations"
                   value={lines.reduce((n, l) => n + l.revisions.length, 0)}
                   unit="configuration versions"
@@ -202,7 +201,6 @@ export function Overview() {
                   results
                 </Link>
               </section>
-              <OverviewTaxonomy products={products} />
               <section className="card overview-activity">
                 <div className="card-h">
                   <h2>Activity on this node</h2>
@@ -363,6 +361,7 @@ export function Overview() {
                   </div>
                 )}
               </section>
+              <OverviewTaxonomy products={products} />
               {steps.some((s) => !s.done) && (
                 <section className="overview-start">
                   <div className="overview-section-heading">

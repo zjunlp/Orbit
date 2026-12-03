@@ -118,22 +118,23 @@
   padding-bottom: 16px;
 }
 .evaluation-read-status {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  gap: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
 }
 .evaluation-read-status > .read-status {
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
+  flex: 1 1 280px;
 }
 .evaluation-pages {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px 12px;
   font-size: 12px;
 }
 .evaluation-pages > .row {
@@ -146,7 +147,7 @@
   gap: 10px;
 }
 .bench-home-toolbar .input[type="search"] {
-  flex: 1;
+  flex: 1 1 240px;
   min-width: 180px;
 }
 .bench-home-table {
@@ -154,7 +155,7 @@
 }
 .bench-job-progress {
   display: block;
-  width: 110px;
+  width: 104px;
   height: 5px;
   margin-top: 6px;
   accent-color: var(--accent);

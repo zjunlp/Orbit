@@ -296,93 +296,95 @@ function NodeDetail({
         <Stat v={String(queued)} l="runs queued" />
       </div>
 
-      <section className="card" aria-label="Startup capacity">
-        <div className="card-h">Environment preparation</div>
-        <div className="card-b col" style={{ gap: 8 }}>
-          {res.admission ? (
-            <>
-              <div className="row" style={{ flexWrap: "wrap", gap: 12 }}>
-                <strong className="num">
-                  {res.admission.starting} / {res.admission.maxStarting} starting
-                </strong>
-                <span className={res.admission.reason ? "warn-text" : "muted"}>
-                  {res.admission.reason ? "New starts are waiting" : "Startup slots available"}
-                </span>
-              </div>
-              {res.admission.reason && (
-                <p className="resource-report-status warn-text">{res.admission.reason}</p>
-              )}
-              <span className="muted" style={{ fontSize: 12 }}>
-                Preparation includes image pulls, builds and service readiness. Each run also needs
-                enough CPU, RAM and GPU capacity.
-              </span>
-            </>
-          ) : (
-            <span className="muted">Startup capacity not reported by this node.</span>
-          )}
-        </div>
-      </section>
-
-      <section className="card" aria-label="CPU scheduling">
-        <div className="card-h">CPU capacity</div>
-        <div className="card-b col" style={{ gap: 10 }}>
-          {cpu ? (
-            <>
-              <div className="row" style={{ gap: 24, flexWrap: "wrap" }}>
-                {[
-                  ["Schedulable CPUs", Math.floor(cpu.freeCpus * 100) / 100],
-                  ["Reserved CPUs", cpu.reservedCpus],
-                  ["Measured within budgets", cpu.creditedCpus],
-                  ["Outside or unattributed", cpu.outsideCpus],
-                ].map(([label, value]) => (
-                  <div key={label} className="col" style={{ gap: 4 }}>
-                    <span className="muted">{label}</span>
-                    <strong className="num">{Number(value).toFixed(2)}</strong>
-                  </div>
-                ))}
-              </div>
-              <span className="muted" style={{ fontSize: 12 }}>
-                Recent CPU readings for {cpu.measuredRuns}/{cpu.totalRuns} active runs. Idle
-                environments keep their budgets; only measured use is attributed to Orbit.
-                {cpu.measuredRuns < cpu.totalRuns &&
-                  " Missing readings stay unattributed and may make tasks wait until measurements recover."}
-              </span>
-            </>
-          ) : (
-            <span className="muted">CPU scheduling capacity not reported by this node.</span>
-          )}
-        </div>
-      </section>
-
-      {memory && (
-        <section className="card" aria-label="RAM scheduling">
-          <div className="card-h">Memory capacity</div>
+      <div className="resource-capacity-grid">
+        <section className="card" aria-label="Startup capacity">
+          <div className="card-h">Environment preparation</div>
           <div className="card-b col" style={{ gap: 10 }}>
-            <div className="row" style={{ gap: 24, flexWrap: "wrap" }}>
-              <div className="col" style={{ gap: 4 }}>
-                <span className="muted">Schedulable RAM</span>
-                <strong className="num">
-                  {(Math.floor(memory.freeGB * 100) / 100).toFixed(2)} GB
-                </strong>
-              </div>
-              <div className="col" style={{ gap: 4 }}>
-                <span className="muted">System available</span>
-                <span className="num">{res.memory.availableGB.toFixed(1)} GB</span>
-              </div>
-              <div className="col" style={{ gap: 4 }}>
-                <span className="muted">Reserved ahead</span>
-                <span className="num">{memory.pendingGB.toFixed(2)} GB</span>
-              </div>
-            </div>
-            <span className="muted" style={{ fontSize: 12 }}>
-              Reserved ahead is the portion of active memory budgets not yet observed in resident
-              container usage.
-              {memory.measuredRuns < memory.totalRuns &&
-                ` ${memory.totalRuns - memory.measuredRuns} active run(s) have no usable container reading; their full budgets remain reserved.`}
-            </span>
+            {res.admission ? (
+              <>
+                <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
+                  <strong className="num" style={{ fontSize: 15 }}>
+                    {res.admission.starting} / {res.admission.maxStarting} starting
+                  </strong>
+                  <span className={res.admission.reason ? "warn-text" : "muted"}>
+                    {res.admission.reason ? "New starts are waiting" : "Startup slots available"}
+                  </span>
+                </div>
+                {res.admission.reason && (
+                  <p className="resource-report-status warn-text">{res.admission.reason}</p>
+                )}
+                <span className="muted" style={{ fontSize: 12 }}>
+                  Preparation includes image pulls, builds and service readiness. Each run also
+                  needs enough CPU, RAM and GPU capacity.
+                </span>
+              </>
+            ) : (
+              <span className="muted">Startup capacity not reported by this node.</span>
+            )}
           </div>
         </section>
-      )}
+
+        <section className="card" aria-label="CPU scheduling">
+          <div className="card-h">CPU capacity</div>
+          <div className="card-b col" style={{ gap: 10 }}>
+            {cpu ? (
+              <>
+                <div className="resource-capacity-metrics">
+                  {[
+                    ["Schedulable CPUs", Math.floor(cpu.freeCpus * 100) / 100],
+                    ["Reserved CPUs", cpu.reservedCpus],
+                    ["Measured within budgets", cpu.creditedCpus],
+                    ["Outside or unattributed", cpu.outsideCpus],
+                  ].map(([label, value]) => (
+                    <div key={label} className="col" style={{ gap: 2 }}>
+                      <span className="muted">{label}</span>
+                      <strong className="num">{Number(value).toFixed(2)}</strong>
+                    </div>
+                  ))}
+                </div>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  Recent CPU readings for {cpu.measuredRuns}/{cpu.totalRuns} active runs. Idle
+                  environments keep their budgets; only measured use is attributed to Orbit.
+                  {cpu.measuredRuns < cpu.totalRuns &&
+                    " Missing readings stay unattributed and may make tasks wait until measurements recover."}
+                </span>
+              </>
+            ) : (
+              <span className="muted">CPU scheduling capacity not reported by this node.</span>
+            )}
+          </div>
+        </section>
+
+        {memory && (
+          <section className="card" aria-label="RAM scheduling">
+            <div className="card-h">Memory capacity</div>
+            <div className="card-b col" style={{ gap: 10 }}>
+              <div className="resource-capacity-metrics">
+                <div className="col" style={{ gap: 2 }}>
+                  <span className="muted">Schedulable RAM</span>
+                  <strong className="num">
+                    {(Math.floor(memory.freeGB * 100) / 100).toFixed(2)} GB
+                  </strong>
+                </div>
+                <div className="col" style={{ gap: 2 }}>
+                  <span className="muted">System available</span>
+                  <span className="num">{res.memory.availableGB.toFixed(1)} GB</span>
+                </div>
+                <div className="col" style={{ gap: 2 }}>
+                  <span className="muted">Reserved ahead</span>
+                  <span className="num">{memory.pendingGB.toFixed(2)} GB</span>
+                </div>
+              </div>
+              <span className="muted" style={{ fontSize: 12 }}>
+                Reserved ahead is the portion of active memory budgets not yet observed in resident
+                container usage.
+                {memory.measuredRuns < memory.totalRuns &&
+                  ` ${memory.totalRuns - memory.measuredRuns} active run(s) have no usable container reading; their full budgets remain reserved.`}
+              </span>
+            </div>
+          </section>
+        )}
+      </div>
 
       <section className="col" style={{ gap: 8 }}>
         <h3 className="section-title">GPUs</h3>
@@ -1056,7 +1058,7 @@ function Stat({ v, l, frac, used }: { v: string; l: string; frac?: number; used?
   return (
     <div className="card card-b stat">
       <span className="v num">{v}</span>
-      <span className="l ellipsis" title={l}>
+      <span className="l" title={l}>
         {l}
       </span>
       {f !== undefined && (

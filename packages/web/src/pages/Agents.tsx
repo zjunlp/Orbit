@@ -394,7 +394,7 @@ function ReadStatus({ state, label }: { state: Async<{ receivedAt: string }>; la
         </span>
         <button
           type="button"
-          className="btn sm"
+          className={state.error ? "btn sm" : "btn ghost sm"}
           disabled={state.loading}
           aria-busy={state.loading}
           onClick={state.reload}

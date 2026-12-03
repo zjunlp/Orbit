@@ -12,20 +12,12 @@ export function BenchmarksPage() {
   const local = query.get("mode") === "local" || query.has("ev");
   const adding = query.get("mode") === "add";
   const preparing = query.get("mode") === "resources";
+  const library = !local && !adding && !preparing;
   return (
     <>
       <TopBar crumbs={[{ label: "Benchmarks" }]}>
         <Link className="btn sm" href="/evolution?tab=scenarios">
           Create scenario
-        </Link>
-        <Link className="btn sm" href={adding ? "/benchmarks" : "/benchmarks?mode=add"}>
-          {adding ? "Back to library" : "Add your own benchmark"}
-        </Link>
-        <Link className="btn sm" href="/benchmarks?mode=resources">
-          Prepare resources
-        </Link>
-        <Link className="btn sm" href={local ? "/benchmarks" : "/benchmarks?mode=local"}>
-          {local ? "All benchmarks" : "Local setups"}
         </Link>
         <Link className="btn primary sm" href="/bench/new">
           New evaluation
@@ -33,6 +25,20 @@ export function BenchmarksPage() {
       </TopBar>
       <div className="page">
         <div className="page-pad library-page">
+          <nav className="subtabs library-subtabs" aria-label="Benchmark views">
+            <Link href="/benchmarks" aria-current={library ? "page" : undefined}>
+              All benchmarks
+            </Link>
+            <Link href="/benchmarks?mode=local" aria-current={local ? "page" : undefined}>
+              Local setups
+            </Link>
+            <Link href="/benchmarks?mode=resources" aria-current={preparing ? "page" : undefined}>
+              Prepare resources
+            </Link>
+            <Link href="/benchmarks?mode=add" aria-current={adding ? "page" : undefined}>
+              Add your own benchmark
+            </Link>
+          </nav>
           {adding ? (
             <OnboardingView />
           ) : preparing ? (

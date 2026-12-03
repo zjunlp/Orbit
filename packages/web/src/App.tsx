@@ -270,26 +270,28 @@ export function App() {
                 {connected ? "Live — connected to daemon" : "Disconnected — retrying"}
               </span>
             </div>
-            <button type="button" onClick={() => setHelp(true)} aria-label="Keyboard shortcuts">
-              <IconKeyboard />
-              <span className="tip">
-                Shortcuts <span className="faint">?</span>
-              </span>
-            </button>
-            <button type="button" onClick={toggleTheme} aria-label="Toggle theme">
-              {theme === "dark" ? <IconSun /> : <IconMoon />}
-              <span className="tip">{theme === "dark" ? "Light theme" : "Dark theme"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={toggleRail}
-              className="rail-toggle"
-              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              aria-expanded={!collapsed}
-            >
-              <IconSidebar />
-              <span className="tip">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
-            </button>
+            <div className="rail-tool-btns">
+              <button type="button" onClick={() => setHelp(true)} aria-label="Keyboard shortcuts">
+                <IconKeyboard />
+                <span className="tip">
+                  Shortcuts <span className="faint">?</span>
+                </span>
+              </button>
+              <button type="button" onClick={toggleTheme} aria-label="Toggle theme">
+                {theme === "dark" ? <IconSun /> : <IconMoon />}
+                <span className="tip">{theme === "dark" ? "Light theme" : "Dark theme"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleRail}
+                className="rail-toggle"
+                aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                aria-expanded={!collapsed}
+              >
+                <IconSidebar />
+                <span className="tip">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
+              </button>
+            </div>
           </div>
         </div>
       </nav>

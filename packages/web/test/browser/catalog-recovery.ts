@@ -295,7 +295,7 @@ try {
   assert(await page.getByRole("button", { name: "Requesting checks…", exact: true }).isDisabled());
   await page.getByRole("link", { name: "All benchmarks", exact: true }).click();
   release.resolve();
-  await page.getByRole("heading", { name: "Benchmarks.", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Benchmarks", exact: true }).waitFor();
   assert.equal(await page.locator(".catalog-task-checks").count(), 0);
   assert.equal(rechecks, 3);
   assert(reads > rechecks);

@@ -1,0 +1,114 @@
+/* Design system tokens — Linear / Vercel workbench aesthetic.
+   Dark is the default; [data-theme="light"] overrides surfaces, borders, text and semantic hues. */
+:root {
+  --font-sans: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono:
+    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Surface elevation (charcoal slate) */
+  --bg: #090a0d;
+  --bg-sunken: #0d0e13;
+  --surface: #111319;
+  --surface-2: #161922;
+  --surface-3: #1d212c;
+  --hover: rgba(255, 255, 255, 0.045);
+  --selected: rgba(94, 158, 255, 0.14);
+
+  /* Hairline borders */
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+
+  /* Typography contrast */
+  --text: #ededef;
+  --text-2: #a1a8b5;
+  --text-3: #788192;
+
+  /* Brand & focus accent */
+  --accent: #5e9eff;
+  --accent-strong: #2563eb;
+  --accent-soft: rgba(94, 158, 255, 0.13);
+  --focus: rgba(94, 158, 255, 0.48);
+
+  /* Run & evaluation semantic states */
+  --st-queued: #8b94a3;
+  --st-starting: #a78bfa;
+  --st-running: #5e9eff;
+  --st-succeeded: #34d399;
+  --st-failed: #f87171;
+  --st-cancelled: #fbbf24;
+  --st-lost: #c084fc;
+
+  /* Diff & highlight */
+  --add-bg: rgba(52, 211, 153, 0.12);
+  --add-bg-strong: rgba(52, 211, 153, 0.28);
+  --del-bg: rgba(248, 113, 113, 0.12);
+  --del-bg-strong: rgba(248, 113, 113, 0.28);
+  --add-fg: #34d399;
+  --del-fg: #f87171;
+  --mark: rgba(251, 191, 36, 0.28);
+  --mark-current: rgba(251, 191, 36, 0.72);
+
+  /* Unified scale tokens */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 10px;
+  --radius-pill: 999px;
+
+  --ctrl-sm: 26px;
+  --ctrl-md: 32px;
+  --ctrl-lg: 36px;
+
+  --row: 36px;
+  --content-max: 1440px;
+  --page-pad-x: 28px;
+  --page-pad-y: 22px;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.26);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg: #fafafa;
+  --bg-sunken: #f3f4f6;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --surface-3: #eceef2;
+  --hover: rgba(15, 23, 42, 0.04);
+  --selected: rgba(37, 99, 235, 0.1);
+
+  --border: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.17);
+
+  --text: #111827;
+  --text-2: #4b5563;
+  --text-3: #6b7280;
+
+  --accent: #2563eb;
+  --accent-strong: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.09);
+  --focus: rgba(37, 99, 235, 0.35);
+
+  --st-queued: #6b7280;
+  --st-starting: #7c3aed;
+  --st-running: #2563eb;
+  --st-succeeded: #15803d;
+  --st-failed: #dc2626;
+  --st-cancelled: #b45309;
+  --st-lost: #7c3aed;
+
+  --add-bg: #dcfce7;
+  --add-bg-strong: #bbf7d0;
+  --del-bg: #fee2e2;
+  --del-bg-strong: #fecaca;
+  --add-fg: #15803d;
+  --del-fg: #dc2626;
+  --mark: #fef3c7;
+  --mark-current: #fde047;
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+
+  color-scheme: light;
+}

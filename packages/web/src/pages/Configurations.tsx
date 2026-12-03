@@ -94,7 +94,7 @@ export function ConfigurationsPage() {
         <Link className="btn sm" href="/evolution?tab=order">
           Benchmark order
         </Link>
-        <Link className="btn" href="/configurations/transfer">
+        <Link className="btn sm" href="/configurations/transfer">
           Transfer matrix
         </Link>
         <Link className="btn sm" href="/configurations/gates">
