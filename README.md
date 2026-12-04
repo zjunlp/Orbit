@@ -49,7 +49,8 @@ Orbit provides execution and evidence. See the [roadmap](#roadmap).
 
 <a id="requirements"></a>
 
-**Prerequisites:** Linux, Node.js 24.18+ (24.x), Git and Docker usable by your user without `sudo`.
+**Prerequisites:** Linux, Git and Docker usable by your user without `sudo`. The npm installation
+needs Node.js 24.18+ (24.x); the Python installation needs Python 3.10+ and supplies its own Node runtime.
 GPU experiments also need NVIDIA drivers and the NVIDIA Container Toolkit or CDI. CPU experiments need no GPU.
 
 <a id="installation"></a>
@@ -65,6 +66,20 @@ orbit doctor
 
 The package includes the CLI, daemon, Web UI and shared skills. No source checkout or build is needed.
 To try Orbit without a global installation, use `npx -y @zjunlp/orbit@latest doctor`.
+
+**pip / uv:** Python wheels can be built and installed now; the first PyPI publication is pending.
+After publication, install with either command below:
+
+```bash
+uv tool install zjunlp-orbit
+# Or, in a Python virtual environment:
+python -m pip install zjunlp-orbit
+orbit doctor
+```
+
+Both provide the same `orbit` CLI, daemon, Web UI and skills. Node 24 and JavaScript dependencies
+are included through the Python distribution; no system Node/npm setup or first-run npm download
+is needed. For local wheels, upgrades and `uvx`, see the [Python installation guide](packages/python/README.md).
 
 <details>
 <summary><strong>Update Orbit</strong></summary>

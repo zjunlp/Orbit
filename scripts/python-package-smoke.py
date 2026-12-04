@@ -1,0 +1,164 @@
+"""Install the real Python artifacts away from the checkout with pip and uv."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import ProxyHandler, Request, build_opener
+from zipfile import ZipFile
+
+
+HTTP = build_opener(ProxyHandler({}))
+
+
+def run(args, *, cwd, env, check=True):
+    result = subprocess.run(
+        [str(arg) for arg in args], cwd=cwd, env=env, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180,
+    )
+    if check and result.returncode:
+        raise RuntimeError(f"{args[0]} failed ({result.returncode}):\n{result.stdout}\n{result.stderr}")
+    return result
+
+
+def read_url(url, token=None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    with HTTP.open(Request(url, headers=headers), timeout=15) as response:
+        assert response.status == 200
+        return response.read().decode()
+
+
+def wait_for(predicate, message):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.1)
+    raise AssertionError(message)
+
+
+def exercise(cli, python, directory, env, manifest):
+    directory.mkdir()
+    endpoint = directory / "home" / "daemon.json"
+    runtime_env = {
+        **env, "ORBIT_HOME": str(endpoint.parent), "ORBIT_DATA": str(directory / "data"),
+        "ORBIT_PORT": "", "PATH": str(directory.parent / "system-bin"),
+        "http_proxy": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9",
+        "HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9",
+        "NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost,127.0.0.1",
+        "npm_config_offline": "true", "NODE_PATH": "", "NODE_OPTIONS": "",
+    }
+
+    def orbit(*args, check=True):
+        return run([cli, *args], cwd=directory, env=runtime_env, check=check)
+
+    try:
+        assert orbit("--version").stdout.strip() == manifest["version"]
+        assert "bench" in orbit("--help").stdout
+        assert orbit("nonexistent-smoke-command", check=False).returncode == 1
+        module = run([python, "-m", "orbit_cli", "--version"], cwd=directory, env=runtime_env)
+        assert module.stdout.strip() == manifest["version"]
+        project = directory / "project with spaces"
+        project.mkdir()
+        literal = "literal ; $() ' \" argument"
+        plan = json.loads(orbit("harnessgrad", "--project", str(project), "--plan", "--", "--run-id", literal).stdout)
+        assert plan["command"][-2:] == ["--run-id", literal]
+        sdk = Path(orbit("harnessgrad-task", "--sdk-path").stdout.strip())
+        assert (sdk / "orbit_harnessgrad.py").is_file()
+        payload = sdk.parents[2]
+        assert (payload / "LICENSE").is_file()
+        notices = (payload / "dist/web/THIRD_PARTY_LICENSES.md").read_text()
+        assert "SIL OPEN FONT LICENSE" in notices
+        assert (payload / "node_modules/@larksuiteoapi/node-sdk/LICENSE").is_file()
+        for executable in manifest["publishConfig"]["executableFiles"]:
+            assert os.access(payload / executable, os.X_OK), executable
+        for skill in ["orbit", "orbit-bench", "orbit-evolve"]:
+            assert (payload / "dist/plugin/skills" / skill / "SKILL.md").is_file()
+        report = json.loads(orbit("doctor", "--json", check=False).stdout)
+        assert isinstance(report["ok"], bool) and report["checks"]
+        print(f"{directory.name}: doctor {'passed' if report['ok'] else 'prerequisites missing'} ({len(report['checks'])} real probes)", flush=True)
+        resources = json.loads(orbit("bench", "resources", "--json").stdout)
+        assert len(resources["recipes"]) == 63
+        guide = orbit("bench", "resources", "textarena", "--guide").stdout.strip()
+        assert guide == (payload / "dist/bench-assets/docs/guides/textarena.md").read_text().strip()
+        info = json.loads(endpoint.read_text())
+        read_url(f"{info['url']}/api/v1/health", info["token"])
+        html = read_url(info["url"])
+        assets = re.findall(r'(?:src|href)="(/assets/[^" ]+)"', html)
+        assert assets, "Web page must reference bundled assets"
+        for asset in assets:
+            # Fonts and images need only a successful HTTP response, not text decoding.
+            with HTTP.open(info["url"] + asset, timeout=15) as response:
+                assert response.status == 200
+        print(f"{directory.name}: CLI, argv, module, assets, daemon and Web passed without system Node/npm", flush=True)
+    finally:
+        if endpoint.exists():
+            orbit("daemon", "--stop")
+            wait_for(lambda: not endpoint.exists(), "Private smoke daemon did not stop")
+
+    # exec preserves the CLI PID and lets SIGTERM reach the real foreground daemon.
+    with (directory / "foreground.log").open("w") as log:
+        process = subprocess.Popen([str(cli), "daemon"], cwd=directory, env=runtime_env, stdout=log, stderr=log)
+        try:
+            wait_for(lambda: endpoint.exists() or process.poll() is not None, "Foreground daemon did not start")
+            assert process.poll() is None, (directory / "foreground.log").read_text()
+            assert json.loads(endpoint.read_text())["pid"] == process.pid
+            process.send_signal(signal.SIGTERM)
+            assert process.wait(timeout=15) == 0
+            assert not endpoint.exists()
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=15)
+    print(f"{directory.name}: SIGTERM and daemon cleanup passed", flush=True)
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("Usage: pnpm smoke:python dist/python/zjunlp_orbit-<version>-py3-none-any.whl")
+    wheel = Path(sys.argv[1]).resolve()
+    uv = shutil.which("uv")
+    if not uv:
+        sys.exit("Install the test prerequisites with python3 -m pip install build uv")
+    with ZipFile(wheel) as archive:
+        manifest = json.loads(archive.read("orbit_cli/_payload/package.json"))
+        assert not any("/.pnpm" in name or name.endswith("/.modules.yaml") for name in archive.namelist())
+    sdist = wheel.with_name("-".join(wheel.name.split("-")[:2]) + ".tar.gz")
+    assert sdist.is_file(), f"Source distribution missing: {sdist}"
+    with tempfile.TemporaryDirectory(prefix="orbit-python-smoke-") as temporary:
+        temp = Path(temporary)
+        env = {**os.environ, "UV_TOOL_DIR": str(temp / "tools"), "UV_TOOL_BIN_DIR": str(temp / "bin")}
+        system_bin = temp / "system-bin"
+        system_bin.mkdir()
+        for command in ["sh", "bash", "env", "git", "docker", "nvidia-smi", "df", "ps", "uname"]:
+            executable = shutil.which(command)
+            if executable:
+                (system_bin / command).symlink_to(executable)
+        # Rebuild the sdist in isolation, then install that wheel with real pip.
+        rebuilt = temp / "rebuilt"
+        run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", rebuilt, sdist], cwd=temp, env=env)
+        rebuilt_wheel, = rebuilt.glob("*.whl")
+        wheelhouse = temp / "wheelhouse"
+        run([sys.executable, "-m", "pip", "download", "--only-binary=:all:", "--dest", wheelhouse, wheel], cwd=temp, env=env)
+        venv = temp / "pip-env"
+        run([uv, "venv", "--seed", "--python", sys.executable, venv], cwd=temp, env=env)
+        python = venv / "bin/python"
+        run([python, "-m", "pip", "install", "--no-index", "--find-links", wheelhouse, rebuilt_wheel], cwd=temp, env=env)
+        exercise(venv / "bin/orbit", python, temp / "pip", env, manifest)
+        # uv tool must expose just Orbit, without requiring global Node/npm commands.
+        run([uv, "tool", "install", "--python", sys.executable, "--no-index", "--find-links", wheelhouse, wheel], cwd=temp, env=env)
+        assert [path.name for path in (temp / "bin").iterdir()] == ["orbit"]
+        exercise(temp / "bin/orbit", temp / "tools/zjunlp-orbit/bin/python", temp / "uv", env, manifest)
+        run([uv, "tool", "uninstall", "zjunlp-orbit"], cwd=temp, env=env)
+        assert not (temp / "bin/orbit").exists()
+    print("Python package smoke passed: wheel + sdist, pip + uv tool install, private runtime and cleanup")
+
+
+if __name__ == "__main__":
+    main()

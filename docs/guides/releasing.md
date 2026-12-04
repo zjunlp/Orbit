@@ -113,3 +113,58 @@ References: [pnpm publish overrides](https://pnpm.io/package_json#publishconfig)
 [npm organization packages](https://docs.npmjs.com/creating-and-publishing-an-organization-scoped-package/),
 [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/),
 [Claude Code marketplaces](https://code.claude.com/docs/en/plugin-marketplaces).
+
+## Python distribution (pip / uv)
+
+The Python distribution is `zjunlp-orbit`; its command is `orbit`. Initial PyPI publication is
+pending. The npm publication workflow remains independent and does not publish to PyPI.
+The Python version is derived from `packages/orbit/package.json` and normalized by Python packaging
+(for example, `0.3.0-rc.1` becomes `0.3.0rc1`). Use an unpublished version on each destination.
+
+```bash
+python3 -m pip install build uv twine
+pnpm install --frozen-lockfile
+pnpm verify
+pnpm pack:python
+python3 -m twine check --strict dist/python/*
+pnpm smoke:python dist/python/*.whl
+```
+
+The pack step stages the project outside the checkout and deploys the locked production JavaScript
+dependencies in a hoisted layout. It rejects remaining symlinks/native Node addons, keeps dependency
+license files and includes Web license notices. Node itself is a Python dependency, not vendored into
+the universal wheel. Keep its supported version range aligned with npm `engines.node`; packing checks
+that agreement. Python 3.10+ and Linux are the supported launcher prerequisites. Platform availability
+also depends on the separately maintained `nodejs-wheel-binaries` releases.
+
+Both wheel and sdist contain the compiled payload. The smoke check rebuilds the sdist in isolation,
+installs it with real pip, and installs the original wheel with real `uv tool install`. It checks CLI
+arguments and exit status, daemon PID/signals, API/Web/assets and private-daemon cleanup while hiding
+system Node/npm and disabling runtime package downloads. It probes Docker prerequisites but does not
+claim to run a container experiment. Test environments and uv tool directories are temporary.
+
+Before publication, install the reviewed local wheel:
+
+```bash
+uv tool install ./dist/python/zjunlp_orbit-<version>-py3-none-any.whl
+# Or use pip inside a virtual environment:
+python -m pip install ./dist/python/zjunlp_orbit-<version>-py3-none-any.whl
+orbit doctor
+```
+
+After review and authorization, a maintainer with access to the PyPI project can publish those exact
+artifacts with `uv publish` (authenticate interactively or through external credentials; never commit
+credentials). Pass only the wheel and sdist for the chosen release, especially if `dist/python/`
+contains older builds:
+
+```bash
+uv publish ./dist/python/zjunlp_orbit-<version>-py3-none-any.whl ./dist/python/zjunlp_orbit-<version>.tar.gz
+```
+
+Then verify `uvx --from zjunlp-orbit==<version> orbit --version` and a clean pip installation.
+End users install with `uv tool install zjunlp-orbit` or `python -m pip install zjunlp-orbit`;
+the name `orbit` on PyPI does not identify this project. To upgrade, stop the old daemon before
+replacing its installed files, upgrade with the chosen installer, then run `orbit doctor`.
+See the [Python guide](../../packages/python/README.md),
+[uv tool commands](https://docs.astral.sh/uv/guides/tools/) and
+[Node wheel project](https://github.com/njzjz/nodejs-wheel).

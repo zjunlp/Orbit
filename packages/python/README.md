@@ -1,0 +1,61 @@
+# Orbit for pip and uv
+
+Orbit runs experiments for coding agents in isolated Docker containers and records their
+code, logs, results and trajectories for review in a local Web UI.
+
+Requires **Linux, Python 3.10+, Git and Docker** usable without sudo. GPU experiments also need
+NVIDIA drivers and the NVIDIA Container Toolkit or CDI.
+
+After the first PyPI release, install the CLI with either:
+
+```bash
+uv tool install zjunlp-orbit
+```
+
+```bash
+python -m pip install zjunlp-orbit
+```
+
+Use a virtual environment for pip if your system Python is externally managed. Both installers
+provide the same `orbit` command:
+
+```bash
+orbit doctor
+orbit resources
+orbit web --open
+```
+
+For a one-off invocation, use `uvx --from zjunlp-orbit orbit doctor`.
+The distribution name is `zjunlp-orbit`; `orbit` on PyPI is a different project.
+
+The wheel contains the existing JavaScript CLI, daemon, Web UI, skills, benchmark assets and
+locked production dependencies. The separately maintained
+[`nodejs-wheel-binaries`](https://github.com/njzjz/nodejs-wheel) dependency supplies Node 24.
+No system Node/npm installation or runtime npm download is required. Node wheel platform
+availability still applies; the launcher does not download or build a runtime on its own.
+Python only launches the existing CLI; all state remains managed by the same Orbit daemon.
+Agent CLIs and Docker remain separate prerequisites for the features that use them.
+
+Upgrade with `uv tool upgrade zjunlp-orbit` or `python -m pip install --upgrade zjunlp-orbit`.
+Run `orbit daemon --stop` before upgrading, then `orbit doctor` afterwards to start the new daemon.
+
+## Build from this repository
+
+The release build also needs the repository's Node/pnpm versions and Python's `build` package:
+
+```bash
+python3 -m pip install build uv
+pnpm install --frozen-lockfile
+pnpm pack:python
+pnpm smoke:python dist/python/*.whl
+uv tool install dist/python/*.whl
+```
+
+`pack:python` builds Orbit and stages the Python project with its payload in a temporary directory.
+It produces a wheel and a source distribution in `dist/python/`. The source distribution already
+includes the compiled payload, so rebuilding it needs only Python build tools. Building directly
+from `packages/python/` is unsupported because the payload is deliberately not checked into Git.
+The version comes from `packages/orbit/package.json` and is normalized for Python packaging.
+
+[Usage](https://github.com/zjunlp/Orbit#readme) ·
+[Release guide](https://github.com/zjunlp/Orbit/blob/main/docs/guides/releasing.md)

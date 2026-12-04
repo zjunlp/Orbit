@@ -17,6 +17,12 @@ The npm package includes this file at `dist/web/THIRD_PARTY_LICENSES.md`.
 CLI runtime dependencies are installed separately by npm and retain the license
 files distributed in their own packages.
 
+The Python wheel/sdist bundles those locked JavaScript dependencies under
+`orbit_cli/_payload/node_modules/`, preserving their package license files. Its Web notices
+are at `orbit_cli/_payload/dist/web/THIRD_PARTY_LICENSES.md`. The separate
+`nodejs-wheel-binaries` dependency distributes Node and its notices under its own license;
+Orbit does not copy Node binaries into its wheel.
+
 ## Presentation
 
 The presentation in `docs/ppt/` derives from guizang-ppt-skill and is licensed

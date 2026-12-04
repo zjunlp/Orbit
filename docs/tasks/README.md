@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261204](20261204-python-install.md) Package the existing Orbit CLI for pip and uv with a Python-managed Node runtime
+
 - [20261203](20261203-web-ui-visual-overhaul.md) Overhaul Web UI visual hierarchy, typography, telemetry cards and at-a-glance workflow guidance
 
 - [20261203](20261203-web-ui-redesign.md) Unify Web UI design system, shell navigation and core page layouts
