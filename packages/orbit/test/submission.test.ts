@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { harnessgradRunner, harnessgradSpec } from "../src/cli/harnessgrad.ts";
 import { waitAll } from "../src/cli/run.ts";
 import { downloadArtifact, readRunSpec } from "../src/cli/submission.ts";
 import { OrbitClient } from "../src/client/index.ts";
@@ -110,26 +109,4 @@ it("keeps execution success separate from cleanup failure in the wait exit statu
     cleanup: "failed",
   });
   expect(process.exitCode).toBe(1);
-});
-
-it("builds a native HarnessGrad Run and keeps its full argument vector", () => {
-  const args = ["--preset", "quickstart", "--run-id", "a b"];
-  const runner = harnessgradRunner();
-  expect(runner).toContain("harnessgrad_main");
-  const spec = harnessgradSpec(
-    { project: "/source", command: ["unused"], resources: { cpus: 3, memGB: 6 } },
-    args,
-    "/venv/bin/python",
-    runner,
-  );
-  expect(spec).toMatchObject({
-    backend: "process",
-    project: "/source",
-    snapshot: true,
-    resources: { cpus: 3, memGB: 6 },
-    tags: { integration: "harnessgrad" },
-  });
-  expect(spec.command).toEqual(["/venv/bin/python", "-u", "-c", runner, ...args]);
-  expect(spec.passEnv).toContain("XDG_RUNTIME_DIR");
-  expect(() => harnessgradSpec({ command: ["true"] }, [], "python", runner)).toThrow(/project/);
 });

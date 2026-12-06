@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import {
@@ -10,13 +10,22 @@ import {
   RunSubmissionRequestId,
 } from "../contracts/index.ts";
 import { formatDoctor } from "./format.ts";
-import { harnessgradAsset } from "./harnessgrad.ts";
 import { harnessgradChecks } from "./harnessgrad-check.ts";
 import { collect, kv, num } from "./options.ts";
 import { preflight, waitAll } from "./run.ts";
 import { readBounded } from "./task-file.ts";
 
 const MAX_REQUEST_BYTES = 512 * 1024;
+
+function harnessgradAsset(name: string): string {
+  const paths = [
+    join(import.meta.dirname, "../../assets/harnessgrad", name),
+    join(import.meta.dirname, "assets/harnessgrad", name),
+  ];
+  const path = paths.find(existsSync);
+  if (!path) throw new Error("HarnessGrad task asset is missing; rebuild or reinstall Orbit");
+  return path;
+}
 
 export async function readHarnessgradTask(
   file: string,
@@ -123,13 +132,7 @@ export function registerHarnessgradTask(
         env: kv(o.env, "--env"),
         passEnv: [...new Set([...o.passEnv, "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"])],
       });
-      const setup = await harnessgradChecks(
-        spec,
-        taskArguments(request).chunks,
-        runner,
-        o.python,
-        "native task interface and candidate identity validated",
-      );
+      const setup = await harnessgradChecks(spec, taskArguments(request).chunks, runner, o.python);
       if (setup.checks.some((check) => !check.ok)) {
         const report = { ok: false, checks: setup.checks };
         if (o.check) console.log(o.json ? JSON.stringify(report, null, 2) : formatDoctor(report));

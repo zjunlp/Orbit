@@ -32,11 +32,9 @@ export async function harnessgradChecks(
   args: string[],
   runner: string,
   requestedPython?: string,
-  description = "native config/preset/scenario validated",
 ): Promise<{
   python: string;
   checks: DoctorCheck[];
-  help?: string;
   details?: Record<string, unknown>;
 }> {
   let python = requestedPython ?? "python3";
@@ -102,8 +100,6 @@ export async function harnessgradChecks(
       ORBIT_RUN_MEM_GB: String(spec.resources?.memGB ?? 4),
     },
   });
-  if (result.code === 0 && args.some((arg) => arg === "--help" || arg === "-h"))
-    return { python, checks, help: result.stdout };
   if (result.code !== 0) {
     add(
       "arguments",
@@ -119,7 +115,7 @@ export async function harnessgradChecks(
       add(
         "arguments",
         true,
-        `${description}; ${details.jobs} task slot(s); runtime readiness is checked inside the Run`,
+        "native task interface and candidate identity validated; runtime readiness is checked inside the Run",
       );
       return { python, checks, details };
     } catch {

@@ -43,8 +43,6 @@ import {
   formatRuns,
   metricsReadInfo,
 } from "./format.ts";
-import { registerHarnessgrad } from "./harnessgrad.ts";
-import { registerHarnessgradResult } from "./harnessgrad-result.ts";
 import { registerHarnessgradTask } from "./harnessgrad-task.ts";
 import { registerPlugin } from "./plugin.ts";
 import { registerSubmission } from "./submission.ts";
@@ -115,8 +113,6 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
   const client = () => connect(paths);
   registerTrajectory(program, client);
   registerSubmission(program, client);
-  registerHarnessgrad(program, client);
-  registerHarnessgradResult(program, client);
   registerHarnessgradTask(program, client);
   const print = (json: boolean | undefined, value: unknown, text: () => string) =>
     console.log(json ? JSON.stringify(value, null, 2) : text());

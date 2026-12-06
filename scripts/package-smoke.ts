@@ -63,14 +63,17 @@ try {
   run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", tarball]);
   assert.equal(run(cli, ["--version"]).trim(), manifest.version);
   const pkg = join(temp, "node_modules/@zjunlp/orbit");
-  const nativeRunner = readFileSync(join(pkg, "dist/assets/harnessgrad/runner.py"), "utf8");
-  const nativePlan = JSON.parse(
-    run(cli, ["harnessgrad", "--project", temp, "--plan", "--", "--run-id", "package-control"]),
-  );
-  assert.equal(nativePlan.backend, "process");
-  assert.equal(nativePlan.command[3], nativeRunner);
-  assert.deepEqual(nativePlan.command.slice(4), ["--run-id", "package-control"]);
-  assert.ok(run(cli, ["harnessgrad-result", "--help"]).includes("<id>"));
+  assert.equal(existsSync(join(pkg, "dist/assets/harnessgrad/runner.py")), false);
+  for (const command of ["harnessgrad", "harnessgrad-result"]) {
+    const removed = spawnSync(cli, [command], {
+      cwd: temp,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(removed.status, 1);
+    assert.match(removed.stderr, /unknown command/);
+  }
   const taskSdk = run(cli, ["harnessgrad-task", "--sdk-path"]).trim();
   assert.equal(taskSdk, join(pkg, "dist/assets/harnessgrad"));
   for (const name of [
@@ -92,8 +95,18 @@ try {
     taskSdk,
   ]);
   assert.ok(run("python3", ["-B", join(taskSdk, "demo.py"), "--help"]).includes("--check-only"));
+  const taskRequest = join(temp, "task.json");
+  writeFileSync(
+    taskRequest,
+    JSON.stringify({
+      schema: "orbit.harnessgrad-task/1",
+      harness: join(temp, "candidate"),
+      task: { task_id: "fixture" },
+      context: { experiment: "package-control", round: 0 },
+    }),
+  );
   const invalidNativeProject = JSON.parse(
-    run(cli, ["harnessgrad", "--project", temp, "--check", "--json"], temp, true),
+    run(cli, ["harnessgrad-task", taskRequest, "--project", temp, "--check", "--json"], temp, true),
   );
   assert.equal(invalidNativeProject.ok, false);
   assert.equal(invalidNativeProject.checks[0].name, "HarnessGrad");

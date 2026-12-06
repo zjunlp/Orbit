@@ -38,3 +38,30 @@ may depend on the original Job's retained files.
 
 Each execution of an unkeyed `orbit submit` command creates a new Run. If a response is interrupted,
 check the Run list before repeating the command.
+
+## Submit and inspect through the API
+
+Scripts can submit the same RunSpec through `orbit submit run.json --check --json` and then
+`orbit submit run.json --json`; `-` reads JSON from stdin. HTTP clients use the authenticated
+API directly (prefix `/api/v1`):
+
+| Request | Purpose |
+| --- | --- |
+| `POST /runs/check` with RunSpec JSON | Preflight |
+| `POST /runs` with RunSpec JSON | Submit; retain the returned Run ID |
+| `GET /runs/:id` | State, cleanup, lease and provenance |
+| `GET /runs/:id/wait?timeout=30` | Bounded long poll; re-read until execution and cleanup finish |
+| `GET /runs/:id/logs` | Logs |
+| `POST /runs/:id/cancel` | Request cancellation |
+| `GET /runs/:id/artifacts` | Output listing |
+| `GET /runs/:id/files/<encoded-relative-path>` | Original artifact bytes |
+
+Authenticate with the daemon's bearer token using the existing client connection mechanism.
+For recoverable submission, use `POST /runs` with
+`{ "requestId": "<uuid>", "spec": <RunSpec> }` or `orbit submit run.json --request-id UUID`.
+Recover with `orbit submission UUID --json`; reuse an identity only with identical inputs
+while its original Run is retained. A missing lookup does not prove that a request was never received.
+
+`orbit artifacts RUN --json` lists output-relative paths. `orbit artifact RUN PATH` streams
+the original bytes; add `--output FILE` to save to a new file without overwriting existing files.
+Execution success, native evaluation validity and cleanup remain separate evidence.

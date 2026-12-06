@@ -1,4 +1,4 @@
-// Interpreter metadata and upstream parsing here are explicit doubles, not native execution.
+// Interpreter metadata and native task checks here are explicit doubles, not native execution.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -37,11 +37,11 @@ it("rejects an old Python and never invokes upstream code", async () => {
   expect(processes.exec).toHaveBeenCalledTimes(1);
 });
 
-it("pins the selected interpreter and passes the allocated resources to native argument checks", async () => {
+it("pins the selected interpreter and passes the allocated resources to native task checks", async () => {
   vi.mocked(processes.exec)
     .mockResolvedValueOnce(output(metadata))
-    .mockResolvedValueOnce(output({ jobs: 2 }));
-  const args = ["--preset", "quickstart", "--set", "jobs=2"];
+    .mockResolvedValueOnce(output({ jobs: 1, request: { task: { task_id: "fixture" } } }));
+  const args = [Buffer.from('{"task":{"task_id":"fixture"}}').toString("base64")];
   const result = await harnessgradChecks(spec, args, "runner", interpreter);
   expect(result.checks.every((check) => check.ok)).toBe(true);
   expect(result.python).toBe(interpreter);
@@ -85,18 +85,12 @@ it("falls back to python3 only when python3.12 is unavailable", async () => {
   ).toEqual(["python3.12", "python3"]);
 });
 
-it("surfaces native config errors and help without submitting a Run", async () => {
+it("surfaces native task errors without submitting a Run", async () => {
   vi.mocked(processes.exec)
     .mockResolvedValueOnce(output(metadata))
-    .mockResolvedValueOnce({ code: 2, stdout: "", stderr: "unknown config key: jobz" });
+    .mockResolvedValueOnce({ code: 2, stdout: "", stderr: "harness digest changed" });
   expect((await harnessgradChecks(spec, [], "runner", interpreter)).checks.at(-1)).toMatchObject({
     ok: false,
-    detail: "unknown config key: jobz",
+    detail: "harness digest changed",
   });
-  vi.mocked(processes.exec)
-    .mockResolvedValueOnce(output(metadata))
-    .mockResolvedValueOnce({ code: 0, stdout: "native help", stderr: "" });
-  expect((await harnessgradChecks(spec, ["--help"], "runner", interpreter)).help).toBe(
-    "native help",
-  );
 });

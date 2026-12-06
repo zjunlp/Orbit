@@ -17,8 +17,20 @@ For a complete runnable example, use the [two-round offline demonstration](harne
 Use the same Linux host for HarnessGrad and the Orbit daemon, with Docker, Bubblewrap,
 Python 3.12+ and a working systemd user manager. Follow the upstream installation for the
 chosen harness and dataset. Keep the prepared Python environment outside the source checkout,
-`/tmp` and `/var/tmp`; native sandboxes hide temporary directories. See
-[host setup and credentials](harnessgrad.md#prepare-the-execution-host).
+`/tmp` and `/var/tmp`; native sandboxes hide temporary directories. Run `orbit doctor`
+and `orbit resources` before the first task.
+
+Without `--python`, the CLI selects the active `VIRTUAL_ENV`, then `python3.12`, then
+`python3` if `python3.12` is absent. An incompatible active environment is reported instead
+of silently switching dependencies. Directory aliases are resolved while preserving the
+virtual environment's `bin/python` entrypoint and packages.
+
+Project, interpreter and external resource paths must exist on the daemon's host. Each Run
+has a private HOME; provide runtime/cache paths explicitly rather than relying on the
+interactive shell's HOME or ignored `.env` files. Snapshots exclude ignored dependencies
+and datasets. Use `--env KEY=VALUE` for nonsecret configuration and `--pass-env NAME` for
+credentials from the daemon's environment. The bridge also forwards `XDG_RUNTIME_DIR` and
+`DBUS_SESSION_BUS_ADDRESS` for the native systemd resource envelopes.
 
 The Python adapter ships with Orbit. Add its directory to the controller's import path:
 
@@ -99,8 +111,7 @@ orbit harnessgrad-task task.json \
 Use `-` instead of the filename to read JSON from stdin. Requests are bounded to 512 KiB.
 `--check --json` validates the native interface, candidate identity and admission
 without creating a Run. `--plan` does the local native checks and emits a RunSpec without
-contacting the daemon; submit it later with `orbit submit`. This differs from the older
-whole-experiment wrapper's unprobed `--plan`. `--wait --json` emits one final Run object;
+contacting the daemon; submit it later with `orbit submit`. `--wait --json` emits one final Run object;
 plain `orbit wait RUN --json` emits an array. Submission IDs go to stderr while waiting.
 
 Inspect or cancel each task through the usual interfaces:
@@ -118,7 +129,7 @@ The atomic `orbit.harnessgrad-task-result/1` receipt contains `orbit_run_id`, `t
 `dispatch`, bridge `exit_code` and `error`. Native validity and Orbit execution/cleanup remain
 separate. Execution can succeed while the native task is invalid. The SDK only accepts a
 result whose task, request digest and Run match, after execution succeeds and cleanup finishes.
-`harnessgrad-result` is for whole-experiment Runs; use the task receipt for this mode.
+Read the original task receipt with `orbit artifact RUN harnessgrad/task-result.json`.
 
 For asynchronous orchestration, `executor.submit(candidate, task, **native_options)` returns
 a Run immediately after submission; `executor.collect(run["id"])` waits and returns the
@@ -155,8 +166,8 @@ not create work; a missing retained Run does not prove a request was never recei
   task invocation is delegated here. For direct Docker task submissions without an observation,
   the worker calls the native container observer inside its Run, using the Orbit ID for probe
   ownership. An unavailable observation remains a native refusal. No new Orbit evolution loop
-  or benchmark scoring layer is introduced. The [whole-experiment command](harnessgrad.md)
-  remains separately available.
+  or benchmark scoring layer is introduced. Full RSI orchestration with phase-aware
+  scheduling is not implemented by the task executor.
 
 Development validation uses explicit offline actors and real Orbit Runs: native parallel
 round evaluation, result/dispatch transport, sandbox enforcement, Docker service verification,
