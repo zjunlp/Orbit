@@ -1061,35 +1061,31 @@ shim 同样标记原生创建的 network/volume，保留 `--internal` 等参数�
 再删除带该 Run parent 标签的快照镜像。查询或删除失败保留租约；进程组与这些资源都确认消失才释放。
 daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process Run 日志通过 API 读取时按 §5 脱敏，结束后在磁盘上统一脱敏。
 
-**HarnessGrad 单任务接入**（`cli/harnessgrad-task.ts`、`assets/harnessgrad/orbit_harnessgrad*.py`）：
-`OrbitTrialExecutor` 接在原生 `evaluate(..., trial_executor=...)`，每次实际 task/trial 调用对应一个本机
-process Run，内部调用原生 `run_one`，保留 setup、solve sandbox、verification。HarnessGrad 仍拥有方法、
-轮次、候选选择、缓存与汇总；缓存命中不创建 Run。`orbit harnessgrad-task` 接收
-`contracts/harnessgrad.ts` 的 `orbit.harnessgrad-task/1` JSON，经原生接口和源码身份预检编译为已有 RunSpec；
-Python SDK 通过 CLI/client 访问现有 HTTP API，不添加状态库、调度器或服务端执行路径。
-平台源码使用 Orbit 快照并检查运行期间无变动；candidate 使用调用者的同机绝对路径以保留原生 `.state`，
-提交时记录上游 candidate digest，运行前后重新核对；调用者应等该版本任务完成再修改，外部资源路径仍由调用者维护。
-每个 task 固定 `HARNESSGRAD_WORK_ROOT` 为 candidate，避免原生 parent-of-parent 默认值把 `/tmp`
-等祖先目录只读绑定到任务 scratch 上，也不向 actor 展示 sibling candidate。原生空 `run_id` 使用 experiment 名。
-每个 Run 独立预约资源，files subject 使用整份任务 CPU/内存 scope；Docker 继续遵守原生限额，
-可信 driver/verifier 没有整体父 cgroup。取消和 Docker 清理复用 process backend。
-直接提交的 Docker 任务未带 observation 时，在该 Run 中复用原生资源探测，用 Orbit ID 隔离探测资源；
-观测失败仍由原生 admission 拒绝，不伪造凭据。
-`harnessgrad/task-result.json` 原子保存 `orbit.harnessgrad-task-result/1`，包括原始 native result、
-实际 actor dispatch 观察、Run/task/request digest、资源 envelope 和执行退出码；SDK 等待 cleanup=done
-并核对身份后返回 native result，基础设施失败转成 native invalid，不补零分。
-提交 UUID 复用已有幂等 Run API；读操作、取消、日志和 artifacts 也使用已有接口。
-实时 task budget/visual/diagnostic 对象无法按 JSON 传输，显式拒绝，不弱化其约束。
-`--sdk-path` 返回随包 Python 模块目录；`--check` 只预检，`--plan` 在本地原生预检后输出 RunSpec。
-接线和支持范围见 [task guide](guides/harnessgrad-tasks.md)。
-随包 `assets/harnessgrad/demo.py` 是离线调用方示例：原生 `load_tasks` 提供 setup/verifier，
-原生 `raise_step_cap` 控制方法产生候选；每轮调用同一 `OrbitTrialExecutor`，检查 native actor exit、
-harness_failed/invalid、判分、dispatch、cleanup 和租约释放，不用 Orbit Run 成功或零分代替 actor 正常运行。
-用例结果在调用者指定的源码外目录保存；不形成新的 Orbit 编排或评分层（[demo guide](guides/harnessgrad-demo.md)）。
+**通用 RSI 任务接入**（`assets/python/orbit_tasks`、`contracts/tasks.ts`）：
+RSI 框架拥有算法、候选、测量次数、缓存、评分和汇总；SDK/适配器只把任务转换成普通 Run，
+通过 CLI/client 调用已有 HTTP API。`orbit submit` 支持 `--request-id UUID`；
+`orbit sdk-path` 返回可用 pip 安装的 Python 包。没有按框架增加 daemon 分支、Job、ledger 或执行状态机。
+`orbit.task/1`/`orbit.task-result/1` 是 SDK 输入/产物协议，payload/result 为原生 JSON；daemon 不解释评分，
+Web/client 继续消费原 Run 合约。实验、评测、任务、采样 attempt 与可选 candidate/round 用 scalar context 关联。
+每个调用方私有 ticket 保存 UUID、精确 RunSpec、输入哈希和固定 SDK 源码；它是可重放输入，不是 Run 状态库。
+输入留在源码外的调用方目录；进程使用私有文件，Docker 只读挂载。上下游不通过 pickle 传递活对象。
+网络重试查询/复用同一 UUID 和 ticket；独立采样生成新 UUID。SDK 校验 Run/receipt 身份，等 cleanup=done
+才返回结果；取消也等待确认。未知提交不被当作清理成功，异常不会补成 0 分。
 
-旧的 `orbit harnessgrad` / `harnessgrad-result` 整次实验包装入口已移除；它们不提供轮次或阶段级调度。
-保留通用 JSON Run 提交、产物流读取、原生进程资源变量及 Docker 清理能力，供单任务接入与其他执行路径复用。
-历史 Run 和产物继续通过普通 Run API/CLI 查看；全过程 RSI 调度仍是后续工作。
+HarnessGrad 的可选 factory 接在原生 evaluate/trial_executor：一个未缓存 trial 一个 process Run，
+内部仍是 run_one 的 setup → native sandbox solve → verifier。容器观察若原生 admission 需要，先在独立预约
+资源的观察 Run 中调用原探测，保留缓存前守卫。候选原路径保留 .state，运行前后检查 digest；
+HARNESSGRAD_WORK_ROOT 限定 candidate，避免祖先目录覆盖 scratch。files actor 使用租约 CPU/内存，
+Docker 遵守原生限制；可信 driver/verifier 没有整体父 cgroup。live budget/visual/diagnostic 对象显式拒绝。
+
+FlashRSI 的可选 factory 绑定 Agent.rollout 中的 task executor，保持 Snapshot/config 固定、Task 顺序和原生结果。
+普通 question task（env=None）在独立 Docker Run 内调用 native Agent.run；supplied_context 使用 process
+Run 调用原生环境执行器，保留原生 Target 容器、依赖引导和仅允许模型端点的代理网络，子资源统一标记和清理。
+Worker ask/edit、RSI 方法和 grade 不变。Harbor/AppWorld/browser 等其他环境在批次提交前显式拒绝。
+基础设施异常在 grade 前抛出，native error Trajectory 保持原计分语义。
+当前两种适配均为同机；详情、配置、能力边界及原生入口离线控制见 [RSI task guide](guides/rsi-tasks.md)。
+旧 harnessgrad-task / harnessgrad / harnessgrad-result 命令和专用协议已移除，历史 Runs/产物仍可读。
+全过程 RSI 调度仍是后续工作。
 
 **教学模板**：`orbit bench init <name> <directory> [--template adapter|manifest]` 经 client 调用
 `POST /bench/init`（`BenchInitRequest` / `BenchInitResult`）。daemon 是文件写者，在父目录已存在的全新绝对路径

@@ -11,7 +11,6 @@ export * from "./curriculum.ts";
 export * from "./embodied.ts";
 export * from "./folders.ts";
 export * from "./gate.ts";
-export * from "./harnessgrad.ts";
 export * from "./hub.ts";
 export {
   autoRunName,
@@ -27,6 +26,7 @@ export * from "./resources.ts";
 export * from "./runs.ts";
 export * from "./scenarios.ts";
 export * from "./task-sets.ts";
+export * from "./tasks.ts";
 export * from "./taxonomy.ts";
 export * from "./trajectory.ts";
 export * from "./trajectory-export.ts";

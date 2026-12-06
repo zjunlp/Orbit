@@ -64,7 +64,7 @@ try {
   assert.equal(run(cli, ["--version"]).trim(), manifest.version);
   const pkg = join(temp, "node_modules/@zjunlp/orbit");
   assert.equal(existsSync(join(pkg, "dist/assets/harnessgrad/runner.py")), false);
-  for (const command of ["harnessgrad", "harnessgrad-result"]) {
+  for (const command of ["harnessgrad", "harnessgrad-result", "harnessgrad-task"]) {
     const removed = spawnSync(cli, [command], {
       cwd: temp,
       env,
@@ -74,42 +74,26 @@ try {
     assert.equal(removed.status, 1);
     assert.match(removed.stderr, /unknown command/);
   }
-  const taskSdk = run(cli, ["harnessgrad-task", "--sdk-path"]).trim();
-  assert.equal(taskSdk, join(pkg, "dist/assets/harnessgrad"));
+  const taskSdk = run(cli, ["sdk-path"]).trim();
+  assert.equal(taskSdk, join(pkg, "dist/assets/python"));
   for (const name of [
-    "orbit_harnessgrad.py",
-    "orbit_harnessgrad_task.py",
-    "demo.py",
-    "demo_harness/agent.py",
-    "demo_harness/harness.json",
+    "pyproject.toml",
+    "orbit_tasks/client.py",
+    "orbit_tasks/worker.py",
+    "orbit_tasks/adapters/harnessgrad.py",
+    "orbit_tasks/adapters/flashrsi.py",
   ])
     assert.equal(
       readFileSync(join(taskSdk, name), "utf8"),
-      readFileSync(join(root, "packages/orbit/assets/harnessgrad", name), "utf8"),
+      readFileSync(join(root, "packages/orbit/assets/python", name), "utf8"),
     );
-  assert.ok(run(cli, ["harnessgrad-task", "--help"]).includes("--request-id"));
+  assert.ok(run(cli, ["submit", "--help"]).includes("--request-id"));
   run("python3", [
     "-B",
     "-c",
-    "import sys; sys.path.insert(0, sys.argv[1]); from orbit_harnessgrad import OrbitTrialExecutor; from orbit_harnessgrad_task import OPTIONS; assert 'env' in OPTIONS",
+    "import sys; sys.path.insert(0, sys.argv[1]); from orbit_tasks import TaskClient; from orbit_tasks.adapters import harnessgrad, flashrsi",
     taskSdk,
   ]);
-  assert.ok(run("python3", ["-B", join(taskSdk, "demo.py"), "--help"]).includes("--check-only"));
-  const taskRequest = join(temp, "task.json");
-  writeFileSync(
-    taskRequest,
-    JSON.stringify({
-      schema: "orbit.harnessgrad-task/1",
-      harness: join(temp, "candidate"),
-      task: { task_id: "fixture" },
-      context: { experiment: "package-control", round: 0 },
-    }),
-  );
-  const invalidNativeProject = JSON.parse(
-    run(cli, ["harnessgrad-task", taskRequest, "--project", temp, "--check", "--json"], temp, true),
-  );
-  assert.equal(invalidNativeProject.ok, false);
-  assert.equal(invalidNativeProject.checks[0].name, "HarnessGrad");
   const examples = join(pkg, "dist/bench-assets/examples");
   const adapterEntries = globSync("*/adapter.py", { cwd: join(root, "examples/bench-adapters") });
   adapterEntries.push("harbor-suites/adapter.mjs");

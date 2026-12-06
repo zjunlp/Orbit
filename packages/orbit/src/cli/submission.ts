@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
-import { RunSpec } from "../contracts/index.ts";
+import { RunSpec, RunSubmissionRequestId } from "../contracts/index.ts";
 import { preflight, waitAll } from "./run.ts";
 import { readBounded } from "./task-file.ts";
 
@@ -49,18 +49,21 @@ export function registerSubmission(program: Command, client: () => Promise<Orbit
     .description("submit a RunSpec JSON file (- reads stdin); paths refer to the daemon host")
     .argument("<spec>")
     .option("-f, --folder <path>", "file the run in this logical folder")
+    .option("--request-id <uuid>", "recoverable identity; retry only with identical inputs")
     .option("--check", "check without submitting")
     .option("-w, --wait", "wait for execution and cleanup")
     .option("--json", "print JSON")
     .action(
       async (
         file: string,
-        o: { folder?: string; check?: boolean; wait?: boolean; json?: boolean },
+        o: { folder?: string; requestId?: string; check?: boolean; wait?: boolean; json?: boolean },
       ) => {
         const spec = await readRunSpec(file);
+        const requestId =
+          o.requestId === undefined ? undefined : RunSubmissionRequestId.parse(o.requestId);
         const c = await client();
         if (!(await preflight(c, spec, o))) return;
-        const run = await c.submit(spec, o.folder);
+        const run = await c.submit(requestId ? { requestId, spec } : spec, o.folder);
         if (o.wait) {
           console.error(`submitted ${run.id}; waiting for execution and cleanup`);
           return waitAll(c, [run.id], Boolean(o.json), true);
