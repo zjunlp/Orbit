@@ -16,7 +16,9 @@
     "verify": "pnpm check && pnpm test && pnpm build",
     "orbit": "node packages/orbit/src/bin.ts",
     "pack:release": "pnpm --filter @zjunlp/orbit pack --pack-destination dist",
-    "smoke:package": "node scripts/package-smoke.ts"
+    "smoke:package": "node scripts/package-smoke.ts",
+    "pack:python": "pnpm build && node scripts/python-package.ts",
+    "smoke:python": "python3 scripts/python-package-smoke.py"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.13",

@@ -21,6 +21,10 @@ npx -y @zjunlp/orbit doctor
 Install the CLI permanently with `npm install -g @zjunlp/orbit`, then use `orbit` instead of
 `npx -y @zjunlp/orbit`. The daemon starts automatically on the first command that needs it.
 
+Python users can also install a release wheel with pip or `uv tool install`; that distribution supplies
+its own Node runtime. PyPI publication under `zjunlp-orbit` is pending. See the
+[Python installation guide](https://github.com/zjunlp/Orbit/blob/main/packages/python/README.md).
+
 Choose the installer for your agent:
 
 ```bash

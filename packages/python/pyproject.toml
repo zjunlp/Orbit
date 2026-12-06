@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zjunlp-orbit"
+dynamic = ["version"]
+description = "Run, isolate and record experiments for coding agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["nodejs-wheel-binaries>=24.18.0,<25"]
+classifiers = ["Environment :: Console", "Operating System :: POSIX :: Linux"]
+
+[project.urls]
+Homepage = "https://github.com/zjunlp/Orbit"
+Issues = "https://github.com/zjunlp/Orbit/issues"
+
+[project.scripts]
+orbit = "orbit_cli:main"
+
+[tool.hatch.version]
+path = "orbit_cli/_payload/package.json"
+pattern = '"version":\s*"(?P<version>[^"]+)"'
+
+[tool.hatch.build]
+ignore-vcs = true
+exclude = ["**/__pycache__", "**/*.pyc"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["orbit_cli"]

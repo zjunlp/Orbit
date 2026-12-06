@@ -34,4 +34,5 @@ The retired C1–C7 categories, L0/L1/L2 tiers and fidelity levels appear only i
 | Runs and machines | [Reuse a Run setup](guides/run-setup-reuse.md) · [Log previews](guides/log-preview.md) · [GPU memory sharing](guides/gpu-memory-sharing.md) · [CPU scheduling](guides/cpu-scheduling.md) · [Trajectories](guides/trajectories.md) · [Trajectory export](guides/trajectory-export.md) · [Warm development environments](guides/warm-environments.md) · [Checkpoints](guides/checkpoints.md) · [Multi-node](guides/multi-node.md) · [Docker userns-remap](guides/docker-userns-remap.md) |
 | External orchestrators | [HarnessGrad per-task executor](guides/harnessgrad-tasks.md) · [HarnessGrad whole experiments and JSON Run submission](guides/harnessgrad.md) |
 | Agents and notifications | [Plugins](../plugin/README.md) · [Notifications](guides/notifications.md) |
+| Installation | [pip / uv](../packages/python/README.md) |
 | Maintainers | [Releasing](guides/releasing.md) · [Conversation performance checks](guides/conversation-performance.md) |

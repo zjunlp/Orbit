@@ -47,7 +47,8 @@ Agent 注册表内置 **12 个 CLI Agent 定义**，也支持自定义 Agent；�
 
 <a id="环境要求"></a>
 
-**准备环境：** Linux、Node.js 24.18+（24.x）、Git，以及当前用户无需 `sudo` 即可使用的 Docker。
+**准备环境：** Linux、Git，以及当前用户无需 `sudo` 即可使用的 Docker。npm 安装需要
+Node.js 24.18+（24.x）；Python 安装需要 Python 3.10+，并会自动安装自己的 Node 运行时。
 GPU 实验还需要 NVIDIA 驱动和 NVIDIA Container Toolkit 或 CDI；CPU 实验不需要 GPU。
 
 <a id="安装"></a>
@@ -63,6 +64,20 @@ orbit doctor
 
 包内已包含 CLI、daemon、Web 和共享 skills，无需克隆源码或自行构建。
 不想全局安装时，也可以用 `npx -y @zjunlp/orbit@latest doctor` 试用。
+
+**pip / uv：** 现在可以构建并安装本地 Python wheel，首次 PyPI 发布尚待完成。
+发布后可任选一种方式安装：
+
+```bash
+uv tool install zjunlp-orbit
+# 或在 Python 虚拟环境中：
+python -m pip install zjunlp-orbit
+orbit doctor
+```
+
+两种方式都提供同一个 `orbit` CLI、daemon、Web 和 skills；Python 安装会带上 Node 24 和
+JavaScript 依赖，无需手动安装 Node/npm，首次启动也不用再下载 npm 包。
+本地 wheel、升级和 `uvx` 用法见 [Python 安装说明](packages/python/README.md)。
 
 <details>
 <summary><strong>更新 Orbit</strong></summary>

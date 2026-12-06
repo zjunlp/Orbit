@@ -62,6 +62,15 @@ Vite 按实际打包依赖生成 `dist/web/THIRD_PARTY_LICENSES.md`，保留字�
 Web 引用根目录 `assets/` 中的品牌图标，由 Vite 打包到 Web 静态资源中并随 npm 包分发。
 `pnpm smoke:package [tarball]` 在仓库外安装，验证 CLI、导出、自动 daemon、Web 资源与第三方许可。
 用户通过 `npx -y @zjunlp/orbit doctor` 试用或 `npm install -g @zjunlp/orbit` 安装。
+Python 分发名为 `zjunlp-orbit`，通过 `pip install` / `uv tool install` 提供同一个 `orbit` 命令。
+`pnpm pack:python` 构建现有产物，以 pnpm 冻结锁文件的生产依赖生成无符号链接的 payload，
+再打包为 wheel / sdist；版本取自 npm manifest，npm exports 指向同一批已编译文件。
+`nodejs-wheel-binaries` 依赖提供匹配 npm engines 的 Node 24；Python 入口只调整子进程 PATH 并
+exec 现有 CLI，保留参数、退出状态、信号和 daemon 自动启动，不创建另一套状态或运行时下载缓存。
+Node wheel 是独立维护的第三方分发；Python 包仍以 Linux 为支持范围，Git、Docker 与 Agent CLIs 另行准备。
+sdist 自带构建产物，重建无需 Node/pnpm；wheel 安装后不访问 npm。`pnpm smoke:python <wheel>`
+真实重建 sdist、分别用 pip / uv 安装，并在无系统 Node/npm 的 PATH 中检查私有 daemon、Web、资源和清理。
+构建和安装入口已实现；首次 PyPI 发布另行进行，见[发布指南](guides/releasing.md)。
 `orbit plugin install [claude|codex|dsh|pi]` 调用各平台原生安装器，省略平台仍默认 Claude。
 Claude / Codex 注册 `zjunlp/Orbit` marketplace 后安装 `orbit@orbit`；Codex 使用根 `plugin.json` 和
 `.agents/plugins/marketplace.json`。dsh 必须指定带 skills 服务的 `--profile`，通过 npm bundle 的
@@ -92,6 +101,7 @@ packages/orbit/src/
   mcp/         MCP tools; talks to daemon through client only
   bin.ts       composition root of the `orbit` executable (wires cli + daemon); nothing imports it
   dsh.ts       optional host plugin entry; delegates skill loading to dsh's filesystem provider
+packages/python/  thin Python distribution launcher; packages the existing JS payload, no daemon state
 packages/web/  React SPA (Vite, uPlot); imports `@zjunlp/orbit/contracts` types only; built into
                packages/orbit/dist/web and served by the daemon
 assets/        canonical project logo and icon; referenced by README and the Web build
