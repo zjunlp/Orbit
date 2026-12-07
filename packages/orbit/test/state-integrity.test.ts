@@ -234,9 +234,6 @@ it("backs up committed WAL before migrating and restores legacy jobs, trials and
   const migrated = new Store(file);
   stores.push(migrated);
   legacy.close();
-  expect(migrated.listGates()).toEqual([]);
-  expect(migrated.listCurricula()).toEqual([]);
-  expect(migrated.curriculumEvidence("missing")).toEqual([]);
   expect(migrated.getJob(changed.id)).toEqual(changed);
   expect(migrated.getTrial(trial.id)).toEqual(trial);
   expect(migrated.trialsByRun("old-verify", "verify")).toEqual([trial]);
@@ -258,9 +255,9 @@ it("backs up committed WAL before migrating and restores legacy jobs, trials and
   expect(recovery.getTrial(trial.id)).toEqual(trial);
 });
 
-it("clears legacy warm token totals while preserving ordinary usage and trajectory evidence", () => {
+it("opens legacy databases containing retired evolution tables, lineage and warm records without error", () => {
   const f = fixture();
-  const file = join(f.home, "warm-usage.db");
+  const file = join(f.home, "legacy-evolution.db");
   const initial = new Store(file);
   const tokens = {
     input: 100,
@@ -272,40 +269,84 @@ it("clears legacy warm token totals while preserving ordinary usage and trajecto
     source: "session" as const,
   };
   const ordinary = { ...f.run, tokens };
-  const warm = Run.parse({
+  initial.putRun(ordinary);
+  const rawWarmRun = {
     ...ordinary,
     id: "warm-development",
     spec: {
+      ...ordinary.spec,
       backend: "docker",
       command: ["true"],
       image: "fixture-image",
       timeoutMin: 10,
-      warm: {},
+      warm: { idleTimeoutMin: 10, initialStepTimeoutMin: 10, maxSteps: 64 },
     },
+    warm: { startupMs: 42, readyAt: ordinary.createdAt, closing: false, steps: [] },
     trajectory: {
       schema: "ATIF-v1.7",
       steps: 2,
       completeness: "agent-only",
       importer: { name: "codex-rollout", version: 1 },
     },
-  });
-  initial.putRun(ordinary);
-  initial.putRun(warm);
+  };
+  initial.db
+    .prepare("INSERT INTO runs (id, state, grp, created_at, doc) VALUES (?, ?, ?, ?, ?)")
+    .run(rawWarmRun.id, rawWarmRun.state, null, rawWarmRun.createdAt, JSON.stringify(rawWarmRun));
+  const rawLineageJob = {
+    ...f.job,
+    id: "job-with-lineage",
+    spec: {
+      ...f.job.spec,
+      lineage: { empty: { parent: "aaaaaaaaaaaa", note: "old note", informedBy: ["j.1"] } },
+    },
+  };
+  initial.db
+    .prepare("INSERT INTO bench_jobs (id, state, created_at, doc) VALUES (?, ?, ?, ?)")
+    .run(
+      rawLineageJob.id,
+      rawLineageJob.state,
+      rawLineageJob.createdAt,
+      JSON.stringify(rawLineageJob),
+    );
+  initial.db
+    .prepare("INSERT INTO bench_gates (id, child, created_at, doc) VALUES (?, ?, ?, ?)")
+    .run("gate-1", "bbbbbbbbbbbb", rawLineageJob.createdAt, '{"id":"gate-1"}');
+  initial.db
+    .prepare("INSERT INTO bench_curricula (id, created_at, doc) VALUES (?, ?, ?)")
+    .run("cur-1", rawLineageJob.createdAt, '{"id":"cur-1"}');
+  initial.db
+    .prepare(
+      "INSERT INTO bench_curriculum_evidence (id, curriculum, created_at, doc) VALUES (?, ?, ?, ?)",
+    )
+    .run("ev-1", "cur-1", rawLineageJob.createdAt, '{"id":"ev-1"}');
   initial.db.exec(
     "DROP INDEX bench_jobs_created; DROP INDEX runs_submission; DROP INDEX bench_jobs_submission; PRAGMA user_version = 10",
   );
   initial.close();
   const migrated = new Store(file);
   stores.push(migrated);
-  expect(migrated.getRun(warm.id)).toEqual({ ...warm, tokens: null });
+  const loadedWarm = migrated.getRun(rawWarmRun.id);
+  expect(loadedWarm).toMatchObject({ id: rawWarmRun.id, tokens: null });
+  expect(loadedWarm?.warm).toEqual(rawWarmRun.warm);
+  expect(loadedWarm?.spec.warm).toEqual(rawWarmRun.spec.warm);
+  if (!loadedWarm) throw new Error("missing historical warm Run");
+  migrated.putRun({ ...loadedWarm, note: "reviewed after retirement" });
+  expect(migrated.getRun(rawWarmRun.id)?.warm).toEqual(rawWarmRun.warm);
+  expect(migrated.getRun(rawWarmRun.id)?.spec.warm).toEqual(rawWarmRun.spec.warm);
   expect(migrated.getRun(ordinary.id)).toEqual(ordinary);
-  expect(migrated.listRuns({ warm: true })[0]?.tokens).toBeNull();
+  const loadedJob = migrated.getJob(rawLineageJob.id);
+  expect(loadedJob?.id).toBe(rawLineageJob.id);
+  expect(loadedJob?.spec.lineage).toEqual(rawLineageJob.spec.lineage);
+  if (!loadedJob) throw new Error("missing historical Job");
+  migrated.putJob({ ...loadedJob, folder: "reviewed" });
+  expect(migrated.getJob(rawLineageJob.id)?.spec.lineage).toEqual(rawLineageJob.spec.lineage);
+  expect(migrated.listJobs().map((j) => j.id)).toContain(rawLineageJob.id);
   const backup = migrated.migrationBackup;
   if (!backup) throw new Error("missing pre-migration backup");
   const snapshot = new DatabaseSync(backup, { readOnly: true });
   try {
-    const row = snapshot.prepare("SELECT doc FROM runs WHERE id = ?").get(warm.id);
-    expect(JSON.parse(String(row?.doc))).toEqual(warm);
+    const row = snapshot.prepare("SELECT doc FROM runs WHERE id = ?").get(rawWarmRun.id);
+    expect(JSON.parse(String(row?.doc))).toEqual(rawWarmRun);
   } finally {
     snapshot.close();
   }
@@ -494,4 +535,35 @@ it("rejects auth hostNetwork conflicts and does not leak it to workers", async (
   } finally {
     await runs.stop();
   }
+});
+
+it("backs up the immediately preceding schema at workflow retirement without deleting evidence", () => {
+  const f = fixture();
+  const file = join(f.home, "before-retirement.db");
+  const initial = new Store(file);
+  const current = Number(initial.db.prepare("PRAGMA user_version").get()?.user_version);
+  initial.putJob(f.job);
+  initial.putRun(f.run);
+  initial.db
+    .prepare("INSERT INTO bench_gates VALUES (?, ?, ?, ?)")
+    .run("old-gate", "a".repeat(12), f.job.createdAt, '{"evidence":"retained"}');
+  initial.db.exec(`PRAGMA user_version = ${current - 1}`);
+  initial.close();
+  const migrated = new Store(file);
+  expect(migrated.migrationBackup).not.toBeNull();
+  expect(migrated.getJob(f.job.id)).toEqual(f.job);
+  expect(migrated.getRun(f.run.id)).toEqual(f.run);
+  expect(migrated.db.prepare("SELECT doc FROM bench_gates").get()?.doc).toBe(
+    '{"evidence":"retained"}',
+  );
+  const snapshot = new DatabaseSync(migrated.migrationBackup as string, { readOnly: true });
+  expect(snapshot.prepare("PRAGMA user_version").get()?.user_version).toBe(current - 1);
+  expect(snapshot.prepare("SELECT doc FROM bench_gates").get()?.doc).toBe(
+    '{"evidence":"retained"}',
+  );
+  snapshot.close();
+  migrated.close();
+  const reopened = new Store(file);
+  expect(reopened.migrationBackup).toBeNull();
+  reopened.close();
 });

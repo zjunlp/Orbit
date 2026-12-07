@@ -14,7 +14,6 @@ import { api, type MethodLine, type MethodRevisionEntry } from "../lib/api.ts";
 import { ago, dateTime, jobPath, trialPath } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
 import { useAsync } from "../lib/use.ts";
-import { VersionGates } from "./Gates.tsx";
 import "./hub.css";
 import "./bench/catalog.css";
 
@@ -91,15 +90,6 @@ export function ConfigurationsPage() {
   return (
     <>
       <TopBar crumbs={[{ label: "Evaluation configurations" }]}>
-        <Link className="btn sm" href="/evolution?tab=order">
-          Benchmark order
-        </Link>
-        <Link className="btn sm" href="/configurations/transfer">
-          Transfer matrix
-        </Link>
-        <Link className="btn sm" href="/configurations/gates">
-          Gate records
-        </Link>
         <Link className="btn primary sm" href="/bench/new">
           New evaluation
         </Link>
@@ -268,7 +258,6 @@ function LineView({ line }: { line: MethodLine }) {
     );
   return (
     <div className="col" style={{ gap: 12, minWidth: 0 }}>
-      <VersionGates key={line.name} line={line} />
       <section className="card">
         <div className="card-h">
           <IconLayers size={14} /> {line.name}

@@ -2,7 +2,7 @@
 
 Open **Run details → Reuse setup** to copy the full saved configuration or download it as JSON.
 This includes service containers, GPU model constraints and shared-memory reservations, hooks,
-working directories, native process settings and warm-environment limits. The Run's ID, execution
+working directories and native process settings. The Run's ID, execution
 state, outputs and submission receipt are not exported.
 
 1. Keep **Check setup without starting** selected and copy the check command.
@@ -28,7 +28,7 @@ accepts at most 1 MiB of JSON input; the dialog flags larger exports for editing
 
 Paths, datasets and credential profiles are resolved by the destination daemon. Project snapshots
 use the files currently at the saved project path; this is not restoration of the original code,
-container, installed packages, outputs or warm command history. Pass-through variables and
+container, installed packages or outputs. Pass-through variables and
 credential profiles are copied by name; ordinary stored environment values remain in the JSON.
 
 For a benchmark solve or verify Run, **Copy evaluation setup** opens the existing benchmark draft
@@ -38,3 +38,6 @@ may depend on the original Job's retained files.
 
 Each execution of an unkeyed `orbit submit` command creates a new Run. If a response is interrupted,
 check the Run list before repeating the command.
+
+Historical Warm settings remain in exported JSON for inspection. The dialog disables creation for
+these records, and CLI/API reject their `warm` input. See the [upgrade guide](workflow-retirement.md).

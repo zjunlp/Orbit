@@ -126,41 +126,6 @@ it("propagates aborted response-body reads without wrapping them as HTTP failure
   await expect(readRunFile("run", "conversation.json", "the conversation")).rejects.toBe(aborted);
 });
 
-it("reads filtered transfer evidence with cancellation through the daemon API", async () => {
-  const fetch = vi
-    .fn()
-    .mockImplementation(
-      async () => new Response(JSON.stringify({ rows: [], columns: [], omitted: [] })),
-    );
-  vi.stubGlobal("fetch", fetch);
-  const signal = new AbortController().signal;
-  await api.benchTransfer({ parentBundle: "a".repeat(64), childBundle: "b".repeat(64) }, signal);
-  const [url, init] = fetch.mock.calls[0] ?? [];
-  expect(url).toBe(
-    `/api/v1/bench/transfer?parentBundle=${"a".repeat(64)}&childBundle=${"b".repeat(64)}`,
-  );
-  expect(init.signal).toBe(signal);
-  expect(init.method ?? "GET").toBe("GET");
-});
-
-it("requests warm filtering before pagination and retains the cursor and false filter", async () => {
-  const cursor = { id: "warm/old", createdAt: "2026-10-15T00:00:00.000Z" };
-  const fetch = vi
-    .fn()
-    .mockImplementation(async () => new Response(JSON.stringify({ runs: [], next: cursor })));
-  vi.stubGlobal("fetch", fetch);
-  expect(await api.warmRuns(20, cursor)).toEqual({ runs: [], next: cursor });
-  const warm = new URL(fetch.mock.calls[0]?.[0], "http://orbit.test");
-  expect(warm.pathname).toBe("/api/v1/runs");
-  expect(warm.searchParams.get("warm")).toBe("true");
-  expect(warm.searchParams.get("limit")).toBe("20");
-  expect(JSON.parse(warm.searchParams.get("before") ?? "null")).toEqual(cursor);
-  await api.runsPage(20, undefined, { warm: false });
-  expect(new URL(fetch.mock.calls[1]?.[0], "http://orbit.test").searchParams.get("warm")).toBe(
-    "false",
-  );
-});
-
 it("reads exact task files without cache and requests generated partition contents explicitly", async () => {
   const input = { content: "\uFEFFclick\r\n", sha256: "a".repeat(64) };
   const fetch = vi

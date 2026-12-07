@@ -78,7 +78,7 @@ def exercise(cli, python, directory, env, manifest):
         assert (payload / "node_modules/@larksuiteoapi/node-sdk/LICENSE").is_file()
         for executable in manifest["publishConfig"]["executableFiles"]:
             assert os.access(payload / executable, os.X_OK), executable
-        for skill in ["orbit", "orbit-bench", "orbit-evolve"]:
+        for skill in ["orbit", "orbit-bench"]:
             assert (payload / "dist/plugin/skills" / skill / "SKILL.md").is_file()
         report = json.loads(orbit("doctor", "--json", check=False).stdout)
         assert isinstance(report["ok"], bool) and report["checks"]

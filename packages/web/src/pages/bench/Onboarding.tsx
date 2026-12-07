@@ -82,11 +82,6 @@ export function OnboardingView() {
           integration, start with a small CPU tutorial.
         </p>
       </header>
-      <p className="onboarding-practice">
-        Want to build file-processing practice tasks?{" "}
-        <Link href="/evolution?tab=scenarios">Open the scenario builder</Link> to generate or import
-        a frozen task set without writing an adapter.
-      </p>
       <details className="onboarding-route-guide">
         <summary>Compare integration routes</summary>
         <section aria-label="Integration routes" className="onboarding-routes">

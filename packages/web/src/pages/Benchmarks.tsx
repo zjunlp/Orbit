@@ -16,9 +16,6 @@ export function BenchmarksPage() {
   return (
     <>
       <TopBar crumbs={[{ label: "Benchmarks" }]}>
-        <Link className="btn sm" href="/evolution?tab=scenarios">
-          Create scenario
-        </Link>
         <Link className="btn primary sm" href="/bench/new">
           New evaluation
         </Link>

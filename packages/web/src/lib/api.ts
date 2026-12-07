@@ -38,12 +38,6 @@ import type {
   EnvironmentKind,
   FolderMoveResult,
   FolderStat,
-  GateBundleCheck,
-  GateBundleInput,
-  GatePlan,
-  GateRecord,
-  GateRecordSummary,
-  GateSubmissionInput,
   Ledger,
   LogChunk,
   MethodList,
@@ -58,7 +52,6 @@ import type {
   RunCursor,
   RunDeletion,
   RunEvent,
-  RunFilter,
   RunList,
   RunSessions,
   RunSubmissionInput,
@@ -66,17 +59,6 @@ import type {
   TaskFileInput,
   TrajectoryExportInput,
   TrajectoryExportResult,
-  TransferMatrix,
-  TransferQuery,
-  WarmBundleExportHistory,
-  WarmBundleExportHistoryInput,
-  WarmBundleExportInput,
-  WarmBundleExportResult,
-  WarmBundleRecoveryInput,
-  WarmBundleRecoveryResult,
-  WarmLog,
-  WarmLogInput,
-  WarmStepInput,
 } from "@zjunlp/orbit/contracts";
 
 export type {
@@ -168,12 +150,8 @@ const enc = encodeURIComponent;
 export const api = {
   health: () => req<{ ok: boolean }>("/health"),
   runs: (limit = 1000) => api.runsPage(limit).then((r) => r.runs),
-  runsPage: (limit = 1000, before?: RunCursor, filter: Pick<RunFilter, "warm"> = {}) =>
-    req<RunList>(
-      `/runs?limit=${limit}${before ? `&before=${enc(JSON.stringify(before))}` : ""}${filter.warm === undefined ? "" : `&warm=${filter.warm}`}`,
-    ),
-  warmRuns: (limit = 100, before?: RunCursor): Promise<RunList> =>
-    api.runsPage(limit, before, { warm: true }),
+  runsPage: (limit = 1000, before?: RunCursor) =>
+    req<RunList>(`/runs?limit=${limit}${before ? `&before=${enc(JSON.stringify(before))}` : ""}`),
   allRuns: async (): Promise<Run[]> => {
     const runs: Run[] = [];
     let before: RunCursor | undefined;
@@ -192,41 +170,6 @@ export const api = {
     }),
   runSubmission: (requestId: string, signal?: AbortSignal) =>
     req<RunSubmissionLookup>(`/runs/submissions/${enc(requestId)}`, { signal, cache: "no-store" }),
-  warm: (id: string, signal?: AbortSignal) => req<Run>(`/runs/${enc(id)}/warm`, { signal }),
-  warmLog: (id: string, requestId: string, query: WarmLogInput = {}, signal?: AbortSignal) => {
-    const search = new URLSearchParams();
-    if (query.offset !== undefined) search.set("offset", String(query.offset));
-    if (query.limit !== undefined) search.set("limit", String(query.limit));
-    return req<WarmLog>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/log?${search}`, {
-      signal,
-      cache: "no-store",
-    });
-  },
-  warmStep: (id: string, input: WarmStepInput) =>
-    req<Run>(`/runs/${enc(id)}/warm/steps`, { method: "POST", body: JSON.stringify(input) }),
-  exportWarmBundle: (id: string, requestId: string, input: WarmBundleExportInput) =>
-    req<WarmBundleExportResult>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/export-bundle`, {
-      method: "POST",
-      body: JSON.stringify(input),
-    }),
-  warmBundleExports: (
-    id: string,
-    query: WarmBundleExportHistoryInput = {},
-    signal?: AbortSignal,
-  ) => {
-    const params = new URLSearchParams();
-    if (query.limit !== undefined) params.set("limit", String(query.limit));
-    if (query.before !== undefined) params.set("before", String(query.before));
-    return req<WarmBundleExportHistory>(`/runs/${enc(id)}/warm/exports?${params}`, { signal });
-  },
-  recoverWarmBundle: (id: string, requestId: string, input: WarmBundleRecoveryInput) =>
-    req<WarmBundleRecoveryResult>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/recover-bundle`, {
-      method: "POST",
-      body: JSON.stringify(input),
-    }),
-  closeWarm: (id: string) => req<Run>(`/runs/${enc(id)}/warm/close`, { method: "POST" }),
-  cancelWarmStep: (id: string, requestId: string) =>
-    req<Run>(`/runs/${enc(id)}/warm/steps/${enc(requestId)}/cancel`, { method: "POST" }),
   resume: (id: string) =>
     req<Run>(`/runs/${enc(id)}/resume`, { method: "POST", body: JSON.stringify({}) }),
   cancel: (id: string) => req<Run>(`/runs/${enc(id)}/cancel`, { method: "POST" }),
@@ -366,26 +309,6 @@ export const api = {
     req<BenchUsage>(`/bench/usage?jobs=${ids.map(enc).join(",")}`, { signal }),
   benchReports: (id: string) =>
     req<{ reports: BenchReport[] }>(`/bench/jobs/${enc(id)}/reports`).then((r) => r.reports),
-  benchTransfer: (query: TransferQuery = {}, signal?: AbortSignal) => {
-    const search = new URLSearchParams();
-    if (query.parentBundle) search.set("parentBundle", query.parentBundle);
-    if (query.childBundle) search.set("childBundle", query.childBundle);
-    return req<TransferMatrix>(`/bench/transfer${search.size ? `?${search}` : ""}`, { signal });
-  },
-  benchGatePlan: (body: GateSubmissionInput) =>
-    req<GatePlan>("/bench/gates/plan", { method: "POST", body: JSON.stringify(body) }),
-  benchGateBundleCheck: (body: GateBundleInput) =>
-    req<GateBundleCheck>("/bench/gates/check-bundle", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  benchGate: (body: GateSubmissionInput) =>
-    req<GateRecord>("/bench/gates", { method: "POST", body: JSON.stringify(body) }),
-  benchGates: (child?: string) =>
-    req<{ records: GateRecordSummary[] }>(
-      `/bench/gates${child ? `?child=${enc(child)}` : ""}`,
-    ).then((r) => r.records),
-  benchGateRecord: (id: string) => req<GateRecord>(`/bench/gates/${enc(id)}`),
   benchCancel: (id: string) => req<BenchJob>(`/bench/jobs/${enc(id)}/cancel`, { method: "POST" }),
   /** Pass the preview digest as `expect` when applying. */
   benchConsolidate: (id: string, body: BenchConsolidateInput) =>

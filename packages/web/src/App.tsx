@@ -71,15 +71,6 @@ const ConfigurationsPage = lazy(() =>
     default: module.ConfigurationsPage,
   })),
 );
-const EvolutionPage = lazy(() =>
-  pageModule(import("./pages/Evolution.tsx")).then((module) => ({ default: module.EvolutionPage })),
-);
-const GatePage = lazy(() =>
-  pageModule(import("./pages/Gates.tsx")).then((module) => ({ default: module.GatePage })),
-);
-const GatesPage = lazy(() =>
-  pageModule(import("./pages/Gates.tsx")).then((module) => ({ default: module.GatesPage })),
-);
 const Overview = lazy(() =>
   pageModule(import("./pages/Overview.tsx")).then((module) => ({ default: module.Overview })),
 );
@@ -95,9 +86,6 @@ const Runs = lazy(() =>
 const Settings = lazy(() =>
   pageModule(import("./pages/Settings.tsx")).then((module) => ({ default: module.Settings })),
 );
-const TransferPage = lazy(() =>
-  pageModule(import("./pages/Transfer.tsx")).then((module) => ({ default: module.TransferPage })),
-);
 const TrialPage = lazy(() =>
   pageModule(import("./pages/Trial.tsx")).then((module) => ({ default: module.TrialPage })),
 );
@@ -108,10 +96,6 @@ const VIEWS: Record<RouteName, (params: string[]) => React.ReactNode> = {
   benchmarks: () => <BenchmarksPage />,
   agents: () => <AgentsPage />,
   configurations: () => <ConfigurationsPage />,
-  evolution: () => <EvolutionPage />,
-  gates: () => <GatesPage />,
-  transfer: () => <TransferPage />,
-  gate: ([id]) => <GatePage key={id} id={id as string} />,
   bench: () => <BenchJobs />,
   runs: () => <Runs />,
   compare: () => <Compare />,

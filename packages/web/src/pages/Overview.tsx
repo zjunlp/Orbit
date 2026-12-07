@@ -142,7 +142,7 @@ export function Overview() {
                   <span className="overview-eyebrow-dot" aria-hidden="true" />
                   Orbit Evaluation Workspace
                 </span>
-                <h1>Explore. Evaluate. Improve.</h1>
+                <h1>Execute. Evaluate. Review.</h1>
                 <p>
                   Find a benchmark, configure an Agent or policy, and compare evaluation results in
                   isolated Docker containers with fair GPU leases.
@@ -197,7 +197,7 @@ export function Overview() {
               <Link href="/configurations" className="overview-flow-step tone-emerald">
                 <span className="overview-flow-num">04</span>
                 <span className="overview-flow-body">
-                  <strong>Compare &amp; evolve</strong>
+                  <strong>Compare configurations</strong>
                   <small>
                     {loaded
                       ? `${lines.length} configs · ${changes.length} paired deltas`

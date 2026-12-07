@@ -7,6 +7,12 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261206](20261206-six-workflow-retirement.md) Retire six built-in RSI workflows, restore configuration history and verify compatibility
+
+- [20261206](20261206-rsi-removal-boundary.md) Limit cleanup to six built-in RSI workflows and retain all other existing features
+
+- [20261206](20261206-execution-evaluation-scope.md) Audit feature history, define the execution/evaluation cleanup boundary and rewrite product READMEs
+
 - [20261204](20261204-python-install.md) Package the existing Orbit CLI for pip and uv with a Python-managed Node runtime
 
 - [20261203](20261203-web-ui-visual-overhaul.md) Overhaul Web UI visual hierarchy, typography, telemetry cards and at-a-glance workflow guidance

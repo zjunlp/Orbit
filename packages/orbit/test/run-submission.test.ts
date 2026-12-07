@@ -385,7 +385,7 @@ it("fails closed against the legacy flat RunSpec-only admission boundary", async
   expect((await f.client.submit(spec)).spec.command).toEqual(["true"]);
 });
 
-it("uses real HTTP from run/warm CLI and exact lookup, without bypassing body conflicts", async () => {
+it("uses real HTTP from run CLI and exact lookup, without bypassing body conflicts", async () => {
   const f = await fixture();
   const output = vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -394,45 +394,41 @@ it("uses real HTTP from run/warm CLI and exact lookup, without bypassing body co
       .exitOverride()
       .configureOutput({ writeErr: () => {} })
       .parseAsync(args, { from: "user" });
-  for (const command of [["run"], ["warm", "create"]]) {
-    const id = randomUUID();
-    const args = [
-      ...command,
-      "--request-id",
-      id,
-      "--no-project",
-      "--image",
-      "fixture",
-      "--name",
-      "Original",
-      "--json",
-      "--",
-      "true",
-    ];
-    await invoke(args);
-    const run = (await f.client.runSubmission(id)).run;
-    expect(run).toBeTruthy();
-    f.admission.mockClear();
-    await invoke(args);
-    expect(f.admission).not.toHaveBeenCalled();
-    await expect(
-      invoke(args.map((value) => (value === "Original" ? "Changed" : value))),
-    ).rejects.toThrow(/different|conflict/i);
-    expect((await f.client.runSubmission(id)).run?.id).toBe(run?.id);
-    await invoke(["submission", id, "--json"]);
-    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
-      run: { id: run?.id },
-    });
-  }
-  expect(f.store.listRuns()).toHaveLength(2);
+  const id = randomUUID();
+  const args = [
+    "run",
+    "--request-id",
+    id,
+    "--no-project",
+    "--image",
+    "fixture",
+    "--name",
+    "Original",
+    "--json",
+    "--",
+    "true",
+  ];
+  await invoke(args);
+  const run = (await f.client.runSubmission(id)).run;
+  expect(run).toBeTruthy();
+  f.admission.mockClear();
+  await invoke(args);
+  expect(f.admission).not.toHaveBeenCalled();
+  await expect(
+    invoke(args.map((value) => (value === "Original" ? "Changed" : value))),
+  ).rejects.toThrow(/different|conflict/i);
+  expect((await f.client.runSubmission(id)).run?.id).toBe(run?.id);
+  await invoke(["submission", id, "--json"]);
+  expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
+    run: { id: run?.id },
+  });
+  expect(f.store.listRuns()).toHaveLength(1);
 });
 
 it.each(
   [
     ["run", "--check"],
     ["run", "--smoke", "true"],
-    ["warm", "create", "--check"],
-    ["warm", "create", "--smoke", "true"],
     ["sweep", "-p", "x=1,2"],
   ].map((prefix) => ({ prefix })),
 )(
@@ -566,5 +562,39 @@ it("migrates the persistent unique identity index with an intact backup and ordi
     expect(backup.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
   } finally {
     backup.close();
+  }
+});
+
+it("rejects retired Warm submissions and preflight without persisting an ordinary Run", async () => {
+  const f = await fixture();
+  const retired = { ...spec, timeoutMin: 10, warm: { idleTimeoutMin: 10 } };
+  for (const input of [retired, { requestId: randomUUID(), spec: retired }]) {
+    const response = await post(f.url, input);
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("warm");
+  }
+  const check = await fetch(`${f.url}/api/v1/runs/check`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(retired),
+  });
+  expect(check.status).toBe(400);
+  const filtered = await fetch(`${f.url}/api/v1/runs?warm=true`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  expect(filtered.status).toBe(400);
+  expect(f.admission).not.toHaveBeenCalled();
+  expect(f.store.listRuns()).toEqual([]);
+  for (const path of [
+    "/runs/missing/warm",
+    "/bench/gates",
+    "/bench/transfer",
+    "/bench/curricula",
+    "/bench/scenarios",
+  ]) {
+    const response = await fetch(`${f.url}/api/v1${path}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.status).toBe(404);
   }
 });

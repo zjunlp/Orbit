@@ -12,7 +12,7 @@ vi.mock("../src/client/index.ts", async (original) => ({
   tryConnect: vi.fn(),
 }));
 
-it("lists active warm environments by default and includes ended ones with --all", async () => {
+it("lists active runs by default and includes finished ones with --all", async () => {
   const home = mkdtempSync(join(tmpdir(), "orbit-ps-cli-"));
   try {
     const client = new OrbitClient({ url: "http://unused", token: "fixture", pid: 0 });
@@ -21,11 +21,10 @@ it("lists active warm environments by default and includes ended ones with --all
     const list = vi.spyOn(client, "list").mockResolvedValue([]);
     for (const all of [false, true]) {
       await createProgram({ runDaemon: vi.fn() }, orbitPaths({ ORBIT_HOME: home })).parseAsync(
-        ["ps", "--warm", "--json", ...(all ? ["--all"] : [])],
+        ["ps", "--json", ...(all ? ["--all"] : [])],
         { from: "user" },
       );
       expect(list).toHaveBeenLastCalledWith({
-        warm: true,
         states: all ? undefined : ["queued", "starting", "running"],
         group: undefined,
         folder: undefined,

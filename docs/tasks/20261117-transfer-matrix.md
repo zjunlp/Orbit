@@ -8,7 +8,7 @@ Expose saved cross-environment bundle assessments through a read-only API, CLI a
 - Added shared contracts and a pure projection of immutable E3 records. No new persisted entity, report backfill, report selection or execution path.
 - Rows identify exact parent/child bundles; columns separate benchmark/version, Agent/model, frozen execution/resource conditions, task files/sets, metric and assessment role. Missing/incompatible evidence has no estimate; repeated assessments retain their selected report revisions and policies.
 - Added `orbit bench transfer`, `GET /bench/transfer` and Configurations → Transfer matrix, with URL filters/selection, resource details and links to archived gate evidence. Display differences are raw child−parent; saved verdicts retain their original one-sided tests.
-- Updated design, plan, status, both README progress tables and the [usage guide](../guides/transfer-matrix.md). Formal V4 and second-Agent evidence remain pending.
+- Updated design, plan, status, both README progress tables and `docs/guides/transfer-matrix.md` (later retired). Formal V4 and second-Agent evidence remain pending.
 
 ## Validation
 | Check | Revision | Result | Notes |

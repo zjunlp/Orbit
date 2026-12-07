@@ -63,18 +63,15 @@ function LaunchExportDialog({ run, onClose }: { run: Run; onClose: () => void })
         Reuse this Run's setup
       </div>
       <div className="dialog-b">
-        <p>
-          Keep the full saved configuration, including services, resource requests and warm
-          settings.
-        </p>
+        <p>Keep the full saved configuration, including services and resource requests.</p>
+        {spec.warm !== undefined && (
+          <p className="callout">
+            Warm has been retired. This historical configuration can be exported for inspection, but
+            cannot be resubmitted.
+          </p>
+        )}
         <div className="launch-export-summary">
-          <span className="badge">
-            {spec.backend === "process"
-              ? "Native process"
-              : spec.warm
-                ? "Reusable Docker"
-                : "Docker"}
-          </span>
+          <span className="badge">{spec.backend === "process" ? "Native process" : "Docker"}</span>
           <span>
             {spec.services.length} service container{spec.services.length === 1 ? "" : "s"}
           </span>
@@ -101,7 +98,9 @@ function LaunchExportDialog({ run, onClose }: { run: Run; onClose: () => void })
             onChange={(event) => setCheck(event.target.value === "check")}
           >
             <option value="check">Check setup without starting</option>
-            <option value="launch">Create a new Run</option>
+            <option value="launch" disabled={spec.warm !== undefined}>
+              Create a new Run
+            </option>
           </select>
         </label>
         <p className="muted">

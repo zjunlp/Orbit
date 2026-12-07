@@ -1,7 +1,8 @@
 # Orbit for pip and uv
 
-Orbit runs experiments for coding agents in isolated Docker containers and records their
-code, logs, results and trajectories for review in a local Web UI.
+Orbit provides unified execution, resource scheduling and traceable results for agent experiments
+and evaluations, with support for external RSI frameworks. This package launches the same Orbit
+CLI, daemon and local Web UI as the npm distribution.
 
 Requires **Linux, Python 3.10+, Git and Docker** usable without sudo. GPU experiments also need
 NVIDIA drivers and the NVIDIA Container Toolkit or CDI.

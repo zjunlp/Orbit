@@ -44,43 +44,6 @@ registrations, jobs or Runs and does not prove calibration. After review, use
 `orbit bench add-file benchmark.json --create-only` to reject a name conflict instead of replacing
 an existing registration. These flags cannot be combined.
 
-### Author new practice scenarios
-
-For a new file-processing practice benchmark, use the trusted declarative scenario adapter:
-
-```sh
-orbit bench scenario preview --difficulty aggregate --tasks 6 --seed 1 --json
-orbit bench scenario create practice-ledger /outside/practice-ledger --difficulty aggregate --tasks 6 --seed 1
-orbit bench add-file /outside/practice-ledger/benchmark.json --create-only
-orbit bench scenario calibrate practice-ledger --sample 3 --expected-digest SCENARIO_DIGEST
-orbit bench scenario status JOB --json
-orbit bench scenario latest practice-ledger --json
-```
-
-If creation's response is lost, inspect the original directory with
-`orbit bench scenario inspect DIRECTORY --json`. This reads and verifies the existing frozen package
-without Docker, package execution, file changes or registration. Review its actual name, path and
-digest before the separate create-only registration; inspection does not prove which request created
-it or that calibration passed. Never overwrite an existing package to recover it. The returned
-preview includes private references and must not enter a solve or RSI editor.
-
-Use the digest returned by creation. For recoverable calibration, generate and retain a UUID, then
-add `--request-id UUID` with `--expected-digest`. Query an uncertain result with
-`orbit bench submission UUID --json`; retry the same name, sample and digest under that UUID.
-The original retained Job survives restart and later registration changes; new requests reject a
-changed scenario version. Explicit deletion or consolidation that removes the Job ends recovery.
-
-An Agent can author task instructions, input files and expected text/JSON outputs in a draft, then
-use `preview FILE --json` and `create NAME DIRECTORY --file FILE`. Derive practice only from authorized
-training evidence, and record sources in `provenance`. Creation pins an already available local image;
-expected outputs enter only the verifier and explicit calibration controls. Do not mount the source
-package into a solve or RSI editor. Changing inputs, references, image or grading requires a new
-package/version. Empty, incorrect and reference-output controls validate grading; reference replay
-does not independently prove that instructions are solvable. A passed calibration requires every
-control and its independent rescore to be valid, with cleanup confirmed. Check the latest calibration
-for the current package digest; a newer failed or running calibration is not replaced by an older
-pass. Measure learning on separate frozen benchmarks. Web: Evolution → Scenarios provides the same preview, registration and calibration steps.
-
 ## 1. Study the benchmark first
 
 Before writing anything, find out from the benchmark's own code and docs (and write it down for the

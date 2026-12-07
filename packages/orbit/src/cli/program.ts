@@ -49,7 +49,6 @@ import { registerHarnessgradTask } from "./harnessgrad-task.ts";
 import { registerPlugin } from "./plugin.ts";
 import { registerSubmission } from "./submission.ts";
 import { registerTrajectory } from "./trajectory.ts";
-import { registerWarm } from "./warm.ts";
 
 export interface ProgramDeps {
   /** Run the daemon in the foreground; provided by the composition root (src/bin.ts). */
@@ -243,7 +242,6 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .command("ps")
     .description("list runs (active by default)")
     .option("-a, --all", "include finished runs")
-    .option("--warm", "only reusable development environments")
     .option("-g, --group <group>", "only this group")
     .option("-f, --folder <path>", "only this folder and its subfolders")
     .option("-l, --limit <n>", "max runs", num, 50)
@@ -251,7 +249,6 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .action(
       async (o: {
         all?: boolean;
-        warm?: boolean;
         group?: string;
         folder?: string;
         limit: number;
@@ -261,7 +258,6 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
           o.all || o.group || o.folder ? undefined : (["queued", "starting", "running"] as const);
         const runs = await (await client()).list({
           states: states ? [...states] : undefined,
-          warm: o.warm,
           group: o.group,
           folder: o.folder,
           limit: o.limit,
@@ -514,7 +510,6 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
       if (r.failed.length || r.skipped) process.exitCode = 1;
     });
 
-  registerWarm(program, client, print);
   registerAgent(program, client, print);
   registerAuth(program, client, print);
   registerNotify(program, client, print);

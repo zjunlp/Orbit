@@ -33,13 +33,6 @@ import {
   RunSubmissionRequestId,
   roleRequests,
   type ServiceSpec,
-  type WarmBundleExportHistory,
-  type WarmBundleExportHistoryInput,
-  type WarmBundleExportInput,
-  type WarmBundleExportResult,
-  type WarmBundleRecoveryInput,
-  type WarmBundleRecoveryResult,
-  type WarmStepInput,
 } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
 import type { Prepared } from "../harness/index.ts";
@@ -86,8 +79,6 @@ import * as sampling from "./sampling.ts";
 import * as services from "./services.ts";
 import { runTrajectory } from "./trajectory.ts";
 import type { Targets, UsageSampler } from "./usage.ts";
-import * as warm from "./warm.ts";
-import { exportWarmBundle, recoverWarmBundle, warmBundleExports } from "./warm-export.ts";
 import * as watch from "./watch.ts";
 
 export { NotFoundError, RunSubmissionConflict, UserError } from "./errors.ts";
@@ -291,6 +282,15 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   // ---- public API ----
 
   async start(): Promise<void> {
+    for (const run of this.store.legacyWarmRuns()) {
+      if (run.stopRequested === "cancel") continue;
+      this.store.addEvent(
+        run.id,
+        "retired",
+        "Warm workflow retired; cancelling through the Run lifecycle",
+      );
+      await this.cancel(run.id);
+    }
     await this.recover();
     void this.measureMissing();
     this.timer = setInterval(() => void this.tick(), this.deps.tickMs ?? 3000);
@@ -622,43 +622,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return run;
   }
 
-  warm(id: string): Run {
-    return warm.getWarm(this.context, id);
-  }
-
-  warmStep(id: string, input: WarmStepInput): Run {
-    return warm.submitWarmStep(this.context, id, input);
-  }
-
-  exportWarmBundle(
-    id: string,
-    requestId: string,
-    input: WarmBundleExportInput,
-  ): WarmBundleExportResult {
-    if (this.deleting.has(id)) throw new UserError("run is being deleted");
-    return exportWarmBundle(this.context, id, requestId, input);
-  }
-
-  warmBundleExports(id: string, input: WarmBundleExportHistoryInput = {}): WarmBundleExportHistory {
-    return warmBundleExports(this.context, id, input);
-  }
-
-  recoverWarmBundle(
-    id: string,
-    requestId: string,
-    input: WarmBundleRecoveryInput,
-  ): WarmBundleRecoveryResult {
-    return recoverWarmBundle(this.context, id, requestId, input);
-  }
-
-  closeWarm(id: string): Run {
-    return warm.closeWarm(this.context, id);
-  }
-
-  cancelWarmStep(id: string, requestId: string): Run {
-    return warm.cancelWarmStep(this.context, id, requestId);
-  }
-
   async resume(id: string, input: RunResumeInput = {}): Promise<Run> {
     const run = this.mustGet(id);
     if (
@@ -869,6 +832,10 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     if (this.stopped) return;
     const protections = new Map<string, Lease>();
     for (const q of queued) {
+      if (q.spec.warm !== undefined) {
+        await this.cancel(q.id);
+        continue;
+      }
       const reasons: [string, string][] = [];
       let res = await this.resources();
       if (this.stopped) return;

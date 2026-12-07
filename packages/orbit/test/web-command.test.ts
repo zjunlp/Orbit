@@ -1,8 +1,10 @@
 // Real sh/bash and CLI RunSpec parsing with an explicit capture command; no daemon or Docker.
 import { spawnSync } from "node:child_process";
+import { Readable } from "node:stream";
 import { expect, it } from "vitest";
-import { cliCommand, shellQuote } from "../../web/src/lib/format.ts";
+import { cliCommand, launchJson, shellQuote } from "../../web/src/lib/format.ts";
 import { conversationRun } from "../../web/test/fixtures/conversation.ts";
+import { readRunSpec } from "../src/cli/submission.ts";
 import { Run, RunSpec } from "../src/contracts/index.ts";
 
 function readCommand(command: string, shell = "/bin/sh") {
@@ -78,20 +80,20 @@ it("retains native process execution instead of constructing an image-less Docke
   expect(result.spec).toEqual(run.spec);
 });
 
-it("preserves warm bounds without copying runtime identity, outcomes or creation receipts", () => {
-  const run = conversationRun("warm");
-  run.spec = RunSpec.parse({
-    image: "synthetic",
-    command: ["true"],
-    timeoutMin: 120,
+it("exports historical Warm settings for inspection and refuses to resubmit them", async () => {
+  const run = conversationRun("historical-warm");
+  run.spec = {
+    ...RunSpec.parse({ image: "synthetic", command: ["true"], timeoutMin: 120 }),
     warm: { idleTimeoutMin: 0.25, initialStepTimeoutMin: 0.02, maxSteps: 5 },
-    resources: { gpus: 2, gpuReservationGB: 8, gpuIds: ["GPU-a", "GPU-b"] },
-  });
+  };
   run.submission = { requestId: crypto.randomUUID(), payloadDigest: `sha256:${"a".repeat(64)}` };
-  const result = readCommand(cliCommand(run));
-  expect(JSON.parse(result.input)).not.toHaveProperty("submission");
-  expect(JSON.parse(result.input)).not.toHaveProperty("id");
-  expect(result.spec).toEqual(run.spec);
+  const json = launchJson(run);
+  expect(JSON.parse(json)).toEqual(run.spec);
+  expect(JSON.parse(json)).not.toHaveProperty("submission");
+  expect(JSON.parse(json)).not.toHaveProperty("id");
+  await expect(readRunSpec("-", Readable.from([Buffer.from(json)]))).rejects.toThrow(
+    "Warm workflow has been retired",
+  );
 });
 
 it("checks the complete configuration without starting a Run", () => {
@@ -102,9 +104,9 @@ it("checks the complete configuration without starting a Run", () => {
   expect(result.spec).toEqual(run.spec);
 });
 
-it("retains all saved warm configuration, dataset mounts and credential names", () => {
+it("retains saved configuration, dataset mounts and credential names", () => {
   const run = Run.parse({
-    ...conversationRun("copy-warm"),
+    ...conversationRun("copy-run"),
     folder: "copy-check/environment",
     spec: {
       command: ["python3", "-c", "print('synthetic fixture')", "a b", "$(printf harmless)"],
@@ -131,7 +133,6 @@ it("retains all saved warm configuration, dataset mounts and credential names", 
       root: true,
       trajectory: { format: "atif", path: "trajectory.json" },
       timeoutMin: 95,
-      warm: { idleTimeoutMin: 11, initialStepTimeoutMin: 7, maxSteps: 9 },
       tags: { iteration: "one", purpose: "copy command" },
     },
   });

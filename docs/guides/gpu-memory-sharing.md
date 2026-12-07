@@ -27,10 +27,9 @@ there is no driver-enforced per-process memory cap or compute share. External us
 a probe. Configure application memory bounds where available. Orbit does not change MIG/MPS,
 preempt existing processes or alter unrelated workloads.
 
-In **Evolution → Environments → New environment → Resources and networking**, request GPUs and
-choose **Share available GPU memory**. Set **Peak GPU memory per card (GiB)**. Draft refresh and
-recoverable creation retain the same reservation; [**Reuse setup**](run-setup-reuse.md) includes it together with service GPU requests. Idle warm environments
-keep their reservation until confirmed cleanup releases their lease.
+Set shared-memory reservations through RunSpec, CLI or benchmark resource files.
+[**Reuse setup**](run-setup-reuse.md) retains them together with service GPU requests.
+Reservations remain active until confirmed cleanup, even while a Run is idle.
 
 **Resources → GPUs → Use remaining GPU memory** explains exclusive and shared requests and
 offers copyable CLI preflight, benchmark resource-file and RunSpec examples. The examples use one

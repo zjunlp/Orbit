@@ -39,14 +39,10 @@ import { registerBenchCatalog } from "./bench-catalog.ts";
 import { registerBenchInit } from "./bench-init.ts";
 import { calibrate } from "./calibrate.ts";
 import { confirmTyped } from "./confirm.ts";
-import { registerCurriculum } from "./curriculum.ts";
 import { formatTokens, formatTokenUsage, compactTable as table } from "./format.ts";
-import { registerGate } from "./gate.ts";
 import { kv, numericOption } from "./options.ts";
 import { registerPreparation } from "./preparation.ts";
-import { registerScenarioCommands } from "./scenarios.ts";
 import { readBounded, readTaskFile } from "./task-file.ts";
-import { registerTransfer } from "./transfer.ts";
 
 type Job = BenchJobList["jobs"][number];
 
@@ -419,10 +415,6 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     .command("bench")
     .description("benchmarks: planned samples or task × method × seed as solve + verify runs");
 
-  registerGate(bench, client, print);
-  registerCurriculum(bench, client, print);
-  registerScenarioCommands(bench, client, print);
-  registerTransfer(bench, client, print);
   registerPreparation(bench, client, print);
   registerBenchInit(bench, client, print);
   registerBenchCatalog(bench, client, print);

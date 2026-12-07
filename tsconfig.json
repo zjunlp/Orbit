@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "allowJs": true },
-  "include": ["scripts", "plugin/skills/orbit-evolve/scripts"]
+  "include": ["scripts"]
 }

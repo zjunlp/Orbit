@@ -6,35 +6,40 @@ R5（任意 Agent + 跨场景评测规范，§6、§9）部分实现，包含 Ag
 
 ## 1. 定位
 
-定位（2026-11-12）：**Orbit: Learn and Evolve in Any Environment.** Agent 开始自己干活、自己改进自己，人退到验收的位置；
-Orbit 是让验收有据可依的实验室，位于做决策的 Agent 与负责隔离的沙箱之间，提供四件事：
-手（隔离容器与资源租约）、证据（代码快照、完整记录、统一轨迹）、验收（独立评测，执行结果与评分有效性分开）、
-进化门（Agent 的每次改动是带血缘的版本，由配对统计决定是否接受）。
-标题中的 Evolve 需要证据证明进化是真的，Any Environment 是证明的方式：
-跨多类 benchmark 与多种 Agent 是进化门的前提，只在诞生地测过的改进不算验证。
+定位（2026-12-06）：**Orbit 为 Agent 实验与评测提供统一执行、资源调度和可追溯结果，支持外部 RSI 框架接入。**
 
-前三项已实现（范围见 [status.md](status.md)）；统一轨迹（§9.8）已有 ATIF 契约、Codex / Claude Code 转换、Run 生命周期、API/CLI、环境对齐与训练数据导出；进化门已有任务集冻结、纯判定核心、CLI/API 与不可变判定记录（§7），并完成有界开发校准；
-对配置版本给出准入判定，跨 benchmark 的进化效果仍需真实实验验证。
-统一轨迹、导出、分叉、进化门与进化实验的分步计划见 [evolution-plan.md](evolution-plan.md)；它是计划而不是设计，
-各工作包落地时把定稿写回本文；§9.8 已采用 ATIF，Run 生成、存储、重建与读取已实现。
-具身设备后端是未来方向。规划、分析与迭代仍由 Agent 主导，Orbit 不提出改动，只提供执行、证据与判定依据。
+Orbit 面向单人使用自己的机器。人、Agent 或外部框架决定做什么；Orbit 接受任务，按资源规则执行，
+保留代码、环境、日志、指标、产物和评测证据。核心职责只有三项：
 
-> Orbit 让 Codex / Claude Code 等 Agent 在隔离的 Docker 中按资源规则运行实验，
-> 并完整记录过程与结果；Web 用于本地复盘。
+1. **统一执行**：实验与评测共用 Run 生命周期、Docker／原生 runner 接入、快照、超时、取消、恢复与清理。
+2. **资源调度**：CPU／内存／GPU／设备租约、外部占用感知、排队和节点放置；确认清理后释放资源。
+3. **可追溯结果**：配置和任务身份、执行记录、原生 verifier、评分有效性、报告修订、ATIF、比较与本地 Web 复盘。
 
-- **Agent 是本体**：规划、写代码、分析由 Agent 和人完成。Orbit 不启动"规划 Agent"、不审批研究方案、不编排科研流程。
-- **Orbit 是插件和规范**：提供 CLI（Agent 通过 bash 调用，`--json` 输出）、薄 MCP、skill 与约定（指标、产物、实验笔记的写法）。
-- **两种用法，同一个执行原语 Run**：
-  1. 日常科研：宿主机上的 Agent 改代码 → `orbit run` 把代码快照放进容器跑 → 监控、比较、复盘。
-  2. 刷榜：`Agent + 模型与评测配置 × Benchmark`，每个 trial 在容器中运行 Agent，再独立评测，保留轨迹和分数。
-- **使用范围**：单人使用；一台或多台自己的机器（可跨网络，Tailscale）；空闲资源都可以用。
-- **不做**：多用户/权限、云控制面、自研 Agent 循环、自研实验追踪全功能替代品、官方榜单自动提交、手机对话（后续再议）。
+外部 RSI 框架通过 CLI／HTTP 与任务级适配接入。候选编辑、搜索／进化循环、课程顺序、晋级／淘汰策略和
+研究结论属于外层；Orbit 保留配置来源与血缘记录，不建立独立的候选或进化状态机。已有 HarnessGrad 整实验包装和 per-task executor；通用 RSI SDK 和
+FlashRSI 专用接入尚未实现。调度可以执行外层给定的优先级、预算或取消，不自行依据成绩决定候选去留。
+
+两种接入共用执行底座：Orbit Bench 通过 adapter 管理任务、solve／verify 与报告；外部原生框架委托单任务执行时，
+保留其原生评分和结果语义。一次任务的评分权由所选接入明确确定。普通 `orbit run` 和参数 Sweep 同样保留。
+
+配置指纹、预期配置校验、任务文件冻结、独立有效性判定、通用提交恢复和证据导出属于核心；
+即使最初随进化计划加入，也继续保留。GUI、具身 Policy 和模拟器仅作为已实现的 benchmark adapter 接入，
+不扩张为独立机器人／实验室控制平台。原生 process 执行本身不提供 Docker 隔离，需沿用原生 runner 的沙箱边界。
+
+本轮只退役 **Warm、Scenario、Curricula、Gate、Evolver、Transfer Matrix（迁移矩阵）** 六项及其专属工作流和入口。
+其他现有功能保留，包括资源调度加固、HarnessGrad 整实验包装与任务级执行器、配置历史／血缘和 Configurations 页、
+evolve/gate/final 任务集划分、聊天机器人、平台通知、分类目录及演示稿。按功能拆分，不按提交日期整批删除；
+共享模块只移除六项的专属逻辑。配置历史与预期配置校验已恢复，继续共用原有状态与接口。
+
+删除范围与保留项见 [功能盘点与清理清单](refactor-scope.md)，升级行为见 [退役指南](guides/workflow-retirement.md)。
+历史 Run／Job、登记快照和遗留证据表不随功能删除而清空。
+不做多用户云控制面、研究审批、官方榜单自动提交或自研科研流程。
 
 ## 2. 总体结构
 
 ```
 Agent (Codex / Claude Code, on host)
-  │  plugin: skill + hooks      CLI: orbit ... --json      MCP (thin, optional)
+  │  plugin: skills            CLI: orbit ... --json      HTTP API
   ▼
 orbit daemon (one per node; single writer of local state)
   ├─ resources   ledger of GPUs/CPU/memory (+ future devices), probes, leases, queue
@@ -105,7 +110,7 @@ packages/python/  thin Python distribution launcher; packages the existing JS pa
 packages/web/  React SPA (Vite, uPlot); imports `@zjunlp/orbit/contracts` types only; built into
                packages/orbit/dist/web and served by the daemon
 assets/        canonical project logo and icon; referenced by README and the Web build
-plugin/        canonical orbit, orbit-bench and orbit-evolve skills; portable / Claude manifests and dsh bundle patch
+plugin/        canonical orbit and orbit-bench skills; portable / Claude manifests and dsh bundle patch
 examples/      bench-adapters/<benchmark>/: external bench adapters (not part of the package)
 ```
 
@@ -445,50 +450,6 @@ oomKilled }`。`samples` 仅统计可用 CPU 差分区间；RAM/GPU 首次读数
 内被杀的进程（Run 可能照常结束）。极短 Run 可能只留下初始化的 usage 或 OOM 证据，对象存在不代表成功采样。远端 Run 的 usage 随镜像同步。
 `contracts/metrics.ts` 的纯函数统一判定各资源是否有读数：CLI、Run/Trial 页面、用量汇总、结束事件、OOM 说明和通知卡片均不把初始化零值当作实测值；有效零读数仍显示零。主容器申请与包含服务容器的整条 Run 用量分开标注，失败证据不依赖采样成功。
 
-**可复用开发环境**（`RunSpec.warm`，`runs/warm.ts`）：一个普通本地 Docker Run 持有一个容器和原有资源租约，
-串行执行有界开发命令，避免每轮重新创建容器。`warm` 冻结空闲期限、初始命令期限与最大步骤数，Run 自身另有
-总寿命上限；每步有请求幂等键、独立期限、输出目录、退出收据与状态。daemon 先保存请求再原子发布到只读控制目录，
-容器内 supervisor 认领后执行，daemon 重启读取收据而不重放；缺失结束收据标为 lost，不能当成功或自动重试。
-Run 仍走原来的排队、启动、取消、用量采集和 cleanup；空闲时继续占用资源，容器清理确认后才释放租约。
-步骤结果与整个环境 Run 的执行/清理状态分开。Docker 启动实测时间与复用次数分别展示，不推算总节省时间。
-`GET /runs/:id/warm/steps/:requestId/log` 支持 signed `offset` 与 1 MiB 上限的 `limit`，默认仍为首 64 KiB；
-`WarmLog` 保留 text/truncated，并复用 LogChunk 的 offset/next/size/eof 原文件字节元数据，禁缓存。
-records 将安全 output descriptor 打开与日志窗口算法分别复用，暖日志不重新打开已检查路径、不读取全文件，
-沿用 UTF-8 边界、跨窗口 secret 上下文与未结束尾部暂缓。已确认步骤终态可 EOF；Run 终态仅在 cleanup done 后作为兜底。
-Web 默认显示末尾，可翻到开头/前后窗口并暂停跟随；CLI logs 支持 --tail/--offset/--limit。执行与日志存储路径不变。
-
-可选工作区复位只恢复 `/workspace` 的初始副本，Agent home、安装的依赖、`/tmp` 等状态保留；步骤间停止遗留进程。
-因此它是开发与候选试验环境，不能代替正式 benchmark 的独立 solve/verify 或 V3 隔离编辑器，也不证明完整环境复位。
-首版限制本地 Docker、无 services/after/hooks/checkpoint/custom entrypoint、无外部可写挂载，保留普通 auth 注入。
-禁用覆盖 supervisor 依赖的系统路径并保证私有 PID namespace。adapter 不能声明 warm。
-CLI `orbit warm create/show/step/logs/close/cancel-step/export-bundle/exports/recover-bundle` 与 `/runs/:id/warm` API 共用 RunService。
-`RunFilter.warm` 是可选公共筛选：`GET /runs?warm=true|false` 在分页前筛选，CLI `ps --warm` 与 Web 共用它。
-Web Evolution → Environments 提供创建、串行命令、工作区复位、日志、资源占用与关闭入口；Run 与 Resources 可直接跳转。
-Web 的命令编辑器可载入同环境已完成、失败或取消的历史命令，保留参数、期限和复位选项；加载只创建新的草稿请求身份，
-仍需显式提交。原草稿与其幂等键以单层备份随环境草稿保存，接受请求后清除；备份不进入 API 请求，存储不可用时仅在当前页恢复。
-Web 创建的 `/bin/sh -c` 命令恢复为脚本文本，其他 argv 使用 shell 引用保持空参数、引号与字面量花括号。
-创建成功只在原表单与选择上下文仍有效时自动打开；切换流程后的完成结果通过 Evolution 内可关闭的瞬时链接呈现，
-不覆盖新选择或草稿。隐藏表单不取消已请求创建；页面提示不是持久化回执，实际环境仍以 Run 记录为准。
-warm 可启动多个独立 Agent 主会话，目前轨迹只选择最新主会话，不代表全部调用；warm 的 Run.tokens 保持 null，
-包括轨迹写入/重建与旧数据库派生值迁移，保留原会话与轨迹证据。正式 curriculum editor 明确拒绝 warm，
-warm 辅助 Run 的成本记 unknown，不能用部分 token 使预算判为完整；导出清单同样不把单会话 token 当 Run 总量。
-已有不可变 curriculum 证据快照不重写；若包含 warm，读取投影阻止后续阶段/终测准入，并把相关终测比较标为 incomplete。
-`POST /runs/:id/warm/steps/:requestId/export-bundle` 接受 `{ path, out, expectedDigest? }`：从已成功步骤的
-输出子目录捕获当前 bundle，限无 pending/running/lost 步骤且环境空闲，或 Run 终态且清理完成。
-只创建 Orbit home/data 之外的新目录，输出只读 `bundle/` 与 `export.json` 收据；复制与复查沿用 method bundle digest，
-拒绝链接、源变化与摘要不符，发布失败只清理自己的临时目录。记录捕获时间，不把捕获当作步骤结束时的快照、
-独立评分、gate 判定或隔离 editor 证据；目录所有者仍可更改权限与内容。Web 保留草稿和收据，提供独立评测配置入口。
-候选链接携带目录/摘要/Run/步骤/捕获时间作为不可信配置上下文，不建立血缘或新的实体；评测草稿按完整候选身份隔离，
-明确选择 CLI Agent 与冻结任务分区，切换 benchmark 清除旧分区。浏览器存储不可用时要求重新选择，不退回默认全部任务。
-新捕获将版本化收据保存在现有 `warm_export` Run event；`GET /runs/:id/warm/exports` 按事件序号倒序分页，
-先过滤类型再分页，不读取宿主机导出目录；旧文字事件保持原样且不猜测收据。
-`POST /runs/:id/warm/steps/:requestId/recover-bundle` 接受 `{ out, eventSeq? }`，有界读取独立副本的收据并核对
-Run/成功步骤/规范路径、文件摘要、数量和字节；指定事件时必须与该事件一致，未指定时匹配已有事件。
-未匹配时只报告收据校验，不能冒充记录中的捕获来源；无复制、执行或新状态写入。
-关闭、忙碌或后来丢失的本地环境仍可检查此前副本；远程环境不在主节点读取路径。
-Web 历史与按目录恢复在刷新或响应丢失后提供同一评测入口，重新校验失败会清除旧结果链接。
-使用范围见 [暖开发环境](guides/warm-environments.md)。
-
 ## 5. HTTP API 与 Web
 
 `/api/v1`：`health`、`POST login-code`、`resources`、`doctor`、`ledger`（资源 + 活动租约 + 排队原因）、`GET/POST runs`、
@@ -621,7 +582,6 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
   失败保留上次成功列表及其接收时间，切页取消读取。配置卡片显示掩码、可换行的非密钥信息与具名操作；
   Agent 测试结果直接展示详情与 Run 链接，不只放在悬停提示中。
 
-> 进化判定接口：`POST /bench/gates`，`GET /bench/gates?child=REV&limit=N`，`GET /bench/gates/:id`；契约和不可变证据规则见 §7。
 
 主题、侧栏与代码布局偏好以及滚动位置是可选浏览器状态：读取失败使用默认视图，写入失败仍完成当前交互与导航。
 桌面通知故障不阻断 Run 流更新；通知开关保存失败时显示原因。冻结任务文件等必需输入继续执行各自的完整性与恢复检查。
@@ -787,7 +747,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   不读取后来表单值；存储不可用时当前页内存可重试，刷新后只查询。已观察到 job ID 后不再重提；
   迟到响应不能导航离开另一请求。CLI `bench run --request-id` 与 `bench submission` 使用同一接口。
   使用见 [提交恢复](guides/evaluation-recovery.md)。
-- **任务集划分与冻结（E1）**：`orbit bench split <benchmark> --evolve p --gate p --final p --seed n [--stratify suite] --out DIR`
+- **任务集划分与文件冻结**：`orbit bench split <benchmark> --evolve p --gate p --final p --seed n [--stratify suite] --out DIR`
   经 `POST /benchmarks/:name/split` 读取当前 supported 任务，由 daemon 在用户新目录生成 evolve/gate/final.txt 与 split.json；比例为 0–1 且和为 1。
   `bench/task-sets.ts` 以 SHA-256(seed, suite, task ID) 排序，用最大余数法确定全局任务数，suite 配额和余数调整保持总数精确；不依赖 listing 顺序或平台 PRNG。
   清单记录算法版本、benchmark 身份/声明版本、可用 Git commit/dirty、执行设置摘要、种子、分层、支持任务清单摘要和逐文件 SHA-256/任务数/任务集摘要。
@@ -799,84 +759,12 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   split 请求可选 `includeContent`，响应按需附相同输出的三个 `TaskFileInput`，供 Web 选分区；CLI 默认响应不携带原文。Web 新建/复制评测复用既有提交与划分路径，冻结后必须显式解除才能手选任务。
   Hub 优先读已保存摘要；旧作业缺省回退既有计算且不在读取时重写。文件作业禁止归并追加任务；普通作业追加时更新摘要，无任务变动的旧作业保持原样。
   任务文件 8 MiB、清单 1 MiB、至多 100000 个任务；普通文件有界读取。输出必须不存在、父目录存在且位于 Orbit home/data 之外，私有临时目录验证后发布，文件 0600、目录 0700。
-  详细使用见 [任务集指南](guides/task-sets.md)。准入判定与记录见下文 E2/E3。
-- **进化判定纯核心（E2）**：`contracts/gate.ts` 定义 GatePolicy/GateEvidence/GateVerdict，`bench/gate.ts` 接收父/子配置修订、规范策略和显式证据；不读文件、store、Run 当前值或时钟，不提交任务。
-  证据是作业冻结元数据、不可变报告修订、任务文件内容快照及每个集合的显式父/子报告引用；调用方提供完整相关历史，不自动选最优作业或报告。
-  校验 E1 文件 SHA/taskSet、配置 basis 摘要、报告 plan/metric/aggregator/样本矩阵、版本与执行条件；仅接受已知且除 bundle 外一致的基础项，dirty/approximate 为证据不足。
-  按相同 sample ID 配对有效值，再对 task 内均值之差做 Student-t 单侧区间（n−1 自由度）；既有显示用 95% 正态 CI 不参与判定。metrics.ts 导出 lowerBound/upperBound/nonInferior/alphaAt，Web 可复用；二值任务给出精确 McNemar 对照 p 值，不代替主检验。
-  准入下界 > 0、各守护下界 > −margin 且成本均通过才接受；区间跨边界为 insufficient，上界严格低于边界才 reject。前提不足优先 insufficient；终测只升级等级，不改变准入决定。
-  子版本/全部祖先 informedBy 的任务按 benchmark 身份剔除；终测 Agent 自己的血缘也检查。未知引用/缺祖先/环/冲突、配对任务数不足、覆盖不足都逐项说明。默认最少 30 任务、0.9 覆盖率；不可用样本率允许增加的绝对比例冻结为 max_invalid_increase（默认 0.05）。
-  α_k = α·6/(π²k²)，按同一准入文件哈希和根血缘下已形成报告的不同子版本首次提交顺序计轮，含兄弟候选；根父版本与重评分/补建报告不重复计轮，不增账本。
-  新报告方法内的可选 costs 保存所有 solve Run（含先前失败重试）的任务归属/完整性、执行墙钟与 token，批次 Run 去重，缺失 Run 保留 null；复制 token 值，不改旧报告。
-  仅在终态且 cleanup done、起止时间有效时记录执行墙钟，不含排队/清理等待；token 用 input+output，缓存/reasoning 不重加、不估价。成本缺项、未知归属或共享 Run 跨被剔除任务时 not_checked，不当通过。
-  结果包含 accept/reject/insufficient、in-domain/cross-domain/transferable、checks、退步任务、轮次/α、策略摘要、报告引用和剔除清单。CLI/API/保存判定见下文 E3；校准见 E6。详见 [核心说明](guides/gate-core.md)。
-- **进化判定入口与记录（E3）**：`orbit bench gate --policy FILE --parent REV --child REV [--reports FILE] [--json]`，以及 `gate list/show`。
-  CLI 有界读取 YAML（1 MiB）与相对路径任务文件（每个 8 MiB、合计 32 MiB），daemon 验证策略/哈希并从已有作业、报告与旧判定快照解析完整相关血缘及候选历史；不重建报告、不读当前 Run 成本、不提交任务。
-  `POST /bench/gates` 计算并保存；`GET /bench/gates?child=REV&limit=N` 返回最多 500 条摘要；`GET /bench/gates/:id` 返回完整记录。client 与 Web 共用契约；Web 判定记录与版本链入口见下文 E5。
-  每侧只有一份匹配报告时可自动选择；重评分或多个作业必须给出显式 `{set,parent:{job,revision,method},child:{…}}`，不取最新或最高分。缺证据为 insufficient，文件损坏或引用歧义为请求错误。
-  既有 SQLite 增加 `bench_gates` 文档表；只追加、不覆盖。记录包含 evaluator 版本、用途、规范策略全文、全部输入证据和 verdict。源作业删除/归并后仍可复算，旧记录保存的已评测候选继续计入预算；从未被记录捕获就被删除的历史无法恢复。
-  命令退出码 0/2/3 分别为 accept/reject/insufficient，输入或 API 错误为 1。策略由用户预先约定，保存摘要本身不证明它早于结果冻结。
-- **进化流程助手（E4）**：`orbit bench gate plan` / `POST /bench/gates/plan` 复用 E3 的输入和证据解析、E2 的前提检查；按任务集与父/子版本列出 available/missing/pending/ambiguous/blocked，不回填报告、不保存判定、不提交任务。
-  仅从无歧义的已保存 CLI 方法与 benchmark 执行模板建议命令；保留种子、options、checkpoint 与血缘。需显式提供的样本计划或已变动登记保留阻塞原因；多份报告继续要求显式选择。
-  命令携带任务文件 SHA-256 与预期配置修订；`bench run --expect-revision` 对单方法提交传 transient `expectedRevisions`，daemon 在计算实际修订后、创建 job/Run 前核对，避免改动后运行另一版本。
-  `gate check-bundle DIR` / `POST /bench/gates/check-bundle` 在 daemon 本机只读检查，复用配置修订的有界文件读取和导出密钥规则；检查 held-out ID、已声明参考文件摘要和可选 `policy.bundle` 上限。
-  静态检查拒绝外链、环与特殊文件，最多返回 100 条定位；不回显疑似凭据。无参考摘要明确 not_run，短 ID 子串可误报，不证明不存在编码答案或未知泄漏；不替代 V3 隔离。
-  `orbit` skill 采用静态检查→进化集冒烟→准入→冻结守护集→多轮后终测的次序。配置 bundle 摘要仍兼容原算法；共享读取增加 64 层/20000 项限制。
-- **试点规模分析（V0）**：仓库脚本 `scripts/evolution-pilot.ts` 只读显式 A/A 不可变记录与 E1 划分，复算判定并核对来源、文件摘要与 evolve-only 成员；每任务每侧一个有界指标，不新建执行路径或状态。
-  输出配对翻转率及单侧 Wilson 上界、无效/未决/成本覆盖，并按首轮 alpha 与功效给出条件样本量估算。零观测翻转不当成零方差，缺失成本不补 0；A/A 不证明未来 bundle 效果或自适应功效。
-  准入规模不足保留 insufficient；具体选族、测量、冻结策略与结果留在源码外。原报告成本未收齐时可显式提供已完成 Run 快照，只补缺项并标注来源，不改写报告或判定；共用原报告成本提取。
-  策略的 gate/guard/final 任务集可各自声明 metric，缺省沿用顶层 metric；解析、纯判定、流程计划与 Web 按该原生指标读取不可变报告，不做别名或换算，旧策略摘要与行为保持兼容。
-- **参考进化器（V1）**：`plugin/skills/orbit-evolve` 及其最小 bundle 随现有插件分发，宿主 Agent 只从 evolve 失败导出学习，在父包副本上作有界指令修改，复用静态检查、smoke、E4 计划、血缘提交与 E3 判定；daemon 不运行进化循环，不新增记录库。
-  改动行/字节、轮数、评测 token 与下一阶段预留由宿主显式核算；成本未知不补 0，编辑器 token 单列，无法承诺模型调用内的精确 token 截断。仅 accept 采用子版本，reject/insufficient 留父版本，保持冻结门槛。
-  V1 是流程约束，不是物理隔离；原始结果、预算与候选留在源码外，V3 的隔离路径另见下文。
-- **进化基线（V2）**：`orbit-evolve` 的 no-change / bounded-notes / ace 三种变体共用 V1 评测流程。no-change 保留字节和执行位，使用同版本独立作业与 calibration-aa，不创建子版本或晋级；笔记仅追加到 AGENTS.md，按固定原始 base 累计限行。
-  ACE 固定官方源码快照的串行 ADD/计数机制，由宿主先反思再整理，稳定编号/计数随 AGENTS.md 内容版本保存；只使用 evolve 失败，不宣称复现论文成绩，不实现批量 reducer、语义裁剪或 harness 搜索。
-  随技能发布的纯 Node 辅助脚本从现有包生成新目录，校验格式、整段变更行预算与整文件字节预算，其他文件和执行位原样保留；不是新配置实体或执行路径。静态泄漏/密钥/摘要检查仍由 E4 负责。具体方法与适配边界见 [基线指南](guides/evolution-baselines.md)。
-- **隔离进化器（V3）**：`orbit-evolve` 的外层 submit/collect 脚本复用现有 Run、ATIF 导出、认证与产物 API，不增加 daemon 循环或状态库。仅支持 Codex 与 Markdown 指令包；验证 E1 evolve 文件、精确父版本/摘要与导出完整性，保守记录所有输入 trial 的 informedBy。
-  Run 无项目快照、无宿主网络，唯一输入挂载为只读父包、进化集导出与启动脚本；新 Agent home 与输出仍走现有生命周期。策略、任务划分、准入/守护轨迹与 Orbit 状态不挂入。
-  收取须执行成功、清理完成、输入/配置未变、editor input+output 已知且在预算内，再检查路径/文本/变更预算和 E4；只产出候选，外层继续 smoke/plan/gate。token 上限为事后检查，超额计入并停止；Docker bridge 保留模型联网，不是出站白名单，可信镜像/父包/可达服务不得携带留出证据。[使用指南](guides/isolated-evolver.md)。
-- **跨环境实验工具（V4）**：仓库脚本冻结双臂链、E1 划分、共同编辑器/评测条件与全局/单链/终测预算；运行仍经 V3 与既有 bench / E3，脚本不创建 daemon 进化状态。
-  采集器只读 HTTP API 导出真实 job/report/Run，保留失败与重试；离线复算不可变判定，只有 accept 推进父包，核对所有已开始编辑的 evolve-only 来源与时序。终测须在所有链关闭后开始，按原指标逐格计算完整种子配对差与任务级区间；相同端点复用结果不产生差值区间或新增样本，缺项与未知用量不补 0。
-  正式比较要求各链独立 Orbit home，避免共享家族的 alpha 支出互相影响；共享历史仅限明确标记的预演。当前限 Codex、非批处理固定任务集；第二 Agent 与正式效果验证另行开展。所有研究结果留在源码外，[方法说明](guides/evolution-study.md)。
-- **Benchmark 顺序研究**：`bench/curriculum.ts` 冻结共同初始配置、各 benchmark 的 E1 练习与准入条件、
-  同额阶段预算、不同排列、重复次数、编辑器条件与共同终测模板；不启动 Agent 或新增进化调度循环。
-  `bench_curricula` 与 `bench_curriculum_evidence` 是现有 Store 中的计划/证据文档，执行仍用 Run、Job、报告和 Gate。
-  每阶段检查 V3 编辑器输入与输出包、训练来源、父子血缘、冻结判定策略及成本，只由 accept 延续版本。
-  不完整记录可追加更正，保留原记录、已评审轮次和成本；不改冻结预算。
-  `CurriculumNext.budgetBlockers` 从当前有效证据推导 `{kind,stage,stageId,evidence,charged,limit,excess}`：
-  stage 绑定原顺序位置对应的冻结额度，final 按同 order/replicate 的所有有效终测记录共用预留额度；
-  superseded 成本已保留在修订中，不再重复累计。只返回已知记账超额，不写入新表或改变原计费/准入/complete。
-  未知用量、待完成作业、提前停止与评分无效仍分别说明；含历史 warm 证据的链不投影可信预算数值。
-  Web/CLI 显示超额数额和独立证据问题；同样重提不能解除超额。仅既有可修订记录可在真实用量纠正后追加记账修正，
-  完整有效记录仍冻结。新比较入口复用现有编辑器并保留草稿，原计划和证据保留。
-  共同终测基线必须覆盖每个冻结 task×seed 的有效评分；历史不完整基线保持原文档，读取时阻止继续并标为 incomplete。
-  Evidence.complete 表达轮次与成本完整性，终测评分覆盖单独推导；无效终测允许同端点、数据集与冻结条件下追加 supersedes
-  修订，保留历次报告、执行与成本。已有完整有效终测不能换报告，防止按分数挑选。修订终测不放开训练闭合后的时间限制。
-  options 同时返回每个报告完整有效的任务数和原报告的 `metric`，CLI JSON 与 Web 共用该字段，不从当前登记配置推断。
-  Web 报告选项和已选摘要显示指标；准入候选按 dataset metric → policy metric → `score` 匹配，保留同指标多候选的显式选择。
-  练习证据按冻结模板的任务文件/指标与当轮父版本筛选，终测按冻结基线的指标、任务文件、benchmark 与端点筛选。
-  已恢复的失配选择保留为不可选提示，不能静默替换或提交；完整执行条件仍由 daemon 核对。终测仅提供待录入数据集。
-  options 先在 Store 查询完成且含冻结任务元数据的 Job，再解析候选及读取报告；不截断历史合格记录，不省略证据校验。
-  自动查找准入基线只在本次同步创建请求内复用第一次读到的完整候选；显式指定所有引用时不扫描全库。
-  不跨请求缓存，也不提前滤掉无效匹配：先保留原有歧义计数，再检查唯一候选的证据、分区和时间。
-  原样配置按顺序跑多个 benchmark 不能冒充 RSI。终测保留原生指标、共同基线配对差、覆盖与缺项，不合成总分。
-  同一 daemon 的 gate 历史和 alpha 支出共享；页面明确这些是条件性的描述比较，未建立顺序因果效果。
-  CLI `orbit bench curriculum` 与 Web Evolution → Benchmark order 共用 API，支持冻结顺序、读取下一阶段和附加已有证据。
-  Web 最近证据列表另支持按完整 Run/Gate ID 查询并显式选用；检查基础 parent/模型/任务关联，完整策略、产物、来源与预算仍由 daemon 验证。
-  证据表单草稿按 plan/order/replicate/阶段/父版本端点/supersedes 隔离保存，仅保留输入和选择 ID。
-  切链与刷新可恢复当前有效表单；重新读取实际证据，缺失或不兼容引用不能当作已核验。
-  成功响应只清除与提交快照一致的草稿；迟到响应不关闭或清除新的编辑，存储不可用不阻碍当前页操作。
-  [使用指南](guides/benchmark-order.md)。
-- **迁移证据矩阵（V5）**：`GET /bench/transfer` 从已有 E3 不可变记录生成只读投影，不新增实体、回填报告或发起评测。可同时按完整 `parentBundle` / `childBundle` SHA-256 筛选；CLI 为 `orbit bench transfer --parent-bundle … --child-bundle … [--json]`。
-  行按精确父/子 bundle，列按 benchmark 身份/版本、Agent/模型与 basis（除 bundle）、冻结执行条件/资源、指标、任务文件/任务集和 gate/guard/final 用途区分；不兼容的父子证据单独列出且无差值。A/A、相同包和无法确定精确包摘要的记录列为排除项。
-  只使用每条记录显式选择的报告及保存的配对统计；不自动挑选当前、最新或最优报告，同一格多条判定逐条保留。差值统一显示原指标的 child−parent，95% 正态区间仅用于描述，判定仍采用保存的单侧 t 检验；条件/来源前提不通过时无估计，覆盖不足可显示描述性差值但标证据不足。
-  Web `/configurations/transfer` 提供筛选、格子证据和原判定入口，配置页/判定页互相导航；显示局部检查和整条准入决定的区别，不生成行列总分。未被保存判定选择的评测不自动进入矩阵，正式 V4 研究及跨 Agent 效果仍需另行验证。[使用指南](guides/transfer-matrix.md)。
-- **进化判定 Web 复盘（E5）**：Configurations 的版本来源链展示最近判定；`/configurations/gates` 列出最近最多 100 条记录，可按子版本精确筛选；`/configurations/gates/:id` 展示不可变记录详情。
-  接受、拒绝、证据不足与 A/A 校准有明确区分，不合成当前最优版本。详情显示性能/守护/成本、前提缺项、单侧区间、轮次和 alpha、冻结策略及报告修订、泄漏剔除清单。
-  退步任务按所选报告内的 sample 配对，读取报告保存的 solve Run ID 并排展示 ATIF，父子步骤独立导航；不替换为 Trial 的最新重试。源 Run 删除时保留冻结分数并说明轨迹不可用。
-- **进化门开发校准（E6）**：显式 `--calibration-aa` 对相同配置修订、不同 job/trial/solve-attempt 的独立运行执行相同统计；只允许准入集、使用首轮 alpha，记录用途为 calibration-aa，无晋级等级、不产生新的子版本轮次。
-  `examples/gate-calibration` 提供有界算术开发任务，真实 CLI 求解、离线容器独立评分；正常/破坏性 bundle 的证据和用量不伪造。`scripts/gate-calibration.ts` 复算不可变记录，并对任务级配对差做中心化 bootstrap；无波动时明确标记退化分布。
-  过期 CLI 条件、泄漏闭包由受控 API 测试验证；小任务校准不证明实际 benchmark 的功效或自适应重复使用的误差控制。[使用指南](guides/bench-gate.md)。
+  详细使用见 [任务集指南](guides/task-sets.md)。
+- **退役与兼容边界**：外层 RSI 职责见 §1。SQLite 既有迁移和遗留表先保留；旧 JSON 字段被解析器忽略不等于无损兼容。
+  新 Run／预检拒绝 `warm`；记录单独保留历史 `spec.warm` 与 `warm` 元数据，更新时不丢失。
+  历史 Scenario 登记与 Job 快照可读，新登记／执行／重评分拒绝该 adapter。启动时通过现有取消／恢复／清理
+  结束遗留活跃工作，确认清理后释放租约。新增 migration 版本边界触发既有一致备份，旧证据表保留。
+  三分区生成、任务文件、摘要和提交时一致性校验均保留；`gate` 分区不依赖 Gate 晋级流程。见 [退役指南](guides/workflow-retirement.md)。
 - **重新评分**（`POST /bench/jobs/:id/rescore`，`orbit bench rescore <job> [-t task] [-m method] [--trial id]`，
   Web job 页与 trial 页的 Rescore）：不重跑 Agent。只对已结束 job 中已完成、solve 输出仍在本机且需要 verify 的
   trial；当前 `{verifyRunId, outcome, endedAt}` 移入 `Trial.history`，trial 回到 `solving`（solve Run 不变），
@@ -1949,16 +1837,14 @@ Web 产品库和本地登记页显示目录加载状态、最后接收时间与�
 
 **不做**：跨类别总榜或单一健康分；从 Markdown 复制一份 Web 目录（目录共用 §9.18 的源码数据）；从缺失证据推测成功或补 0；把 Rescore 表述为重跑 Agent。
 
-### 9.16 Web 信息架构：评测配置与结果比较（2026-11-10）
+### 9.16 Web 信息架构：评测与运行复盘（2026-12-06 精简）
 
-Web 围绕 **Agents**（运行器与已知策略入口）、**Benchmarks**（评测什么）和 **Evaluation configurations**（评测配置）组织；
-Evaluations 与 Runs 保存执行记录。评测配置页面从历史评测聚合运行器、模型、思考强度、可选提示词 / skills 包，以及 Policy / external 配置，
-按配置名称归组、按内容摘要区分版本。它没有独立登记的 Method 实体，模型或推理预算的变化也不代表方法进化。
-Method 的定义与生命周期留待后续设计。[原信息架构调研](research/web-ui/information-architecture.md) 和
-[原实现验收](tasks/20261106-web-ia.md) 保留历史名称；当前实现仍复用 registry、Job、Trial、Run 与报告。
+Web 围绕 **Benchmarks**（评测什么）、**Agents**（运行器与凭据）、**Evaluations**（评测作业与对比）和 **Runs / Resources**（容器运行与资源调度）组织。
+六项退役工作流的专属页面退出。Configurations、配置历史／血缘和版本展示保留，移除专属 Gate／迁移／课程入口。
+旧 Warm 候选或 Scenario 评测草稿链接显示退役提示；已保存的提交仍可按请求 ID 查询。
 
 **Run 配置复用**：详情页 Reuse setup 导出完整保存的 RunSpec，通过现有 `orbit submit` 路径检查或新建 Run；
-不再把部分字段翻译成 CLI flags。包含 Docker / process / warm、服务资源与 hooks，逻辑 folder 保留为提交参数；
+不再把部分字段翻译成 CLI flags。包含 Docker / process、服务资源与 hooks，逻辑 folder 保留为提交参数；
 不导出 Run ID、执行状态或提交回执。弹窗固定打开时的配置，默认只检查，提供完整 JSON 下载、可选文本及有界预览；
 复制本身不提交。路径指向目标 daemon 当前文件，不还原历史容器或代码。Benchmark Run 提供既有评测配置复制入口，
 直接提交 Run 不建立新的 Job / Trial 评测结果。
@@ -1967,22 +1853,22 @@ Method 的定义与生命周期留待后续设计。[原信息架构调研](rese
 
 | 组 | 项（快捷键） | 内容 |
 | --- | --- | --- |
-| — | Overview（`g o`） | 覆盖、Agent、当前执行与配置比较 |
-| Evaluate | Benchmarks（`g b`） | Catalog 一级页 |
+| — | Overview（`g o`） | 覆盖、Agent、进行中执行与待复盘作业 |
+| Evaluate | Benchmarks（`g b`） | Catalog 与本地登记 |
 | | Agents（`g a`） | Agent 定义、能力、凭据与证据 |
-| | Configurations（`g m`） | 评测配置版本与结果 |
+| | Configurations（`g m`） | 配置来源、版本、历史与可比结果 |
 | | Evaluations（`g e`） | 作业列表、作业、trial、作业对比 |
 | Operate | Runs（`g r`）、Resources（`g s`） | 运行与资源；Runs 对比保留原入口 |
 | 底部 | Settings（`g p`）、快捷键、主题、连接状态 | Settings 保留凭据配置并链接 Agents |
 
-`/` 是 Overview，Runs 列表在 `/runs`；`/bench` 与 `/compare` 保留；旧 Catalog 地址 `/bench?tab=catalog` 转到 `/benchmarks`。
-评测配置入口为 `/configurations`，页面标题为 “Evaluation configurations”；旧 `/methods` 地址保留兼容。界面文字为英文。
+`/` 是 Overview，Runs 列表在 `/runs`；`/bench` 与 `/compare` 保留；旧 Catalog 地址 `/bench?tab=catalog` 转到 `/benchmarks`，旧 `/methods` 地址转到 `/configurations`，保留查询与锚点。界面文字为英文。
 
-**Overview**：顶部展示产品库 benchmark 家族数（按产品 ID 去重）、已登记 Agent 数和评测配置版本数；
+**Overview**：顶部展示产品库 benchmark 家族数（按产品 ID 去重）、已登记 Agent 数与配置版本概况；
+配置比较区域展示最近可比版本变化，并链接 Configurations；
 “On this node”另列本地登记数、最近一次校准通过的登记数、具有真实 Agent / Policy 运行记录的登记数，不能把产品目录当作本机可运行证据。
 六维发现入口（§9.17）按子字段展示代表取值及命中的产品家族数；同一 profile 判断取值，按产品 ID 去重，取值间允许重叠。
 点击取值进入 `/benchmarks?dimension=<group>&<field>=<value>`，展开对应维度并筛选；未知与明确空集合仍区分为
-“Not annotated”与“None”。保留运行中的作业、排队原因、待复盘失败和同一评测条件下配置版本的配对比较。
+“Not annotated”与“None”。保留运行中的作业、排队原因和待复盘失败。
 即使本地没有登记，仍可浏览已适配产品；本地首次使用步骤为登记 benchmark → 配置凭据 → 校准 → 选兼容组合运行。
 读取失败显示错误与重试，避免永久加载。
 
@@ -2022,7 +1908,7 @@ Method 的定义与生命周期留待后续设计。[原信息架构调研](rese
 - Agent × Benchmark 矩阵复用提交时的 `methods` / `requires` / MCP 检查，并检查凭据类型是否为 Agent 接受。
   历史实跑证据与当前准入分别保留，历史 valid 不掩盖当前 blocked / needs-auth。无 listing 显示 unknown。
   矩阵是登记级准入，不代替逐任务的镜像、设备、资源和 adapter 运行前检查。
-- API：保留 `GET /agents`；新增 `GET /agents/catalog`（能力、profile、证据、使用情况）与 `GET /bench/compatibility`。
+- API：保留 `GET /agents`、`GET /agents/catalog`（能力、profile、证据、使用情况）与 `GET /bench/compatibility`。
   本机探测版本不是历史 trial 的实跑版本；尚未记录的历史节点/版本不补造。
 - `GET /bench/compatibility?benchmark=<name>` 对当前登记即时调用 adapter tasks，返回同一 `BenchCompatibility`
   的单行 cells 与可选 `checked: { benchmark, at }` 来源标记；不取十分钟 catalog cache，也不带历史 trial 证据。
@@ -2030,7 +1916,7 @@ Method 的定义与生命周期留待后续设计。[原信息架构调研](rese
 - New Evaluation 选择环境后刷新任务并查询 targeted endpoint；Agent 与凭据在页面初载时加载。
   手动 Refresh configuration checks 同时刷新任务、targeted 结果、Agent 与凭据。
   仅使用 `checked.benchmark` 与当前环境一致的结果，旧 daemon 未提供标记时显示 unknown；切换/刷新保留配置草稿，
-  迟到结果不能串到另一环境。Configurations 与 Review 均展示反馈，已知 blocked 原因和所选 profile 的
+  迟到结果不能串到另一环境。已知 blocked 原因和所选 profile 的
   harness/kind 不匹配会禁 Continue/提交；unknown、加载失败本身不阻断也不显示 ready，最终提交仍由 daemon 验证。
   empty/oracle 等 controls、external 不套 CLI Agent cell。原生 Policy 评测在 Web 上传或复制冻结样本计划，使用 Policy 登记和摘要确认流程。
   文件区显示当前文件/样本/任务/摘要并支持移除；清空、替换、环境切换和卸载使旧异步读取失效，读取失败可重选同一文件。缺少计划时不能继续。
@@ -2038,7 +1924,7 @@ Method 的定义与生命周期留待后续设计。[原信息架构调研](rese
   entrypoint，尚无原生 Policy 目录。后续可增加 VLA Policies 视图，列模型版本、可用配置与按 suite/recipe 验证的关系；
   不能把历史 external 列表冒充已适配模型目录，也不能把 VLA 模型加入 benchmark 的六维词表。
 
-**Evaluation configurations：评测配置与比较**：
+**配置身份、来源和历史（`MethodRevision`）**：
 
 - 作业提交时保存每个配置的 `revision` 与 `basis`：Agent、解析后的模型、effort、凭据类型、提交节点可见的 CLI 版本、
   可选配置包文件内容 digest、Policy 快照摘要，或 external entrypoint / 配置。凭据值不进入摘要；Catalog 也按 revision 区分配置包，
@@ -2060,12 +1946,14 @@ Method 的定义与生命周期留待后续设计。[原信息架构调研](rese
   配置读取有成功时间与独立重试；同指标刷新失败保留旧结果，指标改变立即隐藏旧数据并取消旧请求。
   URL 中明确选中的配置、benchmark、条件、任务集或指标失效时显示缺项，用户操作后才改选；
   搜索仅筛选配置列表，隐藏已选项时保留趋势并提示清除搜索。长名称、筛选与版本表支持窄屏和键盘滚动。
-- 迁移矩阵 `/configurations/transfer` 是已有判定的只读视图（§7 V5）；按改动 × benchmark/Agent 展示，细分模型、版本、资源、任务集和用途；缺项留空、不合计，多次评估逐条查阅，筛选和所选格子保存在 URL。
 - 重试归并也要求配置 revision 一致，不能把变更过的配置包或 CLI 的结果归入旧版本。
   用户或 Agent 可根据失败证据修复环境后重试，或调整评测配置并比较可比结果；页面不将这些变化称为方法进化。
 
+- `expectedRevisions` 在解析实际配置摘要后逐项比较，不匹配在创建 Job／Trial 前拒绝，不写入执行 spec。
+  CLI `--expect-revision` 对单个方法应用同一校验，幂等请求摘要包含该条件。
+
 **不做**：跨 benchmark 总分或总榜；单一 Ready 徽章合并安装、凭据、能力、校准与有效性；按 hub 声称的套件数宣传接入量；
-独立 Method 系统；Web 内的科研编排。对配置版本给出准入判定与证据（§7），不把更换模型或预算自动称为方法进化。
+内置进化门、迁移矩阵或 Web 内科研编排；配置历史／血缘只记录来源与结果。
 
 ### 9.17 Benchmark 六维分类 v1（2026-11-09）
 
@@ -2328,50 +2216,6 @@ Web 导入完整定义时展示实际跳过的资源/命令步骤，省略无效
 定义路径只有一个可编辑入口，旧记录的 `registrationFile` 优先于 `values.registration`，与 worker 保持一致，避免隐藏输入覆盖用户修改。
 用法与仍需人工完成的原生前提见 [资源准备指南](guides/benchmark-resources.md)。
 
-### 9.19a 自建练习场景
-
-`contracts/scenarios.ts` 定义声明式场景：任务指令、输入文件、期望 text/JSON 产物、来源和版本。
-`bench/scenario-template.ts` 提供可按 seed 复现的过滤、更新去重和聚合任务；Agent 也能提交自行编写的声明。
-`scenario` 是内置可信 adapter，沿用统一 adapter 协议与独立 solve/verify；生成内容不作为宿主可执行 adapter。
-adapter 通过 `capabilities.identity/taxonomy` 声明冻结版本与分类，不能放在协议顶层。场景 ID 为
-`scenario-` 加冻结内容摘要的前 55 个十六进制字符，完整摘要作为 `identity.version`；相同内容的登记别名归为一个场景，
-名称大小写、长度与源目录不改变该身份，定义或可信 runtime 变化则产生新身份。已有 Job 与 split 证据不回写；
-旧任务划分若缺少版本/分类元数据，仍由原有冻结检查拒绝与新元数据混用，需重新划分并生成用于新比较的基线证据。
-CLI `bench scenario preview/create/inspect/draft/calibrate/status` 与 Web Evolution → Scenarios 共用 HTTP API。
-认证后的 `GET /bench/scenarios/:name/draft` 校验登记的冻结内容、镜像及可信 runtime 后返回完整定义，
-包含私有参考，使用 `Cache-Control: no-store`。Web 新版本复制它并记 `provenance.parentDigest`，
-仍需预览、使用新名称和新目录创建及登记，不覆盖原版本。
-预览不写文件；创建在新目录写出冻结包，将已存在本地镜像解析为不可变 image ID，随后显式 create-only 登记。
-认证后的 `POST /bench/scenarios/inspect` 接受 `{directory}`，只读检查一个已有目录并返回
-`{scenario: ScenarioCreated, preview: ScenarioPreview}`，禁缓存；其内容是实际文件包，不是原创建请求的成功回执。
-检查定义的内置 adapter、实际路径、配置及冻结摘要，并复用场景 schema、固定 image ID 和可信 runtime 校验。
-固定文件通过有界 descriptor 读取；检查入口拒绝目录/祖先符号链接、Orbit home/data 内目录及链接文件，
-不读取 README 作为依据、不调用 Docker 或 adapter、不写文件、不登记或创建作业。已有包不能被 Create 覆盖。
-Web 先展示实际包的名称、目录、版本和任务概况，明确采用后才进入原有登记/校准流程；新草稿和切页不接受迟到结果。
-摘要覆盖任务、参考、运行镜像和可信评分器版本；变化须创建新版本，排队执行使用受控 staging 输入。
-源包包含私有期望输出，仅公开输入挂入 Agent solve，verify 离线独立检查产物；只接受声明路径下的普通文件。
-
-校准复用现有 Bench/Run 路线，运行 empty、wrong 和 oracle 三类对照、两次重复与 rescore；评分、重复和清理
-都确认后才显示 sampled calibration passed。每格必须有已完成的独立重评与原始评分，两次均为有效预期值，
-原始与重评 verifier 不得共用 Run；跳过、拒绝或缺失重评都不能通过。读取既有 Run 的当前 cleanup/lease 确认清理，
-历史评分快照不因清理重试而改写；普通 benchmark 的可选重评语义不变。参考输出重放证明评分接线，不能独立证明任务可解或能力提高。
-`GET /bench/scenarios/:name/calibration` 按当前已验证场景摘要查询既有 job 表的最新校准，先过滤版本和对照标记再取最新；返回摘要与 nullable 结果，使用 no-store。
-无匹配显示未校准，新运行中/失败记录不能回退成旧的通过记录；Web 恢复旧会话时先核验此结果，不另建校准状态库。
-校准请求支持 `expectedDigest` 与 `requestId`，有请求 ID 必须给预期版本。版本不符在创建 Job/Run 前拒绝。
-场景专用请求以操作种类、benchmark 名、规范 sample 与预期摘要绑定身份，复用 BenchService 的同一提交协调、
-事务与 `BenchJob.submission`。先恢复已接受请求，再解析当前登记；普通评测请求与场景校准的同 ID 输入互不混用。
-状态响应的 `digest` 取自 Job 冻结登记快照；旧记录缺少合法摘要时为 null，Web 不将其显示为当前版本通过。
-Web 在 URL 保存校准请求 ID，冻结实际版本/sample；刷新只查询、重试复用原请求。已知 Job 消失不自动重提，
-迟到响应不切换其他场景；新的再次校准需显式发起新请求。CLI `calibrate --expected-digest --request-id` 使用同一契约。
-场景页的评测入口携带 `benchmark` 与 `scenarioDigest`；Web 将名称/摘要作为不可信但必须满足的用户选择，
-核对当前 registration 的 name/内置 scenario adapter/config.digest、可信任务能力中的 scenarioDigest，缺失或变化时阻止继续。
-普通场景评测也传既有 `expectedBenchmarkDigest`（注册及有效资源配置的 review digest，不是场景内容摘要），
-覆盖读取页面后登记变化的准入检查。候选与任务草稿作用域包含场景版本，复制上下文冲突需显式选择；
-退出场景约束必须使用普通设置入口。已有请求恢复仍优先使用原 payload/guards，不根据新 URL 或登记重新构造。
-新场景用于练习，改进须在独立冻结任务上衡量。Web 保留草稿，输入改变撤销旧预览，登记和校准显示当前版本及证据。
-登记请求在切页后完成会刷新当前登记列表，不覆盖新的草稿；按名称、目录与摘要核对登记身份，冲突不当作成功。
-[自建场景指南](guides/generated-scenarios.md)。
-
 ### 9.20 Additional native question and utility adapters (2026-11-16)
 
 HealthBench and LongMemEval use the existing solve/verify/score protocol with original
@@ -2409,16 +2253,17 @@ acquisition and configuration are not implemented for these entries. Imported de
 retain their adapter, runtime, data-integrity, judge and toolchain settings and pass through
 the same daemon validation before registration.
 
-## 10. 路线
+## 10. 收敛路线
 
-| 阶段 | 目标 | 验收 |
+| 顺序 | 工作 | 验收 |
 | --- | --- | --- |
-| R0 | 清理旧实现、TS 骨架、规则与设计 | `pnpm verify` 通过；`orbit resources` 在本机读出真实 GPU/CPU/内存 |
-| R1 | 单机日常科研闭环 | Codex 估算资源并提交 3-seed GPU sweep，排队、`orbit wait`、失败留证据；Web 看到 diff、曲线、日志、会话；Codex 与 Claude Code 都走通 |
-| R2 | 认证模块与通知 | login / API key / relay 三类 profile 可用于容器内 Codex、Claude Code；完成/失败通知 |
-| R3 | 刷榜 | ASI 原生包装、TB-Science Harbor 格式在同一 Run/租约上运行；配置对比页面；新 bench 接入指南 |
-| R4 | 多节点 | 一个 Agent 调度两台机器 8 张 GPU；已实现，仅同机双 daemon 仿真验证（§8） |
-| R5 | 任意 Agent + 跨场景评测规范 | Agent 注册表已实现（§6）；P2–P8 见 §9.13 |
+| 1 | 明确定位、功能去留、README 与入口 | [盘点](refactor-scope.md)覆盖历史和现有模块；用户文档区分现有能力与目标 |
+| 2 | 退役兼容与配置身份保护 | 旧库读写不无意丢字段，活跃任务能清理，退役请求明确拒绝，预期配置校验保留 |
+| 3 | 清除六项指定工作流 | 仅移除 §1 六项及其专属 API/CLI/Web/打包入口；恢复连带误删，其他能力保留 |
+| 4 | 验证和发布 | `pnpm verify`、旧库升级回归、包冒烟，以及受影响执行路径的真实集成检查 |
+| 5 | 按实际需求改进 | 先完成现有 Agent／benchmark 和两台真机的验证；外部 SDK、资源策略由调用方与测量证据驱动 |
+
+历史 R0–R5 的引入时间见盘点，原开发事实保留在 `docs/tasks/`；它们不再构成继续扩张产品的路线。
 
 ## 11. 来自 v0（Python 版）的教训
 

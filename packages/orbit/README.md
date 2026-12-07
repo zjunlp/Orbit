@@ -2,14 +2,15 @@
   <img src="https://raw.githubusercontent.com/zjunlp/Orbit/main/assets/orbit-logo.png" alt="Orbit" width="480">
 </p>
 
-# Orbit: Learn and Evolve in Any Environment.
+# Orbit
 
-Orbit is an open-source lab for self-improving agents: run experiments, keep evidence and independently
-evaluate changes to prompts, skills, memory or runtime configuration. Today, Orbit runs experiments in
-Docker with GPU / CPU / memory leases, keeps code snapshots, logs, metrics, outputs and agent sessions
-for review in the bundled local Web UI, and evaluates agents on benchmarks with paired comparison.
-Orbit records unified ATIF trajectories and can use frozen benchmark evidence to decide
-whether a candidate configuration meets its acceptance criteria.
+Orbit provides unified execution, resource scheduling and traceable results for agent experiments
+and evaluations, with support for external RSI frameworks.
+
+Submit experiments or benchmark trials through the CLI and HTTP API. Orbit schedules resources,
+executes the work, and records code snapshots, logs, metrics, artifacts and ATIF trajectories for
+local Web review. External frameworks own candidates, improvement loops and selection decisions.
+The implemented HarnessGrad integration delegates individual native tasks to Orbit.
 
 Requires Linux, Node.js 24.18+ (24.x), Git and Docker usable without sudo. GPU runs also need NVIDIA
 drivers and the NVIDIA Container Toolkit or CDI. No source checkout is needed; pnpm is only required for dsh plugin installation.
@@ -34,7 +35,7 @@ npx -y @zjunlp/orbit plugin install dsh --profile headless
 npx -y @zjunlp/orbit plugin install pi
 ```
 
-Restart the agent to load `orbit`, `orbit-bench` and `orbit-evolve`. The skills use `npx` when no global `orbit`
+Restart the agent to load `orbit` and `orbit-bench`. The skills use `npx` when no global `orbit`
 command is available. dsh needs pnpm and a profile with its skills service; pi means pi coding
 agent. [Plugin guide](https://github.com/zjunlp/Orbit/blob/main/plugin/README.md) covers versions,
 updates and removal.

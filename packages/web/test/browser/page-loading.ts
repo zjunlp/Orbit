@@ -20,7 +20,7 @@ const browser = await chromium.launch({
 const assets = fileURLToPath(new URL("../../dist/assets", import.meta.url));
 const files = await readdir(assets);
 assert(
-  files.some((name) => /^Evolution-.*\.js$/.test(name)),
+  files.some((name) => /^Configurations-.*\.js$/.test(name)),
   "Build the split Web application first",
 );
 const errors: string[] = [];
@@ -39,7 +39,7 @@ const watch = (page: Page) => {
 const login = async (page: Page) => {
   const code = await client.loginCode();
   await page.goto(`${daemon.url}/login?code=${encodeURIComponent(code.code)}&next=%2F`);
-  await page.getByRole("heading", { name: "Explore. Evaluate. Improve.", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Execute. Evaluate. Review.", exact: true }).waitFor();
   await page.getByText("Loading overview…", { exact: true }).waitFor({ state: "hidden" });
 };
 const rail = (page: Page, path: string) => page.locator(`.rail a[href="${path}"]`);
@@ -79,7 +79,9 @@ try {
   initialAssets.push(...scripts);
   for (const name of initialAssets) initialBytes += (await stat(join(assets, name))).size;
   assert(
-    !initialAssets.some((name) => /^(Evolution|Trial|RunDetail|Trajectory|NewJob)-/.test(name)),
+    !initialAssets.some((name) =>
+      /^(Configurations|Trial|RunDetail|Trajectory|NewJob)-/.test(name),
+    ),
     "Unopened workflow pages must not load with Overview",
   );
   await page.screenshot({ path: join(output, "overview-desktop.png") });
@@ -90,12 +92,6 @@ try {
     "/benchmarks?mode=local",
     "/agents",
     "/configurations",
-    "/evolution",
-    "/evolution?tab=scenarios",
-    "/evolution?tab=order",
-    "/configurations/gates",
-    "/configurations/gates/missing",
-    "/configurations/transfer",
     "/bench",
     "/bench/new",
     "/bench/compare",
@@ -115,6 +111,12 @@ try {
       `Page overflow: ${path}`,
     );
     await page.setViewportSize({ width: 1280, height: 900 });
+  }
+  for (const query of ["candidateRun=legacy", "scenarioDigest=legacy&benchmark=legacy"]) {
+    await routeReady(page, `/bench/new?${query}`);
+    await page
+      .getByRole("heading", { name: "This evaluation draft uses a retired workflow", exact: true })
+      .waitFor();
   }
   await rail(page, "/benchmarks").click();
   await page.getByRole("heading", { name: "Benchmarks", exact: true }).waitFor();
@@ -148,13 +150,13 @@ try {
   await login(slow);
   const entered = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();
-  await slow.route("**/assets/Evolution-*.js", async (route) => {
+  await slow.route("**/assets/Configurations-*.js", async (route) => {
     entered.resolve();
     await gate.promise;
     await route.continue();
   });
   try {
-    await rail(slow, "/evolution").click();
+    await rail(slow, "/configurations").click();
     await entered.promise;
     await slow.getByRole("status").filter({ hasText: "Loading page" }).waitFor();
     assert(await rail(slow, "/settings").isVisible());
@@ -162,24 +164,15 @@ try {
     await rail(slow, "/settings").click();
     await slow.getByRole("heading", { name: "Settings", exact: true }).waitFor();
     const arrived = slow.waitForResponse((response) =>
-      /\/assets\/Evolution-.*\.js$/.test(response.url()),
+      /\/assets\/Configurations-.*\.js$/.test(response.url()),
     );
     gate.resolve();
     await (await arrived).finished();
     assert(await slow.getByRole("heading", { name: "Settings", exact: true }).isVisible());
     assert.equal(new URL(slow.url()).pathname, "/settings");
-    await rail(slow, "/evolution").click();
-    await slow.getByRole("navigation", { name: "Evolution workflows", exact: true }).waitFor();
-    await slow.getByRole("button", { name: "New environment", exact: true }).click();
-    const field = slow.locator(".warm-form .preparation-field").first();
-    assert.deepEqual(
-      await field.evaluate((element) => {
-        const style = getComputedStyle(element);
-        return [style.display, style.flexDirection];
-      }),
-      ["flex", "column"],
-    );
-    await slow.screenshot({ path: join(output, "environment-form-mobile.png") });
+    await rail(slow, "/configurations").click();
+    await slow.getByRole("button", { name: "Refresh configurations", exact: true }).waitFor();
+    await slow.screenshot({ path: join(output, "configurations-mobile.png") });
     checks.push(
       "slow asset keeps navigation available; late load does not replace the selected page; later revisit succeeds",
     );
@@ -261,7 +254,7 @@ try {
   await direct.screenshot({ path: join(output, "agents-direct-mobile.png") });
   await directContext.close();
   checks.push(
-    "real Agent catalog search, refresh and direct reload retain expanded details and fit desktop/320px; warm form shared styles retained",
+    "real Agent catalog search, refresh and direct reload retain expanded details and fit desktop/320px; shared form styles retained",
   );
   console.log(`passed: ${checks.at(-1)}`);
   assert.deepEqual(errors, []);

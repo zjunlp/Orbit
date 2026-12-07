@@ -6,7 +6,6 @@ import { nowIso } from "../lib/ids.ts";
 import { dirBytes } from "../records/index.ts";
 import type { RunContext } from "./context.ts";
 import { containerName, usesRunNetworks } from "./execution.ts";
-import { refreshWarmRun } from "./warm.ts";
 
 type Context = Pick<
   RunContext,
@@ -74,7 +73,6 @@ export async function finalize(
   fresh.endedAt = endedAt;
   // The final usage sample belongs to the execution snapshot; other fields may have changed.
   fresh.usage = run.usage ?? fresh.usage;
-  refreshWarmRun(ctx, fresh, true);
   ctx.save(fresh, state, fresh.reason ?? (exitCode !== null ? `exit code ${exitCode}` : state));
   await ctx.cleanup(fresh);
   void ctx.tick();

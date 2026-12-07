@@ -4,7 +4,6 @@ import { spawnSync } from "node:child_process";
 import {
   accessSync,
   constants,
-  cpSync,
   existsSync,
   globSync,
   mkdtempSync,
@@ -114,6 +113,10 @@ try {
     assert.ok(notices.includes(name), `missing attribution for ${name}`);
     assert.ok(notices.includes(license), `missing full license text for ${name}`);
   }
+  assert.deepEqual(readdirSync(join(pkg, "dist/plugin/skills")).sort(), ["orbit", "orbit-bench"]);
+  const benchHelp = run(cli, ["bench", "--help"]);
+  for (const retired of ["gate", "curriculum", "scenario", "transfer"])
+    assert.ok(!new RegExp(`^  ${retired}\\b`, "m").test(benchHelp), `retired command: ${retired}`);
   const installed = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8"));
   assert.deepEqual(installed.pi.skills, ["./dist/plugin/skills"]);
   assert.ok(existsSync(join(pkg, installed.dsh.bundle.patch)));
@@ -137,55 +140,7 @@ try {
         );
     }
   }
-  for (const name of ["orbit", "orbit-bench", "orbit-evolve"]) checkSkillTree(name);
-  const evolve = join(pkg, "dist/plugin/skills/orbit-evolve");
-  const baselineRequest = join(temp, "baseline.json");
-  writeFileSync(
-    baselineRequest,
-    JSON.stringify({
-      variant: "bounded-notes",
-      base: join(evolve, "assets/minimal-bundle"),
-      parent: join(evolve, "assets/minimal-bundle"),
-      out: join(temp, "notes-bundle"),
-      limits: { changedLines: 5, changedBytes: 4096, noteLines: 2 },
-      notes: ["Verify the result before reporting completion."],
-    }),
-  );
-  const baseline = JSON.parse(
-    run(process.execPath, [join(evolve, "scripts/build-baseline.mjs"), baselineRequest]),
-  );
-  assert.equal(baseline.totalNoteLines, 1);
-  assert.equal(
-    readFileSync(join(baseline.out, "AGENTS.md"), "utf8"),
-    readFileSync(join(evolve, "assets/minimal-bundle/AGENTS.md"), "utf8") +
-      "- Verify the result before reporting completion.\n",
-  );
-  run(process.execPath, [
-    "--input-type=module",
-    "-e",
-    `import assert from 'node:assert/strict';
-     const helper = await import(${JSON.stringify(join(evolve, "scripts/run-isolated.mjs"))});
-     assert.throws(() => helper.requestFrom({}), /invalid parent/);
-     const files = await import(${JSON.stringify(join(evolve, "scripts/isolated-files.mjs"))});
-     assert.throws(() => files.instructionEntries([{path:'../escape',body:'YQo='}]), /unsafe/);
-     const entries = files.instructionEntries([{path:'AGENTS.md',body:'VmVyaWZ5Lgo='}]);
-     files.writeSnapshot('isolated-package-candidate', entries);
-     assert.deepEqual(files.snapshot('isolated-package-candidate'), entries);`,
-  ]);
-  const copiedSkill = join(temp, "copied-evolve-skill");
-  cpSync(evolve, copiedSkill, { recursive: true });
-  run("npm", [
-    "exec",
-    "--package=@zjunlp/orbit",
-    "--offline",
-    "--",
-    "node",
-    "--input-type=module",
-    "-e",
-    `import assert from 'node:assert/strict';
-     const helper = await import(${JSON.stringify(join(copiedSkill, "scripts/run-isolated.mjs"))});
-     assert.throws(() => helper.requestFrom({}), /invalid parent/);`,
-  ]);
+  for (const name of ["orbit", "orbit-bench"]) checkSkillTree(name);
   for (const target of Object.values(installed.exports) as { types: string; import: string }[]) {
     assert.ok(existsSync(join(pkg, target.types)), `missing types: ${target.types}`);
     assert.ok(existsSync(join(pkg, target.import)), `missing runtime: ${target.import}`);

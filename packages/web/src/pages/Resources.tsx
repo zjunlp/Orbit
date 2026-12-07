@@ -73,9 +73,6 @@ export function Resources() {
         >
           {ledger.loading ? "Refreshing…" : "Refresh resources"}
         </button>
-        <Link className="btn sm" href="/evolution?tab=environments">
-          Warm environments
-        </Link>
         {(d.nodes.length > 0 || missingNode) && (
           <div className="resource-node-picker">
             <label htmlFor="resource-node-select">Node</label>
@@ -1270,11 +1267,6 @@ function GpuSchedulingGuide({ supported }: { supported: boolean }) {
           <code>{example.text}</code>
         </pre>
         <p className="muted">{example.note}</p>
-        <p>
-          For a reusable development container, open{" "}
-          <Link href="/evolution?tab=environments">Warm environments</Link> and choose{" "}
-          <strong>Share available GPU memory</strong> under Resources and networking.
-        </p>
       </div>
     </details>
   );

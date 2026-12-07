@@ -2,7 +2,6 @@
 // App.tsx maps each route name to its component; the type checker keeps that map complete.
 import {
   IconBot,
-  IconBranch,
   IconChip,
   IconCompare,
   IconDashboard,
@@ -68,7 +67,7 @@ export const PAGES = [
     icon: IconLayers,
     rail: "Evaluate",
     title: "Evaluation configurations",
-    terms: "evaluation configurations models reasoning effort versions evolution gates transfer",
+    terms: "evaluation configurations models reasoning effort versions history lineage",
     covers: /^\/configurations\//,
   },
   {
@@ -80,15 +79,6 @@ export const PAGES = [
     rail: "Evaluate",
     terms: "evaluations bench jobs trials",
     covers: /^\/bench\//,
-  },
-  {
-    name: "evolution",
-    path: "/evolution",
-    label: "Evolution",
-    key: "v",
-    icon: IconBranch,
-    rail: "Evaluate",
-    terms: "evolution RSI environments warm reuse scenarios curriculum benchmark order",
   },
   {
     name: "runs",
@@ -131,9 +121,6 @@ export const PAGES = [
 
 /** Pages below the top level; matched before the top-level pages, in this order. */
 const DETAIL_ROUTES = [
-  { name: "transfer", pattern: /^\/configurations\/transfer$/ },
-  { name: "gates", pattern: /^\/configurations\/gates$/ },
-  { name: "gate", pattern: /^\/configurations\/gates\/([^/]+)$/ },
   { name: "run", pattern: /^\/runs\/([^/]+)$/ },
   { name: "trial", pattern: /^\/bench\/([^/]+)\/trials\/([^/]+)$/ },
   { name: "benchCompare", pattern: /^\/bench\/compare$/ },

@@ -40,6 +40,7 @@ export const isBuiltin = (adapter: string) =>
 
 /** argv of a benchmark's adapter; built-ins run through this orbit binary (`self`). */
 export function adapterArgv(b: Benchmark, self: string[] | undefined): string[] {
+  if (b.adapter === "scenario") throw new AdapterError("Scenario workflow has been retired");
   if (!isBuiltin(b.adapter)) return [b.adapter];
   if (!self) throw new AdapterError("built-in adapters are not available in this daemon");
   return [...self, "__adapter", b.adapter];

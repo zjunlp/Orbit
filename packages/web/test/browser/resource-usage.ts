@@ -7,8 +7,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { usageRow, usageRows } from "../../../orbit/src/bench/resources.ts";
-import { Run, Trial } from "../../../orbit/src/contracts/index.ts";
-import { fixture } from "../../../orbit/test/fixtures/gate.ts";
+import { BenchJob, Run, Trial } from "../../../orbit/src/contracts/index.ts";
 import { conversationRun } from "../fixtures/conversation.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-resource-usage-browser-"));
@@ -17,7 +16,19 @@ const errors: string[] = [];
 const unexpected: string[] = [];
 let requests = 0;
 let fail = true;
-const source = fixture(2).target.a;
+const source = BenchJob.parse({
+  id: "usage-job",
+  spec: {
+    benchmark: "fixture-bench",
+    tasks: ["task-1"],
+    methods: [{ name: "agent", agent: "codex", auth: "p" }],
+    seeds: 1,
+    options: {},
+  },
+  state: "done",
+  createdAt: "2026-11-20T00:00:00Z",
+  endedAt: "2026-11-20T00:05:00Z",
+});
 const requested = { gpus: 2, cpus: 1, memGB: 2, gpuMemGB: 8, gpuReservationGB: 4 };
 const rows = Array.from({ length: 8 }, (_, i) => {
   const base = conversationRun(`usage-${i}`);
