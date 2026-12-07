@@ -4,323 +4,197 @@
 
 <h1 align="center">Orbit</h1>
 
-<p align="center">Unified execution, resource scheduling and traceable results for agent experiments and evaluations.</p>
-
 <p align="center">
   <a href="https://www.npmjs.com/package/@zjunlp/orbit"><img src="https://img.shields.io/npm/v/%40zjunlp%2Forbit" alt="npm version"></a>
   <a href="LICENSE"><img src="docs/assets/license-mit.svg" alt="License: MIT"></a>
   <a href="docs/status.md"><img src="docs/assets/status-development.svg" alt="Status: Early development"></a>
 </p>
 
-<p align="center"><a href="#quickstart">Quickstart</a> · <a href="#usage">Experiments</a> · <a href="#benchmarks">Evaluations</a> · <a href="#external-frameworks">External frameworks</a> · <a href="#documentation">Docs</a></p>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
 **Orbit provides unified execution, resource scheduling and traceable results for agent experiments
 and evaluations, with support for external RSI frameworks.**
 
-Submit work from an agent, a script or your terminal. Orbit schedules it against available resources,
-runs it, and keeps the code snapshot, execution records and results together for local review.
-External frameworks own their research or recursive self-improvement (RSI) loops, candidate edits
-and selection decisions.
-
-<a id="features"></a>
-
-## What Orbit provides
-
-| Capability | Included |
-| --- | --- |
-| Execution | Docker runs, code snapshots, images, data mounts, parameter sweeps, timeouts, cancellation and bounded failure checkpoints; native runner integration where required. |
-| Resource scheduling | GPU reservations or exclusive leases, CPU/RAM/device accounting, external-use detection, queues and worker placement. Leases are released after cleanup is confirmed. |
-| Evaluation | Agent definitions and benchmark adapters, task/configuration/seed selection, native verification, calibration and comparison. Execution outcome, evaluation validity and cleanup are separate. |
-| Traceable results | Logs, metrics, artifacts, configuration fingerprints, versioned reports and ATIF trajectories, accessible through CLI, HTTP and the local Web UI. |
-
-Orbit is designed for a single user running work on their own machines. Benchmark-specific execution
-and scoring stay in adapters. The daemon owns the shared Run lifecycle and resource ledger.
+You choose the work; Orbit schedules it and keeps code snapshots, logs, metrics and artifacts.
+Review results through the CLI, HTTP API or local Web UI. External frameworks own their
+candidate edits and RSI loops.
 
 <a id="quickstart"></a>
-<a id="requirements"></a>
 <a id="installation"></a>
 
-## Quickstart
+## Install
 
-Requires **Linux, Git, Docker usable without sudo, and Node.js 24.18+ (24.x)** for npm installation.
-GPU runs also require NVIDIA drivers and the NVIDIA Container Toolkit or CDI. CPU runs need no GPU.
+Requires **Linux, Git and Docker usable without sudo**. Choose an installer:
+
+| Installer | Command | Runtime requirement |
+| --- | --- | --- |
+| npm | `npm install -g @zjunlp/orbit` | Node.js 24.18+ (24.x) |
+| pip | `python -m pip install zjunlp-orbit` | Python 3.10+ |
+| uv | `uv tool install zjunlp-orbit` | uv and Python 3.10+ |
+
+The first PyPI release is pending; the pip/uv commands above become available after publication.
+For now, [build and install a local wheel](packages/python/README.md#build-from-this-repository).
+Python installs supply the Node runtime. Use a virtual environment for pip.
 
 ```bash
-npm install -g @zjunlp/orbit
 orbit doctor
 ```
 
-The package includes the CLI, daemon, Web UI and agent skills. To try the CLI without a global
-installation, use `npx -y @zjunlp/orbit doctor`. A Python distribution can package the same CLI with
-its Node runtime; see [pip/uv installation and local wheels](packages/python/README.md).
+The package includes the CLI, daemon, Web UI and agent skills. The daemon starts automatically.
+GPU tasks also need NVIDIA drivers and the NVIDIA Container Toolkit or CDI.
 
-<a id="first-use"></a>
+<a id="usage"></a>
 
-From a Git repository, run a small CPU experiment:
+## Run tasks with Orbit
+
+Run a CPU task from your project's Git repository:
 
 ```bash
 cd ~/my-project
 orbit resources
 orbit run --image python:3.12-slim --cpus 1 --mem 1 -n hello -w -- python -c 'print("hello from orbit")'
 orbit ps -a
+orbit logs RUN_ID --follow
 orbit web --open
 ```
 
-Orbit options precede `--`; your command follows it. By default, Orbit snapshots the repository,
-including uncommitted, non-ignored files, and runs the command in `/workspace`.
-The local daemon starts automatically when needed.
+Replace `RUN_ID` with the submitted ID. Orbit options precede `--`; the task command follows it.
+The code snapshot runs in `/workspace` by default. Write artifacts to `$ORBIT_OUTPUT` and JSONL
+metrics to `$ORBIT_METRICS`. Use `orbit artifacts RUN_ID` to list outputs and `orbit cancel RUN_ID` to cancel.
 
-<a id="usage"></a>
-
-## Run experiments
-
-Run a command or expand a parameter grid into Runs:
+For GPU tasks or parameter sweeps, replace `my-project:tag` with an image containing your dependencies:
 
 ```bash
-orbit run --image pytorch/pytorch:latest --gpus 1 --mem 32 -n baseline -- python train.py
-orbit sweep --image pytorch/pytorch:latest --gpus 1 --mem 32 -g sweep \
-  -p lr=1e-4,3e-4 -p seed=1,2,3 -- python train.py --lr {lr} --seed {seed}
+orbit run --image my-project:tag --gpus 1 --mem 32 -- python train.py
+orbit sweep --image my-project:tag --gpus 1 --mem 32 -g sweep -p seed=1,2,3 -- python train.py --seed {seed}
 orbit wait -g sweep
 ```
 
-Use an image containing your project's dependencies. Pin its version or digest for reproducible
-experiments. The sweep submits six Runs, which wait for resources through the same queue.
-Use `orbit run --check` for preflight and `orbit run --help` for mounts, networks and resource options.
+<a id="external-frameworks"></a>
 
-| Inside a Docker run | Purpose |
-| --- | --- |
-| `/workspace` | Working copy of the project snapshot |
-| `$ORBIT_OUTPUT` | Outputs to retain as artifacts |
-| `$ORBIT_METRICS` | JSONL metrics, for example `{"step": 10, "loss": 0.3}` |
-| `$ORBIT_RUN_ID` | Identity of the current Run |
+## Use external RSI frameworks
+
+### HarnessGrad
+
+Prepare a HarnessGrad checkout, Python environment and experiment config on the daemon's host,
+then submit the whole experiment:
 
 ```bash
-orbit show RUN_ID
-orbit logs RUN_ID --follow
-orbit artifacts RUN_ID --json
-orbit note RUN_ID "Record the conclusion and supporting artifacts."
-orbit cancel RUN_ID
+orbit harnessgrad --project /srv/HarnessGrad --python /srv/hg-venv/bin/python \
+  --cpus 4 --mem 8 --timeout 120 --pass-env OPENAI_API_KEY --json \
+  -- --config experiments/my-study.json
+orbit wait RUN_ID --json
+orbit harnessgrad-result RUN_ID --json
 ```
 
-Most commands support `--json`. Optional [failure checkpoints](docs/guides/checkpoints.md) restore
-supported local Docker files and sessions into a new Run; applications must save their own progress.
+Replace the paths and config with your own; credentials come from the daemon's environment.
+HarnessGrad retains its native loop, sandboxing and scoring; Orbit handles execution, resources and records.
+To schedule each task separately, pass `trial_executor=OrbitTrialExecutor(...)` to the native `evaluate(...)`.
+See [whole experiments](docs/guides/harnessgrad.md) and the [per-task integration](docs/guides/harnessgrad-tasks.md).
 
-<a id="agent-integration"></a>
+### FlashRSI
 
-## Connect agents
-
-Agents with shell access can call Orbit's CLI. Install a host plugin to provide the `orbit` and
-`orbit-bench` skills:
+A FlashRSI-specific adapter is not implemented yet. Its task execution can be connected to Orbit's
+CLI/HTTP API to submit tasks, wait and retrieve results. This generic flow requires caller-side integration:
 
 ```bash
-orbit plugin install claude
-orbit plugin install codex
-orbit plugin install dsh --profile headless
-orbit plugin install pi
+orbit run --image my-task:tag --cpus 2 --mem 4 --json -- python task.py
+orbit wait RUN_ID --json
+orbit artifact RUN_ID result.json
 ```
 
-Choose the command for your host and restart the agent. dsh also needs pnpm and a profile with its
-skills service. See [plugin installation and scope](plugin/README.md).
-
-For agents executed inside an evaluation, Orbit has a separate registry:
-
-| Agent | Registry name | Host plugin | In-container validation | Native session → ATIF |
-| --- | --- | --- | --- | --- |
-| OpenAI Codex | `codex` | ✅ | Real runs validated | ✅ |
-| Claude Code | `claude-code` | ✅ | Real runs validated | ✅ |
-| DeepSeek Harness | `dsh` | ✅ | Real Harbor sample validated | Not implemented |
-| pi coding agent | `pi` | ✅ | Definition provided; not run | Not implemented |
-| OpenCode | `opencode` | — | Definition provided; not run | Not implemented |
-| Kimi CLI | `kimi-cli` | — | Definition provided; not run | Not implemented |
-| Gemini CLI | `gemini-cli` | — | Definition provided; not run | Not implemented |
-| Qwen Code | `qwen-code` | — | Definition provided; not run | Not implemented |
-| Aider | `aider` | — | Definition provided; not run | Not implemented |
-| Goose | `goose` | — | Definition provided; not run | Not implemented |
-| GitHub Copilot CLI | `copilot-cli` | — | Definition provided; not run | Not implemented |
-| Mini-SWE-agent | `mini-swe-agent` | — | Definition provided; not run | Not implemented |
-
-These are recorded development checks, not a guarantee that every Agent works with every benchmark.
-The benchmark's declared capabilities determine compatible combinations. See [current validation](docs/status.md).
-
-```bash
-orbit agent ls
-orbit agent show codex
-orbit agent add ./my-agent.json
-orbit auth add codex --harness codex --kind login
-orbit auth test codex
-```
-
-Custom [agent definitions](packages/orbit/src/contracts/agent.ts) describe installation, commands,
-authentication and capabilities. Auth profiles supply credentials to runs; use secret inputs or
-`--pass-env`, not recorded environment values or command arguments. `auth test` makes a real model call.
+Run from the task's Git repository, replace the image and `task.py` with your task entrypoint, and
+write results to `$ORBIT_OUTPUT/result.json`. The caller keeps its scoring and result interpretation.
+For HTTP submission and recovery, see the [Run API](docs/design.md#4-核心契约r1-目标字段以-contracts-为准).
 
 <a id="benchmarks"></a>
 
-## Evaluate agents
+## Benchmarks and agents
 
-Find an integration and inspect its preparation instructions:
+### Benchmarks
 
-```bash
-orbit bench catalog
-orbit bench catalog humaneval
-orbit bench resources humaneval
-```
+The catalog contains **63 benchmark families**. Selected examples are below; see the
+[full catalog](docs/catalog.md) or `orbit bench catalog` for setup and validation scope.
 
-Orbit supports code, research, tool-use, GUI and embodied evaluations through adapters. Harbor task
-format, manifest, Python SDK and native integrations use one adapter protocol and the same Run/resource
-infrastructure. Existing simulator and policy integrations are benchmark adapters, with their own
-requirements and validation scope.
-
-For a prepared Harbor task directory:
-
-```bash
-orbit bench add demo --adapter harbor --path /absolute/path/to/tasks
-orbit bench tasks demo
-orbit bench run demo -t TASK_ID -m oracle -m empty --seeds 1
-orbit bench run demo -t TASK_ID -m candidate=codex,auth=codex --seeds 1
-orbit bench jobs
-orbit bench show JOB_ID
-orbit bench compare JOB_ID_1 JOB_ID_2
-orbit bench usage JOB_ID
-```
-
-Replace `TASK_ID` with a supported task from `bench tasks`; configure any task-specific prerequisites
-and verifier credentials first. Reference (`oracle`) and empty controls help check the integration.
-The agent example uses the auth profile created above.
-
-Each Trial binds a task, evaluation configuration and seed or sample plan. Orbit retains native
-verification and records execution, score validity and cleanup independently. Infrastructure failure
-is not a zero score. Reports preserve failed/missing coverage and their aggregation rules; comparisons
-show the conditions used. Frozen task files, rescoring and retry consolidation retain the underlying evidence.
-
-Start with [benchmark onboarding](docs/guides/benchmark-onboarding.md),
-[adapter development](docs/guides/bench-adapter.md) or the [Python adapter SDK](examples/sdk/README.md).
-
-<a id="external-frameworks"></a>
-
-## Connect an external framework
-
-Submit a Run specification through the existing CLI/HTTP API, then look up, wait for, cancel and
-collect that Run through the same interfaces. For example, save this as `run.json`:
-
-```json
-{
-  "image": "python:3.12-slim",
-  "command": ["python", "-c", "print('hello from orbit')"],
-  "resources": { "cpus": 1, "memGB": 1 }
-}
-```
-
-```bash
-orbit submit run.json --check --json
-orbit submit run.json --json
-orbit wait RUN_ID --json
-orbit artifact RUN_ID path/to/result.json
-```
-
-For recoverable integration, use the Run API/client envelope with `requestId` and `spec`, and retain
-the request ID for lookup after an uncertain response. The plain `orbit submit` command accepts a
-RunSpec only; it does not expose that request-ID envelope. See [the Run contract](docs/design.md#4-核心契约r1-目标字段以-contracts-为准)
-and [evaluation request recovery](docs/guides/evaluation-recovery.md).
-
-The [HarnessGrad per-task executor](docs/guides/harnessgrad-tasks.md) is an implemented integration:
-HarnessGrad owns candidates, rounds, native scoring and aggregation; Orbit runs each uncached task
-with a resource reservation and returns its native receipt. Other frameworks can build on these
-execution interfaces. The [whole-experiment HarnessGrad wrapper](docs/guides/harnessgrad.md) is also
-retained. A universal RSI SDK and a FlashRSI-specific integration are not implemented.
-
-<a id="web-ui"></a>
-
-## Review results
-
-`orbit web --open` opens the local Web UI for Runs, evaluations, logs, metrics, artifacts,
-configuration comparisons, ATIF trajectories and resource usage. Native session conversion currently
-supports Codex and Claude Code; adapters can also supply native ATIF evidence.
-
-[Trajectory review](docs/guides/trajectories.md) and [export](docs/guides/trajectory-export.md) keep
-records available for external analysis. Store personal experiment notes and artifacts outside this
-source repository; `docs/` holds reusable product and development documentation.
-
-<a id="several-machines"></a>
-<a id="configuration-and-files"></a>
-<a id="configuration"></a>
-
-## Resources and storage
-
-| Need | Entry point |
+| Area | Examples |
 | --- | --- |
-| Inspect availability, leases and queue reasons | `orbit resources` and the Web Resources page |
-| Share a GPU by declared memory reservation | [GPU memory scheduling](docs/guides/gpu-memory-sharing.md) |
-| Understand CPU admission | [CPU scheduling](docs/guides/cpu-scheduling.md) |
-| Place work on workers | [Multi-node setup and limits](docs/guides/multi-node.md) |
-| Keep large outputs on a data disk | `orbit config data /absolute/path`, or `ORBIT_DATA` |
+| Code and terminal tasks | HumanEval, SWE-bench, Terminal-Bench 4.0 |
+| Research and model development | ASI-Bench, LongDS-Bench, ResearchClawBench, PostTrainBench |
+| Tools, interaction and games | BFCL, τ²-bench, AppWorld, AgentDojo, TextArena |
+| Browser, desktop and mobile | MiniWoB++, WebVoyager, Online-Mind2Web, OSWorld-V2, MobileWorld |
+| Knowledge and multimodal tasks | HLE, LegalBench, HealthBench, LongMemEval, MMAU |
+| Embodied tasks and policies | Embodied First Exam, LIBERO, SimplerEnv, RoboTwin, RoboCasa365 |
 
-GPU memory sharing is reservation accounting, not a hard CUDA memory or compute partition.
-The daemon stores state in `~/.orbit` (`ORBIT_HOME` overrides it) and serves an authenticated HTTP
-API on localhost. CLI and Web use that API. For remote browser access, use an SSH tunnel to the
-port reported by `orbit web`.
+Register a prepared Harbor task directory and run an evaluation:
 
-<a id="roadmap"></a>
+```bash
+orbit bench add demo /absolute/path/to/tasks --adapter harbor
+orbit bench tasks demo
+orbit auth add codex --harness codex --kind login
+orbit bench run demo -t TASK_ID -m candidate=codex,auth=codex --seeds 1
+orbit bench show JOB_ID
+```
 
-## Current scope
+Use a listed `TASK_ID` and the returned `JOB_ID`; complete Agent login and task prerequisites first.
+Each adapter documents its native tasks, scoring and checked scope. See [evaluation setup](docs/guides/benchmark-onboarding.md).
 
-Orbit is in early development. Multi-node checks have used two daemons on one host; real checks on
-two machines remain pending. Benchmark and policy validation varies by integration, and full-suite
-equivalence with upstream evaluators is not established for every adapter. Native process runners
-retain their own sandbox boundaries; a host process is not Docker isolation.
+<a id="agent-integration"></a>
 
-The current cleanup retires only Warm, Scenario, Curricula, Gate, Evolver and Transfer Matrix,
-including their dedicated workflows and entrypoints. All other existing features remain, including
-resource scheduling improvements, both HarnessGrad integrations, configuration history, task
-splitting and notifications. Follow [status](docs/status.md) for implemented behavior and
-[the cleanup inventory](docs/refactor-scope.md) and [upgrade guide](docs/guides/workflow-retirement.md)
-for the removal boundary, restored configuration chain and historical-data handling.
+### Agents
 
-<a id="notifications"></a>
+| Validation scope | Built-in agent definitions |
+| --- | --- |
+| Recorded real runs | Codex (`codex`), Claude Code (`claude-code`), DeepSeek Harness (`dsh`) |
+| Definitions provided; real runs pending | pi (`pi`), OpenCode (`opencode`), Kimi CLI (`kimi-cli`), Gemini CLI (`gemini-cli`), Qwen Code (`qwen-code`), Aider (`aider`), Goose (`goose`), GitHub Copilot CLI (`copilot-cli`), Mini-SWE-agent (`mini-swe-agent`) |
+
+```bash
+orbit agent ls
+orbit agent add ./my-agent.json
+```
+
+To let a host agent call Orbit, install skills with `orbit plugin install codex`. Claude Code, dsh
+and pi are also supported; see [plugin setup](plugin/README.md) and [current validation](docs/status.md).
+
+## Add a benchmark
+
+Register Harbor task directories directly. Use `manifest` for an existing image, native runner
+and result JSON. For other formats, generate an external adapter without rebuilding Orbit:
+
+```bash
+orbit bench init my-bench /absolute/path/my-bench
+```
+
+Replace the tutorial tasks with real ones, implement `tasks / solve / verify / score`, reuse the native
+grader, and set CPU, memory, GPU and timeout requirements in `resources.json`. Then check, register
+and calibrate in order, continuing only after each step succeeds:
+
+```bash
+orbit bench add-file /absolute/path/my-bench/benchmark.json --check --json
+orbit bench add-file /absolute/path/my-bench/benchmark.json --create-only
+orbit bench coverage my-bench
+orbit bench calibrate my-bench --sample 1
+```
+
+Template calibration checks the example wiring only; validate real tasks against their official scoring.
+See the [adapter guide](docs/guides/bench-adapter.md) and [Python SDK](examples/sdk/README.md).
+
+## Resource optimization and scheduling
+
+Orbit accounts for CPU, memory and GPUs, with exclusive or memory-reserved GPU sharing,
+external-use detection, queues and worker placement. Use `orbit resources` for availability and
+`orbit bench usage JOB_ID` for measured usage. GPU sharing is reservation accounting, not hard isolation.
+
+This section will expand with usage-based resource tuning and scheduling improvements. Current guides:
+[GPU scheduling](docs/guides/gpu-memory-sharing.md) · [CPU scheduling](docs/guides/cpu-scheduling.md) ·
+[Multiple nodes](docs/guides/multi-node.md).
+
 <a id="documentation"></a>
 
-## Documentation
+## More
 
-| Topic | Guide |
-| --- | --- |
-| Agents and host plugins | [Plugin guide](plugin/README.md) |
-| Benchmark preparation and adapters | [Preparation](docs/guides/benchmark-resources.md) · [Adapter guide](docs/guides/bench-adapter.md) |
-| Embodied evaluation | [Quickstart](docs/guides/embodied-quickstart.md) · [Validation](docs/guides/embodied-compatibility.md) |
-| External execution | [HarnessGrad tasks](docs/guides/harnessgrad-tasks.md) · [Whole experiments](docs/guides/harnessgrad.md) |
-| Configuration history | [Versions, source notes and comparable results](docs/guides/configuration-history.md) |
-| Notifications | [Feishu, platform webhooks and browser notifications](docs/guides/notifications.md) |
-| Presentation | [Slides and attribution](docs/ppt/README.md) |
-| Architecture and maintenance | [Design](docs/design.md) · [Status](docs/status.md) · [Documentation map](docs/README.md) |
-| Packages and releases | [Release guide](docs/guides/releasing.md) · [Python distribution](packages/python/README.md) |
+[Docs](docs/README.md) · [Design](docs/design.md) · [Status](docs/status.md) · [Contributing](AGENTS.md) ·
+[Issues](https://github.com/zjunlp/Orbit/issues). Develop with `pnpm install --frozen-lockfile`; validate with `pnpm verify`.
 
-<a id="troubleshooting"></a>
-<a id="development"></a>
-
-## Development
-
-Read [AGENTS.md](AGENTS.md). With Node 24 and pnpm 10:
-
-```bash
-pnpm install --frozen-lockfile
-pnpm build
-pnpm orbit doctor
-pnpm verify
-```
-
-`orbit doctor` checks local prerequisites. For Docker output-permission issues, see
-[userns-remap and rootless Docker](docs/guides/docker-userns-remap.md).
-Report reproducible problems through [GitHub Issues](https://github.com/zjunlp/Orbit/issues).
-
-<a id="acknowledgements"></a>
-<a id="license"></a>
-
-## Attribution and license
-
-Orbit's `harbor` adapter reads the task format defined by
-[Harbor](https://github.com/harbor-framework/harbor). It is an independent implementation; score
-comparability depends on the recorded checks for each integration.
-
-Original source: [MIT](LICENSE) © 2026 ZJUNLP. Bundled dependencies retain their licenses; see
-[third-party notices](THIRD_PARTY_NOTICES.md). The [presentation](docs/ppt/README.md#来源与许可)
-uses its separate license.
+Orbit's `harbor` adapter independently implements the [Harbor](https://github.com/harbor-framework/harbor) task format.
+Source: [MIT](LICENSE) © 2026 ZJUNLP. Dependency and presentation licenses:
+[third-party notices](THIRD_PARTY_NOTICES.md) and [presentation notes](docs/ppt/README.md#来源与许可).

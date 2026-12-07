@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261207](20261207-readme-quickstart.md) Shorten bilingual READMEs around installation, tasks, external frameworks and benchmark onboarding
+
 - [20261206](20261206-six-workflow-retirement.md) Retire six built-in RSI workflows, restore configuration history and verify compatibility
 
 - [20261206](20261206-rsi-removal-boundary.md) Limit cleanup to six built-in RSI workflows and retain all other existing features
