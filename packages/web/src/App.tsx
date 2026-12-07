@@ -8,6 +8,7 @@ import {
   IconSun,
 } from "./components/icons.tsx";
 import { Palette } from "./components/Palette.tsx";
+import { SelectMenuHost } from "./components/SelectMenu.tsx";
 import { Empty, Kbd, Link, Loading, Toaster } from "./components/ui.tsx";
 import { authState } from "./lib/api.ts";
 import { isActive } from "./lib/format.ts";
@@ -331,6 +332,7 @@ export function App() {
       </main>
       {palette && <Palette onClose={() => setPalette(false)} />}
       {help && <Help onClose={() => setHelp(false)} />}
+      <SelectMenuHost />
       <Toaster />
     </div>
   );
