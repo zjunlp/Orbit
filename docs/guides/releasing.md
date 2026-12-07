@@ -117,7 +117,8 @@ References: [pnpm publish overrides](https://pnpm.io/package_json#publishconfig)
 ## Python distribution (pip / uv)
 
 The Python distribution is `zjunlp-orbit`; its command is `orbit`. Initial PyPI publication is
-pending. The npm publication workflow remains independent and does not publish to PyPI.
+pending. Publish from a terminal or use the separate `publish-pypi.yml` GitHub Actions workflow
+after configuring PyPI Trusted Publishing. The npm publication workflow remains independent.
 The Python version is derived from `packages/orbit/package.json` and normalized by Python packaging
 (for example, `0.3.0-rc.1` becomes `0.3.0rc1`). Use an unpublished version on each destination.
 
@@ -152,6 +153,8 @@ python -m pip install ./dist/python/zjunlp_orbit-<version>-py3-none-any.whl
 orbit doctor
 ```
 
+### Publish from a terminal
+
 After review and authorization, a maintainer with access to the PyPI project can publish those exact
 artifacts with `uv publish` (authenticate interactively or through external credentials; never commit
 credentials). Pass only the wheel and sdist for the chosen release, especially if `dist/python/`
@@ -168,3 +171,40 @@ replacing its installed files, upgrade with the chosen installer, then run `orbi
 See the [Python guide](../../packages/python/README.md),
 [uv tool commands](https://docs.astral.sh/uv/guides/tools/) and
 [Node wheel project](https://github.com/njzjz/nodejs-wheel).
+
+### Publish through GitHub Releases
+
+Create the `pypi` environment in `zjunlp/Orbit` under **Settings → Environments**, with the desired
+release protections. In PyPI, add a Trusted Publisher using these exact values:
+
+| Field | Value |
+| --- | --- |
+| PyPI Project Name | `zjunlp-orbit` |
+| Owner | `zjunlp` |
+| Repository name | `Orbit` |
+| Workflow name | `publish-pypi.yml` |
+| Environment name | `pypi` |
+
+For the first release, use **Publishing** in your PyPI account settings to add a pending publisher.
+For an existing project you maintain, use that project's **Publishing** settings. The workflow name
+is only the filename, without `.github/workflows/`. No PyPI API token or GitHub secret is needed.
+
+Merge the workflow and release changes before creating a tag `v<packages/orbit/package.json version>`
+and publishing its GitHub Release. Stable releases and prereleases both trigger
+`.github/workflows/publish-pypi.yml`; the Python version is normalized as described above. A tag that
+does not match the npm manifest fails before building. Forks do not run the release jobs.
+
+The build job runs `pnpm verify`, the Python SDK tests, `pnpm pack:python`, strict metadata checks
+and real pip/uv installation smoke checks. It saves the tested wheel and sdist as the
+`python-distributions` Actions artifact. A separate job using the `pypi` environment downloads those
+same files and publishes them with OIDC and attestations. Only that job has `id-token: write`; it
+does not check out source code or run builds.
+
+Publishing a GitHub Release also triggers the independent npm workflow. Use an unpublished version
+on both registries when releasing to both. PyPI rejects existing distribution files; this workflow
+does not skip or overwrite them. Adding the publisher does not upload a release or reserve the name,
+and existing GitHub Releases are not automatically republished when the workflow is added.
+
+References: [PyPI Trusted Publishers](https://docs.pypi.org/trusted-publishers/adding-a-publisher/),
+[first publication](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) and
+[publishing with OIDC](https://docs.pypi.org/trusted-publishers/using-a-publisher/).
