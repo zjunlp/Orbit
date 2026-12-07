@@ -17,7 +17,7 @@ Updated 2026-12-07. Architecture: [design](design.md). Inventory: [scope cleanup
 - **External tasks.** Both the [HarnessGrad whole-experiment wrapper](guides/harnessgrad.md) and [per-task executor](guides/harnessgrad-tasks.md) are retained. Per-task execution preserves native scoring while Orbit owns each uncached task's Run and lease. Offline actors with real Runs exercised the bridge; live-model/GPU experiments remain unverified.
 - **Other retained features.** Feishu bots, platform notifications, browser notifications, task splitting, configuration views, catalog/onboarding and presentation assets stay in scope.
 - **Workers.** Node placement, code bundles, named datasets, mirrored records and proxied artifacts. Multi-node validation has used two daemons on one host, not two machines.
-- **Distribution.** npm CLI/daemon/Web, two skills and four host installers; thin Python wheel/sdist packaging for the same runtime ([guide](../packages/python/README.md)).
+- **Distribution.** npm CLI/daemon/Web, two skills and four host installers; thin Python wheel/sdist packaging for the same runtime ([guide](../packages/python/README.md)). A separate GitHub Release workflow verifies Python artifacts before publishing through PyPI OIDC; Trusted Publisher/environment setup and the first live publication remain pending ([release guide](guides/releasing.md)).
 
 ## Validation and remaining gaps
 

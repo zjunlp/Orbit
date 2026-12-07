@@ -75,7 +75,9 @@ exec 现有 CLI，保留参数、退出状态、信号和 daemon 自动启动，
 Node wheel 是独立维护的第三方分发；Python 包仍以 Linux 为支持范围，Git、Docker 与 Agent CLIs 另行准备。
 sdist 自带构建产物，重建无需 Node/pnpm；wheel 安装后不访问 npm。`pnpm smoke:python <wheel>`
 真实重建 sdist、分别用 pip / uv 安装，并在无系统 Node/npm 的 PATH 中检查私有 daemon、Web、资源和清理。
-构建和安装入口已实现；首次 PyPI 发布另行进行，见[发布指南](guides/releasing.md)。
+构建和安装入口已实现；`publish-pypi.yml` 在 GitHub Release 发布时构建并验证 wheel / sdist，
+再由独立的 `pypi` environment job 使用 OIDC 发布同一批产物；只有发布 job 获得 `id-token: write`。
+它与 npm 发布工作流独立；首次发布前需配置 PyPI Trusted Publisher，见[发布指南](guides/releasing.md)。
 `orbit plugin install [claude|codex|dsh|pi]` 调用各平台原生安装器，省略平台仍默认 Claude。
 Claude / Codex 注册 `zjunlp/Orbit` marketplace 后安装 `orbit@orbit`；Codex 使用根 `plugin.json` 和
 `.agents/plugins/marketplace.json`。dsh 必须指定带 skills 服务的 `--profile`，通过 npm bundle 的
