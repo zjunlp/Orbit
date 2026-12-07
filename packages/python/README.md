@@ -1,13 +1,14 @@
 # Orbit for pip and uv
 
-Orbit provides unified execution, resource scheduling and traceable results for agent experiments
-and evaluations, with support for external RSI frameworks. This package launches the same Orbit
-CLI, daemon and local Web UI as the npm distribution.
+Orbit connects benchmark datasets and agent CLIs to evaluate agent capabilities and schedule
+resources for recursive self-improvement (RSI). This package provides the same CLI, daemon and
+local Web UI as the npm distribution.
 
 Requires **Linux, Python 3.10+, Git and Docker** usable without sudo. GPU experiments also need
 NVIDIA drivers and the NVIDIA Container Toolkit or CDI.
 
-After the first PyPI release, install the CLI with either:
+Install directly from [PyPI](https://pypi.org/project/zjunlp-orbit/); no repository clone is needed.
+Choose either:
 
 ```bash
 uv tool install zjunlp-orbit

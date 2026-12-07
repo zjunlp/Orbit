@@ -4,13 +4,11 @@
 
 # Orbit
 
-Orbit provides unified execution, resource scheduling and traceable results for agent experiments
-and evaluations, with support for external RSI frameworks.
+**Evaluate agents across benchmarks. Schedule resources for RSI.**
 
-Submit experiments or benchmark trials through the CLI and HTTP API. Orbit schedules resources,
-executes the work, and records code snapshots, logs, metrics, artifacts and ATIF trajectories for
-local Web review. External frameworks own candidates, improvement loops and selection decisions.
-The implemented HarnessGrad integration delegates individual native tasks to Orbit.
+Orbit connects benchmark datasets and agent CLIs, runs evaluations, and schedules CPU, memory and
+GPUs for experiments and recursive self-improvement (RSI). Review scores, logs, metrics and
+trajectories in the CLI or local Web UI; your RSI framework controls its improvement loop.
 
 Requires Linux, Node.js 24.18+ (24.x), Git and Docker usable without sudo. GPU runs also need NVIDIA
 drivers and the NVIDIA Container Toolkit or CDI. No source checkout is needed; pnpm is only required for dsh plugin installation.
@@ -22,8 +20,9 @@ npx -y @zjunlp/orbit doctor
 Install the CLI permanently with `npm install -g @zjunlp/orbit`, then use `orbit` instead of
 `npx -y @zjunlp/orbit`. The daemon starts automatically on the first command that needs it.
 
-Python users can also install a release wheel with pip or `uv tool install`; that distribution supplies
-its own Node runtime. PyPI publication under `zjunlp-orbit` is pending. See the
+Python users can install from PyPI with `python -m pip install zjunlp-orbit` or
+`uv tool install zjunlp-orbit`; both supply Node automatically and require Python 3.10+.
+Use a virtual environment for pip. See the
 [Python installation guide](https://github.com/zjunlp/Orbit/blob/main/packages/python/README.md).
 
 Choose the installer for your agent:

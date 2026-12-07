@@ -116,9 +116,9 @@ References: [pnpm publish overrides](https://pnpm.io/package_json#publishconfig)
 
 ## Python distribution (pip / uv)
 
-The Python distribution is `zjunlp-orbit`; its command is `orbit`. Initial PyPI publication is
-pending. Publish from a terminal or use the separate `publish-pypi.yml` GitHub Actions workflow
-after configuring PyPI Trusted Publishing. The npm publication workflow remains independent.
+The Python distribution is available on [PyPI](https://pypi.org/project/zjunlp-orbit/) as `zjunlp-orbit`;
+its command is `orbit`. Publish from a terminal or use the separate `publish-pypi.yml` GitHub Actions
+workflow with PyPI Trusted Publishing. The npm publication workflow remains independent.
 The Python version is derived from `packages/orbit/package.json` and normalized by Python packaging
 (for example, `0.3.0-rc.1` becomes `0.3.0rc1`). Use an unpublished version on each destination.
 
