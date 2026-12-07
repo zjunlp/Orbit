@@ -115,7 +115,6 @@ await page.route("**/api/v1/**", async (route) => {
   if (path.endsWith("/stream"))
     return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
   if (path === "/api/v1/runs") return route.fulfill({ json: { runs: [], next: null } });
-  if (path === "/api/v1/bench/gates") return route.fulfill({ json: { records: [] } });
   if (path === "/api/v1/methods") {
     const metric = url.searchParams.get("metric") ?? "score";
     if (holdScore && metric === "score") {

@@ -50,7 +50,11 @@ export function Settings() {
 
   return (
     <>
-      <TopBar crumbs={[{ label: "Settings" }]} />
+      <TopBar crumbs={[{ label: "Settings" }]}>
+        <Link className="btn sm" href="/agents">
+          <IconBot size={13} /> Agents
+        </Link>
+      </TopBar>
       <div className="page">
         <div className="page-pad col" style={{ gap: 16 }}>
           <PageHeader
@@ -58,15 +62,6 @@ export function Settings() {
             description="System checks, storage, credential profiles and notifications of this daemon. Secrets are added from the CLI and never shown here."
           />
           <SystemChecks state={doctor} />
-          <section className="card">
-            <div className="card-h">
-              <IconBot size={14} /> Agents
-            </div>
-            <div className="card-b muted">
-              Agents, their capabilities, credentials and evidence are on the{" "}
-              <Link href="/agents">Agents</Link> page. Credential profiles are below.
-            </div>
-          </section>
 
           {storage && storage.length > 0 && (
             <section className="card settings-storage">

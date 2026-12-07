@@ -272,10 +272,11 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
               .map((p) => p.test)
               .filter((t) => t !== null)
               .sort((a, b) => b.at.localeCompare(a.at))[0];
+            const isReady = Boolean(a.available && (a.evidence || a.profiles.length > 0));
             return (
               <article
                 key={name}
-                className={`card agent-card${isOpen ? " is-open" : ""}`}
+                className={`card agent-card${isReady ? " is-ready" : ""}${isOpen ? " is-open" : ""}`}
                 aria-label={name}
               >
                 <div className="agent-card-heading">
@@ -288,7 +289,14 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
                       aria-controls={isOpen ? detailId : undefined}
                       onClick={() => setQuery({ open: isOpen ? null : name })}
                     >
-                      <span className="mono">{name}</span>
+                      <span className="agent-card-title-row">
+                        <span className="mono">{name}</span>
+                        {isReady ? (
+                          <span className="chip score-hi">Ready</span>
+                        ) : (
+                          <span className="chip">Needs setup</span>
+                        )}
+                      </span>
                       {isOpen ? <IconChevronDown size={16} /> : <IconChevron size={16} />}
                     </button>
                   </h3>
@@ -394,7 +402,7 @@ function ReadStatus({ state, label }: { state: Async<{ receivedAt: string }>; la
         </span>
         <button
           type="button"
-          className="btn sm"
+          className={state.error ? "btn sm" : "btn ghost sm"}
           disabled={state.loading}
           aria-busy={state.loading}
           onClick={state.reload}

@@ -16,8 +16,8 @@ import {
 } from "../components/icons.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { Link, Loading, StateBadge } from "../components/ui.tsx";
-import { api, type MethodLine } from "../lib/api.ts";
-import { ago, isActive, jobPath, runPath, runTitle } from "../lib/format.ts";
+import { api, type MethodLine, type Run, type RunState } from "../lib/api.ts";
+import { ago, isActive, jobPath, runPath, runTitle, STATE_LABEL, STATES } from "../lib/format.ts";
 import { useRuns } from "../lib/runs-store.ts";
 import { matchesTaxonomy, taxonomyLabel } from "../lib/taxonomy.ts";
 import { useAsync } from "../lib/use.ts";
@@ -135,15 +135,78 @@ export function Overview() {
       </TopBar>
       <div className="page">
         <div className="overview-page">
-          <header className="overview-intro">
-            <div>
-              <p className="overview-eyebrow">ORBIT WORKSPACE</p>
-              <h1>Explore. Evaluate. Improve.</h1>
-              <p>Find a benchmark, configure an Agent or policy, and compare evaluation results.</p>
+          <header className="overview-hero">
+            <div className="overview-hero-top">
+              <div className="overview-hero-copy">
+                <span className="overview-eyebrow">
+                  <span className="overview-eyebrow-dot" aria-hidden="true" />
+                  Orbit Evaluation Workspace
+                </span>
+                <h1>Execute. Evaluate. Review.</h1>
+                <p>
+                  Find a benchmark, configure an Agent or policy, and compare evaluation results in
+                  isolated Docker containers with fair GPU leases.
+                </p>
+              </div>
+              <div className="overview-hero-actions">
+                <Link className="btn primary" href="/bench/new">
+                  <IconFlask size={15} /> New evaluation
+                </Link>
+                <Link className="btn overview-browse" href="/benchmarks">
+                  Browse benchmarks <IconChevron size={14} />
+                </Link>
+              </div>
             </div>
-            <Link className="btn overview-browse" href="/benchmarks">
-              Browse benchmarks <IconChevron size={15} />
-            </Link>
+            <nav className="overview-workflow" aria-label="Orbit evaluation workflow">
+              <Link href="/benchmarks" className="overview-flow-step tone-indigo">
+                <span className="overview-flow-num">01</span>
+                <span className="overview-flow-body">
+                  <strong>Pick a benchmark</strong>
+                  <small>
+                    {loaded
+                      ? `${families} families · ${entries.length} local setups`
+                      : "Browse library & local setups"}
+                  </small>
+                </span>
+                <IconChevron size={14} />
+              </Link>
+              <Link href="/agents" className="overview-flow-step tone-violet">
+                <span className="overview-flow-num">02</span>
+                <span className="overview-flow-body">
+                  <strong>Connect an Agent</strong>
+                  <small>
+                    {loaded
+                      ? `${agentList.length} harnesses · ${agentList.filter((a) => a.profiles.length).length} with auth`
+                      : "Harnesses & credentials"}
+                  </small>
+                </span>
+                <IconChevron size={14} />
+              </Link>
+              <Link href="/bench/new" className="overview-flow-step tone-cyan">
+                <span className="overview-flow-num">03</span>
+                <span className="overview-flow-body">
+                  <strong>Run evaluation</strong>
+                  <small>
+                    {loaded
+                      ? `${running.length + activeRuns.length} active · isolated containers`
+                      : "Isolated Docker & GPU leases"}
+                  </small>
+                </span>
+                <IconChevron size={14} />
+              </Link>
+              <Link href="/configurations" className="overview-flow-step tone-emerald">
+                <span className="overview-flow-num">04</span>
+                <span className="overview-flow-body">
+                  <strong>Compare configurations</strong>
+                  <small>
+                    {loaded
+                      ? `${lines.length} configs · ${changes.length} paired deltas`
+                      : "Track versions & regressions"}
+                  </small>
+                </span>
+                <IconChevron size={14} />
+              </Link>
+            </nav>
           </header>
           {failures.map(({ label, request }) => (
             <div className="callout" role="alert" key={label}>
@@ -170,6 +233,7 @@ export function Overview() {
                   value={families}
                   unit="benchmark families"
                   detail="Integrated with Orbit · browse before setting up"
+                  tone="indigo"
                   primary
                 />
                 <SummaryCard
@@ -179,6 +243,7 @@ export function Overview() {
                   value={agentList.length}
                   unit="registered harnesses"
                   detail={`${agentList.filter((a) => a.evidence).length} with evidence here · ${agentList.filter((a) => a.profiles.length).length} with credentials`}
+                  tone="violet"
                 />
                 <SummaryCard
                   href="/configurations"
@@ -187,6 +252,7 @@ export function Overview() {
                   value={lines.reduce((n, l) => n + l.revisions.length, 0)}
                   unit="configuration versions"
                   detail={`${lines.length} named configurations · ${changes.length ? `latest comparison ${ago(changes[0]?.x.at)}` : "no paired comparison yet"}`}
+                  tone="emerald"
                 />
               </section>
               <section className="overview-local" aria-label="Local setup evidence">
@@ -202,29 +268,38 @@ export function Overview() {
                   results
                 </Link>
               </section>
-              <OverviewTaxonomy products={products} />
               <section className="card overview-activity">
                 <div className="card-h">
                   <h2>Activity on this node</h2>
                   <span className="spacer" />
                   <Link href="/bench" className="sub">
-                    Evaluations <IconChevron size={12} />
+                    Evaluations <IconChevron size={13} />
                   </Link>
                 </div>
                 <div className="overview-activity-grid">
-                  <div>
+                  <div className="overview-activity-left">
                     <h3>In progress</h3>
                     {!running.length && !activeRuns.length && (
-                      <p className="overview-quiet">
-                        Nothing running. Your next evaluation starts here.
-                      </p>
+                      <div className="overview-idle-panel">
+                        <p className="overview-quiet">
+                          Nothing running. Your next evaluation starts here.
+                        </p>
+                        <div className="overview-quick-actions">
+                          <Link href="/bench/new" className="btn primary sm">
+                            New evaluation
+                          </Link>
+                          <Link href="/resources" className="btn sm">
+                            Check resources
+                          </Link>
+                        </div>
+                      </div>
                     )}
                     {running.slice(0, 5).map((j) => {
                       const total = j.summary.reduce((n, s) => n + s.trials, 0);
                       const pending = j.summary.reduce((n, s) => n + s.pending, 0);
                       return (
                         <Link key={j.id} href={jobPath(j.id)} className="overview-job-row">
-                          <IconFlask size={15} />
+                          <IconFlask size={16} />
                           <span className="overview-row-main">
                             <b>{jobLabel(j)}</b>
                             <small>{j.spec.benchmark}</small>
@@ -244,7 +319,7 @@ export function Overview() {
                     })}
                     {activeRuns.map((r) => (
                       <Link key={r.id} href={runPath(r.id)} className="overview-job-row">
-                        <IconRuns size={15} />
+                        <IconRuns size={16} />
                         <span className="overview-row-main">
                           <b>{runTitle(r)}</b>
                           {r.reason && r.state === "queued" && <small>{r.reason}</small>}
@@ -252,11 +327,12 @@ export function Overview() {
                         <StateBadge state={r.state} />
                       </Link>
                     ))}
+                    {runs.length > 0 && <RunHealthSummary runs={runs} />}
                     <Link href="/runs" className="overview-text-link">
-                      View runs <IconChevron size={12} />
+                      View runs <IconChevron size={13} />
                     </Link>
                   </div>
-                  <div>
+                  <div className="overview-activity-right">
                     <h3>Needs review</h3>
                     {!review.length ? (
                       <p className="overview-quiet">No finished evaluation with failures.</p>
@@ -272,14 +348,27 @@ export function Overview() {
                             <small>{j.spec.benchmark}</small>
                           </span>
                           <span className="overview-review-scores">
-                            {j.summary.map((s) => (
-                              <span key={s.method} className="chip">
-                                {s.method} <b>{fmtMetric(s.metrics[SCORE.name]?.mean, SCORE)}</b>
-                                {s.invalid > 0 && (
-                                  <span className="bad-text"> · {s.invalid} invalid</span>
-                                )}
-                              </span>
-                            ))}
+                            {j.summary.map((s) => {
+                              const mean = s.metrics[SCORE.name]?.mean;
+                              const tone =
+                                s.invalid > 0
+                                  ? "bad"
+                                  : mean === undefined || mean === null
+                                    ? "score-lo"
+                                    : mean >= 80
+                                      ? "score-hi"
+                                      : mean >= 40
+                                        ? "score-mid"
+                                        : "score-lo";
+                              return (
+                                <span key={s.method} className={`chip ${tone}`}>
+                                  {s.method} <b>{fmtMetric(mean, SCORE)}</b>
+                                  {s.invalid > 0 && (
+                                    <span className="bad-text"> · {s.invalid} invalid</span>
+                                  )}
+                                </span>
+                              );
+                            })}
                           </span>
                         </Link>
                       ))
@@ -363,6 +452,7 @@ export function Overview() {
                   </div>
                 )}
               </section>
+              <OverviewTaxonomy products={products} />
               {steps.some((s) => !s.done) && (
                 <section className="overview-start">
                   <div className="overview-section-heading">
@@ -404,14 +494,18 @@ function SummaryCard(props: {
   value: number;
   unit: string;
   detail: string;
+  tone?: "indigo" | "violet" | "emerald";
   primary?: boolean;
 }) {
   return (
-    <Link href={props.href} className={`overview-summary-card${props.primary ? " primary" : ""}`}>
+    <Link
+      href={props.href}
+      className={`overview-summary-card tone-${props.tone ?? "indigo"}${props.primary ? " primary" : ""}`}
+    >
       <span className="overview-summary-label">
-        {props.icon}
+        <span className="overview-summary-icon">{props.icon}</span>
         {props.label}
-        <IconChevron size={13} />
+        <IconChevron size={14} />
       </span>
       <span className="overview-summary-value">
         <b>{props.value}</b>
@@ -419,6 +513,53 @@ function SummaryCard(props: {
       </span>
       <span className="overview-summary-detail">{props.detail}</span>
     </Link>
+  );
+}
+
+function RunHealthSummary({ runs }: { runs: Run[] }) {
+  const counts = new Map<RunState, number>();
+  for (const r of runs) {
+    counts.set(r.state, (counts.get(r.state) ?? 0) + 1);
+  }
+  const items = STATES.map((state) => ({ state, count: counts.get(state) ?? 0 })).filter(
+    (item) => item.count > 0,
+  );
+  if (!items.length) return null;
+  const total = runs.length;
+  const succeeded = counts.get("succeeded") ?? 0;
+  const passRate = total > 0 ? ((succeeded / total) * 100).toFixed(1) : null;
+  return (
+    <section className="overview-run-health" aria-label="Recorded runs summary">
+      <div className="overview-run-health-head">
+        <span className="muted">Recorded runs on this node</span>
+        <span className="overview-run-health-meta">
+          {passRate !== null && <span className="chip score-hi">{passRate}% ok</span>}
+          <b className="num">{total}</b>
+        </span>
+      </div>
+      <div className="overview-run-bar" role="presentation">
+        {items.map(({ state, count }) => (
+          <span
+            key={state}
+            title={`${STATE_LABEL[state]}: ${count}`}
+            style={
+              {
+                width: `${(count / total) * 100}%`,
+                "--c": `var(--st-${state})`,
+              } as React.CSSProperties
+            }
+          />
+        ))}
+      </div>
+      <div className="overview-run-legend">
+        {items.map(({ state, count }) => (
+          <span key={state}>
+            <span className="dot" style={{ "--c": `var(--st-${state})` } as React.CSSProperties} />
+            {STATE_LABEL[state]} <b>{count}</b>
+          </span>
+        ))}
+      </div>
+    </section>
   );
 }
 

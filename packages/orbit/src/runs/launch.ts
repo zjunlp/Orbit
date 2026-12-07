@@ -23,7 +23,6 @@ import type { RunContext } from "./context.ts";
 import { type Control, containerName, GENERIC_DIRS, usesRunNetworks } from "./execution.ts";
 import { keepsContainer, runCommand, stopMain, WatchStopped, writePhaseScript } from "./phases.ts";
 import { volumeName } from "./services.ts";
-import { prepareWarm } from "./warm.ts";
 
 type Context = Pick<
   RunContext,
@@ -92,7 +91,6 @@ export async function launch(ctx: Context, id: string): Promise<void> {
         .filter((n) => run.spec.runNetworks.includes(n.short))
         .map((n) => ({ name: n.name, aliases: ["main"] }));
     }
-    if (run.spec.warm) prepareWarm(ctx, id, spec);
     const secretEnv = ctx.passEnv(run);
     if (run.spec.auth) {
       const h = await ctx.prepareAuth(run, dirs);
@@ -117,7 +115,6 @@ export async function launch(ctx: Context, id: string): Promise<void> {
       writeFileSync(envFile, docker.envFileText(secretEnv), { mode: 0o600 });
       spec.envFile = envFile;
     }
-    const containerStart = performance.now();
     const containerId = await docker
       .startContainer(spec)
       .finally(() => rmSync(envFile, { force: true }));
@@ -125,7 +122,6 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     run.image = image;
     run.imageId = imageId;
     run.containerId = containerId;
-    if (run.warm) run.warm.startupMs = Math.max(0, performance.now() - containerStart);
     run.state = "running";
     run.startedAt = nowIso();
     ctx.save(run, "started", `container ${containerId.slice(0, 12)}`);

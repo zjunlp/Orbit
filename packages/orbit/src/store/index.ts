@@ -7,11 +7,7 @@ import {
   type BenchJobFilter,
   type BenchReport,
   BenchReport as BenchReportSchema,
-  CurriculumEvidence,
-  CurriculumPlan,
   type FolderStat,
-  GateRecord,
-  type GateRecordSummary,
   Lease,
   type MethodSummary,
   Run,
@@ -147,6 +143,8 @@ const MIGRATIONS = [
    ON runs(json_extract(doc, '$.submission.requestId'))
    WHERE json_extract(doc, '$.submission.requestId') IS NOT NULL;`,
   `CREATE INDEX bench_jobs_created ON bench_jobs(created_at, id);`,
+  // Establish a backed-up upgrade boundary before retiring workflows; keep their evidence intact.
+  `SELECT 1;`,
 ];
 
 /** Mirroring progress of a run placed on another node (primary only). */
@@ -330,10 +328,6 @@ export class Store {
       where.push(IN_FOLDER);
       args.push(filter.folder, filter.folder, filter.folder);
     }
-    if (filter.warm !== undefined) {
-      where.push("COALESCE(json_type(doc, '$.spec.warm') = 'object', 0) = ?");
-      args.push(filter.warm ? 1 : 0);
-    }
     if (filter.before) {
       where.push("(created_at < ? OR (created_at = ? AND id < ?))");
       args.push(filter.before.createdAt, filter.before.createdAt, filter.before.id);
@@ -392,6 +386,15 @@ export class Store {
       .prepare(`SELECT doc FROM bench_jobs WHERE ${IN_FOLDER} ORDER BY created_at`)
       .all(folder, folder, folder) as { doc: string }[];
     return rows.map((r) => BenchJob.parse(JSON.parse(r.doc)));
+  }
+
+  /** Active legacy Warm runs that must stop before ordinary scheduling resumes. */
+  legacyWarmRuns(): Run[] {
+    const rows = this.db
+      .prepare(`${RUN_VIEW} WHERE state IN ('queued', 'starting', 'running')
+        AND json_type(doc, '$.spec.warm') = 'object'`)
+      .all() as unknown as RunRow[];
+    return rows.map(runOf);
   }
 
   /** Queued runs, higher priority first, then in submission order. */
@@ -625,42 +628,16 @@ export class Store {
     return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
   }
 
-  /** Calibration and cancellation recovery must include every retained job, regardless of age. */
+  /** Active jobs, calibration and cancellation recovery are independent of history page limits. */
   recoveryJobs(): BenchJob[] {
     const rows = this.db
       .prepare(
         `SELECT doc FROM bench_jobs
-         WHERE state = 'cancelled' OR json_type(doc, '$.spec.calibration') = 'object'
+         WHERE state IN ('running', 'cancelled') OR json_type(doc, '$.spec.calibration') = 'object'
          ORDER BY created_at DESC, id DESC`,
       )
       .all() as { doc: string }[];
     return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
-  }
-
-  curriculumOptionJobs(): BenchJob[] {
-    const rows = this.db
-      .prepare(
-        `SELECT doc FROM bench_jobs
-         WHERE state = 'done' AND json_type(doc, '$.taskFile.frozen') = 'object'
-         ORDER BY created_at DESC, id DESC`,
-      )
-      .all() as { doc: string }[];
-    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
-  }
-
-  latestScenarioCalibrationJob(name: string, digest: string): BenchJob | null {
-    const row = this.db
-      .prepare(
-        `SELECT doc FROM bench_jobs
-         WHERE json_extract(doc, '$.spec.benchmark') = ?
-           AND json_extract(doc, '$.benchmarkSnapshot.adapter') = 'scenario'
-           AND json_extract(doc, '$.benchmarkSnapshot.config.digest') = ?
-           AND json_extract(doc, '$.spec.options.scenarioControl') = 'v1'
-           AND json_type(doc, '$.spec.calibration') = 'object'
-         ORDER BY created_at DESC, id DESC LIMIT 1`,
-      )
-      .get(name, digest) as { doc: string } | undefined;
-    return row ? BenchJob.parse(JSON.parse(row.doc)) : null;
   }
 
   jobSummaries(jobs: BenchJob[]): Map<string, MethodSummary[]> {
@@ -769,77 +746,6 @@ export class Store {
     this.db
       .prepare("INSERT INTO bench_reports (job_id, revision, doc) VALUES (?, ?, ?)")
       .run(r.jobId, r.revision, JSON.stringify(r));
-  }
-
-  /** Immutable verdict documents include evidence, so deleting a source job cannot rewrite history. */
-  addGate(record: GateRecord): void {
-    const value = GateRecord.parse(record);
-    this.db
-      .prepare("INSERT INTO bench_gates (id, child, created_at, doc) VALUES (?, ?, ?, ?)")
-      .run(value.id, value.verdict.inputs.child, value.createdAt, JSON.stringify(value));
-  }
-
-  getGate(id: string): GateRecord | null {
-    const row = this.db.prepare("SELECT doc FROM bench_gates WHERE id = ?").get(id) as
-      | { doc: string }
-      | undefined;
-    return row ? GateRecord.parse(JSON.parse(row.doc)) : null;
-  }
-
-  gateRecords(): GateRecord[] {
-    return (
-      this.db.prepare("SELECT doc FROM bench_gates ORDER BY created_at, id").all() as {
-        doc: string;
-      }[]
-    ).map((row) => GateRecord.parse(JSON.parse(row.doc)));
-  }
-
-  listGates(child?: string, limit = 100): GateRecordSummary[] {
-    const rows = this.db
-      .prepare(`SELECT json_remove(doc, '$.evidence') AS doc FROM bench_gates
-      WHERE (? IS NULL OR child = ?) ORDER BY created_at DESC, id DESC LIMIT ?`)
-      .all(child ?? null, child ?? null, limit) as { doc: string }[];
-    return rows.map((row) => JSON.parse(row.doc) as GateRecordSummary);
-  }
-
-  addCurriculum(plan: CurriculumPlan): void {
-    const value = CurriculumPlan.parse(plan);
-    this.db
-      .prepare("INSERT INTO bench_curricula (id, created_at, doc) VALUES (?, ?, ?)")
-      .run(value.id, value.createdAt, JSON.stringify(value));
-  }
-
-  getCurriculum(id: string): CurriculumPlan | null {
-    const row = this.db.prepare("SELECT doc FROM bench_curricula WHERE id = ?").get(id) as
-      | { doc: string }
-      | undefined;
-    return row ? CurriculumPlan.parse(JSON.parse(row.doc)) : null;
-  }
-
-  listCurricula(): CurriculumPlan[] {
-    const rows = this.db
-      .prepare("SELECT doc FROM bench_curricula ORDER BY created_at DESC, id DESC")
-      .all() as { doc: string }[];
-    return rows.map((row) => CurriculumPlan.parse(JSON.parse(row.doc)));
-  }
-
-  addCurriculumEvidence(record: CurriculumEvidence): void {
-    const value = CurriculumEvidence.parse(record);
-    if (!this.getCurriculum(value.curriculum)) throw new Error("curriculum not found");
-    this.db
-      .prepare(
-        "INSERT INTO bench_curriculum_evidence (id, curriculum, created_at, doc) VALUES (?, ?, ?, ?)",
-      )
-      .run(value.id, value.curriculum, value.createdAt, JSON.stringify(value));
-  }
-
-  curriculumEvidence(id: string): CurriculumEvidence[] {
-    const rows = this.db
-      .prepare(
-        "SELECT doc FROM bench_curriculum_evidence WHERE curriculum = ? ORDER BY created_at, id",
-      )
-      .all(id) as { doc: string }[];
-    return rows.map((row) => CurriculumEvidence.parse(JSON.parse(row.doc)));
   }
 
   /** Atomically replace a finished job's trial records and remove consumed source jobs. */

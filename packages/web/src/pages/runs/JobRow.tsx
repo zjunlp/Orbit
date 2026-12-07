@@ -81,8 +81,8 @@ export function JobRow(props: {
             >
               {job.spec.name ?? job.id}
             </Link>
-            <span className="chip mono">{job.spec.benchmark}</span>
-            <span className="chip">
+            <span className="run-meta-tag mono">{job.spec.benchmark}</span>
+            <span className="run-meta-tag">
               {done}/{trials} trials
             </span>
             {job.state !== "done" && <span className="faint">{job.state}</span>}

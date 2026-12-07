@@ -53,12 +53,6 @@ import {
   FolderExportResult,
   FolderList,
   FolderMoveResult,
-  GateBundleCheck,
-  type GateBundleInput,
-  GateList,
-  GatePlan,
-  GateRecord,
-  type GateSubmissionInput,
   Health,
   Ledger,
   LogChunk,
@@ -90,32 +84,11 @@ import {
   type RunSubmissionInput,
   RunSubmissionLookup,
   RunSubmissionRequestId,
-  ScenarioCalibration,
-  type ScenarioCalibrationRequest,
-  ScenarioCreated,
-  type ScenarioCreateRequest,
-  ScenarioInspection,
-  type ScenarioInspectRequest,
-  ScenarioLatestCalibration,
-  ScenarioPreview,
-  type ScenarioPreviewRequest,
   TaskFileInput,
   type TrajectoryExportInput,
   TrajectoryExportResult,
-  TransferMatrix,
-  TransferQuery,
-  WarmBundleExportHistory,
-  type WarmBundleExportHistoryInput,
-  type WarmBundleExportInput,
-  WarmBundleExportResult,
-  type WarmBundleRecoveryInput,
-  WarmBundleRecoveryResult,
-  WarmLog,
-  type WarmLogInput,
-  type WarmStepInput,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
-import { curriculumClient } from "./curriculum.ts";
 
 const Ok = z.object({ ok: z.boolean() });
 const SubmissionEnvelope = RunSubmissionEnvelope.extend({ spec: z.unknown() });
@@ -181,23 +154,6 @@ export class OrbitClient {
     return schema.parse(body);
   }
 
-  scenarioDraft = (name: string) =>
-    this.call(ScenarioPreview, `/bench/scenarios/${enc(name)}/draft`);
-  scenarioPreview = (body: ScenarioPreviewRequest) =>
-    this.call(ScenarioPreview, "/bench/scenarios/preview", { method: "POST", body });
-  scenarioCreate = (body: ScenarioCreateRequest) =>
-    this.call(ScenarioCreated, "/bench/scenarios", { method: "POST", body });
-  scenarioInspect = (body: ScenarioInspectRequest) =>
-    this.call(ScenarioInspection, "/bench/scenarios/inspect", { method: "POST", body });
-  scenarioCalibrate = (name: string, body: ScenarioCalibrationRequest = {}) =>
-    this.call(BenchJob, `/bench/scenarios/${enc(name)}/calibrate`, { method: "POST", body });
-  scenarioCalibration = (job: string) =>
-    this.call(ScenarioCalibration, `/bench/scenarios/calibrations/${enc(job)}`);
-  scenarioLatestCalibration = (name: string) =>
-    this.call(ScenarioLatestCalibration, `/bench/scenarios/${enc(name)}/calibration`);
-
-  curriculum = curriculumClient(this.call.bind(this));
-
   health = () => this.call(Health, "/health");
   loginCode = () => this.call(LoginCode, "/login-code", { method: "POST" });
   resources = () => this.call(NodeResources, "/resources");
@@ -254,40 +210,9 @@ export class OrbitClient {
     if (q.folder) p.set("folder", q.folder);
     if (q.limit) p.set("limit", String(q.limit));
     if (q.before) p.set("before", JSON.stringify(q.before));
-    if (q.warm !== undefined) p.set("warm", String(q.warm));
     return this.call(RunList, `/runs?${p}`);
   };
   get = (id: string) => this.call(Run, `/runs/${enc(id)}`);
-  warm = (id: string) => this.call(Run, `/runs/${enc(id)}/warm`);
-  warmLog = (id: string, requestId: string, query: WarmLogInput = {}) => {
-    const params = new URLSearchParams();
-    if (query.offset !== undefined) params.set("offset", String(query.offset));
-    if (query.limit !== undefined) params.set("limit", String(query.limit));
-    return this.call(WarmLog, `/runs/${enc(id)}/warm/steps/${enc(requestId)}/log?${params}`);
-  };
-  warmStep = (id: string, body: WarmStepInput) =>
-    this.call(Run, `/runs/${enc(id)}/warm/steps`, { method: "POST", body });
-  exportWarmBundle = (id: string, requestId: string, body: WarmBundleExportInput) =>
-    this.call(
-      WarmBundleExportResult,
-      `/runs/${enc(id)}/warm/steps/${enc(requestId)}/export-bundle`,
-      { method: "POST", body },
-    );
-  warmBundleExports = (id: string, query: WarmBundleExportHistoryInput = {}) => {
-    const params = new URLSearchParams();
-    if (query.limit !== undefined) params.set("limit", String(query.limit));
-    if (query.before !== undefined) params.set("before", String(query.before));
-    return this.call(WarmBundleExportHistory, `/runs/${enc(id)}/warm/exports?${params}`);
-  };
-  recoverWarmBundle = (id: string, requestId: string, body: WarmBundleRecoveryInput) =>
-    this.call(
-      WarmBundleRecoveryResult,
-      `/runs/${enc(id)}/warm/steps/${enc(requestId)}/recover-bundle`,
-      { method: "POST", body },
-    );
-  closeWarm = (id: string) => this.call(Run, `/runs/${enc(id)}/warm/close`, { method: "POST" });
-  cancelWarmStep = (id: string, requestId: string) =>
-    this.call(Run, `/runs/${enc(id)}/warm/steps/${enc(requestId)}/cancel`, { method: "POST" });
   cancel = (id: string) => this.call(Run, `/runs/${enc(id)}/cancel`, { method: "POST" });
   resume = (id: string, body: RunResumeInput = {}) =>
     this.call(Run, `/runs/${enc(id)}/resume`, { method: "POST", body, timeoutMs: 600_000 });
@@ -499,24 +424,6 @@ export class OrbitClient {
     this.call(z.object({ reports: z.array(BenchReport) }), `/bench/jobs/${enc(id)}/reports`).then(
       (r) => r.reports,
     );
-  benchTransfer = (query: TransferQuery = {}) => {
-    const q = TransferQuery.parse(query);
-    const search = q.parentBundle
-      ? `?parentBundle=${enc(q.parentBundle)}&childBundle=${enc(q.childBundle as string)}`
-      : "";
-    return this.call(TransferMatrix, `/bench/transfer${search}`);
-  };
-  benchGatePlan = (body: GateSubmissionInput) =>
-    this.call(GatePlan, "/bench/gates/plan", { method: "POST", body });
-  benchGateBundleCheck = (body: GateBundleInput) =>
-    this.call(GateBundleCheck, "/bench/gates/check-bundle", { method: "POST", body });
-  benchGate = (body: GateSubmissionInput) =>
-    this.call(GateRecord, "/bench/gates", { method: "POST", body });
-  benchGates = (child?: string) =>
-    this.call(GateList, `/bench/gates${child ? `?child=${enc(child)}` : ""}`).then(
-      (r) => r.records,
-    );
-  benchGateRecord = (id: string) => this.call(GateRecord, `/bench/gates/${enc(id)}`);
   benchCancel = (id: string) =>
     this.call(BenchJob, `/bench/jobs/${enc(id)}/cancel`, { method: "POST" });
   benchCompare = (ids: string[]) =>

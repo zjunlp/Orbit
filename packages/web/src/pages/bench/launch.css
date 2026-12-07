@@ -117,24 +117,80 @@
 .bench-launch-actions {
   padding-bottom: 16px;
 }
-.evaluation-read-status {
+.eval-summary-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.eval-stat {
+  --stat-c: var(--hue-indigo);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-top: 2px solid color-mix(in srgb, var(--stat-c) 52%, var(--border));
+  border-radius: var(--radius-lg);
+  background: var(--card-bg);
+  box-shadow: var(--card-highlight), var(--shadow-card);
+}
+.eval-stat.tone-cyan {
+  --stat-c: var(--hue-cyan);
+}
+.eval-stat.tone-emerald {
+  --stat-c: var(--hue-emerald);
+}
+.eval-stat.tone-violet {
+  --stat-c: var(--hue-violet);
+}
+.eval-stat > span {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+}
+.eval-stat > b {
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+  color: var(--text);
+}
+.eval-stat > small {
+  font-size: 12px;
+}
+@media (max-width: 960px) {
+  .eval-summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .eval-summary-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.evaluation-read-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding: 9px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
 }
 .evaluation-read-status > .read-status {
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
+  flex: 1 1 280px;
 }
 .evaluation-pages {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  font-size: 12px;
+  gap: 10px 12px;
+  font-size: 13px;
 }
 .evaluation-pages > .row {
   flex-wrap: wrap;
@@ -146,16 +202,20 @@
   gap: 10px;
 }
 .bench-home-toolbar .input[type="search"] {
-  flex: 1;
+  flex: 1 1 240px;
   min-width: 180px;
 }
 .bench-home-table {
   overflow-x: auto;
 }
+.bench-home-table .table td {
+  padding-top: 11px;
+  padding-bottom: 11px;
+}
 .bench-job-progress {
   display: block;
   width: 110px;
-  height: 5px;
+  height: 6px;
   margin-top: 6px;
   accent-color: var(--accent);
 }

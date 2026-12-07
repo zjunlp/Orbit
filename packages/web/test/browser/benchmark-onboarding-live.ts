@@ -35,12 +35,6 @@ try {
   await page.getByText("Compare integration routes", { exact: true }).click();
   assert.equal(await routes.isVisible(), true);
   await page.getByText("Compare integration routes", { exact: true }).click();
-  assert.equal(
-    await page
-      .getByRole("link", { name: "Open the scenario builder", exact: true })
-      .getAttribute("href"),
-    "/evolution?tab=scenarios",
-  );
   for (const width of [320, 390, 1200]) {
     await page.setViewportSize({ width, height: 900 });
     for (const theme of ["light", "dark"]) {

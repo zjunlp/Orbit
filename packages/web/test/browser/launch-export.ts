@@ -142,14 +142,20 @@ try {
   assert(await page.getByText("Native process", { exact: true }).isVisible());
   assert.deepEqual(await download(), run.spec);
   await page.getByRole("button", { name: "Close", exact: true }).click();
-  run.spec = RunSpec.parse({
-    image: "synthetic",
-    command: ["true"],
-    timeoutMin: 10,
+  run.spec = {
+    ...RunSpec.parse({ image: "synthetic", command: ["true"], timeoutMin: 10 }),
     warm: { idleTimeoutMin: 1, maxSteps: 3 },
-  });
+  };
   await open();
-  assert(await page.getByText("Reusable Docker", { exact: true }).isVisible());
+  assert(await page.getByText(/Warm has been retired/).isVisible());
+  assert(
+    await page
+      .locator('option[value="launch"]')
+      .evaluate((option: HTMLOptionElement) => option.disabled),
+  );
+  await page.getByLabel("Command action").focus();
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.getByLabel("Command action").inputValue(), "check");
   assert.deepEqual(await download(), run.spec);
   await page.getByRole("button", { name: "Close", exact: true }).click();
   run.spec = { ...original.spec, tags: { job: "benchmark-a", trial: "trial-a", phase: "solve" } };
@@ -177,7 +183,9 @@ try {
     }
   }
   await page.getByRole("button", { name: "Close", exact: true }).click();
-  console.log("passed: process/warm settings, benchmark handoff and responsive light/dark layouts");
+  console.log(
+    "passed: process settings and historical Warm export, benchmark handoff and responsive light/dark layouts",
+  );
 
   run.spec = { ...original.spec, env: { LONG_VALUE: "中文".repeat(14000) } };
   await open();

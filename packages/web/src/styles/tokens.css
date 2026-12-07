@@ -1,0 +1,158 @@
+/* Design system tokens — Deep-space Linear / Raycast workbench (Dark) & Architectural Slate (Light).
+   Dark is the default; [data-theme="light"] overrides surfaces, borders, elevation, text and hues. */
+:root {
+  --font-sans: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono:
+    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Surface elevation hierarchy (deep obsidian -> elevated slate cards) */
+  --bg: #07080c;
+  --bg-rail: #0b0d14;
+  --bg-sunken: #0a0c12;
+  --bg-glow: radial-gradient(
+    ellipse 78% 340px at 50% -120px,
+    rgba(99, 102, 241, 0.12),
+    rgba(59, 130, 246, 0.045) 55%,
+    transparent 100%
+  );
+  --surface: #12151f;
+  --surface-header: rgba(255, 255, 255, 0.028);
+  --surface-2: #171b27;
+  --surface-3: #202536;
+  --hover: rgba(255, 255, 255, 0.055);
+  --selected: rgba(99, 149, 255, 0.16);
+  --topbar-bg: rgba(7, 8, 12, 0.78);
+
+  /* Architectural card depth */
+  --card-bg:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.032) 0%, rgba(255, 255, 255, 0) 44%),
+    var(--surface);
+  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.42);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.48), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-card-hover: 0 2px 6px rgba(0, 0, 0, 0.52), 0 12px 30px rgba(0, 0, 0, 0.36);
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.62);
+
+  /* Crisp hairline borders */
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.17);
+
+  /* High-legibility typography contrast */
+  --text: #f3f5f9;
+  --text-2: #b4bccb;
+  --text-3: #848ea3;
+
+  /* Brand & multi-hue semantic palette */
+  --accent: #6aa6ff;
+  --accent-strong: #3b82f6;
+  --accent-soft: rgba(106, 166, 255, 0.15);
+  --focus: rgba(106, 166, 255, 0.5);
+
+  --hue-indigo: #818cf8;
+  --hue-violet: #a78bfa;
+  --hue-cyan: #38bdf8;
+  --hue-emerald: #34d399;
+  --hue-amber: #fbbf24;
+  --hue-rose: #fb7185;
+
+  /* Run & evaluation states */
+  --st-queued: #94a3b8;
+  --st-starting: #a78bfa;
+  --st-running: #60a5fa;
+  --st-succeeded: #34d399;
+  --st-failed: #f87171;
+  --st-cancelled: #fbbf24;
+  --st-lost: #c084fc;
+
+  /* Diff & highlight */
+  --add-bg: rgba(52, 211, 153, 0.14);
+  --add-bg-strong: rgba(52, 211, 153, 0.3);
+  --del-bg: rgba(248, 113, 113, 0.14);
+  --del-bg-strong: rgba(248, 113, 113, 0.3);
+  --add-fg: #34d399;
+  --del-fg: #f87171;
+  --mark: rgba(251, 191, 36, 0.3);
+  --mark-current: rgba(251, 191, 36, 0.75);
+
+  /* Comfortable, readable scale tokens */
+  --radius-sm: 7px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --ctrl-sm: 30px;
+  --ctrl-md: 34px;
+  --ctrl-lg: 40px;
+
+  --row: 42px;
+  --content-max: 1480px;
+  --page-pad-x: 32px;
+  --page-pad-y: 26px;
+
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  /* Tinted slate canvas so pure white cards pop with crisp architectural depth */
+  --bg: #eef1f7;
+  --bg-rail: #e6ebf3;
+  --bg-sunken: #e9edf5;
+  --bg-glow: radial-gradient(
+    ellipse 78% 320px at 50% -110px,
+    rgba(59, 130, 246, 0.085),
+    rgba(99, 102, 241, 0.03) 55%,
+    transparent 100%
+  );
+  --surface: #ffffff;
+  --surface-header: #f7f9fc;
+  --surface-2: #f4f6fa;
+  --surface-3: #e7ecf4;
+  --hover: rgba(15, 23, 42, 0.045);
+  --selected: rgba(37, 99, 235, 0.11);
+  --topbar-bg: rgba(238, 241, 247, 0.82);
+
+  --card-bg: #ffffff;
+  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 20px rgba(15, 23, 42, 0.055);
+  --shadow-card-hover: 0 2px 6px rgba(15, 23, 42, 0.08), 0 12px 28px rgba(15, 23, 42, 0.08);
+  --shadow: 0 16px 36px rgba(15, 23, 42, 0.14);
+
+  --border: #dce2ee;
+  --border-strong: #c5cedf;
+
+  --text: #0f172a;
+  --text-2: #3e4a5e;
+  --text-3: #647187;
+
+  --accent: #2563eb;
+  --accent-strong: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --focus: rgba(37, 99, 235, 0.36);
+
+  --hue-indigo: #4f46e5;
+  --hue-violet: #7c3aed;
+  --hue-cyan: #0284c7;
+  --hue-emerald: #059669;
+  --hue-amber: #d97706;
+  --hue-rose: #e11d48;
+
+  --st-queued: #64748b;
+  --st-starting: #7c3aed;
+  --st-running: #2563eb;
+  --st-succeeded: #15803d;
+  --st-failed: #dc2626;
+  --st-cancelled: #b45309;
+  --st-lost: #7c3aed;
+
+  --add-bg: #dcfce7;
+  --add-bg-strong: #bbf7d0;
+  --del-bg: #fee2e2;
+  --del-bg-strong: #fecaca;
+  --add-fg: #15803d;
+  --del-fg: #dc2626;
+  --mark: #fef3c7;
+  --mark-current: #fde047;
+
+  color-scheme: light;
+}

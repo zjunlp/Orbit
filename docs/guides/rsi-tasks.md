@@ -7,7 +7,19 @@ and `harnessgrad-result` are removed; historical Runs remain readable.
 
 ## Install
 
-Install the Python SDK from the same Orbit package as the CLI into the framework's environment:
+Use a build containing `orbit sdk-path`; the published 0.2.1 release predates this SDK.
+Until the next package release, build the current source and install its tarball into a private prefix:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm pack:release
+npm install --prefix /path/to/orbit-local ./dist/zjunlp-orbit-0.2.1.tgz
+export PATH="/path/to/orbit-local/node_modules/.bin:$PATH"
+```
+
+Run these commands at the Orbit repository root and use the tarball version printed by the pack
+command if it changes. This preserves other installed Orbit versions. Install the Python SDK from
+the same Orbit package as the CLI into the framework's Python 3.11+ environment (3.12+ for HarnessGrad):
 
 ```sh
 python -m pip install "$(orbit sdk-path)"

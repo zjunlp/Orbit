@@ -22,7 +22,7 @@
 }
 .settings-config-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
   gap: 12px;
   margin: 0;
   padding: 16px;
@@ -32,9 +32,9 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 16px;
+  padding: 14px 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface-2);
   overflow-wrap: anywhere;
 }
@@ -48,12 +48,13 @@
 .settings-config-heading h3 {
   margin: 0;
   font-size: 13px;
+  font-weight: 600;
 }
 .settings-config-details {
   display: grid;
   grid-template-columns: 90px minmax(0, 1fr);
-  gap: 8px 12px;
-  margin: 18px 0;
+  gap: 6px 12px;
+  margin: 14px 0;
   font-size: 12px;
 }
 .settings-config-details dt {

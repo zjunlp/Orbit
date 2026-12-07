@@ -3,7 +3,6 @@ import { z } from "zod";
 import { EnvName, ProfileName } from "./common.ts";
 import { Folder } from "./folders.ts";
 import { RUN_NAME_MAX_LENGTH } from "./naming.ts";
-import { LogChunk } from "./records.ts";
 import { DeviceRequest, Lease, ResourceRequest } from "./resources.ts";
 
 const hasDotDot = (p: string) => p.split("/").includes("..");
@@ -293,141 +292,6 @@ export const RunCheckpoint = z.object({
 });
 export type RunCheckpoint = z.infer<typeof RunCheckpoint>;
 
-export const WarmPolicy = z.object({
-  initialStepTimeoutMin: z.number().positive().max(60).default(10),
-  idleTimeoutMin: z.number().positive().max(60).default(10),
-  maxSteps: z.number().int().min(1).max(256).default(64),
-});
-export type WarmPolicy = z.infer<typeof WarmPolicy>;
-
-export const WarmStepRequest = z.object({
-  requestId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
-  name: z.string().min(1).max(200).optional(),
-  command: z.array(z.string().max(32_000)).min(1).max(200),
-  resetWorkspace: z.boolean().default(false),
-  timeoutMin: z.number().positive().max(60).default(10),
-});
-export type WarmStepRequest = z.infer<typeof WarmStepRequest>;
-export type WarmStepInput = z.input<typeof WarmStepRequest>;
-
-export const WarmStep = WarmStepRequest.extend({
-  index: z.number().int().nonnegative(),
-  state: z.enum(["pending", "running", "succeeded", "failed", "cancelled", "lost"]),
-  submittedAt: z.string(),
-  startedAt: z.string().nullable(),
-  endedAt: z.string().nullable(),
-  exitCode: z.number().int().nullable(),
-  reason: z.string().nullable(),
-  output: z.string(),
-});
-export type WarmStep = z.infer<typeof WarmStep>;
-
-export const WarmLogQuery = z.strictObject({
-  offset: z.number().int().default(0),
-  limit: z
-    .number()
-    .int()
-    .positive()
-    .max(1024 * 1024)
-    .default(64 * 1024),
-});
-export type WarmLogInput = z.input<typeof WarmLogQuery>;
-export const WarmLog = LogChunk.extend({ truncated: z.boolean() });
-export type WarmLog = z.infer<typeof WarmLog>;
-
-export const WarmBundleExportRequest = z.strictObject({
-  path: z
-    .string()
-    .min(1)
-    .max(1024)
-    .refine(
-      (path) =>
-        path === "." ||
-        (!path.includes("\\") &&
-          path.split("/").every((part) => part && part !== "." && part !== "..") &&
-          !Array.from(path).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)),
-      "path must be a relative directory within this step's output",
-    )
-    .default("bundle"),
-  out: z
-    .string()
-    .min(1)
-    .max(4096)
-    .refine(
-      (path) =>
-        path.startsWith("/") &&
-        !Array.from(path).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127),
-      "out must be an absolute new directory",
-    ),
-  expectedDigest: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .optional(),
-});
-export type WarmBundleExportInput = z.input<typeof WarmBundleExportRequest>;
-export const WarmBundleExportResult = z
-  .strictObject({
-    version: z.literal(1),
-    runId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
-    requestId: WarmStepRequest.shape.requestId,
-    path: WarmBundleExportRequest.shape.path.unwrap(),
-    out: WarmBundleExportRequest.shape.out,
-    directory: z.string().max(4104),
-    manifest: z.string().max(4108),
-    bundleDigest: z.string().regex(/^[a-f0-9]{64}$/),
-    files: z.number().int().positive(),
-    bytes: z.number().int().nonnegative(),
-    capturedAt: z.iso.datetime(),
-  })
-  .refine(
-    (value) =>
-      value.out !== "/" &&
-      posix.normalize(value.out) === value.out &&
-      !value.out.endsWith("/") &&
-      value.directory === `${value.out}/bundle` &&
-      value.manifest === `${value.out}/export.json`,
-    "candidate receipt paths must describe one canonical export directory",
-  );
-export type WarmBundleExportResult = z.infer<typeof WarmBundleExportResult>;
-
-export const WarmBundleExportHistoryQuery = z.strictObject({
-  limit: z.number().int().min(1).max(100).default(50),
-  before: z.number().int().positive().optional(),
-});
-export type WarmBundleExportHistoryInput = z.input<typeof WarmBundleExportHistoryQuery>;
-export const WarmBundleExportHistory = z.object({
-  entries: z.array(
-    z.object({
-      seq: z.number().int().positive(),
-      at: z.string(),
-      message: z.string(),
-      receipt: WarmBundleExportResult.nullable(),
-    }),
-  ),
-  nextBefore: z.number().int().positive().nullable(),
-});
-export type WarmBundleExportHistory = z.infer<typeof WarmBundleExportHistory>;
-export const WarmBundleRecoveryRequest = z.strictObject({
-  out: WarmBundleExportRequest.shape.out,
-  eventSeq: z.number().int().positive().optional(),
-});
-export type WarmBundleRecoveryInput = z.input<typeof WarmBundleRecoveryRequest>;
-export const WarmBundleRecoveryResult = z.object({
-  receipt: WarmBundleExportResult,
-  /** Null means only the on-disk receipt could be verified; it is not recorded capture provenance. */
-  eventSeq: z.number().int().positive().nullable(),
-  checkedAt: z.iso.datetime(),
-});
-export type WarmBundleRecoveryResult = z.infer<typeof WarmBundleRecoveryResult>;
-
-export const WarmStatus = z.object({
-  startupMs: z.number().nonnegative().nullable(),
-  readyAt: z.string().nullable(),
-  closing: z.boolean(),
-  steps: z.array(WarmStep),
-});
-export type WarmStatus = z.infer<typeof WarmStatus>;
-
 export const RunSpec = z
   .object({
     name: z.string().max(RUN_NAME_MAX_LENGTH).optional(),
@@ -459,8 +323,11 @@ export const RunSpec = z
     timeoutMin: z.number().positive().optional(),
     /** Save local filesystem and native session state before failure cleanup. */
     checkpoint: CheckpointPolicy.optional(),
-    /** Keep one local Docker development container for serial, bounded command steps. */
-    warm: WarmPolicy.optional(),
+    /** Reject retired workflow input while retaining ordinary unknown-field compatibility. */
+    warm: z
+      .unknown()
+      .refine((value): boolean => value === undefined, "Warm workflow has been retired")
+      .optional(),
     tags: z.record(z.string(), z.string()).default({}),
     /** Values that define this run within its group (e.g. sweep params); used by compare views. */
     params: z.record(z.string(), z.string()).default({}),
@@ -591,47 +458,6 @@ export const RunSpec = z
         path: ["agentBundleDigest"],
         message: "agentBundleDigest requires agentBundle and auth",
       });
-    if (s.warm) {
-      if (
-        s.backend !== "docker" ||
-        s.services.length ||
-        s.after ||
-        s.hooks.length ||
-        s.checkpoint ||
-        s.commandUser ||
-        s.entrypoint ||
-        s.mkdirs.length ||
-        (s.project && !s.snapshot)
-      )
-        ctx.addIssue({
-          code: "custom",
-          message:
-            "warm environments require local Docker, without services, after, hooks, checkpoints, custom entrypoint, mkdirs or live project mounts",
-        });
-      if (!s.timeoutMin || s.timeoutMin > 1440)
-        ctx.addIssue({
-          code: "custom",
-          message: "warm environments require a lifetime timeoutMin of at most 1440 minutes",
-        });
-      if (
-        s.mounts.some(
-          (m) =>
-            m.mode === "rw" ||
-            m.target === "/" ||
-            /^\/(?:workspace|orbit-warm|proc|sys|dev)(?:[/-]|$)/.test(m.target),
-        )
-      )
-        ctx.addIssue({
-          code: "custom",
-          message:
-            "warm environment mounts must be read-only and outside /workspace, /orbit-warm, /proc, /sys and /dev paths",
-        });
-      if (s.workdir && s.workdir !== "/workspace")
-        ctx.addIssue({
-          code: "custom",
-          message: "warm environments use /workspace as their working directory",
-        });
-    }
 
     if (s.commandUser && (s.backend !== "docker" || !s.root || s.project || s.checkpoint))
       ctx.addIssue({
@@ -924,7 +750,9 @@ export type RunTrajectory = z.infer<typeof RunTrajectory>;
 export const Run = z.object({
   id: z.string(),
   submission: RunSubmissionIdentity.optional(),
-  spec: RunSpec,
+  // Retired Warm settings are readable evidence, never accepted by RunSpec submissions.
+  spec: RunSpec.safeExtend({ warm: z.unknown().optional() }),
+  warm: z.unknown().optional(),
   state: RunState,
   /** Why the run is queued or how it ended, in one line. */
   reason: z.string().nullable(),
@@ -948,7 +776,6 @@ export const Run = z.object({
   proc: z.object({ pid: z.number().int(), start: z.string() }).nullable().default(null),
   cleanup: z.enum(["pending", "done", "failed"]),
   checkpoint: RunCheckpoint.nullable().default(null),
-  warm: WarmStatus.optional(),
   /** True on the primary for a run placed on another node: this record mirrors that node's run. */
   remote: z.boolean().default(false),
   /** Read projection of the existing remote_sync row; absent on local Runs/older APIs. */
@@ -997,8 +824,6 @@ export const RunFilter = z.object({
   /** This folder and its subfolders. */
   folder: z.string().optional(),
   limit: z.number().int().nonnegative().optional(),
-  /** Omit for all runs; true selects warm environments and false excludes them. */
-  warm: z.boolean().optional(),
 });
 export type RunFilter = z.infer<typeof RunFilter>;
 export const RunList = z.object({ runs: z.array(Run), next: RunCursor.nullable().default(null) });

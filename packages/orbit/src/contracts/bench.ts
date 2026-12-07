@@ -15,7 +15,7 @@ import { TaskFileInput, TaskFileRecord, TaskSetDigest } from "./task-sets.ts";
 import { TAXONOMY_VALUES } from "./taxonomy.ts";
 
 /** Adapters shipped with Orbit (`orbit __adapter <name>`). */
-export const BUILTIN_ADAPTERS = ["harbor", "asi", "manifest", "scenario"] as const;
+export const BUILTIN_ADAPTERS = ["harbor", "asi", "manifest"] as const;
 
 /**
  * What a benchmark is, independent of how it is registered (design §9.16): registrations with the
@@ -83,7 +83,12 @@ export const BenchmarkInput = z.object({
   labels: BenchLabels.optional(),
 });
 export type BenchmarkInput = z.input<typeof BenchmarkInput>;
-export const Benchmark = BenchmarkInput.extend({ createdAt: z.string(), updatedAt: z.string() });
+export const Benchmark = BenchmarkInput.extend({
+  // Historical Scenario registrations and job snapshots remain readable after retirement.
+  adapter: z.union([BenchmarkInput.shape.adapter, z.literal("scenario")]),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
 export type Benchmark = z.infer<typeof Benchmark>;
 
 export const SeedPartitionKey = z

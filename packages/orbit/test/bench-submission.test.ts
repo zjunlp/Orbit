@@ -18,13 +18,16 @@ import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
 import { BenchmarkRegistry } from "../src/bench/registry.ts";
-import { createScenario, previewScenario } from "../src/bench/scenarios.ts";
-import { BenchService } from "../src/bench/service.ts";
+import { BenchService, benchGroup } from "../src/bench/service.ts";
 import { TrialMachine } from "../src/bench/trials.ts";
 import { registerBench } from "../src/cli/bench.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
-import { type BenchJobSubmissionInput, BenchSubmissionLookup } from "../src/contracts/index.ts";
+import {
+  type BenchJobSubmissionInput,
+  BenchSubmissionLookup,
+  Run,
+} from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import { AgentRegistry } from "../src/harness/registry.ts";
 import { inspectBundle } from "../src/lib/bundle.ts";
@@ -457,345 +460,6 @@ it("passes request IDs through the CLI and exposes an exact recovery command", a
   expect(f.store.listJobs()).toHaveLength(1);
 });
 
-async function scenarioFixture() {
-  const f = await fixture();
-  const preview = previewScenario({
-    template: { kind: "data-processing", tasks: 2, rows: 5 },
-  });
-  const created = await createScenario(
-    f.paths,
-    {
-      name: "scenario-fixture",
-      directory: join(f.root, "scenario"),
-      draft: preview.draft,
-      expectedDigest: preview.digest,
-    },
-    async () => `sha256:${"a".repeat(64)}`,
-  );
-  f.registry.put(created.definition);
-  const request = { requestId: randomUUID(), sample: 3, expectedDigest: created.digest };
-  const path = `/bench/scenarios/${created.name}/calibrate`;
-  const calibrate = (body: unknown, name = created.name, signal?: AbortSignal) =>
-    fetch(`${f.url}/api/v1/bench/scenarios/${name}/calibrate`, {
-      method: "POST",
-      headers: { authorization: "Bearer fixture-token", "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal,
-    });
-  return { ...f, created, request, path, calibrate };
-}
-
-async function replaceScenario(f: Awaited<ReturnType<typeof scenarioFixture>>) {
-  const preview = previewScenario({
-    template: { kind: "data-processing", tasks: 2, rows: 5, seed: 2 },
-  });
-  const replacement = await createScenario(
-    f.paths,
-    {
-      name: f.created.name,
-      directory: join(f.root, "scenario-replacement"),
-      draft: preview.draft,
-      expectedDigest: preview.digest,
-    },
-    async () => `sha256:${"b".repeat(64)}`, // Explicit image-resolution fixture; no Docker is used.
-  );
-  await f.client.benchmarkPut(replacement.definition);
-  return replacement;
-}
-
-// Real adapter subprocesses need the same deadline as the daemon lifecycle tests.
-it("binds ordinary scenario evaluation to the reviewed benchmark digest before writing Jobs or Runs", async () => {
-  const f = await scenarioFixture();
-  const reviewed = await f.client.benchInfo(f.created.name);
-  expect(reviewed.capabilities?.conditions.scenarioDigest).toBe(f.created.digest);
-  expect(reviewed.benchmarkDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
-  expect(reviewed.benchmarkDigest).not.toBe(`sha256:${f.created.digest}`);
-  const submission: BenchJobSubmissionInput = {
-    requestId: randomUUID(),
-    benchmark: f.created.name,
-    methods: [{ name: "practice", agent: "empty" }],
-    expectedBenchmarkDigest: reviewed.benchmarkDigest,
-  };
-  for (const wrongKind of [f.created.digest, `sha256:${f.created.digest}`]) {
-    expect((await post(f.url, { ...submission, expectedBenchmarkDigest: wrongKind })).status).toBe(
-      400,
-    );
-    expect(f.store.listJobs()).toHaveLength(0);
-    expect(f.store.listRuns()).toHaveLength(0);
-  }
-  const replacement = await replaceScenario(f);
-  const current = await f.client.benchInfo(f.created.name);
-  expect(current.capabilities?.conditions.scenarioDigest).toBe(replacement.digest);
-  expect(current.benchmarkDigest).not.toBe(reviewed.benchmarkDigest);
-  const rejected = await post(f.url, submission);
-  expect(rejected.status).toBe(400);
-  expect(await rejected.json()).toMatchObject({
-    error: expect.stringMatching(/environment changed since review/),
-  });
-  expect(f.store.listJobs()).toHaveLength(0);
-  expect(f.store.openTrials()).toHaveLength(0);
-  expect(f.store.listRuns()).toHaveLength(0);
-  expect(await f.client.benchSubmission(submission.requestId as string)).toEqual({ job: null });
-  const accepted = await f.client.benchSubmit({
-    ...submission,
-    expectedBenchmarkDigest: current.benchmarkDigest,
-  });
-  expect(accepted.benchmarkSnapshot?.config.digest).toBe(replacement.digest);
-  expect(accepted.spec).not.toHaveProperty("expectedBenchmarkDigest");
-  expect(accepted.spec.options.scenarioControl).toBeUndefined();
-  expect(f.store.trials(accepted.id)).toHaveLength(2);
-  expect(f.store.listRuns()).toHaveLength(0);
-}, 30_000);
-
-it("keeps an accepted ordinary scenario snapshot through queueing, replacement and request recovery", async () => {
-  const f = await scenarioFixture();
-  const reviewed = await f.client.benchInfo(f.created.name);
-  const requestId = randomUUID();
-  const submission: BenchJobSubmissionInput = {
-    requestId,
-    benchmark: f.created.name,
-    methods: [{ name: "practice", agent: "empty" }],
-    expectedBenchmarkDigest: reviewed.benchmarkDigest,
-  };
-  const accepted = await f.client.benchSubmit(submission);
-  expect(accepted.benchmarkSnapshot).toEqual(reviewed.registration);
-  expect(f.store.trials(accepted.id).every((trial) => trial.state === "pending")).toBe(true);
-  const replacement = await replaceScenario(f);
-  expect(replacement.digest).not.toBe(f.created.digest);
-  expect((await f.client.benchSubmit(submission)).id).toBe(accepted.id);
-  expect((await post(f.url, { ...submission, requestId: randomUUID() })).status).toBe(400);
-  expect(f.store.listJobs()).toHaveLength(1);
-
-  // Real adapter staging and Run admission, with a stopped scheduler and explicit capacity fixture.
-  await f.runs.stop();
-  vi.spyOn(f.runs, "resources").mockResolvedValue({
-    node: f.runs.nodeName,
-    probedAt: new Date().toISOString(),
-    gpus: [],
-    gpuError: null,
-    devices: [],
-    cpu: { count: 4, load1: 0, busy: 0 },
-    memory: { totalGB: 8, availableGB: 8 },
-    disk: { path: f.root, totalGB: 20, freeGB: 20 },
-  });
-  f.advance.mockRestore();
-  // Both adapters run in real child processes, sequentially; wait for their persisted results.
-  const pending = new Set(f.store.trials(accepted.id).map((trial) => trial.id));
-  const staged = deferred();
-  const putTrial = f.store.putTrial.bind(f.store);
-  const observer = vi.spyOn(f.store, "putTrial").mockImplementation((trial) => {
-    putTrial(trial);
-    if (trial.jobId === accepted.id && trial.state !== "pending") {
-      pending.delete(trial.id);
-      if (!pending.size) staged.resolve();
-    }
-  });
-  try {
-    f.bench.start();
-    await staged.promise;
-  } finally {
-    observer.mockRestore();
-  }
-  const stagedTrials = f.store.trials(accepted.id);
-  expect(stagedTrials).toHaveLength(2);
-  for (const trial of stagedTrials)
-    expect(
-      trial,
-      JSON.stringify({ id: trial.id, issues: trial.issues, outcome: trial.outcome }),
-    ).toMatchObject({ state: "solving", solveRunId: expect.any(String) });
-  const queued = f.store.listRuns();
-  expect(queued).toHaveLength(2);
-  for (const run of queued) {
-    expect(run).toMatchObject({ state: "queued", containerId: null, lease: null });
-    expect(run.spec.image).toBe(f.created.image);
-    const payload = run.spec.mounts.find(
-      (mount) => mount.target === "/scenario/private.json",
-    )?.source;
-    if (!payload) throw new Error("missing frozen scenario staging payload");
-    expect(JSON.parse(readFileSync(payload, "utf8")).scenarioDigest).toBe(f.created.digest);
-  }
-  expect(f.store.getJob(accepted.id)?.benchmarkSnapshot).toEqual(reviewed.registration);
-  await f.stop();
-  const restarted = await f.boot();
-  const recovered = await restarted.client.benchSubmit(submission);
-  expect(recovered.id).toBe(accepted.id);
-  expect(recovered.benchmarkSnapshot).toEqual(reviewed.registration);
-  expect((await restarted.client.benchSubmission(requestId)).job?.id).toBe(accepted.id);
-  expect(restarted.store.listJobs()).toHaveLength(1);
-  expect(restarted.store.listRuns()).toEqual(queued);
-  expect((await post(restarted.url, { ...submission, requestId: randomUUID() })).status).toBe(400);
-  expect(
-    (
-      await post(restarted.url, {
-        ...submission,
-        expectedBenchmarkDigest: `sha256:${"c".repeat(64)}`,
-      })
-    ).status,
-  ).toBe(409);
-  expect(restarted.store.listJobs()).toHaveLength(1);
-  expect(restarted.store.listRuns()).toEqual(queued);
-}, 30_000);
-
-it("rejects unreviewed scenario versions before admission and keeps legacy calibration requests compatible", async () => {
-  const f = await scenarioFixture();
-  expect((await fetch(`${f.url}/api/v1${f.path}`, { method: "POST", body: "{}" })).status).toBe(
-    401,
-  );
-  for (const request of [
-    { ...f.request, expectedDigest: "b".repeat(64) },
-    { expectedDigest: "b".repeat(64) },
-    { requestId: f.request.requestId },
-    { ...f.request, requestId: "" },
-    { ...f.request, expectedDigest: "invalid" },
-  ])
-    expect((await f.calibrate(request)).status).toBe(400);
-  expect(f.store.listJobs()).toHaveLength(0);
-  expect(f.store.listRuns()).toHaveLength(0);
-  expect(await f.client.benchSubmission(f.request.requestId)).toEqual({ job: null });
-  const first = await f.calibrate(f.request);
-  expect(first.status).toBe(201);
-  expect(first.headers.get("cache-control")).toBe("no-store");
-  const [legacy, repeated] = await Promise.all([
-    f.client.scenarioCalibrate(f.created.name),
-    f.client.scenarioCalibrate(f.created.name),
-  ]);
-  expect(legacy.id).not.toBe(repeated.id);
-  expect(legacy.submission).toBeUndefined();
-  expect(repeated.submission).toBeUndefined();
-}, 30_000);
-
-it("coalesces scenario requests before reading mutable inputs and binds the complete calibration request", async () => {
-  const f = await scenarioFixture();
-  const entered = deferred();
-  const release = deferred();
-  cleanups.push(release.resolve);
-  const info = f.bench.infoOf.bind(f.bench);
-  const listing = vi.spyOn(f.bench, "infoOf").mockImplementation(async (benchmark) => {
-    entered.resolve();
-    await release.promise;
-    return info(benchmark);
-  });
-  const first = f.client.scenarioCalibrate(f.created.name, f.request);
-  await entered.promise;
-  const duplicates = Array.from({ length: 4 }, () =>
-    f.client.scenarioCalibrate(f.created.name, f.request),
-  );
-  for (const request of [
-    { ...f.request, sample: 4 },
-    { ...f.request, expectedDigest: "b".repeat(64) },
-  ])
-    expect((await f.calibrate(request)).status).toBe(409);
-  expect((await f.calibrate(f.request, "different-name")).status).toBe(409);
-  expect(await f.client.benchSubmission(f.request.requestId)).toEqual({ job: null });
-  f.registry.remove(f.created.name);
-  release.resolve();
-  const jobs = await Promise.all([first, ...duplicates]);
-  expect(new Set(jobs.map((job) => job.id)).size).toBe(1);
-  expect(listing).toHaveBeenCalledTimes(1);
-  const job = jobs[0];
-  if (!job) throw new Error("missing accepted scenario job");
-  expect(job.spec.tasks).toHaveLength(2);
-  expect(job.benchmarkSnapshot?.config.digest).toBe(f.created.digest);
-  expect(f.store.trials(job.id)).toHaveLength(12);
-  expect(f.store.listJobs()).toHaveLength(1);
-  expect(f.store.listRuns()).toHaveLength(0);
-  expect((await f.client.scenarioCalibrate(f.created.name, f.request)).id).toBe(job.id);
-  expect(
-    (
-      await f.client.scenarioCalibrate(f.created.name, {
-        expectedDigest: f.request.expectedDigest,
-        requestId: f.request.requestId.toUpperCase(),
-      })
-    ).id,
-  ).toBe(job.id);
-}, 30_000);
-
-it("recovers a lost scenario response across restart without revalidating its changed registration or source", async () => {
-  const f = await scenarioFixture();
-  f.withholdResponse(f.path);
-  const abort = new AbortController();
-  const lost = f
-    .calibrate(f.request, f.created.name, abort.signal)
-    .catch((error: unknown) => error);
-  await f.committed.promise;
-  const accepted = f.store.listJobs()[0];
-  if (!accepted) throw new Error("missing committed scenario job");
-  abort.abort();
-  expect(await lost).toBeInstanceOf(Error);
-  f.release.resolve();
-  await f.stop();
-  writeFileSync(join(f.created.directory, "scenario.json"), "{}");
-  f.registry.put({ ...f.created.definition, adapter: "manifest", config: {} });
-  const restarted = await f.boot();
-  expect((await restarted.client.benchSubmission(f.request.requestId)).job?.id).toBe(accepted.id);
-  expect((await restarted.client.scenarioCalibrate(f.created.name, f.request)).id).toBe(
-    accepted.id,
-  );
-  const calibration = await restarted.client.scenarioCalibration(accepted.id);
-  expect(calibration).toMatchObject({ digest: f.created.digest, phase: "running", passed: false });
-  const response = await fetch(
-    `${restarted.url}/api/v1/bench/scenarios/calibrations/${accepted.id}`,
-    { headers: { authorization: "Bearer fixture-token" } },
-  );
-  expect(response.headers.get("cache-control")).toBe("no-store");
-  expect(
-    (await fetch(`${restarted.url}/api/v1/bench/scenarios/calibrations/${accepted.id}`)).status,
-  ).toBe(401);
-  expect(restarted.store.listJobs()).toHaveLength(1);
-  expect(restarted.store.trials(accepted.id)).toHaveLength(12);
-  expect(restarted.store.listRuns()).toHaveLength(0);
-}, 30_000);
-
-it("does not accept a generic evaluation request as the same scenario calibration or the reverse", async () => {
-  const f = await scenarioFixture();
-  const scenario = await f.client.scenarioCalibrate(f.created.name, f.request);
-  expect((await post(f.url, { ...scenario.spec, requestId: f.request.requestId })).status).toBe(
-    409,
-  );
-  const genericId = randomUUID();
-  const generic = await f.client.benchSubmit({ ...scenario.spec, requestId: genericId });
-  expect((await f.calibrate({ ...f.request, requestId: genericId })).status).toBe(409);
-  expect(f.store.listJobs()).toHaveLength(2);
-  expect((await f.client.benchSubmission(genericId)).job?.id).toBe(generic.id);
-}, 30_000);
-
-it("sends reviewed scenario versions and retry IDs through the CLI without silently dropping invalid guards", async () => {
-  const f = await scenarioFixture();
-  async function invoke(args: string[]) {
-    const command = new Command();
-    const print = vi.fn();
-    registerBench(command, async () => f.client, print);
-    await command.parseAsync(["bench", "scenario", ...args], { from: "user" });
-    return print;
-  }
-  const args = [
-    "calibrate",
-    f.created.name,
-    "--expected-digest",
-    f.created.digest,
-    "--request-id",
-    f.request.requestId,
-    "--json",
-  ];
-  await invoke(args);
-  const repeated = await invoke(args);
-  expect(f.store.listJobs()).toHaveLength(1);
-  const render = repeated.mock.calls[0]?.[2];
-  if (typeof render !== "function") throw new Error("missing CLI formatter");
-  expect(render()).toContain(`Request: ${f.request.requestId}`);
-  for (const invalid of [
-    ["--request-id", f.request.requestId],
-    ["--expected-digest", f.created.digest, "--request-id", ""],
-    ["--expected-digest", ""],
-  ])
-    await expect(invoke(["calibrate", f.created.name, ...invalid])).rejects.toThrow();
-  const status = await invoke(["status", f.store.listJobs()[0]?.id as string]);
-  const renderStatus = status.mock.calls[0]?.[2];
-  if (typeof renderStatus !== "function") throw new Error("missing CLI formatter");
-  expect(renderStatus()).toContain(`Version: ${f.created.digest}`);
-  expect(f.store.listJobs()).toHaveLength(1);
-}, 30_000);
-
 it("calibration request retries return one retained Job with normalized defaults", async () => {
   const f = await fixture();
   const requestId = randomUUID();
@@ -906,3 +570,119 @@ it("rejects changed calibration settings between preparation and Job admission",
   ).rejects.toThrow("environment changed since review");
   expect(f.store.listJobs()).toHaveLength(0);
 });
+
+it("enforces configuration revisions through HTTP and CLI before creating jobs", async () => {
+  const f = await fixture();
+  const first = await f.client.benchSubmit(f.input);
+  const revision = first.revisions.candidate?.revision;
+  if (!revision) throw new Error("missing configuration revision");
+  const guarded = {
+    ...f.input,
+    requestId: randomUUID(),
+    expectedRevisions: { candidate: revision },
+  };
+  const repeated = await f.client.benchSubmit(guarded);
+  expect(repeated.revisions.candidate?.revision).toBe(revision);
+  expect(repeated.spec).not.toHaveProperty("expectedRevisions");
+  const methods = await f.client.methods();
+  expect(methods.methods[0]?.revisions[0]?.revision).toBe(revision);
+  writeFileSync(join(f.bundle, "AGENTS.md"), "Changed after review\n");
+  const before = f.store.listJobs().length;
+  const response = await post(f.url, {
+    ...guarded,
+    requestId: randomUUID(),
+    expectedBundleDigests: undefined,
+  });
+  expect(response.status).toBe(400);
+  expect(await response.text()).toContain("expected configuration revision");
+  const methodsFile = join(f.root, "methods.json");
+  writeFileSync(methodsFile, JSON.stringify(f.input.methods));
+  const command = new Command();
+  registerBench(command, async () => f.client, vi.fn());
+  await expect(
+    command.parseAsync(
+      [
+        "bench",
+        "run",
+        "fixture",
+        "--methods-file",
+        methodsFile,
+        "--expect-revision",
+        revision,
+        "--json",
+      ],
+      { from: "user" },
+    ),
+  ).rejects.toThrow("expected configuration revision");
+  expect(f.store.listJobs()).toHaveLength(before);
+  expect(f.store.listRuns()).toHaveLength(0);
+});
+
+it.each(["running", "cancelled"] as const)(
+  "cleans up %s retired Scenario jobs before recovery",
+  async (state) => {
+    const f = await fixture();
+    const ordinary = await f.client.benchSubmit(f.input);
+    const registration = f.registry.get("fixture");
+    if (!registration) throw new Error("missing fixture registration");
+    const scenario = { ...registration, name: "retired-scenario", adapter: "scenario" };
+    writeFileSync(
+      f.paths.benchmarks,
+      JSON.stringify({ version: 1, benchmarks: [registration, scenario] }),
+    );
+    expect(f.registry.list()).toHaveLength(2);
+    const historical = {
+      ...ordinary,
+      id: "historical-scenario",
+      state,
+      submission: undefined,
+      spec: { ...ordinary.spec, benchmark: scenario.name },
+      benchmarkSnapshot: scenario,
+    };
+    f.store.putJob(historical);
+    const trial = f.store.trials(ordinary.id)[0];
+    if (!trial) throw new Error("missing fixture trial");
+    f.store.putTrial({ ...trial, id: `${historical.id}.00001`, jobId: historical.id });
+    const unlinked = Run.parse({
+      id: "unlinked-scenario-solve",
+      spec: {
+        backend: "process",
+        command: ["true"],
+        group: benchGroup(historical.id),
+        tags: { job: historical.id, phase: "solve" },
+      },
+      state: "running",
+      reason: null,
+      exitCode: null,
+      node: "fixture",
+      image: null,
+      containerId: null,
+      lease: null,
+      code: null,
+      cleanup: "pending",
+      note: "",
+      folder: "",
+      createdAt: historical.createdAt,
+      startedAt: null,
+      endedAt: null,
+    });
+    f.store.putRun(unlinked);
+    const cancel = vi.spyOn(f.bench, "cancel");
+    await f.bench.enforceCalibrationBudgets();
+    expect(cancel).toHaveBeenCalledWith(historical.id);
+    expect(f.store.getJob(historical.id)?.state).toBe("cancelled");
+    expect(f.runs.get(unlinked.id)).toMatchObject({
+      state: "running",
+      stopRequested: "cancel",
+      cleanup: "pending",
+    });
+    expect(f.store.getJob(historical.id)?.benchmarkSnapshot).toEqual(scenario);
+    expect(f.store.getJob(ordinary.id)?.state).toBe("running");
+    await expect(f.bench.register(scenario)).rejects.toThrow(/adapter/);
+    await expect(
+      f.client.benchSubmit({ ...f.input, requestId: randomUUID(), benchmark: scenario.name }),
+    ).rejects.toThrow(/retired/);
+    expect(() => f.bench.rescore(historical.id)).toThrow(/retired/);
+    expect(f.registry.get("fixture")).toEqual(registration);
+  },
+);

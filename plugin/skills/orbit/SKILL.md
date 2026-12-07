@@ -71,53 +71,6 @@ orbit sweep --image python:3.12-slim --gpus 1 -g lr-sweep \
   timestamps, ids or full paths in names: Orbit shows times and ids itself. Without `-n`, Orbit derives
   a name from the command (`train.py lr=3e-4`), which says what ran but not why.
 
-### Reuse Docker startup during iterative development
-
-When repeated development commands use the same image and resources, use one bounded warm Run:
-
-```sh
-create_request=$(node -p 'crypto.randomUUID()')
-orbit warm create --request-id "$create_request" --image python:3.12-slim --timeout 120 --idle-timeout 10 --wait -- true
-orbit warm step RUN --name candidate-a --request-id candidate-a --timeout 5 --wait -- sh -c 'python /workspace/check.py'
-orbit warm show RUN --json
-orbit warm close RUN
-```
-
-Keep the creation UUID and exact command. If its response is uncertain, query
-`orbit submission UUID --json`; an unchanged retry with that UUID returns the retained Run. A missing
-lookup is not proof of failure. Use lookup if the original inputs are unavailable, and never silently
-switch to a new UUID or an unkeyed submission. Run deletion ends retention. The creation UUID is
-separate from the per-command request ID below; `--request-id` cannot combine with `--check` or `--smoke`.
-Commands run serially in the same container. Keep the same step request ID and command when retrying
-an uncertain command submission. `--reset-workspace` restores only `/workspace` to the initial snapshot; installed
-packages, Agent home and other container state persist. Keep formal benchmark evaluation on its
-ordinary isolated solve/verify path. Warm commands are development evidence, not accepted evolution
-verdicts. Idle environments still hold their lease; close them when finished. The Evolution Web page
-shows startup time, commands, outputs and resource ownership. The initial command has its own timeout.
-For a long or failed step, read `orbit warm logs RUN STEP --tail 65536`. Use `--offset` and
-`--limit` (up to 1 MiB) with `--json` to page through it using the returned `next` byte cursor.
-`--tail` and `--offset` are mutually exclusive. These are redacted windows, not complete-log evidence;
-keep the original Run. Web opens the latest step output and supports beginning/previous/next views.
-
-To retain a candidate, write its method files under the step's `$ORBIT_OUTPUT/bundle`, then capture
-it before continuing with another command:
-
-```sh
-orbit warm export-bundle RUN candidate-a --path bundle --out /outside/new-candidate --json
-```
-
-The destination must be new, with an existing parent outside Orbit home/data. Keep the returned
-`directory` and `bundleDigest`; the capture contains the files present now, which later commands may
-have changed since the step ended. In an independent benchmark submission use that directory as the
-method bundle and `--expect-bundle-digest METHOD=SHA256`; Orbit rejects a changed digest at submission
-and checks the recorded bytes again before installation. Web **Open evaluation setup** carries this
-candidate into a draft; choose an Agent, benchmark and frozen task partition before starting. A warm
-Run's total Agent token use remains unknown and it cannot serve as formal isolated-editor evidence.
-If capture's response was lost, use `orbit warm exports RUN --json` and
-`orbit warm recover-bundle RUN candidate-a --out /outside/new-candidate --json` to check the saved
-copy. Recovery does not repeat the command or export; it distinguishes a matching recorded capture
-from an on-disk receipt alone. Web **Saved candidates** provides the same history and recovery.
-
 ## 3. Inside the container
 
 | Path / variable | Use |
@@ -191,32 +144,6 @@ scores stay in each trial's history, the summary uses the latest.
 
 To add a benchmark Orbit does not know (write an adapter, a resources file) or to size its tasks
 from measured runs (`orbit bench usage`), use the `orbit-bench` skill.
-
-### Configuration changes and evolution gates
-
-For bundle changes, use a frozen policy and this cost order:
-
-1. Run `orbit bench gate check-bundle /path/to/bundle --policy gate.yaml`. Address failed checks;
-   absent reference hashes are `not_run`, not a claim that answer material is absent.
-2. Run a small **evolve-set** smoke. Read only evolve failures to change instructions/skills;
-   preserve `--parent`, `--note` and `--informed-by` references. Both content revisions must exist
-   before planning. Use the same Agent/model/CLI and evaluation conditions for parent and child.
-3. Run `orbit bench gate plan --policy gate.yaml --parent PARENT --child CHILD`. Review its missing,
-   pending, ambiguous and blocked rows before explicitly executing a suggested command. Retain
-   `--expect-revision` and `--expect-tasks-sha256`; reconcile drift instead of dropping the guards.
-4. Evaluate the gate set, then the policy's frozen guard sets spanning the pilot's six-dimensional
-   profiles. Select report revisions explicitly when requested; do not choose the best rescore or
-   resample guards after seeing results. `orbit bench gate` saves the evidence and three-way decision.
-5. After several accepted rounds, evaluate the frozen final sets and a second Agent when authorized.
-   `insufficient` needs missing evidence or a revised prospective study, not an acceptance claim.
-
-A finished job without a report may need the separate `orbit bench report JOB`; a pending job should
-be allowed to finish. Neither helper submits work. Static checks are conservative pattern checks;
-keep held-out task/answer material out of the bundle and keep its editor limited to evolve evidence.
-Use `orbit-evolve` for the reference editing, budget and lineage workflow; editor isolation remains
-a separate feature. Read the
-[evolution gate guide](https://github.com/zjunlp/Orbit/blob/main/docs/guides/bench-gate.md) for policy,
-report selection and command limitations.
 
 ## 7. Record conclusions
 

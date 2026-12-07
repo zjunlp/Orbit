@@ -828,34 +828,8 @@ try {
   checks.push(
     "Failed refresh retains the previous capacity/queue with a dated stale-report warning; retry clears it after success",
   );
-  await page.goto(`http://127.0.0.1:${address.port}/evolution?tab=environments`);
-  await page.getByRole("button", { name: "New environment", exact: true }).click();
-  await page.getByText("Resources and networking", { exact: true }).click();
-  await page.getByRole("spinbutton", { name: "GPUs", exact: true }).fill("1");
-  const mode = page.getByLabel("GPU allocation", { exact: true });
-  assert.equal(await mode.inputValue(), "exclusive");
-  await mode.selectOption("shared");
-  await page
-    .getByRole("spinbutton", { name: "Peak GPU memory per card (GiB)", exact: true })
-    .fill("8.5");
-  await page.reload();
-  await page.getByRole("button", { name: "New environment", exact: true }).click();
-  await page.getByText("Resources and networking", { exact: true }).click();
-  assert.equal(await mode.inputValue(), "shared");
-  assert.equal(
-    await page
-      .getByRole("spinbutton", { name: "Peak GPU memory per card (GiB)", exact: true })
-      .inputValue(),
-    "8.5",
-  );
-  await page.getByRole("button", { name: "Create environment", exact: true }).click();
-  await page.getByRole("alert").filter({ hasText: "Resolve the failed checks" }).first().waitFor();
-  assert.equal(preflights.length, 1);
-  assert.equal(preflights[0]?.resources?.gpuReservationGB, 8.5);
   assert.equal(writes, 0);
-  checks.push(
-    "Explicit per-card shared budgets survive refresh and reach the existing preflight unchanged; failed checks prevent creation",
-  );
+  assert.equal(preflights.length, 0);
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(

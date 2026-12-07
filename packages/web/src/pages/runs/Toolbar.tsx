@@ -1,4 +1,4 @@
-import { IconFlask, IconSearch } from "../../components/icons.tsx";
+import { IconFlask, IconFolder, IconSearch } from "../../components/icons.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { Kbd, stateColor } from "../../components/ui.tsx";
 import type { RunState } from "../../lib/api.ts";
@@ -14,6 +14,9 @@ export function RunsToolbar({
   setStates,
   kind,
   flat,
+  foldersOpen,
+  onToggleFolders,
+  folder,
 }: {
   q: string;
   search: React.RefObject<HTMLInputElement | null>;
@@ -22,6 +25,9 @@ export function RunsToolbar({
   setStates: (states: RunState[]) => void;
   kind: Kind;
   flat: boolean;
+  foldersOpen?: boolean;
+  onToggleFolders?: () => void;
+  folder?: string;
 }) {
   return (
     <>
@@ -42,6 +48,19 @@ export function RunsToolbar({
         </div>
       </TopBar>
       <div className="toolbar">
+        {onToggleFolders && (
+          <button
+            type="button"
+            className={`btn sm${foldersOpen ? " on" : " ghost"}`}
+            aria-pressed={Boolean(foldersOpen)}
+            onClick={onToggleFolders}
+            title={foldersOpen ? "Hide folders sidebar" : "Show folders sidebar"}
+          >
+            <IconFolder size={13} />
+            Folders
+            {!foldersOpen && folder && <span className="faint">· {folder}</span>}
+          </button>
+        )}
         <div className="filters">
           <button
             type="button"

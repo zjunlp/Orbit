@@ -1,0 +1,175 @@
+/* Custom dropdown popover rendered for every single-choice <select> across Orbit Web UI. */
+
+@keyframes orbit-select-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes orbit-select-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.orbit-select-menu {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  box-shadow:
+    var(--card-highlight),
+    0 20px 48px -8px rgba(0, 0, 0, 0.72),
+    0 4px 14px rgba(0, 0, 0, 0.42);
+  animation: orbit-select-in 0.13s cubic-bezier(0.16, 1, 0.3, 1);
+  transform-origin: top center;
+}
+
+.orbit-select-menu.is-above {
+  animation-name: orbit-select-in-up;
+  transform-origin: bottom center;
+}
+
+[data-theme="light"] .orbit-select-menu {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.16);
+  box-shadow:
+    0 20px 44px -10px rgba(15, 23, 42, 0.2),
+    0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+.orbit-select-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-header);
+  color: var(--text-3);
+  flex: none;
+}
+
+.orbit-select-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.orbit-select-search input::placeholder {
+  color: var(--text-3);
+}
+
+.orbit-select-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.orbit-select-group {
+  padding: 7px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  user-select: none;
+}
+
+.orbit-select-group:not(:first-child) {
+  margin-top: 4px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+
+.orbit-select-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.1s ease,
+    color 0.1s ease;
+}
+
+.orbit-select-opt-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orbit-select-opt.is-highlighted {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.orbit-select-opt.is-selected {
+  background: var(--selected);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.orbit-select-opt.is-selected.is-highlighted {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.orbit-select-opt.is-disabled {
+  color: var(--text-3);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.orbit-select-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  flex: none;
+}
+
+.orbit-select-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-select-menu {
+    animation: none;
+  }
+}

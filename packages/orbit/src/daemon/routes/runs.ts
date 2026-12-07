@@ -50,18 +50,18 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
   });
 
   api.get("/runs", (c) => {
+    if (c.req.query("warm") !== undefined)
+      return c.json({ error: "The Warm workflow filter has been retired" }, 400);
     const states = c.req.query("state")?.split(",").filter(Boolean);
     const limit = num(c.req.query("limit"), 500);
     const folder = c.req.query("folder") || undefined;
     const cursor = c.req.query("before");
-    const warm = z.enum(["true", "false"]).optional().parse(c.req.query("warm"));
     const filter = RunFilter.parse({
       states,
       group: c.req.query("group"),
       folder,
       limit,
       before: cursor ? JSON.parse(cursor) : undefined,
-      warm: warm === undefined ? undefined : warm === "true",
     });
     const page = runs.storeList(filter);
     const last = page.at(-1);

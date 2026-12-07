@@ -1,9 +1,17 @@
 // Real Docker/native CLI installation; the adapter checks copied bytes, with no model calls.
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { bundleDigest } from "../src/bench/revision.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { isTerminal, type Run } from "../src/contracts/index.ts";
@@ -83,27 +91,10 @@ else throw new Error('unsupported operation');
   }, 90_000);
 
   it("evaluates exact bytes once per request, recovers after restart and rejects queued source drift", async () => {
-    const warm = await client.submit({
-      name: "Candidate installation capture",
-      image,
-      network: false,
-      resources: { cpus: 1, memGB: 1, gpus: 0 },
-      timeoutMin: 5,
-      warm: { idleTimeoutMin: 2 },
-      command: [
-        "python",
-        "-c",
-        `import os,pathlib\np=pathlib.Path(os.environ['ORBIT_OUTPUT'],'bundle')\np.mkdir()\n(p/'AGENTS.md').write_text(${JSON.stringify(instructions)})`,
-      ],
-    });
-    await expect
-      .poll(async () => (await client.warm(warm.id)).warm?.steps[0]?.state, { timeout: 45_000 })
-      .toBe("succeeded");
-    const captured = await client.exportWarmBundle(warm.id, "initial", {
-      out: join(root, "candidate"),
-    });
-    await client.closeWarm(warm.id);
-    expect((await finish(warm.id)).lease?.state).toBe("released");
+    const bundleDir = join(root, "candidate", "bundle");
+    mkdirSync(bundleDir, { recursive: true });
+    writeFileSync(join(bundleDir, "AGENTS.md"), instructions);
+    const captured = { directory: bundleDir, bundleDigest: bundleDigest(bundleDir) };
     const submission = {
       requestId: randomUUID(),
       benchmark: "installation-fixture",

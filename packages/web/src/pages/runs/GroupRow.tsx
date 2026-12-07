@@ -74,7 +74,7 @@ export function GroupRow(props: {
           <span className="ellipsis" title={props.name}>
             {props.name}
           </span>
-          <span className="chip">{runs.length} runs</span>
+          <span className="run-meta-tag">{runs.length} runs</span>
           {byState
             .filter(([s]) => s === "failed" || s === "running" || s === "queued")
             .map(([s, n]) => (

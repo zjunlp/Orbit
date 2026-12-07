@@ -23,8 +23,13 @@ export function ReadStatus({
             `No ${label} loaded`
           )}
         </span>
-        <button type="button" className="btn sm" onClick={state.reload} disabled={state.loading}>
-          <IconLoader size={14} className={state.loading ? "spin" : ""} />
+        <button
+          type="button"
+          className={state.error ? "btn sm" : "btn ghost sm"}
+          onClick={state.reload}
+          disabled={state.loading}
+        >
+          <IconLoader size={13} className={state.loading ? "spin" : ""} />
           {state.error ? "Retry" : "Refresh"} {label}
         </button>
       </div>

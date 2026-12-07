@@ -7,11 +7,12 @@ import { type ServerType, serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
-import { isTerminal, type Run, type RunSubmissionInput } from "../src/contracts/index.ts";
+import { isTerminal, Run, type RunSubmissionInput } from "../src/contracts/index.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
 import * as docker from "../src/executor/docker.ts";
+import { Store } from "../src/store/index.ts";
 
-const image = process.env.ORBIT_WARM_IMAGE ?? "python:3.12-slim";
+const image = process.env.ORBIT_TEST_IMAGE ?? "python:3.12-slim";
 let home: string;
 let daemon: StartedDaemon;
 let client: OrbitClient;
@@ -22,12 +23,10 @@ const delay = () => new Promise((resolve) => setTimeout(resolve, 100));
 async function until(id: string, test: (run: Run) => boolean): Promise<Run> {
   const deadline = Date.now() + 30_000;
   for (;;) {
-    const run = await client.warm(id);
+    const run = await client.get(id);
     if (test(run)) return run;
     if (Date.now() >= deadline)
-      throw new Error(
-        `Timed out: ${run.state}, ${run.reason}, cleanup=${run.cleanup}, step=${run.warm?.steps[0]?.state}`,
-      );
+      throw new Error(`Timed out: ${run.state}, ${run.reason}, cleanup=${run.cleanup}`);
     await delay();
   }
 }
@@ -36,7 +35,7 @@ const restart = async () => {
   client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
 };
 
-describe.runIf(process.env.ORBIT_E2E === "1")("real recoverable warm creation", () => {
+describe.runIf(process.env.ORBIT_E2E === "1")("real recoverable run creation", () => {
   beforeAll(async () => {
     if (!(await docker.imageExists(image))) throw new Error(`Local image required: ${image}`);
     home = mkdtempSync(join(tmpdir(), "orbit-run-submission-real-"));
@@ -78,22 +77,15 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real recoverable warm creation", 
 
   it("recovers a dropped creation response and daemon restart without creating or executing twice", async () => {
     const requestId = randomUUID();
-    const input: RunSubmissionInput = {
-      requestId,
-      spec: {
-        name: "Recover warm creation",
-        image,
-        network: false,
-        resources: { cpus: 1, memGB: 1, gpus: 0 },
-        timeoutMin: 5,
-        warm: { idleTimeoutMin: 2 },
-        command: [
-          "sh",
-          "-c",
-          'echo once >> /workspace/creations; cp /workspace/creations "$ORBIT_OUTPUT/created"',
-        ],
-      },
+    const spec = {
+      name: "Recover run creation",
+      image,
+      network: false,
+      resources: { cpus: 1, memGB: 1, gpus: 0 },
+      timeoutMin: 5,
+      command: ["sh", "-c", 'echo once >> "$ORBIT_OUTPUT/created"; sleep 120'],
     };
+    const input: RunSubmissionInput = { requestId, spec };
     // The real daemon has committed before this transport fixture drops only the caller's response.
     proxy = await new Promise<ServerType>((resolve) => {
       const listener = serve(
@@ -140,14 +132,18 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real recoverable warm creation", 
       client.submit(input, "original"),
     ]);
     expect(repeats.map((run) => run.id)).toEqual([saved.id, saved.id]);
-    const first = await until(saved.id, (run) => run.warm?.steps[0]?.state === "succeeded");
-    expect(first.warm?.steps).toHaveLength(1);
-    expect(first.warm?.startupMs).toBeGreaterThan(0);
-    const container = first.containerId;
-    if (!container) throw new Error("Warm Run has no container");
-    expect(readFileSync(join(daemon.runs.dirs(saved.id).workspace, "creations"), "utf8")).toBe(
-      "once\n",
-    );
+    const running = await until(saved.id, (run) => run.state === "running");
+    const container = running.containerId;
+    if (!container) throw new Error("Run has no container");
+    await expect
+      .poll(() => {
+        try {
+          return readFileSync(join(daemon.runs.dirs(saved.id).output, "created"), "utf8");
+        } catch {
+          return "";
+        }
+      })
+      .toBe("once\n");
     await client.move([saved.id], "moved/later");
     await daemon.stop();
     await restart();
@@ -159,27 +155,80 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real recoverable warm creation", 
       submission: saved.submission,
     });
     expect((await client.runSubmission(requestId)).run?.id).toBe(saved.id);
-    expect((await client.warm(saved.id)).warm?.steps).toHaveLength(1);
-    expect(readFileSync(join(daemon.runs.dirs(saved.id).workspace, "creations"), "utf8")).toBe(
-      "once\n",
-    );
+    expect(readFileSync(join(daemon.runs.dirs(saved.id).output, "created"), "utf8")).toBe("once\n");
     await expect(
-      client.submit({ ...input, spec: { ...input.spec, command: ["false"] } }, "original"),
+      client.submit({ requestId, spec: { ...spec, command: ["false"] } }, "original"),
     ).rejects.toThrow(/different|conflict/i);
     expect(await client.list()).toHaveLength(1);
     expect(
       (await client.events(saved.id)).filter((event) => event.kind === "submitted"),
     ).toHaveLength(1);
-    await client.closeWarm(saved.id);
+    await client.cancel(saved.id);
     expect(
       await until(saved.id, (run) => isTerminal(run.state) && run.cleanup === "done"),
     ).toMatchObject({
-      state: "succeeded",
+      state: "cancelled",
       cleanup: "done",
       lease: { state: "released" },
     });
     expect(await docker.inspectContainer(container)).toBeNull();
     expect((await client.submit(input, "original")).id).toBe(saved.id);
     expect(await client.list()).toHaveLength(1);
+  }, 90_000);
+
+  it("retires live and queued Warm runs on upgrade while preserving ordinary execution", async () => {
+    const spec = {
+      image,
+      command: ["sh", "-c", "sleep 120"],
+      resources: { cpus: 1, memGB: 1, gpus: 0 },
+    };
+    const legacy = await client.submit(spec);
+    const ordinary = await client.submit(spec);
+    const live = await until(legacy.id, (r) => r.state === "running");
+    await until(ordinary.id, (r) => r.state === "running");
+    await daemon.stop();
+    const store = new Store(orbitPaths({ ORBIT_HOME: home }).db);
+    const warm = { startupMs: 1, readyAt: live.startedAt, closing: false, steps: [] };
+    const saved = store.getRun(live.id);
+    if (!saved) throw new Error("missing private test Run");
+    const oldSpec = {
+      ...saved.spec,
+      timeoutMin: 10,
+      warm: { idleTimeoutMin: 10, initialStepTimeoutMin: 10, maxSteps: 64 },
+    };
+    const queued = Run.parse({
+      ...saved,
+      id: `queued-${randomUUID()}`,
+      spec: oldSpec,
+      warm,
+      state: "queued",
+      containerId: null,
+      lease: null,
+      startedAt: null,
+    });
+    store.putRun({ ...saved, spec: oldSpec, warm });
+    store.putRun(queued);
+    const version = Number(store.db.prepare("PRAGMA user_version").get()?.user_version);
+    store.db.exec(`PRAGMA user_version = ${version - 1}`);
+    store.close();
+    await restart();
+    const ended = await until(live.id, (r) => isTerminal(r.state) && r.cleanup === "done");
+    expect(ended).toMatchObject({
+      state: "cancelled",
+      lease: { state: "released" },
+      warm,
+      spec: { warm: oldSpec.warm },
+    });
+    expect(await docker.inspectContainer(live.containerId as string)).toBeNull();
+    const neverStarted = await until(queued.id, (r) => isTerminal(r.state) && r.cleanup === "done");
+    expect(neverStarted).toMatchObject({
+      state: "cancelled",
+      containerId: null,
+      lease: null,
+      warm,
+    });
+    expect((await client.get(ordinary.id)).state).toBe("running");
+    await client.cancel(ordinary.id);
+    await until(ordinary.id, (r) => isTerminal(r.state) && r.cleanup === "done");
   }, 90_000);
 });

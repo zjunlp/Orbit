@@ -1,11 +1,20 @@
 import { Component, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
-import { IconKeyboard, IconLogo, IconMoon, IconSidebar, IconSun } from "./components/icons.tsx";
+import {
+  IconKeyboard,
+  IconLogo,
+  IconMoon,
+  IconSearch,
+  IconSidebar,
+  IconSun,
+} from "./components/icons.tsx";
 import { Palette } from "./components/Palette.tsx";
+import { SelectMenuHost } from "./components/SelectMenu.tsx";
 import { Empty, Kbd, Link, Loading, Toaster } from "./components/ui.tsx";
 import { authState } from "./lib/api.ts";
+import { isActive } from "./lib/format.ts";
 import { useHotkeys } from "./lib/hotkeys.ts";
 import { legacyHref, navigate, safeDecode, useLocation } from "./lib/router.ts";
-import { startRunsStore, useRunsState } from "./lib/runs-store.ts";
+import { startRunsStore, useRuns, useRunsState } from "./lib/runs-store.ts";
 import { usePreference } from "./lib/use.ts";
 import {
   matchRoute,
@@ -63,15 +72,6 @@ const ConfigurationsPage = lazy(() =>
     default: module.ConfigurationsPage,
   })),
 );
-const EvolutionPage = lazy(() =>
-  pageModule(import("./pages/Evolution.tsx")).then((module) => ({ default: module.EvolutionPage })),
-);
-const GatePage = lazy(() =>
-  pageModule(import("./pages/Gates.tsx")).then((module) => ({ default: module.GatePage })),
-);
-const GatesPage = lazy(() =>
-  pageModule(import("./pages/Gates.tsx")).then((module) => ({ default: module.GatesPage })),
-);
 const Overview = lazy(() =>
   pageModule(import("./pages/Overview.tsx")).then((module) => ({ default: module.Overview })),
 );
@@ -87,9 +87,6 @@ const Runs = lazy(() =>
 const Settings = lazy(() =>
   pageModule(import("./pages/Settings.tsx")).then((module) => ({ default: module.Settings })),
 );
-const TransferPage = lazy(() =>
-  pageModule(import("./pages/Transfer.tsx")).then((module) => ({ default: module.TransferPage })),
-);
 const TrialPage = lazy(() =>
   pageModule(import("./pages/Trial.tsx")).then((module) => ({ default: module.TrialPage })),
 );
@@ -100,10 +97,6 @@ const VIEWS: Record<RouteName, (params: string[]) => React.ReactNode> = {
   benchmarks: () => <BenchmarksPage />,
   agents: () => <AgentsPage />,
   configurations: () => <ConfigurationsPage />,
-  evolution: () => <EvolutionPage />,
-  gates: () => <GatesPage />,
-  transfer: () => <TransferPage />,
-  gate: ([id]) => <GatePage key={id} id={id as string} />,
   bench: () => <BenchJobs />,
   runs: () => <Runs />,
   compare: () => <Compare />,
@@ -142,6 +135,8 @@ export function App() {
   const loc = useLocation();
   const unauthorized = useUnauthorized();
   const { connected, loaded } = useRunsState();
+  const runs = useRuns();
+  const activeRunsCount = runs.filter((r) => isActive(r.state)).length;
   const [palette, setPalette] = useState(false);
   const [help, setHelp] = useState(false);
   const [railTip, setRailTip] = useState<{ text: string; top: number; left: number } | null>(null);
@@ -150,7 +145,7 @@ export function App() {
     if (!(e.target instanceof Element)) return;
     const item = e.target.closest("a, button, .rail-status");
     const iconOnly =
-      e.currentTarget.getBoundingClientRect().width <= 60 || item?.closest(".rail-tools");
+      e.currentTarget.getBoundingClientRect().width <= 64 || item?.closest(".rail-tools");
     const text = item?.querySelector(".tip")?.textContent;
     if (!item || !text || !iconOnly) return;
     const rect = item.getBoundingClientRect();
@@ -204,6 +199,11 @@ export function App() {
     >
       <p.icon />
       <span className="label">{p.label}</span>
+      {p.name === "runs" && activeRunsCount > 0 && (
+        <span className="rail-badge" title={`${activeRunsCount} active`}>
+          {activeRunsCount}
+        </span>
+      )}
       <span className="tip">
         {p.label} <span className="faint">g {p.key}</span>
       </span>
@@ -238,9 +238,22 @@ export function App() {
         onClick={() => setRailTip(null)}
       >
         <div className="logo" title="Orbit">
-          <IconLogo size={28} />
+          <IconLogo size={30} />
           <span className="label brand">Orbit</span>
         </div>
+        <button
+          type="button"
+          className="rail-search"
+          onClick={() => setPalette(true)}
+          aria-label="Quick jump"
+        >
+          <IconSearch size={14} />
+          <span className="label">Quick jump…</span>
+          <Kbd>⌘K</Kbd>
+          <span className="tip">
+            Quick jump <span className="faint">⌘K</span>
+          </span>
+        </button>
         {rail("top")}
         <div className="rail-group">Evaluate</div>
         {rail("Evaluate")}
@@ -270,26 +283,28 @@ export function App() {
                 {connected ? "Live — connected to daemon" : "Disconnected — retrying"}
               </span>
             </div>
-            <button type="button" onClick={() => setHelp(true)} aria-label="Keyboard shortcuts">
-              <IconKeyboard />
-              <span className="tip">
-                Shortcuts <span className="faint">?</span>
-              </span>
-            </button>
-            <button type="button" onClick={toggleTheme} aria-label="Toggle theme">
-              {theme === "dark" ? <IconSun /> : <IconMoon />}
-              <span className="tip">{theme === "dark" ? "Light theme" : "Dark theme"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={toggleRail}
-              className="rail-toggle"
-              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              aria-expanded={!collapsed}
-            >
-              <IconSidebar />
-              <span className="tip">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
-            </button>
+            <div className="rail-tool-btns">
+              <button type="button" onClick={() => setHelp(true)} aria-label="Keyboard shortcuts">
+                <IconKeyboard />
+                <span className="tip">
+                  Shortcuts <span className="faint">?</span>
+                </span>
+              </button>
+              <button type="button" onClick={toggleTheme} aria-label="Toggle theme">
+                {theme === "dark" ? <IconSun /> : <IconMoon />}
+                <span className="tip">{theme === "dark" ? "Light theme" : "Dark theme"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleRail}
+                className="rail-toggle"
+                aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                aria-expanded={!collapsed}
+              >
+                <IconSidebar />
+                <span className="tip">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
+              </button>
+            </div>
           </div>
         </div>
       </nav>
@@ -317,6 +332,7 @@ export function App() {
       </main>
       {palette && <Palette onClose={() => setPalette(false)} />}
       {help && <Help onClose={() => setHelp(false)} />}
+      <SelectMenuHost />
       <Toaster />
     </div>
   );

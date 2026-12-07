@@ -1,4 +1,4 @@
-// Opt-in real Docker/cgroup check: one CPU, no GPUs/network, isolated home and bounded warm steps.
+// Opt-in real Docker/cgroup check: one CPU, no GPUs/network, isolated home and a bounded CPU workload.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,11 +66,10 @@ describe.runIf(process.env.ORBIT_CPU_E2E === "1")("real CPU admission attributio
       network: false,
       resources: { gpus: 0, cpus: 1, memGB: 0.25 },
       timeoutMin: 2,
-      warm: { idleTimeoutMin: 1 },
       command: [
         "python3",
         "-c",
-        "import time\nend=time.monotonic()+8\nwhile time.monotonic()<end: pass\nprint('CPU_IDLE', flush=True)",
+        "import time\nend=time.monotonic()+8\nwhile time.monotonic()<end: pass\nprint('CPU_IDLE', flush=True)\ntime.sleep(120)",
       ],
     });
     runId = run.id;
@@ -81,11 +80,11 @@ describe.runIf(process.env.ORBIT_CPU_E2E === "1")("real CPU admission attributio
       })
       .toBeGreaterThan(0.1);
     await expect
-      .poll(async () => (await client.warm(run.id)).warm?.steps[0]?.state, {
+      .poll(async () => (await client.logs(run.id, 0)).text.includes("CPU_IDLE"), {
         timeout: 15_000,
         interval: 250,
       })
-      .toBe("succeeded");
+      .toBe(true);
     await expect
       .poll(async () => (await client.ledger()).resources.cpu.usedByRunCpus?.[run.id] ?? 99, {
         timeout: 10_000,
@@ -110,7 +109,7 @@ describe.runIf(process.env.ORBIT_CPU_E2E === "1")("real CPU admission attributio
         interval: 250,
       })
       .toBeLessThan(0.05);
-    await client.closeWarm(run.id);
+    await client.cancel(run.id);
     await ended(run.id);
     expect((await client.ledger()).resources.cpu.scheduling).toMatchObject({
       reservedCpus: 0,

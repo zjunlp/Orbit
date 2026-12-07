@@ -113,12 +113,12 @@ export function RunRow(props: {
             </span>
           )}
           {run.folder && (
-            <span className="chip mono faint" title={`folder ${run.folder}`}>
+            <span className="run-meta-tag mono" title={`folder ${run.folder}`}>
               <IconFolder size={11} /> {run.folder}
             </span>
           )}
           {run.note && (
-            <span className="chip" title={run.note}>
+            <span className="run-meta-tag" title={run.note}>
               note
             </span>
           )}

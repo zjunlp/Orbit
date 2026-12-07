@@ -2,10 +2,12 @@
 export function PageHeader({
   title,
   description,
+  meta,
   children,
 }: {
   title: React.ReactNode;
   description?: React.ReactNode;
+  meta?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   return (
@@ -14,7 +16,12 @@ export function PageHeader({
         <h1>{title}</h1>
         {description && <p>{description}</p>}
       </div>
-      {children && <div className="page-header-actions">{children}</div>}
+      {(meta || children) && (
+        <div className="page-header-actions">
+          {meta && <div className="page-header-meta">{meta}</div>}
+          {children}
+        </div>
+      )}
     </header>
   );
 }

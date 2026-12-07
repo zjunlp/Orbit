@@ -95,7 +95,7 @@ export function registerPlugin(program: Command): void {
         ]);
       }
       console.log(
-        `Orbit plugin installed. Restart ${labels[agent]}${opts.profile ? ` (profile ${opts.profile})` : ""} to load orbit, orbit-bench and orbit-evolve.`,
+        `Orbit plugin installed. Restart ${labels[agent]}${opts.profile ? ` (profile ${opts.profile})` : ""} to load orbit and orbit-bench.`,
       );
     });
 }

@@ -158,12 +158,7 @@ export function BenchmarkLibrary() {
     <div className="benchmark-library">
       <header className="library-heading">
         <div>
-          <div className="library-eyebrow">
-            <span /> BENCHMARK LIBRARY
-          </div>
-          <h1>
-            Benchmarks<span className="library-title-dot">.</span>
-          </h1>
+          <h1>Benchmarks</h1>
           <p>Explore the benchmarks integrated with Orbit, by what they evaluate.</p>
         </div>
         <section className="library-totals" aria-label="Library totals">
@@ -182,7 +177,7 @@ export function BenchmarkLibrary() {
       <ReadStatus state={catalog} label="library" />
       <div className="library-controls">
         <label className="library-search">
-          <IconSearch size={18} />
+          <IconSearch size={15} />
           <input
             type="search"
             aria-label="Search benchmarks"
@@ -191,10 +186,8 @@ export function BenchmarkLibrary() {
             onChange={(event) => setQuery({ q: event.target.value || null })}
           />
         </label>
-      </div>
-      <div className="library-display-options">
         <select
-          className="library-select"
+          className="input library-select"
           aria-label="Filter by local setup"
           value={local}
           onChange={(event) =>
@@ -424,8 +417,14 @@ export function SupportedCard({
         : domains.includes("machine-learning")
           ? IconBrain
           : IconLayers;
+  const hasLocal = entry.registrationNames.length > 0;
+  const setupLabel = hasLocal
+    ? `${entry.registrationNames.length} local setup${entry.registrationNames.length === 1 ? "" : "s"} registered`
+    : "No local setup registered";
   return (
-    <article className={`benchmark-card supported-benchmark${open ? " is-open" : ""}`}>
+    <article
+      className={`benchmark-card supported-benchmark${hasLocal ? " is-ready" : ""}${open ? " is-open" : ""}`}
+    >
       <div className="benchmark-card-main">
         <div className="benchmark-card-header">
           <span className={`benchmark-emblem emblem-${domains[0] ?? "default"}`}>
@@ -437,6 +436,10 @@ export function SupportedCard({
             </button>
             <div>{entry.integrations.map((route) => route.name).join(" · ")}</div>
           </div>
+          <span className={`benchmark-setup-pill${hasLocal ? " is-ready" : ""}`}>
+            <i aria-hidden="true" />
+            {setupLabel}
+          </span>
           <button
             type="button"
             className="btn ghost icon benchmark-expand"
@@ -465,11 +468,6 @@ export function SupportedCard({
           <IconBox size={13} />
           <TaxonomyTags e={entry} field="platforms" limit={2} />
         </div>
-        <p className="muted">
-          {entry.registrationNames.length
-            ? `${entry.registrationNames.length} local setup${entry.registrationNames.length === 1 ? "" : "s"} registered`
-            : "No local setup registered"}
-        </p>
         {hasFilters && (
           <p className="muted">
             Matching protocol{matching.length === 1 ? "" : "s"}:{" "}
@@ -498,21 +496,21 @@ export function SupportedCard({
           {entry.registrationNames.length === 1 ? (
             <>
               <Link
+                className="btn sm primary"
+                href={`/bench/new?benchmark=${encodeURIComponent(entry.registrationNames[0] ?? "")}`}
+              >
+                Evaluate
+              </Link>
+              <Link
                 className="btn sm"
                 href={`/benchmarks?mode=local&setup=${encodeURIComponent(entry.registrationNames[0] ?? "")}&open=${encodeURIComponent(entry.registrationNames[0] ?? "")}`}
               >
                 View setup
               </Link>
-              <Link
-                className="btn sm"
-                href={`/bench/new?benchmark=${encodeURIComponent(entry.registrationNames[0] ?? "")}`}
-              >
-                Evaluate
-              </Link>
             </>
           ) : (
             entry.registrationNames.length > 1 && (
-              <button type="button" className="btn sm" onClick={toggle}>
+              <button type="button" className="btn sm primary" onClick={toggle}>
                 {open ? "Hide local setup choices" : "Choose local setup"}
               </button>
             )

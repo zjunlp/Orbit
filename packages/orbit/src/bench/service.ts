@@ -70,7 +70,6 @@ import {
   type RunDeletion,
   sampleTasks,
   type TaskFileInput,
-  TransferQuery,
   type Trial,
   trialRunIds,
 } from "../contracts/index.ts";
@@ -106,16 +105,12 @@ import {
   revisionOf,
 } from "./revision.ts";
 import { compareJobs, summarize } from "./summary.ts";
-import { transferMatrix } from "./transfer.ts";
 
 export { benchGroup } from "./consolidate.ts";
 export { compareJobs, summarize } from "./summary.ts";
 
 import { assignSolveBatches } from "./batches.ts";
 import { CalibrationLifecycle } from "./calibration.ts";
-import { checkGateBundle } from "./gate-bundle.ts";
-import { planGate } from "./gate-plan.ts";
-import { evaluateGate } from "./gates.ts";
 import { connectorIssues, executionPolicySnapshot, PolicyRegistry } from "./policies.ts";
 import { AdapterClient } from "./protocol.ts";
 import type { BenchmarkRegistry } from "./registry.ts";
@@ -244,8 +239,14 @@ export class BenchService {
   async enforceCalibrationBudgets(): Promise<void> {
     this.trials.captureLiveSolves();
     for (const stored of this.deps.store.recoveryJobs()) {
+      const adapter =
+        stored.benchmarkSnapshot?.adapter ?? this.deps.registry.get(stored.spec.benchmark)?.adapter;
       if (stored.state === "cancelled" && this.trials.hasLiveSolves(stored.id))
         await this.trials.stopRuns(stored, this.deps.store.trials(stored.id));
+      if (adapter === "scenario") {
+        await this.cancel(stored.id);
+        continue;
+      }
       await this.calibrations.expireIfDue(stored);
     }
   }
@@ -323,6 +324,8 @@ export class BenchService {
   }
 
   private adapter(b: Benchmark): AdapterClient {
+    if (b.adapter === "scenario")
+      throw new UserError("Scenario workflow has been retired; use an external benchmark adapter");
     return new AdapterClient(b, this.deps.self);
   }
 
@@ -996,10 +999,6 @@ export class BenchService {
     });
   }
 
-  latestScenarioCalibrationJob(name: string, digest: string): BenchJob | null {
-    return this.deps.store.latestScenarioCalibrationJob(name, digest);
-  }
-
   private withSummaries(jobs: BenchJob[]) {
     const summaries = this.deps.store.jobSummaries(jobs);
     return jobs.map((job) => ({ ...job, summary: summaries.get(job.id) ?? [] }));
@@ -1240,6 +1239,8 @@ export class BenchService {
   rescore(id: string, input: BenchRescoreInput = {}): BenchRescoreResult {
     const job = this.deps.store.getJob(id);
     if (!job) throw new NotFoundError(`bench job not found: ${id}`);
+    if (job.benchmarkSnapshot?.adapter === "scenario")
+      throw new UserError("Scenario workflow has been retired; historical results remain readable");
     if (job.state === "running")
       throw new UserError(`bench job ${id} is running; rescore it once it has ended`);
     if (job.capabilities?.rescore === "none")
@@ -1340,35 +1341,6 @@ export class BenchService {
       this.deps.log?.(`bench job ${jobId}: report: ${(e as Error).message}`);
       return null;
     }
-  }
-
-  transfer(input: unknown = {}) {
-    const query = TransferQuery.parse(input);
-    return transferMatrix(this.deps.store.gateRecords(), query);
-  }
-
-  gatePlan(input: unknown) {
-    return planGate(this.deps.store, input, this.deps.registry.list());
-  }
-
-  gateBundleCheck(input: unknown) {
-    return checkGateBundle(input);
-  }
-
-  gate(input: unknown) {
-    return evaluateGate(this.deps.store, input);
-  }
-
-  gates(child?: string, limit = 100) {
-    if (child !== undefined && !/^[a-f0-9]{12}$/.test(child))
-      throw new UserError("child must be a 12-digit configuration revision");
-    return { records: this.deps.store.listGates(child, Math.min(limit, 500)) };
-  }
-
-  gateRecord(id: string) {
-    const record = this.deps.store.getGate(id);
-    if (!record) throw new NotFoundError(`gate record not found: ${id}`);
-    return record;
   }
 
   /**

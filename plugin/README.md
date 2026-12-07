@@ -1,6 +1,8 @@
 # Orbit agent plugins
 
-Three shared skills cover experiment execution/review, benchmark integration and configuration evolution.
+Orbit provides unified execution, resource scheduling and traceable results for agent experiments
+and evaluations, with support for external RSI frameworks. Two shared skills cover experiment
+execution/review and benchmark integration; the caller owns planning and improvement decisions.
 Every host calls the same Orbit CLI; the skills fall back to `npx -y @zjunlp/orbit` when `orbit` is
 not on PATH. Requires Linux and Node.js 24.18+ (24.x); experiments also need Git and Docker.
 
@@ -20,10 +22,10 @@ command uses its native installer and does not duplicate the registration.
 
 | Host | Native integration | Skill names |
 | --- | --- | --- |
-| Claude Code | User plugin `orbit@orbit` from `zjunlp/Orbit` | `/orbit:orbit`, `/orbit:orbit-bench`, `/orbit:orbit-evolve` |
-| Codex | Plugin `orbit@orbit` from the repository marketplace | `orbit:orbit`, `orbit:orbit-bench`, `orbit:orbit-evolve` |
-| DeepSeek Harness (`dsh`) | npm bundle in the explicitly selected profile | `orbit`, `orbit-bench`, `orbit-evolve` |
-| pi coding agent | User npm package declaring `pi.skills` | `/skill:orbit`, `/skill:orbit-bench`, `/skill:orbit-evolve` |
+| Claude Code | User plugin `orbit@orbit` from `zjunlp/Orbit` | `/orbit:orbit`, `/orbit:orbit-bench` |
+| Codex | Plugin `orbit@orbit` from the repository marketplace | `orbit:orbit`, `orbit:orbit-bench` |
+| DeepSeek Harness (`dsh`) | npm bundle in the explicitly selected profile | `orbit`, `orbit-bench` |
+| pi coding agent | User npm package declaring `pi.skills` | `/skill:orbit`, `/skill:orbit-bench` |
 
 Tested with Claude Code 2.1.289, Codex 0.161.0, dsh 0.1.6-alpha.1 and pi 1.1.0
 (`@earendil-works/pi-coding-agent`). Older CLIs may need upgrading to expose the native commands.
@@ -51,12 +53,6 @@ pnpm orbit plugin install pi --source ./packages/orbit
 pi's local source must be a built package **directory** that remains on disk; it registers that
 path. To check the exact release artifact, unpack the tarball and point pi at the extracted
 `package/` directory. dsh copies local sources into its profile through pnpm's `file:` protocol.
-
-The `orbit-evolve` skill includes baseline variants (no-change, bounded notes, ACE), a deterministic
-Node helper, and a minimal instruction bundle under its `assets/` directory. It uses the existing
-export, gate-plan and verdict commands. The host can edit candidates directly or use the
-[isolated Codex editor](skills/orbit-evolve/references/isolated.md), which receives only a copied
-parent and evolve evidence. No daemon evolution loop is installed.
 
 All skills are authored under `plugin/skills/`; the build copies them into `dist/plugin/skills`.
 The dsh adapter only delegates to the host's filesystem skill provider. No dsh or pi runtime is
@@ -97,6 +93,12 @@ plugins to avoid duplicate skill names.
 
 The CLI needs permission to reach the local daemon at `127.0.0.1`; for a Codex workspace sandbox,
 enable `sandbox_workspace_write.network_access` when submitting experiments.
-Session capture and agents running inside containers currently support **Codex and Claude Code**.
-dsh and pi can submit ordinary runs from the host using these skills; their session capture and
-in-container auth/harnesses are not implemented. MCP is also still a separate gap.
+These host plugins let **Codex, Claude Code, dsh and pi** submit experiments through the Orbit CLI.
+Container execution uses a separate registry with **12 built-in agent definitions** and custom JSON
+definitions. Codex, Claude Code and dsh have recorded real runs; the other nine definitions still
+need real validation. See the [agent support table](../README.md#agent-integration) for the full list.
+
+Native session conversion to ATIF supports **Codex and Claude Code**; dsh and pi do not yet have native
+session parsers. The pi host plugin was checked with `@earendil-works/pi-coding-agent`, while the
+unverified container definition installs `@mariozechner/pi-coding-agent`. Host plugin validation
+does not establish container compatibility. The Orbit MCP server remains unimplemented.
