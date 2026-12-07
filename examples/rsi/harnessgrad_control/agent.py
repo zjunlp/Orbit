@@ -17,6 +17,9 @@ def main():
     work = Path(args.workdir)
     answer = ""
     with (work / "trace.jsonl").open("w") as trace:
+        trace.write(json.dumps({"event": "offline runtime configuration", "runtime": {
+            key: os.environ.get(key) for key in ("HG_AGENT_MODEL", "HG_AGENT_BACKEND",
+                "HG_AGENT_BASE_URL", "HG_AGENT_MAX_OUTPUT_TOKENS", "HG_AGENT_THINKING")}}) + "\n")
         for step in range(MAX_STEPS):
             trace.write(json.dumps({"step": step, "event": "offline control step"}) + "\n")
             if step == 39:

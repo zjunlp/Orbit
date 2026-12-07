@@ -41,6 +41,7 @@ def main():
     parser.add_argument("--orbit", nargs="+", default=["orbit"])
     parser.add_argument("--image", help="prepared Python image with PyYAML; otherwise build offline through Orbit")
     parser.add_argument("--supplied-context-image", help="offline image for the native FlashRSI container/bootstrap/proxy control")
+    parser.add_argument("--harnessgrad-resume", action="store_true", help="resume from a completed native round and compare the added round")
     parser.add_argument("--sdk", type=Path, help="installed SDK import root; defaults to the source package")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -49,6 +50,9 @@ def main():
     sdk = args.sdk.resolve() if args.sdk else root / "packages/orbit/assets/python"
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(sdk)}
     env.pop("HG_AGENT_MAX_STEPS", None)
+    env.update(HG_AGENT_MODEL="parent-model", HG_AGENT_BACKEND="openai",
+               HG_AGENT_BASE_URL="http://offline-control.invalid/v1",
+               HG_AGENT_MAX_OUTPUT_TOKENS="1234", HG_AGENT_THINKING="low")
     def orbit(*parts):
         return command([*args.orbit, *parts], env=env)
     resources = json.loads(orbit("resources", "--json"))
@@ -84,7 +88,8 @@ def main():
     shutil.copytree(root / "examples/rsi/harnessgrad_control", harness)
     hg_base = [sys.executable, "-B", "-m", "harnessgrad.cli", "run", "--dataset", "demo",
                "--harness-path", harness, "--sampling", "all", "--tasks", "t01,t02",
-               "--rounds", "1", "--jobs", "2", "--agent-backend", "mock", "--side", "train",
+               "--rounds", "1", "--jobs", "2", "--agent-backend", "mock",
+               "--agent-model", "driver-model", "--side", "train",
                "--method-entrypoint", f"{sys.executable} {hg / 'methods/raise_step_cap/run.py'}",
                "--no-summary", "--fail-on-incomplete"]
     for backend in ("native", "orbit"):
@@ -105,6 +110,22 @@ def main():
         curves[backend] = points
     assert [point["per_task"] for point in curves["native"]] == [point["per_task"] for point in curves["orbit"]]
     write(output / "hg-curves.json", curves)
+    if args.harnessgrad_resume:
+        resumed = {}
+        for backend in ("native", "orbit"):
+            extra = (["--trial-executor", "orbit_tasks.adapters.harnessgrad:create_executor",
+                      "--trial-executor-config", output / "hg-executor.json"] if backend == "orbit" else [])
+            command([*hg_base, "--run-id", f"hg-{backend}", "--runs-root", output / "hg-runs",
+                     "--work-root", output / f"hg-work-{backend}", "--rounds", "2", "--resume", *extra],
+                    cwd=hg, env=env, log=output / f"hg-{backend}-resume.log")
+            curve = next((output / "hg-runs" / f"hg-{backend}").rglob("curve.jsonl"))
+            resumed[backend] = [json.loads(line) for line in curve.read_text().splitlines() if line]
+            assert len(resumed[backend]) == 3
+            assert resumed[backend][:2] == curves[backend]
+            assert resumed[backend][-1]["n_invalid"] == 0
+        assert [point["per_task"] for point in resumed["native"]] == [point["per_task"] for point in resumed["orbit"]]
+        write(output / "hg-resumed-curves.json", resumed)
+        print("HarnessGrad completed-round resume passed", flush=True)
 
     flash = output / "flash-project"
     flash.mkdir()
@@ -173,6 +194,11 @@ def main():
             assert receipt["result"]["dispatch"] == "dispatched"
             assert not receipt["result"]["result"].get("invalid")
             assert receipt["result"]["result"]["exit_code"] == 0
+            trace = [json.loads(line) for line in receipt["result"]["result"]["trace"].splitlines() if line]
+            observed = next(item["runtime"] for item in trace if item.get("event") == "offline runtime configuration")
+            assert observed == {"HG_AGENT_MODEL": "driver-model", "HG_AGENT_BACKEND": "mock",
+                "HG_AGENT_BASE_URL": "http://offline-control.invalid/v1",
+                "HG_AGENT_MAX_OUTPUT_TOKENS": "1234", "HG_AGENT_THINKING": "low"}, observed
         elif args.supplied_context_image:
             assert any(message.get("type") == "OfflineBoundaryControl"
                        and message["disallowed_origin_status"] == 403
@@ -183,7 +209,7 @@ def main():
                                     f"label=orbit.parent={run['id']}"]).strip()
         checked.append({"run_id": run["id"], "adapter": receipt["adapter"],
                         "context": receipt["context"], "cleanup": run["cleanup"]})
-    assert sum(r["adapter"] == "harnessgrad" for r in checked) == 4, checked
+    assert sum(r["adapter"] == "harnessgrad" for r in checked) == (6 if args.harnessgrad_resume else 4), checked
     assert sum(r["adapter"] == "flashrsi" for r in checked) == 5, checked
     after = json.loads(orbit("resources", "--json"))
     write(output / "resources-after.json", after)

@@ -969,7 +969,10 @@ RSI 框架拥有算法、候选、测量次数、缓存、评分和汇总；SDK/
 `orbit sdk-path` 返回可用 pip 安装的 Python 包。没有按框架增加 daemon 分支、Job、ledger 或执行状态机。
 `orbit.task/1`/`orbit.task-result/1` 是 SDK 输入/产物协议，payload/result 为原生 JSON；daemon 不解释评分，
 Web/client 继续消费原 Run 合约。实验、评测、任务、采样 attempt 与可选 candidate/round 用 scalar context 关联。
-每个调用方私有 ticket 保存 UUID、精确 RunSpec、输入哈希和固定 SDK 源码；它是可重放输入，不是 Run 状态库。
+每个调用方私有 ticket 保存 UUID、规范化 RunSpec、完整提交摘要、输入哈希和固定 SDK 源码；它是可重放输入，不是 Run 状态库。
+`orbit submit --plan --json` 离线复用 RunSpec schema 和 daemon 的 canonical digest（含 folder），避免 Python 重写默认值与数字编码。
+JSON 提交错误区分 rejected（含 HTTP 409 冲突）和 uncertain；只有后者查原请求。SDK 在确认、恢复和取消未知请求前
+都核对完整摘要，覆盖资源、环境、命令、凭据引用等字段；旧 ticket 从保存的 RunSpec 计算摘要，修改配置必须建新 ticket。
 输入留在源码外的调用方目录；进程使用私有文件，Docker 只读挂载。上下游不通过 pickle 传递活对象。
 网络重试查询/复用同一 UUID 和 ticket；独立采样生成新 UUID。SDK 校验 Run/receipt 身份，等 cleanup=done
 才返回结果；取消也等待确认。未知提交不被当作清理成功，异常不会补成 0 分。
@@ -979,6 +982,11 @@ HarnessGrad 的可选 factory 接在原生 evaluate/trial_executor：一个未�
 资源的观察 Run 中调用原探测，保留缓存前守卫。候选原路径保留 .state，运行前后检查 digest；
 HARNESSGRAD_WORK_ROOT 限定 candidate，避免祖先目录覆盖 scratch。files actor 使用租约 CPU/内存，
 Docker 遵守原生限制；可信 driver/verifier 没有整体父 cgroup。live budget/visual/diagnostic 对象显式拒绝。
+HarnessGrad 在原生配置生效后导出 `harnessgrad.task-runtime/1`，factory context 携带配置快照；worker 用原生
+`use_task_runtime` 恢复模型、后端、端点和调优参数，并清除未选择的 worker 默认值。凭据仅携带环境名引用，
+由 daemon 提供值，worker 消费别名后恢复原生角色过滤。executor env 不得覆盖原生配置；方法配置不跨入任务。
+原生并行调度中断先调用可选 cancel 再等待线程，SDK 等待任务清理。原生已完成轮次 resume 可继续后续轮次，
+但 driver 尚不自动寻找中断时的旧 Ticket；手动提交恢复不等于实验自动断点续跑。
 
 FlashRSI 的可选 factory 绑定 Agent.rollout 中的 task executor，保持 Snapshot/config 固定、Task 顺序和原生结果。
 普通 question task（env=None）在独立 Docker Run 内调用 native Agent.run；supplied_context 使用 process

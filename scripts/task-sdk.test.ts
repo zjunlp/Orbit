@@ -8,5 +8,5 @@ it("validates the generic Python SDK using explicit CLI doubles", () => {
     timeout: 30000,
   });
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stderr).toContain("Ran 14 tests");
+  expect(result.stderr).toContain("Ran 19 tests");
 });

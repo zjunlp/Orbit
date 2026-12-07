@@ -56,8 +56,7 @@ Create `/path/to/runtime/hg-orbit.json` (paths belong to this host):
   "cpus": 2,
   "mem": 4,
   "gpus": 0,
-  "timeout": 60,
-  "pass_env": ["OPENAI_API_KEY"]
+  "timeout": 60
 }
 ```
 
@@ -73,6 +72,27 @@ Experiment JSON also accepts `trial_executor` and `trial_executor_config`. Omit 
 execution. Direct Python callers can use `HarnessGradExecutor(config, context={"run_id": ...,
 "round_no": ...})` as the existing `evaluate(..., trial_executor=executor)` argument; close it with
 a `with` statement. Configured driver factories are closed automatically at each evaluation.
+
+The patched HarnessGrad exports its effective task configuration at evaluation time, after the
+native driver has applied its command-line/config/environment settings. Model, backend, endpoint,
+step/token limits, thinking and native environment/judge settings travel in a versioned private
+payload. They do not need to be duplicated in executor JSON. Conflicting native settings in executor
+`env` are rejected. The worker restores that snapshot through HarnessGrad's public
+`export_task_runtime` / `use_task_runtime` contract and clears unrelated worker defaults.
+
+Credentials remain references. If the controller has `HG_AGENT_API_KEY` configured, the snapshot
+contains that variable's name, never its value. The same name must be available to the Orbit daemon.
+To use a differently named daemon credential, add this mapping to executor JSON:
+
+```json
+{"credential_env": {"HG_AGENT_API_KEY": "MODEL_SERVICE_KEY"}}
+```
+
+The worker resolves the reference into the native setting and consumes the source alias before
+native actor/verifier role filtering. Missing referenced credentials fail explicitly. Use `env`
+only for non-secret execution settings and `pass_env` for other required daemon-side references.
+Both CLI/SDK and HarnessGrad need the updated runtime-contract patch; replacing only one package is
+insufficient. Each new evaluation takes a fresh snapshot of the driver's effective configuration.
 
 Each uncached native trial gets a process Run. Container observations, when required for native
 cache admission, run first in a separately reserved observation Run using the native probe.
@@ -182,10 +202,14 @@ with TaskClient(project="/path/to/framework", work_root="/path/to/runtime/tasks"
     native_result = receipt["result"]
 ```
 
-`prepare` returns a private durable ticket with a UUID and exact RunSpec. Use `Ticket(path)` to
-recover it, `lookup(request_id)` to resolve an uncertain acknowledgement, and resubmit the same
-ticket unchanged. Never invent a new UUID for a network retry. The SDK checks the retained Run's
-input digest and the receipt's Run/request/context identities. A normal completed Run with native
+`prepare` returns a private durable ticket with a UUID, normalized RunSpec and complete submission
+digest. Use `Ticket(path)` to recover it, `lookup(request_id)` to resolve an uncertain acknowledgement, and resubmit the same
+ticket unchanged. Never invent a new UUID for a network retry. Explicit rejections raise
+`TaskRejected`; configuration conflicts raise `TaskConflict` without recovering or cancelling an
+old Run. Uncertain transport failures look up the original identity and require a complete digest
+match, including resources, environment, command, network, mounts and credential names. Old tickets
+without a stored digest derive it from their retained RunSpec. The SDK also checks the receipt's
+Run/request/context identities. A normal completed Run with native
 invalid results remains distinct from infrastructure failure and from incomplete cleanup.
 
 `execute_async` supports cancellation; `cancel`/`close` wait for cleanup confirmation. An unknown
@@ -201,8 +225,16 @@ orbit cancel RUN
 ```
 
 The CLI equivalent for any adapter-generated RunSpec is `orbit submit run.json --request-id UUID
---json`, optionally with `--wait`. `--check` validates without submitting. No new command is needed
+--json`, optionally with `--wait`. `--check` validates admission without submitting.
+`--plan --json` normalizes and fingerprints the complete submission locally without contacting a
+daemon; the SDK uses the same canonical digest as the daemon. JSON submission errors report
+`error.kind` as `rejected` or `uncertain`, with an HTTP status when available. No new command is needed
 for another RSI framework; its adapter must preserve that framework's task/environment semantics.
+
+HarnessGrad's native `--resume` can continue after completed rounds. It does not yet automatically
+associate an interrupted trial with its old Orbit Ticket; retained Tickets support manual recovery.
+Interrupting a parallel native evaluation invokes the optional executor `cancel()` before joining
+workers, and the Orbit executor waits for confirmed cleanup.
 
 ## Reproducible development controls
 
@@ -217,10 +249,15 @@ export ORBIT_DATA=/path/to/control/orbit-data
 python scripts/rsi_e2e.py \
   --harnessgrad /path/to/patched/HarnessGrad \
   --flashrsi /path/to/patched/FlashRSI \
-  --output /path/to/new-control
+  --output /path/to/new-control --harnessgrad-resume
+python scripts/rsi_review_regression.py \
+  --harnessgrad /path/to/patched/HarnessGrad --output /path/to/new-review-control
 python scripts/rsi_lifecycle.py --output /path/to/new-lifecycle-control
 ```
 
+The first command also checks driver overrides reaching the native Agent and parity after resuming
+completed rounds. The review regression checks full-configuration conflicts, legacy Tickets, lost
+responses, ownership of an existing Run and parallel driver cancellation.
 The first command builds an offline Python/PyYAML test image through Orbit from a cached
 `python:3.12-slim`, or accepts `--image PREPARED`. The lifecycle command tests real Docker children,
 processes, networks and volumes under Orbit ownership, cancellation, timeout, input corruption,

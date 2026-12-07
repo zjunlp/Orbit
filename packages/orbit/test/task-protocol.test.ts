@@ -15,7 +15,7 @@ sys.path.insert(0, sys.argv[1])
 from orbit_tasks import TaskClient
 from orbit_tasks.protocol import digest,encode
 with tempfile.TemporaryDirectory() as root:
-    client=TaskClient(project='/tmp/source',work_root=root)
+    client=TaskClient(project='/tmp/source',work_root=root,orbit=sys.argv[2:])
     ticket=client.prepare(adapter='example',worker='example:run',payload={'native':'中文'},
       context={'experiment_id':'e','evaluation_id':'v','task_id':'t','attempt':'1','round':0})
     request=ticket.read()['request']
@@ -25,6 +25,8 @@ with tempfile.TemporaryDirectory() as root:
       'result':{'invalid':{'stage':'native verifier'}},'error':None}}))
 `,
       join(import.meta.dirname, "../assets/python"),
+      process.execPath,
+      join(import.meta.dirname, "../src/bin.ts"),
     ],
     { encoding: "utf8" },
   );

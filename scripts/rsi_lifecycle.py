@@ -57,7 +57,7 @@ def main():
         native_call = c._call
         def lose_ack(*a, **kw):
             result = native_call(*a, **kw)
-            if a[0] == "submit":
+            if a[0] == "submit" and "--plan" not in a:
                 raise TaskError("injected lost acknowledgement after real submission")
             return result
         c._call = lose_ack

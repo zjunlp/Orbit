@@ -22,6 +22,14 @@ class TaskError(RuntimeError):
         self.run_id, self.request_id = run_id, request_id
 
 
+class TaskRejected(TaskError):
+    """The submission was explicitly rejected; no transport recovery is needed."""
+
+
+class TaskConflict(TaskRejected):
+    """A request identity or retained ticket belongs to a different submission."""
+
+
 @dataclass(frozen=True)
 class Ticket:
     """Keep this caller-owned file to recover an uncertain submission unchanged."""
@@ -68,8 +76,40 @@ class TaskClient:
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise TaskError(f"orbit {args[0]}: {exc}") from exc
         if result.returncode and not allow_failure:
-            raise TaskError(result.stderr.strip() or f"orbit {args[0]} exited {result.returncode}")
+            try:
+                body = json.loads(result.stdout)
+            except ValueError:
+                body = {}
+            error = body.get("error") if isinstance(body, dict) else None
+            if isinstance(error, dict) and error.get("kind") == "rejected":
+                cls = TaskConflict if error.get("status") == 409 else TaskRejected
+                raise cls(error.get("message") or "submission rejected")
+            if isinstance(body, dict) and body.get("ok") is False:
+                raise TaskRejected(result.stderr.strip() or "submission preflight failed")
+            raise TaskError(result.stderr.strip() or (error.get("message") if isinstance(error, dict) else None)
+                            or f"orbit {args[0]} exited {result.returncode}")
         return result
+
+    def _plan(self, spec):
+        plan = json.loads(self._call("submit", "-", "--plan", "--json", payload=encode(spec).decode()).stdout)
+        if (not isinstance(plan.get("spec"), dict) or plan.get("folder") != ""
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", plan.get("payloadDigest", ""))):
+            raise TaskError("invalid submission plan; use the CLI packaged with this SDK")
+        return plan
+
+    def _ticket_identity(self, data):
+        planned = self._plan(data["spec"])["payloadDigest"]
+        if data.get("payload_digest", planned) != planned:
+            raise TaskConflict("ticket RunSpec changed; create a new ticket for changed configuration",
+                               request_id=data["request_id"])
+        return planned
+
+    def _match(self, run, identity, payload_digest):
+        if not isinstance(run, dict) or not isinstance(run.get("id"), str) or (
+                run.get("submission") or {}).get("requestId") != identity:
+            raise TaskError("mismatched submission acknowledgement", request_id=identity)
+        if run["submission"].get("payloadDigest") != payload_digest:
+            raise TaskConflict("request identity already belongs to a different RunSpec", request_id=identity)
 
     def directory(self):
         return Path(tempfile.mkdtemp(prefix="task-", dir=self.work_root))
@@ -101,7 +141,9 @@ class TaskClient:
             spec.update(image=self.image, mounts=[{"source": str(directory),
                                                  "target": "/orbit-task", "mode": "ro"}])
         ticket = Ticket(directory / "submission.json")
-        write_json(ticket.path, {"request_id": identity, "spec": spec, "request": request})
+        plan = self._plan(spec)
+        write_json(ticket.path, {"request_id": identity, "spec": plan["spec"],
+                                "payload_digest": plan["payloadDigest"], "request": request})
         return ticket
 
     def lookup(self, request_id):
@@ -116,14 +158,23 @@ class TaskClient:
     def submit(self, ticket):
         data = ticket.read()
         identity = data["request_id"]
+        expected = self._ticket_identity(data)
         with self._lock:
             if self._closing:
                 raise TaskError("client is closing", request_id=identity)
-            self._pending[identity] = None
+            prior = self._pending.get(identity)
+            if prior and prior["payload_digest"] != expected:
+                raise TaskConflict("request identity already belongs to a different RunSpec", request_id=identity)
+            self._pending[identity] = prior or {"run_id": None, "payload_digest": expected}
         try:
             result = self._call("submit", "-", "--request-id", identity, "--json",
                                 payload=encode(data["spec"]).decode())
             run = json.loads(result.stdout)
+        except TaskRejected:
+            with self._lock:
+                if prior is None:
+                    self._pending.pop(identity, None)
+            raise
         except (TaskError, ValueError) as exc:
             # A lost acknowledgement is recovered by identity, never by a new submission.
             try:
@@ -133,16 +184,15 @@ class TaskClient:
             if run is None:
                 raise TaskError(f"submission uncertain; retain {ticket.path} and query {identity}: {exc}",
                                 request_id=identity) from exc
-        if not isinstance(run, dict) or not isinstance(run.get("id"), str) or (
-                run.get("submission") or {}).get("requestId") != identity:
-            raise TaskError("mismatched submission acknowledgement", request_id=identity)
-        if ((run.get("spec") or {}).get("tags", {}).get("task.input_sha256")
-                != data["spec"]["tags"]["task.input_sha256"]):
+        try:
+            self._match(run, identity, expected)
+        except TaskConflict:
             with self._lock:
-                self._pending.pop(identity, None)
-            raise TaskError("request identity already belongs to different inputs", request_id=identity)
+                if prior is None:
+                    self._pending.pop(identity, None)
+            raise
         with self._lock:
-            self._pending[identity] = run["id"]
+            self._pending[identity] = {"run_id": run["id"], "payload_digest": expected}
             if run["id"] not in self.runs:
                 self.runs.append(run["id"])
             closing = self._closing
@@ -163,11 +213,14 @@ class TaskClient:
         if run.get("cleanup") != "done":
             raise TaskError(f"cleanup not confirmed: {run.get('cleanup')}", run_id=run_id)
         with self._lock:
-            self._pending = {k: v for k, v in self._pending.items() if v != run_id}
+            self._pending = {k: v for k, v in self._pending.items() if v["run_id"] != run_id}
         return run
 
     def collect(self, run_id, ticket):
+        data = ticket.read()
+        expected_digest = self._ticket_identity(data)
         run = self.wait(run_id)
+        self._match(run, data["request_id"], expected_digest)
         if run.get("state") != "succeeded":
             raise TaskError(f"task {run_id}: {run.get('state')}: {run.get('reason')}", run_id=run_id)
         data = ticket.read()
@@ -222,12 +275,14 @@ class TaskClient:
             self._closing = True
             pending = dict(self._pending)
         errors = []
-        for identity, run_id in pending.items():
+        for identity, entry in pending.items():
+            run_id = entry["run_id"]
             try:
                 if run_id is None:
                     recovered = self.lookup(identity)
                     if recovered is None:
                         raise TaskError(f"submission {identity} is still uncertain; keep its ticket")
+                    self._match(recovered, identity, entry["payload_digest"])
                     run_id = recovered["id"]
                 self.cancel(run_id)
             except (TaskError, ValueError) as exc:

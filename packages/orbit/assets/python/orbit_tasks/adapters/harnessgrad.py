@@ -1,4 +1,5 @@
 """HarnessGrad owns admission, sampling, caching, grading and the RSI loop."""
+import copy
 import inspect
 import json
 import os
@@ -23,9 +24,17 @@ class HarnessGradExecutor:
     def __init__(self, config, *, context):
         if sys.version_info < (3, 12):
             raise ValueError("HarnessGrad requires Python 3.12+")
+        from harnessgrad.execution.trial_executor import export_task_runtime, validate_task_runtime
         options = dict(config)
+        self.runtime = copy.deepcopy(context.get("runtime") or export_task_runtime())
+        self.runtime["credential_env"].update(options.pop("credential_env", {}))
+        validate_task_runtime(self.runtime)
+        for name, value in options.get("env", {}).items():
+            if (name in self.runtime["env"] or name.startswith(("HG_AGENT_", "HG_ENV_", "HG_JUDGE_"))) and value != self.runtime["env"].get(name):
+                raise ValueError(f"executor env conflicts with native task configuration: {name}")
         options["pass_env"] = list(dict.fromkeys([
-            *options.get("pass_env", ()), "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]))
+            *options.get("pass_env", ()), *self.runtime["credential_env"].values(),
+            "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]))
         self.client = TaskClient(**options)
         self.context = {"experiment_id": context.get("run_id") or "harnessgrad",
                         "evaluation_id": str(uuid.uuid4()), "round": context.get("round_no", 0)}
@@ -42,7 +51,7 @@ class HarnessGradExecutor:
 
     def _ticket(self, payload, task_id, *, directory=None):
         return self.client.prepare(adapter="harnessgrad", worker=__name__ + ":run",
-            payload=payload, context={**self.context, "task_id": task_id, "attempt": str(uuid.uuid4())},
+            payload={**payload, "runtime": self.runtime}, context={**self.context, "task_id": task_id, "attempt": str(uuid.uuid4())},
             directory=directory)
 
     def observe(self, envs, tasks, *, run_id):
@@ -84,6 +93,9 @@ class HarnessGradExecutor:
         trial_dispatch.mark(native["dispatch"])
         return native["result"]
 
+    def cancel(self):
+        self.client.close()
+
     def __enter__(self):
         return self
 
@@ -96,6 +108,12 @@ def create_executor(config, *, context):
 
 
 def run(payload, runtime):
+    from harnessgrad.execution.trial_executor import use_task_runtime
+    with use_task_runtime(payload["runtime"]):
+        return _run_native(payload, runtime)
+
+
+def _run_native(payload, runtime):
     from eval.run.runner import run_one, _observations_for
     if payload["operation"] == "observe":
         return _observations_for(payload["envs"], payload["tasks"], run_id=payload["run_id"])
