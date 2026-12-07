@@ -30,6 +30,7 @@ export function inspectBundle(
     confined?: boolean;
     confinedTo?: string;
     rejectLinks?: boolean;
+    ignore?: (relativePath: string) => boolean;
   } = {},
 ) {
   const inside = (root: string, path: string) => {
@@ -48,6 +49,7 @@ export function inspectBundle(
     bytes = 0,
     entries = 0;
   const walk = (dir: string, depth: number) => {
+    if (depth && options.ignore?.(relative(directory, dir))) return;
     if (depth > 64) throw new Error("method bundle exceeds 64 directory levels");
     if (options.rejectLinks && lstatSync(dir).isSymbolicLink())
       throw new Error("method bundle contains a symlink");

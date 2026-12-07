@@ -2,7 +2,10 @@
 // stdin, validate its JSON reply, and turn an adapter's run description into a RunSpec. Orbit adds
 // what it owns: the Agent CLI command, auth and bundle of Agent methods, benchmark env and the
 // verifier's pass-through secrets.
+
 import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { z } from "zod";
 import type { AgentDefinition } from "../contracts/index.ts";
 import {
@@ -18,6 +21,7 @@ import {
   AdapterTasksResponse,
   type Benchmark,
   BUILTIN_ADAPTERS,
+  CandidateRequest,
   isCliMethod,
   type Method,
   RunSpec,
@@ -28,6 +32,7 @@ import {
 import { agentCommand } from "../harness/index.ts";
 import { agentToolsBundle } from "../harness/mcp.ts";
 import { inspectBundle } from "../lib/bundle.ts";
+import { inspectCandidate } from "../lib/candidate.ts";
 
 export class AdapterError extends Error {}
 
@@ -200,11 +205,12 @@ export function toRunSpec(
   agentDef: () => AgentDefinition,
   staging?: string,
   expectedBundleDigest?: string | null,
+  identity?: { task: string; seed?: number; sampleRef?: string },
 ): RunSpecInput {
   const checked = AdapterRunSpec.safeParse(s);
   if (!checked.success) throw new AdapterError(`invalid ${phase} run: ${describe(checked.error)}`);
   const { agentTask, command, ...rest } = checked.data;
-  if (agentTask && (phase === "verify" || !isCliMethod(method)))
+  if (agentTask && (phase === "verify" || (!isCliMethod(method) && !method.candidate)))
     throw new AdapterError(
       phase === "verify"
         ? "verify runs cannot ask for an Agent"
@@ -217,12 +223,13 @@ export function toRunSpec(
     command: agentTask
       ? [
           ...(agentTask.wrapper ?? []),
-          ...agentCommand(
-            agentDef(),
-            method,
-            agentTask.instruction,
-            Boolean(agentTask.tools?.length),
-          ),
+          ...(method.candidate?.command ??
+            agentCommand(
+              agentDef(),
+              method,
+              agentTask.instruction,
+              Boolean(agentTask.tools?.length),
+            )),
         ]
       : command,
     env: { ...b.env, ...((rest.env as Record<string, string> | undefined) ?? {}) },
@@ -245,7 +252,7 @@ export function toRunSpec(
           : inspectBundle(spec.agentBundle).digest;
     spec.network = (s.network as boolean | undefined) ?? true;
   }
-  if (agentTask && spec.root && spec.backend !== "process") {
+  if (agentTask && isCliMethod(method) && spec.root && spec.backend !== "process") {
     const uid = process.getuid?.();
     const gid = process.getgid?.();
     if (uid === undefined || gid === undefined)
@@ -257,7 +264,59 @@ export function toRunSpec(
     ];
   }
   if (phase === "solve" && method.agent === "external") {
-    spec.passEnv = method.passEnv ?? [];
+    spec.passEnv = method.candidate?.passEnv ?? method.passEnv ?? [];
+  }
+  if (phase === "solve" && method.candidate) {
+    if (!agentTask?.input || !staging || !identity)
+      throw new AdapterError("candidate solve requires agentTask.input, staging and task identity");
+    if (spec.backend === "process" || spec.after || agentTask.tools?.length)
+      throw new AdapterError(
+        "candidate solves need Docker and separate verification; Agent tools are unsupported",
+      );
+    const candidate = method.candidate;
+    const env = spec.env ?? {};
+    for (const [name, value] of Object.entries(candidate.env ?? {})) {
+      if (env[name] !== undefined && env[name] !== value)
+        throw new AdapterError(`candidate environment conflicts with benchmark variable ${name}`);
+    }
+    const request = CandidateRequest.parse({
+      schema: "orbit.candidate/1",
+      task_id: identity.task,
+      seed: identity.seed ?? null,
+      ...(identity.sampleRef ? { sample_ref: identity.sampleRef } : {}),
+      instruction: agentTask.instruction,
+      input: agentTask.input,
+      workdir: spec.workdir === "image" ? "." : (spec.workdir ?? "/orbit"),
+    });
+    mkdirSync(staging, { recursive: true, mode: 0o700 });
+    const snapshot = mkdtempSync(join(staging, "candidate-"));
+    try {
+      const source = join(snapshot, "code");
+      inspectCandidate(candidate.source, source, candidate.digest);
+      const task = join(snapshot, "task.json");
+      writeFileSync(task, JSON.stringify(request), { mode: 0o600, flag: "wx" });
+      const mounts = [
+        { source, target: "/orbit-candidate", mode: "ro" as const },
+        { source: task, target: "/orbit-candidate-task.json", mode: "ro" as const },
+        ...(candidate.mounts ?? []),
+      ];
+      if (
+        (spec.mounts ?? []).some((mount) =>
+          mounts.some(
+            (added) =>
+              mount.target === added.target ||
+              mount.target.startsWith(`${added.target}/`) ||
+              added.target.startsWith(`${mount.target}/`),
+          ),
+        )
+      )
+        throw new AdapterError("benchmark mounts overlap reserved candidate paths");
+      spec.mounts = [...(spec.mounts ?? []), ...mounts];
+      spec.env = { ...env, ...candidate.env, ORBIT_CANDIDATE_TASK: "/orbit-candidate-task.json" };
+    } catch (error) {
+      rmSync(snapshot, { force: true, recursive: true });
+      throw error;
+    }
   }
   if (
     phase === "solve" &&

@@ -142,45 +142,35 @@ GPU sharing is reservation accounting, not hard isolation.
 
 ### Connect an RSI framework
 
-The framework keeps its RSI loop, candidate edits and native scoring. Its executor adapter submits
-**each task within a round** as an independent Orbit Run. Orbit reserves resources, starts the native
-runner, records logs/results and confirms cleanup before returning the native result to the framework.
-The framework then aggregates results and decides the next iteration.
+Orbit owns **benchmark execution and evaluation**. The RSI framework chooses the candidate Agent,
+train/dev/test partitions, selected tasks and repetitions. The benchmark defines grading and its
+aggregation rule. Orbit prepares task environments, runs the candidate, invokes the benchmark grader,
+and returns the report, logs and artifacts after cleanup. The framework uses that feedback to evolve
+the next candidate.
 
-The task SDK is available in this source tree; use a build that provides `orbit sdk-path`
-([installation and adapter guide](docs/guides/rsi-tasks.md)). Install it into the framework's Python environment:
+Install the evaluation SDK from a build containing the new interface:
 
 ```bash
 python -m pip install "$(orbit sdk-path)"
 ```
 
-**Both integrations require the optional executor hook in the framework checkout.** Installing Orbit
-alone does not patch upstream. RSI methods stay unchanged; omit the executor configuration to run natively.
-
-| Framework | Task boundary | Enable Orbit |
+| Framework | Integration boundary | Enable Orbit |
 | --- | --- | --- |
-| HarnessGrad | Each uncached native trial: setup → solve agent → verifier | `--trial-executor orbit_tasks.adapters.harnessgrad:create_executor` plus a JSON executor config |
-| FlashRSI | Each Target rollout task; Worker edits and grading remain native | Set `execution.factory: orbit_tasks.adapters.flashrsi:create_executor` and `execution.options` in native YAML |
+| HarnessGrad | H0, each candidate evaluation and eval side | `--evaluation-provider orbit_evals.adapters.harnessgrad:create_provider --evaluation-config /path/to/provider.json` |
+| FlashRSI | Candidate evaluation from the RSI algorithm and frozen evaluation | `evaluation.factory: orbit_evals.adapters.flashrsi:create_evaluator` |
 
-For HarnessGrad, prepare `hg-orbit.json` with the checkout, Python, private work directory and
-per-task resources using the [complete example](docs/guides/rsi-tasks.md#harnessgrad), then run:
+Both integrations need the corresponding framework evaluation hook. They keep RSI methods unchanged.
+A benchmark is registered once in Orbit and must declare `candidateProtocol: orbit.candidate/1`.
+The same benchmark adapter then executes compatible candidates from either framework; the framework
+plugin never calls its native benchmark setup or grader.
 
-```bash
-harnessgrad run --config experiments/my-study.json \
-  --trial-executor orbit_tasks.adapters.harnessgrad:create_executor \
-  --trial-executor-config /srv/runtime/hg-orbit.json
-```
-
-Current adapters require a daemon on the **same host**. FlashRSI supports ordinary question tasks
-and native `supplied_context`; other environments are rejected before dispatch. Offline controls
-exercise real Runs, native drivers, result return, cancellation and resource cleanup. Live-model/GPU
-experiments are unverified; whole-RSI orchestration is not implemented. See the guide for resource
-limits, upstream hook requirements and reproducible controls.
-
-For another framework, implement an adapter around its native task entrypoint using the shared
-`TaskClient` and versioned JSON request/result contract. The existing Run API handles submission,
-recovery, waiting, cancellation and artifacts. No new framework-specific Orbit command is needed.
-The former `harnessgrad`, `harnessgrad-result` and `harnessgrad-task` commands are removed.
+The shared `EvaluationClient` submits existing Bench jobs through `orbit bench submit`, retains
+recoverable tickets, waits for resource cleanup and retrieves benchmark reports and artifacts.
+See the [interface, framework configurations and controls](docs/guides/rsi-evaluation.md).
+Current candidate execution is Docker on the same host; runtime dependencies must be prepared
+explicitly. FlashRSI's initial plugin supports text tasks, not interactive benchmark environments.
+The earlier `orbit_tasks`, native trial/rollout delegation and HarnessGrad-specific commands are
+removed. Historical Runs and evaluation artifacts remain readable.
 
 <a id="documentation"></a>
 

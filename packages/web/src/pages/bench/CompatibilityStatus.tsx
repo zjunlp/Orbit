@@ -21,8 +21,9 @@ export function CompatibilityStatus({
   const cli = isCliAgent(draft.agent);
   let message: string;
   if (!cli)
-    message =
-      draft.agent === "external"
+    message = draft.candidate
+      ? "Candidate execution preserves its source snapshot and settings. The benchmark prepares the environment and grades the result; runtime dependencies must already be available."
+      : draft.agent === "external"
         ? "External policies use an installed entrypoint. CLI Agent compatibility does not apply; environment and policy checks remain necessary."
         : draft.agent === "policy"
           ? "Native policies require a frozen sample plan and a registered policy."

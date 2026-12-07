@@ -1,0 +1,1 @@
+{ "version": 1, "default": { "cpus": 1, "memGB": 1, "gpus": 0, "timeoutMin": 2 } }

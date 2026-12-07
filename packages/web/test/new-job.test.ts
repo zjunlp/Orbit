@@ -583,3 +583,71 @@ it("keeps an exact task-file payload through evaluation and lineage submission",
     ),
   ).toThrow(/not both/);
 });
+
+describe("benchmark candidate configurations", () => {
+  const method: Method = {
+    name: "candidate",
+    agent: "external",
+    candidate: {
+      source: "/experiments/candidate",
+      digest: `sha256:${"a".repeat(64)}`,
+      command: ["python3", "/orbit-candidate/solve.py", "literal ' argument"],
+      env: { MODEL: "fixture", MAX_TOKENS: "2048" },
+      passEnv: ["MODEL_API_KEY"],
+      mounts: [{ source: "/runtime", target: "/orbit-candidate-runtime/python", mode: "ro" }],
+    },
+  };
+  const supported: BenchCapabilities = { ...caps, candidateProtocol: "orbit.candidate/1" };
+
+  it("round-trips imported source, argv, environment, references and runtime mounts", () => {
+    const drafts = importMethods(JSON.stringify([method]));
+    expect(buildMethods(drafts, supported)).toEqual([method]);
+    expect(buildMethods(drafts, supported)[0]).not.toHaveProperty("entrypoint");
+    expect(buildMethods(drafts, supported)[0]).not.toHaveProperty("config");
+  });
+
+  it("clones and derives a candidate without mutating or losing its execution configuration", () => {
+    const original: BenchJob = { ...source, spec: { ...source.spec, methods: [method] } };
+    for (const selected of ["", "candidate"]) {
+      const drafts = copiedMethods(original, selected, "").map(methodDraft);
+      expect(buildMethods(drafts, supported)).toEqual([method]);
+      const snapshot = drafts[0]?.candidate;
+      if (!snapshot?.env) throw new Error("missing cloned candidate settings");
+      snapshot.env.MODEL = "edited only in the draft";
+      expect(original.spec.methods[0]?.candidate?.env?.MODEL).toBe("fixture");
+    }
+  });
+
+  it("requires explicit candidate capabilities and cannot fall back to a policy entrypoint", () => {
+    expect(() => buildMethods([methodDraft(method)], caps)).toThrow("orbit.candidate/1");
+    expect(() =>
+      buildMethods([{ ...methodDraft(method), entrypoint: "old-policy" }], supported),
+    ).toThrow("exclusive");
+    expect(() => buildMethods([{ ...methodDraft(method), agent: "empty" }], supported)).toThrow(
+      "exclusive",
+    );
+    expect(() => importMethods(JSON.stringify([{ ...method, entrypoint: "old-policy" }]))).toThrow(
+      "without separate entrypoint",
+    );
+    expect(() => importMethods(JSON.stringify([{ ...method, config: {} }]))).toThrow(
+      "without separate entrypoint",
+    );
+  });
+
+  it("rejects malformed or credential-bearing candidate imports", () => {
+    for (const change of [
+      { source: "relative" },
+      { digest: "unpinned" },
+      { command: "shell text" },
+      { env: { MODEL_API_KEY: "secret" } },
+      { passEnv: ["KEY=value"] },
+      { image: "override" },
+      { mounts: [{ source: "/runtime", target: "/workspace", mode: "rw" }] },
+    ])
+      expect(() =>
+        importMethods(
+          JSON.stringify([{ ...method, candidate: { ...method.candidate, ...change } }]),
+        ),
+      ).toThrow();
+  });
+});

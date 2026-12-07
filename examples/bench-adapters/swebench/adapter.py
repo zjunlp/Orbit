@@ -31,12 +31,12 @@ def inputs(req):
 
 def tasks(req):
     rows, _, images = inputs(req)
-    return {"tasks": [{"id": r["instance_id"], "title": r["instance_id"],
+    return {"official": {"name": "SWE-bench resolved rate", "metric": "score", "unit": "task", "errors": "exclude"}, "tasks": [{"id": r["instance_id"], "title": r["instance_id"],
         "supported": r["instance_id"] in images,
         "reason": None if r["instance_id"] in images else "Install the official instance image and add its immutable id to imageMap",
-        "tags": {"repo": r["repo"]}} for r in rows],
+        "public": {"prompt": r["problem_statement"]}, "tags": {"repo": r["repo"]}} for r in rows],
         "capabilities": {"identity": {"id": "swebench", "name": "SWE-bench", "version": RELEASE["revision"], "variant": "Lite-test"},
-            "methods": ["cli", "external", "oracle", "empty"], "scoreKind": "scalar", "rescore": "evidence",
+            "candidateProtocol": "orbit.candidate/1", "methods": ["cli", "external", "oracle", "empty"], "scoreKind": "scalar", "rescore": "evidence",
             "conditions": {"Scoring": "Official 3.0.15 test script, log parser and F2P/P2P resolved decision",
                 "Isolation": "Fresh instance image; private test patch and reference; no Docker socket",
                 "Input": "Original problem_statement and repository; no hints_text"},
@@ -82,7 +82,7 @@ def solve(req):
     method = req["trial"]["method"]
     if method["agent"] in ("oracle", "empty"):
         run["command"] = ["python", "/adapter/runtime.py", method["agent"]]
-    elif method["agent"] == "external":
+    elif method["agent"] == "external" and not method.get("candidate"):
         run["command"] = shlex.split(method["entrypoint"])
         if not run["command"] or not run["command"][0]:
             raise ValueError("External entrypoint must contain an executable")
@@ -90,7 +90,7 @@ def solve(req):
         run["network"] = True
     else:
         run["network"] = True
-        run["agentTask"] = {"instruction": "Fix the issue in /input/task.json in the repository /testbed. "
+        run["agentTask"] = {"input": {"kind": "workspace"}, "instruction": "Fix the issue in /input/task.json in the repository /testbed. "
             "Write your final unified diff to $ORBIT_OUTPUT/model.patch (for example git diff BASE_COMMIT). "
             "Keep the original tests intact. Only model.patch is evaluated in a fresh container. "
             "An empty or inapplicable patch receives zero. Do not output a self-reported score."}

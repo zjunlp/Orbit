@@ -1,0 +1,196 @@
+# RSI benchmark evaluation
+
+Orbit has one RSI integration boundary: evaluate a candidate on an Orbit benchmark. The framework
+chooses its Agent, train/dev/test split, task IDs and repetitions; the benchmark defines preparation,
+verification and scoring. Orbit schedules the work and returns evidence after resource cleanup.
+Framework plugins never call the framework's native benchmark runner or grader.
+
+```mermaid
+flowchart LR
+  R[RSI: candidate and selected tasks] --> J[Orbit Bench job]
+  J --> S[Benchmark environment + candidate solve Run]
+  S --> V[Benchmark verifier Run]
+  V --> P[Benchmark report and artifacts]
+  P --> R
+```
+
+A round may evaluate several candidates. A candidate evaluation creates one Bench job, expanded into
+ordinary trials and solve/verify Runs. Orbit does not own the RSI iteration loop or select the next
+candidate. The existing daemon, resource leases, cancellation, history and artifact API remain the
+only execution machinery.
+
+## Installation and benchmark preparation
+
+Build this branch and install its package locally before using the new interface. The published
+0.2.1 package predates it. In the framework's Python environment:
+
+```sh
+python -m pip install "$(orbit sdk-path)"
+```
+
+Both framework checkouts need their evaluation-provider hooks. Installing Orbit alone does not
+patch upstream. Their standalone native operation remains available; the old Orbit task delegation
+factory, `orbit_tasks` package and HarnessGrad-specific commands have been removed.
+
+First register and calibrate the benchmark through [Orbit Bench](bench-adapter.md). Its adapter must:
+
+- Return public task IDs and metadata, its metrics and `official` aggregation rule.
+- Declare `methods: [external, ...]` and `candidateProtocol: orbit.candidate/1`.
+- Prepare the benchmark environment and describe an `agentTask` with public instructions/input.
+- Verify the submitted answer or patch in a separate Run with the benchmark's grader.
+- Preserve benchmark network restrictions and keep grading inputs out of solve mounts.
+
+`orbit bench info BENCHMARK --json` returns the catalog, scoring contract, capability declarations
+and registration digest. RSI frameworks use public task metadata to make their own split/selection.
+A missing public prompt is not replaced with a task title in the FlashRSI text plugin.
+
+The existing SWE-bench adapter now accepts workspace candidates. Its installed-data and prepared
+image requirements still apply; it supports **Lite-test**, not Verified. This refactor does not
+constitute a real SWE-bench model run or expand that adapter's dataset coverage.
+
+## HarnessGrad
+
+Create a provider configuration outside source control:
+
+```json
+{
+  "benchmark": "my-benchmark",
+  "work_root": "/srv/experiments/hg-evaluations",
+  "orbit": ["orbit"],
+  "python": "python3"
+}
+```
+
+Add the provider to the framework's existing experiment command:
+
+```sh
+harnessgrad run --config experiments/my-study.json \
+  --evaluation-provider orbit_evals.adapters.harnessgrad:create_provider \
+  --evaluation-config /srv/experiments/hg-provider.json
+```
+
+HarnessGrad retains the method process, candidate edits, task selection and feedback channel. H0,
+each proposed candidate and eval-side measurements use the same provider. The provider exports a
+fixed candidate snapshot plus effective `HG_AGENT_*` settings, including explicit unset values. The solve bridge clears inherited Agent settings before restoring that snapshot; credentials remain references. Only the candidate entrypoint is
+executed, with `--task` and `--workdir`; `run_one`, native setup and native verification are not used.
+The method receives benchmark scores, public feedback, traces and artifact references. The curve's
+overall score comes directly from the benchmark's official aggregate.
+
+Candidate dependencies must already exist in the benchmark image or in explicitly configured
+read-only runtime mounts. `python_version` and `requirements_digest` describe that prepared runtime;
+they do not install it. Unsupported native runtime declarations, live budget objects, visual or
+diagnostic execution and unsupported recovery paths are rejected. Provider mode delegates
+concurrency to Orbit; HarnessGrad's native worker count is not an Orbit scheduling limit.
+
+## FlashRSI
+
+Set the evaluation factory in the native experiment configuration:
+
+```yaml
+benchmark:
+  name: my-benchmark
+  split_counts: {train: 10, dev: 5, test: 5}
+evaluation:
+  factory: orbit_evals.adapters.flashrsi:create_evaluator
+  options:
+    work_root: /srv/experiments/flash-evaluations
+    orbit: [orbit]
+```
+
+Keep the usual `agent` and `algorithm` configuration and run `flashrsi run --config experiment.yaml`.
+The factory loads Orbit's public catalog and applies FlashRSI's own split, seed and sampling options.
+Each evaluation exports an immutable Snapshot and effective Target configuration. The solve-only
+bridge restores the selected Agent and produces the benchmark answer artifact. Both algorithm
+measurements and frozen `evaluate` use the provider; neither calls local `benchmark.grade`.
+Worker edits and RSI algorithms stay in FlashRSI. Training prompt changes, such as ACE retry hints,
+travel as solve-only candidate inputs; benchmark task identity and the grading contract stay fixed.
+
+The initial plugin supports one public text question per benchmark task, one trial per task, a higher-is-better
+primary metric and the benchmark's existing mean aggregation. It checks that the native Results
+mean equals the official aggregate; incompatible scoring semantics are rejected. Interactive,
+workspace and supplied-context environments are not supported by this plugin. The candidate
+runtime must contain the patched FlashRSI package and the importable Target class.
+
+## Shared interfaces
+
+```python
+from orbit_evals import EvaluationClient, source_digest
+
+with EvaluationClient(work_root="/srv/experiments/evaluations") as client:
+    catalog = client.catalog("my-benchmark")
+    request = {
+        "benchmark": "my-benchmark",
+        "tasks": ["selected-task"],
+        "seeds": 1,
+        "expectedBenchmarkDigest": catalog["benchmarkDigest"],
+        "methods": [{
+            "name": "candidate",
+            "agent": "external",
+            "candidate": {
+                "source": "/srv/candidates/frozen-candidate",
+                "digest": source_digest("/srv/candidates/frozen-candidate"),
+                "command": ["python3", "/orbit-candidate/solve.py"],
+            },
+        }],
+    }
+    ticket = client.prepare(request)
+    result = client.wait(client.submit(ticket))
+    print(result["report"]["methods"][0]["official"])
+```
+
+`prepare` saves a caller-owned Ticket before submission. Retain it to recover the same request;
+`Ticket(path)` plus `submit` reuses its request ID. Changed command, environment, tasks, candidate or
+other submission settings require a new request. Explicit conflicts are never recovered as old
+successes. Framework automatic checkpoint-to-Ticket association is not implemented.
+
+The same interface is available without Python:
+
+```sh
+orbit bench submit evaluation.json --plan --json
+orbit bench submit evaluation.json --request-id UUID --wait --json
+orbit bench submission UUID --json
+orbit bench wait JOB_ID --json
+orbit bench report JOB_ID --json
+orbit artifacts RUN_ID --json
+orbit artifact RUN_ID result.json
+```
+
+CLI input is bounded to 1 MiB. `--plan` is offline schema normalization and digest computation, not a
+claim that runtime dependencies or benchmark admission passed. The daemon validates admission.
+`bench wait` waits for every related Run, including historical attempts, to finish cleanup and release
+its lease. Invalid grading, execution failure and cleanup failure remain separate conditions.
+The SDK raises `EvaluationError` for incomplete/invalid results rather than returning zero fitness.
+A valid benchmark score of zero is returned normally.
+
+A candidate reads `ORBIT_CANDIDATE_TASK`, a JSON request containing `schema: orbit.candidate/1`,
+`task_id`, `seed`, `instruction`, `input` and `workdir`. Text input contains `questions` with `id` and
+`prompt`; workspace input tells an Agent to work in the benchmark's repository. `/orbit-candidate`
+is its read-only source snapshot; write the benchmark's requested files into `ORBIT_OUTPUT`.
+Runtime mounts must be read-only below `/orbit-candidate-runtime/`. Candidates cannot replace the
+benchmark image or grader. `env` is persisted, so credentials belong in `passEnv` as daemon-side
+variable names. These variables must already be available to the running daemon; changing only the controller environment does not refresh them. Verification receives only its own benchmark credential references.
+
+## Reproducible offline control
+
+`examples/rsi/benchmark` is an explicit three-question synthetic benchmark. Its grader
+runs separately and ignores candidate self-reported scores. It has no model calls and is not a
+research result. With a prepared Python 3.12 image, register it in a private Orbit daemon:
+
+```sh
+orbit bench add rsi-control /path/to/Orbit/examples/rsi/benchmark \
+  --adapter /path/to/Orbit/examples/rsi/benchmark/adapter.py \
+  --config image=YOUR_PREPARED_IMAGE \
+  --resources /path/to/Orbit/examples/rsi/benchmark/resources.json
+python /path/to/Orbit/scripts/rsi_evaluation_e2e.py \
+  --orbit /path/to/private-orbit-wrapper \
+  --output /path/to/new-control-artifacts \
+  --harnessgrad /path/to/patched/HarnessGrad \
+  --flashrsi /path/to/patched/FlashRSI
+```
+
+The image needs Python 3.12 and PyYAML for the FlashRSI offline Target. The host Python needs the
+frameworks' normal dependencies. The control exercises empty/oracle calibration, independent grader
+authority, request conflict, cancellation, HarnessGrad H0 plus `raise_step_cap`, and native OPRO with
+an explicit offline Target/Worker. It records job reports, artifacts, logs and final resource checks
+outside the source tree. OPRO uses train and test in this control; its unused dev split is not claimed
+as an executed evaluation. Real model, GPU and full benchmark parity require separate validation.

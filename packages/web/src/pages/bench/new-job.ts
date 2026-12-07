@@ -53,6 +53,7 @@ export interface MethodDraft {
   name: string;
   agent: Method["agent"];
   policyRef: string;
+  candidate?: Method["candidate"];
   model: string;
   auth: string;
   entrypoint: string;
@@ -70,6 +71,7 @@ export function methodDraft(method: Method): MethodDraft {
     name: method.name,
     agent: method.agent,
     policyRef: method.policyRef ?? "",
+    ...(method.candidate ? { candidate: structuredClone(method.candidate) } : {}),
     model: method.model ?? "",
     auth: method.auth ?? "",
     entrypoint: method.entrypoint ?? "",
@@ -84,6 +86,68 @@ const profileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Keep the complete candidate for daemon validation; the form does not edit its execution contract. */
+function candidateInput(value: unknown): NonNullable<Method["candidate"]> {
+  const fields = ["source", "digest", "command", "env", "passEnv", "mounts"];
+  const absolute = (path: unknown) =>
+    typeof path === "string" &&
+    path.startsWith("/") &&
+    !path.includes("\0") &&
+    !path.split("/").includes("..");
+  if (
+    !isObject(value) ||
+    Object.keys(value).some((key) => !fields.includes(key)) ||
+    !absolute(value.source) ||
+    typeof value.digest !== "string" ||
+    !/^sha256:[a-f0-9]{64}$/.test(value.digest) ||
+    !Array.isArray(value.command) ||
+    !value.command.length ||
+    !value.command[0] ||
+    value.command.some((arg) => typeof arg !== "string" || arg.includes("\0"))
+  )
+    throw new Error("Candidate configuration needs a source directory, digest and command argv.");
+  if (
+    value.env !== undefined &&
+    (!isObject(value.env) ||
+      Object.entries(value.env).some(
+        ([key, item]) =>
+          !envName.test(key) ||
+          key.startsWith("ORBIT_") ||
+          /(?:^|_)(?:API_KEY|ACCESS_KEY(?:_ID)?|KEY|TOKEN|SECRET|PASSWORD)$/i.test(key) ||
+          typeof item !== "string",
+      ))
+  )
+    throw new Error(
+      "Candidate environment must contain non-secret string settings; use passEnv for credentials.",
+    );
+  if (
+    value.passEnv !== undefined &&
+    (!Array.isArray(value.passEnv) ||
+      value.passEnv.some(
+        (name) => typeof name !== "string" || !envName.test(name) || name.startsWith("ORBIT_"),
+      ))
+  )
+    throw new Error("Candidate passEnv must contain variable names.");
+  if (
+    value.mounts !== undefined &&
+    (!Array.isArray(value.mounts) ||
+      value.mounts.some(
+        (mount) =>
+          !isObject(mount) ||
+          Object.keys(mount).some((key) => !["source", "target", "mode"].includes(key)) ||
+          !absolute(mount.source) ||
+          typeof mount.target !== "string" ||
+          !/^\/orbit-candidate-runtime\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(
+            mount.target,
+          ) ||
+          mount.target.split("/").some((part) => part === "." || part === "..") ||
+          (mount.mode !== undefined && mount.mode !== "ro"),
+      ))
+  )
+    throw new Error("Candidate dependencies need read-only runtime mounts.");
+  return structuredClone(value) as NonNullable<Method["candidate"]>;
+}
 
 export function stringMap(text: string, label: string): Record<string, string> {
   let value: unknown;
@@ -150,6 +214,18 @@ export function buildMethods(
     if (capabilities && !capabilityAllows(capabilities.methods, d.agent))
       throw new Error(`${name}: ${d.agent} is not supported by this environment.`);
     const m: Method = { name, agent: d.agent };
+    if (
+      d.candidate &&
+      (d.agent !== "external" ||
+        d.entrypoint.trim() ||
+        d.auth ||
+        d.bundle ||
+        d.passEnv.trim() ||
+        Object.keys(stringMap(d.config, `${name} configuration`)).length)
+    )
+      throw new Error(
+        `${name}: candidate execution is exclusive with policy entrypoints, CLI auth and separate policy settings.`,
+      );
     if (d.agent === "policy") {
       const policyRef = d.policyRef.trim();
       if (!profileName.test(policyRef)) throw new Error(`${name}: select a registered policy.`);
@@ -172,6 +248,12 @@ export function buildMethods(
           throw new Error(`${name}: effort must be a plain word.`);
         m.effort = d.effort.trim();
       }
+    }
+    if (d.candidate) {
+      if (capabilities && capabilities.candidateProtocol !== "orbit.candidate/1")
+        throw new Error(`${name}: this environment does not support orbit.candidate/1.`);
+      m.candidate = candidateInput(d.candidate);
+      return m;
     }
     if (d.agent === "external") {
       if (!d.entrypoint.trim()) throw new Error(`${name}: enter the installed policy entrypoint.`);
@@ -200,6 +282,7 @@ export function importMethods(text: string): MethodDraft[] {
   const keys = [
     "name",
     "agent",
+    "candidate",
     "model",
     "auth",
     "entrypoint",
@@ -242,6 +325,20 @@ export function importMethods(text: string): MethodDraft[] {
       (v.model || v.auth || v.bundle || v.effort)
     )
       throw new Error("Empty and oracle configurations do not take model or auth settings.");
+    if (v.candidate !== undefined) {
+      if (
+        v.agent !== "external" ||
+        v.entrypoint !== undefined ||
+        v.config !== undefined ||
+        v.passEnv !== undefined ||
+        v.auth !== undefined ||
+        v.bundle !== undefined
+      )
+        throw new Error(
+          "Candidate configurations use external execution without separate entrypoint or policy settings.",
+        );
+      candidateInput(v.candidate);
+    }
     return methodDraft(v as Method);
   });
   buildMethods(drafts);

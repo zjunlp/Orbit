@@ -1,4 +1,4 @@
-"""Offline control for task transport and native scoring; no model or network calls."""
+"""Offline candidate control for benchmark evaluation; no model or network calls."""
 import argparse
 import json
 import os
@@ -26,7 +26,8 @@ def main():
                 answer = re.search(r"Answer with the word ([a-z]+)\.", task["goal"])[1]
                 break
         trace.write(json.dumps({"usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0}}) + "\n")
-    (work / "answer.txt").write_text(answer)
+    output = Path(os.environ["ORBIT_OUTPUT"])
+    (output / "answers.json").write_text(json.dumps({task["task_id"]: answer}))
 
 
 if __name__ == "__main__":

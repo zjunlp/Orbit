@@ -93,6 +93,17 @@ export function methodBasis(
     bundleDigest: extra.bundleDigest,
     entrypoint: m.entrypoint ?? null,
     config: m.config && Object.keys(m.config).length ? m.config : null,
+    ...(m.candidate
+      ? {
+          candidateDigest: contentDigest({
+            digest: m.candidate.digest,
+            command: m.candidate.command,
+            env: m.candidate.env ?? {},
+            passEnv: m.candidate.passEnv ?? [],
+            mounts: m.candidate.mounts ?? [],
+          }),
+        }
+      : {}),
     ...(m.agent === "policy" && m.policySnapshot
       ? { policyDigest: contentDigest(m.policySnapshot) }
       : {}),
