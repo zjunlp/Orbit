@@ -139,29 +139,43 @@ RSI 框架负责候选修改和评分。用 `orbit resources` 查看资源，`or
 [GPU 调度](docs/guides/gpu-memory-sharing.md) · [CPU 调度](docs/guides/cpu-scheduling.md) ·
 [多节点](docs/guides/multi-node.md)
 
-### HarnessGrad
+### 接入 RSI 框架
 
-准备好同机的 HarnessGrad 源码、Python 环境和实验配置后，将整个实验交给 Orbit：
+框架保留 RSI 循环、候选修改和原生评分，通过 executor 适配器将**每轮中的每个任务**提交为独立的
+Orbit Run。Orbit 预约资源、启动原生 runner、保存日志与结果，确认清理完成后回传原生结果；
+框架再汇总结果、决定下一轮改进。
+
+任务 SDK 已包含在当前源码中；需使用提供 `orbit sdk-path` 的构建版本
+（见 [安装与适配器指南](docs/guides/rsi-tasks.md)）。在框架的 Python 环境中安装：
 
 ```bash
-orbit harnessgrad --project /srv/HarnessGrad --python /srv/hg-venv/bin/python \
-  --cpus 4 --mem 8 --timeout 120 --pass-env OPENAI_API_KEY --json \
-  -- --config experiments/my-study.json
-orbit wait RUN_ID --json
-orbit harnessgrad-result RUN_ID --json
+python -m pip install "$(orbit sdk-path)"
 ```
 
-替换为自己的路径与配置，凭据从 daemon 环境传入。HarnessGrad 保留原生循环、沙箱和评分；
-Orbit 负责执行、资源与记录。若希望每个任务分别调度，在原生 `evaluate(...)` 中传入
-`trial_executor=OrbitTrialExecutor(...)`。详见 [整实验运行](docs/guides/harnessgrad.md)和
-[逐任务接入](docs/guides/harnessgrad-tasks.md)。
+**两个框架都需要带可选 executor 接口的版本。** 仅安装 Orbit 不会自动修改上游代码；
+RSI 方法保持原样，不配置 executor 时仍走原生执行。
 
-### 其他框架
+| 框架 | 任务边界 | 启用方式 |
+| --- | --- | --- |
+| HarnessGrad | 每个未命中缓存的原生 trial：setup → solve agent → verifier | `--trial-executor orbit_tasks.adapters.harnessgrad:create_executor`，配合 JSON 执行配置 |
+| FlashRSI | 每个 Target rollout 任务；Worker 编辑和评分仍由原框架负责 | 在原生 YAML 中设置 `execution.factory: orbit_tasks.adapters.flashrsi:create_executor` 和 `execution.options` |
 
-通过 CLI 或 [Run 接口](docs/design.md#4-核心契约r1-目标字段以-contracts-为准)接入任务执行：
-用 `orbit run --json` 提交，`orbit wait RUN_ID --json` 等待，再用 `orbit artifact RUN_ID result.json`
-读取写入 `$ORBIT_OUTPUT/result.json` 的结果；评分由调用方保留。
-FlashRSI 专用适配器尚未实现，使用这条通用路径需要在调用方接入。
+以 HarnessGrad 为例，按 [完整配置样例](docs/guides/rsi-tasks.md#harnessgrad) 准备 `hg-orbit.json`，
+指定源码、Python、私有工作目录与每任务资源，然后使用原生命令：
+
+```bash
+harnessgrad run --config experiments/my-study.json \
+  --trial-executor orbit_tasks.adapters.harnessgrad:create_executor \
+  --trial-executor-config /srv/runtime/hg-orbit.json
+```
+
+当前适配器要求 daemon 与框架在**同一台机器**。FlashRSI 支持普通问答与原生 `supplied_context`，
+其他环境在派发前明确拒绝。离线控制已覆盖真实 Run、原生 driver、结果回传、取消及资源清理；
+真实模型／GPU 实验尚未验证，整个 RSI 流程的编排尚未实现。资源限制、上游接口要求与可复现检查见指南。
+
+接入新框架时，围绕其原生任务入口编写适配器，使用统一 `TaskClient` 和版本化 JSON 输入／结果协议；
+提交、恢复、等待、取消和产物读取继续走现有 Run API，无需新增框架专用 Orbit 命令。
+旧的 `harnessgrad`、`harnessgrad-result` 和 `harnessgrad-task` 命令已移除。
 
 <a id="documentation"></a>
 

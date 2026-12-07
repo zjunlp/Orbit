@@ -16,8 +16,8 @@ Orbit 面向单人使用自己的机器。人、Agent 或外部框架决定做�
 3. **可追溯结果**：配置和任务身份、执行记录、原生 verifier、评分有效性、报告修订、ATIF、比较与本地 Web 复盘。
 
 外部 RSI 框架通过 CLI／HTTP 与任务级适配接入。候选编辑、搜索／进化循环、课程顺序、晋级／淘汰策略和
-研究结论属于外层；Orbit 保留配置来源与血缘记录，不建立独立的候选或进化状态机。已有 HarnessGrad 整实验包装和 per-task executor；通用 RSI SDK 和
-FlashRSI 专用接入尚未实现。调度可以执行外层给定的优先级、预算或取消，不自行依据成绩决定候选去留。
+研究结论属于外层；Orbit 保留配置来源与血缘记录，不建立独立的候选或进化状态机。通用 Python Task SDK 通过可选 executor 接口接入 HarnessGrad 与 FlashRSI；
+当前适配器只支持同机任务执行，具体能力边界见 §9 的通用 RSI 任务接入。调度可以执行外层给定的优先级、预算或取消，不自行依据成绩决定候选去留。
 
 两种接入共用执行底座：Orbit Bench 通过 adapter 管理任务、solve／verify 与报告；外部原生框架委托单任务执行时，
 保留其原生评分和结果语义。一次任务的评分权由所选接入明确确定。普通 `orbit run` 和参数 Sweep 同样保留。
@@ -27,9 +27,10 @@ FlashRSI 专用接入尚未实现。调度可以执行外层给定的优先级�
 不扩张为独立机器人／实验室控制平台。原生 process 执行本身不提供 Docker 隔离，需沿用原生 runner 的沙箱边界。
 
 本轮只退役 **Warm、Scenario、Curricula、Gate、Evolver、Transfer Matrix（迁移矩阵）** 六项及其专属工作流和入口。
-其他现有功能保留，包括资源调度加固、HarnessGrad 整实验包装与任务级执行器、配置历史／血缘和 Configurations 页、
+其他现有功能保留，包括资源调度加固、外部框架任务执行、配置历史／血缘和 Configurations 页、
 evolve/gate/final 任务集划分、聊天机器人、平台通知、分类目录及演示稿。按功能拆分，不按提交日期整批删除；
 共享模块只移除六项的专属逻辑。配置历史与预期配置校验已恢复，继续共用原有状态与接口。
+后续通用任务接入单独退役 HarnessGrad 三个专用命令，以 SDK/适配器替代；不恢复上述六项工作流。
 
 删除范围与保留项见 [功能盘点与清理清单](refactor-scope.md)，升级行为见 [退役指南](guides/workflow-retirement.md)。
 历史 Run／Job、登记快照和遗留证据表不随功能删除而清空。
@@ -108,6 +109,7 @@ packages/orbit/src/
   mcp/         MCP tools; talks to daemon through client only
   bin.ts       composition root of the `orbit` executable (wires cli + daemon); nothing imports it
   dsh.ts       optional host plugin entry; delegates skill loading to dsh's filesystem provider
+packages/orbit/assets/python/  installable task SDK and optional framework adapters; uses the CLI/HTTP API
 packages/python/  thin Python distribution launcher; packages the existing JS payload, no daemon state
 packages/web/  React SPA (Vite, uPlot); imports `@zjunlp/orbit/contracts` types only; built into
                packages/orbit/dist/web and served by the daemon
@@ -961,44 +963,31 @@ shim 同样标记原生创建的 network/volume，保留 `--internal` 等参数�
 再删除带该 Run parent 标签的快照镜像。查询或删除失败保留租约；进程组与这些资源都确认消失才释放。
 daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process Run 日志通过 API 读取时按 §5 脱敏，结束后在磁盘上统一脱敏。
 
-**HarnessGrad 单任务接入**（`cli/harnessgrad-task.ts`、`assets/harnessgrad/orbit_harnessgrad*.py`）：
-`OrbitTrialExecutor` 接在原生 `evaluate(..., trial_executor=...)`，每次实际 task/trial 调用对应一个本机
-process Run，内部调用原生 `run_one`，保留 setup、solve sandbox、verification。HarnessGrad 仍拥有方法、
-轮次、候选选择、缓存与汇总；缓存命中不创建 Run。`orbit harnessgrad-task` 接收
-`contracts/harnessgrad.ts` 的 `orbit.harnessgrad-task/1` JSON，经原生接口和源码身份预检编译为已有 RunSpec；
-Python SDK 通过 CLI/client 访问现有 HTTP API，不添加状态库、调度器或服务端执行路径。
-平台源码使用 Orbit 快照并检查运行期间无变动；candidate 使用调用者的同机绝对路径以保留原生 `.state`，
-提交时记录上游 candidate digest，运行前后重新核对；调用者应等该版本任务完成再修改，外部资源路径仍由调用者维护。
-每个 Run 独立预约资源，files subject 使用整份任务 CPU/内存 scope；Docker 继续遵守原生限额，
-可信 driver/verifier 没有整体父 cgroup。取消和 Docker 清理复用 process backend。
-直接提交的 Docker 任务未带 observation 时，在该 Run 中复用原生资源探测，用 Orbit ID 隔离探测资源；
-观测失败仍由原生 admission 拒绝，不伪造凭据。
-`harnessgrad/task-result.json` 原子保存 `orbit.harnessgrad-task-result/1`，包括原始 native result、
-实际 actor dispatch 观察、Run/task/request digest、资源 envelope 和执行退出码；SDK 等待 cleanup=done
-并核对身份后返回 native result，基础设施失败转成 native invalid，不补零分。
-提交 UUID 复用已有幂等 Run API；读操作、取消、日志和 artifacts 也使用已有接口。
-实时 task budget/visual/diagnostic 对象无法按 JSON 传输，显式拒绝，不弱化其约束。
-`--sdk-path` 返回随包 Python 模块目录；`--check` 只预检，`--plan` 在本地原生预检后输出 RunSpec。
-接线和支持范围见 [task guide](guides/harnessgrad-tasks.md)。
+**通用 RSI 任务接入**（`assets/python/orbit_tasks`、`contracts/tasks.ts`）：
+RSI 框架拥有算法、候选、测量次数、缓存、评分和汇总；SDK/适配器只把任务转换成普通 Run，
+通过 CLI/client 调用已有 HTTP API。`orbit submit` 支持 `--request-id UUID`；
+`orbit sdk-path` 返回可用 pip 安装的 Python 包。没有按框架增加 daemon 分支、Job、ledger 或执行状态机。
+`orbit.task/1`/`orbit.task-result/1` 是 SDK 输入/产物协议，payload/result 为原生 JSON；daemon 不解释评分，
+Web/client 继续消费原 Run 合约。实验、评测、任务、采样 attempt 与可选 candidate/round 用 scalar context 关联。
+每个调用方私有 ticket 保存 UUID、精确 RunSpec、输入哈希和固定 SDK 源码；它是可重放输入，不是 Run 状态库。
+输入留在源码外的调用方目录；进程使用私有文件，Docker 只读挂载。上下游不通过 pickle 传递活对象。
+网络重试查询/复用同一 UUID 和 ticket；独立采样生成新 UUID。SDK 校验 Run/receipt 身份，等 cleanup=done
+才返回结果；取消也等待确认。未知提交不被当作清理成功，异常不会补成 0 分。
 
-**HarnessGrad 整次实验入口**（`cli/harnessgrad.ts`、随包分发的 `assets/harnessgrad/runner.py`）：
-`orbit harnessgrad [Orbit options] -- [native run options]` 将整次实验作为单个本机 process Run；
-CLI 在提交前检查源码入口、Python 3.12+、原生 config/preset/scenario 与参数；解释器按显式路径、
-活动 venv、python3.12、python3 选择，固定目录别名解析后的路径并保留 venv 入口。
-这些本地检查不写状态，不替代 daemon admission 或 Run 内的原生资源检查。
-`--plan` 仅生成 RunSpec，不做本地探测，外部编排器应显式指定解释器。源码使用 Orbit 快照；上游 parser 展开 config/preset，
-原生 driver 保留方法、候选版本、沙箱、独立判分与完成语义。输出根固定到 `ORBIT_OUTPUT/harnessgrad/{runs,work}`，
-强制 `--fail-on-incomplete`，在启动/退出时原子写入执行凭据，关联 Orbit/native ID、曲线路径与退出码；
-未指定原生 ID 时使用 Orbit ID，显式 ID 必须为单个目录名。`orbit harnessgrad-result <id> --json`
-只组合现有 Run/files/artifacts API，保留原始凭据与曲线点（`orbit.harnessgrad-result/1`）；
-缺失曲线明确标记 available=false，运行中的 JSONL 尾行未完成时标记 partial=true，完整坏行报错。
-每个结果文件最多读取 16 MiB，超限指向流式 artifact 命令；兼容旧凭据但拒绝歧义曲线。
-曲线和有效性不重新解释为 Orbit bench 结果；结果读取成功不代表实验成功。
-内部 jobs 默认 1，files subject 的 CPU/内存按主 Run 资源除以 jobs，通过原生 systemd scope 强制执行；
-不可施加限制就拒绝启动。可信 driver/verifier 无整体父 cgroup；Docker task 使用上游限额，调用者必须为并发和
-额外开销预留资源。保留 Bubblewrap，拒绝关闭 sandbox；Python/runtime 位于快照外，env/passEnv 显式提供配置。
-便利入口仅支持新实验；`--resume` 因上游绝对 workspace 路径而拒绝，不承诺跨 Run 可移植恢复或远程路径搬运。
-实际接线验证与 mock/scripted 控制的范围见 [guide](guides/harnessgrad.md)。
+HarnessGrad 的可选 factory 接在原生 evaluate/trial_executor：一个未缓存 trial 一个 process Run，
+内部仍是 run_one 的 setup → native sandbox solve → verifier。容器观察若原生 admission 需要，先在独立预约
+资源的观察 Run 中调用原探测，保留缓存前守卫。候选原路径保留 .state，运行前后检查 digest；
+HARNESSGRAD_WORK_ROOT 限定 candidate，避免祖先目录覆盖 scratch。files actor 使用租约 CPU/内存，
+Docker 遵守原生限制；可信 driver/verifier 没有整体父 cgroup。live budget/visual/diagnostic 对象显式拒绝。
+
+FlashRSI 的可选 factory 绑定 Agent.rollout 中的 task executor，保持 Snapshot/config 固定、Task 顺序和原生结果。
+普通 question task（env=None）在独立 Docker Run 内调用 native Agent.run；supplied_context 使用 process
+Run 调用原生环境执行器，保留原生 Target 容器、依赖引导和仅允许模型端点的代理网络，子资源统一标记和清理。
+Worker ask/edit、RSI 方法和 grade 不变。Harbor/AppWorld/browser 等其他环境在批次提交前显式拒绝。
+基础设施异常在 grade 前抛出，native error Trajectory 保持原计分语义。
+当前两种适配均为同机；详情、配置、能力边界及原生入口离线控制见 [RSI task guide](guides/rsi-tasks.md)。
+旧 harnessgrad-task / harnessgrad / harnessgrad-result 命令和专用协议已移除，历史 Runs/产物仍可读。
+全过程 RSI 调度仍是后续工作。
 
 **教学模板**：`orbit bench init <name> <directory> [--template adapter|manifest]` 经 client 调用
 `POST /bench/init`（`BenchInitRequest` / `BenchInitResult`）。daemon 是文件写者，在父目录已存在的全新绝对路径

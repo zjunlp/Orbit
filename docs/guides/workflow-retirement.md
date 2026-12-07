@@ -1,7 +1,8 @@
 # 从内置 RSI 工作流升级
 
 Orbit 退役 Warm、Scenario、Curricula、Gate、Evolver 和 Transfer Matrix。其他现有能力保留，
-包括配置历史、配置提交校验、任务集划分、资源调度、HarnessGrad 两种接入和通知。
+包括配置历史、配置提交校验、任务集划分、资源调度、外部任务执行和通知。
+后续通用任务 SDK 已替代 HarnessGrad 专用命令，迁移配置见 [RSI 接入指南](rsi-tasks.md)。
 
 ## 升级行为
 

@@ -140,30 +140,47 @@ GPU sharing is reservation accounting, not hard isolation.
 [GPU scheduling](docs/guides/gpu-memory-sharing.md) · [CPU scheduling](docs/guides/cpu-scheduling.md) ·
 [Multiple nodes](docs/guides/multi-node.md)
 
-### HarnessGrad
+### Connect an RSI framework
 
-Prepare a HarnessGrad checkout, Python environment and experiment config on the daemon's host,
-then submit the whole experiment:
+The framework keeps its RSI loop, candidate edits and native scoring. Its executor adapter submits
+**each task within a round** as an independent Orbit Run. Orbit reserves resources, starts the native
+runner, records logs/results and confirms cleanup before returning the native result to the framework.
+The framework then aggregates results and decides the next iteration.
+
+The task SDK is available in this source tree; use a build that provides `orbit sdk-path`
+([installation and adapter guide](docs/guides/rsi-tasks.md)). Install it into the framework's Python environment:
 
 ```bash
-orbit harnessgrad --project /srv/HarnessGrad --python /srv/hg-venv/bin/python \
-  --cpus 4 --mem 8 --timeout 120 --pass-env OPENAI_API_KEY --json \
-  -- --config experiments/my-study.json
-orbit wait RUN_ID --json
-orbit harnessgrad-result RUN_ID --json
+python -m pip install "$(orbit sdk-path)"
 ```
 
-Replace the paths and config with your own; credentials come from the daemon's environment.
-HarnessGrad retains its native loop, sandboxing and scoring; Orbit handles execution, resources and records.
-To schedule each task separately, pass `trial_executor=OrbitTrialExecutor(...)` to the native `evaluate(...)`.
-See [whole experiments](docs/guides/harnessgrad.md) and the [per-task integration](docs/guides/harnessgrad-tasks.md).
+**Both integrations require the optional executor hook in the framework checkout.** Installing Orbit
+alone does not patch upstream. RSI methods stay unchanged; omit the executor configuration to run natively.
 
-### Other frameworks
+| Framework | Task boundary | Enable Orbit |
+| --- | --- | --- |
+| HarnessGrad | Each uncached native trial: setup → solve agent → verifier | `--trial-executor orbit_tasks.adapters.harnessgrad:create_executor` plus a JSON executor config |
+| FlashRSI | Each Target rollout task; Worker edits and grading remain native | Set `execution.factory: orbit_tasks.adapters.flashrsi:create_executor` and `execution.options` in native YAML |
 
-Connect task execution through the CLI or [Run API](docs/design.md#4-核心契约r1-目标字段以-contracts-为准):
-submit with `orbit run --json`, wait with `orbit wait RUN_ID --json`, and read
-`$ORBIT_OUTPUT/result.json` with `orbit artifact RUN_ID result.json`. The caller keeps its scoring.
-A FlashRSI-specific adapter is not implemented yet; this path requires integration in the calling framework.
+For HarnessGrad, prepare `hg-orbit.json` with the checkout, Python, private work directory and
+per-task resources using the [complete example](docs/guides/rsi-tasks.md#harnessgrad), then run:
+
+```bash
+harnessgrad run --config experiments/my-study.json \
+  --trial-executor orbit_tasks.adapters.harnessgrad:create_executor \
+  --trial-executor-config /srv/runtime/hg-orbit.json
+```
+
+Current adapters require a daemon on the **same host**. FlashRSI supports ordinary question tasks
+and native `supplied_context`; other environments are rejected before dispatch. Offline controls
+exercise real Runs, native drivers, result return, cancellation and resource cleanup. Live-model/GPU
+experiments are unverified; whole-RSI orchestration is not implemented. See the guide for resource
+limits, upstream hook requirements and reproducible controls.
+
+For another framework, implement an adapter around its native task entrypoint using the shared
+`TaskClient` and versioned JSON request/result contract. The existing Run API handles submission,
+recovery, waiting, cancellation and artifacts. No new framework-specific Orbit command is needed.
+The former `harnessgrad`, `harnessgrad-result` and `harnessgrad-task` commands are removed.
 
 <a id="documentation"></a>
 

@@ -64,13 +64,24 @@ def exercise(cli, python, directory, env, manifest):
         assert orbit("nonexistent-smoke-command", check=False).returncode == 1
         module = run([python, "-m", "orbit_cli", "--version"], cwd=directory, env=runtime_env)
         assert module.stdout.strip() == manifest["version"]
-        project = directory / "project with spaces"
-        project.mkdir()
         literal = "literal ; $() ' \" argument"
-        plan = json.loads(orbit("harnessgrad", "--project", str(project), "--plan", "--", "--run-id", literal).stdout)
-        assert plan["command"][-2:] == ["--run-id", literal]
-        sdk = Path(orbit("harnessgrad-task", "--sdk-path").stdout.strip())
-        assert (sdk / "orbit_harnessgrad.py").is_file()
+        project = directory / literal
+        project.mkdir()
+        orbit("data", "add", "argv-control", str(project))
+        datasets = json.loads(orbit("data", "ls", "--json").stdout)
+        assert any(item["name"] == "argv-control" and item["path"] == str(project) for item in datasets)
+        orbit("data", "rm", "argv-control")
+        for command in ["harnessgrad", "harnessgrad-result", "harnessgrad-task"]:
+            removed = orbit(command, check=False)
+            assert removed.returncode == 1 and "unknown command" in removed.stderr
+        assert "--request-id" in orbit("submit", "--help").stdout
+        sdk = Path(orbit("sdk-path").stdout.strip())
+        for name in ["pyproject.toml", "orbit_tasks/client.py", "orbit_tasks/worker.py",
+                     "orbit_tasks/adapters/harnessgrad.py", "orbit_tasks/adapters/flashrsi.py"]:
+            assert (sdk / name).is_file(), name
+        run([python, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+             "from orbit_tasks import TaskClient; from orbit_tasks.adapters import harnessgrad, flashrsi",
+             sdk], cwd=directory, env=runtime_env)
         payload = sdk.parents[2]
         assert (payload / "LICENSE").is_file()
         notices = (payload / "dist/web/THIRD_PARTY_LICENSES.md").read_text()

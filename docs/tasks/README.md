@@ -7,6 +7,14 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261207](20261207-rsi-main-integration.md) Integrate task adapters with current main and Python distribution; update bilingual RSI onboarding
+
+- [20261206](20261206-rsi-task-adapters.md) Generic task SDK, optional native framework hooks, and retirement of harnessgrad-task
+
+- [20261206](20261206-remove-harnessgrad-wrapper.md) Remove whole-experiment HarnessGrad commands while retaining per-task execution and shared Run infrastructure
+
+- [20261203](20261203-harnessgrad-demo.md) Reproducible native-method/task demo, actor-success checks and bounded task work roots
+
 - [20261207](20261207-pypi-publish.md) Publish verified Python distributions from GitHub Releases with PyPI Trusted Publishing
 
 - [20261207](20261207-readme-quickstart.md) Shorten bilingual READMEs around installation, tasks, external frameworks and benchmark onboarding

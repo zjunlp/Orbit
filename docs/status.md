@@ -3,7 +3,7 @@
 Updated 2026-12-07. Architecture: [design](design.md). Inventory: [scope cleanup](refactor-scope.md). Docs: [map](README.md).
 
 **Positioning.** Unified execution, resource scheduling and traceable results for agent experiments and evaluations, with support for external RSI frameworks.
-**Cleanup.** Only Warm, Scenario, Curricula, Gate, Evolver and Transfer Matrix are retired; all other existing features stay. `refactor/simplify-rsi-eval-core` implements these removals and restores the configuration chain. Full diff review and verification are complete.
+**Cleanup.** Warm, Scenario, Curricula, Gate, Evolver and Transfer Matrix are retired; configuration history remains. The later RSI task SDK replaces the HarnessGrad-specific commands without changing retained Runs.
 
 ## Retained capabilities
 
@@ -14,21 +14,21 @@ Updated 2026-12-07. Architecture: [design](design.md). Inventory: [scope cleanup
 - **Agents.** Twelve built-in definitions plus custom definitions and auth. Recorded real runs cover Codex, Claude Code and dsh; the other nine definitions remain unverified. Codex/Claude Code have native ATIF conversion.
 - **Adapters.** Code, research, tools, GUI and embodied integrations; catalog, preparation and native Policy support remain adapter-level capabilities. Coverage is described in [catalog](catalog.md) and [embodied validation](guides/embodied-compatibility.md).
 - **Evidence.** Logs, metrics, artifacts, notes/folders, ATIF adoption/conversion/export, token accounting, full-history search and local Web review of Runs, evaluations and resources.
-- **External tasks.** Both the [HarnessGrad whole-experiment wrapper](guides/harnessgrad.md) and [per-task executor](guides/harnessgrad-tasks.md) are retained. Per-task execution preserves native scoring while Orbit owns each uncached task's Run and lease. Offline actors with real Runs exercised the bridge; live-model/GPU experiments remain unverified.
+- **External tasks.** [Generic Python Task SDK and adapters](guides/rsi-tasks.md) submit recoverable Runs and return native results after confirmed cleanup. HarnessGrad delegates uncached trials; FlashRSI delegates Target tasks (ordinary questions and supplied_context). Both require optional upstream executor hooks; RSI algorithms and scoring stay native. Current adapters require a same-host daemon.
 - **Other retained features.** Feishu bots, platform notifications, browser notifications, task splitting, configuration views, catalog/onboarding and presentation assets stay in scope.
 - **Workers.** Node placement, code bundles, named datasets, mirrored records and proxied artifacts. Multi-node validation has used two daemons on one host, not two machines.
 - **Distribution.** CLI/daemon/Web published on npm as `@zjunlp/orbit` and PyPI as `zjunlp-orbit`, with two skills and four host installers. pip/uv supply the same runtime ([guide](../packages/python/README.md)); independent GitHub Release workflows verify and publish through npm/PyPI OIDC, with live publication and registry installation verified ([release guide](guides/releasing.md)).
 
 ## Validation and remaining gaps
 
-- **Validation.** Full `pnpm verify` passed (1,707 tests; 46 default skips). Four real Docker checks, seven Chromium checks, npm package smoke and Python wheel/sdist installation smoke passed. Browser fixture checks and unrun GPU/model/multi-host scope are identified in the [task record](tasks/20261206-six-workflow-retirement.md).
+- **Validation.** Integrated main passed full `pnpm verify` (1,694 tests; 46 conditional skips), embodied SDK checks (210 passed; one skip), installed npm and pip/uv smoke, native HarnessGrad/FlashRSI offline parity including supplied_context, and eight real lifecycle controls. All control resources were cleared; see the [integration record](tasks/20261207-rsi-main-integration.md). Earlier workflow-retirement checks remain in their [record](tasks/20261206-six-workflow-retirement.md).
 - **Retirement compatibility.** New Warm requests and retired Scenario execution are rejected; legacy metadata, registrations, snapshots and evidence tables remain readable. A new migration triggers the existing consistent backup; active retired work follows existing cancellation/cleanup. See the [upgrade guide](guides/workflow-retirement.md).
 - **Configuration restoration.** History/lineage, Configurations, source notes and expected-revision guards are restored across contracts, API, CLI, Web and tests. Shared task splitting, resources, HarnessGrad and notifications remain.
-- **Not implemented.** Universal external RSI SDK and FlashRSI-specific integration. These are not advertised as current support. Environment pools, slots and preemption require concrete demand before implementation.
+- **RSI limits.** Whole-RSI orchestration, remote task staging, HarnessGrad live-budget/visual/diagnostic objects and other FlashRSI environments are not supported. Offline native-driver and lifecycle controls passed on the integrated code; live-model/GPU compatibility remains unverified. See the [integration record](tasks/20261207-rsi-main-integration.md) for validation against current main.
 - **Real validation.** Two-machine placement; several GUI/KVM/GPU integrations; full-suite parity for every adapter. See individual guides for checked scope; sampled calibration is not full-suite equivalence.
 - **Known issues.** Docker userns-remap/rootless output-permission adaptation is missing; independent users' daemons can lease the same free GPU.
 
 ## Next
 
-1. Release the reviewed cleanup through the existing package workflow when requested.
+1. Release the integrated task SDK through the existing package workflow when requested.
 2. Validate retained execution paths, then improve external task integration and resource scheduling from actual use.

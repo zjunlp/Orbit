@@ -1,0 +1,30 @@
+"""Offline control for task transport and native scoring; no model or network calls."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+
+MAX_STEPS = int(os.environ.get("HG_AGENT_MAX_STEPS", "32"))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--task", required=True)
+    parser.add_argument("--workdir", required=True)
+    args = parser.parse_args()
+    task = json.loads(Path(args.task).read_text())
+    work = Path(args.workdir)
+    answer = ""
+    with (work / "trace.jsonl").open("w") as trace:
+        for step in range(MAX_STEPS):
+            trace.write(json.dumps({"step": step, "event": "offline control step"}) + "\n")
+            if step == 39:
+                answer = re.search(r"Answer with the word ([a-z]+)\.", task["goal"])[1]
+                break
+        trace.write(json.dumps({"usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0}}) + "\n")
+    (work / "answer.txt").write_text(answer)
+
+
+if __name__ == "__main__":
+    main()
