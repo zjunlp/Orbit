@@ -182,7 +182,7 @@ const definitions: Record<string, RecipeDefinition> = {
   swebench: preparedImport(
     "swebench",
     "https://github.com/SWE-bench/SWE-bench",
-    "Prepare the pinned 3.0.15 harness, hash-bound Lite data, harness dependencies and immutable official instance image map.",
+    "Prepare the pinned 3.0.15 harness, hash-bound Lite or revision-pinned Verified test data, harness dependencies and immutable official instance image map.",
   ),
   appworld: preparedImport(
     "appworld",

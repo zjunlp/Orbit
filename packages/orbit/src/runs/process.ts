@@ -6,8 +6,9 @@ import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import type { ShimConfig } from "./shim.ts";
 
-/** Records the command's exit status in `$ORBIT_EXIT_FILE`, so it survives a daemon restart. */
-const WRAPPER = '"$@"; c=$?; echo "$c" > "$ORBIT_EXIT_FILE"; exit "$c"';
+/** Wait for the foreground command's signal handlers before recording its durable exit status. */
+// A caught signal keeps the shell waiting; ignoring it would also silence signals in the command.
+const WRAPPER = 'trap : TERM INT HUP; "$@"; c=$?; echo "$c" > "$ORBIT_EXIT_FILE"; exit "$c"';
 
 const PASS_THROUGH = [
   "LANG",

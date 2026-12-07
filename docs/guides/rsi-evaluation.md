@@ -44,9 +44,56 @@ First register and calibrate the benchmark through [Orbit Bench](bench-adapter.m
 and registration digest. RSI frameworks use public task metadata to make their own split/selection.
 A missing public prompt is not replaced with a task title in the FlashRSI text plugin.
 
-The existing SWE-bench adapter now accepts workspace candidates. Its installed-data and prepared
-image requirements still apply; it supports **Lite-test**, not Verified. This refactor does not
-constitute a real SWE-bench model run or expand that adapter's dataset coverage.
+The [SWE-bench adapter](../../examples/bench-adapters/swebench/README.md) accepts workspace
+candidates for **Lite-test** and **Verified-test**. Verified requires the complete pinned official
+500-row dataset and immutable prepared instance images; select a small subset in the framework
+split or job, without truncating the dataset. Run empty/reference calibration and the documented
+native evaluator comparison before a live study. A small development subset is not a 500-task
+leaderboard result, and evaluation validity remains separate from the resolved score.
+
+SWE-bench appends a marked execution policy to its public task prompt, preserving the original
+problem statement verbatim. The same policy appears in `task.json.execution_policy` and candidate
+instructions, so RSI methods and solve agents receive consistent rules. These restrict solving to
+the original problem statement and local repository, prohibit online issue/PR/commit/patch/reference
+answer retrieval, and require finite timeouts for commands that may block. Network use is reserved for model APIs, necessary dependencies
+and original tests. The statement and RSI method remain unchanged. This policy relies on instructions
+and operator review of candidate trajectories; it is not enforced by a network access-control list.
+Exclude violating attempts from fair comparisons, retain their evidence, and use a new attempt
+identity for any rerun with the same declared conditions. Official grading success does not certify
+that the candidate followed the retrieval policy.
+
+Saved solves from an older adapter may lack the dataset or execution-policy identity. Keep that
+adapter version for reproducing their grading, or start a new attempt with the current adapter; do
+not backfill policy fields and treat old solves as if they ran under the new conditions.
+
+For older `psf/requests` images whose bundled CA certificates no longer verify the original tests'
+live HTTPS endpoints, the SWE-bench registration can explicitly set `caBundle` and `caBundleSha256`:
+
+```sh
+# Additional arguments to the adapter's documented orbit bench add command:
+-c caBundle=/srv/benchmarks/certs/requests-ca-bundle.pem \
+-c caBundleSha256=EXACT_LOWERCASE_SHA256
+```
+
+Prepare a public PEM bundle outside the checkout and obtain its SHA-256 with `sha256sum`. Both fields
+are required together; the file must be absolute, regular, at most 1 MiB, and contain valid ASCII PEM
+certificates without private keys. This option is off by default and affects only `psf/requests`.
+Orbit freezes its bytes for solve and verify, mounts them read-only at `/testbed/requests/cacert.pem`,
+and records the hash in task/result provenance. A changed bundle cannot rescore an earlier solve.
+Tasks whose official reference or test patch changes that certificate file are rejected with this
+option. The candidate preparation excludes the infrastructure certificate replacement from its Git
+diff using index metadata; repository source, tests, TLS verification and scoring are unchanged.
+
+Keep the bundle's public source/version and hash with experiment provenance. Retain calibration
+evidence from the original environment, then recalibrate the fixed task selection with the overlay.
+Give the native parity helper the identical file and hash through `--ca-bundle` and
+`--ca-bundle-sha256`. These results use an explicit certificate repair; they do not describe the
+untouched image. Native parity audit logs, especially oracle logs containing reference diffs, are
+for operator review and must not be passed to the RSI method.
+
+For workspace candidates, use the image's official environment for repository checks:
+`source /opt/miniconda3/bin/activate; conda activate testbed`. Its Python may differ from the
+separately prepared candidate runtime. Orbit supplies this instruction consistently across rounds.
 
 ## HarnessGrad
 

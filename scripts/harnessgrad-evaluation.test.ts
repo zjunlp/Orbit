@@ -12,5 +12,5 @@ it("checks the HarnessGrad provider with explicit doubles and a local solve shim
     },
   );
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stderr).toContain("Ran 15 tests");
+  expect(result.stderr).toContain("Ran 16 tests");
 });

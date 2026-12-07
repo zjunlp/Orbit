@@ -448,3 +448,5 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 - [Native tool-service startup](20261117-tool-service-sockets.md)
 
 - [Unified RSI benchmark evaluation](20261207-rsi-benchmark-evaluation.md) — replace native task delegation with benchmark-owned evaluation.
+
+- [SWE-bench Verified and live HarnessGrad evaluation](20261207-swebench-verified-rsi.md) — official dataset identity, evaluator parity and framework integration.

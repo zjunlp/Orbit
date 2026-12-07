@@ -957,8 +957,11 @@ cwd 默认为代码快照（有快照时），否则 `project`，再否则 Run �
 `runs/shim.ts`）：给 runner 启动的容器加 `orbit.parent=<run>` 标签，把 `--gpus` 换成租约中的 GPU（没有租到 GPU 则拒绝），
 有 auth 时注入 Agent CLI 与凭据挂载；Agent home 参数位于 runner 参数之后、镜像之前，使原生 runner 的 home 设置不会覆盖 Orbit 的认证与会话目录；其他 profile 环境默认值仍可被 runner 覆盖。`hostNetwork` 时 build 用宿主网络，其余参数原样传给真实 docker。
 shim 同样标记原生创建的 network/volume，保留 `--internal` 等参数；`docker commit` 的镜像继承容器的 parent 标签。
-取消 / 超时向进程组发 SIGTERM（宽限后 SIGKILL）并停止子容器；复用服务清理顺序删除带标签的容器、网络、卷，
-再删除带该 Run parent 标签的快照镜像。查询或删除失败保留租约；进程组与这些资源都确认消失才释放。
+取消 / 超时向进程组发 SIGTERM，保留既有 10 秒宽限，超时后对仍存活的进程组发 SIGKILL。
+启动 shell 捕获 TERM / INT / HUP，继续等待前台命令的信号处理和退出，再保存实际退出码；
+避免 shell 先退出导致清理提前杀掉正在取消子任务的控制器。自然退出后遗留的组内进程仍由清理阶段终止。
+停止子容器后，复用服务清理顺序删除带标签的容器、网络、卷，再删除带该 Run parent 标签的快照镜像。
+查询或删除失败保留租约；进程组与这些资源都确认消失才释放，不增加状态机或无限等待。
 daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process Run 日志通过 API 读取时按 §5 脱敏，结束后在磁盘上统一脱敏。
 
 **统一 RSI benchmark 评测**（`assets/python/orbit_evals`、`contracts/candidate.ts`）：
@@ -2230,9 +2233,24 @@ Reference/empty checks can execute native traces offline, which does not validat
 or prompt-injection defenses. See the [task record](tasks/20261116-remaining-benchmarks.md).
 
 SWE-bench uses the canonical family identity `swebench` in the adapter, catalog and resource preparation.
-SWE-bench Lite uses immutable official instance images, original eval scripts and native
-F2P/P2P resolved reports in fresh verifier containers. The Python harness environment is kept
-out of the repository test process. Tasks lacking installed images remain listed unsupported.
+SWE-bench Lite and Verified use immutable official instance images, original eval scripts and native
+F2P/P2P resolved reports in fresh verifier containers, with the official root user. Verified binds the
+original 500-row dataset revision and canonical content digest; task selection happens in the job.
+The Python harness environment stays out of the repository test process. Regular candidate inputs
+omit private test scripts and reference patches; only explicit oracle controls receive reference
+patches. Public diagnostics and Run provenance are returned to the framework. Tasks lacking installed images remain listed unsupported.
+An optional, default-off `caBundle` plus `caBundleSha256` repairs the legacy `psf/requests`
+certificate trust store. Validated public PEM bytes are copied into each phase's staging and mounted
+read-only at `/testbed/requests/cacert.pem`; the hash is part of the collected task source and result
+provenance. Solve and verify check the mounted identity; rescore rejects a changed bundle. Candidate
+preparation marks only that file `assume-unchanged` in the Git index so infrastructure bytes do not
+enter its patch. Tasks whose reference or test patch modifies the certificate file are unsupported
+with the overlay. TLS verification, official tests and scoring remain unchanged. This explicit
+environment repair requires calibration and the same bundle in native comparisons; it does not
+establish equivalence to the untouched image environment.
+The optional native parity helper runs upstream `run_instance` under an Orbit process lease,
+restricts it to selected image digests and labelled containers, and confirms cleanup. Its audit logs
+are operator-only: oracle logs can contain the reference diff and must not become RSI feedback.
 AppWorld public train/dev uses a private native code-execution service with original safety
 guards; independent replay runs the original task-success evaluator, not a subject-reported score
 or the grouped scenario metric. Both adapters preserve native reference/empty controls.

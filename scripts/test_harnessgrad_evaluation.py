@@ -71,6 +71,26 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(execution['digest'], harnessgrad.source_digest(execution['source']))
         self.assertEqual(self.provider.client.body['expectedBenchmarkDigest'], 'sha256:' + 'a' * 64)
 
+    def test_public_review_and_execution_identity_reach_native_verdict_fields(self):
+        original = self.provider.client.evaluate
+        def with_review(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result['trials'] = [{'id': '0', 'solveRunId': 'solve', 'verifyRunId': 'verify',
+                'outcome': {'review': {'items': [{'criterion': 'native checks', 'score': 0,
+                    'reasoning': 'FAILED public-test-name'}], 'details': {'resolved': False},
+                    'files': [{'path': 'private-evaluator-file'}], 'unknown_private': 'do not project'},
+                    'score': 0, 'maxScore': 1}}]
+            return result
+        self.provider.client.evaluate = with_review
+        result = self.provider.evaluate(self.candidate, ['one'], 1, self.context)
+        verdict = result['measurement']['verdicts']['one']
+        self.assertIn('FAILED public-test-name', verdict['detail'])
+        self.assertEqual(verdict['evidence']['verify_run_id'], 'verify')
+        self.assertEqual(verdict['evidence']['review']['details'], {'resolved': False})
+        self.assertEqual(verdict['evidence']['value'], 25)
+        self.assertNotIn('private-evaluator-file', json.dumps(verdict))
+        self.assertNotIn('do not project', json.dumps(verdict))
+
     def test_candidate_protocol_is_required(self):
         original = self.provider.client.catalog('fixture')
         original['capabilities'] = {}

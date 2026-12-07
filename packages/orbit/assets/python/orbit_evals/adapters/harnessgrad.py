@@ -106,6 +106,7 @@ class HarnessGradProvider:
         method = methods[0]
         scores, traces, verdicts = defaultdict(list), defaultdict(list), defaultdict(list)
         artifact_map = {entry['run_id']: entry['files'] for entry in result['artifacts']}
+        trials_by_id = {trial['id']: trial for trial in result.get('trials', [])}
         for entry in method['entries']:
             if entry['task'] not in task_ids or entry['evaluation'] != 'valid' or entry['value'] is None:
                 raise EvaluationError('Orbit report contains unexpected or unmeasured task evidence')
@@ -118,7 +119,21 @@ class HarnessGradProvider:
                     trace = self.client.read_artifact(entry['solveRunId'], path)
                     break
             traces[tid].append(trace)
-            verdicts[tid].append({'score': entry['value'], 'trial': entry['trial'],
+            trial = trials_by_id.get(entry['trial'])
+            if trial and (trial.get('solveRunId'), trial.get('verifyRunId')) != (entry['solveRunId'], entry['verifyRunId']):
+                raise EvaluationError('Orbit trial feedback differs from the sealed report execution')
+            outcome = (trial or {}).get('outcome') or {}
+            review = outcome.get('review') or {}
+            public_review = {key: review[key] for key in ('items', 'details') if key in review}
+            evidence = {'benchmark': catalog['benchmark'], 'job_id': result['job']['id'],
+                'trial': entry['trial'], 'solve_run_id': entry['solveRunId'],
+                'verify_run_id': entry['verifyRunId'], 'metric': report['metric'],
+                'value': entry['value'], 'evaluation': entry['evaluation'], 'review': public_review}
+            detail = f"Benchmark {report['metric']}: {entry['value']}."
+            if public_review:
+                detail += '\n' + json.dumps(public_review, ensure_ascii=False, sort_keys=True)
+            verdicts[tid].append({'kind': 'orbit-benchmark', 'score': entry['value'],
+                'trial': entry['trial'], 'detail': detail, 'evidence': evidence,
                 'solve_run_id': entry['solveRunId'], 'verify_run_id': entry['verifyRunId'],
                 'metric': report['metric'], 'evaluation': entry['evaluation']})
         if set(scores) != set(task_ids) or any(len(values) != trials for values in scores.values()):
