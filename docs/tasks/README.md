@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261209](20261209-evaluation-read-recovery.md) Bounded SDK recovery for transient report and artifact reads
+
 - [20261209](20261209-swebench-workspace.md) Canonical workspace preparation, full public candidate instructions and benchmark-owned patch collection
 
 - [20261209](20261209-bench-wait-recovery.md) Retry temporary completion reads without cancelling or resubmitting evaluation work

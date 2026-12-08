@@ -111,6 +111,58 @@ class EvaluationTests(unittest.TestCase):
         self.assertTrue(result['cleanup']['complete'])
         self.assertEqual(len(result['artifacts']),2)
 
+    def test_temporary_artifact_read_failure_recovers_same_completed_job(self):
+        ticket=self.ready(); call=self.client._call; failed=[]
+        def transport(*args, **kwargs):
+            if args[0]=='artifacts' and not failed:
+                failed.append(args); raise EvaluationError('read timed out',retryable=True)
+            return call(*args,**kwargs)
+        self.client.calls=[]
+        with patch.object(self.client,'_call',side_effect=transport), patch('orbit_evals.client.time.sleep'):
+            result=self.client.wait(ticket)
+        self.assertEqual(result['job']['id'],'job-1')
+        self.assertEqual(result['report'],self.client.report)
+        self.assertTrue(result['cleanup']['complete'])
+        self.assertFalse(any(c[:2]==('bench','cancel') or
+                             c[:2]==('bench','submit') and '--plan' not in c
+                             for c in self.client.calls))
+
+    def test_read_retry_is_bounded_and_explicit_rejections_are_not_retried(self):
+        for error,attempts in [(EvaluationError('timeout',retryable=True),3),
+                               (EvaluationConflict('conflict'),1),
+                               (EvaluationError('invalid response'),1)]:
+            with self.subTest(error=type(error).__name__), \
+                 patch.object(self.client,'_call',side_effect=error) as call, \
+                 patch('orbit_evals.client.time.sleep'):
+                with self.assertRaises(EvaluationError): self.client.read_artifact('retained-run','result.json')
+                self.assertEqual(call.call_count,attempts)
+                self.assertTrue(all(c.args==('artifact','retained-run','result.json') for c in call.call_args_list))
+
+    def test_cli_read_transport_errors_remain_distinct_from_definite_rejections(self):
+        client=EvaluationClient(work_root=self.root/'transport')
+        for payload,stderr,retryable in [({},'orbit: The operation was aborted due to timeout',True),
+                ({'error':{'kind':'rejected','status':503,'message':'unavailable'}},'',True),
+                ({'error':{'kind':'rejected','status':409,'message':'conflict'}},'',False),
+                ({'error':{'kind':'rejected','status':409,'message':'fetch failed'}},'',False),
+                ({'error':{'kind':'rejected','status':401,'message':'unauthorized'}},'',False),
+                ({'error':{'kind':'rejected','status':401,'message':'The operation was aborted due to timeout'}},'',False),
+                ({'error':{'kind':'rejected','status':404,'message':'missing'}},'',False)]:
+            result=subprocess.CompletedProcess([],1,json.dumps(payload),stderr)
+            with self.subTest(payload=payload), patch('orbit_evals.client.subprocess.run',return_value=result):
+                with self.assertRaises(EvaluationError) as error: client._call('artifacts','retained-run','--json')
+                self.assertEqual(error.exception.retryable,retryable)
+                self.assertEqual(isinstance(error.exception,EvaluationRejected),not retryable)
+
+    def test_temporary_submission_error_is_not_blindly_retried(self):
+        ticket=self.client.prepare(self.body);call=self.client._call; submissions=[]
+        def transport(*args, **kwargs):
+            if args[:2]==('bench','submit') and '--request-id' in args:
+                submissions.append(args);raise EvaluationError('write timeout',retryable=True)
+            return call(*args,**kwargs)
+        with patch.object(self.client,'_call',side_effect=transport):
+            with self.assertRaisesRegex(EvaluationError,'uncertain'):self.client.submit(ticket)
+        self.assertEqual(len(submissions),1)
+
     def test_invalid_grader_does_not_become_zero(self):
         ticket=self.ready()
         self.client.detail['trials'][0]['outcome']['evaluation']='invalid'

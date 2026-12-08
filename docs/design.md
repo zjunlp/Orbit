@@ -980,6 +980,8 @@ daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process 
   `bench submit <file|-> --plan --json` 返回规范化的 body、folder 和完整 payloadDigest；提交使用同一 body。
   Ticket 属于调用方，保存 request ID、body、folder、digest 和上下文。明确拒绝不查询旧结果；只有提交响应不确定
   时按 ID 恢复并比对完整摘要。SDK 不写 daemon 状态，不单独登记 Run 或租约。
+  catalog、提交查询、报告和产物读取遇到传输超时或 HTTP 408/429/5xx 时最多尝试三次；明确的
+  401/404/409 优先按拒绝处理。只读恢复不重新提交评测；耗尽重试后保留 Ticket 供再次读取。
 - 一个候选评测是现有 BenchJob；框架给出任务 IDs、seeds 和 Method。Orbit 按已有 trial 流程运行 solve、独立
   verify、score 和报告。返回前等待全部关联 Run（含历史重试）的终态、cleanup=done 和租约释放。
   execution、cleanup、evaluation validity 分开保留；无效／不完整评测不变为算法的零分。
