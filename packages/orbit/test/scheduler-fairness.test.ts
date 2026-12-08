@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { ensureHome, orbitPaths } from "../src/config/paths.ts";
+import { ensureHome, orbitPaths, writeConfig } from "../src/config/paths.ts";
 import {
   type DoctorCheck,
   Lease,
@@ -503,7 +503,7 @@ it("honors worker startup limits and unreported dispatches across scheduling pas
 
 it("updates startup capacity from current local state even when hardware telemetry is cached", async () => {
   const f = fixture(1);
-  expect((await f.runs.resources()).admission).toEqual({
+  expect((await f.runs.resources()).admission).toMatchObject({
     starting: 0,
     maxStarting: 1,
     reason: null,
@@ -514,7 +514,7 @@ it("updates startup capacity from current local state even when hardware telemet
   const run = f.runs.get("local-preparation");
   if (!run) throw new Error("missing fixture run");
   f.store.putRun({ ...run, state: "running" });
-  expect((await f.runs.resources()).admission).toEqual({
+  expect((await f.runs.resources()).admission).toMatchObject({
     starting: 0,
     maxStarting: 1,
     reason: null,
@@ -824,3 +824,55 @@ it.each([false, true])(
     expect(f.launch).toHaveBeenCalledTimes(2);
   },
 );
+
+// Lifecycle and telemetry are doubled; this exercises the real scheduler and lease store.
+it("applies a live Docker cap, retains cleanup holders and admits process controllers", async () => {
+  const f = fixture(64);
+  f.resources.cpu.count = 128;
+  f.resources.memory = { totalGB: 128, availableGB: 120 };
+  writeConfig(f.paths.config, { maxConcurrentDockerRuns: 20 });
+  for (let i = 0; i < 41; i++)
+    queue(f, `docker-${i}`, 0, 1000, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  await f.runs.tick();
+  expect((await f.runs.resources()).admission).toMatchObject({
+    activeDockerRuns: 20,
+    maxConcurrentDockerRuns: 20,
+  });
+  const waiting = f.store.queuedRuns();
+  expect(waiting).toHaveLength(21);
+  expect(waiting[0]?.reason).toMatch(/Docker concurrency/);
+  expect(f.runs.events(waiting[0]?.id ?? "")).toContainEqual(
+    expect.objectContaining({
+      kind: "waiting",
+      message: expect.stringContaining("Docker concurrency"),
+    }),
+  );
+  const holder = f.store.listRuns().find((r) => r.state === "starting");
+  if (!holder) throw new Error("missing fixture holder");
+  vi.spyOn(
+    f.runs as unknown as { cleanup(run: Run): Promise<void> },
+    "cleanup",
+  ).mockResolvedValue();
+  f.store.putRun({ ...holder, state: "failed", cleanup: "failed" });
+  await f.runs.tick();
+  expect(f.store.queuedRuns()).toHaveLength(21);
+  queue(f, "controller", 0, 1000, {
+    backend: "process",
+    image: undefined,
+    resources: { gpus: 0, cpus: 1, memGB: 1 },
+  });
+  await f.runs.tick();
+  expect(f.runs.get("controller")?.state).toBe("starting");
+  expect((await f.runs.resources()).admission?.activeDockerRuns).toBe(20);
+  writeConfig(f.paths.config, { maxConcurrentDockerRuns: 40 });
+  await f.runs.tick();
+  expect((await f.runs.resources()).admission?.activeDockerRuns).toBe(40);
+  expect(f.store.queuedRuns()).toHaveLength(1);
+  const lease = f.store.activeLeases().find((l) => l.runId === holder.id);
+  if (!lease) throw new Error("missing fixture lease");
+  f.store.putLease({ ...lease, state: "released", releasedAt: new Date().toISOString() });
+  f.store.putRun({ ...holder, state: "failed", cleanup: "done" });
+  await f.runs.tick();
+  expect(f.store.queuedRuns()).toHaveLength(0);
+  expect((await f.runs.resources()).admission?.activeDockerRuns).toBe(40);
+});

@@ -1,6 +1,6 @@
 # Orbit status
 
-Updated 2026-12-07. Architecture: [design](design.md). Inventory: [scope cleanup](refactor-scope.md). Docs: [map](README.md).
+Updated 2026-12-09. Architecture: [design](design.md). Inventory: [scope cleanup](refactor-scope.md). Docs: [map](README.md).
 
 **Positioning.** Unified execution, resource scheduling and traceable results for agent experiments and evaluations, with support for external RSI frameworks.
 **Cleanup.** Warm, Scenario, Curricula, Gate, Evolver and Transfer Matrix are retired; configuration history remains. The RSI evaluation SDK replaces native task delegation without changing retained Runs.
@@ -8,7 +8,7 @@ Updated 2026-12-07. Architecture: [design](design.md). Inventory: [scope cleanup
 ## Retained capabilities
 
 - **Execution.** One daemon/state writer and Run lifecycle; Docker and native process runners, code snapshots, images, mounts, sweeps, preflight, timeouts, cancellation, durable ending phases and confirmed cleanup. Process execution retains the native runner's sandbox boundary.
-- **Resources.** GPU exclusive/shared reservations, CPU/RAM/device accounting, external-use detection, queue capacity protection, startup/disk limits, measured usage and resource advice. Shared GPU memory is accounting, not a hard CUDA limit.
+- **Resources.** GPU exclusive/shared reservations, CPU/RAM/device accounting, external-use detection, queue capacity protection, startup/disk limits, live Docker concurrency limits, measured usage and resource advice. Shared GPU memory is accounting, not a hard CUDA limit.
 - **Recovery.** Request identities and lookup, daemon restart recovery, remote cancellation and cleanup; bounded local Docker [checkpoints](guides/checkpoints.md). Application progress requires application checkpoints.
 - **Evaluation.** One adapter protocol, task/configuration/sample identity, independent validity, native verification, calibration, report revisions, comparison, rescore and consolidation. Task splitting, frozen files, configuration history/lineage, digests and submission guards remain core; the configuration chain is restored.
 - **Agents.** Twelve built-in definitions plus custom definitions and auth. Recorded real runs cover Codex, Claude Code and dsh; the other nine definitions remain unverified. Codex/Claude Code have native ATIF conversion.

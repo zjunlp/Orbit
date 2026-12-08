@@ -303,18 +303,34 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
 
   program
     .command("config")
-    .description(
-      "show or set where Orbit keeps run data (takes effect after `orbit daemon --stop`)",
-    )
-    .argument("[key]", "data")
-    .argument("[value]", "absolute directory on a large disk")
+    .description("show or set data directory or live Docker concurrency limit")
+    .argument("[key]", "data or max-docker-runs")
+    .argument("[value]", "absolute directory, or positive limit / unlimited")
     .action((key: string | undefined, value: string | undefined) => {
       if (!key) {
         console.log(`home  ${paths.home}  (database, profiles, config)`);
         console.log(`data  ${paths.data}  (runs, staging; from ${paths.dataSource})`);
+        console.log(
+          `max-docker-runs  ${readConfig(paths.config).maxConcurrentDockerRuns ?? "unlimited"}`,
+        );
         return;
       }
-      if (key !== "data") throw new Error(`unknown config key ${key} (data)`);
+      if (key === "max-docker-runs") {
+        const config = readConfig(paths.config);
+        if (!value) return console.log(config.maxConcurrentDockerRuns ?? "unlimited");
+        if (value === "unlimited") delete config.maxConcurrentDockerRuns;
+        else {
+          const limit = Number(value);
+          if (!Number.isSafeInteger(limit) || limit < 1)
+            throw new Error("max-docker-runs must be a positive safe integer or unlimited");
+          config.maxConcurrentDockerRuns = limit;
+        }
+        ensureHome(paths);
+        writeConfig(paths.config, config);
+        console.log(`Docker concurrency set to ${value}; takes effect on the next scheduling tick`);
+        return;
+      }
+      if (key !== "data") throw new Error(`unknown config key ${key} (data, max-docker-runs)`);
       if (!value) return console.log(paths.data);
       const dir = resolve(value);
       mkdirSync(dir, { recursive: true, mode: 0o700 });

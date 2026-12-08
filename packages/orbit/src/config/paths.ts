@@ -69,6 +69,8 @@ export interface OrbitPaths {
 export interface OrbitConfig {
   /** Absolute path of the data directory. */
   dataDir?: string;
+  /** Local Docker Runs holding leases, including startup and unconfirmed cleanup. */
+  maxConcurrentDockerRuns?: number;
 }
 
 export function readConfig(file: string): OrbitConfig {
@@ -82,7 +84,16 @@ export function readConfig(file: string): OrbitConfig {
   const dataDir = (v as OrbitConfig | null)?.dataDir;
   if (dataDir !== undefined && (typeof dataDir !== "string" || !isAbsolute(dataDir)))
     throw new Error(`${file}: dataDir must be an absolute path`);
-  return dataDir ? { dataDir } : {};
+  const maxConcurrentDockerRuns = (v as OrbitConfig | null)?.maxConcurrentDockerRuns;
+  if (
+    maxConcurrentDockerRuns !== undefined &&
+    (!Number.isSafeInteger(maxConcurrentDockerRuns) || maxConcurrentDockerRuns < 1)
+  )
+    throw new Error(`${file}: maxConcurrentDockerRuns must be a positive safe integer`);
+  return {
+    ...(dataDir ? { dataDir } : {}),
+    ...(maxConcurrentDockerRuns === undefined ? {} : { maxConcurrentDockerRuns }),
+  };
 }
 
 export function writeConfig(file: string, c: OrbitConfig): void {

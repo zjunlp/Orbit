@@ -452,6 +452,16 @@ oomKilled }`。`samples` 仅统计可用 CPU 差分区间；RAM/GPU 首次读数
 内被杀的进程（Run 可能照常结束）。极短 Run 可能只留下初始化的 usage 或 OOM 证据，对象存在不代表成功采样。远端 Run 的 usage 随镜像同步。
 `contracts/metrics.ts` 的纯函数统一判定各资源是否有读数：CLI、Run/Trial 页面、用量汇总、结束事件、OOM 说明和通知卡片均不把初始化零值当作实测值；有效零读数仍显示零。主容器申请与包含服务容器的整条 Run 用量分开标注，失败证据不依赖采样成功。
 
+Local Docker admission also supports `maxConcurrentDockerRuns` in the existing Orbit config.
+`orbit config max-docker-runs N|unlimited` changes this policy on the next scheduling tick without
+restarting or stopping active Runs. The daemon counts local Docker Runs with active leases,
+including startup and unconfirmed cleanup. Process Runs retain CPU/RAM accounting and do not
+consume Docker slots. Lower limits wait for existing holders; defaults remain unlimited. This
+policy is independent of `ORBIT_MAX_STARTING`, which limits preparation only. Resource replies
+expose both policies; remote workers apply their own local limits. Existing Run events retain changed
+queue reasons (`waiting`), `image_ready` and `container_start`; combined with lease, command, phase
+and cleanup timestamps, callers can attribute waiting and startup without another timing store.
+
 ## 5. HTTP API 与 Web
 
 `/api/v1`：`health`、`POST login-code`、`resources`、`doctor`、`ledger`（资源 + 活动租约 + 排队原因）、`GET/POST runs`、

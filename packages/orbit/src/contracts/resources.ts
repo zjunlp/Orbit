@@ -98,6 +98,8 @@ export const NodeResources = z.object({
     .object({
       starting: z.number().int().nonnegative(),
       maxStarting: z.number().int().positive(),
+      activeDockerRuns: z.number().int().nonnegative().optional(),
+      maxConcurrentDockerRuns: z.number().int().positive().optional(),
       reason: z.string().nullable(),
     })
     .optional(),

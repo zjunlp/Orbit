@@ -281,6 +281,10 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
       ? `startup ${r.admission.starting}/${r.admission.maxStarting} preparing; ${r.admission.reason ?? "startup slots available"}`
       : "startup capacity not reported by this node",
   );
+  if (r.admission?.maxConcurrentDockerRuns !== undefined)
+    lines.push(
+      `docker  ${r.admission.activeDockerRuns ?? 0}/${r.admission.maxConcurrentDockerRuns} active (includes startup and cleanup)`,
+    );
   return lines;
 }
 
