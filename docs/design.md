@@ -2249,6 +2249,10 @@ original 500-row dataset revision and canonical content digest; task selection h
 The Python harness environment stays out of the repository test process. Regular candidate inputs
 omit private test scripts and reference patches; only explicit oracle controls receive reference
 patches. Public diagnostics and Run provenance are returned to the framework. Tasks lacking installed images remain listed unsupported.
+Workspace candidates receive the original issue, repository path and base commit directly. The benchmark
+restores tracked sources to that commit while retaining prepared untracked dependencies. It preserves an
+explicit `model.patch`, or exports the tracked/staged Git diff when none is supplied; new files must be
+staged. Candidate exit status and independent official verification remain unchanged.
 An optional, default-off `caBundle` plus `caBundleSha256` repairs the legacy `psf/requests`
 certificate trust store. Validated public PEM bytes are copied into each phase's staging and mounted
 read-only at `/testbed/requests/cacert.pem`; the hash is part of the collected task source and result

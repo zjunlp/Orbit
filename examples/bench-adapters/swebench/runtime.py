@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+REPOSITORY = Path("/testbed")
+
 
 def evaluation_spec(row):
     from swebench.harness.constants import MAP_REPO_TO_EXT, MAP_REPO_VERSION_TO_SPECS
@@ -85,15 +87,41 @@ def check_certificate(src, target=Path("/testbed/requests/cacert.pem")):
 
 
 def prepare_candidate(src):
-    if check_certificate(src):
-        subprocess.run(["git", "config", "--global", "--add", "safe.directory", "/testbed"], check=True)
-        subprocess.run(["git", "update-index", "--assume-unchanged", "requests/cacert.pem"], cwd="/testbed", check=True)
+    item = json.loads((src / "task.json").read_text())
+    ca = check_certificate(src)
+    subprocess.run(["git", "config", "--global", "--add", "safe.directory", str(REPOSITORY)], check=True)
+    if ca:
+        subprocess.run(["git", "reset", "--mixed", item["base_commit"]], cwd=REPOSITORY, check=True)
+        subprocess.run(["git", "restore", "--source", item["base_commit"], "--worktree", "--", ".",
+                        ":(exclude)requests/cacert.pem"], cwd=REPOSITORY, check=True)
+        subprocess.run(["git", "update-index", "--assume-unchanged", "requests/cacert.pem"], cwd=REPOSITORY, check=True)
+    else:
+        subprocess.run(["git", "reset", "--hard", item["base_commit"]], cwd=REPOSITORY, check=True)
+
+
+def export_workspace_patch(src, out):
+    patch = out / "model.patch"
+    if patch.exists() or patch.is_symlink():
+        return
+    item = json.loads((src / "task.json").read_text())
+    result = subprocess.run(["git", "diff", "--binary", item["base_commit"], "--"],
+                            cwd=REPOSITORY, capture_output=True, check=True)
+    patch.write_bytes(result.stdout)
+
+
+def run_candidate(src, out, command):
+    prepare_candidate(src)
+    result = subprocess.run(command, check=False)
+    export_workspace_patch(src, out)
+    return result.returncode
 
 
 def run(mode, src=Path("/input"), solve=Path("/solve"), out=None):
     out = out or Path(os.environ["ORBIT_OUTPUT"])
     out.mkdir(parents=True, exist_ok=True)
     if mode == "candidate":
+        if sys.argv[2:3] == ["--export-workspace-patch"]:
+            return run_candidate(src, out, sys.argv[3:])
         prepare_candidate(src)
         os.execvp(sys.argv[2], sys.argv[2:])
     if mode in ("oracle", "empty"):
@@ -112,4 +140,4 @@ def run(mode, src=Path("/input"), solve=Path("/solve"), out=None):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1])
+    sys.exit(run(sys.argv[1]))
