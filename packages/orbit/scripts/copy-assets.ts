@@ -14,6 +14,7 @@ if (!existsSync(join(from, "index.html"))) {
 rmSync(to, { recursive: true, force: true });
 cpSync(from, to, { recursive: true });
 cpSync(join(pkg, "../../LICENSE"), join(pkg, "LICENSE"));
+rmSync(join(pkg, "dist/assets"), { recursive: true, force: true });
 cpSync(join(pkg, "assets"), join(pkg, "dist/assets"), { recursive: true });
 const plugin = join(pkg, "../../plugin");
 rmSync(join(pkg, "dist/plugin/skills"), { recursive: true, force: true });

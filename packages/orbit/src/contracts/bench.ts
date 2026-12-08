@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Candidate } from "./candidate.ts";
 import { EnvName, ProfileName } from "./common.ts";
 import {
   BatchEpisode,
@@ -112,6 +113,13 @@ export const BenchTask = z.object({
   supported: z.boolean(),
   reason: z.string().nullable(),
   initialStates: BenchInitialStates.optional(),
+  /** Public problem data for task selection and learning; never reference answers or grader secrets. */
+  public: z
+    .object({
+      prompt: z.string().optional(),
+      metadata: z.record(z.string(), z.unknown()).optional(),
+    })
+    .optional(),
   tags: z.record(z.string(), z.string()).default({}),
 });
 export type BenchTask = z.infer<typeof BenchTask>;
@@ -268,6 +276,7 @@ export const CALIBRATION_DEFAULTS = {
 } as const satisfies CalibrationExpect;
 
 export const BenchCapabilities = z.object({
+  candidateProtocol: z.literal("orbit.candidate/1").optional(),
   embodied: EmbodiedCapabilities.optional(),
   /** What the benchmark is (source, version); registrations with the same id are one benchmark. */
   identity: BenchIdentity.optional(),
@@ -301,6 +310,7 @@ export const Method = z
   .object({
     name: ProfileName,
     agent: MethodAgent,
+    candidate: Candidate.optional(),
     policyRef: ProfileName.optional(),
     /** Authoritative registry snapshot populated at submission. */
     policySnapshot: PolicyDefinition.optional(),
@@ -332,8 +342,17 @@ export const Method = z
   .refine((m) => !isCliMethod(m) || Boolean(m.auth), {
     message: "CLI agent methods need an auth profile",
   })
-  .refine((m) => m.agent !== "external" || (Boolean(m.entrypoint) && !m.auth && !m.bundle), {
-    message: "external methods need an entrypoint and take no auth profile or CLI bundle",
+  .refine(
+    (m) =>
+      m.agent !== "external" ||
+      (Boolean(m.entrypoint) !== Boolean(m.candidate) && !m.auth && !m.bundle),
+    {
+      message:
+        "external methods need exactly one of entrypoint or candidate and take no auth profile or CLI bundle",
+    },
+  )
+  .refine((m) => !m.candidate || (m.agent === "external" && !m.config && !m.passEnv), {
+    message: "candidate methods must be external and keep execution settings inside candidate",
   })
   .refine((m) => m.agent === "external" || (!m.entrypoint && !m.config && !m.passEnv), {
     message: "entrypoint, config and passEnv are only for external methods",
@@ -357,6 +376,8 @@ export const MethodBasis = z.object({
   config: z.record(z.string(), z.string()).nullable(),
   /** Content digest of the frozen policy snapshot (policy methods only; absent keeps old digests). */
   policyDigest: z.string().optional(),
+  /** Candidate code and solve settings, independent of its temporary source directory. */
+  candidateDigest: z.string().optional(),
 });
 export type MethodBasis = z.infer<typeof MethodBasis>;
 export const MethodRevision = z.object({

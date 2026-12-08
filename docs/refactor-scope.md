@@ -11,7 +11,7 @@
 其他现有功能保留；按功能依赖拆分，不按提交日期整批删除。12 月初的资源调度加固和 HarnessGrad 接入均保留。
 本文按此范围修正先前扩大的删除建议；未实现能力不因“保留”而被描述为已经可用。
 
-后续变更：通用任务 SDK 已替代 HarnessGrad 整实验包装和专用任务命令，详见 [RSI 接入指南](guides/rsi-tasks.md)。
+后续变更：统一 benchmark 评测 SDK 已替代 HarnessGrad 整实验包装和专用任务命令，详见 [RSI 接入指南](guides/rsi-evaluation.md)。
 下表的“本轮处理”记录六项工作流清理时的范围，不表示旧 HarnessGrad 命令仍可使用。
 
 ## 1. 按提交时间回看功能

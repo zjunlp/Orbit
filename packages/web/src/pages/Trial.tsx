@@ -284,6 +284,7 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
           {method && (
             <span className="chip mono">
               {method.agent}
+              {method.candidate ? ` · candidate ${method.candidate.digest.slice(7, 15)}` : ""}
               {method.entrypoint ? ` · ${method.entrypoint}` : ""}
               {method.model ? ` · ${method.model}` : ""}
               {method.effort ? ` · ${method.effort}` : ""}
@@ -507,6 +508,7 @@ function TrialConfiguration({ job, trial }: { job: BenchJob; trial: Trial }) {
         ["Agent", method?.agent],
         ["Model", method?.model],
         ["Entrypoint", method?.entrypoint],
+        ["Candidate execution", method?.candidate],
         ["Reasoning effort", method?.effort],
         ["Configuration settings", method?.config],
       ],

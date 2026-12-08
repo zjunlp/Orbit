@@ -22,12 +22,12 @@ export const swebench: Omit<SupportedBenchmark, "registrationNames"> = {
     route(
       "SWE-bench adapter",
       adapter("swebench"),
-      "Official SWE-bench 3.0.15 Lite test scripts, parsers and resolved decision.",
+      "Official SWE-bench 3.0.15 Lite and revision-pinned Verified test scripts, parsers and resolved decision.",
     ),
   ],
   verification: checked(
-    "Four official image tasks passed oracle=1 and empty=0 checks; unsupported image tasks remain explicit.",
-    "docs/tasks/20261116-remaining-benchmarks.md",
+    "Historical Lite oracle/empty checks passed. Sampled Verified oracle/empty controls and native grader parity were checked with a pinned CA overlay; full-suite equivalence is not established.",
+    "docs/tasks/20261207-swebench-verified-rsi.md",
   ),
-  suites: ["SWE-bench Lite"],
+  suites: ["SWE-bench Lite", "SWE-bench Verified"],
 };

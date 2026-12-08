@@ -1,0 +1,325 @@
+"""Explicit CLI doubles for identity, result integrity and failure isolation."""
+import copy
+import asyncio
+import hashlib
+import json
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packages/orbit/assets/python'))
+from orbit_evals import EvaluationClient, EvaluationConflict, EvaluationError, EvaluationRejected, source_digest, snapshot
+from orbit_evals.protocol import encode
+import orbit_evals.protocol as protocol
+
+
+class FakeCLI(EvaluationClient):
+    def __init__(self, directory):
+        super().__init__(work_root=directory)
+        self.jobs = {}
+        self.calls = []
+        self.reject = self.uncertain = self.bad_recovery = False
+        self.detail = None
+        self.report = None
+
+    def _call(self, *args, payload=None, **kwargs):
+        self.calls.append(args)
+        if args[:2] == ('bench','submit'):
+            body=json.loads(payload)
+            folder=args[args.index('--folder')+1]
+            digest='sha256:'+hashlib.sha256(encode({'body':body,'folder':folder})).hexdigest()
+            if '--plan' in args:
+                result={'body':body,'folder':folder,'payloadDigest':digest}
+            else:
+                if self.reject:
+                    raise EvaluationRejected('conflicting request')
+                identity=args[args.index('--request-id')+1]
+                result={'id':'job-1','state':'done','spec':body,'submission':{'requestId':identity,'payloadDigest':digest}}
+                self.jobs.setdefault(identity,result)
+                if self.uncertain:
+                    if self.bad_recovery:
+                        self.jobs[identity]['submission']['payloadDigest']='sha256:'+'a'*64
+                    raise EvaluationError('lost acknowledgement')
+                result=self.jobs[identity]
+        elif args[:2] == ('bench','submission'):
+            result={'job':self.jobs.get(args[2])}
+        elif args[:2] == ('bench','wait'):
+            result=copy.deepcopy(self.detail)
+            result['job']=next(iter(self.jobs.values()))
+        elif args[:2] == ('bench','report'):
+            result=[self.report]
+        elif args[0]=='artifacts':
+            result={'files':[{'path':'result.json','bytes':12}],'truncated':False}
+        elif args[:2] == ('bench','cancel'):
+            result={}
+        else:
+            raise AssertionError(args)
+        return subprocess.CompletedProcess(args,0,json.dumps(result),'')
+
+
+class EvaluationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name)
+        self.client=FakeCLI(self.root/'work')
+        self.body={'benchmark':'control','tasks':['one'],'seeds':1,'methods':[{'name':'candidate','agent':'external','candidate':{'env':{'MODEL':'A'}}}]}
+
+    def ready(self):
+        self.client.detail={'trials':[{'state':'done','task':'one','solveRunId':'run-s','verifyRunId':'run-v','outcome':{'execution':'succeeded','evaluation':'valid','cleanup':'done','score':0}}]}
+        self.client.report={'jobId':'job-1','revision':1,'official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0}]}
+        return self.client.submit(self.client.prepare(self.body))
+
+    def test_rejected_submission_never_recovers_old_result(self):
+        ticket=self.ready()
+        self.client.reject=True
+        self.client.calls=[]
+        with self.assertRaises(EvaluationRejected): self.client.submit(ticket)
+        self.assertFalse(any(c[:2]==('bench','submission') for c in self.client.calls))
+
+    def test_uncertain_ack_recovers_matching_full_submission(self):
+        ticket=self.client.prepare(self.body)
+        self.client.uncertain=True
+        self.assertEqual(self.client.submit(ticket),ticket)
+
+    def test_uncertain_ack_does_not_recover_different_configuration(self):
+        ticket=self.client.prepare(self.body)
+        self.client.uncertain=self.client.bad_recovery=True
+        with self.assertRaises(EvaluationConflict): self.client.submit(ticket)
+
+    def test_same_request_id_changed_environment_is_conflict(self):
+        first=self.ready()
+        self.body['methods'][0]['candidate']['env']['MODEL']='B'
+        other=self.client.prepare(self.body,request_id=first.read()['request_id'])
+        with self.assertRaises(EvaluationConflict): self.client.submit(other)
+
+    def test_mutated_ticket_is_rejected(self):
+        ticket=self.client.prepare(self.body)
+        data=ticket.read(); data['body']['seeds']=3
+        ticket.path.write_text(json.dumps(data))
+        with self.assertRaises(EvaluationConflict): self.client.submit(ticket)
+
+    def test_zero_is_valid_and_official_report_is_preserved(self):
+        result=self.client.wait(self.ready())
+        self.assertEqual(result['report'],self.client.report)
+        self.assertTrue(result['cleanup']['complete'])
+        self.assertEqual(len(result['artifacts']),2)
+
+    def test_invalid_grader_does_not_become_zero(self):
+        ticket=self.ready()
+        self.client.detail['trials'][0]['outcome']['evaluation']='invalid'
+        with self.assertRaises(EvaluationError) as error: self.client.wait(ticket)
+        self.assertIsNotNone(error.exception.detail)
+
+    def test_cleanup_must_be_confirmed(self):
+        ticket=self.ready()
+        self.client.detail['trials'][0]['outcome']['cleanup']='pending'
+        with self.assertRaisesRegex(EvaluationError,'cleanup'): self.client.wait(ticket)
+        self.assertTrue(self.client._pending)
+
+    def test_missing_official_aggregate_is_not_invented(self):
+        ticket=self.ready(); self.client.report['official']=None
+        with self.assertRaisesRegex(EvaluationError,'official'): self.client.wait(ticket)
+
+    def test_partial_report_is_not_valid_fitness(self):
+        ticket=self.ready(); self.client.report['methods'][0]['official']['partial']=True
+        with self.assertRaisesRegex(EvaluationError,'incomplete'): self.client.wait(ticket)
+
+    def test_cancel_waits_for_cleanup(self):
+        ticket=self.ready(); self.client.cancel(ticket)
+        self.assertFalse(self.client._pending)
+        self.assertIn(('bench','cancel','job-1'),self.client.calls)
+        self.assertIn(('bench','wait','job-1','--json'),self.client.calls)
+
+    def test_new_client_can_cancel_a_retained_ticket(self):
+        ticket = self.ready()
+        resumed = FakeCLI(self.root/'resumed')
+        resumed.jobs, resumed.detail = self.client.jobs, self.client.detail
+        resumed.cancel(ticket)
+        self.assertIn(('bench', 'cancel', 'job-1'), resumed.calls)
+        self.assertIn(('bench', 'wait', 'job-1', '--json'), resumed.calls)
+
+    def test_retained_ticket_cannot_cancel_a_conflicting_submission(self):
+        ticket = self.ready()
+        resumed = FakeCLI(self.root/'resumed')
+        resumed.jobs, resumed.detail = copy.deepcopy(self.client.jobs), self.client.detail
+        resumed.jobs[ticket.read()['request_id']]['submission']['payloadDigest'] = 'sha256:'+'f'*64
+        with self.assertRaises(EvaluationConflict): resumed.cancel(ticket)
+        self.assertFalse(any(call[:2] == ('bench', 'cancel') for call in resumed.calls))
+
+    def test_unknown_submission_cannot_report_successful_cancellation(self):
+        ticket = self.client.prepare(self.body)
+        with self.assertRaisesRegex(EvaluationError, 'uncertain'): self.client.cancel(ticket)
+
+    def test_rejected_evaluation_does_not_cancel_a_previous_job(self):
+        first = self.ready()
+        self.body['methods'][0]['candidate']['env']['MODEL'] = 'changed'
+        with self.assertRaises(EvaluationConflict):
+            self.client.evaluate(self.body, request_id=first.read()['request_id'])
+        self.assertFalse(any(call[:2] == ('bench', 'cancel') for call in self.client.calls))
+
+    def test_running_detail_is_not_a_completed_evaluation(self):
+        ticket = self.ready()
+        self.client.jobs[ticket.read()['request_id']]['state'] = 'running'
+        with self.assertRaisesRegex(EvaluationError, 'terminal'): self.client.wait(ticket)
+        self.assertTrue(self.client._pending)
+
+    def test_empty_wrong_and_non_finite_official_reports_are_rejected(self):
+        for methods in ([], [{'method':'other'}], [{'method':'candidate','official':{'value':float('nan')}}], [{'method':'candidate','official':{'value':False}}]):
+            with self.subTest(methods=methods):
+                ticket = self.ready()
+                self.client.report['methods'] = methods
+                with self.assertRaises(EvaluationError): self.client.wait(ticket)
+
+    def test_async_cancellation_during_submission_waits_for_cleanup(self):
+        self.ready()
+        started, released = threading.Event(), threading.Event()
+        class BlockingCLI(FakeCLI):
+            def _call(inner, *args, **kwargs):
+                result = super()._call(*args, **kwargs)
+                if args[:2] == ('bench', 'submit') and '--plan' not in args:
+                    started.set()
+                    if not released.wait(5):
+                        raise EvaluationError('test submission was not cancelled')
+                if args[:2] == ('bench', 'cancel'):
+                    released.set()
+                return result
+        client = BlockingCLI(self.root/'async')
+        client.detail, client.report = self.client.detail, self.client.report
+        async def run():
+            task = asyncio.create_task(client.evaluate_async(self.body))
+            self.assertTrue(await asyncio.to_thread(started.wait, 5))
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+        try:
+            asyncio.run(run())
+        finally:
+            released.set()
+        self.assertFalse(client._pending)
+        self.assertIn(('bench', 'cancel', 'job-1'), client.calls)
+        self.assertIn(('bench', 'wait', 'job-1', '--json'), client.calls)
+
+    def test_close_keeps_pending_identity_when_cleanup_fails(self):
+        self.ready()
+        original = self.client._call
+        def fail(*args, **kwargs):
+            if args[:2] == ('bench', 'cancel'):
+                raise EvaluationError('daemon unreachable')
+            return original(*args, **kwargs)
+        with patch.object(self.client, '_call', side_effect=fail):
+            with self.assertRaisesRegex(EvaluationError, 'cleanup not confirmed'):
+                self.client.close()
+        self.assertTrue(self.client._pending)
+
+    def test_transport_failures_use_the_sdk_exception_contract(self):
+        client = EvaluationClient(work_root=self.root/'real')
+        for error in (FileNotFoundError('orbit'), subprocess.TimeoutExpired('orbit', 1)):
+            with patch('orbit_evals.client.subprocess.run', side_effect=error):
+                with self.assertRaises(EvaluationError): client._call('bench', 'submission', 'id')
+
+    def test_cli_rejection_and_transport_errors_are_distinct(self):
+        client=EvaluationClient(work_root=self.root/'real')
+        for kind,exception in [('rejected',EvaluationRejected),('uncertain',EvaluationError)]:
+            response=subprocess.CompletedProcess([],1,json.dumps({'error':{'kind':kind,'message':'failed'}}),'')
+            with patch('orbit_evals.client.subprocess.run',return_value=response):
+                with self.assertRaises(exception): client._call('bench','submit')
+
+    def test_snapshot_freezes_all_candidate_files(self):
+        source=self.root/'source'; source.mkdir()
+        (source/'agent.py').write_text('pass\n')
+        (source/'prompt.txt').write_text('word alpha')
+        destination,digest=snapshot(source,self.root/'frozen')
+        (source/'prompt.txt').write_text('word beta')
+        self.assertEqual(source_digest(destination),digest)
+        self.assertNotEqual(source_digest(source),digest)
+
+    def test_snapshot_rejects_symlinks(self):
+        source=self.root/'source'; source.mkdir()
+        (source/'secret-link').symlink_to('/etc/passwd')
+        with self.assertRaisesRegex(ValueError,'symlink'): source_digest(source)
+
+
+class SourceIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root/'source'; self.source.mkdir()
+        (self.source/'main.py').write_text('pass\n')
+
+    def ts_digest(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable for Python/TypeScript source identity comparison')
+        module = Path(__file__).resolve().parents[1]/'packages/orbit/src/lib/candidate.ts'
+        script = "import {inspectCandidate} from " + json.dumps(module.as_uri()) + ";try{console.log(inspectCandidate(process.argv[1]))}catch(e){console.error(e.message);process.exitCode=1}"
+        return subprocess.run([node, '--input-type=module', '-e', script, str(self.source)], text=True, capture_output=True)
+
+    def test_unicode_and_ignored_paths_match_typescript(self):
+        for name in ('中文.txt', '\U00010000.py', '\ue000.py', '.pyc'):
+            (self.source/name).write_text('内容 𝄞')
+        for name in ('.git', '__pycache__', 'generated.pyc'):
+            (self.source/name).mkdir()
+            (self.source/name/'ignored').write_text('ignored')
+        result = self.ts_digest()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), source_digest(self.source))
+
+    def test_depth_and_entry_bounds_match_typescript(self):
+        current = self.source
+        for _ in range(protocol.MAX_SOURCE_DEPTH + 1):
+            current = current/'d'; current.mkdir()
+        with self.assertRaisesRegex(ValueError, 'depth limit'): source_digest(self.source)
+        self.assertNotEqual(self.ts_digest().returncode, 0)
+        shutil.rmtree(self.source); self.source.mkdir()
+        for name in ('one', 'two', 'three'):
+            (self.source/name).write_text(name)
+        with patch.object(protocol, 'MAX_SOURCE_ENTRIES', 2):
+            with self.assertRaisesRegex(ValueError, 'entry limit'): source_digest(self.source)
+
+    def test_root_symlink_and_hardlinks_are_rejected(self):
+        link = self.root/'alias'; link.symlink_to(self.source, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'symlink'): source_digest(link)
+        os.link(self.source/'main.py', self.source/'hard.py')
+        with self.assertRaisesRegex(ValueError, 'hard link'): source_digest(self.source)
+        self.assertNotEqual(self.ts_digest().returncode, 0)
+
+    def test_empty_sources_are_rejected_on_both_sides(self):
+        (self.source/'main.py').unlink()
+        with self.assertRaisesRegex(ValueError, 'empty'): source_digest(self.source)
+        self.assertNotEqual(self.ts_digest().returncode, 0)
+
+    def test_file_and_byte_limits_match_typescript(self):
+        for index in range(protocol.MAX_SOURCE_FILES):
+            (self.source/f'file-{index}').write_bytes(b'')
+        with self.assertRaisesRegex(ValueError, 'file limit'): source_digest(self.source)
+        self.assertNotEqual(self.ts_digest().returncode, 0)
+        shutil.rmtree(self.source); self.source.mkdir()
+        with (self.source/'large').open('wb') as file:
+            file.truncate(protocol.MAX_SOURCE_BYTES+1)
+        with self.assertRaisesRegex(ValueError, 'byte limit'): source_digest(self.source)
+        self.assertNotEqual(self.ts_digest().returncode, 0)
+
+    def test_failed_snapshot_removes_only_its_own_destination(self):
+        original = protocol.source_digest
+        def changed(path):
+            if Path(path) == self.source:
+                raise ValueError('candidate source changed')
+            return original(path)
+        destination = self.root/'snapshot'
+        with patch('orbit_evals.protocol.source_digest', side_effect=changed):
+            with self.assertRaisesRegex(ValueError, 'changed'): snapshot(self.source, destination)
+        self.assertFalse(destination.exists())
+        destination.mkdir(); (destination/'keep').write_text('existing')
+        with self.assertRaises(FileExistsError): snapshot(self.source, destination)
+        self.assertEqual((destination/'keep').read_text(), 'existing')
+
+
+if __name__=='__main__': unittest.main()

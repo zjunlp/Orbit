@@ -32,7 +32,7 @@ def solve_batch(req, item, adapter_dir):
     run["timeoutMin"] = trial.get("timeoutMin") or 30
     if method["agent"] in ("empty", "oracle"):
         run["command"] = ["python", "/adapter/runtime.py", method["agent"]]
-    elif method["agent"] == "external":
+    elif method["agent"] == "external" and not method.get("candidate"):
         run["command"] = shlex.split(method["entrypoint"])
         if not run["command"] or not run["command"][0]:
             raise ValueError("External entrypoint must contain an executable")
@@ -47,6 +47,10 @@ def solve_batch(req, item, adapter_dir):
             "Follow the original answer format. Do not include explanations unless requested by the prompt. "
             "Missing or malformed answers receive zero credit."
         )}
+    if method.get("candidate"):
+        if any(not isinstance(question.get("prompt"), str) for question in visible["prompts"]):
+            raise ValueError("Candidate protocol requires text prompts for this adapter")
+        run["agentTask"]["input"] = {"kind": "text", "questions": visible["prompts"]}
     return {"spec": run}
 
 

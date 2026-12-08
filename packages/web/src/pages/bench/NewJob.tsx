@@ -1287,6 +1287,12 @@ function NewJobForm({
                           </div>
                         )}
                         {d.entrypoint && <div className="mono muted">{d.entrypoint}</div>}
+                        {d.candidate && (
+                          <div className="mono muted">
+                            candidate {d.candidate.digest.slice(7, 15)} ·{" "}
+                            {d.candidate.command.join(" ")}
+                          </div>
+                        )}
                         {status(d)}
                       </div>
                     );
@@ -1615,6 +1621,7 @@ function MethodEditor({
               <select
                 className="input"
                 value={d.agent}
+                disabled={Boolean(d.candidate)}
                 onChange={(e) => onChange({ agent: e.target.value as Method["agent"], auth: "" })}
               >
                 {d.agent && !allowed.includes(d.agent) && (
@@ -1632,7 +1639,7 @@ function MethodEditor({
           )}
         </div>
         {status}
-        {(cli || d.agent === "external") && (
+        {!d.candidate && (cli || d.agent === "external") && (
           <label className="bench-field">
             Model
             <input
@@ -1674,7 +1681,22 @@ function MethodEditor({
             </span>
           </label>
         )}
-        {d.agent === "external" && (
+        {d.candidate && (
+          <label className="bench-field">
+            Candidate execution (read-only)
+            <textarea
+              className="input mono"
+              rows={8}
+              readOnly
+              value={JSON.stringify(d.candidate, null, 2)}
+            />
+            <span className="muted">
+              The source digest, command, settings and credential references are preserved. Import a
+              new candidate configuration to change them.
+            </span>
+          </label>
+        )}
+        {d.agent === "external" && !d.candidate && (
           <label className="bench-field">
             Installed policy entrypoint
             <input
@@ -1685,7 +1707,7 @@ function MethodEditor({
             />
           </label>
         )}
-        {(cli || d.agent === "external") && (
+        {!d.candidate && (cli || d.agent === "external") && (
           <details>
             <summary>Advanced configuration settings</summary>
             <div className="col" style={{ gap: 12, marginTop: 12 }}>

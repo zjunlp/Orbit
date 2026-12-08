@@ -37,6 +37,7 @@ import {
 import type { Print } from "./auth.ts";
 import { registerBenchCatalog } from "./bench-catalog.ts";
 import { registerBenchInit } from "./bench-init.ts";
+import { registerBenchSubmission } from "./bench-submission.ts";
 import { calibrate } from "./calibrate.ts";
 import { confirmTyped } from "./confirm.ts";
 import { formatTokens, formatTokenUsage, compactTable as table } from "./format.ts";
@@ -418,6 +419,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
   registerPreparation(bench, client, print);
   registerBenchInit(bench, client, print);
   registerBenchCatalog(bench, client, print);
+  registerBenchSubmission(bench, client);
   bench
     .command("add-file <file>")
     .description("check or register a benchmark JSON definition (executes its adapter tasks)")

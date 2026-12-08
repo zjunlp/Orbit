@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261207](20261207-rsi-config-recovery.md) Preserve native HarnessGrad runtime settings, validate full submission recovery and cancel parallel driver tasks
+
 - [20261207](20261207-rsi-main-integration.md) Integrate task adapters with current main and Python distribution; update bilingual RSI onboarding
 
 - [20261206](20261206-rsi-task-adapters.md) Generic task SDK, optional native framework hooks, and retirement of harnessgrad-task
@@ -444,3 +446,7 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 - [20261113](20261113-integrate-branches.md) Integrate embodied expansion, ATIF converters and trial evidence views
 - [Remaining benchmark integrations](20261116-remaining-benchmarks.md)
 - [Native tool-service startup](20261117-tool-service-sockets.md)
+
+- [Unified RSI benchmark evaluation](20261207-rsi-benchmark-evaluation.md) — replace native task delegation with benchmark-owned evaluation.
+
+- [SWE-bench Verified and live HarnessGrad evaluation](20261207-swebench-verified-rsi.md) — official dataset identity, evaluator parity and framework integration.

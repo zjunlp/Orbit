@@ -33,6 +33,7 @@ export function MethodCard({
           <span className="mono">
             {" "}
             · {method.agent}
+            {method.candidate ? ` · candidate ${method.candidate.digest.slice(7, 15)}` : ""}
             {method.entrypoint ? ` · ${method.entrypoint}` : ""}
             {method.model ? ` · ${method.model}` : ""}
             {method.effort ? ` · ${method.effort}` : ""}

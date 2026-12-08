@@ -15,12 +15,10 @@ Orbit 面向单人使用自己的机器。人、Agent 或外部框架决定做�
 2. **资源调度**：CPU／内存／GPU／设备租约、外部占用感知、排队和节点放置；确认清理后释放资源。
 3. **可追溯结果**：配置和任务身份、执行记录、原生 verifier、评分有效性、报告修订、ATIF、比较与本地 Web 复盘。
 
-外部 RSI 框架通过 CLI／HTTP 与任务级适配接入。候选编辑、搜索／进化循环、课程顺序、晋级／淘汰策略和
-研究结论属于外层；Orbit 保留配置来源与血缘记录，不建立独立的候选或进化状态机。通用 Python Task SDK 通过可选 executor 接口接入 HarnessGrad 与 FlashRSI；
-当前适配器只支持同机任务执行，具体能力边界见 §9 的通用 RSI 任务接入。调度可以执行外层给定的优先级、预算或取消，不自行依据成绩决定候选去留。
-
-两种接入共用执行底座：Orbit Bench 通过 adapter 管理任务、solve／verify 与报告；外部原生框架委托单任务执行时，
-保留其原生评分和结果语义。一次任务的评分权由所选接入明确确定。普通 `orbit run` 和参数 Sweep 同样保留。
+外部 RSI 框架只通过候选评测接口接入 Orbit Bench。框架决定候选 Agent、训练／验证／测试划分、任务选择、
+采样和进化策略；benchmark 定义任务环境、评分和聚合规则；Orbit 执行并交付评测产物。框架插件只转换候选
+与公开反馈，不调用框架原生 benchmark setup、verifier 或 grade。普通 Run 与参数 Sweep 继续作为通用执行接口。
+Orbit 保留配置来源和血缘，不建立候选、进化状态机或第二套调度器。全过程 RSI 控制仍在框架侧。
 
 配置指纹、预期配置校验、任务文件冻结、独立有效性判定、通用提交恢复和证据导出属于核心；
 即使最初随进化计划加入，也继续保留。GUI、具身 Policy 和模拟器仅作为已实现的 benchmark adapter 接入，
@@ -959,35 +957,42 @@ cwd 默认为代码快照（有快照时），否则 `project`，再否则 Run �
 `runs/shim.ts`）：给 runner 启动的容器加 `orbit.parent=<run>` 标签，把 `--gpus` 换成租约中的 GPU（没有租到 GPU 则拒绝），
 有 auth 时注入 Agent CLI 与凭据挂载；Agent home 参数位于 runner 参数之后、镜像之前，使原生 runner 的 home 设置不会覆盖 Orbit 的认证与会话目录；其他 profile 环境默认值仍可被 runner 覆盖。`hostNetwork` 时 build 用宿主网络，其余参数原样传给真实 docker。
 shim 同样标记原生创建的 network/volume，保留 `--internal` 等参数；`docker commit` 的镜像继承容器的 parent 标签。
-取消 / 超时向进程组发 SIGTERM（宽限后 SIGKILL）并停止子容器；复用服务清理顺序删除带标签的容器、网络、卷，
-再删除带该 Run parent 标签的快照镜像。查询或删除失败保留租约；进程组与这些资源都确认消失才释放。
+取消 / 超时向进程组发 SIGTERM，保留既有 10 秒宽限，超时后对仍存活的进程组发 SIGKILL。
+启动 shell 捕获 TERM / INT / HUP，继续等待前台命令的信号处理和退出，再保存实际退出码；
+避免 shell 先退出导致清理提前杀掉正在取消子任务的控制器。自然退出后遗留的组内进程仍由清理阶段终止。
+停止子容器后，复用服务清理顺序删除带标签的容器、网络、卷，再删除带该 Run parent 标签的快照镜像。
+查询或删除失败保留租约；进程组与这些资源都确认消失才释放，不增加状态机或无限等待。
 daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process Run 日志通过 API 读取时按 §5 脱敏，结束后在磁盘上统一脱敏。
 
-**通用 RSI 任务接入**（`assets/python/orbit_tasks`、`contracts/tasks.ts`）：
-RSI 框架拥有算法、候选、测量次数、缓存、评分和汇总；SDK/适配器只把任务转换成普通 Run，
-通过 CLI/client 调用已有 HTTP API。`orbit submit` 支持 `--request-id UUID`；
-`orbit sdk-path` 返回可用 pip 安装的 Python 包。没有按框架增加 daemon 分支、Job、ledger 或执行状态机。
-`orbit.task/1`/`orbit.task-result/1` 是 SDK 输入/产物协议，payload/result 为原生 JSON；daemon 不解释评分，
-Web/client 继续消费原 Run 合约。实验、评测、任务、采样 attempt 与可选 candidate/round 用 scalar context 关联。
-每个调用方私有 ticket 保存 UUID、精确 RunSpec、输入哈希和固定 SDK 源码；它是可重放输入，不是 Run 状态库。
-输入留在源码外的调用方目录；进程使用私有文件，Docker 只读挂载。上下游不通过 pickle 传递活对象。
-网络重试查询/复用同一 UUID 和 ticket；独立采样生成新 UUID。SDK 校验 Run/receipt 身份，等 cleanup=done
-才返回结果；取消也等待确认。未知提交不被当作清理成功，异常不会补成 0 分。
+**统一 RSI benchmark 评测**（`assets/python/orbit_evals`、`contracts/candidate.ts`）：
 
-HarnessGrad 的可选 factory 接在原生 evaluate/trial_executor：一个未缓存 trial 一个 process Run，
-内部仍是 run_one 的 setup → native sandbox solve → verifier。容器观察若原生 admission 需要，先在独立预约
-资源的观察 Run 中调用原探测，保留缓存前守卫。候选原路径保留 .state，运行前后检查 digest；
-HARNESSGRAD_WORK_ROOT 限定 candidate，避免祖先目录覆盖 scratch。files actor 使用租约 CPU/内存，
-Docker 遵守原生限制；可信 driver/verifier 没有整体父 cgroup。live budget/visual/diagnostic 对象显式拒绝。
+- `EvaluationClient` 使用 `bench info / submit / submission / wait / report` 和普通 artifact API。
+  `bench submit <file|-> --plan --json` 返回规范化的 body、folder 和完整 payloadDigest；提交使用同一 body。
+  Ticket 属于调用方，保存 request ID、body、folder、digest 和上下文。明确拒绝不查询旧结果；只有提交响应不确定
+  时按 ID 恢复并比对完整摘要。SDK 不写 daemon 状态，不单独登记 Run 或租约。
+- 一个候选评测是现有 BenchJob；框架给出任务 IDs、seeds 和 Method。Orbit 按已有 trial 流程运行 solve、独立
+  verify、score 和报告。返回前等待全部关联 Run（含历史重试）的终态、cleanup=done 和租约释放。
+  execution、cleanup、evaluation validity 分开保留；无效／不完整评测不变为算法的零分。
+- `Method.candidate` 仅适用于 external 方法，保存源码目录及 SHA-256、argv、非秘密 env、passEnv 凭据引用、
+  显式只读运行时挂载。benchmark 必须声明 `candidateProtocol: orbit.candidate/1`。
+  提交和 solve 构建时校验源码；daemon 复制实际校验字节到 trial staging，普通 Run 只读挂载该快照。
+  Method revision 包含候选源码和运行配置；改变参数需要新的请求身份。
+- benchmark 的 `agentTask` 提供公开 instruction 和 `input`（text questions 或 workspace）。Orbit 写入
+  `orbit.candidate/1` 请求，含 task_id、seed、instruction、input 和 benchmark workdir。
+  `ORBIT_CANDIDATE_TASK` 指向请求，`/orbit-candidate` 是只读源码，`ORBIT_OUTPUT` 沿用普通 Run。
+  候选必须生成 benchmark 要求的答案／补丁；候选不能自报评测分数。verify 不接收候选环境、凭据或源码挂载。
+  初版只支持 Docker 与独立 verify，不支持把 grader 放进候选同一容器的 after 阶段。
+- task catalog 的可选 `public` 字段只含可公开的题干和元数据，用于框架划分与反馈；评分答案不在候选请求内。
+  benchmark 声明 official 规则；SDK 交付原始 BenchReport，插件不调用框架自己的评分器。
+  当前 official 规则只支持现有 task/sample 均值；不能用该接口假装支持其他 benchmark 的特殊聚合。
+- HarnessGrad 使用 evaluation-provider 接口贯通 H0、RSI 候选和 eval side；导出有效 Agent 配置和独立入口。
+  solve shim 只调用候选的 `entrypoint --task --workdir`，不调用 run_one。FlashRSI 使用 Benchmark.evaluate
+  与 evaluation factory；solve shim 恢复候选 Snapshot 并只执行 Agent，评分由 Orbit benchmark 产生。
+  两边原生独立运行能力保留；旧 Orbit trial-executor／rollout 接入、`orbit_tasks` 包和专用命令移除。
 
-FlashRSI 的可选 factory 绑定 Agent.rollout 中的 task executor，保持 Snapshot/config 固定、Task 顺序和原生结果。
-普通 question task（env=None）在独立 Docker Run 内调用 native Agent.run；supplied_context 使用 process
-Run 调用原生环境执行器，保留原生 Target 容器、依赖引导和仅允许模型端点的代理网络，子资源统一标记和清理。
-Worker ask/edit、RSI 方法和 grade 不变。Harbor/AppWorld/browser 等其他环境在批次提交前显式拒绝。
-基础设施异常在 grade 前抛出，native error Trajectory 保持原计分语义。
-当前两种适配均为同机；详情、配置、能力边界及原生入口离线控制见 [RSI task guide](guides/rsi-tasks.md)。
-旧 harnessgrad-task / harnessgrad / harnessgrad-result 命令和专用协议已移除，历史 Runs/产物仍可读。
-全过程 RSI 调度仍是后续工作。
+候选依赖必须预装到 benchmark 运行环境，或通过显式只读 runtime mounts 提供；Orbit 不悄悄替换 benchmark
+镜像来满足框架。无法保留的 runtime、交互环境和评分语义应明确拒绝。框架的自动断点续跑与评测 Ticket
+关联尚未实现；手动恢复提交不等同于整个 RSI 自动恢复。详见 [RSI evaluation guide](guides/rsi-evaluation.md)。
 
 **教学模板**：`orbit bench init <name> <directory> [--template adapter|manifest]` 经 client 调用
 `POST /bench/init`（`BenchInitRequest` / `BenchInitResult`）。daemon 是文件写者，在父目录已存在的全新绝对路径
@@ -2228,9 +2233,24 @@ Reference/empty checks can execute native traces offline, which does not validat
 or prompt-injection defenses. See the [task record](tasks/20261116-remaining-benchmarks.md).
 
 SWE-bench uses the canonical family identity `swebench` in the adapter, catalog and resource preparation.
-SWE-bench Lite uses immutable official instance images, original eval scripts and native
-F2P/P2P resolved reports in fresh verifier containers. The Python harness environment is kept
-out of the repository test process. Tasks lacking installed images remain listed unsupported.
+SWE-bench Lite and Verified use immutable official instance images, original eval scripts and native
+F2P/P2P resolved reports in fresh verifier containers, with the official root user. Verified binds the
+original 500-row dataset revision and canonical content digest; task selection happens in the job.
+The Python harness environment stays out of the repository test process. Regular candidate inputs
+omit private test scripts and reference patches; only explicit oracle controls receive reference
+patches. Public diagnostics and Run provenance are returned to the framework. Tasks lacking installed images remain listed unsupported.
+An optional, default-off `caBundle` plus `caBundleSha256` repairs the legacy `psf/requests`
+certificate trust store. Validated public PEM bytes are copied into each phase's staging and mounted
+read-only at `/testbed/requests/cacert.pem`; the hash is part of the collected task source and result
+provenance. Solve and verify check the mounted identity; rescore rejects a changed bundle. Candidate
+preparation marks only that file `assume-unchanged` in the Git index so infrastructure bytes do not
+enter its patch. Tasks whose reference or test patch modifies the certificate file are unsupported
+with the overlay. TLS verification, official tests and scoring remain unchanged. This explicit
+environment repair requires calibration and the same bundle in native comparisons; it does not
+establish equivalence to the untouched image environment.
+The optional native parity helper runs upstream `run_instance` under an Orbit process lease,
+restricts it to selected image digests and labelled containers, and confirms cleanup. Its audit logs
+are operator-only: oracle logs can contain the reference diff and must not become RSI feedback.
 AppWorld public train/dev uses a private native code-execution service with original safety
 guards; independent replay runs the original task-success evaluator, not a subject-reported score
 or the grouped scenario metric. Both adapters preserve native reference/empty controls.

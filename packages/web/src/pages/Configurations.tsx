@@ -31,6 +31,7 @@ export function basisText(r: MethodRevisionEntry): string {
     b.bundleDigest ? `bundle ${b.bundleDigest.slice(0, 8)}` : null,
     b.entrypoint,
     b.config ? `config ${Object.keys(b.config).length} keys` : null,
+    b.candidateDigest ? `candidate ${b.candidateDigest.slice(7, 15)}` : null,
     b.policyDigest ? `policy ${b.policyDigest.slice(7, 15)}` : null,
   ]
     .filter(Boolean)

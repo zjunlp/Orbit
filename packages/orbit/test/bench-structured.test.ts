@@ -1,0 +1,329 @@
+// Explicit client doubles exercise CLI protocol and completion barriers; no real Runs are launched.
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { Command } from "commander";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import {
+  readBenchSubmission,
+  registerBenchSubmission,
+  waitForBench,
+} from "../src/cli/bench-submission.ts";
+import { ApiError, OrbitClient } from "../src/client/index.ts";
+import { BenchJobDetail, BenchTaskList, Run } from "../src/contracts/index.ts";
+import { contentDigest } from "../src/lib/content-digest.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "orbit-bench-structured-"));
+const client = new OrbitClient({ url: "http://127.0.0.1:7717", token: "fixture", pid: 1 });
+const requestId = "6fdcbf8a-4101-49aa-ae88-56bf00295e92";
+const spec = {
+  benchmark: "fixture",
+  tasks: ["one"],
+  methods: [{ name: "candidate", agent: "empty" }],
+};
+const time = "2026-12-07T00:00:00Z";
+
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  process.exitCode = 0;
+});
+
+function fixtureDetail() {
+  return BenchJobDetail.parse({
+    job: { id: "job", spec, state: "done", createdAt: time, endedAt: time },
+    trials: [
+      {
+        id: "trial",
+        jobId: "job",
+        task: "one",
+        method: "candidate",
+        seed: 0,
+        state: "done",
+        solveRunId: "solve",
+        verifyRunId: "verify",
+        outcome: {
+          execution: "succeeded",
+          evaluation: "valid",
+          score: 0,
+          maxScore: 1,
+          issues: [],
+          cleanup: "done",
+        },
+        createdAt: time,
+        endedAt: time,
+      },
+    ],
+    summary: [],
+  });
+}
+function fixtureRun(id: string) {
+  return Run.parse({
+    id,
+    spec: { backend: "process", command: ["true"] },
+    state: "succeeded",
+    reason: null,
+    exitCode: 0,
+    node: "fixture",
+    image: null,
+    containerId: null,
+    lease: null,
+    code: null,
+    note: "",
+    cleanup: "done",
+    createdAt: time,
+    startedAt: time,
+    endedAt: time,
+  });
+}
+function program(connect: () => Promise<OrbitClient> = async () => client) {
+  const command = new Command();
+  registerBenchSubmission(command.command("bench"), connect);
+  return command;
+}
+function inputFile(value: unknown = spec) {
+  const file = join(dir, "submission.json");
+  writeFileSync(file, JSON.stringify(value));
+  return file;
+}
+function capture() {
+  return vi.spyOn(console, "log").mockImplementation(() => {});
+}
+
+describe("structured benchmark input", () => {
+  it("exposes complete task discovery without dropping public questions or capabilities", async () => {
+    const listing = BenchTaskList.parse({
+      tasks: [
+        {
+          id: "one",
+          title: null,
+          supported: true,
+          reason: null,
+          public: { prompt: "Compute 2+2", metadata: { split: "train" } },
+        },
+      ],
+      capabilities: {
+        methods: ["external"],
+        candidateProtocol: "orbit.candidate/1",
+        conditions: {},
+        scoreKind: "binary",
+        rescore: "score",
+      },
+    });
+    vi.spyOn(client, "benchInfo").mockResolvedValue(listing);
+    const output = capture();
+    await program().parseAsync(["node", "orbit", "bench", "info", "fixture", "--json"]);
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toEqual(listing);
+  });
+
+  it("reads files and chunked stdin with identical normalization", async () => {
+    const input = { ...spec, name: "quotes ' $HOME 中文 𝄞" };
+    const bytes = Buffer.from(JSON.stringify(input));
+    const fromStdin = await readBenchSubmission(
+      "-",
+      Readable.from([bytes.subarray(0, 33), bytes.subarray(33)]),
+    );
+    expect(fromStdin).toEqual(await readBenchSubmission(inputFile(input)));
+    expect(fromStdin).toMatchObject({ name: input.name, seeds: 1, options: {}, lineage: {} });
+  });
+  it("rejects invalid UTF-8, oversized stdin and unknown fields", async () => {
+    for (const bytes of [
+      Buffer.from([0xff]),
+      Buffer.alloc(1024 * 1024 + 1),
+      Buffer.from(JSON.stringify({ ...spec, taks: [] })),
+    ])
+      await expect(readBenchSubmission("-", Readable.from([bytes]))).rejects.toThrow();
+    const oversized = join(dir, "oversized.json");
+    writeFileSync(oversized, Buffer.alloc(1024 * 1024 + 1));
+    await expect(readBenchSubmission(oversized)).rejects.toThrow(/exceeds/);
+  });
+  it("plans offline and submits exactly the fingerprinted body with equivalent defaults", async () => {
+    const output = capture();
+    const connect = vi.fn(async () => client);
+    await program(connect).parseAsync([
+      "node",
+      "orbit",
+      "bench",
+      "submit",
+      inputFile(),
+      "--plan",
+      "--json",
+      "--folder",
+      "study",
+      "--request-id",
+      requestId,
+    ]);
+    const plan = JSON.parse(String(output.mock.calls.at(-1)?.[0]));
+    expect(connect).not.toHaveBeenCalled();
+    expect(plan.body.requestId).toBeUndefined();
+    expect(plan.payloadDigest).toBe(contentDigest({ body: plan.body, folder: "study" }));
+    const submit = vi.spyOn(client, "benchSubmit").mockResolvedValue(fixtureDetail().job);
+    await program().parseAsync([
+      "node",
+      "orbit",
+      "bench",
+      "submit",
+      inputFile({ ...spec, seeds: 1, options: {}, lineage: {} }),
+      "--json",
+      "--folder",
+      "study",
+      "--request-id",
+      requestId,
+    ]);
+    expect(submit).toHaveBeenCalledWith({ ...plan.body, requestId }, "study");
+  });
+  it.each([
+    [409, "rejected"],
+    [400, "rejected"],
+    [408, "uncertain"],
+    [503, "uncertain"],
+  ])("classifies HTTP %s as %s without looking up an old job", async (status, kind) => {
+    const output = capture();
+    vi.spyOn(client, "benchSubmit").mockRejectedValue(new ApiError(status, "fixture failure"));
+    const lookup = vi.spyOn(client, "benchSubmission");
+    await program().parseAsync([
+      "node",
+      "orbit",
+      "bench",
+      "submit",
+      inputFile(),
+      "--json",
+      "--request-id",
+      requestId,
+    ]);
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toEqual({
+      error: { kind, status, message: "fixture failure" },
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+  it("rejects conflicting request identities before connecting", async () => {
+    const output = capture();
+    const connect = vi.fn(async () => client);
+    await program(connect).parseAsync([
+      "node",
+      "orbit",
+      "bench",
+      "submit",
+      inputFile({ ...spec, requestId }),
+      "--json",
+      "--request-id",
+      "c3840461-8c97-4ec6-b2ba-02490b25c06e",
+    ]);
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
+      error: { kind: "rejected", message: expect.stringMatching(/conflicts/) },
+    });
+    expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+describe("benchmark completion barrier", () => {
+  it("waits for trial completion, execution, cleanup and lease release, including earlier attempts", async () => {
+    const detail = fixtureDetail();
+    const trial = detail.trials[0];
+    assert(trial?.outcome);
+    const outcome = trial.outcome;
+    trial.history.push({ verifyRunId: "old-scoring", outcome, endedAt: time });
+    trial.priorAttempts = [
+      {
+        solveRunId: "old-solve",
+        verifyRunId: "old-verify",
+        outcome,
+        history: [{ verifyRunId: "old-attempt-scoring", outcome, endedAt: time }],
+      },
+    ];
+    let step = 0;
+    const pause = vi.fn(async () => {
+      step += 1;
+    });
+    vi.spyOn(client, "benchJob").mockImplementation(async () => {
+      const next = structuredClone(detail);
+      if (step === 0) next.job.state = "running";
+      if (step === 1) {
+        const trial = next.trials[0];
+        assert(trial);
+        trial.state = "verifying";
+      }
+      return next;
+    });
+    const get = vi.spyOn(client, "get").mockImplementation(async (id) => {
+      const run = fixtureRun(id);
+      if (id === "old-solve") {
+        if (step === 2) run.state = "running";
+        if (step === 3) run.cleanup = "pending";
+        if (step === 4)
+          run.lease = {
+            id: "lease",
+            runId: id,
+            node: "fixture",
+            gpuIds: [],
+            roles: [],
+            cpus: 1,
+            memGB: 1,
+            state: "active",
+            createdAt: time,
+            releasedAt: null,
+          };
+      }
+      return run;
+    });
+    expect(await waitForBench(client, "job", pause)).toEqual(detail);
+    expect(pause).toHaveBeenCalledTimes(5);
+    expect(new Set(get.mock.calls.map(([id]) => id))).toEqual(
+      new Set(["solve", "verify", "old-scoring", "old-solve", "old-verify", "old-attempt-scoring"]),
+    );
+  });
+  it("fails explicitly if any retained Run cannot clean up", async () => {
+    vi.spyOn(client, "benchJob").mockResolvedValue(fixtureDetail());
+    vi.spyOn(client, "get").mockImplementation(async (id) => ({
+      ...fixtureRun(id),
+      cleanup: "failed",
+    }));
+    await expect(waitForBench(client, "job", vi.fn())).rejects.toThrow(
+      /cleanup failed.*solve.*verify/,
+    );
+    const output = capture();
+    await program().parseAsync(["node", "orbit", "bench", "wait", "job", "--json"]);
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
+      error: { kind: "rejected", message: expect.stringMatching(/cleanup failed/) },
+    });
+    expect(process.exitCode).toBe(1);
+  });
+  it.each(["valid", "invalid", "cancelled", "failed"])(
+    "preserves complete %s detail and uses an honest exit code",
+    async (condition) => {
+      const detail = fixtureDetail();
+      const outcome = detail.trials[0]?.outcome;
+      assert(outcome);
+      if (condition === "invalid") outcome.evaluation = "invalid";
+      if (condition === "cancelled") detail.job.state = "cancelled";
+      if (condition === "failed") outcome.execution = "failed";
+      vi.spyOn(client, "benchJob").mockResolvedValue(detail);
+      vi.spyOn(client, "get").mockImplementation(async (id) => fixtureRun(id));
+      const output = capture();
+      await program().parseAsync(["node", "orbit", "bench", "wait", "job", "--json"]);
+      expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toEqual(detail);
+      expect(process.exitCode ?? 0).toBe(condition === "valid" ? 0 : 1);
+    },
+  );
+  it("submit --wait uses the same complete result contract", async () => {
+    const detail = fixtureDetail();
+    vi.spyOn(client, "benchSubmit").mockResolvedValue(detail.job);
+    vi.spyOn(client, "benchJob").mockResolvedValue(detail);
+    vi.spyOn(client, "get").mockImplementation(async (id) => fixtureRun(id));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const output = capture();
+    await program().parseAsync([
+      "node",
+      "orbit",
+      "bench",
+      "submit",
+      inputFile(),
+      "--wait",
+      "--json",
+    ]);
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toEqual(detail);
+  });
+});

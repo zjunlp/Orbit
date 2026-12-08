@@ -1,0 +1,293 @@
+"""Benchmark evaluation through Orbit's CLI and existing daemon-owned jobs."""
+import asyncio
+from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import threading
+import uuid
+
+from .protocol import encode, write_json
+
+
+class EvaluationError(RuntimeError):
+    def __init__(self, message, *, job_id=None, request_id=None, detail=None):
+        super().__init__(message)
+        self.job_id, self.request_id, self.detail = job_id, request_id, detail
+
+
+class EvaluationRejected(EvaluationError):
+    """A definite rejection; lookup must not turn it into a successful old result."""
+
+
+class EvaluationConflict(EvaluationRejected):
+    """A request identity is already associated with different evaluation settings."""
+
+
+@dataclass(frozen=True)
+class Ticket:
+    path: Path
+
+    def __post_init__(self):
+        object.__setattr__(self, "path", Path(self.path).resolve())
+
+    def read(self):
+        return json.loads(self.path.read_text())
+
+
+class EvaluationClient:
+    def __init__(self, *, work_root, orbit=("orbit",), folder=""):
+        self.work_root = Path(work_root).resolve()
+        self.work_root.mkdir(parents=True, exist_ok=True)
+        self.orbit = [orbit] if isinstance(orbit, str) else list(orbit)
+        self.folder = folder
+        self._pending = {}
+        self._lock = threading.RLock()
+        self._closing = False
+
+    def _call(self, *args, payload=None, timeout=660, allow_failure=False):
+        try:
+            result = subprocess.run([*self.orbit, *args], input=payload, text=True,
+                                    capture_output=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise EvaluationError(f"Orbit CLI could not complete: {exc}") from exc
+        if result.returncode and not allow_failure:
+            try:
+                error = json.loads(result.stdout).get("error", {})
+            except (ValueError, AttributeError):
+                error = {}
+            if not isinstance(error, dict):
+                error = {}
+            message = error.get("message") or result.stderr.strip() or f"orbit exited {result.returncode}"
+            kind = error.get("kind")
+            if kind == "rejected":
+                cls = EvaluationConflict if error.get("status") == 409 else EvaluationRejected
+                raise cls(message)
+            raise EvaluationError(message)
+        return result
+
+    def catalog(self, benchmark):
+        return json.loads(self._call("bench", "info", benchmark, "--json").stdout)
+
+    def _plan(self, body, folder):
+        plan = json.loads(self._call("bench", "submit", "-", "--plan", "--json",
+                                    "--folder", folder, payload=encode(body).decode()).stdout)
+        if (not isinstance(plan.get("body"), dict) or plan.get("folder") != folder
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", plan.get("payloadDigest", ""))):
+            raise EvaluationError("invalid benchmark plan; use the CLI packaged with this SDK")
+        return plan
+
+    def prepare(self, body, *, request_id=None, context=None):
+        if body.get("requestId") is not None:
+            raise ValueError("pass request_id separately from the benchmark submission")
+        identity = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
+        plan = self._plan(body, self.folder)
+        directory = Path(tempfile.mkdtemp(prefix="evaluation-", dir=self.work_root))
+        ticket = Ticket(directory / "ticket.json")
+        write_json(ticket.path, {"schema": "orbit.evaluation-ticket/1", "request_id": identity,
+                                "body": plan["body"], "folder": self.folder,
+                                "payload_digest": plan["payloadDigest"], "context": context or {}})
+        return ticket
+
+    def _identity(self, data):
+        if data.get("schema") != "orbit.evaluation-ticket/1":
+            raise EvaluationConflict("unsupported evaluation ticket")
+        uuid.UUID(data["request_id"])
+        plan = self._plan(data["body"], data["folder"])
+        if data["payload_digest"] != plan["payloadDigest"]:
+            raise EvaluationConflict("evaluation ticket changed; prepare a new request identity")
+        return plan["payloadDigest"]
+
+    def _match(self, job, identity, digest):
+        submission = job.get("submission") or {}
+        if not job.get("id") or submission.get("requestId") != identity:
+            raise EvaluationError("mismatched evaluation acknowledgement", request_id=identity)
+        if submission.get("payloadDigest") != digest:
+            raise EvaluationConflict("request identity belongs to a different benchmark submission",
+                                     request_id=identity)
+
+    def lookup(self, request_id):
+        return json.loads(self._call("bench", "submission", str(uuid.UUID(request_id)), "--json").stdout)["job"]
+
+    def submit(self, ticket):
+        data = ticket.read()
+        identity, digest = data["request_id"], self._identity(data)
+        with self._lock:
+            if self._closing:
+                raise EvaluationError("evaluation client is closing")
+            prior = self._pending.get(identity)
+            if prior and prior["digest"] != digest:
+                raise EvaluationConflict("request identity has different evaluation settings")
+            entry = prior or {"job_id": None, "digest": digest}
+            self._pending[identity] = entry
+        try:
+            result = self._call("bench", "submit", "-", "--request-id", identity, "--json",
+                                "--folder", data["folder"], payload=encode(data["body"]).decode())
+            job = json.loads(result.stdout)
+        except EvaluationRejected:
+            with self._lock:
+                if prior is None and self._pending.get(identity) is entry:
+                    self._pending.pop(identity, None)
+            raise
+        except (EvaluationError, ValueError, subprocess.TimeoutExpired) as exc:
+            try:
+                job = self.lookup(identity)
+            except (EvaluationError, ValueError, subprocess.TimeoutExpired):
+                job = None
+            if job is None:
+                raise EvaluationError(f"submission uncertain; retain {ticket.path}: {exc}",
+                                      request_id=identity) from exc
+        try:
+            self._match(job, identity, digest)
+        except EvaluationConflict:
+            with self._lock:
+                if prior is None and self._pending.get(identity) is entry:
+                    self._pending.pop(identity, None)
+            raise
+        with self._lock:
+            self._pending[identity] = {"job_id": job["id"], "digest": digest}
+            closing = self._closing
+        if closing:
+            self._cancel_job(job["id"])
+            raise EvaluationError("evaluation cancelled while submitting", job_id=job["id"])
+        return ticket
+
+    def _wait_job(self, job_id):
+        raw = self._call("bench", "wait", job_id, "--json", timeout=None, allow_failure=True)
+        try:
+            detail = json.loads(raw.stdout)
+            if detail.get("job", {}).get("id") != job_id:
+                raise ValueError((detail.get("error") or {}).get("message") or "mismatched evaluation result")
+            if detail["job"].get("state") not in ("done", "cancelled"):
+                raise ValueError("evaluation has not reached a terminal state")
+            if any(t.get("state") != "done" for t in detail["trials"]):
+                raise ValueError("evaluation trials have not finished")
+            if any((t.get("outcome") or {}).get("cleanup") != "done" for t in detail["trials"]):
+                raise ValueError("evaluation cleanup is not complete")
+        except (ValueError, AttributeError, KeyError) as exc:
+            raise EvaluationError(raw.stderr.strip() or str(exc), job_id=job_id) from exc
+        with self._lock:
+            self._pending = {k: v for k, v in self._pending.items() if v["job_id"] != job_id}
+        return detail, raw.returncode
+
+    def wait(self, ticket):
+        data = ticket.read()
+        digest = self._identity(data)
+        job = self.lookup(data["request_id"])
+        if job is None:
+            raise EvaluationError("evaluation has not been acknowledged; submit the retained ticket")
+        self._match(job, data["request_id"], digest)
+        detail, code = self._wait_job(job["id"])
+        self._match(detail["job"], data["request_id"], digest)
+        trials = detail["trials"]
+        if code or detail["job"].get("state") != "done" or not trials or any((t.get("outcome") or {}).get("evaluation") != "valid"
+                                     or (t.get("outcome") or {}).get("execution") not in ("succeeded", "skipped")
+                                     for t in trials):
+            raise EvaluationError("benchmark evaluation did not produce valid completed trials",
+                                  job_id=job["id"], detail=detail)
+        reports = json.loads(self._call("bench", "report", job["id"], "--json").stdout)
+        if not isinstance(reports, list) or not reports:
+            raise EvaluationError("benchmark has no sealed evaluation report", job_id=job["id"])
+        if any(not isinstance(r, dict) or not isinstance(r.get("revision"), int) for r in reports):
+            raise EvaluationError("invalid benchmark report revisions", job_id=job["id"])
+        report = max(reports, key=lambda r: r["revision"])
+        if report.get("jobId") != job["id"] or not report.get("official"):
+            raise EvaluationError("benchmark must declare its official aggregation rule", job_id=job["id"])
+        methods = report.get("methods")
+        if not isinstance(methods, list) or not methods:
+            raise EvaluationError("benchmark report has no method results", job_id=job["id"], detail=detail)
+        expected_methods = {m["name"] for m in detail["job"]["spec"]["methods"]}
+        if (any(not isinstance(m, dict) for m in methods) or len(methods) != len(expected_methods)
+                or {m.get("method") for m in methods} != expected_methods):
+            raise EvaluationError("benchmark report method coverage differs from the job", job_id=job["id"], detail=detail)
+        def finite(value):
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        if any(not isinstance(m, dict) or not isinstance(m.get("official"), dict) or not finite(m["official"].get("value"))
+               or m["official"].get("partial") or m.get("missing", 1) or m.get("invalid", 1) or m.get("unknown", 1)
+               for m in methods):
+            raise EvaluationError("benchmark report is incomplete", job_id=job["id"], detail=detail)
+        artifacts, seen = [], set()
+        for trial in trials:
+            for phase in ("solve", "verify"):
+                run_id = trial.get(f"{phase}RunId")
+                if run_id and run_id not in seen:
+                    seen.add(run_id)
+                    files = json.loads(self._call("artifacts", run_id, "--json").stdout)
+                    artifacts.append({"run_id": run_id, "phase": phase, "files": files["files"],
+                                      "truncated": files.get("truncated", False)})
+        return {"schema": "orbit.evaluation-result/1", **detail, "report": report,
+                "artifacts": artifacts, "cleanup": {"complete": True}, "context": data["context"]}
+
+    def read_artifact(self, run_id, path):
+        return self._call("artifact", run_id, path).stdout
+
+    def evaluate(self, body, *, context=None, request_id=None):
+        ticket = self.prepare(body, context=context, request_id=request_id)
+        try:
+            return self.wait(self.submit(ticket))
+        except EvaluationRejected:
+            raise
+        except BaseException:
+            with self._lock:
+                pending = ticket.read()["request_id"] in self._pending
+            if pending:
+                self.cancel(ticket)
+            raise
+
+    async def evaluate_async(self, body, *, context=None, request_id=None):
+        task = asyncio.create_task(asyncio.to_thread(self.evaluate, body, context=context, request_id=request_id))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.to_thread(self.close)
+            except EvaluationError:
+                pass
+            try:
+                await task
+            except EvaluationError:
+                pass
+            await asyncio.to_thread(self.close)
+            raise
+
+    def _cancel_job(self, job_id):
+        self._call("bench", "cancel", job_id)
+        self._wait_job(job_id)
+
+    def cancel(self, ticket):
+        data = ticket.read()
+        digest = self._identity(data)
+        job = self.lookup(data["request_id"])
+        if job is None:
+            raise EvaluationError(f"submission uncertain; retain {ticket.path}")
+        self._match(job, data["request_id"], digest)
+        self._cancel_job(job["id"])
+
+    def close(self):
+        with self._lock:
+            self._closing = True
+            pending = dict(self._pending)
+        errors = []
+        for identity, entry in pending.items():
+            try:
+                job_id = entry["job_id"]
+                if job_id is None:
+                    job = self.lookup(identity)
+                    if job is None:
+                        raise EvaluationError(f"submission {identity} is uncertain; retain its ticket")
+                    self._match(job, identity, entry["digest"])
+                    job_id = job["id"]
+                self._cancel_job(job_id)
+            except (EvaluationError, ValueError) as exc:
+                errors.append(str(exc))
+        if errors:
+            raise EvaluationError("cleanup not confirmed: " + "; ".join(errors))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()

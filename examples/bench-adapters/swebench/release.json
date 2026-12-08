@@ -66,5 +66,16 @@
     "swebench/versioning/extract_web/get_versions_xarray.py": "39f11d8ed078f59c1f432afa40e82a95a6286623c369682a68c4f3e90a5f156b",
     "swebench/versioning/get_versions.py": "78853ad359147cc2690c12173b57b4ba56df244f38f3d23668217194b017ffb0",
     "swebench/versioning/utils.py": "d1ac6a4a0cdd1d3aede53549184d4a70e4e4c37f4432d72308f5d810b037ba6c"
+  },
+  "datasets": {
+    "Verified-test": {
+      "repository": "princeton-nlp/SWE-bench_Verified",
+      "revision": "c104f840cc67f8b6eec6f759ebc8b2693d585d4a",
+      "split": "test",
+      "rows": 500,
+      "file": "data/test-00000-of-00001.parquet",
+      "fileSha256": "a45b1fe4e2f0c8390b2b2938ac83e92ed5979000856808f3679c07812e9e6dcd",
+      "canonicalSha256": "e1b70254514c107a92a37514ee94faae646baed60f97bd535097bb910d042df5"
+    }
   }
 }

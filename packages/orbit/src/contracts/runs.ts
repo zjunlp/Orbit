@@ -498,6 +498,20 @@ export const RunSubmissionIdentity = z.strictObject({
   payloadDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
 });
 export type RunSubmissionIdentity = z.infer<typeof RunSubmissionIdentity>;
+/** Offline CLI projection; the digest uses the same normalized submission as the client. */
+export const RunSubmissionPlan = z.strictObject({
+  spec: RunSpec,
+  folder: Folder,
+  payloadDigest: RunSubmissionIdentity.shape.payloadDigest,
+});
+export const RunSubmissionFailure = z.strictObject({
+  error: z.strictObject({
+    kind: z.enum(["rejected", "uncertain"]),
+    message: z.string(),
+    status: z.number().int().optional(),
+  }),
+});
+
 /** Older daemons reject this envelope instead of silently discarding its retry identity. */
 export const RunSubmissionEnvelope = z.strictObject({
   requestId: RunSubmissionRequestId,

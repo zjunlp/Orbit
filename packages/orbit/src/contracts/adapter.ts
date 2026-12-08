@@ -10,6 +10,7 @@ import {
   ResourceOverride,
   Review,
 } from "./bench.ts";
+import { CandidateInput } from "./candidate.ts";
 import { EnvName } from "./common.ts";
 import {
   BatchEpisode,
@@ -99,6 +100,7 @@ export const AdapterRunSpec = z
     agentTask: z
       .object({
         instruction: z.string().min(1),
+        input: CandidateInput.optional(),
         tools: AgentTools.optional(),
         /** Prefix for the resolved Agent CLI argv, executed after any harness installation. */
         wrapper: z.array(z.string()).min(1).optional(),

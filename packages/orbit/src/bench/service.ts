@@ -75,6 +75,7 @@ import {
 } from "../contracts/index.ts";
 import { resolveMetrics } from "../contracts/metrics.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
+import { inspectCandidate } from "../lib/candidate.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { dirBytes } from "../records/index.ts";
 import { AUTH_TEST_GROUP, NotFoundError, type RunService, UserError } from "../runs/service.ts";
@@ -497,6 +498,15 @@ export class BenchService {
       names.add(m.name);
       if (info.capabilities && !capabilityAllows(info.capabilities.methods, m.agent))
         throw new UserError(`${b.name} does not support ${m.agent} methods`);
+      if (m.candidate) {
+        if (info.capabilities?.candidateProtocol !== "orbit.candidate/1")
+          throw new UserError(`${b.name} does not support the orbit.candidate/1 protocol`);
+        try {
+          inspectCandidate(m.candidate.source, undefined, m.candidate.digest);
+        } catch (error) {
+          throw new UserError(`${m.name}: ${(error as Error).message}`);
+        }
+      }
       this.checkMethod(m, info.capabilities?.requires ?? []);
       if (m.agent === "policy") {
         if (m.effort) throw new UserError(`${m.name}: effort is a CLI Agent option`);

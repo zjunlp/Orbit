@@ -141,41 +141,32 @@ RSI 框架负责候选修改和评分。用 `orbit resources` 查看资源，`or
 
 ### 接入 RSI 框架
 
-框架保留 RSI 循环、候选修改和原生评分，通过 executor 适配器将**每轮中的每个任务**提交为独立的
-Orbit Run。Orbit 预约资源、启动原生 runner、保存日志与结果，确认清理完成后回传原生结果；
-框架再汇总结果、决定下一轮改进。
+Orbit 统一执行 **benchmark 任务与评测**。RSI 框架决定候选 Agent、训练／验证／测试划分、任务列表和重复次数；
+benchmark 定义环境、评分与聚合规则。Orbit 准备环境、运行候选、调用独立 grader，在清理完成后交付报告、日志和产物。
+框架再根据反馈改进下一轮候选。
 
-任务 SDK 已包含在当前源码中；需使用提供 `orbit sdk-path` 的构建版本
-（见 [安装与适配器指南](docs/guides/rsi-tasks.md)）。在框架的 Python 环境中安装：
+在框架的 Python 环境中安装当前源码构建提供的评测 SDK：
 
 ```bash
 python -m pip install "$(orbit sdk-path)"
 ```
 
-**两个框架都需要带可选 executor 接口的版本。** 仅安装 Orbit 不会自动修改上游代码；
-RSI 方法保持原样，不配置 executor 时仍走原生执行。
-
-| 框架 | 任务边界 | 启用方式 |
+| 框架 | 接入位置 | 启用方式 |
 | --- | --- | --- |
-| HarnessGrad | 每个未命中缓存的原生 trial：setup → solve agent → verifier | `--trial-executor orbit_tasks.adapters.harnessgrad:create_executor`，配合 JSON 执行配置 |
-| FlashRSI | 每个 Target rollout 任务；Worker 编辑和评分仍由原框架负责 | 在原生 YAML 中设置 `execution.factory: orbit_tasks.adapters.flashrsi:create_executor` 和 `execution.options` |
+| HarnessGrad | H0、候选评测与 eval side | `--evaluation-provider orbit_evals.adapters.harnessgrad:create_provider --evaluation-config /path/to/provider.json` |
+| FlashRSI | RSI 算法评测候选与独立 evaluate | `evaluation.factory: orbit_evals.adapters.flashrsi:create_evaluator` |
 
-以 HarnessGrad 为例，按 [完整配置样例](docs/guides/rsi-tasks.md#harnessgrad) 准备 `hg-orbit.json`，
-指定源码、Python、私有工作目录与每任务资源，然后使用原生命令：
+两个框架都需要对应的 evaluation 接口补丁；仅安装 Orbit 不会自动修改上游。RSI 方法不变。
+benchmark 在 Orbit 登记一次，并声明 `candidateProtocol: orbit.candidate/1`；兼容候选可以来自不同框架，
+框架插件不再调用各自的 benchmark setup 或 grader。
 
-```bash
-harnessgrad run --config experiments/my-study.json \
-  --trial-executor orbit_tasks.adapters.harnessgrad:create_executor \
-  --trial-executor-config /srv/runtime/hg-orbit.json
-```
+统一的 `EvaluationClient` 复用现有 Bench job、trial 和普通 Run，通过 CLI／HTTP 提交、恢复、等待、取消和读取产物。
+候选代码和运行配置进入完整提交摘要，凭据只传引用；无效评测不会被当成零分交给 RSI。
+详见[接口、运行配置与可复现样例](docs/guides/rsi-evaluation.md)。
 
-当前适配器要求 daemon 与框架在**同一台机器**。FlashRSI 支持普通问答与原生 `supplied_context`，
-其他环境在派发前明确拒绝。离线控制已覆盖真实 Run、原生 driver、结果回传、取消及资源清理；
-真实模型／GPU 实验尚未验证，整个 RSI 流程的编排尚未实现。资源限制、上游接口要求与可复现检查见指南。
-
-接入新框架时，围绕其原生任务入口编写适配器，使用统一 `TaskClient` 和版本化 JSON 输入／结果协议；
-提交、恢复、等待、取消和产物读取继续走现有 Run API，无需新增框架专用 Orbit 命令。
-旧的 `harnessgrad`、`harnessgrad-result` 和 `harnessgrad-task` 命令已移除。
+当前候选执行支持同机 Docker，依赖需要显式准备；FlashRSI 插件先支持公开题干的文本任务。
+旧的 `orbit_tasks`、原生 trial／rollout 托管及 HarnessGrad 专用命令已移除，已有 Run 和产物继续可读。
+真实模型／GPU、SWE-bench Verified 和整个 RSI 编排不在本轮离线控制的验证范围内。
 
 <a id="documentation"></a>
 

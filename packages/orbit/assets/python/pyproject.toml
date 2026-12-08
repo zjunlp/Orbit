@@ -3,10 +3,10 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "orbit-task-sdk"
-version = "0.1.0"
-description = "Framework-neutral task execution through the Orbit Run API"
+name = "orbit-evaluation-sdk"
+version = "0.2.0"
+description = "Benchmark evaluation through Orbit with RSI framework plugins"
 requires-python = ">=3.11"
 
 [tool.setuptools.packages.find]
-include = ["orbit_tasks*"]
+include = ["orbit_evals*"]

@@ -74,23 +74,29 @@ try {
     assert.match(removed.stderr, /unknown command/);
   }
   const taskSdk = run(cli, ["sdk-path"]).trim();
+  assert.equal(existsSync(join(taskSdk, "orbit_tasks")), false);
   assert.equal(taskSdk, join(pkg, "dist/assets/python"));
   for (const name of [
     "pyproject.toml",
-    "orbit_tasks/client.py",
-    "orbit_tasks/worker.py",
-    "orbit_tasks/adapters/harnessgrad.py",
-    "orbit_tasks/adapters/flashrsi.py",
+    "orbit_evals/client.py",
+    "orbit_evals/protocol.py",
+    "orbit_evals/candidate_flashrsi.py",
+    "orbit_evals/adapters/_flashrsi.py",
+    "orbit_evals/adapters/candidate_harnessgrad.py",
+    "orbit_evals/adapters/harnessgrad.py",
+    "orbit_evals/adapters/flashrsi.py",
   ])
     assert.equal(
       readFileSync(join(taskSdk, name), "utf8"),
       readFileSync(join(root, "packages/orbit/assets/python", name), "utf8"),
     );
   assert.ok(run(cli, ["submit", "--help"]).includes("--request-id"));
+  assert.ok(run(cli, ["bench", "submit", "--help"]).includes("--request-id"));
+  assert.ok(run(cli, ["bench", "wait", "--help"]).includes("release resources"));
   run("python3", [
     "-B",
     "-c",
-    "import sys; sys.path.insert(0, sys.argv[1]); from orbit_tasks import TaskClient; from orbit_tasks.adapters import harnessgrad, flashrsi",
+    "import sys; sys.path.insert(0, sys.argv[1]); from orbit_evals import EvaluationClient; from orbit_evals.adapters import harnessgrad, flashrsi",
     taskSdk,
   ]);
   const examples = join(pkg, "dist/bench-assets/examples");

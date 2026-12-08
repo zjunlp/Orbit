@@ -76,11 +76,13 @@ def exercise(cli, python, directory, env, manifest):
             assert removed.returncode == 1 and "unknown command" in removed.stderr
         assert "--request-id" in orbit("submit", "--help").stdout
         sdk = Path(orbit("sdk-path").stdout.strip())
-        for name in ["pyproject.toml", "orbit_tasks/client.py", "orbit_tasks/worker.py",
-                     "orbit_tasks/adapters/harnessgrad.py", "orbit_tasks/adapters/flashrsi.py"]:
+        for name in ["pyproject.toml", "orbit_evals/client.py", "orbit_evals/protocol.py",
+                     "orbit_evals/candidate_flashrsi.py", "orbit_evals/adapters/_flashrsi.py",
+                     "orbit_evals/adapters/candidate_harnessgrad.py",
+                     "orbit_evals/adapters/harnessgrad.py", "orbit_evals/adapters/flashrsi.py"]:
             assert (sdk / name).is_file(), name
         run([python, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
-             "from orbit_tasks import TaskClient; from orbit_tasks.adapters import harnessgrad, flashrsi",
+             "from orbit_evals import EvaluationClient; from orbit_evals.adapters import harnessgrad, flashrsi",
              sdk], cwd=directory, env=runtime_env)
         payload = sdk.parents[2]
         assert (payload / "LICENSE").is_file()

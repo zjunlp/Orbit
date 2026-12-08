@@ -2,11 +2,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { Command } from "commander";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { waitAll } from "../src/cli/run.ts";
-import { downloadArtifact, readRunSpec } from "../src/cli/submission.ts";
-import { OrbitClient } from "../src/client/index.ts";
-import { Run } from "../src/contracts/index.ts";
+import { downloadArtifact, readRunSpec, registerSubmission } from "../src/cli/submission.ts";
+import { ApiError, OrbitClient } from "../src/client/index.ts";
+import { Run, RunSubmissionPlan } from "../src/contracts/index.ts";
+
+import { contentDigest } from "../src/lib/content-digest.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "orbit-submit-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -110,3 +113,55 @@ it("keeps execution success separate from cleanup failure in the wait exit statu
   });
   expect(process.exitCode).toBe(1);
 });
+
+it("plans the complete canonical submission without connecting", async () => {
+  const file = join(dir, "plan.json");
+  const input = {
+    image: "fixture",
+    command: ["echo", "中文 𝄞"],
+    resources: { cpus: 1.0, memGB: 2.5 },
+    env: { "10": "ten", "2": "two" },
+  };
+  writeFileSync(file, JSON.stringify(input));
+  const connect = vi.fn();
+  const output = vi.spyOn(console, "log").mockImplementation(() => {});
+  const program = new Command();
+  registerSubmission(program, connect);
+  await program.parseAsync([
+    "node",
+    "orbit",
+    "submit",
+    file,
+    "--plan",
+    "--json",
+    "--folder",
+    "study",
+  ]);
+  const plan = RunSubmissionPlan.parse(JSON.parse(String(output.mock.calls.at(-1)?.[0])));
+  expect(plan.payloadDigest).toBe(contentDigest({ spec: plan.spec, folder: "study" }));
+  expect(plan.spec.command).toEqual(input.command);
+  expect(plan.spec.resources.gpus).toBe(0);
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it.each([409, 400, 500])(
+  "reports submission HTTP %i without losing rejection semantics",
+  async (status) => {
+    const file = join(dir, "rejection.json");
+    writeFileSync(file, JSON.stringify({ image: "fixture", command: ["true"] }));
+    vi.spyOn(client, "check").mockResolvedValue({ ok: true, checks: [] });
+    vi.spyOn(client, "submit").mockRejectedValue(new ApiError(status, "fixture rejection"));
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    const program = new Command();
+    registerSubmission(program, async () => client);
+    await program.parseAsync(["node", "orbit", "submit", file, "--json"]);
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toEqual({
+      error: {
+        kind: status < 500 ? "rejected" : "uncertain",
+        status,
+        message: "fixture rejection",
+      },
+    });
+    expect(process.exitCode).toBe(1);
+  },
+);
