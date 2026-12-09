@@ -862,7 +862,7 @@ export class Store {
   pendingTrialCleanup(): Trial[] {
     const rows = this.db
       .prepare(
-        "SELECT doc FROM trials WHERE state = 'done' AND json_extract(doc, '$.outcome.cleanup') = 'pending'",
+        "SELECT doc FROM trials WHERE state = 'done' AND json_extract(doc, '$.outcome.cleanup') IN ('pending', 'failed')",
       )
       .all() as { doc: string }[];
     return rows.map((r) => Trial.parse(JSON.parse(r.doc)));

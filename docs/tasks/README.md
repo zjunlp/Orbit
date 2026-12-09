@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261209](20261209-bench-cleanup-recovery.md) Reconcile recovered cleanup failures without changing benchmark scores
+
 - [20261209](20261209-mainline-refactor.md) Refocus docs on benchmark onboarding and resource scheduling; add the scheduling design and plan
 
 - [20261209](20261209-evaluation-read-recovery.md) Bounded SDK recovery for transient report and artifact reads
