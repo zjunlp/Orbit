@@ -190,6 +190,11 @@ with EvaluationClient(work_root="/srv/experiments/evaluations") as client:
 other submission settings require a new request. Explicit conflicts are never recovered as old
 successes. Framework automatic checkpoint-to-Ticket association is not implemented.
 
+The SDK retries transient catalog, submission-lookup, report and artifact reads up to three times.
+It does not retry definite authorization, missing-resource or conflict rejections, and does not
+resubmit evaluation work to recover a read failure. If retries are exhausted, retain the Ticket
+and call `wait` again to retrieve the same completed evaluation.
+
 The same interface is available without Python:
 
 ```sh

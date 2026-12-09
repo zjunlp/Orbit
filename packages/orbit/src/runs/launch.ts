@@ -62,6 +62,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
   try {
     const image = await ctx.ensureImage(run, dirs);
     const imageId = await docker.imageId(image);
+    ctx.store.addEvent(id, "image_ready", "execution image prepared");
     run = ctx.mustGet(id);
     if (ctl.cancel)
       return void (await ctx.finalize(run, "cancelled", null, "cancelled before start"));
@@ -115,6 +116,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
       writeFileSync(envFile, docker.envFileText(secretEnv), { mode: 0o600 });
       spec.envFile = envFile;
     }
+    ctx.store.addEvent(id, "container_start", "creating and starting the Docker container");
     const containerId = await docker
       .startContainer(spec)
       .finally(() => rmSync(envFile, { force: true }));

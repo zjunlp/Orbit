@@ -36,6 +36,16 @@ describe("data directory", () => {
   });
 });
 
+it("validates and retains the optional Docker concurrency policy", () => {
+  const file = join(home, "concurrency.json");
+  writeConfig(file, { dataDir: "/data/orbit", maxConcurrentDockerRuns: 20 });
+  expect(readConfig(file)).toEqual({ dataDir: "/data/orbit", maxConcurrentDockerRuns: 20 });
+  for (const limit of [0, -1, 1.5, "20", Number.MAX_SAFE_INTEGER + 1, null]) {
+    writeFileSync(file, JSON.stringify({ maxConcurrentDockerRuns: limit }));
+    expect(() => readConfig(file)).toThrow(/positive safe integer/);
+  }
+});
+
 describe("folders", () => {
   it("accepts slash-separated names and nests by prefix", () => {
     for (const ok of ["", "rcb", "rcb/noskills", "ResearchClawBench/v1.2_a-b", "实验/一"])

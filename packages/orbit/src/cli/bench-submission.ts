@@ -45,11 +45,26 @@ export async function waitForBench(
   id: string,
   pause: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, 1000)),
 ): Promise<BenchJobDetail> {
+  async function read<T>(operation: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await operation();
+      } catch (error) {
+        const transient =
+          (error instanceof TypeError && error.message === "fetch failed") ||
+          (error instanceof Error && error.name === "TimeoutError") ||
+          (error instanceof ApiError &&
+            (error.status === 408 || error.status === 429 || error.status >= 500));
+        if (!transient || attempt >= 4) throw error;
+        await pause();
+      }
+    }
+  }
   for (;;) {
-    const detail = await client.benchJob(id);
+    const detail = await read(() => client.benchJob(id));
     if (detail.job.state !== "running") {
       const ids = [...new Set(detail.trials.flatMap(trialRunIds))];
-      const runs = await Promise.all(ids.map((runId) => client.get(runId)));
+      const runs = await Promise.all(ids.map((runId) => read(() => client.get(runId))));
       const failed = runs.filter((run) => run.cleanup === "failed");
       if (failed.length)
         throw new Error(

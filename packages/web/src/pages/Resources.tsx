@@ -320,6 +320,12 @@ function NodeDetail({
                 {res.admission.reason && (
                   <p className="resource-report-status warn-text">{res.admission.reason}</p>
                 )}
+                {res.admission.maxConcurrentDockerRuns !== undefined && (
+                  <p className="muted">
+                    Docker Runs: {res.admission.activeDockerRuns ?? 0} /{" "}
+                    {res.admission.maxConcurrentDockerRuns} active, including startup and cleanup.
+                  </p>
+                )}
                 <span className="muted" style={{ fontSize: 12 }}>
                   Preparation includes image pulls, builds and service readiness. Each run also
                   needs enough CPU, RAM and GPU capacity.

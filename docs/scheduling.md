@@ -48,6 +48,8 @@
 | GPU 共享预留与按角色分配 | `resources/gpu-capacity.ts`、`Lease.roles` | 显式 `gpuReservationGB`；服务与独立角色分别计费 |
 | 排队容量保护 | `resources/queue.ts`、`ORBIT_QUEUE_GRACE_SEC` | 无抢占；等待超时的请求可保护一个节点上的容量 |
 | 启动保护 | `hostProtection`、`ORBIT_MAX_STARTING`（默认 4） | 数据盘少于 5 GB 或本地 starting 数达到上限时等待 |
+| Docker 并发上限 | `maxConcurrentDockerRuns`（`orbit config max-docker-runs`） | 按持有活动租约的本地 Docker Run 计数，含启动与未确认清理；下个调度轮次生效，默认不限 |
+| 阶段事件 | Run 事件 | 已记录排队原因变化、`image_ready`、`container_start`，配合租约、命令、阶段和清理时间戳可归因等待与启动 |
 | 用量采样 | `runs/usage.ts`、`runs/sampling.ts` | cgroup 级 CPU／内存测量；内存准入扣除已测的匿名驻留量 |
 | 失败快照 | `runs/checkpoint.ts` | 本地 Docker `commit` 与工作区副本；显式续跑 |
 | 服务容器与 after 阶段 | `runs/services.ts`、`runs/phases.ts` | Run 旁的附属容器；同一容器内的后续阶段 |
@@ -186,8 +188,8 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
 
 ### M0 画像与预测（基础，其他模块的前提）
 
-- **阶段计时**：给 Run 事件补齐启动分段 `image_ready`、`created`、`started`，以及挂载、网络、agent 安装各步，
-  与现有的 queued／running／post-execution／cleanup 时间组成完整时间线。不新增状态，只增加事件。
+- **阶段计时**：在已有的 `image_ready`、`container_start` 事件之外，补齐 `created`、挂载、网络与 agent 安装各步，
+  与现有的排队原因、命令、阶段和清理时间戳组成完整时间线。不新增状态，只增加事件。
 - **画像**：以 `(benchmark, benchmarkRevision, task, phase, candidateDigest?)` 为键，从已完成的 Run 计算耗时、
   CPU／内存峰值、IO 量与模型请求量的 p50／p95。画像存在一张派生表中，可以从记录全量重建；缺少候选维度时退化到任务维度，
   缺少任务维度时退化到 benchmark 维度。

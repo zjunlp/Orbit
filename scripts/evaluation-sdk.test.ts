@@ -8,5 +8,5 @@ it("checks the evaluation SDK with explicit CLI doubles", () => {
     timeout: 30000,
   });
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stderr).toContain("Ran 29 tests");
+  expect(result.stderr).toContain("Ran 33 tests");
 });

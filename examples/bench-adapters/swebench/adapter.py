@@ -123,6 +123,8 @@ def tasks(req):
                 "Scoring": "Official 3.0.15 test script, log parser and F2P/P2P resolved decision",
                 "Isolation": "Fresh instance image; private test patch and reference; no Docker socket",
                 "Input": "Original problem_statement and repository; no hints_text",
+                "Workspace": "Tracked sources reset to base_commit; prepared untracked dependencies retained",
+                "Submission": "Explicit model.patch, otherwise tracked Git diff against base_commit; stage new files",
                 **({"CA bundle": "Certificate-only psf/requests trust update; TLS verification enabled; SHA-256="
                     + hashlib.sha256(ca).hexdigest()} if ca is not None else {})},
             "taxonomy": {"domains": ["software"], "taskTypes": ["repair"],
@@ -193,15 +195,18 @@ def solve(req):
         run["network"] = True
     else:
         run["network"] = True
-        run["agentTask"] = {"input": {"kind": "workspace"}, "instruction": "Fix the issue in /input/task.json in the repository /testbed. "
+        task = json.loads((Path(req["trial"]["staging"]) / "solve/task.json").read_text())
+        run["agentTask"] = {"input": {"kind": "workspace"}, "instruction":
+            "The repository is at /testbed.\nBase commit: " + task["base_commit"] + ".\n\n"
+            + task["problem_statement"] + "\n\n"
             + EXECUTION_POLICY + " "
             "For repository checks, use the official testbed environment: source /opt/miniconda3/bin/activate; conda activate testbed. "
             "Its Python version may differ from the candidate agent runtime; do not replace it. "
-            "Write your final unified diff to $ORBIT_OUTPUT/model.patch (for example git diff BASE_COMMIT). "
+            "You may write your final unified diff to $ORBIT_OUTPUT/model.patch. "
+            "Otherwise Orbit exports tracked workspace changes against the base commit. Stage new files you intend to submit. "
             "Keep the original tests intact. Only model.patch is evaluated in a fresh container. "
             "An empty or inapplicable patch receives zero. Do not output a self-reported score."}
-        if (Path(req["trial"]["staging"]) / "solve/ca-bundle.pem").is_file():
-            run["agentTask"]["wrapper"] = ["python", "/adapter/runtime.py", "candidate"]
+        run["agentTask"]["wrapper"] = ["python", "/adapter/runtime.py", "candidate", "--export-workspace-patch"]
     return {"spec": run}
 
 

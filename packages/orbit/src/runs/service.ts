@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { AuthStore } from "../auth/index.ts";
-import { type OrbitPaths, type RunDirs, runDirs } from "../config/paths.ts";
+import { type OrbitPaths, type RunDirs, readConfig, runDirs } from "../config/paths.ts";
 import type { AtifSource, AtifTrajectory } from "../contracts/index.ts";
 import {
   type AfterStatus,
@@ -389,9 +389,19 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     const leases = this.store.activeLeases();
     const starting = this.localStarting;
     const maxStarting = this.maxStarting;
+    const maxConcurrentDockerRuns = readConfig(this.paths.config).maxConcurrentDockerRuns;
+    const activeDockerRuns = leases.filter(
+      (lease) => this.store.getRun(lease.runId)?.spec.backend === "docker",
+    ).length;
     return {
       ...value,
-      admission: { starting, maxStarting, reason: hostProtection(value, starting, maxStarting) },
+      admission: {
+        starting,
+        maxStarting,
+        activeDockerRuns,
+        ...(maxConcurrentDockerRuns === undefined ? {} : { maxConcurrentDockerRuns }),
+        reason: hostProtection(value, starting, maxStarting),
+      },
       cpu: { ...value.cpu, scheduling: cpuCapacity(value.cpu, leases) },
       memory: { ...value.memory, scheduling: memoryCapacity(value.memory, leases) },
       gpus: value.gpus.map((gpu) => ({ ...gpu, scheduling: gpuCapacity(gpu, leases) })),
@@ -883,6 +893,11 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       );
       const localErr =
         hostProtection(res, this.localStarting, this.maxStarting) ??
+        (run.spec.backend === "docker" &&
+        res.admission?.maxConcurrentDockerRuns !== undefined &&
+        (res.admission.activeDockerRuns ?? 0) >= res.admission.maxConcurrentDockerRuns
+          ? `waiting for Docker concurrency (${res.admission.activeDockerRuns}/${res.admission.maxConcurrentDockerRuns} active; includes cleanup)`
+          : null) ??
         blocked ??
         (localHostNet ? preflight.hostNetworkError(run.spec) : null);
       if (localErr) reasons.push([this.node, localErr]);
@@ -927,7 +942,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       if (run.reason !== reason || JSON.stringify(run.queue) !== JSON.stringify(nextQueue)) {
         run.reason = reason;
         run.queue = nextQueue;
-        this.save(run);
+        this.save(run, "waiting", reason);
       }
     }
   }

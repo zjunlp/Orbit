@@ -275,6 +275,41 @@ describe("benchmark completion barrier", () => {
       new Set(["solve", "verify", "old-scoring", "old-solve", "old-verify", "old-attempt-scoring"]),
     );
   });
+  it("recovers read transport failures on the same Job and still confirms cleanup", async () => {
+    const detail = fixtureDetail();
+    const job = vi
+      .spyOn(client, "benchJob")
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockRejectedValueOnce(new ApiError(503, "temporarily unavailable"))
+      .mockResolvedValue(detail);
+    vi.spyOn(client, "get")
+      .mockRejectedValueOnce(new DOMException("read timed out", "TimeoutError"))
+      .mockImplementation(async (id) => fixtureRun(id));
+    const submit = vi.spyOn(client, "benchSubmit");
+    const cancel = vi.spyOn(client, "benchCancel");
+    const pause = vi.fn(async () => {});
+    expect(await waitForBench(client, "job", pause)).toEqual(detail);
+    expect(job.mock.calls.every(([id]) => id === "job")).toBe(true);
+    expect(pause).toHaveBeenCalledTimes(3);
+    expect(submit).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+  it.each([401, 404, 409])("does not retry explicit HTTP %i read errors", async (status) => {
+    const error = new ApiError(status, "explicit read rejection");
+    const job = vi.spyOn(client, "benchJob").mockRejectedValue(error);
+    const pause = vi.fn(async () => {});
+    await expect(waitForBench(client, "job", pause)).rejects.toBe(error);
+    expect(job).toHaveBeenCalledTimes(1);
+    expect(pause).not.toHaveBeenCalled();
+  });
+  it("bounds repeated read failures instead of reporting completion", async () => {
+    const error = new TypeError("fetch failed");
+    const job = vi.spyOn(client, "benchJob").mockRejectedValue(error);
+    const pause = vi.fn(async () => {});
+    await expect(waitForBench(client, "job", pause)).rejects.toBe(error);
+    expect(job).toHaveBeenCalledTimes(5);
+    expect(pause).toHaveBeenCalledTimes(4);
+  });
   it("fails explicitly if any retained Run cannot clean up", async () => {
     vi.spyOn(client, "benchJob").mockResolvedValue(fixtureDetail());
     vi.spyOn(client, "get").mockImplementation(async (id) => ({

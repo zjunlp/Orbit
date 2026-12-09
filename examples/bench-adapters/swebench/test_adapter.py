@@ -37,6 +37,10 @@ class AdapterTest(unittest.TestCase):
                 self.assertIn('Do not retrieve or search online issues, pull requests, commits, patches, reference solutions or dataset answers', instruction)
                 self.assertIn('only for model APIs, necessary environment dependencies and original tests', instruction)
                 self.assertIn('finite timeout', instruction)
+                self.assertIn('The repository is at /testbed.', instruction)
+                self.assertIn('Base commit: ' + self.row['base_commit'], instruction)
+                self.assertIn(self.row['problem_statement'], instruction)
+                self.assertEqual(run['agentTask']['wrapper'], ['python', '/adapter/runtime.py', 'candidate', '--export-workspace-patch'])
                 task = json.loads((self.root / 'stage/solve/task.json').read_text())
                 self.assertEqual(task['problem_statement'], self.row['problem_statement'])
                 self.assertNotIn('secret', instruction + json.dumps(task))
@@ -236,7 +240,7 @@ class CertificateBundleTest(unittest.TestCase):
         self.assertEqual(task['source']['caBundleSha256'], self.req['benchmark']['config']['caBundleSha256'])
         self.assertNotIn(str(self.bundle), json.dumps(task))
         self.assertNotIn('BEGIN CERTIFICATE', json.dumps(task))
-        self.assertEqual(solve['agentTask']['wrapper'], ['python', '/adapter/runtime.py', 'candidate'])
+        self.assertEqual(solve['agentTask']['wrapper'], ['python', '/adapter/runtime.py', 'candidate', '--export-workspace-patch'])
         self.assertIn('conda activate testbed', solve['agentTask']['instruction'])
         self.bundle.write_bytes(b'changed after staging')
         self.assertEqual((self.root / 'stage/solve/ca-bundle.pem').read_bytes(), self.raw)
@@ -270,7 +274,7 @@ class CertificateBundleTest(unittest.TestCase):
         self.row['repo'] = 'another/repo'
         run = adapter.solve(self.req)['spec']
         self.assertNotIn('/testbed/requests/cacert.pem', [m['target'] for m in run['mounts']])
-        self.assertNotIn('wrapper', run['agentTask'])
+        self.assertEqual(run['agentTask']['wrapper'], ['python', '/adapter/runtime.py', 'candidate', '--export-workspace-patch'])
         self.assertNotIn('caBundleSha256', json.loads((self.root / 'stage/solve/task.json').read_text())['source'])
         self.row['repo'] = 'psf/requests'
         self.req['benchmark']['config'] = {}
@@ -321,16 +325,19 @@ class CertificateRuntimeTest(unittest.TestCase):
             self.assertIn('certificate mismatch', result['error'])
             self.assertNotIn('resolved', result)
 
-    def test_candidate_preparation_changes_only_index_metadata_and_executes_original_argv(self):
+    def test_candidate_preparation_restores_base_preserves_ca_and_executes_legacy_argv(self):
         import runtime
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(runtime, 'check_certificate', return_value=True), \
              patch.object(runtime.subprocess, 'run') as git, \
              patch.object(runtime.os, 'execvp', side_effect=SystemExit(0)) as execute, \
              patch.object(runtime.sys, 'argv', ['runtime.py', 'candidate', '/runtime/python', '/candidate/agent.py']):
+            (Path(tmp) / 'task.json').write_text(json.dumps({'base_commit': 'a' * 40}))
             with self.assertRaises(SystemExit):
                 runtime.run('candidate', src=Path(tmp), out=Path(tmp) / 'out')
             self.assertEqual([call.args[0] for call in git.call_args_list], [
                 ['git', 'config', '--global', '--add', 'safe.directory', '/testbed'],
+                ['git', 'reset', '--mixed', 'a' * 40],
+                ['git', 'restore', '--source', 'a' * 40, '--worktree', '--', '.', ':(exclude)requests/cacert.pem'],
                 ['git', 'update-index', '--assume-unchanged', 'requests/cacert.pem']])
             execute.assert_called_once_with('/runtime/python', ['/runtime/python', '/candidate/agent.py'])

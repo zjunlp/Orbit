@@ -9,6 +9,14 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 - [20261209](20261209-mainline-refactor.md) Refocus docs on benchmark onboarding and resource scheduling; add the scheduling design and plan
 
+- [20261209](20261209-evaluation-read-recovery.md) Bounded SDK recovery for transient report and artifact reads
+
+- [20261209](20261209-swebench-workspace.md) Canonical workspace preparation, full public candidate instructions and benchmark-owned patch collection
+
+- [20261209](20261209-bench-wait-recovery.md) Retry temporary completion reads without cancelling or resubmitting evaluation work
+
+- [20261209](20261209-docker-concurrency.md) Live Docker concurrency limits using existing resource leases
+
 - [20261207](20261207-rsi-config-recovery.md) Preserve native HarnessGrad runtime settings, validate full submission recovery and cancel parallel driver tasks
 
 - [20261207](20261207-rsi-main-integration.md) Integrate task adapters with current main and Python distribution; update bilingual RSI onboarding

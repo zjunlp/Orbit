@@ -425,6 +425,16 @@ oomKilled }`。`samples` 仅统计可用 CPU 差分区间；RAM/GPU 首次读数
 内被杀的进程（Run 可能照常结束）。极短 Run 可能只留下初始化的 usage 或 OOM 证据，对象存在不代表成功采样。远端 Run 的 usage 随镜像同步。
 `contracts/metrics.ts` 的纯函数统一判定各资源是否有读数：CLI、Run/Trial 页面、用量汇总、结束事件、OOM 说明和通知卡片均不把初始化零值当作实测值；有效零读数仍显示零。主容器申请与包含服务容器的整条 Run 用量分开标注，失败证据不依赖采样成功。
 
+Local Docker admission also supports `maxConcurrentDockerRuns` in the existing Orbit config.
+`orbit config max-docker-runs N|unlimited` changes this policy on the next scheduling tick without
+restarting or stopping active Runs. The daemon counts local Docker Runs with active leases,
+including startup and unconfirmed cleanup. Process Runs retain CPU/RAM accounting and do not
+consume Docker slots. Lower limits wait for existing holders; defaults remain unlimited. This
+policy is independent of `ORBIT_MAX_STARTING`, which limits preparation only. Resource replies
+expose both policies; remote workers apply their own local limits. Existing Run events retain changed
+queue reasons (`waiting`), `image_ready` and `container_start`; combined with lease, command, phase
+and cleanup timestamps, callers can attribute waiting and startup without another timing store.
+
 ## 5. HTTP API 与 Web
 
 `/api/v1`：`health`、`POST login-code`、`resources`、`doctor`、`ledger`（资源 + 活动租约 + 排队原因）、`GET/POST runs`、
@@ -921,6 +931,8 @@ daemon 重启后按 pid + 启动时间重新接管进程。运行中的 process 
   `bench submit <file|-> --plan --json` 返回规范化的 body、folder 和完整 payloadDigest；提交使用同一 body。
   Ticket 属于调用方，保存 request ID、body、folder、digest 和上下文。明确拒绝不查询旧结果；只有提交响应不确定
   时按 ID 恢复并比对完整摘要。SDK 不写 daemon 状态，不单独登记 Run 或租约。
+  catalog、提交查询、报告和产物读取遇到传输超时或 HTTP 408/429/5xx 时最多尝试三次；明确的
+  401/404/409 优先按拒绝处理。只读恢复不重新提交评测；耗尽重试后保留 Ticket 供再次读取。
 - 一个候选评测是现有 BenchJob；框架给出任务 IDs、seeds 和 Method。Orbit 按已有 trial 流程运行 solve、独立
   verify、score 和报告。返回前等待全部关联 Run（含历史重试）的终态、cleanup=done 和租约释放。
   execution、cleanup、evaluation validity 分开保留；无效／不完整评测不变为算法的零分。
@@ -2177,6 +2189,10 @@ original 500-row dataset revision and canonical content digest; task selection h
 The Python harness environment stays out of the repository test process. Regular candidate inputs
 omit private test scripts and reference patches; only explicit oracle controls receive reference
 patches. Public diagnostics and Run provenance are returned to the framework. Tasks lacking installed images remain listed unsupported.
+Workspace candidates receive the original issue, repository path and base commit directly. The benchmark
+restores tracked sources to that commit while retaining prepared untracked dependencies. It preserves an
+explicit `model.patch`, or exports the tracked/staged Git diff when none is supplied; new files must be
+staged. Candidate exit status and independent official verification remain unchanged.
 An optional, default-off `caBundle` plus `caBundleSha256` repairs the legacy `psf/requests`
 certificate trust store. Validated public PEM bytes are copied into each phase's staging and mounted
 read-only at `/testbed/requests/cacert.pem`; the hash is part of the collected task source and result

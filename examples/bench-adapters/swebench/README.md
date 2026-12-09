@@ -37,7 +37,7 @@ orbit bench tasks swebench-verified
 
 ## Native evaluation and feedback
 
-The candidate sees the original `problem_statement`, `base_commit` and repository. It writes a unified diff to `$ORBIT_OUTPUT/model.patch`. Repository checks must use the image's official `testbed` environment (`source /opt/miniconda3/bin/activate; conda activate testbed`), whose Python may differ from the separately mounted candidate runtime. This environment instruction is supplied to every candidate. Test patches, reference patches and F2P/P2P criteria stay out of candidate input; `oracle` is the explicit reference-patch control.
+The candidate sees the original `problem_statement`, `base_commit` and repository. It may write a unified diff to `$ORBIT_OUTPUT/model.patch`; workspace candidates can instead leave tracked or staged Git changes for the benchmark to collect. Repository checks must use the image's official `testbed` environment (`source /opt/miniconda3/bin/activate; conda activate testbed`), whose Python may differ from the separately mounted candidate runtime. This environment instruction is supplied to every candidate. Test patches, reference patches and F2P/P2P criteria stay out of candidate input; `oracle` is the explicit reference-patch control.
 
 The public catalog appends a marked `Benchmark execution policy` after the unchanged original issue text. The same policy is present in `task.json.execution_policy` and CLI/framework candidate instructions, and is checked against the solve input during verification. This gives RSI methods and legacy entrypoints the same declared rules; it does not force them to read or obey them. The policy requires solving from the supplied problem statement and local repository. They prohibit online retrieval of issues, pull requests, commits, patches, reference solutions or dataset answers, including URLs in the original problem statement. Network use is limited by instruction to model APIs, necessary environment dependencies and original tests; potentially blocking shell/network commands must use finite timeouts. The original problem statement, RSI method, agent implementation and task budget are unchanged.
 
@@ -75,3 +75,15 @@ python3.11 -B -m unittest discover -s examples/bench-adapters/swebench -v
 ```
 
 The ordinary checks use explicit synthetic data. Opt-in checks verify the source hashes, compare native script and image-name generation, and exercise the actual official parser and F2P/P2P decision on synthetic logs; subprocess execution is mocked. They do not establish real Docker or full-suite equivalence. Historical real Lite checks do not validate Verified. Run oracle/empty controls on the fixed selected Verified tasks, then the candidate agent, and inspect validity and cleanup before claiming a runnable experiment.
+
+## Workspace candidates
+
+Candidates receive the original issue, `/testbed` location and `base_commit` directly in their instructions.
+Before the candidate starts, the benchmark restores tracked repository files to that commit and retains
+untracked build dependencies prepared by the official image. A configured read-only CA overlay remains
+unchanged. This also applies when the image's current HEAD differs from the selected dataset row.
+
+An explicit `$ORBIT_OUTPUT/model.patch` is preserved. Otherwise the benchmark exports `git diff --binary
+BASE_COMMIT`; stage new files intended for submission. Agent exit status is preserved, and the resulting
+patch is still evaluated in a fresh official verifier. Framework adapters do not generate scores or invoke
+their framework's native benchmark setup or grader.

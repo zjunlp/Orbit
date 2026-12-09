@@ -8,15 +8,17 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 
 from .protocol import encode, write_json
 
 
 class EvaluationError(RuntimeError):
-    def __init__(self, message, *, job_id=None, request_id=None, detail=None):
+    def __init__(self, message, *, job_id=None, request_id=None, detail=None, retryable=False):
         super().__init__(message)
         self.job_id, self.request_id, self.detail = job_id, request_id, detail
+        self.retryable = retryable
 
 
 class EvaluationRejected(EvaluationError):
@@ -53,7 +55,8 @@ class EvaluationClient:
             result = subprocess.run([*self.orbit, *args], input=payload, text=True,
                                     capture_output=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise EvaluationError(f"Orbit CLI could not complete: {exc}") from exc
+            raise EvaluationError(f"Orbit CLI could not complete: {exc}",
+                                  retryable=isinstance(exc, subprocess.TimeoutExpired)) from exc
         if result.returncode and not allow_failure:
             try:
                 error = json.loads(result.stdout).get("error", {})
@@ -63,14 +66,28 @@ class EvaluationClient:
                 error = {}
             message = error.get("message") or result.stderr.strip() or f"orbit exited {result.returncode}"
             kind = error.get("kind")
-            if kind == "rejected":
+            status = error.get("status")
+            retryable = (status in (408, 429) or status >= 500) if isinstance(status, int) else (
+                message.removeprefix('orbit: ') in (
+                    'fetch failed', 'The operation was aborted due to timeout',
+                    'This operation was aborted'))
+            if kind == "rejected" and not retryable:
                 cls = EvaluationConflict if error.get("status") == 409 else EvaluationRejected
                 raise cls(message)
-            raise EvaluationError(message)
+            raise EvaluationError(message, retryable=retryable)
         return result
 
+    def _read(self, *args):
+        for attempt in range(3):
+            try:
+                return self._call(*args)
+            except EvaluationError as exc:
+                if isinstance(exc, EvaluationRejected) or not exc.retryable or attempt == 2:
+                    raise
+                time.sleep(attempt + 1)
+
     def catalog(self, benchmark):
-        return json.loads(self._call("bench", "info", benchmark, "--json").stdout)
+        return json.loads(self._read("bench", "info", benchmark, "--json").stdout)
 
     def _plan(self, body, folder):
         plan = json.loads(self._call("bench", "submit", "-", "--plan", "--json",
@@ -110,7 +127,7 @@ class EvaluationClient:
                                      request_id=identity)
 
     def lookup(self, request_id):
-        return json.loads(self._call("bench", "submission", str(uuid.UUID(request_id)), "--json").stdout)["job"]
+        return json.loads(self._read("bench", "submission", str(uuid.UUID(request_id)), "--json").stdout)["job"]
 
     def submit(self, ticket):
         data = ticket.read()
@@ -188,7 +205,7 @@ class EvaluationClient:
                                      for t in trials):
             raise EvaluationError("benchmark evaluation did not produce valid completed trials",
                                   job_id=job["id"], detail=detail)
-        reports = json.loads(self._call("bench", "report", job["id"], "--json").stdout)
+        reports = json.loads(self._read("bench", "report", job["id"], "--json").stdout)
         if not isinstance(reports, list) or not reports:
             raise EvaluationError("benchmark has no sealed evaluation report", job_id=job["id"])
         if any(not isinstance(r, dict) or not isinstance(r.get("revision"), int) for r in reports):
@@ -215,14 +232,14 @@ class EvaluationClient:
                 run_id = trial.get(f"{phase}RunId")
                 if run_id and run_id not in seen:
                     seen.add(run_id)
-                    files = json.loads(self._call("artifacts", run_id, "--json").stdout)
+                    files = json.loads(self._read("artifacts", run_id, "--json").stdout)
                     artifacts.append({"run_id": run_id, "phase": phase, "files": files["files"],
                                       "truncated": files.get("truncated", False)})
         return {"schema": "orbit.evaluation-result/1", **detail, "report": report,
                 "artifacts": artifacts, "cleanup": {"complete": True}, "context": data["context"]}
 
     def read_artifact(self, run_id, path):
-        return self._call("artifact", run_id, path).stdout
+        return self._read("artifact", run_id, path).stdout
 
     def evaluate(self, body, *, context=None, request_id=None):
         ticket = self.prepare(body, context=context, request_id=request_id)
