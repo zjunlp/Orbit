@@ -24,7 +24,7 @@ Updated 2026-12-09. Architecture: [design](design.md). Scheduling plan: [schedul
 - **RSI limits.** Candidate execution is same-host Docker with prepared dependencies. FlashRSI supports text input with public prompts and mean scoring. Live budgets, automatic checkpoint/Ticket association and SICA statistical selection are unsupported or unverified.
 - **Real validation gaps.** Two-machine placement; several GUI/KVM/GPU integrations; full-suite parity for every adapter.
 - **Known issues.** Docker userns-remap/rootless output-permission adaptation is missing; independent users' daemons can lease the same free GPU.
-- **Auxiliary (maintained).** Notifications and Feishu read-only bots, folders, Run setup reuse, npm/PyPI distribution and agent plugins. Retired workflows (Warm, Scenario, Curricula, Gate, Evolver, Transfer Matrix, HarnessGrad commands) stay rejected with readable history ([upgrade guide](guides/workflow-retirement.md)).
+- **Auxiliary (maintained).** Notifications and Feishu read-only bots, folders, Run setup reuse, npm/PyPI distribution and agent plugins. Retired workflows (Warm, Scenario, Curricula, Gate, Evolver, Transfer Matrix, HarnessGrad commands) stay rejected with readable history.
 
 ## Next
 

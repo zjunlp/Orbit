@@ -26,7 +26,7 @@ benchmark setup、verifier 或 grade。Orbit 保留配置来源与血缘，可�
 
 **辅助能力**（已实现，维护但不扩展）：通知与飞书只读机器人（§6）、逻辑文件夹、Run 配置复用、npm／PyPI 分发与
 Agent 插件（§2）。已退役的 Warm、Scenario、Curricula、Gate、Evolver、Transfer Matrix 与 HarnessGrad 专用命令不恢复；
-旧请求明确拒绝，历史记录保持可读，见[退役指南](guides/workflow-retirement.md)。
+旧请求明确拒绝，历史记录保持可读。
 
 **不做**：多用户云控制面、研究审批、官方榜单自动提交、自研科研流程、机器人／实验室控制平台。
 
@@ -652,7 +652,7 @@ Agent 的 home 放在 `/orbit/agent/<name>`，会话轨迹随 Run 记录保留�
 
 **辅助能力：通知**（维护，不扩展）：`~/.orbit/notify.json`（0600）保存 webhook 与飞书自建应用目标；单个 Run 或 group
 结束时推送摘要，失败附脱敏日志尾，发送失败只记 daemon 日志、不影响 Run。飞书应用经出向长连接提供只读命令
-（`/gpu`、`/runs`、`/show`）并按配对用户推送，命令在进程内调用同一套 `/api/v1`。用法见[通知指南](guides/notifications.md)。
+（`/gpu`、`/runs`、`/show`）并按配对用户推送，命令在进程内调用同一套 `/api/v1`。
 
 ## 7. Benchmark 评测（bench）
 
@@ -727,7 +727,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   新 Run／预检拒绝 `warm`；记录单独保留历史 `spec.warm` 与 `warm` 元数据，更新时不丢失。
   历史 Scenario 登记与 Job 快照可读，新登记／执行／重评分拒绝该 adapter。启动时通过现有取消／恢复／清理
   结束遗留活跃工作，确认清理后释放租约。新增 migration 版本边界触发既有一致备份，旧证据表保留。
-  三分区生成、任务文件、摘要和提交时一致性校验均保留；`gate` 分区不依赖 Gate 晋级流程。见 [退役指南](guides/workflow-retirement.md)。
+  三分区生成、任务文件、摘要和提交时一致性校验均保留；`gate` 分区不依赖 Gate 晋级流程。
 - **重新评分**（`POST /bench/jobs/:id/rescore`，`orbit bench rescore <job> [-t task] [-m method] [--trial id]`，
   Web job 页与 trial 页的 Rescore）：不重跑 Agent。只对已结束 job 中已完成、solve 输出仍在本机且需要 verify 的
   trial；当前 `{verifyRunId, outcome, endedAt}` 移入 `Trial.history`，trial 回到 `solving`（solve Run 不变），

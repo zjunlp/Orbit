@@ -28,7 +28,7 @@ a probe. Configure application memory bounds where available. Orbit does not cha
 preempt existing processes or alter unrelated workloads.
 
 Set shared-memory reservations through RunSpec, CLI or benchmark resource files.
-[**Reuse setup**](run-setup-reuse.md) retains them together with service GPU requests.
+**Reuse setup** retains them together with service GPU requests.
 Reservations remain active until confirmed cleanup, even while a Run is idle.
 
 **Resources → GPUs → Use remaining GPU memory** explains exclusive and shared requests and

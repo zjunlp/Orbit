@@ -30,6 +30,4 @@ Every benchmark is described by three things (design §9.10):
 | A. Embodied evaluations | [Quickstart](guides/embodied-quickstart.md) · [Coverage and model runs](guides/embodied-compatibility.md) · [Setup by benchmark](../examples/bench-adapters/embodied/README.md) · [Fixed batches](guides/embodied-batches.md) · [LIBERO suites](guides/libero-suites.md) · [Policy and benchmark onboarding](guides/embodied-onboarding.md) · [Policy integration checks](guides/policy-integration-checks.md) · [Development checks](guides/embodied-development.md) |
 | A/B. RSI frameworks | [Benchmark evaluation SDK and framework plugins](guides/rsi-evaluation.md) |
 | B. Resources and machines | [GPU memory sharing](guides/gpu-memory-sharing.md) · [CPU scheduling](guides/cpu-scheduling.md) · [Checkpoints](guides/checkpoints.md) · [Multi-node](guides/multi-node.md) · [Docker userns-remap](guides/docker-userns-remap.md) |
-| Runs | [Reuse a Run setup](guides/run-setup-reuse.md) · [Log previews](guides/log-preview.md) |
-| Auxiliary | [Agent plugins](../plugin/README.md) · [Notifications](guides/notifications.md) · [pip / uv](../packages/python/README.md) |
-| Maintainers | [Releasing](guides/releasing.md) · [Workflow retirement and upgrade](guides/workflow-retirement.md) · [Conversation performance checks](guides/conversation-performance.md) |
+| Distribution & plugins | [Agent plugins](../plugin/README.md) · [pip / uv](../packages/python/README.md) · [Releasing](guides/releasing.md) |
