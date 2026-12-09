@@ -180,5 +180,5 @@ removed. Historical Runs and evaluation artifacts remain readable.
 [Issues](https://github.com/zjunlp/Orbit/issues). Develop with `pnpm install --frozen-lockfile`; validate with `pnpm verify`.
 
 Orbit's `harbor` adapter independently implements the [Harbor](https://github.com/harbor-framework/harbor) task format.
-Source: [MIT](LICENSE) © 2026 ZJUNLP. Dependency and presentation licenses:
-[third-party notices](THIRD_PARTY_NOTICES.md) and [presentation notes](docs/ppt/README.md#来源与许可).
+Source: [MIT](LICENSE) © 2026 ZJUNLP. Dependency licenses:
+[third-party notices](THIRD_PARTY_NOTICES.md).

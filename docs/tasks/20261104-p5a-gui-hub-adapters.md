@@ -3,7 +3,7 @@ branch: feat/p5a-gui-hub-adapters · status: blocked · updated: 2026-11-04 · o
 
 本文是交给实现者的任务书，完成后在同一文件补写 Changes / Validation，作为该 Part 的记录。
 动手前按 [AGENTS.md](../../AGENTS.md) §1 阅读 design.md（重点 §7 适配器协议、§9）、status.md、
-[guides/bench-adapter.md](../guides/bench-adapter.md) 与 [research/gui-bench/](../research/gui-bench/)。
+[guides/bench-adapter.md](../guides/bench-adapter.md) 与 research/gui-bench/ (removed; see Git history)。
 
 ## Goal
 

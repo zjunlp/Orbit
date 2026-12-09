@@ -9,7 +9,7 @@ Run HarnessGrad RSI experiments through Orbit while preserving native evolution,
 - Add bounded JSON Run submission and authenticated binary artifact streaming through the existing API. Wait success now requires execution success and completed cleanup.
 - Export allocated resource values, divide native subject limits across jobs and reject unavailable enforcement. Control output roots and propagate incomplete native execution as failure.
 - Label native Docker networks/volumes, reuse service cleanup and remove owned committed snapshots before releasing leases. Update recovery doubles and integration waits to cover asynchronous cleanup.
-- Document setup, Python/HTTP calling examples and explicit limits in the [guide](../guides/harnessgrad.md).
+- Document setup, Python/HTTP calling examples and explicit limits in the guide (removed; see Git history).
 
 ## Validation
 | Check | Revision | Result | Notes |

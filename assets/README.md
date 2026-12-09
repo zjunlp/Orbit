@@ -10,4 +10,4 @@ light surface so it remains visible in both themes. Vite bundles the referenced 
 directory into the Web assets shipped with the npm package.
 
 Keep shared project branding here. Documentation-specific illustrations and badges belong in
-`docs/assets/`; slide images remain with their presentation under `docs/ppt/`.
+`docs/assets/`.
