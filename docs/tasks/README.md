@@ -19,38 +19,6 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 - [20261209](20261209-docker-concurrency.md) Live Docker concurrency limits using existing resource leases
 
-- [20261207](20261207-rsi-config-recovery.md) Preserve native HarnessGrad runtime settings, validate full submission recovery and cancel parallel driver tasks
-
-- [20261207](20261207-rsi-main-integration.md) Integrate task adapters with current main and Python distribution; update bilingual RSI onboarding
-
-- [20261206](20261206-rsi-task-adapters.md) Generic task SDK, optional native framework hooks, and retirement of harnessgrad-task
-
-- [20261206](20261206-remove-harnessgrad-wrapper.md) Remove whole-experiment HarnessGrad commands while retaining per-task execution and shared Run infrastructure
-
-- [20261203](20261203-harnessgrad-demo.md) Reproducible native-method/task demo, actor-success checks and bounded task work roots
-
-- [20261207](20261207-pypi-publish.md) Publish verified Python distributions from GitHub Releases with PyPI Trusted Publishing
-
-- [20261207](20261207-readme-quickstart.md) Shorten bilingual READMEs around installation, tasks, external frameworks and benchmark onboarding
-
-- [20261206](20261206-six-workflow-retirement.md) Retire six built-in RSI workflows, restore configuration history and verify compatibility
-
-- [20261206](20261206-rsi-removal-boundary.md) Limit cleanup to six built-in RSI workflows and retain all other existing features
-
-- [20261206](20261206-execution-evaluation-scope.md) Audit feature history, define the execution/evaluation cleanup boundary and rewrite product READMEs
-
-- [20261204](20261204-python-install.md) Package the existing Orbit CLI for pip and uv with a Python-managed Node runtime
-
-- [20261203](20261203-web-ui-visual-overhaul.md) Overhaul Web UI visual hierarchy, typography, telemetry cards and at-a-glance workflow guidance
-
-- [20261203](20261203-web-ui-redesign.md) Unify Web UI design system, shell navigation and core page layouts
-
-- [20261202](20261202-scenario-ci-timeout.md) Bound real-adapter scenario lifecycle tests consistently with daemon integration checks
-
-- [20261202](20261202-final-local-integration.md) Integrate resource, benchmark and Web reliability with native HarnessGrad task execution
-
-- [20261202](20261202-harnessgrad-tasks.md) Launch native HarnessGrad tasks independently while the caller owns RSI rounds
-
 - [20261202](20261202-catalog-method-counts.md) Deduplicate benchmark configuration Job counts across identical aliases
 
 - [20261202](20261202-sample-plan-import.md) Make frozen sample-plan removal, replacement and file-read recovery explicit in Web
@@ -70,8 +38,6 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 - [20261202](20261202-gpu-scheduling-guidance.md) Explain GPU capacity accounting and shared request setup in Resources
 
 - [20261202](20261202-calibration-request-recovery.md) Recover ordinary benchmark calibrations using existing submission identities
-
-- [20261202](20261202-web-reading-controls.md) Improve narrow Run facts and copy individual guide/report code blocks
 
 - [20261202](20261202-resource-display-evidence.md) Keep Run and Trial resource displays consistent with independent sampling evidence
 
@@ -111,43 +77,15 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 - [20261202](20261202-ram-sizing-evidence.md) Require completed measurements before suggesting smaller benchmark RAM budgets
 
-- [20261202](20261202-run-setup-export.md) Reuse complete Run configurations with check-first commands and downloadable JSON
-
-- [20261202](20261202-local-integration.md) Integrate local RSI and HarnessGrad histories with combined lifecycle validation
-- [20261202](20261202-harnessgrad-usability.md) HarnessGrad interpreter/config preflight and native results by Orbit ID
-- [20261202](20261202-harnessgrad-infra.md) HarnessGrad native RSI execution, structured submissions and artifact access
-
 - [20261202](20261202-device-capacity.md) Preserve distinct device capacity during queue protection and show shared device availability
 
 - [20261202](20261202-scheduler-freshness.md) Recheck current resources and worker state after asynchronous eligibility checks
 
-- [20261202](20261202-comparison-coverage.md) Make Run aggregate coverage and shared-step availability explicit, preserve distinct parameter groups
-
-- [20261202](20261202-bounded-metric-charts.md) Bound chart rendering and avoid sparse-step memory multiplication in Run comparison
-
-- [20261202](20261202-bounded-metric-reading.md) Bound metric parsing and sampling, expose file diagnostics and fix mobile metric charts
-
-- [20261202](20261202-metric-read-recovery.md) Retain metrics through refresh failures, reconnects and remote record collection
-
-- [20261202](20261202-live-run-read-reliability.md) Keep live Run state authoritative across delayed detail reads, comparisons and cancellation replies
-
-- [20261202](20261202-run-annotation-reliability.md) Preserve Run annotations and confirmed cleanup with reliable Web note saves
-
 - [20261202](20261202-resource-refresh-coalescing.md) Share concurrent hardware probes and keep resource refresh state visible
-
-- [20261202](20261202-curriculum-metric-selection.md) Match benchmark-order report choices to their frozen scoring metric
-
-- [20261202](20261202-scenario-protocol-identity.md) Preserve immutable scenario metadata through catalog, task splits and evolution gates
-
-- [20261202](20261202-warm-command-reuse.md) Reuse historical warm commands with editable settings and restorable drafts
 
 - [20261202](20261202-service-gpu-ownership.md) Attribute service/benchmark child GPU memory to the parent Run
 
 - [20261202](20261202-measured-cpu-admission.md) Attribute CPU capacity to recent Run measurements and expose idle/unknown usage
-
-- [20261202](20261202-bounded-log-previews.md) Bound continuous log previews and explain omitted text
-
-- [20261202](20261202-log-source-recovery.md) Recover log cursors, search and line selection after source replacement
 
 - [20261202](20261202-remote-record-draining.md) Drain final remote records and keep CLI/Web updating until collected
 
@@ -171,35 +109,13 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 - [20261202](20261202-gpu-memory-scheduling.md) Share GPU capacity through per-card memory reservations and live usage
 
-- [20261202](20261202-scenario-task-review.md) Review all practice tasks and edit generated definitions directly
-
-- [20261201](20261201-warm-log-windows.md) Inspect the useful part of long warm command logs
-- [20261201](20261201-curriculum-budget-guidance.md) Explain exhausted benchmark-order budgets and available next steps
-- [20261201](20261201-scenario-package-recovery.md) Recover existing scenario packages and keep active work visible
 - [20261201](20261201-rsi-request-recovery.md) Saved candidate recovery and evaluation request identity
-- [20261201](20261201-scenario-version-and-evidence-drafts.md) Version-bound scenario calibration and persistent order evidence drafts
-- [20261201](20261201-scenario-evaluation-handoff.md) Preserve reviewed scenario versions through evaluation setup
-- [20261201](20261201-evolution-navigation-and-loading.md) Preserve environment setup navigation and reduce order-option loading work
-- [20261201](20261201-responsive-order-setup.md) Responsive order setup, admission lookup reuse and scroll-aware completion
 - [20261201](20261201-run-creation-recovery.md) Recover uncertain environment creation without duplicate Runs
-
-- [20261201](20261201-candidate-evaluation-handoff.md) Candidate evaluation handoff, bundle identity and faithful CLI copying
-
-- [20261201](20261201-rsi-validity-recovery.md) Scenario calibration validity and final evidence recovery
-
-- [20261201](20261201-web-storage-recovery.md) Web navigation and display controls with unavailable browser storage
-
-- [20261201](20261201-warm-candidate-capture.md) Warm candidate capture and scoped artifact browsing
 
 - [20261201](20261201-rsi-evidence-access.md) RSI frozen task files, historical evidence and state recovery
 
-- [20261201](20261201-rsi-usability.md) RSI native discovery, environment history and guided Web workflows
-
-- [20261130](20261130-rsi-workflows.md) RSI warm environments, generated scenarios and benchmark-order workflows
-
 - [20261128](20261128-logs-preflight-adapter-fixes.md) Log-tail callers, auth networking and adapter boundary validation
 
-- [20261123](20261123-long-run-names.md) Long Run display names
 - [20261117](20261117-benchmark-resource-preparation.md) Unified official-source benchmark resource preparation
 
 - [20260929](20260929-ts-rewrite-r0.md) R0: TypeScript rewrite skeleton (Orbit)
@@ -207,7 +123,6 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 - [20260930](20260930-r4-multinode.md) R4: multi-node placement
 - [20261001](20261001-code-review.md) Full-branch review: fixes and tidy-up of implemented code
 - [20261002](20261002-cpu-external-load.md) CPU admission counts CPU use outside Orbit
-- [20261005](20261005-data-dir-folders.md) Data directory and folders
 - [20261006](20261006-gpu-processes.md) Who holds each GPU
 - [20261008](20261008-preflight-smoke.md) Pre-flight checks and smoke runs
 - [20261015](20261015-bundle-upload-eof.md) Drain bundle uploads through EOF
@@ -223,12 +138,6 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Agents, auth, plugins, notifications
 
-- [20261116](20261116-web-trajectory-gates.md) T6/E5: unified trajectory and evolution verdict review
-
-- [20261115](20261115-bench-gate.md) E3/E6: gate CLI/API, immutable evidence and development calibration
-
-- [20261114](20261114-gate-core.md) E2: immutable-evidence evolution verdict and calibrated statistics
-
 - [20261114](20261114-bench-task-sets.md) E1: reproducible task splits and frozen job selections
 
 - [20261114](20261114-trajectory-export.md) X1: filtered ATIF packages and Chat JSONL export
@@ -240,11 +149,6 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 - [20261112](20261112-atif-trajectory.md) ATIF contract and native Codex / Claude Code converters
 
 - [20260930](20260930-r2-auth-notify.md) R2: agent auth profiles and notifications
-- [20261008](20261008-agent-plugins.md) Codex, dsh and pi plugin distribution
-- [20261008](20261008-feishu-app.md) Feishu app: phone access through a long connection
-- [20261008](20261008-feishu-init.md) Feishu bot setup by QR code
-- [20261008](20261008-npm-plugin-install.md) npm distribution and one-command Claude Code plugin installation
-- [20261013](20261013-public-release-deps-licenses.md) Release dependency and license fixes
 - [20261103](20261103-agent-registry.md) Agent 注册表与自定义 Agent
 - [20261106](20261106-codex-gui.md) Codex GUI 能力验证与启用
 - [20261106](20261106-codex-startup-validity.md) Codex 启动配置失败的评测有效性
@@ -252,20 +156,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 ## Bench core: protocol, validity, metrics, reports
 
 - [20261123](20261123-bench-seed-preflight.md) Validate seed-based benchmark submissions
-- [20261117](20261117-transfer-matrix.md) V5: read-only transfer evidence matrix in CLI, API and Web
 
-- [20261117](20261117-evolution-cross-environment.md) V4: prospective cross-environment studies and bounded Codex preview
-- [20261117](20261117-isolated-evolver.md) Isolated reference editor with evolve-only inputs (V3)
-- [20261117](20261117-evolution-baselines.md) Evolution baseline variants (V2)
-
-- [20261117](20261117-reference-evolver.md) V1: host-driven reference evolver and safe evolve evidence
-
-- [20261117](20261117-evolution-pilot.md) V0: task-level repeat noise, solve cost and conditional gate sizing
 - [20261117](20261117-remaining-benchmarks-main-merge.md) Reconcile expanded benchmark catalog with main and resource preparation
-
-- [20261116](20261116-gate-workflow.md) E4: read-only evaluation plans and bundle preflight
-
-- [20261116](20261116-local-branch-integration.md) Integrate local feature branches and reconcile catalog/adapter changes
 
 - [20261116](20261116-benchmark-taxonomy-evidence.md) Audit benchmark classification against implemented protocols and restore missing catalog families
 
@@ -289,10 +181,14 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 - [20261111](20261111-drop-legacy-categories.md) Drop legacy categories from code, and audit hotspots
 - [20261111](20261111-bench-core-decoupling.md) Decouple bench core from specific benchmarks, split calibration and trial views
 - [20261111](20261111-bench-trial-machine.md) Move the trial state machine out of BenchService
-- [20261112](20261112-web-polish.md) Web page layout and visual consistency
 - [20261112](20261112-trial-review-views.md) Trial page: tests and rubric views, grouped evidence, leaner header
 
 ## Harbor and code / research benchmarks
+
+- [Remaining benchmark integrations](20261116-remaining-benchmarks.md)
+- [Native tool-service startup](20261117-tool-service-sockets.md)
+- [Unified RSI benchmark evaluation](20261207-rsi-benchmark-evaluation.md) — replace native task delegation with benchmark-owned evaluation.
+- [SWE-bench Verified and live HarnessGrad evaluation](20261207-swebench-verified-rsi.md) — official dataset identity, evaluator parity and framework integration.
 
 - [20261117](20261117-native-adapter-review-fixes.md) Native adapter CLI networking and SWE-bench identity
 
@@ -412,10 +308,6 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 - [20261202](20261202-agent-discovery-ui.md) Responsive Agent discovery with searchable capability cards and recoverable catalog/compatibility reads
 
-- [20261202](20261202-settings-recovery.md) Recover settings lists and keep configured rows readable on small screens
-
-- [20261202](20261202-web-page-loading.md) Load Web routes on demand with visible progress and download-error recovery
-
 - [20261202](20261202-tutorial-registration.md) Check tutorial definitions before create-only registration and clarify onboarding steps
 
 - [20261126](20261126-evaluation-compatibility-feedback.md) Current benchmark compatibility feedback before submission
@@ -426,8 +318,6 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 - [20261125](20261125-benchmark-discovery-onboarding.md) Benchmark discovery, protocol scope and safe tutorial onboarding
 
-- [20261004](20261004-web-jobs-trials-delete.md) Web: bench jobs and trials in the run list, trial page, run names, deletion
-- [20261015](20261015-opt5-structure-web.md) Structure and Web UX
 - [20261105](20261105-web-catalog-conversation.md) Web：Catalog / 校准总览与 C3/C4 对话视图
 - [20261106](20261106-web-ia.md) Web 信息架构与方法迭代
 - [20261109](20261109-benchmark-category-cards.md) Benchmark dimensions and homepage discovery
@@ -436,29 +326,4 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 - [20261110](20261110-evaluation-configurations.md) Evaluation configurations in the Web UI
 - [20261112](20261112-trial-review-views.md) Trial review views and grouped evidence
 - [20261112](20261112-trial-evidence-shapes.md) Native episode timelines and TextArena game conversations
-- [20261117](20261117-conversation-performance.md) Long Conversation virtualization and cancellable reads
 - [20261126](20261126-web-native-evaluation.md) Submit and copy native policy evaluations in Web
-
-## Docs, presentation and integration merges
-
-- [20261203](20261203-readme-agent-support.md) Refresh project introductions and document all 12 agent definitions with validation scope
-
-- [20261129](20261129-remote-branch-integration.md) Integrate native evaluations and run hardening
-
-- [20261125](20261125-remote-branch-integration.md) Integrate pending embodied and Web/API branches
-
-- [20261008](20261008-orbit-ppt.md) Orbit editorial HTML presentation
-- [20261009](20261009-ppt-polish.md) Orbit presentation: product visuals and architecture
-- [20261012](20261012-readme-vision.md) README vision and navigation
-- [20261110](20261110-integrate-local-branches.md) Integrate completed local branches
-- [20261110](20261110-integrate-ui-embodied.md) Integrate Web discovery and native embodied adapters
-- [20261111](20261111-converge-concepts-docs.md) Converge benchmark concepts and organize docs
-- [20261112](20261112-positioning-self-improving-lab.md) Positioning: the lab for self-improving agents
-- [20261112](20261112-evolution-plan.md) Implementation plan: trajectories, export, fork and the evolution gate
-- [20261113](20261113-integrate-branches.md) Integrate embodied expansion, ATIF converters and trial evidence views
-- [Remaining benchmark integrations](20261116-remaining-benchmarks.md)
-- [Native tool-service startup](20261117-tool-service-sockets.md)
-
-- [Unified RSI benchmark evaluation](20261207-rsi-benchmark-evaluation.md) — replace native task delegation with benchmark-owned evaluation.
-
-- [SWE-bench Verified and live HarnessGrad evaluation](20261207-swebench-verified-rsi.md) — official dataset identity, evaluator parity and framework integration.
