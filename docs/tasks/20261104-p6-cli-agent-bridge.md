@@ -4,7 +4,7 @@ branch: feat/p6-cli-agent-bridge · status: completed · updated: 2026-11-04 · 
 本文是交给实现者的任务书，完成后在同一文件补写 Changes / Validation，作为该 Part 的记录。
 动手前按 [AGENTS.md](../../AGENTS.md) §1 阅读 design.md（§6 Agent 注册表、§7、§9.4–§9.9）、status.md、
 [guides/gui-bench-web.md](../guides/gui-bench-web.md)、[examples/bench-adapters/browsergym/](../../examples/bench-adapters/browsergym/)
-与 [research/gui-bench/06-cua-lite.md](../research/gui-bench/06-cua-lite.md)（动作约定与非幂等 step）。
+与 research/gui-bench/06-cua-lite.md (removed; see Git history)（动作约定与非幂等 step）。
 
 ## Goal
 

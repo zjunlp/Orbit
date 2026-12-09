@@ -3,7 +3,7 @@ branch: feat/p5-coverage · status: completed · updated: 2026-11-04 · owner: C
 
 本文是交给实现者的任务书。完成后在同一文件补写 Changes / Validation，作为该 Part 的记录。
 动手前按 [AGENTS.md](../../AGENTS.md) §1 读 design.md（§4 资源、§7、§9.4–§9.6、§9.13）、status.md
-与 [research/embodied-bench/01-embodied-first-exam.md](../research/embodied-bench/01-embodied-first-exam.md) §6/§16。
+与 research/embodied-bench/01-embodied-first-exam.md (removed; see Git history) §6/§16。
 
 ## Goal
 

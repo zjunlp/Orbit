@@ -1,7 +1,7 @@
 # ResearchClawBench adapter
 
 An Orbit bench adapter for [ResearchClawBench](https://github.com/InternScience/ResearchClawBench)
-(protocol: [design §7](../../../docs/design.md#7-刷榜bench)). It uses the benchmark checkout as is:
+(protocol: [design §7](../../../docs/design.md#7-benchmark-评测bench)). It uses the benchmark checkout as is:
 the original instruction template for the Agent and the original `evaluation.score.score_run` for the
 judge.
 

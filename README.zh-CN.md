@@ -176,5 +176,5 @@ benchmark 在 Orbit 登记一次，并声明 `candidateProtocol: orbit.candidate
 [问题反馈](https://github.com/zjunlp/Orbit/issues)。源码开发：`pnpm install --frozen-lockfile`，验证：`pnpm verify`。
 
 `harbor` 适配器读取 [Harbor](https://github.com/harbor-framework/harbor) 任务格式，由 Orbit 独立实现。
-源码采用 [MIT](LICENSE) © 2026 ZJUNLP；依赖与演示稿许可见
-[第三方声明](THIRD_PARTY_NOTICES.md)和[演示稿说明](docs/ppt/README.md#来源与许可)。
+源码采用 [MIT](LICENSE) © 2026 ZJUNLP；依赖许可见
+[第三方声明](THIRD_PARTY_NOTICES.md)。

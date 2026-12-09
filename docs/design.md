@@ -1,40 +1,34 @@
 # Orbit 设计
 
-状态：R0 已确定的目标设计；R1–R3 已实现；R4（多节点，§8）已实现，仅在同机双 daemon 仿真上验证；
-R5（任意 Agent + 跨场景评测规范，§6、§9）部分实现，包含 Agent 注册、benchmark 目录与独立 Policy 原生具身评测。实现进度见 [status.md](status.md)，文档分工见 [docs/README](README.md)。
+状态：执行、资源、评测与多节点（同机双 daemon 验证）已实现；主线 B 的调度优化为目标设计，见 [资源调度方案](scheduling.md)。
+实现进度见 [status.md](status.md)，文档分工见 [docs/README](README.md)。
 本文是架构与接口的唯一权威来源。改变模块边界、公共契约或关键决策时，在同一分支更新本文。
 
-## 1. 定位
+## 1. 定位与主线
 
-定位（2026-12-06）：**Orbit 为 Agent 实验与评测提供统一执行、资源调度和可追溯结果，支持外部 RSI 框架接入。**
+**Orbit 在自己的机器上评测 Agent，并为评测和大规模 RSI 实验调度资源。** 只有两条主线：
 
-后续重点（2026-12-09）：面向 RSI 大量训练（harness 改进）的资源调度与效率优化，包括评测预算基础能力，目标设计见 §12。
+| 主线 | 内容 | 本文章节 |
+| --- | --- | --- |
+| **A. Benchmark 接入与评测** | 类似 Harbor：把更多 benchmark 与 Agent CLI 接入同一评测协议；benchmark 定义环境、评分和聚合，Orbit 负责执行、有效性判定、校准、轨迹与复盘 | §6、§7、§9 |
+| **B. 资源调度与评测效率** | 评测 Agent、尤其是大规模 RSI（harness 改进）实验时，调度 CPU／内存／GPU／设备与执行环境，缩短每轮墙钟时间、提高资源利用率并提供评测预算基础能力 | §4、§8、[资源调度方案](scheduling.md) |
 
-Orbit 面向单人使用自己的机器。人、Agent 或外部框架决定做什么；Orbit 接受任务，按资源规则执行，
-保留代码、环境、日志、指标、产物和评测证据。核心职责只有三项：
+两条主线共用一套基础：一个 daemon（本机状态唯一写者）、一个 Run 生命周期（Docker／原生 runner、快照、超时、
+取消、恢复与确认清理）、一个资源账本和一个记录库（日志、指标、产物、ATIF、评测证据）。
 
-1. **统一执行**：实验与评测共用 Run 生命周期、Docker／原生 runner 接入、快照、超时、取消、恢复与清理。
-2. **资源调度**：CPU／内存／GPU／设备租约、外部占用感知、排队和节点放置；确认清理后释放资源。
-3. **可追溯结果**：配置和任务身份、执行记录、原生 verifier、评分有效性、报告修订、ATIF、比较与本地 Web 复盘。
+**与 RSI 框架的边界**：框架只通过候选评测接口（SDK 与框架插件）接入 Orbit Bench。框架决定候选、训练／验证／测试划分、
+任务选择、采样和进化方法；benchmark 定义任务环境与评分；Orbit 执行并交付官方报告与产物。框架插件不调用框架原生
+benchmark setup、verifier 或 grade。Orbit 保留配置来源与血缘，可以依据框架声明的依赖结构做调度，但不建立候选或
+进化状态机，不替框架做选择。普通 Run 与参数 Sweep 继续作为通用执行接口。
 
-外部 RSI 框架只通过候选评测接口接入 Orbit Bench。框架决定候选 Agent、训练／验证／测试划分、任务选择、
-采样和进化策略；benchmark 定义任务环境、评分和聚合规则；Orbit 执行并交付评测产物。框架插件只转换候选
-与公开反馈，不调用框架原生 benchmark setup、verifier 或 grade。普通 Run 与参数 Sweep 继续作为通用执行接口。
-Orbit 保留配置来源和血缘，不建立候选、进化状态机或第二套调度器。全过程 RSI 控制仍在框架侧。
+**核心不变量**：配置指纹与预期配置校验、任务文件冻结、独立有效性判定、提交身份与恢复、证据导出属于核心。
+执行结果、清理状态与评测有效性是独立字段；确认清理后才释放租约。原生 process 执行沿用原生 runner 的沙箱边界。
 
-配置指纹、预期配置校验、任务文件冻结、独立有效性判定、通用提交恢复和证据导出属于核心；
-即使最初随进化计划加入，也继续保留。GUI、具身 Policy 和模拟器仅作为已实现的 benchmark adapter 接入，
-不扩张为独立机器人／实验室控制平台。原生 process 执行本身不提供 Docker 隔离，需沿用原生 runner 的沙箱边界。
+**辅助能力**（已实现，维护但不扩展）：通知与飞书只读机器人（§6）、逻辑文件夹、Run 配置复用、npm／PyPI 分发与
+Agent 插件（§2）。已退役的 Warm、Scenario、Curricula、Gate、Evolver、Transfer Matrix 与 HarnessGrad 专用命令不恢复；
+旧请求明确拒绝，历史记录保持可读，见[退役指南](guides/workflow-retirement.md)。
 
-本轮只退役 **Warm、Scenario、Curricula、Gate、Evolver、Transfer Matrix（迁移矩阵）** 六项及其专属工作流和入口。
-其他现有功能保留，包括资源调度加固、外部框架任务执行、配置历史／血缘和 Configurations 页、
-evolve/gate/final 任务集划分、聊天机器人、平台通知、分类目录及演示稿。按功能拆分，不按提交日期整批删除；
-共享模块只移除六项的专属逻辑。配置历史与预期配置校验已恢复，继续共用原有状态与接口。
-后续通用任务接入单独退役 HarnessGrad 三个专用命令，以 SDK/适配器替代；不恢复上述六项工作流。
-
-删除范围与保留项见 [功能盘点与清理清单](refactor-scope.md)，升级行为见 [退役指南](guides/workflow-retirement.md)。
-历史 Run／Job、登记快照和遗留证据表不随功能删除而清空。
-不做多用户云控制面、研究审批、官方榜单自动提交或自研科研流程。
+**不做**：多用户云控制面、研究审批、官方榜单自动提交、自研科研流程、机器人／实验室控制平台。
 
 ## 2. 总体结构
 
@@ -62,33 +56,10 @@ Web (local SPA served by the daemon): runs, compare, logs, sessions, bench revie
 直接调用 `docker` / `nvidia-smi` / `git` 命令行，Hono HTTP，zod 契约，commander CLI，
 vitest 测试，Biome 格式/lint，tsdown 打包。发布为单个 npm 包 `@zjunlp/orbit`，命令 `orbit`。
 
-分发：`pnpm pack:release` 先构建 Web、CLI 与契约 JS / 声明文件，生成包含 Web、README、MIT 许可与第三方依赖完整许可的
-tarball（含共享 skills 与 dsh 薄入口）；pnpm 的 `publishConfig.exports` 将仓库内源码入口替换为发布包的 `dist` 入口。
-Vite 按实际打包依赖生成 `dist/web/THIRD_PARTY_LICENSES.md`，保留字体及前端库的版权和许可文本。
-Web 引用根目录 `assets/` 中的品牌图标，由 Vite 打包到 Web 静态资源中并随 npm 包分发。
-`pnpm smoke:package [tarball]` 在仓库外安装，验证 CLI、导出、自动 daemon、Web 资源与第三方许可。
-用户通过 `npx -y @zjunlp/orbit doctor` 试用或 `npm install -g @zjunlp/orbit` 安装。
-Python 分发名为 `zjunlp-orbit`，通过 `pip install` / `uv tool install` 提供同一个 `orbit` 命令。
-`pnpm pack:python` 构建现有产物，以 pnpm 冻结锁文件的生产依赖生成无符号链接的 payload，
-再打包为 wheel / sdist；版本取自 npm manifest，npm exports 指向同一批已编译文件。
-`nodejs-wheel-binaries` 依赖提供匹配 npm engines 的 Node 24；Python 入口只调整子进程 PATH 并
-exec 现有 CLI，保留参数、退出状态、信号和 daemon 自动启动，不创建另一套状态或运行时下载缓存。
-Node wheel 是独立维护的第三方分发；Python 包仍以 Linux 为支持范围，Git、Docker 与 Agent CLIs 另行准备。
-sdist 自带构建产物，重建无需 Node/pnpm；wheel 安装后不访问 npm。`pnpm smoke:python <wheel>`
-真实重建 sdist、分别用 pip / uv 安装，并在无系统 Node/npm 的 PATH 中检查私有 daemon、Web、资源和清理。
-构建和安装入口已实现；`publish-pypi.yml` 在 GitHub Release 发布时构建并验证 wheel / sdist，
-再由独立的 `pypi` environment job 使用 OIDC 发布同一批产物；只有发布 job 获得 `id-token: write`。
-它与 npm 发布工作流独立；首次发布前需配置 PyPI Trusted Publisher，见[发布指南](guides/releasing.md)。
-`orbit plugin install [claude|codex|dsh|pi]` 调用各平台原生安装器，省略平台仍默认 Claude。
-Claude / Codex 注册 `zjunlp/Orbit` marketplace 后安装 `orbit@orbit`；Codex 使用根 `plugin.json` 和
-`.agents/plugins/marketplace.json`。dsh 必须指定带 skills 服务的 `--profile`，通过 npm bundle 的
-Cordis patch 挂载薄入口，委托宿主的 filesystem provider；本地包通过 `file:` 安装，避免目录链接在
-profile 外解析不到宿主依赖。pi 通过 npm 包的 `pi.skills` 发现 skills；本地目录注册需保留该目录。
-dsh / pi 默认安装与当前 CLI 相同版本的 npm 包，不引用 npx 临时缓存。各平台只有
-`plugin/skills/` 一份源文件，构建时复制入包；无全局 CLI 时使用 npx。安装器不改 daemon 状态或凭据。
-插件支持不扩展容器内 Agent 定义、auth 或会话解析（内置 12 个 Agent，其中只有 Codex / Claude Code 有会话解析器）；MCP 独立待实现。
-维护者可登录 npm 发布已验证的 tarball；配置 npm trusted publisher 后，也可通过 GitHub Release 的
-`v<version>` 标签触发发布工作流。两条路径都要求使用未发布过的新版本号，见[发布指南](guides/releasing.md)。
+分发：同一批构建产物发布为 npm 包 `@zjunlp/orbit` 与 PyPI 包 `zjunlp-orbit`（Python 入口只提供 Node 24 并 exec
+同一 CLI，不建第二套状态）；`pnpm smoke:package` / `pnpm smoke:python` 在仓库外验证安装、daemon、Web 与许可。
+`orbit plugin install [claude|codex|dsh|pi]` 调用各平台原生安装器，skills 只有 `plugin/skills/` 一份源文件。
+构建、发布与可信发布配置见[发布指南](guides/releasing.md)与[插件说明](../plugin/README.md)。
 
 ## 3. 代码布局与依赖方向
 
@@ -190,7 +161,7 @@ CLI 的运行/试跑/等待共用 `cli/run.ts`，表格与选项解析共用 for
 - 同类能力只有一份实现：一个 Run 状态机、一个资源账本、一个记录库。
 - Docker、sqlite 句柄不出现在 contracts 中。
 
-## 4. 核心契约（R1 目标，字段以 `contracts/` 为准）
+## 4. 执行与资源核心契约（字段以 `contracts/` 为准）
 
 **ResourceRequest**：`{ gpus, gpuMemGB?, gpuReservationGB?, gpuIds?, cpus, memGB, node? }`。Agent 按任务估算后提交；
 没有可满足要求的节点时预检拒绝，符合条件的设备暂时被占用时排队。
@@ -218,7 +189,7 @@ CLI --gpu-reserve、manifest/benchmark 覆盖与 Web 使用同一字段；共享
 部分进程列表不能抹掉其他占用；明确无效的显存读数同时阻止独占准入与队列容量推算，CLI/Web 显示未知，
 旧 worker 未带可靠性字段时保留其独占报告语义。外部进程退出后自动更新。CPU 的外部占用 = 实测使用中的 CPU
 （`/proc/stat`，上升立即生效、下降按 30 s 时间常数衰减）− 当前活动 Run 的已测 CPU 用量 − 噪声余量
-（5% 核数，至少 1 核）。不再根据租约年龄假定满负荷：暖环境空闲时仍持有预算，但不能用预算抵扣外部负载。
+（5% 核数，至少 1 核）。不再根据租约年龄假定满负荷：空闲的 Run 仍持有预算，但不能用预算抵扣外部负载。
 现有 UsageMeter 对每个去重后的 cgroup、PID + 启动时间分别做计数器差分，新来源先建基线，计数器重置、缺失、
 重复/嵌套 cgroup 不产生额外抵扣；无法排除与容器重叠的进程计数不额外计入。采样间隔超过 15 s 或最近读数超过 15 s
 时不用于准入；daemon 重启从新基线开始，历史峰值/均值只用于使用记录。资源缓存至多 2 s，容量投影每次按当前租约重算。
@@ -482,8 +453,7 @@ URL 解析后 pathname 以 `//` 开头的目标（含 `/.//x` 与同源绝对 UR
 仍位于输出根目录内，然后直接从该 fd 发送（完成或取消时关闭），daemon 与 worker 共用；拒绝最后一级符号链接。
 `GET runs/:id/artifacts?path=` 可选查询限定输出子目录，在 2,000 文件上限前筛选；省略或空值列出整个输出目录。
 返回文件的 `path` 始终是完整 Run 输出相对路径，以 `/` 分隔，能直接用于 `files/*`。查询拒绝绝对路径、遍历与链接目录，
-通过目录 fd 定位并限制遍历深度与条目数；worker 转发同一查询。Web 支持目录导航、返回全部产物、截断提示与 URL 恢复，
-暖环境每个步骤可直接打开自己的输出目录。
+通过目录 fd 定位并限制遍历深度与条目数；worker 转发同一查询。Web 支持目录导航、返回全部产物、截断提示与 URL 恢复。
 以 `Content-Security-Policy: sandbox`、
 `nosniff` 返回，避免产物中的 HTML 以 Web UI 的身份执行脚本。非法百分号编码返回 400；数字查询参数
 （`limit`、`offset`、`after`、`timeout`）必须是安全整数，否则返回 400，省略或空值仍取默认值。
@@ -590,7 +560,7 @@ Web 页面（参考 W&B / Neptune 的实验对比、Modal / E2B 的沙箱运行�
 主题、侧栏与代码布局偏好以及滚动位置是可选浏览器状态：读取失败使用默认视图，写入失败仍完成当前交互与导航。
 桌面通知故障不阻断 Run 流更新；通知开关保存失败时显示原因。冻结任务文件等必需输入继续执行各自的完整性与恢复检查。
 
-## 6. 认证（auth）、Agent 注册表与通知
+## 6. 认证（auth）与 Agent 注册表
 
 **Agent 定义**（`contracts.AgentDefinition`）：Orbit 能驱动的每个 Agent 都是一份声明，见 `harness/definitions.ts`
 （内置）与 `~/.orbit/agents.json`（用户，0600）。Agent 名同时是 auth profile 的 `harness`、bench method 的
@@ -670,32 +640,11 @@ Agent 的 home 放在 `/orbit/agent/<name>`，会话轨迹随 Run 记录保留�
 - 版本：Agent CLI 用宿主机版本（事件记录版本）；bench job 记录 benchmark checkout 的 `source`（commit、`git describe`、
   是否有改动），`orbit bench show` 显示。
 
-**通知**：`~/.orbit/notify.json`（0600）中的目标：webhook `{ name, kind: feishu | dingtalk | wecom | slack | webhook, url, on[] }`，或飞书自建应用
-`{ name, kind: feishu-app, appId, appSecret, users[], on[] }`，
-`on` ⊆ `succeeded | failed | group`。单个 Run（无 group）结束时按状态通知；group 中的 Run 不单独通知，
-该 group 不再有排队/运行中的 Run 时发一条汇总（成功/失败计数、失败的 Run 与原因）。失败通知附原因与日志最后几行
-（已脱敏）。发送失败只记 daemon 日志，不影响 Run。Web 可开启浏览器通知（页面打开时）。
-`orbit notify add --url-stdin` 从 stdin 读取 webhook URL（终端不回显）；`--url-env VAR` 保留。
-兼容 `--url`，但 stderr 警告 URL 会出现在进程参数中。见[通知指南](guides/notifications.md)。
+**辅助能力：通知**（维护，不扩展）：`~/.orbit/notify.json`（0600）保存 webhook 与飞书自建应用目标；单个 Run 或 group
+结束时推送摘要，失败附脱敏日志尾，发送失败只记 daemon 日志、不影响 Run。飞书应用经出向长连接提供只读命令
+（`/gpu`、`/runs`、`/show`）并按配对用户推送，命令在进程内调用同一套 `/api/v1`。用法见[通知指南](guides/notifications.md)。
 
-**飞书应用**（`feishu-app`；推送在 `notify/feishu.ts`，用 OpenAPI 的 `fetch`，不用 SDK；接收在 `feishu/`）：
-- daemon 为每个应用保持一条**出向**长连接（官方 `@larksuiteoapi/node-sdk` 的 `WSClient`，仅在有该类目标时懒加载；
-  `wsConfig.pingTimeout = 3` 收不到 pong 即重连），无需公网地址，daemon 仍只监听 `127.0.0.1`。
-- 创建：`orbit feishu init [name]` 在 CLI 中调用 SDK 的 `registerApp`（OAuth 设备码），终端打印二维码（`uqr`）；扫码确认页
-  预填机器人、消息权限与 `im.message.receive_v1`（飞书未开放预填时被忽略），返回 appId/secret 与扫码人 open_id，
-  CLI 经 `POST notify` 保存（扫码人即配对用户）。订阅方式（长连接）不能经二维码预填；`orbit feishu check` 调
-  `POST notify/:name/reconnect` 重连、等待连接并发测试卡片，失败时给出要改的后台页面。一个 daemon 可有多个
-  `feishu-app` 目标，同一 appId 只能绑一个（飞书每个事件只投给应用的一条连接）。
-- 配对：未配对的用户私聊机器人时收到 6 位码（10 分钟有效），在本机 `orbit notify pair <name> <code>` 后其 open_id
-  记入 `users`；重新保存同一 appId 的目标保留 `users`。群聊只处理 @ 机器人的消息。未配对用户得不到任何数据。
-- 只读命令：`/gpu`（`ledger`：每张卡的显存、利用率、占用者，CPU/内存/磁盘，队列，worker）、`/runs`（最近 10 个）、
-  `/show <id>`（Run 卡片：资源、实测峰值、指标曲线、失败时的日志尾）；其余回复帮助。命令经 `app.request()` 在进程内
-  调用 `/api/v1`，与其他客户端走同一套路由；没有取消、提交等写操作。
-- 推送：Run / group 结束时给每个配对用户发 Card 2.0 卡片；单个 Run 附最多 2 条指标曲线（含 `loss` 的优先，抽稀到
-  200 点，纯折线、不标数值：飞书的 chart 组件不支持 `markPoint`/`markLine`，逐点标签在手机上重叠）。
-- 消息 ID 在内存中去重（最近 1000 条）；处理器立即返回，避免飞书因未及时确认而重投。
-
-## 7. 刷榜（bench）
+## 7. Benchmark 评测（bench）
 
 ```
 Configuration = Agent definition + model + effort + auth + optional bundle, or Policy snapshot, or external entrypoint + config
@@ -1058,7 +1007,7 @@ Web `/bench/new` 支持环境/任务选择、评测配置编辑或导入、复�
 - **已知限制**：verify Run 在 solve 结束后才提交，group 通知可能在 job 中途（某一时刻组内无排队/运行 Run）提前发出；
   ASI 包装每个 trial 调一次原生 runner，不复用其并行调度。
 
-## 8. 多节点（R4）
+## 8. 多节点
 
 每台机器运行一个 daemon。Agent 所在节点为**主节点**，其他机器为 **worker**；不引入 Ray。
 操作步骤见 [guides/multi-node.md](guides/multi-node.md)。
@@ -1118,7 +1067,7 @@ CLI/Web 展示清理未确认、保留的预留、取消等待与回到原 worke
 ## 9. 跨场景评测规范
 
 目标：让用户在自己的机器上**丝滑地**评测任意 Agent / Policy：bench 足够多、Web 能按场景看懂实验、轨迹形式统一、
-资源管理可靠。本节在 [docs/research](research/) 对 12 个 GUI / 具身项目的源码调研基础上修订（`gui-bench/`、`embodied-bench/`）；
+资源管理可靠。本节在对 12 个 GUI / 具身项目的源码调研基础上修订（调研快照已移出仓库，见 Git 历史）；
 Agent 注册表（§6）、独立 Policy 与原生具身评测（§9.4a）、轨迹产物与复盘（§9.9）和产品目录（§9.18）已有实现。其余能力按各小节的状态与 [实现进度](status.md) 查阅。
 
 ### 9.0 调研后的修正
@@ -1697,20 +1646,7 @@ calibration  empty / oracle / 重复的期望，及其依据
 
 ### 9.13 路线与验收
 
-按审查 R6 重排：正确性前提（共享实例互斥、标脏、复位确认、dedicated 实例优先）随首次接入交付；最小接入包、版本固定、
-依赖检查与 smoke 随第一个新 hub 交付；暖池、多节点、复杂分层准入与公开 catalog 后置。
-
-| 阶段 | 内容 | 验收 |
-| --- | --- | --- |
-| P1 Agent 注册表 | 已完成；bench 契约断点已修复（R1） | §6；codex、claude-code 与容器内安装的 dsh 经真实 bench trial 验证 |
-| P2 样本身份与官方聚合 | 已实现：failure / episode、OfficialRule 与官方值、报告修订；attempt/retry 计数与批量 Run 后置 | 契约与统计测试；fixture adapter 真实 job 与重新评分验证 |
-| P3 两个小而完整的接入 | 已完成：MiniWoB++ 全量 125；EFE MetaWorld+ standard（compose 卷、restart、偏差登记） | empty 125/125；EFE oracle 1 / empty 0 |
-| P4 Policy 路线 | 已完成：`Lease.roles` 按角色分配、service GPU 与 `entrypoint`、vla-eval 适配器（LIBERO 真实任务） | 角色独占卡、整组排队；LIBERO empty 0 分 valid |
-| P5 扩大覆盖（核心能力与 GUI hub 适配器已完成；EFE GPU 原版校准、Arena 未做；见 tasks/20261104-p5-core、p5a） | 用已验证模板增加同家族 bench：CUA-Lite、Cua Bench、OSWorld（KVM + 缓存卷）、MobileWorld、EFE GPU 任务、Arena；结束阶段持久化；GUI / 具身 trial 视图 | 新接入主要是配置与少量适配；每家族至少一个任务校准通过 |
-| P6 CLI Agent 桥（已完成；见 tasks/20261104-p6-mainline） | 共享 GUI 服务、BrowserGym / CUA-Lite MiniWoB、MCP 接线、模型故障识别、EFE CPU 与统一轨迹 | Claude Code 两个浏览器后端与 EFE CPU 真实检查；Codex 经 MiniWoB 截图/CLI 开发校准启用 GUI；OSWorld 等 KVM 后端后置 |
-| P6.5 接入层（§9.14，已完成；见 tasks/20261104-p65-integration） | calibrate / coverage、SDK、manifest 清单、Harbor 能力补全 | EFE 35 套件覆盖报告；新 bench 按接入方式的成本达标；迁移前后校准一致 |
-| P7 规模优化（对账回收、主机保护与启动限流、能力路由、[catalog](catalog.md) 已完成；暖池/实例账本、slots、导出、两台真机后置，见 §9.6 P7 实现） | 暖池、pooled/singleton、分层准入、对账回收、多节点能力路由、批量 rollout、高级回放与导出、catalog | 吞吐、恢复、资源对账分别验收；两台真机 |
-| P8 真机 | 设备提供者 | 需合作方、设备与安全流程才启动 |
+阶段性路线已并入 §10 主线 A；P1–P8 的交付记录见 `docs/tasks/`。
 
 ### 9.14 后续改进方向：接入层（2026-11-04 复盘）
 
@@ -1772,7 +1708,7 @@ Harbor 补全：共享 GPU 组、`gpu_types`、main `shm_size`、服务 `entrypo
 
 ### 9.15 Web：Catalog 与工具和模拟用户对话视图（2026-11-05）
 
-依据 [Web UI 调研](research/web-ui/landscape.md)。原则：结果与证据一起出现；总览是紧凑分组表、逐层展开；对话是主视图、树与原始
+依据 Web UI 调研（快照见 Git 历史）。原则：结果与证据一起出现；总览是紧凑分组表、逐层展开；对话是主视图、树与原始
 JSON 是辅助；"能跑 / 校准通过 / 真实 Agent 或 Policy 跑过 / 与官方对齐"四件事分开显示，不合成一个健康分。
 
 **校准成为一等记录**（取代只在 CLI 内存中判定）：
@@ -2266,18 +2202,16 @@ acquisition and configuration are not implemented for these entries. Imported de
 retain their adapter, runtime, data-integrity, judge and toolchain settings and pass through
 the same daemon validation before registration.
 
-## 10. 收敛路线
+## 10. 路线
 
-| 顺序 | 工作 | 验收 |
+两条主线并行推进，其他已实现能力只做维护和缺陷修复。
+
+| 主线 | 下一步 | 验收 |
 | --- | --- | --- |
-| 1 | 明确定位、功能去留、README 与入口 | [盘点](refactor-scope.md)覆盖历史和现有模块；用户文档区分现有能力与目标 |
-| 2 | 退役兼容与配置身份保护 | 旧库读写不无意丢字段，活跃任务能清理，退役请求明确拒绝，预期配置校验保留 |
-| 3 | 清除六项指定工作流 | 仅移除 §1 六项及其专属 API/CLI/Web/打包入口；恢复连带误删，其他能力保留 |
-| 4 | 验证和发布 | `pnpm verify`、旧库升级回归、包冒烟，以及受影响执行路径的真实集成检查 |
-| 5 | 按实际需求改进 | 先完成现有 Agent／benchmark 和两台真机的验证；外部 SDK、资源策略由调用方与测量证据驱动 |
-| 6 | RSI 训练调度与效率（§12） | 按 §12.12 顺序实现；每个模块以场景矩阵消融和真实运行证明收益，且不改变 trial 条件与决策 |
+| A. Benchmark 接入与评测 | 按 §9.14 的接入层继续接入 benchmark 与 Agent：优先 Harbor 兼容格式、hub 和 SDK 路径；补齐未实跑 Agent 的真实验证 | 每个新接入都有 empty／oracle／重复／清理／重评分校准记录；官方口径与 Orbit 有效性口径分开 |
+| B. 评测与大规模 RSI 的资源调度 | 按 [资源调度方案](scheduling.md) 的阶段实施：画像与计时 → 环境层与实测预约 → DAG 感知调度与流式结果 → 内存弹性、多节点与预算 | 每个模块可单独开关；以轨迹回放消融和真实运行证明收益，且不改变 trial 条件与评测决策 |
 
-历史 R0–R5 的引入时间见盘点，原开发事实保留在 `docs/tasks/`；它们不再构成继续扩张产品的路线。
+历史阶段（R0–R5、P1–P8）与已退役工作流的开发记录保留在 `docs/tasks/` 和 Git 历史中，不再构成路线。
 
 ## 11. 来自 v0（Python 版）的教训
 
@@ -2290,121 +2224,3 @@ v0 的代码、文档与任务记录保留在标签 `v0-python-final`。
 - ASI 容器内旧版 Codex CLI 导致模型拒绝；harness 版本必须固定并在 doctor 中检查。
 - GPU 映射：Docker `--gpus device=<UUID>` 或 CDI `--device nvidia.com/gpu=<UUID>`，启动后核对实际映射与租约一致。
 - 文档与流程记录量接近代码量，拖慢迭代。只保留本文、status 与必要的任务记录。
-
-## 12. RSI 训练调度与效率（2026-12-09 目标设计，未实现）
-
-本节是后续工作的目标设计：在 RSI（harness 改进）大量训练中提高资源利用率、缩短每轮墙钟时间，并提供评测预算基础能力。
-选择策略、训练／验证／测试划分和进化方法仍归框架；Orbit 只依据框架声明的结构与自身测量做调度。
-本节不新增 Run 状态机、资源账本或执行路径，所有机制建立在现有 Run、租约、Bench job 与 worker 放置之上。
-
-### 12.1 动机（来自一次 SWE-bench Verified DGM 训练的测量）
-
-- 批执行以排队为主：单个解题 Run 的中位排队约为执行时间的数倍；实际并发远低于配置上限，CPU 平均占用低。
-- 启动吞吐决定批次下限：每个 trial 需要 solve 与 verify 两次容器启动；固定的同时启动上限乘以单次启动耗时，
-  基本解释了整批的最长排队。主机同期 IO 压力高，单纯提高并发会拉长单次启动。
-- 内存预约远高于实测：申请值约为实测峰值的 20 倍，启动中尚未测量的预约是内存排队的主要原因。
-- 改进器与评测串行：改进阶段评测资源空闲；同一次改进产生的兄弟候选被拆成先后两个批次，各自承担长尾和冷启动。
-- 结果回传逐条 CLI 读取，形成每轮固定的串行开销。
-- 模型服务端未出现排队，当前不是瓶颈；提高并发后需要先行控制。
-
-### 12.2 场景维度
-
-场景不逐个定制，而是分解为五个正交维度，每个维度由一个机制负责：
-
-| 维度 | 差异 | 机制 |
-| --- | --- | --- |
-| 工作负载结构 | 单方法／多方法分支、单数据集／多数据集、父子或兄弟候选 | 工作负载 DAG 与目标自动切换（§12.4） |
-| 资源形态 | CPU、内存、GPU、IO 密集 | 多维画像与互补装箱（§12.5） |
-| 推理来源 | 外部 API、本地 LLM 服务、VLA policy server | 推理端点（§12.6） |
-| 执行环境 | 镜像构建／拉取／启动、跨轮复用 | 环境层（§12.7） |
-| 拓扑 | 单节点、多节点、异构节点 | 放置（§12.9） |
-
-内存约束贯穿资源形态与执行环境，单列于 §12.8。
-
-### 12.3 不变量
-
-1. 只压缩等待与准备时间，不改变 trial 自身条件：资源配额、超时、模型及采样参数、verifier 独立性保持不变，
-   保证多方法对比不受负载影响。
-2. 复用模板，不复用实例：每个 trial 从干净状态开始，用过的容器不回收给其他 trial。
-3. 改变决策的优化（统计提前停止、子集评测、异步进化）只在框架显式开启时生效，并在结果中标记。
-4. 缺少声明时退化为保守行为：无依赖信息按串行处理，无画像按申请值准入。
-5. 执行结果、清理状态、评测有效性仍为独立字段；确认清理后才释放租约。
-
-### 12.4 工作负载 DAG 与目标切换
-
-- 模型：Experiment → Branch → Step（improve／evaluate）→ Batch → Trial（solve／verify）。Batch 对应现有 Bench job。
-- 框架经 SDK 声明候选的 `parent` 与 generation，以及 Batch 的角色（train／val／test／calibration／background）和
-  “结果是否影响后续改进”。兄弟候选可合并到同一调度池；父子依赖必须串行。
-- 框架在 Orbit 外执行的阶段（如改进器）以阶段心跳上报，或作为普通 Run 执行以复用会话与 token 记账。
-- 调度器每轮计算可运行工作需求与容量之差：资源有余时以关键路径延迟为目标，并用余量做投机性准备
-  （镜像预取、环境模板、不影响选择的评测）；工作超出资源时以吞吐和公平为目标。两者共用一个排序：
-  批次是否阻塞框架 × 剩余关键路径 × 实验权重。
-- 改进与评测的重叠只发生在 DAG 中相互独立的节点：同批兄弟候选、其他分支、不反馈给改进的评测。
-  测试集只评测最终候选，不提前执行。
-
-### 12.5 资源画像与准入
-
-- 按（benchmark, task, phase, 候选摘要）记录 CPU、内存、GPU、IO 与推理请求的分布，复用现有 UsageSampler。
-- 以画像 p95 加余量作为有效预约，按阶段区分（解题等待模型时内存低，安装构建时高）；无画像时使用申请值。
-- 多维资源用对齐打分装箱，使 CPU 密集与 GPU 密集的工作自然搭配；多实验按主导资源公平分配。
-- 同时启动数按 IO／CPU 压力（PSI）反馈调节，代替固定上限；启动阶段分段计时（镜像、create、网络、挂载）。
-
-### 12.6 推理端点
-
-外部 API、本地 LLM 服务与 VLA policy server 统一为有容量的端点：外部 API 以令牌桶（RPM／TPM）参与准入并计入花费；
-本地服务作为持有 GPU 租约的长期服务，按测得的并发—吞吐／延迟曲线确定有效容量，可在 GPU 空闲时增减副本，
-相同前缀请求路由到同一副本。VLA 的模拟器按 trial 计费，policy 按服务计费，优先同节点放置。
-
-### 12.7 环境层
-
-本层是新设计，不恢复已退役的 Warm 工作流：
-
-| 层次 | 复用对象 |
-| --- | --- |
-| 镜像 | 按 Dockerfile 与上下文摘要去重构建、层缓存、按 DAG 预取 |
-| 环境模板 | 任务环境“依赖就绪、未开始解题”的快照；跨轮重复评测的 train／val 任务只构建一次 |
-| 预热实例 | 按模板预先创建的干净容器，用完即销毁 |
-| 评测环境 | solve 运行期间从模板准备 verify 容器，将第二次启动移出关键路径 |
-| 结果缓存 | 相同（候选摘要, 任务, 模型, 种子, 评测版本）的评测结果 |
-
-### 12.8 内存约束
-
-按风险由低到高：实测预约；按阶段预约；限制同时处于峰值阶段（启动、安装、构建）的任务数；共享只读页
-（同镜像 overlay 页缓存、单服务 mmap 模型权重）；`memory.high` 软限加 `memory.max` 硬限并以 PSI 暂停准入；
-压力下暂停或 checkpoint 换出可恢复的低优先级任务，否则取消并作为基础设施事件重新排队；最后才用 zram／swap；
-跨节点转移内存密集任务。
-
-### 12.9 多节点
-
-按镜像、数据集与推理端点的局部性放置；异构节点分工（GPU 节点承载推理服务与 VLA，CPU 节点承载容器评测），
-同一 trial 的 solve 与 verify 可在不同节点；镜像经本地 registry 分发。主节点只规划，worker 仍以本机测量准入（§8）。
-
-### 12.10 模块与开关
-
-| 模块 | 维度 | 无框架声明时 |
-| --- | --- | --- |
-| M0 画像与预测（阶段耗时、启动分段、资源与端点曲线） | 全部 | 可用 |
-| M1 多维准入与互补装箱、PSI 启动调节 | 资源形态 | 可用 |
-| M2 环境层 | 执行环境 | 可用 |
-| M3 DAG 优先级、兄弟候选合并、目标切换 | 工作负载 | 退化为现有优先级与 FIFO |
-| M4 推理端点 | 推理来源 | 可用 |
-| M5 余量填补与投机性准备 | 工作负载 | 部分可用 |
-| M6 评测预算：结果缓存、流式结果、严格提前终止、预算上限、置信区间 | 工作负载 | 需框架开启 |
-| M7 内存弹性 | 资源形态 | 可用 |
-| M8 多节点放置 | 拓扑 | 可用 |
-
-每个模块可单独开关，开关状态进入评测摘要，便于消融和复现。
-
-### 12.11 验证方法
-
-- 场景矩阵：S1 单方法 × 单数据集 × API；S2 同 S1 改为本地 LLM；S3 多方法 × 单数据集；
-  S4 单方法 × 多数据集（CPU 密集与 GPU 密集混合）；S5 两节点；S6 内存受限。
-- 先以真实 Run 轨迹回放模拟做模块消融，再在 S1、S3 真实运行确认。
-- 指标：每轮墙钟时间、各资源利用率、每小时有效评测数、每条有效评测花费、与关闭优化时的决策一致性。
-
-### 12.12 实施顺序
-
-1. M0：启动分段计时、改进器作为 Run、轨迹导出供回放。
-2. M2 评测环境提前准备与环境模板；M1 实测预约与 PSI 启动调节；M4 同期上线，防止瓶颈转移到模型服务。
-3. M3 兄弟候选合并与 M6 流式结果／批量读取，将结果回传移出关键路径。
-4. M7、M8、M5，配合 S4–S6 验证。

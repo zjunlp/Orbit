@@ -1,13 +1,17 @@
 # Orbit Agent Rules
 
-Orbit runs experiments for Codex / Claude Code in isolated Docker containers under resource rules,
-and records everything for local review. Keep it **simple and practical**: build what we actually use.
+Orbit evaluates agents on benchmarks and schedules resources for those evaluations and for large-scale
+RSI experiments, recording everything for local review. Work serves two mainlines:
+**(A) onboard more benchmarks and agents** (Harbor-style evaluation) and **(B) resource scheduling and
+evaluation efficiency** ([docs/scheduling.md](docs/scheduling.md)). Other implemented features are
+maintained, not expanded. Keep it **simple and practical**: build what we actually use.
 
 These rules apply to every change, including this file. `CLAUDE.md` imports this file; edit only `AGENTS.md`.
 
 ## 1. Before you start
 
-1. Read this file, [docs/design.md](docs/design.md) and [docs/status.md](docs/status.md).
+1. Read this file, [docs/design.md](docs/design.md) and [docs/status.md](docs/status.md);
+   for scheduling work also [docs/scheduling.md](docs/scheduling.md).
 2. If resuming, read the task record in `docs/tasks/` and reconcile it with `git status`, `git log` and the diff.
    Do not trust a record or conversation memory over the actual files.
 3. Identify the goal, the modules touched and how you will prove it works.
@@ -54,6 +58,7 @@ These rules apply to every change, including this file. `CLAUDE.md` imports this
 | File | Purpose | Rule |
 | --- | --- | --- |
 | `docs/design.md` | Architecture, contracts, decisions | Update in the same branch when a boundary, contract or decision changes |
+| `docs/scheduling.md` | Mainline B design and phased plan | Update with each scheduling phase; move implemented contracts into `design.md` |
 | `docs/status.md` | What works now, gaps, next steps | ≤ 40 lines; replace outdated text, never append history |
 | `docs/tasks/<YYYYMMDD-slug>.md` | One per feature, substantive fix or design change | Use the template below and add a line to `docs/tasks/README.md`; small fixes need only a good commit message |
 | `docs/guides/` | How to use a feature | Only for implemented behavior; list new guides in `docs/README.md` |

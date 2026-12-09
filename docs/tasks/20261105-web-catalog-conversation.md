@@ -3,7 +3,7 @@ branch: feat/web-catalog-conversation · status: completed · updated: 2026-11-0
 
 ## Goal
 
-按 [design §9.15](../design.md) 与 [Web UI 调研](../research/web-ui/landscape.md)：校准成为 daemon 记录的一等结果；
+按 [design §9.15](../design.md) 与 Web UI 调研 (removed; see Git history)：校准成为 daemon 记录的一等结果；
 Web 有按类别分组、能下钻到证据的 Catalog；C3/C4 trial 有以轮次为主线、联动 checker 与状态差异的对话视图；
 并用真实模型（经 CLI Agent）跑一次 C3，验证视图对排查失败有用。
 

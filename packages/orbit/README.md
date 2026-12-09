@@ -55,7 +55,7 @@ npx -y @zjunlp/orbit web
 RSI frameworks can delegate individual tasks through the bundled Python Task SDK:
 `python -m pip install "$(orbit sdk-path)"`. HarnessGrad and FlashRSI adapters require optional
 executor hooks in the framework; the framework keeps its RSI loop and scoring. Orbit returns native
-results after confirmed cleanup. See the [RSI integration guide](https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-tasks.md)
+results after confirmed cleanup. See the [RSI integration guide](https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-evaluation.md)
 for same-host setup, supported task environments and validation limits.
 
 [Usage and configuration](https://github.com/zjunlp/Orbit#readme) ·
