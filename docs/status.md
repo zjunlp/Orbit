@@ -1,8 +1,8 @@
 # Orbit status
 
-Updated 2026-12-07. Architecture: [design](design.md). Inventory: [scope cleanup](refactor-scope.md). Docs: [map](README.md).
+Updated 2026-12-09. Architecture: [design](design.md). Inventory: [scope cleanup](refactor-scope.md). Docs: [map](README.md).
 
-**Positioning.** Unified execution, resource scheduling and traceable results for agent experiments and evaluations, with support for external RSI frameworks.
+**Positioning.** Unified execution, resource scheduling and traceable results for agent experiments and evaluations, with support for external RSI frameworks. Next focus: scheduling and efficiency for large RSI training (design §12).
 **Cleanup.** Warm, Scenario, Curricula, Gate, Evolver and Transfer Matrix are retired; configuration history remains. The RSI evaluation SDK replaces native task delegation without changing retained Runs.
 
 ## Retained capabilities
@@ -30,5 +30,5 @@ Updated 2026-12-07. Architecture: [design](design.md). Inventory: [scope cleanup
 
 ## Next
 
-1. Release the integrated evaluation SDK through the existing package workflow when requested.
-2. Validate retained execution paths, then improve benchmark evaluation integration and resource scheduling from actual use.
+1. RSI training scheduling and efficiency ([design §12](design.md), target only): M0 profiling first, then environment templates, measured reservations and endpoint limits.
+2. Release the integrated evaluation SDK through the existing package workflow when requested.

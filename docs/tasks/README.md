@@ -7,6 +7,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261209](20261209-rsi-scheduling-design.md) Target design for RSI training scheduling, efficiency and evaluation-budget primitives (design §12)
+
 - [20261207](20261207-rsi-config-recovery.md) Preserve native HarnessGrad runtime settings, validate full submission recovery and cancel parallel driver tasks
 
 - [20261207](20261207-rsi-main-integration.md) Integrate task adapters with current main and Python distribution; update bilingual RSI onboarding
