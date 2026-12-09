@@ -336,9 +336,9 @@ export class TrialMachine {
   }
 
   reconcileCleanup(t: Trial): boolean {
-    if (t.state !== "done" || t.outcome?.cleanup !== "pending") return false;
+    if (t.state !== "done" || !t.outcome || t.outcome.cleanup === "done") return false;
     const cleanup = cleanupOf(...trialRunIds(t).map((id) => this.deps.runs.get(id)));
-    if (cleanup === "pending") return false;
+    if (cleanup === "pending" || cleanup === t.outcome.cleanup) return false;
     t.outcome.cleanup = cleanup;
     this.deps.store.putTrial(t);
     return true;

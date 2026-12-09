@@ -189,6 +189,39 @@ it("repairs finished cleanup at startup, includes history, and is idempotent", (
   expect(f.log).toHaveBeenCalledTimes(2);
 });
 
+it.each(["startup", "run event"])(
+  "reconciles recovered failed cleanup through %s without changing the score or history",
+  async (trigger) => {
+    const f = fixture();
+    const outcome = Outcome.parse({ ...f.trial.outcome, cleanup: "failed" });
+    const trial = {
+      ...f.trial,
+      outcome,
+      history: [{ verifyRunId: "old", outcome, endedAt: f.trial.endedAt }],
+    };
+    f.store.putJob(f.job);
+    f.store.putRun(f.run);
+    f.store.putRun({ ...f.run, id: "verify" });
+    f.store.putRun({ ...f.run, id: "old", cleanup: "failed" });
+    f.store.putTrial(trial);
+    f.bench.start();
+    expect(f.store.getTrial(trial.id)?.outcome).toEqual(outcome);
+
+    const recovered = { ...f.run, id: "old", spec: { ...f.run.spec, tags: { bench: "fixture" } } };
+    f.store.putRun(recovered);
+    if (trigger === "startup") f.bench.start();
+    else f.runs.emit("change", { run: recovered });
+    await expect.poll(() => f.store.getTrial(trial.id)?.outcome?.cleanup).toBe("done");
+    expect(f.store.getTrial(trial.id)).toEqual({
+      ...trial,
+      outcome: { ...outcome, cleanup: "done" },
+    });
+    expect(f.store.pendingTrialCleanup()).toEqual([]);
+    f.bench.start();
+    expect(f.store.getTrial(trial.id)?.outcome?.cleanup).toBe("done");
+  },
+);
+
 it("refuses a newer database without migrating or changing its version", () => {
   const f = fixture();
   const file = join(f.home, "newer.db");
