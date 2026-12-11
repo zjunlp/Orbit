@@ -7,8 +7,8 @@ remain a separate view, and execution history belongs in Evaluations and Runs.
 
 The authoritative product data is [bench/benchmarks/](../packages/orbit/src/bench/benchmarks/),
 with the shared response shape in [contracts/bench.ts](../packages/orbit/src/contracts/bench.ts).
-This document links the supported routes and explains how to read the catalog. [Six dimensions](design.md#917-benchmark-六维分类-v12026-11-09)
-· [Catalog contract and behavior](design.md#918-已适配-benchmark-产品目录2026-11-09)
+This document links the supported routes and explains how to read the catalog. [Six dimensions](guides/benchmark-taxonomy.md)
+· [Catalog contract and behavior](design.md#78-分类产品目录与资源准备)
 
 Discover the same product library from the CLI:
 
@@ -70,7 +70,7 @@ these are not six mutually exclusive benchmark categories. The Web shows a card 
 | Environment & interaction | `platforms` (6), `world` (2), `feedback` (3), `participants` (4) | Browser / simulation; controlled / live; step / realtime; teammate / opponent |
 | Scoring | `scoringEvidence` (4), `scoringMethods` (5) | Artifact / final-state evidence; execution tests / model judges |
 
-The full vocabulary and matching rules live in [design §9.17](design.md#917-benchmark-六维分类-v12026-11-09).
+The full vocabulary and matching rules live in [the taxonomy guide](guides/benchmark-taxonomy.md).
 A task or profile can have multiple values. Counts are discovery metadata, not evidence of calibration
 or model capability; product families, local registrations and evaluated tasks remain separate counts.
 
@@ -95,7 +95,7 @@ users, and sampled calibration does not establish full-suite equivalence.
 | Conversational memory and tool utility | LongMemEval; AgentDojo; AppWorld | [LongMemEval](../examples/bench-adapters/longmemeval/) · [AgentDojo](../examples/bench-adapters/agentdojo/) · [AppWorld](../examples/bench-adapters/appworld/) · declared retrieval condition, clean utility and stateful API tasks only |
 | Formal mathematics | miniF2F | [Original Lean 3 adapter](../examples/bench-adapters/minif2f/) · fixed theorem statements and independent kernel checking |
 | Audio understanding | MMAU | [Audio test-mini adapter](../examples/bench-adapters/mmau/) · original WAVs and string matcher; external audio-capable method required |
-| Embodied coding-agent tasks | Embodied First Exam; RLE-Bench; EmbodiedCLBench; EmbodiedLab; RobotAgentBench | [RobotAgentBench](../examples/bench-adapters/robotagentbench/) · [Harness adapters](tasks/20261110-embodied-harness-benchmarks.md) · [EFE integration](tasks/20261104-p3-browsergym-efe.md) · [Execution boundaries](design.md#94-被评测对象agent-与-policy) |
+| Embodied coding-agent tasks | Embodied First Exam; RLE-Bench; EmbodiedCLBench; EmbodiedLab; RobotAgentBench | [RobotAgentBench](../examples/bench-adapters/robotagentbench/) · [Harness adapters](tasks/20261110-embodied-harness-benchmarks.md) · [EFE integration](tasks/20261104-p3-browsergym-efe.md) · [Execution boundaries](design.md#710-policy-与原生具身评测) |
 | Native embodied policies | [Families and task coverage](guides/embodied-compatibility.md#benchmark-接入范围) | [Quickstart](guides/embodied-quickstart.md) · [Verified policies](guides/embodied-compatibility.md#真实模型实测) · [Onboarding](guides/embodied-onboarding.md) |
 
 The area column is a reading aid. The six-dimensional filters use the source catalog's explicit
@@ -104,7 +104,7 @@ make the contained benchmark families interchangeable: Harbor is a task format, 
 CUA-Lite and vla-eval are integration routes.
 
 Each product entry carries a short validation note: which calibration or checks were run, on what
-scope, with a link to the evidence. It records facts, not grades (design §9.10). It does not promise
+scope, with a link to the evidence. It records facts, not grades (design §7.7). It does not promise
 local installation, every task being runnable, compatibility with every model, or results equal to
 the official runner. Local registrations keep their own calibration and Agent/Policy evidence.
 

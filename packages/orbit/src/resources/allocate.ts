@@ -497,7 +497,7 @@ export function allocateRoles(
 export const MIN_FREE_DISK_GB = 5;
 
 /**
- * Host protection before any lease (design §9.6, point 3): a nearly full data disk, or too many runs
+ * Host protection before any lease (design §4.2): a nearly full data disk, or too many runs
  * starting at once (image pulls, builds, VM unpacking), make new local runs wait.
  */
 export function hostProtection(

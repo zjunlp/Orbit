@@ -1,4 +1,4 @@
-// Agents (design §9.16): every harness Orbit can drive, what it can do (declared / wired into
+// Agents (design §5): every harness Orbit can drive, what it can do (declared / wired into
 // containers / shown by a real run), its credentials and evidence, and which benchmark it can take.
 import { useState } from "react";
 import { IconBot, IconCheck, IconChevron, IconChevronDown, IconX } from "../components/icons.tsx";

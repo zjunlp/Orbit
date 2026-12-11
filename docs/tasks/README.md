@@ -3,9 +3,12 @@
 One record per feature, substantive fix or design change (template in [AGENTS.md §5](../../AGENTS.md)).
 Records are historical: they describe the work and validation at the time and are not updated afterwards.
 Current behavior is in [design](../design.md) and [status](../status.md). Older records may use retired terms
-(C1–C7 categories, L0/L1/L2 tiers, fidelity levels); see design §9.10 for the current concepts.
+(C1–C7 categories, L0/L1/L2 tiers, fidelity levels); see design §7.7 for the current concepts. Section numbers
+in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git history for that version.
 
 ## Core platform: daemon, runs, resources, state
+
+- [20261211](20261211-slim-design.md) Slim design.md to boundaries, contracts and decisions; move the taxonomy vocabulary to a guide
 
 - [20261209](20261209-bench-cleanup-recovery.md) Reconcile recovered cleanup failures without changing benchmark scores
 

@@ -162,7 +162,7 @@ const Check = z.object({
 });
 
 /**
- * A tool-calling, simulated-user or game conversation (design §9.15), imported from verifier
+ * A tool-calling, simulated-user or game conversation (design §7.12), imported from verifier
  * replay or protected environment records. Turns follow the benchmark's own interaction turns;
  * states are the public environment state the checker compares, when available.
  */

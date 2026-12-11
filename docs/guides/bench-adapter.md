@@ -1,6 +1,6 @@
 # 接入新 benchmark
 
-接入方式（`harbor`、`manifest`、`sdk`、`native`）与校准要求见 [design §9.10](../design.md)、§9.14。Agent 用的 skill：`plugin/skills/orbit-bench`。模型、判定规则与协议定义见 [design §7](../design.md#7-刷榜bench)。
+接入方式（`harbor`、`manifest`、`sdk`、`native`）与校准要求见 [design §7.6](../design.md#76-接入方式)、§7.7。Agent 用的 skill：`plugin/skills/orbit-bench`。模型、判定规则与协议定义见 [design §7](../design.md#7-benchmark-评测)。
 
 先用 `orbit bench catalog` 查找已有接入，再查看 `orbit bench resources <family>`。
 从发现、准备到新建模板与校准的完整路径见 [benchmark 入门](benchmark-onboarding.md)。
@@ -261,8 +261,8 @@ step 从 0 连续递增；第 0 行的 action 必须为 null，后续行保存�
 
 `tasks` 回复还可带 `capabilities: { identity, taxonomy, methods, conditions, scoreKind, rescore, requires, calibration }`。
 methods 为支持的执行类型数组，conditions 为非敏感字符串字典，scoreKind 为 binary/scalar，rescore 为 evidence/score/none；
-taxonomy 为六维分类（design §9.17）。calibration 只声明与默认（empty 最低分、oracle 满分、重复一致）不同的期望，
-如静止策略也可能成功时写 `{"empty": "any"}`，没有参考解时写 `{"oracle": "none"}`（design §9.10）。
+taxonomy 为六维分类（[分类指南](benchmark-taxonomy.md)）。calibration 只声明与默认（empty 最低分、oracle 满分、重复一致）不同的期望，
+如静止策略也可能成功时写 `{"empty": "any"}`，没有参考解时写 `{"oracle": "none"}`（design §7.7）。
 它决定 Web 的配置选择、条件展示、二元任务筛选和重查文案；未声明时使用通用界面。该信息不是环境或模型连通性检查。
 旧的 `category` / `profiles` / `domains` / `kind` 键会被忽略。
 
@@ -302,7 +302,7 @@ Orbit 的统计只用 valid trial。很多 benchmark 自己的统计不同（例
 - `unit`：`sample` 对全部样本求均值；`task` 先对任务内求均值再对任务求均值。`metric` 缺省为主指标。
 - 取消、丢失和未完成的样本记为 missing，此时值标为 partial，不当作全量结果。
 
-`score` 回复可以带 `failure`（封闭集合，见 design §9.7，例如 `judge_unavailable`、`scorer_error`、`env_step`）说明 invalid 的原因，
+`score` 回复可以带 `failure`（封闭集合，见 design §7.3，例如 `judge_unavailable`、`scorer_error`、`env_step`）说明 invalid 的原因，
 以及 `episode { steps, terminated, truncated, endedBy, successSignal }`。
 
 job 结束、重新评分或归并后，Orbit 写一份不可修改的报告修订：计划 digest、每个样本使用的 trial 与 Run、两种口径与失败计数。

@@ -1,4 +1,4 @@
-// The Web's Benchmarks / Agents / Methods data (design §9.16): identity and domains of registrations,
+// The Web's Benchmarks / Agents / Methods data (design §5): identity and domains of registrations,
 // method revisions, Agent capability states and evidence, the compatibility matrix and method lines.
 // Explicit fixtures over the pure builders; no runs are executed.
 import {

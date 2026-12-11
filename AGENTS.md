@@ -57,7 +57,7 @@ These rules apply to every change, including this file. `CLAUDE.md` imports this
 
 | File | Purpose | Rule |
 | --- | --- | --- |
-| `docs/design.md` | Architecture, contracts, decisions | Update in the same branch when a boundary, contract or decision changes |
+| `docs/design.md` | Architecture, contracts, decisions | Update in the same branch when a boundary, contract or decision changes. State the rule in a line or two; keep UI behavior, edge cases and per-benchmark protocols in code/tests, guides and adapter READMEs |
 | `docs/scheduling.md` | Mainline B design and phased plan | Update with each scheduling phase; move implemented contracts into `design.md` |
 | `docs/status.md` | What works now, gaps, next steps | ≤ 40 lines; replace outdated text, never append history |
 | `docs/tasks/<YYYYMMDD-slug>.md` | One per feature, substantive fix or design change | Use the template below and add a line to `docs/tasks/README.md`; small fixes need only a good commit message |

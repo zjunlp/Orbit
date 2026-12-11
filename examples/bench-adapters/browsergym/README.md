@@ -9,7 +9,7 @@
 
 需要已部署网站且共享后端状态的 BrowserGym 套件（WebArena、WebArena Verified、VisualWebArena、WorkArena、
 AssistantBench）登记时用 `-c suite=<name>` 会被明确拒绝：任务之间会通过共享网站相互影响，而 Orbit 还没有共享后端的
-独占调度（design §9.6 第 5 条）。不在改变条件的情况下运行它们。
+独占调度（design §7.9）。不在改变条件的情况下运行它们。
 GUI episode、HTTP 幂等和证据签名由 [共享服务](../../tools/orbit-gui-service/README.md) 管理；BrowserGym 后端只负责原生环境动作和观测。旧 BrowserGym 证据格式与 rescore 保持兼容。
 方法支持 `external`、`empty` 和任意已注册的 CLI Agent（`cli` 能力声明）；没有参考 oracle。CLI 的可用性还取决于镜像的安装工具链、模型连接与 Agent 的图片读取能力。
 

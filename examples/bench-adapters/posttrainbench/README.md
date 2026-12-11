@@ -1,7 +1,7 @@
 # PostTrainBench adapter
 
 An Orbit bench adapter for [PostTrainBench](https://github.com/ai4sci-bench/PostTrainBench)
-(protocol: [design §7](../../../docs/design.md#7-benchmark-评测bench)).
+(protocol: [design §7.5](../../../docs/design.md#75-适配器协议protocol-1)).
 
 PostTrainBench gives an agent a small pre-trained model (Qwen3-1.7B-Base by default),
 one benchmark (GSM8K / HumanEval / GPQA / AIME / BFCL / Arena-Hard / HealthBench), a

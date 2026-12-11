@@ -1,4 +1,4 @@
-"""Orbit benchmark adapter SDK (design §9.14, L2): Python stdlib only."""
+"""Orbit benchmark adapter SDK (design §7.6, L2): Python stdlib only."""
 
 from .protocol import FAILURE_KINDS, invalid, main, pinned, valid
 

@@ -1,4 +1,4 @@
-// Calibration of a benchmark integration (design §9.14, §9.15): which tasks and methods to run,
+// Calibration of a benchmark integration (design §7.7): which tasks and methods to run,
 // what to expect of them, and the judgement of a finished calibration job. Pure functions shared
 // by the daemon (which runs calibration jobs) and the CLI.
 import {
@@ -53,7 +53,7 @@ export function calibrationMethods(
   return ["empty", ...(oracle ? ["oracle"] : [])].filter(allowed);
 }
 
-/** Expectations: the benchmark's declaration over the defaults (design §9.10). */
+/** Expectations: the benchmark's declaration over the defaults (design §7.7). */
 export function expectations(caps: Pick<BenchCapabilities, "calibration"> | undefined) {
   return { ...CALIBRATION_DEFAULTS, ...caps?.calibration };
 }

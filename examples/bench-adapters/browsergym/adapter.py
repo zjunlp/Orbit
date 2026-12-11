@@ -27,7 +27,7 @@ CONFIG = {"image", "agentDir", "actionSet", "maxSteps", "suite"}
 CLI_TEMPLATE = gui_adapter.CLI_TEMPLATE
 # BrowserGym suites that need deployed websites with shared state. Running their tasks in parallel
 # lets one task change what another sees, and Orbit has no exclusive scheduling for shared backends
-# yet (design §9.6 item 5), so they are refused rather than run under changed conditions.
+# yet (design §7.9), so they are refused rather than run under changed conditions.
 BACKEND_SUITES = {
     "webarena": "WebArena (shared shopping/reddit/gitlab/map sites)",
     "webarena_verified": "WebArena Verified (same backends as WebArena)",

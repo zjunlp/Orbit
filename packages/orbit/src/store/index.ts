@@ -100,7 +100,7 @@ const MIGRATIONS = [
        CASE WHEN r.run_id = t.solve_run THEN 'solve' ELSE 'verify' END
      FROM trial_runs_legacy r JOIN trials t ON t.id = r.trial_id;
    DROP TABLE trial_runs_legacy;`,
-  // Calibration expectations no longer come from the retired integration category (design §9.10):
+  // Calibration expectations no longer come from the retired integration category (design §7.7):
   // freeze what each category implied into earlier calibration jobs, so their reports stay the same.
   `UPDATE bench_jobs SET doc = json_set(doc, '$.capabilities.calibration', json(json_patch(
      CASE json_extract(doc, '$.capabilities.category')

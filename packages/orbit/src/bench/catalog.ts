@@ -1,4 +1,4 @@
-// The catalog page (design §9.15): one entry per registered benchmark, from its cached task
+// The catalog page (design §7.8): one entry per registered benchmark, from its cached task
 // listing, its calibration jobs and the real methods its jobs ran. Pure; the service caches the
 // listings and reads the store.
 import { realpathSync } from "node:fs";
@@ -58,7 +58,7 @@ export function catalogListing(at: string, data: AdapterTasksResponse): CatalogE
 
 /**
  * What benchmark a registration is: its own labels, else its adapter's declaration, else its
- * adapter and data path (design §9.16).
+ * adapter and data path (design §7.8).
  */
 export function benchIdentity(
   b: Benchmark,

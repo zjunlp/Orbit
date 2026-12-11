@@ -19,7 +19,7 @@ import { TAXONOMY_VALUES } from "./taxonomy.ts";
 export const BUILTIN_ADAPTERS = ["harbor", "asi", "manifest"] as const;
 
 /**
- * What a benchmark is, independent of how it is registered (design §9.16): registrations with the
+ * What a benchmark is, independent of how it is registered (design §7.8): registrations with the
  * same `id` are one benchmark (e.g. several experiment setups of ASI-Bench).
  */
 export const BenchIdentity = z.object({
@@ -249,7 +249,7 @@ export function capabilityAllows(methods: readonly string[], agent: string): boo
 
 const Range = z.object({ min: z.number(), max: z.number() }).refine((r) => r.max >= r.min);
 /**
- * What calibration may expect of a benchmark (`orbit bench calibrate`, design §9.10). A benchmark
+ * What calibration may expect of a benchmark (`orbit bench calibrate`, design §7.7). A benchmark
  * declares what differs from `CALIBRATION_DEFAULTS` (e.g. a do-nothing policy that can already
  * satisfy a goal, no reference solution, or a judge that is not exactly repeatable).
  */
@@ -291,7 +291,7 @@ export const BenchCapabilities = z.object({
   calibration: CalibrationExpect.optional(),
   /**
    * Evidence of a comparison with the benchmark's own runner or published results, which Orbit
-   * cannot establish by itself (design §9.10). Recorded as a fact, not a grade.
+   * cannot establish by itself (design §7.7). Recorded as a fact, not a grade.
    */
   parity: z
     .object({
@@ -360,7 +360,7 @@ export const Method = z
 export type Method = z.infer<typeof Method>;
 
 /**
- * What a method is made of, hashed into its revision (design §9.16). Credentials never enter it;
+ * What a method is made of, hashed into its revision (design §7.2). Credentials never enter it;
  * the auth kind does, since login and API-key routes can reach different models.
  */
 export const MethodBasis = z.object({
@@ -389,7 +389,7 @@ export const MethodRevision = z.object({
 });
 export type MethodRevision = z.infer<typeof MethodRevision>;
 
-/** How a method came about, stated by whoever submitted it; never inferred (design §9.16). */
+/** How a method came about, stated by whoever submitted it; never inferred (design §7.2). */
 export const MethodLineage = z.object({
   /** The revision this one was derived from. */
   parent: z
@@ -403,7 +403,7 @@ export const MethodLineage = z.object({
 export type MethodLineage = z.infer<typeof MethodLineage>;
 
 /**
- * Marks a calibration job (design §9.15), fixed at submission: tasks whose reference solution is
+ * Marks a calibration job (design §7.7), fixed at submission: tasks whose reference solution is
  * partial or missing (their oracle trials are not judged) and whether to rescore once it ends.
  */
 export const JobCalibration = z
@@ -496,7 +496,7 @@ export type CalibrationReport = z.infer<typeof CalibrationReport>;
 const CommonBenchJobSpec = z.object({
   name: z.string().max(200).optional(),
   calibration: JobCalibration.optional(),
-  /** Per method name: how the method came about (optional; design §9.16). */
+  /** Per method name: how the method came about (optional; design §7.2). */
   lineage: z.record(z.string(), MethodLineage).default({}),
   benchmark: ProfileName,
   /** Task ids; default: every supported task. */
@@ -681,7 +681,7 @@ export type Review = z.infer<typeof Review>;
 
 /** Execution, evaluation and cleanup are separate: only `valid` scores enter means. */
 /**
- * Why a trial produced no trustworthy result, as a closed set (design §9.7). Free-text issues keep
+ * Why a trial produced no trustworthy result, as a closed set (design §7.3). Free-text issues keep
  * the detail; this field is for counting and filtering.
  */
 export const FAILURE_KINDS = [
@@ -717,7 +717,7 @@ export const Episode = z.object({
 export type Episode = z.infer<typeof Episode>;
 
 /**
- * A benchmark's own aggregation rule (design §9.7), declared by its adapter and fixed per job.
+ * A benchmark's own aggregation rule (design §7.3), declared by its adapter and fixed per job.
  * `errors`: whether invalid trials are left out (`exclude`) or count as a failed sample with
  * `failValue` (`fail`, as harnesses that put infrastructure errors in the denominator).
  * `unit`: the mean over all samples (`sample`) or the mean of per-task means (`task`).
@@ -913,7 +913,7 @@ export const BenchJob = z.object({
   capabilities: BenchCapabilities.optional(),
   /** The benchmark's own aggregation rule at submission, when its adapter declares one. */
   official: OfficialRule.optional(),
-  /** Per method name: the content revision of the method at submission (design §9.16). */
+  /** Per method name: the content revision of the method at submission (design §7.2). */
   revisions: z
     .record(
       z.string(),
@@ -959,7 +959,7 @@ export const MetricStat = z.object({
 });
 export type MetricStat = z.infer<typeof MetricStat>;
 
-/** The benchmark's own aggregate of one method (design §9.7), next to Orbit's valid-only view. */
+/** The benchmark's own aggregate of one method (design §7.3), next to Orbit's valid-only view. */
 export const OfficialValue = z.object({
   metric: z.string(),
   value: z.number().nullable(),
@@ -1021,7 +1021,7 @@ export const ReportEntry = z
 export type ReportEntry = z.infer<typeof ReportEntry>;
 
 /**
- * An immutable result of a job at one point (design §9.7): the plan it covers, the attempts it used
+ * An immutable result of a job at one point (design §7.3): the plan it covers, the attempts it used
  * and both views. A rescore, merge or append writes a new revision; earlier ones are kept.
  */
 export const BenchReport = z.object({
@@ -1113,7 +1113,7 @@ export const CatalogMethod = z.object({
 export type CatalogMethod = z.infer<typeof CatalogMethod>;
 
 /**
- * One registered benchmark on the catalog page (design §9.15): what it is and can run, whether its
+ * One registered benchmark on the catalog page (design §7.8): what it is and can run, whether its
  * integration was calibrated and which real methods ran.
  */
 export const CatalogEntry = z.object({
