@@ -8,6 +8,7 @@ Rules for keeping documents are in [AGENTS.md §5](../AGENTS.md).
 | --- | --- | --- |
 | [design.md](design.md) | Architecture, contracts, module boundaries, invariants, decisions | Only source for design; update in the same branch as the change; no UI, edge-case or per-benchmark detail |
 | [scheduling.md](scheduling.md) | Mainline B: resource scheduling and evaluation-efficiency design and plan | Target design and phased plan; implemented parts move into design.md |
+| [scheduling-scenarios.md](scheduling-scenarios.md) | Mainline B: taxonomy of RSI resource scheduling scenarios and constraints | Problem catalog and scenario input for scheduling.md |
 | [status.md](status.md) | What works now, main gaps, next steps | Current state; replace, never append history |
 | [catalog.md](catalog.md) | How to read the benchmark product library | Data lives in `packages/orbit/src/bench/benchmarks/` |
 | [guides/](#guides) | How to use an implemented feature | Implemented behavior only |
