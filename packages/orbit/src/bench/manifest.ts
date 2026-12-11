@@ -1,4 +1,4 @@
-// The `manifest` built-in adapter (design §9.14, L1): a benchmark described by `orbit-bench.yaml` —
+// The `manifest` built-in adapter (design §7.6, L1): a benchmark described by `orbit-bench.yaml` —
 // an image, how to list tasks, the run of each calibration/external method and where the result is —
 // instead of an adapter program. It compiles to adapter protocol 1 like any other adapter.
 import { spawnSync } from "node:child_process";

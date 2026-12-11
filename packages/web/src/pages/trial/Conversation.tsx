@@ -1,4 +1,4 @@
-// C3 / C4 trial view (design §9.15): the verifier's conversation, read turn by turn. Left: turns
+// C3 / C4 trial view (design §7.12): the verifier's conversation, read turn by turn. Left: turns
 // with their check status; middle: messages and tool-call cards; right: the selected turn's check,
 // state diff, reference calls and raw record. The checker's first failure is one key away (`e`).
 

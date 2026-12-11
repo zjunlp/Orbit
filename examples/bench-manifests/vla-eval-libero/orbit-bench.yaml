@@ -1,4 +1,4 @@
-# vla-eval LIBERO (libero_spatial) as a declarative Orbit benchmark (design §9.14, manifest).
+# vla-eval LIBERO (libero_spatial) as a declarative Orbit benchmark (design §7.6, manifest).
 # The same conditions as examples/bench-adapters/vla-eval: the benchmark image runs the upstream
 # `vla-eval run --no-docker` entry, the policy is the `policy` service, scoring is vla-eval's own
 # mean_success. Register with: orbit bench add libero <this directory> --adapter manifest

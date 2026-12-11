@@ -1,4 +1,4 @@
-// Pure helpers for the C3/C4 conversation view (design §9.15): parse a saved
+// Pure helpers for the C3/C4 conversation view (design §7.12): parse a saved
 // `ConversationTrajectory`, flatten states to paths and diff them, summarize tool calls.
 import type { ConversationEvent, ConversationTrajectory } from "@zjunlp/orbit/contracts";
 

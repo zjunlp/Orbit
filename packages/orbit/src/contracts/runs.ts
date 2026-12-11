@@ -598,7 +598,7 @@ export function serviceOrder<T extends { name: string; dependsOn: string[] }>(
 }
 
 /**
- * The lease a run needs, per role (design §9.4): `main`, plus each service with a `role` (a
+ * The lease a run needs, per role (design §4.2): `main`, plus each service with a `role` (a
  * simulator, a policy server) and its own GPU/memory request. Services without a role reserve CPU
  * and memory only, unless gpusOf adds their per-GPU memory budget to an existing owner.
  * `allocateRoles` decides the assignments together, so a run never starts with half a requirement.

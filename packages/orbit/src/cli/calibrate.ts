@@ -1,4 +1,4 @@
-// `orbit bench calibrate`: ask the daemon for a calibration job (design §9.15) and wait for its
+// `orbit bench calibrate`: ask the daemon for a calibration job (design §7.7) and wait for its
 // report. The daemon samples tasks, runs the calibration methods, rescores from saved evidence and
 // judges the job; the CLI only prints the report it reads back.
 import { randomUUID } from "node:crypto";

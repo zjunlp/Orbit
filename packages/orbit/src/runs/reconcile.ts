@@ -1,4 +1,4 @@
-// Periodic reconciliation (design §9.6, point 6): compare what the ledger says with the Docker
+// Periodic reconciliation (design §4.2): compare what the ledger says with the Docker
 // resources labelled with this Orbit home, and the lease table with the runs. Only resources whose
 // run is finished and cleaned up (or no longer exists) are removed; a failed listing skips the round.
 import { isTerminal, type ReconcileReport, type Run } from "../contracts/index.ts";

@@ -1,4 +1,4 @@
-// Calibration jobs after submission (design §9.15): the one rescore from saved evidence once all
+// Calibration jobs after submission (design §7.7): the one rescore from saved evidence once all
 // trials have ended and, for policy integration checks, the time budget and when execution ended.
 import {
   type BenchJob,

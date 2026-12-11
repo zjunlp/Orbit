@@ -4,7 +4,7 @@
 A trial is one task of a vla-eval benchmark, run as one episode in the benchmark's own image with
 vla-eval's direct entry (`vla-eval run --no-docker`, the command its container uses), so the episode
 loop and scoring stay upstream. A model server (a VLA policy) runs as the `policy` service with its
-own GPUs; the run leases `sim` (the benchmark's container) and `policy` together (design §9.4).
+own GPUs; the run leases `sim` (the benchmark's container) and `policy` together (design §7.10).
 
 Methods:
   external  `entrypoint` is the model-server **image** (`image` or `image@digest`); `config`:

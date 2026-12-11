@@ -97,7 +97,7 @@ export interface HarborOptions {
   /** `any`: do not enforce solve/verifier `gpu_types` (a recorded deviation for each phase). */
   gpuTypes?: string;
   /**
-   * Deprecated (design §9.10): accepted so older registrations keep working; `category` stays a
+   * Deprecated (design §7.7): accepted so older registrations keep working; `category` stays a
    * recorded condition so their jobs remain comparable, but neither changes what Orbit does.
    */
   category?: string;

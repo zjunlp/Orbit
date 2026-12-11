@@ -1,4 +1,4 @@
-// Method revisions (design §9.16): what a method is made of, hashed, so results of the same content
+// Method revisions (design §7.2): what a method is made of, hashed, so results of the same content
 // line up across jobs and a changed bundle, model or CLI is a new revision even under the same name.
 import { createHash } from "node:crypto";
 import type {

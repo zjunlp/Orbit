@@ -1,4 +1,4 @@
-// What the Web's Agents and Methods pages show (design §9.16): every Agent with what it can do and
+// What the Web's Agents and Methods pages show (design §5): every Agent with what it can do and
 // the evidence for it, which Agent can take which benchmark, and method revisions with their results.
 import { z } from "zod";
 import { AgentDefinition } from "./agent.ts";

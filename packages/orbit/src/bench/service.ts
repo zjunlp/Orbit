@@ -684,7 +684,7 @@ export class BenchService {
     return job;
   }
 
-  /** Each method's content revision on this node at submission (design §9.16). */
+  /** Each method's content revision on this node at submission (design §7.2). */
   private async revisions(methods: Method[]): Promise<Record<string, MethodRevision>> {
     const out: Record<string, MethodRevision> = {};
     for (const m of methods) {
@@ -785,7 +785,7 @@ export class BenchService {
     };
   }
 
-  // ---- calibration and catalog (design §9.15) ----
+  // ---- calibration and catalog (design §7.7, §7.8) ----
 
   /**
    * Start a calibration job: sampled (or given) tasks × the calibration methods the benchmark
@@ -881,7 +881,7 @@ export class BenchService {
     return { catalog: { entries, supported: supportedBenchmarks(entries) }, jobs };
   }
 
-  /** Every Agent with its wiring, profiles, evidence and use (design §9.16). */
+  /** Every Agent with its wiring, profiles, evidence and use (design §5). */
   async agentCatalog(): Promise<AgentCatalog> {
     const infos = await Promise.all(this.agents.list().map((d) => this.agents.info(d)));
     const runs = this.deps.store.listRuns({ group: AUTH_TEST_GROUP, limit: 500 });
@@ -1328,7 +1328,7 @@ export class BenchService {
   }
 
   /**
-   * Append a report revision when the job's results changed since the last one (design §9.7).
+   * Append a report revision when the job's results changed since the last one (design §7.3).
    * Earlier revisions are never rewritten. Failures only log: a report is derived evidence.
    */
   private writeReport(jobId: string, reason: BenchReport["reason"]): BenchReport | null {

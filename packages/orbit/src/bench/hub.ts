@@ -1,4 +1,4 @@
-// The Web's Agents, compatibility and Methods views (design §9.16), built from the store and the
+// The Web's Agents, compatibility and Methods views (design §5), built from the store and the
 // Agent registry. Pure functions over what the service hands in; nothing here writes state.
 import {
   type AgentCapabilities,

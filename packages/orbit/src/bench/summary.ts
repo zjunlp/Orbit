@@ -160,7 +160,7 @@ function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): R
 }
 
 /**
- * A method's value under the benchmark's own rule (design §9.7). Pending, cancelled and lost
+ * A method's value under the benchmark's own rule (design §7.3). Pending, cancelled and lost
  * samples are missing. Invalid ones are left out or count as `failValue`, as the rule says.
  * Valid ones without the metric are excluded. Either kind of omission makes the value partial.
  */
@@ -238,7 +238,7 @@ export function summarize(
 }
 
 /**
- * A report of a job's current results (design §9.7): per method, every planned sample with the
+ * A report of a job's current results (design §7.3): per method, every planned sample with the
  * attempt used, counts, failures, Orbit's valid-only view of the primary metric and the official
  * value. Pure; the caller assigns the revision and stores it.
  */

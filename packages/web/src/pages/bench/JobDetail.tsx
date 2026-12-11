@@ -249,7 +249,7 @@ export function BenchJobDetail({ id }: { id: string }) {
 }
 
 /**
- * Report revisions (design §9.7): each is an immutable record of the plan, the attempts used and
+ * Report revisions (design §7.3): each is an immutable record of the plan, the attempts used and
  * both views. A rescore or merge adds one; earlier ones stay.
  */
 function Reports({ id, version }: { id: string; version: number }) {

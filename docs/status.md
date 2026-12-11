@@ -30,4 +30,4 @@ Updated 2026-12-09. Architecture: [design](design.md). Scheduling plan: [schedul
 
 1. Mainline B, P0: per-stage start timing, profiles, timeline export and a replay simulator ([scheduling §9](scheduling.md)).
 2. Mainline B, P1: verify pre-creation, image prefetch, measured reservations, adaptive start gate and streamed results.
-3. Mainline A: continue onboarding through the integration layer (design §9.14) and verify the remaining agent definitions.
+3. Mainline A: continue onboarding through the integration layer (design §7.6) and verify the remaining agent definitions.
