@@ -3,7 +3,7 @@
 The `robotwin-demo-clean-full-native` and `robotwin-demo-randomized-full-native` registrations
 each expose the 50 upstream tasks on Aloha-AgileX. RoboTwin owns scene setup, expert feasibility,
 joint control, task-specific horizons and `eval_success`. Both suites use the pinned RoboTwin
-commit `ea8b211`. Clean draws from seen instructions and Randomized draws from unseen instructions.
+commit `1170211`. Clean draws from seen instructions and Randomized draws from unseen instructions.
 [Benchmark](https://github.com/RoboTwin-Platform/RoboTwin) · [Official protocol](https://robotwin-platform.github.io/leaderboard)
 
 ## Prepare the runtimes and assets
@@ -115,7 +115,7 @@ policy. Omit `--share-gpu` to use separate GPU roles and the policy name without
 ## Evaluation conditions
 
 - RoboTwin checks each frozen seed with its expert, then resets the same scene for the policy.
-  The pinned instruction generator uses the upstream `unseen` pool and a per-scene Python random
+  The pinned instruction generator uses `seen` for Clean and `unseen` for Randomized, with a per-scene Python random
   seed. Randomized resets start with fresh native clutter bounds so table biases cannot accumulate
   across scenes. An unstable expert scene or failed expert check yields a `sample_rejected` invalid episode.
   The batch continues in frozen order, retaining that sample identity and leaving it out of success
@@ -133,6 +133,27 @@ policy. Omit `--share-gpu` to use separate GPU roles and the policy name without
 
 The [Fast-VLA policy](../../policies/fast-vla/README.md) uses the fifty-step joint controller
 with a separate observation profile for its two head-camera history frames.
+
+### Complete a suite and combine results
+
+Export each job with `orbit bench report JOB --json`. If an accepted scene later fails the expert
+check, repeat the planner command with the same tasks, trials and seed, adding
+`--replace-rejected /config/report.json --method METHOD` and a new output path. The planner keeps
+every valid scene, including policy failures, and searches beyond the last candidate for each
+task. It refuses incomplete jobs and unrelated errors. Run the new frozen plan for every method
+being compared. The previous report remains unchanged.
+
+For the full joint-control evaluation, use the default seed and all tasks in both suites.
+Check that both jobs used the same policy and weights. A matching method name alone cannot establish this.
+
+```bash
+python3 examples/bench-adapters/embodied/benchmarks/robotwin/report_robotwin.py \
+  --method METHOD --clean clean.json --randomized randomized.json
+```
+
+This checks both sets of 50 × 100 valid scenes and prints the per-task percentages, each suite's
+mean and the equally weighted mean of the two suites. Short checks, duplicate scenes and other
+controller profiles cannot produce a full-suite result.
 
 ## X-VLA Cartesian evaluation
 

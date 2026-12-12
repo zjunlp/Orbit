@@ -82,12 +82,13 @@ def configure_benchmark(args, reference):
         for relative in (f"envs/{task}.py", f"description/task_instruction/{task}.json"):
             source["files"][relative] = file_digest(args.robotwin_source / relative)
     suite_name = args.suite.replace("_", "-")
-    reference["id"] = f"robotwin-2.0-{suite_name}/3"
+    reference["id"] = f"robotwin-2.0-{suite_name}/4"
+    reference["scoreCoverage"] = {"tasks": list(horizons), "perTask": 100, "environmentSeed": 100000}
     environment.update(suite=args.suite, tasks=list(horizons), horizons=horizons, instructionSplit=instruction_split[1])
     environment["assets"].update(dataset=f"robotwin-{suite_name}-full-assets", digest=asset_digest)
     suffix = "-full-native"
     if recipe == "fast-vla":
-        reference["id"] = reference["id"].rsplit("/", 1)[0] + "-fast-vla/2"
+        reference["id"] = reference["id"].rsplit("/", 1)[0] + "-fast-vla/3"
         environment["headCameraHistorySteps"] = [17, 8]
         profile = reference["benchmarkProfile"]
         profile["id"] = "robotwin-aloha-agilex-head-history/1"
@@ -98,7 +99,7 @@ def configure_benchmark(args, reference):
             reference["observationMap"][name] = name
         suffix = "-full-fast-vla-native"
     elif recipe in CHUNK_RECIPES:
-        reference["id"] = reference["id"].rsplit("/", 1)[0] + f"-{recipe}/2"
+        reference["id"] = reference["id"].rsplit("/", 1)[0] + f"-{recipe}/3"
         reference["parameters"]["replanSteps"] = CHUNK_RECIPES[recipe]
         if recipe == "qpos-chunk-8":
             reference["parameters"].pop("resizeSize", None)

@@ -760,7 +760,7 @@ definitions.robocasa365 = renamedSource(
 definitions.robotwin = {
   resources: [
     {
-      ...gitResource("RoboTwin-Platform/RoboTwin", "ea8b21121ebb3cd201ff5b3fe361944ac94eda3f"),
+      ...gitResource("RoboTwin-Platform/RoboTwin", "11702113eb0ef07d57222e2de88770d020b925c5"),
       submodules: false,
     },
   ],

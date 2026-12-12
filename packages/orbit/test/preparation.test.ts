@@ -134,7 +134,7 @@ describe("preparation recipes and input boundaries", () => {
   it("passes the selected full native RoboTwin suite to the pinned configurator", () => {
     const recipe = preparationDefinition("robotwin");
     expect(recipe.resources[0]).toMatchObject({
-      revision: "ea8b21121ebb3cd201ff5b3fe361944ac94eda3f",
+      revision: "11702113eb0ef07d57222e2de88770d020b925c5",
       submodules: false,
     });
     expect(recipe.fields?.find((field) => field.id === "suite")?.default).toBe("demo_clean");

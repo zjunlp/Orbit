@@ -22,6 +22,8 @@ ADAPTER = Path(__file__).resolve().parents[2] / "bench-adapters/embodied"
 sys.path.insert(0, str(ADAPTER / "benchmarks/robotwin"))
 import configure_robotwin
 import plan_robotwin
+import report_robotwin
+from reports import load_results
 
 
 def reference():
@@ -254,7 +256,7 @@ class RobotwinTests(unittest.TestCase):
                     self.assertEqual(environment["instructionSplit"], expected_split)
                     self.assertEqual(environment["taskConfigDir"], "env_cfg/task_config")
                     commit = profile["reference"]["evaluation"]["commit"]
-                    self.assertEqual(commit, "ea8b21121ebb3cd201ff5b3fe361944ac94eda3f")
+                    self.assertEqual(commit, "11702113eb0ef07d57222e2de88770d020b925c5")
                     self.assertEqual(image.call_args.args[1]["sources"], {"robotwin": commit})
                     self.assertEqual("background_texture.zip" in profile["reference"]["assets"]["archives"],
                                      suite == "demo_randomized")
@@ -275,6 +277,65 @@ class RobotwinTests(unittest.TestCase):
             self.assertEqual(plan["digest"], digest(plan["items"]))
             with self.assertRaisesRegex(ValueError, "only 1 of 2 expert-accepted"):
                 plan_robotwin.sample_plan(profile, tasks, 1, 2, 3)
+
+    def test_replacement_retains_policy_failures_and_only_moves_past_rejected_experts(self):
+        profile = reference()
+        profile["environment"]["assets"]["digest"] = "synthetic"
+        tasks = ["adjust_bottle"]
+        with patch.object(plan_robotwin, "RoboTwinBenchmark") as benchmark:
+            check = benchmark.return_value.expert_accepts
+            check.side_effect = lambda seed, _candidate: seed % 2 == 1
+            original = plan_robotwin.sample_plan(profile, tasks, 0, 2, 6)
+            rows = [{"task": item["taskId"], "sampleRef": item["sampleId"], "scene": item,
+                     "evaluation": "valid", "value": 0} for item in original["items"]]
+            rows[0].update(evaluation="invalid", failure="sample_rejected", value=None)
+            check.reset_mock()
+            replacement = plan_robotwin.sample_plan(profile, tasks, 0, 2, 6, rows)
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(replacement["items"][0], original["items"][1])
+            self.assertEqual(replacement["items"][1]["initialStateId"], "5")
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                plan_robotwin.sample_plan(profile, tasks, 1, 2, 6, rows)
+            rows[0]["failure"] = "other"
+            with self.assertRaisesRegex(ValueError, "non-expert"):
+                plan_robotwin.sample_plan(profile, tasks, 0, 2, 6, rows)
+
+    def test_suite_report_checks_scope_profile_and_valid_attempts(self):
+        tasks = json.loads((ADAPTER / "profiles/robotwin-suites.json").read_text())["tasks"]
+        self.assertEqual(len(set(tasks)), 50)
+        rows = [{"task": task, "sampleRef": f"{task}/{k}", "evaluation": "valid",
+                 "value": 100 if k < 77 else 0,
+                 "scene": {"initialStateId": str(k), "environmentSeed": 100000, "repetition": 0,
+                           "benchmarkProfile": "robotwin-2.0-demo-clean/4"}} for task in tasks for k in range(100)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "report.json"
+            method = {"method": "fixture", "entries": rows, "planned": len(rows)}
+            report = {"aggregator": "orbit-report/2", "metric": "score", "methods": [method]}
+            path.write_text(json.dumps(report))
+            scores = report_robotwin.suite_scores(load_results(path, "fixture"), "clean", tasks)
+            self.assertEqual(set(scores.values()), {77})
+            current = dict(report, jobId="fixture", revision=2)
+            earlier = dict(current, revision=1, methods=[])
+            path.write_text(json.dumps([current, earlier]))
+            self.assertEqual(len(load_results(path, "fixture")), 5000)
+            path.write_text(json.dumps([current, dict(earlier, jobId="other")]))
+            with self.assertRaisesRegex(ValueError, "single job"):
+                load_results(path, "fixture")
+            with self.assertRaisesRegex(ValueError, "protocol"):
+                report_robotwin.suite_scores(rows, "randomized", tasks)
+            with self.assertRaisesRegex(ValueError, "100 distinct"):
+                report_robotwin.suite_scores(rows[:-1], "clean", tasks)
+            rows[0]["scene"]["initialStateId"] = "1"
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                report_robotwin.suite_scores(rows, "clean", tasks)
+            rows[0]["evaluation"] = "invalid"
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "valid scores"):
+                load_results(path, "fixture")
+            rows[0]["sampleRef"] = rows[1]["sampleRef"]
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "distinct planned"):
+                load_results(path, "fixture")
 
     def test_expert_plan_skips_missing_grasp_pose_but_propagates_other_errors(self):
         action = ModuleType("envs.utils.action")

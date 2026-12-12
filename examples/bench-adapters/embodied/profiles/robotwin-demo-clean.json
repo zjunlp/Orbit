@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "id": "robotwin-2.0-demo-clean/3",
+  "id": "robotwin-2.0-demo-clean/4",
   "scoreName": "RoboTwin native eval_success",
   "scoreErrors": "exclude",
   "scoreUnit": "task",
   "reference": {
     "evaluation": {
       "repository": "https://github.com/RoboTwin-Platform/RoboTwin",
-      "commit": "ea8b21121ebb3cd201ff5b3fe361944ac94eda3f"
+      "commit": "11702113eb0ef07d57222e2de88770d020b925c5"
     },
     "curobo": {
       "repository": "https://github.com/NVlabs/curobo",
@@ -27,14 +27,15 @@
       "env_cfg/task_config/_camera_config.yml": "sha256:dc80a40552e0fad25d58cf0141302ceba66d22409b5091bed235ad2f10cbce7f",
       "env_cfg/task_config/_embodiment_config.yml": "sha256:b0a198ff27bf6bf6b73162d2d1adafc7e73fcdf53f39943e67e40fee15bd83fa",
       "env_cfg/task_config/_eval_step_limit.yml": "sha256:41c62bd26184977bae45aee555edd0cc21de5cddf560c2595921fc23a1e3b551",
-      "envs/_base_task.py": "sha256:76a12a3ce2254c019e5c291e29c99b421dabbb0c6e0b9ec24db9155b2dcf81f5",
+      "envs/_base_task.py": "sha256:ef2784670e207aec2c20a148ec6e9b826dec5701aa6c099af6df50bed95c83a1",
       "envs/_GLOBAL_CONFIGS.py": "sha256:b13afe368bbde94b1f623c11bf6aa1677cc56f6f3b431e62c85bc2b1a9083bf5",
+      "envs/utils/pose_validation.py": "sha256:bb3e6f8389a5b252e926c671214c911ac965c4c941cea8c6ffdef784264adf19",
       "envs/model_utils.py": "sha256:a286af74b91f2ff1ece590ad30be6b570e2e4b6d8bffa64dbc4f4239c38bd59a",
       "envs/camera/camera.py": "sha256:e4d17e99c8a68f44a12bef248a2164f52206efeaf24168172b778cc1e32832dd",
-      "envs/robot/robot.py": "sha256:3dcd80acc8cab489a4c5edb507cc460dab1724be0226b8d5c4c1b218dee605cb",
+      "envs/robot/robot.py": "sha256:f8e5047363f456e07995f3dcd74419edd26f632947b961213123ef1c200b53ae",
       "envs/robot/planner.py": "sha256:f1012345542483f4cfbac64880a266b7ee0d4a64362d5ec6fd6985ed9c34b564",
       "description/utils/generate_episode_instructions.py": "sha256:f43e065022782581aa56161bd87a69f849bbbdc4ad1b78f174cc0c8d90d661b6",
-      "scripts/eval_policy_xpolicylab.py": "sha256:78821388d58daf8aa65db55c5952df3742486dd93e717ce6a96374a3795dfc7a",
+      "scripts/eval_policy_xpolicylab.py": "sha256:d3d1e23ffb52e29677699377a9b1dd44fa39f277504f3a6aa60452abc4a83287",
       "data/decode_image_bit.py": "sha256:90df99c52d3f127a09f5960680113f17e8b3e25b2e3cb9117abdeb249d7a337e"
     }
   },
