@@ -13,11 +13,20 @@ published episode JSON in order. The sample's initial state index selects one ex
 | `molmospaces-close-v1-native` | Close-v1 | 915 | 455 |
 
 The reference uses the upstream Pi evaluation seed of 42, 66 ms policy steps, and
-2 ms control and simulation steps. The documented MS commands let
-`eval_main.py` convert each catalog's duration to control steps. The separate
-upstream Pick walkthrough overrides its limit to 500 steps. For a reference
-comparison, select the same episode index and step limit in both runners.
-The native success predicate controls early stopping and determines the final score.
+2 ms control and simulation steps. Registration checks every episode's robot and
+`task_horizon_sec`, then rounds the duration in milliseconds divided by 66 as in
+`eval_main.py`. The native Pi configuration stops at first success. The primary
+score is the final-frame success rate. The second metric follows the
+[upstream CSV evaluator](https://github.com/allenai/molmospaces/blob/v0.2.9/scripts/benchmarks/eval_to_csv.py)
+and checks whether any recorded frame succeeded, including reset, each eight-action
+chunk boundary and a short final chunk. An invalid rollout contributes to neither rate.
+A track report is complete only when all published episode indices have one valid result each.
+
+For the upstream Pick walkthrough, pass `--task-horizon-steps 500` at registration.
+The generated names end in `-500steps`. To test whether an object stays in place
+after the first success, pass `--full-horizon` at registration. This alternative
+disables Pi's early stop and adds a `-full` suffix. Generate the plan from the
+matching reference for each variant. Keep these results separate from the default Pi run.
 Open and Close explicitly select the upstream DROID joint-grasp library during
 reset so iTHOR objects defined inside a scene can resolve their grasp files.
 See the [upstream evaluator](https://github.com/allenai/molmospaces/blob/v0.2.9/molmo_spaces/evaluation/eval_main.py)
@@ -26,6 +35,7 @@ and the [native rollout loop](https://github.com/allenai/molmospaces/blob/v0.2.9
 The [MolmoBot v2 protocol](https://github.com/allenai/molmospaces/blob/v0.2.9/molmo_spaces/evaluation/mb-bench.md)
 adds seven DROID conditions. Each registration exposes 1,000 episodes. The three
 Pick-v2 conditions share the same scene catalog.
+Report all three independently because their renderer or camera differs.
 
 | Track suffix in `molmospaces-<track>-native` | Renderer | Control steps |
 | --- | --- | ---: |
@@ -70,6 +80,10 @@ archives required by these tracks, including the recorded Objaverse receptacles 
 Pick and Place and the Objathor metadata used by Pick and Place and Open. The runtime
 image also pins both WordNet corpora used by the native object taxonomy. The resulting
 bundle contains regular files and is mounted read-only during evaluation.
+Both bundles use Objaverse `20260131`, the default in v0.2.9. The upstream
+evaluator accepts this version and warns that its objects can differ from the
+ones used to author the benchmarks (`20251016_from_20250610`). Record the
+asset version when comparing results across releases.
 
 ```bash
 git clone --branch v0.2.9 https://github.com/allenai/molmospaces.git "$MOLMOSPACES_SOURCE"
@@ -91,6 +105,10 @@ python3 -B examples/bench-adapters/embodied/plan.py \
   --reference-file "$MOLMOSPACES_CONFIG/molmospaces-pick-v1-1-native/reference.json" \
   --task pick-v1-1 --initial-state 0 --initial-state 1 > "$MOLMOSPACES_CONFIG/pick-samples.json"
 ```
+
+For a complete track use `--all-tasks --all-initial-states` in place of
+`--task pick-v1-1 --initial-state 0 --initial-state 1`. Repeat for each registration.
+Use the two-episode plan above for calibration.
 
 The benchmark exposes shoulder and wrist RGB resized by the native Pi preprocessing,
 seven arm joint positions, the gripper joint angle and the task instruction. Its Policy

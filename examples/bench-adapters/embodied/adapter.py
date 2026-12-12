@@ -261,6 +261,9 @@ def tasks(req):
         metrics = [{"name": "episode_return", "label": "Episode return"}]
     elif environment.get("simplerPaper") and environment["simplerRobot"] == "widowx":
         metrics = [{"name": "partial_success", "label": "Source object grasped", "unit": "ratio", "range": [0, 1]}]
+    elif kind == "molmospaces" and reference["parameters"].get("reportAnySuccess"):
+        metrics = [{"name": "success_at_end", "label": "Final-frame success", "unit": "ratio", "range": [0, 1]},
+                   {"name": "success_any", "label": "Any recorded frame succeeded", "unit": "ratio", "range": [0, 1]}]
     elif kind == "eb-navigation":
         from orbit_embodied.eb_navigation import SPLITS
         metrics = [{"name": "distance_to_target", "label": "Final distance to target", "unit": "m",
@@ -638,6 +641,8 @@ def score(req):
             metrics = {"partial_success": int(result["native"]["sourceGrasped"])}
         elif kind == "bigym2":
             metrics = {"fall_rate": int(result["native"]["fell"])}
+        elif kind == "molmospaces" and reference["parameters"].get("reportAnySuccess"):
+            metrics = {"success_at_end": success, "success_any": int(result["native"]["successAny"])}
         elif kind == "eb-navigation":
             task = req["trial"]["sample"]["taskId"]
             split = environment["taskTags"][task]["split"]

@@ -71,6 +71,8 @@ FILAMENT_DIGEST = "sha256:3dd1c405ba9a7fc3081717ffb9f94c35d37709596b0caaaab8dfcd
 RESOURCE_MANIFEST = "mjthor_data_type_to_source_to_versions.json"
 POLICY_MS = 66
 REFERENCE_FILES = (
+    "scripts/benchmarks/eval_to_csv.py",
+    "molmo_spaces/configs/policy_configs_baselines.py",
     "molmo_spaces/data_generation/pipeline.py",
     "molmo_spaces/evaluation/benchmark_schema.py",
     "molmo_spaces/evaluation/eval_main.py",
@@ -153,7 +155,17 @@ def profile():
     return {"id": "molmospaces-franka-droid/1", "observations": observations, "action": action}
 
 
-def register(source, assets, output, image, renderer, *, molmobot=False, filament=None):
+def catalog_horizon(episodes, count, duration):
+    if len(episodes) != count or any(row["robot"]["robot_name"] != "franka_droid" for row in episodes):
+        raise ValueError("MolmoSpaces episode count or DROID robot differs from the published track")
+    durations = {row["task"].get("task_horizon_sec") for row in episodes}
+    if durations != {duration}:
+        raise ValueError("MolmoSpaces task_horizon_sec is missing, inconsistent or differs from the published track")
+    return round(durations.pop() * 1000.0 / POLICY_MS)
+
+
+def register(source, assets, output, image, renderer, *, molmobot=False, filament=None,
+             horizon_override=None, end_on_success=True):
     subprocess.run(["git", "-C", str(source), "diff", "--quiet", SOURCE["commit"], "--", *REFERENCE_FILES],
                    check=True)
     versions = json.loads((assets / "assets" / RESOURCE_MANIFEST).read_text())
@@ -185,13 +197,19 @@ def register(source, assets, output, image, renderer, *, molmobot=False, filamen
         checksum = "sha256:" + sha
         if file_digest(catalog) != checksum:
             raise ValueError("MolmoSpaces benchmark JSON differs from the published catalog: " + task)
-        catalogs[task] = (relative, checksum, count, round(duration * 1000 / POLICY_MS))
+        horizon = catalog_horizon(json.loads(catalog.read_text()), count, duration)
+        catalogs[task] = (relative, checksum, count, horizon)
 
     asset_digest = tree_digest(assets)
     upstream = {"evaluation": SOURCE, "files": {name: file_digest(source / name) for name in REFERENCE_FILES}}
     impl = implementation_digest()
-    for task, (relative, checksum, count, horizon) in catalogs.items():
+    for task, (relative, checksum, count, native_horizon) in catalogs.items():
         name = "molmospaces-" + task + "-native"
+        horizon = native_horizon if horizon_override is None else horizon_override
+        if horizon_override is not None:
+            name += f"-{horizon}steps"
+        if not end_on_success:
+            name += "-full"
         semantic = profile()
         front = "randomized_zed2_analogue_1" if task == "pick-v2-rand-cam" else None
         if front:
@@ -201,6 +219,9 @@ def register(source, assets, output, image, renderer, *, molmobot=False, filamen
         reference = {
             "id": name + "/1",
             "environment": {"kind": "molmospaces", "tasks": [task], "horizon": horizon,
+                            "taskTags": {task: {"horizon": str(horizon),
+                                               "horizonSource": "catalog" if horizon_override is None else "override",
+                                               "stop": "first-success" if end_on_success else "horizon"}},
                             "taskTitles": {task: TRACK_TITLES.get(task, task)},
                             "environmentSeed": 42, "initialStateCounts": {task: count},
                             "initialStateDigests": {task: checksum}, "catalog": relative,
@@ -208,11 +229,13 @@ def register(source, assets, output, image, renderer, *, molmobot=False, filamen
                                        "target": ROOT, "digest": asset_digest}},
             "parameters": {"controlHz": 1000 / POLICY_MS, "settleSteps": 0, "replanSteps": 8,
                            "policyDtMs": POLICY_MS, "ctrlDtMs": 2, "simDtMs": 2,
-                           "renderSize": 224, "resizeSize": 224, "endOnSuccess": True},
+                           "renderSize": 224, "resizeSize": 224, "endOnSuccess": end_on_success,
+                           "successRule": "last", "reportAnySuccess": True},
             "reference": upstream, "benchmarkProfile": semantic,
             "observationMap": {key: key for key in semantic["observations"]},
-            "scoreName": "MolmoBot v2 final oracle success" if molmobot else "MolmoSpaces MS final oracle success",
-            "scoreUnit": "sample",
+            "scoreName": f"MolmoSpaces {task} final-frame success",
+            "scoreUnit": "sample", "scoreErrors": "exclude",
+            "scoreCoverage": {"tasks": [task], "perTask": count, "firstStates": True},
         }
         if molmobot:
             reference["environment"]["renderBackend"] = backend
@@ -248,7 +271,13 @@ def main():
     parser.add_argument("--filament-image", help="Filament runtime for registering MB v2")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--renderer", choices=("osmesa", "egl"), default="osmesa")
+    parser.add_argument("--task-horizon-steps", type=int, help="Explicit upstream step override for a separate registration")
+    parser.add_argument("--full-horizon", action="store_true", help="Keep acting after success in a separate registration")
     args = parser.parse_args()
+    if args.task_horizon_steps is not None and args.task_horizon_steps < 1:
+        parser.error("--task-horizon-steps must be positive")
+    if (args.task_horizon_steps is not None or args.full_horizon) and not args.benchmark_image:
+        parser.error("horizon and stop overrides are only used with --benchmark-image")
     source = args.source.resolve()
     check_source(source, SOURCE, {})
     if args.build_tag:
@@ -280,7 +309,8 @@ def main():
     if molmobot and not args.filament_image:
         parser.error("MB v2 registration requires --filament-image")
     filament = require_image(args.filament_image, filament_manifest()) if molmobot else None
-    register(source, assets, args.output_dir, image, args.renderer, molmobot=molmobot, filament=filament)
+    register(source, assets, args.output_dir, image, args.renderer, molmobot=molmobot, filament=filament,
+             horizon_override=args.task_horizon_steps, end_on_success=not args.full_horizon)
 
 
 if __name__ == "__main__":

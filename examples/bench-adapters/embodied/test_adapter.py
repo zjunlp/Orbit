@@ -241,6 +241,20 @@ class AdapterPlanningTests(unittest.TestCase):
         output = subprocess.check_output([sys.executable, "-B", "-E", "-S", str(path), "--help"], text=True)
         self.assertIn("--prepare-assets", output)
 
+    def test_molmospaces_horizon_uses_every_episode_duration(self):
+        path = ADAPTER.parent / "benchmarks/molmospaces/configure_molmospaces.py"
+        spec = importlib.util.spec_from_file_location("configure_molmo_fixture", path)
+        config = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", sys.path.copy()):
+            spec.loader.exec_module(config)
+        for duration, expected in ((20, 303), (30, 455), (40, 606), (45, 682)):
+            row = {"robot": {"robot_name": "franka_droid"}, "task": {"task_horizon_sec": duration}}
+            self.assertEqual(config.catalog_horizon([row] * 2, 2, duration), expected)
+            with self.assertRaisesRegex(ValueError, "task_horizon_sec"):
+                config.catalog_horizon([row, {**row, "task": {}}], 2, duration)
+            with self.assertRaisesRegex(ValueError, "episode count"):
+                config.catalog_horizon([row], 2, duration)
+
     def test_hssd_preparation_and_registration_reject_unpublished_shader_changes(self):
         path = ADAPTER.parent / "benchmarks/hssd-ov/configure_hssd_ov.py"
         spec = importlib.util.spec_from_file_location("configure_hssd_fixture", path)

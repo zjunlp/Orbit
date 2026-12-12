@@ -414,7 +414,8 @@ def verify_episode(directory, sample_ref, episode_id, expected=None, *, referenc
         verify_robomme(reference, contract["sample"], initial["state"], controls, result)
     if result["valid"] and kind == "molmospaces":
         from .molmospaces import verify_molmospaces
-        verify_molmospaces(controls, contract["horizon"], reference["parameters"])
+        verify_molmospaces(controls, contract["horizon"], reference["parameters"],
+                           initial=initial["state"], result=result)
     if result["valid"] and kind == "vla-arena":
         from .vla_arena import verify_arena_evidence
         verify_arena_evidence(reference, contract["sample"], controls, result,

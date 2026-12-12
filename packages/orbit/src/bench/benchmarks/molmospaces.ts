@@ -8,13 +8,25 @@ export const molmospaces: Omit<SupportedBenchmark, "registrationNames"> = {
   taxonomyGroups: [group("Indoor manipulation", native)],
   integrations: [
     nativeRoute(
-      "The four MS manipulation tracks with frozen episode specifications and an independent Policy.",
+      "Four MS tracks and seven MolmoBot v2 conditions with separate final-frame and any-frame success rates. Pi stops at first success by default.",
       "examples/bench-adapters/embodied/benchmarks/molmospaces/README.md",
     ),
   ],
   verification: checked(
-    "All 3,915 published episodes resolved against the prepared asset bundle. One sample per track matched native reset and fixed-action controls.",
-    "docs/tasks/20261110-molmospaces.md",
+    "Plans cover 3,915 MS episodes and 7,000 MolmoBot v2 condition runs. Sampled native resets and controls passed on all eleven tracks.",
+    "docs/tasks/20261113-molmobot-v2.md",
   ),
-  suites: ["Pick-v1.1", "PnP-v1", "Open-v1", "Close-v1"],
+  suites: [
+    "Pick-v1.1",
+    "PnP-v1",
+    "Open-v1",
+    "Close-v1",
+    "Pick-v1.5",
+    "Pick-v2-classic",
+    "Pick-v2-filament",
+    "Pick-v2-rand-cam",
+    "PnP-v2",
+    "PnP-next-to-v2",
+    "PnP-color-v2",
+  ],
 };

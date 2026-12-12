@@ -151,6 +151,7 @@ const nativeProfiles: Record<string, string> = {
   "robomme-panda-joint-angle/1": "robomme",
   "libero-plus-panda-raw/1": "libero-plus",
   "molmospaces-franka-droid/1": "molmospaces",
+  "molmospaces-franka-droid-exocentric/1": "molmospaces",
   "colosseum-v2-single-arm/1": "colosseum-v2",
   "colosseum-v2-bimanual/1": "colosseum-v2",
   "vla-arena-panda-raw/1": "vla-arena",

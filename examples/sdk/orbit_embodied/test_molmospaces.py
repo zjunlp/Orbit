@@ -66,3 +66,33 @@ class MolmoSpacesTests(unittest.TestCase):
         for changed in ({"nativeSuccess": False}, {"nativeAction": [0.1] * 7 + [0]}):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 verify_molmospaces([{**row, **changed}], 3, {"endOnSuccess": True})
+
+    def test_only_the_native_horizon_can_end_a_failed_rollout(self):
+        action = [0.1] * 7 + [0]
+        stop = {"action": action, "nativeAction": action, "nativeDone": True,
+                "nativeSuccess": False, "terminated": True}
+        verify_molmospaces([stop], 1, {"endOnSuccess": True})
+        with self.assertRaisesRegex(ValueError, "stopping protocol"):
+            verify_molmospaces([stop], 2, {"endOnSuccess": True})
+
+    def test_saved_success_includes_reset_and_native_chunk_boundaries(self):
+        action = [0.1] * 7 + [0]
+        row = {"action": action, "nativeAction": action, "nativeDone": False,
+               "nativeSuccess": False, "terminated": False}
+        success = {**row, "nativeSuccess": True}
+        last = {**row, "nativeDone": True, "terminated": True, "state": {"truncated": True}}
+        parameters = {"endOnSuccess": False, "reportAnySuccess": True, "replanSteps": 2}
+        for initial, controls, expected in (
+            (False, [row, success, last], True),
+            (False, [success, row, last], False),
+            (True, [row, row, last], True),
+            (False, [row, row, {**last, "nativeSuccess": True}], True),
+        ):
+            with self.subTest(initial=initial, controls=controls):
+                native = {"success": controls[-1]["nativeSuccess"], "successAny": expected}
+                verify_molmospaces(controls, 3, parameters, initial={"successAtReset": initial}, result={"native": native})
+                native["successAny"] = not expected
+                with self.assertRaisesRegex(ValueError, "any-frame success"):
+                    verify_molmospaces(controls, 3, parameters, initial={"successAtReset": initial}, result={"native": native})
+        with self.assertRaisesRegex(ValueError, "stopping protocol"):
+            verify_molmospaces([row, success, last], 3, {"endOnSuccess": True})
