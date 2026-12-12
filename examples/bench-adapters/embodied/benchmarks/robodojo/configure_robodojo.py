@@ -16,7 +16,7 @@ from orbit_embodied.assets import tree_digest
 
 
 PROFILE = HERE / "profiles/robodojo-native.json"
-SOURCE_DIRS = ("env", "env_cfg", "task/RoboDojo", "utils", "src/eval_client")
+SOURCE_DIRS = ("env", "env_cfg", "task/RoboDojo", "utils", "src", "scripts/internal")
 
 
 DEPENDENCIES = {"xpolicylab": ("XPolicyLab", ("client_server",)),
@@ -82,7 +82,7 @@ def prepare_asset_config(assets, reference, *, write=False):
     template = assets / "Robots/x5/curobo_tmp.yml"
     target = assets / "Robots/x5/curobo.yml"
     for path in (template, target):
-        if path.is_symlink() or not path.resolve().is_relative_to(assets.resolve()):
+        if path.is_symlink() or assets.resolve() not in path.resolve().parents:
             raise ValueError("RoboDojo robot configuration cannot use symlinks")
     reject_asset_pointers(assets)
     container_root = str(Path(reference["environment"]["assets"]["target"]).parent)
@@ -126,6 +126,15 @@ def layout_catalog(assets, tasks):
     return result, unsupported
 
 
+def check_asset_revision(assets, layouts, pinned):
+    if digest(layouts) != pinned["layoutsDigest"]:
+        raise ValueError("RoboDojo layouts differ from the 8,070 published ARX-X5 layouts at " + pinned["commit"])
+    actual = tree_digest(assets)
+    if actual != pinned["preparedDigest"]:
+        raise ValueError("RoboDojo Assets must match the complete prepared tree at " + pinned["commit"])
+    return actual
+
+
 def configure_benchmark(args, reference):
     root, assets = args.robodojo_source.resolve(), args.assets.resolve()
     source = reference["reference"]
@@ -147,7 +156,7 @@ def configure_benchmark(args, reference):
     prepare_asset_config(assets, reference)
     layouts, unsupported = layout_catalog(assets, environment["tasks"])
     environment.update(layouts=layouts, unsupported=unsupported)
-    environment["assets"].update(digest=tree_digest(assets), dataset=args.dataset)
+    environment["assets"].update(digest=check_asset_revision(assets, layouts, source["assets"]), dataset=args.dataset)
     runtime_image = image_id(args.benchmark_image)
     manifest = subprocess.check_output(["docker", "image", "inspect", "--format",
         '{{index .Config.Labels "org.orbit.robodojo.manifest"}}', runtime_image], text=True).strip()

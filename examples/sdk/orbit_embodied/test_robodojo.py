@@ -1,6 +1,7 @@
 """Metadata checks and explicit synthetic native-environment unit tests; no simulator."""
 
 import json
+from collections import Counter
 import os
 import subprocess
 from pathlib import Path
@@ -13,8 +14,9 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from orbit_embodied import robodojo
-from orbit_embodied.binding import file_digest, robodojo_layout, reset_seed
+from orbit_embodied.binding import digest, file_digest, robodojo_layout, reset_seed
 from orbit_embodied.driver import SampleRejected
+from orbit_embodied.evidence import verify_robodojo_episode
 from orbit_embodied.robodojo import RoboDojoBenchmark, OrbitPolicyLifecycle, create_native_env, joint_action
 
 ADAPTER = Path(__file__).resolve().parents[2] / "bench-adapters/embodied"
@@ -52,6 +54,51 @@ class RoboDojoTests(unittest.TestCase):
             self.assertEqual(native, {key: catalog[key] for key in native})
         for name, expected in profile["reference"]["files"].items():
             self.assertEqual(file_digest(root / name), expected, name)
+        import runpy
+        upstream = runpy.run_path(str(root / "scripts/internal/summarize_result.py"))
+        self.assertEqual(upstream["DIMENSIONS"], profile["environment"]["dimensions"])
+
+    def test_official_plan_uses_three_partitions_and_reserves_are_opt_in(self):
+        profile = reference()
+        env = profile["environment"]
+        env["assets"]["digest"] = "sha256:" + "a" * 64
+        env["layouts"] = {
+            task: {str(seed): [{"id": index} for index in range(51)] for seed in range(3)}
+            for task in env["tasks"]
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "reference.json"
+            path.write_text(json.dumps(profile))
+            def plan(*selection):
+                output = subprocess.check_output([sys.executable, str(ADAPTER / "plan.py"),
+                    "--reference-source", directory, "--reference-file", str(path), *selection])
+                return json.loads(output)["items"]
+            items = plan("--all-tasks", "--standard")
+            self.assertEqual(len({item["sampleId"] for item in items}), 6300)
+            counts = Counter((item["taskId"], item["environmentSeed"]) for item in items)
+            self.assertEqual(counts, {(task, seed): 25 if info["dimension"] == "generalization" else 50
+                                     for task, info in env["catalog"].items() for seed in range(3)})
+            self.assertEqual(len(plan("--task", "push_T_random", "--all-initial-states")), 75)
+            self.assertEqual(len(plan("--task", "push_T", "--all-candidates", "--environment-seed", "2")), 51)
+            duplicate = subprocess.run([sys.executable, str(ADAPTER / "plan.py"), "--reference-source", directory,
+                "--reference-file", str(path), "--task", "push_T", "--task", "push_T", "--standard"],
+                capture_output=True, text=True)
+            self.assertNotEqual(duplicate.returncode, 0)
+            self.assertIn("select each task", duplicate.stderr)
+
+    def test_published_layout_and_asset_identity_both_required(self):
+        with tempfile.TemporaryDirectory() as directory:
+            assets = Path(directory)
+            (assets / "file").write_text("synthetic")
+            layouts = {"push_T": {"0": [{"id": 0, "digest": "synthetic"}]}}
+            manifest = {"commit": "synthetic", "layoutsDigest": digest(layouts),
+                        "preparedDigest": configure_robodojo.tree_digest(assets)}
+            configure_robodojo.check_asset_revision(assets, layouts, manifest)
+            with self.assertRaisesRegex(ValueError, "layouts differ"):
+                configure_robodojo.check_asset_revision(assets, {}, manifest)
+            (assets / "file").write_text("changed")
+            with self.assertRaisesRegex(ValueError, "prepared tree"):
+                configure_robodojo.check_asset_revision(assets, layouts, manifest)
 
     def test_layout_ordinals_use_numeric_order_and_keep_all_tasks(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -246,7 +293,7 @@ assert importlib.import_module('utils.pipeline_utils').origin == 'native'
         benchmark = RoboDojoBenchmark(reference(), "stack_bowls")
         benchmark.layout = {"evalSeed": 0, "id": 0, "file": "synthetic", "digest": "synthetic"}
         benchmark.env = SimpleNamespace(end_flag=[False], success=[True], unstable_envs=set(), take_action_cnt=[0],
-                                        get_score=lambda: None, reward_manager=SimpleNamespace(get_score=lambda: [25]))
+                                        get_score=lambda: None, reward_manager=SimpleNamespace(get_score=Mock(return_value=[25])))
         return benchmark
 
     def test_initial_alive_flag_is_not_success_and_partial_score_survives(self):
@@ -258,8 +305,23 @@ assert importlib.import_module('utils.pipeline_utils').origin == 'native'
         benchmark.env.success[0] = False
         benchmark.env.take_action_cnt[0] = 800
         self.assertEqual(benchmark.result()["score"], 0.25)
+        benchmark.env.reward_manager.get_score.assert_called_with(reward_lst=[0.0])
         benchmark.env.success[0] = True
         self.assertEqual(benchmark.result()["score"], 1.0)
+        benchmark.env.reward_manager.get_score.assert_called_with(reward_lst=[1.0])
+
+    def test_verifier_rejects_replacing_frozen_scoring_rule(self):
+        benchmark = self.benchmark()
+        benchmark.env.end_flag[0] = True
+        benchmark.env.success[0] = False
+        benchmark.env.take_action_cnt[0] = 800
+        result = {"native": benchmark.result(), "success": False}
+        state = result["native"]
+        sample = {"taskId": "push_T", "environmentSeed": 0, "initialStateId": "0"}
+        initial = {**state, "nativeStepCount": 0}
+        benchmark.reference["environment"]["layouts"] = {"push_T": {"0": [benchmark.layout]}}
+        with self.assertRaisesRegex(ValueError, "frozen task rule"):
+            verify_robodojo_episode(benchmark.reference, sample, [{"state": state}], initial, result)
 
     def test_native_early_terminal_failure_and_mid_episode_unstable(self):
         benchmark = self.benchmark()
@@ -286,6 +348,28 @@ assert importlib.import_module('utils.pipeline_utils').origin == 'native'
         with self.assertRaises(RuntimeError):
             benchmark.step(np.zeros(14))
         benchmark.env.take_action.assert_not_called()
+
+    def test_native_encoders_publish_all_three_views_only_for_stable_layouts(self):
+        benchmark = self.benchmark()
+        benchmark.env.end_flag[0] = True
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            stage = output / "native"
+            stage.mkdir()
+            benchmark.env._encoder_directory = lambda: stage
+            def publish(index, path, tag):
+                for camera in robodojo.CAMERA_VIDEOS:
+                    path.with_name(f"{path.stem}_{camera}_{tag}.mp4").write_text(f"synthetic {camera}")
+            benchmark.env.save_video = Mock(side_effect=publish)
+            benchmark.start_video(output)
+            benchmark.env.unstable_envs.add(0)
+            benchmark.finish_video()
+            benchmark.env.save_video.assert_not_called()
+            benchmark.env.unstable_envs.clear()
+            benchmark.finish_video()
+            self.assertEqual((output / "video.mp4").read_text(), "synthetic cam_head")
+            self.assertEqual((output / "cam_left_wrist.mp4").read_text(), "synthetic cam_left_wrist")
+            self.assertEqual((output / "cam_right_wrist.mp4").read_text(), "synthetic cam_right_wrist")
 
     def test_nonfinite_native_score_is_invalid(self):
         benchmark = self.benchmark()

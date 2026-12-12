@@ -348,6 +348,7 @@ task = env["tasks"][0]
 env["tasks"] = [task]
 env["assets"]["digest"] = "sha256:" + "a" * 64
 if kind == "robodojo":
+    env.pop("dimensions")  # Single-task fixture has no official five-dimension score.
     env["layouts"] = {task: {"0": [{"id": 0, "file": "synthetic/layout_5.json", "digest": "sha256:" + "b" * 64}]}}
     env["unsupported"] = {}
 reference["reference"]["files"] = {}

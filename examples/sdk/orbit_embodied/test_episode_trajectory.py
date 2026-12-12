@@ -55,6 +55,8 @@ class EpisodeTrajectoryTests(unittest.TestCase):
                  "joint_state": joints, "left_ee_pose": [0.0] * 7, "right_ee_pose": [0.0] * 7,
                  "instruction": "Stack the bowls."}
         output = episode(self.directory, [state, state], action=[0.5] * 14, horizon=2, initial=state)
+        for side in ("left", "right"):
+            (self.directory / f"cam_{side}_wrist.mp4").write_bytes(b"synthetic")
         write_trajectory(self.directory, output, {"success": False, "issues": []},
                          expectation("robodojo-native.json", "stack_bowls", batch={"index": 0}), kind="robodojo")
         trace = json.loads(output.read_text())
@@ -65,7 +67,7 @@ class EpisodeTrajectoryTests(unittest.TestCase):
         self.assertEqual(trace["proprioNames"], trace["actionNames"])
         self.assertEqual(trace["samples"][0]["proprio"], [round(value, 6) for value in joints])
         self.assertEqual([row["time"] for row in trace["samples"]], [0, 0.04])
-        self.assertEqual(trace["cameras"][0]["name"], "cam_head")
+        self.assertEqual([row["name"] for row in trace["cameras"]], ["cam_head", "cam_left_wrist", "cam_right_wrist"])
         self.assertEqual(trace["cameras"][0]["video"]["path"], "episodes/trial.attempt/video.mp4")
         self.assertEqual(trace["cameras"][0]["video"]["timeMap"][1], {"time": 0.04, "videoTime": 0.06})
         self.assertEqual(trace["chunks"][1], {"label": "2", "start": 0.04, "end": 0.04, "inferSeconds": 0.123457})

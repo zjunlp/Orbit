@@ -55,7 +55,8 @@ COPY examples/sdk/orbit_embodied/*.py /opt/orbit-sdk/orbit_embodied/
 COPY examples/bench-adapters/embodied/fixtures/hold_robodojo.py /opt/orbit/hold_robodojo.py
 ENV NVIDIA_DRIVER_CAPABILITIES=all PYTHONUNBUFFERED=1 PYTHONPATH=/opt/orbit-sdk \
     LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64:${LD_LIBRARY_PATH}
-RUN chmod o+x /root && /root/miniconda3/envs/RoboDojo/bin/python - <<'PYTHON'
+RUN mkdir -p /workspace/RoboDojo/eval_result && chmod 1777 /workspace/RoboDojo/eval_result && \
+    chmod o+x /root && /root/miniconda3/envs/RoboDojo/bin/python - <<'PYTHON'
 import os
 python = "/root/miniconda3/envs/RoboDojo/bin/python"
 os.setgroups([])
@@ -63,7 +64,7 @@ os.setgid(65534)
 os.setuid(65534)
 os.execv(python, [python, "-c", "import numpy; import orbit_embodied; from orbit_embodied.wire import pack"])
 PYTHON
-LABEL org.orbit.robodojo.manifest="sha256:bfcc0a098c8ab50ad98615537948aae5eebd9df82ef2cde60a31c8dd22142dbc"
+LABEL org.orbit.robodojo.manifest="sha256:e3520eea12a2ecab724538fe12fcbdc95e88daf05556502faf6d8c06aef5868c"
 LABEL org.orbit.robodojo.runtime-manifest="${RUNTIME_MANIFEST_DIGEST}"
 LABEL org.orbit.robodojo.scope="headless-evaluation; IsaacLab livestream/UI unsupported"
 WORKDIR /workspace/RoboDojo

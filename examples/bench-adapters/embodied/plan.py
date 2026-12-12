@@ -1,6 +1,7 @@
 """Expand initial states into a frozen sample plan; host requires only Python stdlib."""
 
 import argparse
+from itertools import product
 import json
 from pathlib import Path
 import sys
@@ -53,6 +54,8 @@ def main():
     states.add_argument("--episodes-per-task", type=int, help="Use the first N initial states for each task")
     states.add_argument("--standard", action="store_true",
                         help="Use the benchmark's evaluation budget for the selected tasks and recipe")
+    states.add_argument("--all-candidates", action="store_true",
+                        help="Include RoboDojo reserve layouts in case of unstable scenes")
     parser.add_argument("--environment-seed", type=int)
     parser.add_argument("--repetitions", type=int, default=1)
     args = parser.parse_args()
@@ -68,6 +71,10 @@ def main():
         args.suite = environment.get("suite", "libero_spatial") if kind in ("libero", "libero-plus") else "libero_spatial"
     if kind == "libero" and environment.get("protocol") == "lifelong" and args.suite not in reference["horizons"]:
         parser.error("--suite must match the registered lifelong LIBERO suite")
+    if args.all_candidates:
+        if kind != "robodojo":
+            parser.error("--all-candidates is only available for RoboDojo")
+        args.all_initial_states = True
     if args.episodes_per_task is not None and args.episodes_per_task <= 0:
         parser.error("--episodes-per-task must be positive")
     if args.standard:
@@ -134,7 +141,19 @@ def main():
         validate_manipulation_selection(reference, selected_tasks, args.all_tasks)
     if not selected_tasks:
         parser.error("no available tasks in the selected benchmark")
-    for task_id in selected_tasks:
+    if kind in ("robolab", "robodojo", "behavior1k"):
+        if len(set(selected_tasks)) != len(selected_tasks) or (args.initial_state and len(set(args.initial_state)) != len(args.initial_state)):
+            parser.error("select each task and initial state once. Use --repetitions for repeats.")
+        if any(task not in tasks for task in selected_tasks):
+            parser.error("unknown task in the selected benchmark")
+    evaluation_seeds = [environment_seed]
+    dojo_partitions = kind == "robodojo" and "dimensions" in environment and args.all_initial_states
+    if dojo_partitions:
+        if args.repetitions != 1:
+            parser.error("RoboDojo layout quotas require one attempt per layout. Use --initial-state for repeats.")
+        if args.environment_seed is None:
+            evaluation_seeds = range(3)
+    for environment_seed, task_id in product(evaluation_seeds, selected_tasks):
         if task_id in unsupported:
             raise ValueError("unsupported task " + task_id + ": " + unsupported[task_id])
         if kind == "robocasa365" and task_id not in tasks:
@@ -159,6 +178,12 @@ def main():
         # A generated trial budget must not change the mapping from trial index to scene seed.
         budgets = {"robocasa365": 50, "robolab": 1, "robomimic": 50, "colosseum-v2": 200}
         plan_count = budgets.get(kind) if count is None else count
+        if dojo_partitions and not args.all_candidates:
+            base = task_id[:-len("_random")] if task_id.endswith("_random") else task_id
+            paired = base in environment["dimensions"]["Generalization"]
+            plan_count = 25 if paired else 50
+            if count < plan_count:
+                parser.error(f"RoboDojo {task_id} seed {environment_seed} needs {plan_count} frozen layouts")
         if args.all_initial_states and plan_count is None:
             parser.error("--all-initial-states requires a fixed native catalog or benchmark budget; "
                          "specify --episodes-per-task N")

@@ -6,6 +6,7 @@ from functools import lru_cache
 import importlib
 import math
 from pathlib import Path
+import shutil
 from types import FunctionType
 
 import numpy as np
@@ -18,7 +19,8 @@ from .isaac import driver_version_kit_args
 
 ROOT = Path("/workspace/RoboDojo")
 JOINT_KEYS = ("left_arm_joint_state", "left_ee_joint_state", "right_arm_joint_state", "right_ee_joint_state")
-CAMERAS = ("cam_head", "cam_left_wrist", "cam_right_wrist")
+CAMERA_VIDEOS = {"cam_head": "video.mp4", "cam_left_wrist": "cam_left_wrist.mp4",
+                 "cam_right_wrist": "cam_right_wrist.mp4"}
 VIDEO_FPS = 25
 _APP = None
 
@@ -85,6 +87,8 @@ def native_config(task, eval_seed):
 
     config_root = ROOT / "env_cfg"
     evaluation = load_yaml(str(config_root / "arx_x5.yml"))
+    if evaluation["observation"]["collect_freq"] != VIDEO_FPS:
+        raise ValueError("RoboDojo recording rate differs from the frozen profile")
     evaluation.update(task_name=task, num_envs=1, device_id=0, eval_batch=False,
                       policy_name="orbit-independent", additional_info="orbit", seed=eval_seed,
                       eval_num=1)
@@ -143,6 +147,8 @@ class RoboDojoBenchmark:
         self.env = create_native_env(native, native_config(self.task, sample["environmentSeed"]), app)
         if self.env.step_lim != self.horizon:
             raise ValueError("native RoboDojo horizon differs from the frozen task")
+        if hasattr(self.env, "get_score") != self.reference["environment"]["catalog"][self.task]["partialScore"]:
+            raise ValueError("native RoboDojo process scoring differs from the frozen task")
         actual = Path(self.env.seed_manager.seed_info[entry["id"]]["scene_layout"]).resolve()
         if actual.relative_to(Path(assets["target"]).resolve()).as_posix() != entry["file"] or file_digest(actual) != entry["digest"]:
             raise ValueError("native RoboDojo selected a different layout")
@@ -160,7 +166,7 @@ class RoboDojoBenchmark:
     def observation(self, raw):
         state = raw["state"]
         return {
-            **{name: raw["vision"][name]["color"] for name in CAMERAS},
+            **{name: raw["vision"][name]["color"] for name in CAMERA_VIDEOS},
             "joint_state": np.concatenate([state[key] for key in JOINT_KEYS]).astype(np.float32),
             "native_action_state": np.concatenate([raw["action"][key] for key in JOINT_KEYS]).astype(np.float32),
             "left_ee_pose": np.asarray(state["left_ee_pose"], dtype=np.float32),
@@ -170,11 +176,16 @@ class RoboDojoBenchmark:
 
     def native_state(self):
         ended = bool(self.env.end_flag[0])
-        process = float(self.env.reward_manager.get_score()[0]) if hasattr(self.env, "get_score") else None
+        success = ended and bool(self.env.success[0])
+        process = None
+        if hasattr(self.env, "get_score"):
+            # The native evaluator gates the final score tier with the terminal verdict.
+            gate = {"reward_lst": [float(success)]} if ended else {}
+            process = float(self.env.reward_manager.get_score(**gate)[0])
         if process is not None and (not math.isfinite(process) or not 0 <= process <= 100):
             raise ValueError("native RoboDojo process score is outside [0, 100]")
         return {"layout": self.layout, "nativeStepCount": int(self.env.take_action_cnt[0]),
-                "nativeEnded": ended, "nativeSuccess": ended and bool(self.env.success[0]),
+                "nativeEnded": ended, "nativeSuccess": success,
                 "nativeUnstable": 0 in self.env.unstable_envs, "processScore": process}
 
     def step(self, action):
@@ -204,16 +215,20 @@ class RoboDojoBenchmark:
                 "source": "RoboDojo native RewardManager and EvalEnv termination"}
 
     def start_video(self, directory):
-        import imageio
-        self.video = imageio.get_writer(str(Path(directory) / "video.mp4"), fps=VIDEO_FPS)
+        self.video = Path(directory)
 
     def record_frame(self, observation):
-        self.video.append_data(observation["cam_head"])
+        """EvalEnv.get_obs already streams the three cameras including the terminal frame."""
 
     def finish_video(self):
-        if self.video is not None:
-            self.video.close()
-            self.video = None
+        if self.video is None or self.env is None or not self.env.end_flag[0] or 0 in self.env.unstable_envs:
+            return
+        stage = self.env._encoder_directory()
+        tag = "success" if self.env.success[0] else "fail"
+        self.env.save_video(0, stage / "episode_0000000.mp4", tag)
+        for camera, target in CAMERA_VIDEOS.items():
+            shutil.move(stage / f"episode_0000000_{camera}_{tag}.mp4", self.video / target)
+        self.video = None
 
     def close(self):
         if self.env is not None:

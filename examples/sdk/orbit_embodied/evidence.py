@@ -75,11 +75,14 @@ def verify_calvin_sequence(reference, sample, controls, result):
 def verify_robodojo_episode(reference, sample, controls, initial, result):
     layout = robodojo_layout(reference, sample["taskId"], sample["environmentSeed"], int(sample["initialStateId"]))
     identity = {"evalSeed": sample["environmentSeed"], **layout}
+    partial = reference["environment"].get("catalog", {}).get(sample["taskId"], {}).get("partialScore")
     if initial["layout"] != identity or initial["nativeStepCount"] != 0:
         raise ValueError("RoboDojo initial state differs from its frozen layout")
     for index, row in enumerate(controls):
         state = row["state"]
         progress = state["processScore"]
+        if partial is not None and (progress is not None) != partial:
+            raise ValueError("RoboDojo process score contradicts the frozen task rule")
         if progress is not None and (isinstance(progress, bool) or not isinstance(progress, (int, float))
                                      or not math.isfinite(progress) or not 0 <= progress <= 100):
             raise ValueError("RoboDojo process score is outside its native range")
@@ -87,6 +90,7 @@ def verify_robodojo_episode(reference, sample, controls, initial, result):
                 or state["nativeUnstable"] is not False
                 or state["nativeEnded"] is not row["terminated"]
                 or state["nativeSuccess"] is not row["nativeSuccess"]
+                or (row["nativeSuccess"] and not row["terminated"])
                 or row["terminated"] != (index == len(controls) - 1)):
             raise ValueError("RoboDojo control evidence contradicts native termination or layout")
     final = controls[-1]["state"]

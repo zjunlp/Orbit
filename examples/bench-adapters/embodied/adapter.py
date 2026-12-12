@@ -41,6 +41,16 @@ def report_scope(reference):
     scope = {key: reference[config] for config, key in (
         ("scoreGroups", "groups"), ("scoreGroupMetric", "groupMetric"),
         ("scoreGroupOnly", "groupOnly"), ("scoreCoverage", "coverage")) if config in reference}
+    environment = reference.get("environment", {})
+    if environment.get("kind") == "robodojo" and "dimensions" in environment:
+        dimensions = environment["dimensions"]
+        groups = {task: group for group, tasks in dimensions.items() for task in tasks}
+        pairs = {task: task + "_random" for task in dimensions["Generalization"]}
+        if (len(groups) != 42 or len(dimensions) != 5 or len(pairs) != 12
+                or set(environment["tasks"]) != set(groups) | set(pairs.values())):
+            raise ValueError("RoboDojo score groups must cover the official task inventory")
+        scope.update(groups=groups, groupMetric="success_rate",
+                     strata={"seeds": [0, 1, 2], "perTask": 50, "pairs": pairs})
     return scope
 
 
@@ -556,6 +566,10 @@ def score(req):
             return valid(completed, 5, metrics=metrics,
                          issues=result["issues"], review={"files": files})
         if kind == "robodojo":
+            for side in ("left", "right"):
+                path = prefix + f"/cam_{side}_wrist.mp4"
+                if (Path(req["solve"]["output"]) / path).is_file():
+                    files.append({"label": side.title() + " wrist video", "phase": "solve", "path": path})
             metrics = {"success_rate": int(result["success"])}
             if result["native"]["processScore"] is not None:
                 metrics["process_score"] = result["native"]["processScore"]

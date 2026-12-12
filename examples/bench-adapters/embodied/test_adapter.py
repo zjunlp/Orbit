@@ -42,10 +42,12 @@ class AdapterPlanningTests(unittest.TestCase):
         reference = json.loads((ADAPTER.parent / "profiles/robodojo-native.json").read_text())
         environment = reference["environment"]
         environment["assets"]["digest"] = "sha256:" + "a" * 64
-        environment["tasks"] = ["push_T"]
-        environment["layouts"] = {"push_T": {"0": [{}], "1": [], "2": [{}, {}]}}
+        environment["layouts"] = {t: {"0": [{}], "1": [], "2": [{}, {}]} for t in environment["tasks"]}
         with patch.object(adapter, "settings", return_value=(ADAPTER.parent, {"image": "fixture"}, reference)):
-            [task] = adapter.tasks({})["tasks"]
+            listing = adapter.tasks({})
+        self.assertEqual(listing["official"]["groupMetric"], "success_rate")
+        self.assertEqual(len(listing["official"]["groups"]), 42)
+        task = next(t for t in listing["tasks"] if t["id"] == "push_T")
         self.assertEqual(task["initialStates"], {"countsBySeed": {"0": 1, "1": 0, "2": 2}})
         self.assertNotIn("initialStateCounts", task["tags"])
 

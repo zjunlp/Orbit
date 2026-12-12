@@ -834,13 +834,13 @@ definitions.calvin = renamedSource(
 definitions.robodojo = renamedSource(
   native(
     "RoboDojo-Benchmark/RoboDojo",
-    "f57e1633ffed59761bc8e568cfe7530c4b33381c",
+    "a2bf7a7e640eea2d9df9e8d8b967c809d079ad13",
     "robodojo",
     "configure_robodojo.py",
     ["--assets", "{assets}", "--benchmark-only"],
     [
       assetsField(
-        "Prepare the upstream Isaac Sim assets and x5 configuration using the native guide.",
+        "Prepare ARX-X5 assets from RoboDojo-Benchmark/RoboDojo at 7289160159f99f9a65d3dc56921b053e14676326 and the corresponding Isaac Sim setup.",
       ),
     ],
   ),

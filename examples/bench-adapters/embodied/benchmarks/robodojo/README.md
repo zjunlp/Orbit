@@ -1,12 +1,12 @@
 # Native RoboDojo
 
 `robodojo-arx-x5-native` registers all 54 native tasks (42 base tasks and 12 random
-variants) at commit `f57e1633ffed59761bc8e568cfe7530c4b33381c`. The benchmark registration
-is independent of a policy. Tasks with no downloaded replay layouts remain listed with an
-explicit unsupported reason. Sampled native execution checks are recorded below; trained-policy
-performance and full-suite statistical equivalence remain unverified.
+variants) at commit `a2bf7a7e640eea2d9df9e8d8b967c809d079ad13`. The benchmark registration
+is independent of a policy. The `/2` profile includes the post-v1.1 hook, contact and scoring fixes.
+Build a fresh simulator image and register it with matching assets. Earlier results retain
+their original source and scoring rules.
 
-[Official source](https://github.com/RoboDojo-Benchmark/RoboDojo/tree/f57e1633ffed59761bc8e568cfe7530c4b33381c)
+[Official source](https://github.com/RoboDojo-Benchmark/RoboDojo/tree/a2bf7a7e640eea2d9df9e8d8b967c809d079ad13)
 · [Evaluation guide](https://robodojo-benchmark.com/doc/usage/quick-evaluation/)
 · [Frozen task and I/O profile](../../profiles/robodojo-native.json)
 
@@ -18,20 +18,23 @@ and the repository's pinned IsaacLab, CuRobo and XPolicyLab submodules. Its full
 check disk capacity and NVIDIA's Isaac Sim driver requirements before building. RTX rendering
 is required even though RoboDojo's default physics configuration uses the CPU.
 
-Set `ROBODOJO_SOURCE`, `ROBODOJO_ASSETS` and `ROBODOJO_CONFIG` to user-owned directories.
+Set `ROBODOJO_SOURCE`, `ROBODOJO_DOWNLOAD` and `ROBODOJO_CONFIG` to user-owned directories.
 Use a host Python 3.11 virtual environment for the configurator commands and development tests
 below. The simulator image supplies its own interpreter.
-Download the official dataset's complete `Assets` tree, including robots, objects, materials and
-replay layouts, at an explicit dataset revision. Registration hashes the actual content and
-individual layouts; the dataset revision alone is insufficient. Git LFS pointers are not assets.
+Download the [complete Assets tree](https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo/tree/7289160159f99f9a65d3dc56921b053e14676326/Assets)
+to a clean directory. Registration checks the SHA-256 inventory of the 8,070 layouts and the
+complete prepared tree, including the generated X5 file. The expected digest uses the published
+LFS object hashes and sizes, ordinary Git file contents and the rendered template below.
+Old layouts can have identical filenames. Extra files inside `Assets` will change the digest.
 
 ```bash
 git clone https://github.com/RoboDojo-Benchmark/RoboDojo "$ROBODOJO_SOURCE"
-git -C "$ROBODOJO_SOURCE" checkout f57e1633ffed59761bc8e568cfe7530c4b33381c
+git -C "$ROBODOJO_SOURCE" checkout a2bf7a7e640eea2d9df9e8d8b967c809d079ad13
 git -C "$ROBODOJO_SOURCE" submodule update --init --recursive
+ROBODOJO_ASSET_REVISION=7289160159f99f9a65d3dc56921b053e14676326
 hf download RoboDojo-Benchmark/RoboDojo --repo-type dataset \
   --revision "$ROBODOJO_ASSET_REVISION" --include 'Assets/**' --local-dir "$ROBODOJO_DOWNLOAD"
-# ROBODOJO_ASSETS is "$ROBODOJO_DOWNLOAD/Assets".
+ROBODOJO_ASSETS="$ROBODOJO_DOWNLOAD/Assets"
 python3 -B examples/bench-adapters/embodied/benchmarks/robodojo/configure_robodojo.py \
   --prepare-assets --robodojo-source "$ROBODOJO_SOURCE" \
   --assets "$ROBODOJO_ASSETS" --output-dir "$ROBODOJO_CONFIG"
@@ -116,6 +119,25 @@ ordinal, filename and content digest are all frozen. A rejected layout is record
 A small frozen plan is a development check, not the official 25/50 accepted layouts per task
 and seed or a full leaderboard reproduction.
 
+For the [standard ARX-X5 evaluation](https://github.com/RoboDojo-Benchmark/RoboDojo/blob/a2bf7a7e640eea2d9df9e8d8b967c809d079ad13/scripts/internal/summarize_result.py)
+use all three seeds and one attempt per layout.
+
+```bash
+python3 -B examples/bench-adapters/embodied/plan.py \
+  --reference-source "$ROBODOJO_SOURCE" --reference-file "$ROBODOJO_CONFIG/reference.json" \
+  --all-tasks --standard > "$ROBODOJO_CONFIG/standard.json"
+```
+
+`--standard` and `--all-initial-states` select 6,300 episodes. Each seed has 30 tasks with
+50 layouts each and 12 generalization tasks with 25 standard and 25 random layouts each.
+`--environment-seed` limits the plan to one partition. To provide reserves for unstable layouts,
+use `--all-candidates` in place of `--standard` before running. This schedules all 8,070 candidates.
+For both score and success rate, the report takes the first 25 or 50 valid layouts per entry
+in numerical order, combines each
+generalization pair, and omits incomplete task/seed cells. It averages tasks within each
+capability, weights the five capabilities equally and averages across seeds. Missing quotas
+make the report partial. No automatic replacement occurs in a 6,300-episode plan.
+
 ## Policy interface and native semantics
 
 An independent `policy-ws` service can declare the exact `benchmarkProfile` in the generated
@@ -165,7 +187,9 @@ success only together with `end_flag`. Native early endings are retained. The pr
 partial scoring. `success_rate` and the raw `process_score` are separate metrics. This normalized
 primary score corresponds to the official evaluator's percentage `score` divided by 100.
 The CPU verifier checks each recorded native step count, layout identity, termination flag and
-process score against the final result; it does not replay physics.
+process score against the final result and the task's declared scoring rule. It does not replay
+physics. Orbit retains the native head and both wrist streams, including the final frame, as
+`video.mp4`, `cam_left_wrist.mp4` and `cam_right_wrist.mp4` for stable episodes.
 
 ## Development checks
 
@@ -181,7 +205,9 @@ assets load, policies solve tasks, or published scores are reproduced. A real ta
 retain the frozen plan, per-step evidence and Orbit resource measurements separately from these
 unit tests.
 
-Two full-horizon native hold-control episodes passed actual GPU execution, independent CPU
+On the earlier `/1` profile, two full-horizon native hold-control episodes passed GPU execution, independent CPU
 verification and rescore, including a fresh environment for the second task in one process.
 A separate native reset/camera/control check retained all three original RGB frames. These
 checks do not establish trained-policy performance, a successful RoboDojo oracle, or full-suite parity.
+The `/2` check covered the pinned source, dependency manifest and layout metadata on CPU.
+Native execution with the new assets and submission-ready three-camera video remain unverified.
