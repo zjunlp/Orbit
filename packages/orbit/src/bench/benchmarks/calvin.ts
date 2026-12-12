@@ -6,19 +6,20 @@ export const calvin: Omit<SupportedBenchmark, "registrationNames"> = {
   name: "CALVIN",
   description: "Evaluate chains of five language instructions in the held-out scene D environment.",
   taxonomyGroups: [
-    group("ABC→D instruction sequences", {
+    group("Scene D instruction sequences", {
       ...native,
       targets: ["control", "instruction-following", "generalization"],
     }),
   ],
   integrations: [
     nativeRoute(
-      "Frozen catalog of 1,000 native instruction sequences; benchmark registration is independent of policy weights.",
+      "1,000 five-instruction sequences with 360 controls per instruction. The RLinf recipe allows 480.",
+      "examples/bench-adapters/embodied/benchmarks/calvin/README.md",
     ),
   ],
   verification: checked(
-    "Selected real π₀.₅ sequences, per-subtask scoring and independent verification checked; full-suite evaluation remains unverified.",
-    "docs/tasks/20261108-embodied-calvin-xvla.md",
+    "Original and RLinf catalogs matched. One 360-step timeout passed CPU verification with software rendering. Earlier π₀.₅ runs used 480 steps per instruction.",
+    "docs/tasks/20261212-embodied-evaluation-alignment.md",
   ),
-  suites: ["ABC→D"],
+  suites: ["ABC→D", "D→D", "ABCD→D"],
 };

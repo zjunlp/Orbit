@@ -14,7 +14,6 @@ COPY --from=calvin /calvin_env/conf /opt/calvin/env/conf
 COPY --from=calvin /calvin_models/calvin_agent /opt/calvin/agent/calvin_agent
 COPY --from=calvin /calvin_models/conf /opt/calvin/agent/conf
 COPY --from=rlinf /rlinf/envs/sim/calvin/calvin_cfg /opt/calvin/scene
-COPY --from=rlinf /rlinf/envs/sim/calvin/utils.py /opt/calvin/rlinf_sequences.py
 COPY examples/bench-adapters/embodied/benchmarks/calvin/calvin_catalog.py /opt/calvin/catalog.py
 RUN printf '%s\n' /opt/calvin/env /opt/calvin/agent > /usr/local/lib/python3.10/site-packages/calvin-source.pth
 ENV PYOPENGL_PLATFORM=egl

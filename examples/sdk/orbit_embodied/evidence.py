@@ -52,8 +52,12 @@ def seal(directory, result, *, before_publish=None):
     }, before_publish=before_publish)
 
 
-def verify_calvin_sequence(reference, sample, controls, result):
-    _, sequence = reference["environment"]["catalog"]["sequences"][reset_seed(sample, reference)]
+def verify_calvin_sequence(reference, sample, controls, result, initial=None):
+    catalog = reference["environment"]["catalog"]
+    _, sequence = catalog["sequences"][reset_seed(sample, reference)]
+    instructions = catalog.get("instructions")
+    if instructions and (initial["instruction"] != instructions[sequence[0]] or initial["completedSubtasks"] != 0):
+        raise ValueError("CALVIN initial instruction differs from the frozen sequence")
     limit = reference["parameters"]["subtaskSteps"]
     completed, elapsed, replan = 0, 0, True
     for index, row in enumerate(controls):
@@ -64,6 +68,8 @@ def verify_calvin_sequence(reference, sample, controls, result):
         elapsed = 0 if replan else elapsed + 1
         success = completed == len(sequence)
         terminal = success or elapsed == limit
+        if instructions and row["state"]["instruction"] != instructions[sequence[min(completed, len(sequence) - 1)]]:
+            raise ValueError("CALVIN instruction differs from the frozen sequence")
         if (row["state"]["completedSubtasks"] != completed or row["nativeSuccess"] != success
                 or row["terminated"] != terminal or terminal != (index == len(controls) - 1)):
             raise ValueError("CALVIN subtask progression or stopping point is inconsistent")
@@ -329,7 +335,7 @@ def verify_episode(directory, sample_ref, episode_id, expected=None, *, referenc
     if result["valid"] and result["success"] != success:
         raise ValueError("native verdict contradicts the declared control-step aggregation")
     if result["valid"] and reference.get("environment", {}).get("kind") == "calvin":
-        verify_calvin_sequence(reference, contract["sample"], controls, result)
+        verify_calvin_sequence(reference, contract["sample"], controls, result, initial["state"])
     if result["valid"] and reference.get("environment", {}).get("kind") == "robodojo":
         verify_robodojo_episode(reference, contract["sample"], controls, initial["state"], result)
     if result["valid"] and reference.get("id") == "robolab-native/2":

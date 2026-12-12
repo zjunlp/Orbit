@@ -378,8 +378,13 @@ class CoreTests(unittest.TestCase):
         self.sample["sampleId"] = digest({key: value for key, value in self.sample.items() if key != "sampleId"})
         reference = {"environment": {"kind": "calvin", "horizon": 10,
                                      "catalog": {"sequences": [[0, tasks]]}},
-                     "parameters": {"settleSteps": 0, "replanSteps": 5, "subtaskSteps": 2}}
-        result = self.run_sample(Sequence(), SyntheticPolicy(), {"reference": reference})
+                     "parameters": {"settleSteps": 0, "replanSteps": 5, "subtaskSteps": 2,
+                                    "resetPolicyOnSubtask": True}}
+        policy = SyntheticPolicy()
+        resets = []
+        policy.reset = lambda sample: resets.append(policy.calls)
+        result = self.run_sample(Sequence(), policy, {"reference": reference})
+        self.assertEqual(resets, [0, 1, 2])
         log = self.output / "actions.jsonl"
         rows = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertEqual([row["chunkIndex"] for row in rows], [0, 0, 0, 1])

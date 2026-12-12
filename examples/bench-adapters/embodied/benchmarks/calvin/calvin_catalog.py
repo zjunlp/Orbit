@@ -1,11 +1,10 @@
-"""Export the pinned RLinf CALVIN sequence list without importing training dependencies."""
+"""Export CALVIN's native scene D validation sequences without training dependencies."""
 
 import ast
 import contextlib
 import json
 from math import pi
 from pathlib import Path
-import runpy
 import sys
 from types import ModuleType
 
@@ -14,8 +13,7 @@ from omegaconf import OmegaConf
 import pyhash
 
 
-def main():
-    root = Path("/opt/calvin")
+def main(root=Path("/opt/calvin")):
     source = root / "agent/calvin_agent/evaluation/utils.py"
     # The native helpers only need NumPy and pyhash. The module also imports training code.
     utility = ModuleType("calvin_agent.evaluation.utils")
@@ -28,10 +26,10 @@ def main():
     exec(compile(ast.Module(body=definitions, type_ignores=[]), str(source), "exec"), utility.__dict__)
     sys.modules[utility.__name__] = utility
 
-    generator = runpy.run_path(str(root / "rlinf_sequences.py"))["get_sequences"]
+    from calvin_agent.evaluation.multistep_sequences import get_sequences
     prompts = OmegaConf.load(root / "agent/conf/annotations/new_playtable_validation.yaml")
     indices, states, sequences = {}, [], []
-    for initial, chain in generator(1000, num_workers=4):
+    for initial, chain in get_sequences(1000, num_workers=4):
         key = tuple(initial.values())
         if key not in indices:
             indices[key] = len(states)

@@ -820,8 +820,30 @@ definitions.calvin = renamedSource(
     rlinf,
     "calvin",
     "configure_calvin.py",
-    ["--benchmark-only", "--sequence-catalog", "{sequences}"],
     [
+      "--benchmark-only",
+      "--sequence-catalog",
+      "{sequences}",
+      "--recipe",
+      "{recipe}",
+      "--split",
+      "{split}",
+    ],
+    [
+      field(
+        "recipe",
+        "Instruction budget",
+        "text",
+        "Use upstream for 360 actions or rlinf for 480 actions per instruction.",
+        "upstream",
+      ),
+      field(
+        "split",
+        "Training and evaluation split",
+        "text",
+        "Choose abc-d, d-d or abcd-d to match the policy.",
+        "abc-d",
+      ),
       field(
         "sequences",
         "Frozen native sequence catalog",

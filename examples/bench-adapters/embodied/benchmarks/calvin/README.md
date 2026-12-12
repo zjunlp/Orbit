@@ -1,17 +1,27 @@
-# Native CALVIN ABC→D with RLinf π₀.₅
+# CALVIN scene D validation
 
 One sample is a five-instruction sequence in scene D. The simulator resets once per
 sequence and uses the native CALVIN task oracle for each instruction. At a success
-boundary the driver requests a new action chunk and keeps the current scene. An
-instruction gets up to 480 control steps. The primary metric averages the number of
+boundary the driver discards any remaining actions and keeps the current scene. The
+[original evaluation](https://github.com/mees/calvin/blob/fa03f01f19c65920e18cf37398a9ce859274af76/calvin_models/calvin_agent/evaluation/evaluate_policy.py)
+is the default (`--recipe upstream`). It resets the policy connection on each new instruction
+and allows up to 360 controls per instruction, 1,800 in total. Stateful services must reset
+their inference context on each connection. The bundled π₀.₅ replans every five actions.
+The first failed instruction ends the sequence. The primary metric averages the number of
 consecutive completed subtasks on a 0–5 scale. Each prefix length has a separate success rate.
+An incomplete plan or invalid attempt leaves the official report partial.
+
+Use `--recipe rlinf` to reproduce the separate 480-step instruction budget, 2,400 controls in
+total, with a single policy connection per sequence. Its name ends in `-rlinf-native`.
+Regenerate the registration and sample plan when changing recipes.
 
 Use the [RLinf reference checkout](https://github.com/RLinf/RLinf/tree/1bf78980d9339cbc67497eddceb9a1e3a74e2acc),
 the [CALVIN checkout](https://github.com/mees/calvin/tree/fa03f01f19c65920e18cf37398a9ce859274af76)
 with its submodules, and the [PyHash fork](https://github.com/RLinf/pyfasthash/tree/577fab8167020f31349c00d60afea96e7923a023)
 with its submodules. The simulator uses the tracked CALVIN assets and RLinf scene configuration.
-The catalog exporter uses the pinned RLinf sequence generator and native reset helpers to
-freeze all 1,000 sequences and their initial states. Keep sources, assets and generated files
+The catalog exporter uses CALVIN's `get_sequences` and native reset helpers to
+freeze all 1,000 sequences and their initial states. The generator checks the full catalog digest,
+including the ordered chains and first validation annotation for each task. Keep sources, assets and generated files
 outside the Orbit checkout.
 
 Use the [RLinf checkpoint](https://huggingface.co/RLinf/RLinf-Pi05-CALVIN-ABC-D-SFT/tree/ffe18938a37d3855c9ff50d6220d39bcd6434f15)
@@ -47,13 +57,14 @@ orbit bench calibrate calvin-abc-d-native --policy pi05-rlinf-calvin-abc-d \
 ```
 
 The initial-state index selects a complete sequence from the frozen catalog.
-`--all-initial-states` expands the catalog for a regular evaluation. Verification and rescore
+`--standard` expands all 1,000 sequences for a regular evaluation. Verification and rescore
 check the recorded sequence, instruction boundaries, completion count and per-instruction
 control limit on CPU. The simulator and policy use the shared GPU reservation.
 
 To register the benchmark with your own policy service, pass `--benchmark-only` in place of
 `--weights` and `--policy-image`. Register a policy with the CALVIN observation and action
-semantics separately. D→D, ABC→D and ABCD→D describe the checkpoint's training scenes.
+semantics separately. Select `--split d-d`, `--split abc-d` (default) or `--split abcd-d`
+to record D→D, ABC→D or ABCD→D, matching the checkpoint's training scenes.
 All three can use the same frozen scene D evaluation. Use a distinct policy name and checkpoint
 digest for each training split. The bundled RLinf policy recipe uses the published ABC→D checkpoint.
 [RLinf split definitions](https://rlinf.readthedocs.io/en/latest/rst_source/examples/embodied/calvin.html)

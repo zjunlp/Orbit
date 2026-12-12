@@ -236,6 +236,10 @@ def run_episode(benchmark, policy, sample, binding, directory, episode_id, ident
                 observation = native.observation
                 if native.terminated:
                     break
+                if native.replan and reference.get("parameters", {}).get("resetPolicyOnSubtask"):
+                    stage = "policy_start"
+                    policy.close()
+                    policy.reset(sample)
             check_cancelled()
             verdict = benchmark.result()
             result.update(success=bool(verdict["success"]), valid=True, native=verdict)
