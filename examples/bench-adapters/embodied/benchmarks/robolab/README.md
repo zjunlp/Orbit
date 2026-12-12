@@ -1,8 +1,8 @@
 # Native RoboLab
 
 This route registers all 120 manipulation tasks from
-[NVlabs/RoboLab](https://github.com/NVlabs/RoboLab/tree/9cce00cadd5dc575fd2b8ea3836f5bdcde574229)
-at commit `9cce00cadd5dc575fd2b8ea3836f5bdcde574229`. It uses the official DROID robot,
+[NVlabs/RoboLab](https://github.com/NVlabs/RoboLab/tree/364f1b8888b6e15f45a87bc918f815cc5ac845ab)
+at v0.3.3 commit `364f1b8888b6e15f45a87bc918f815cc5ac845ab`. It uses the official DROID robot,
 joint-position controller, default instructions, home-office background, native scenes and native
 success predicates. Benchmark registration is independent of a policy registration.
 
@@ -38,7 +38,7 @@ the runtime EULA. The native asset download is approximately 7 GB.
 
 ```bash
 GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/NVlabs/RoboLab.git "$ROBOLAB_SOURCE"
-GIT_LFS_SKIP_SMUDGE=1 git -C "$ROBOLAB_SOURCE" checkout 9cce00cadd5dc575fd2b8ea3836f5bdcde574229
+GIT_LFS_SKIP_SMUDGE=1 git -C "$ROBOLAB_SOURCE" checkout 364f1b8888b6e15f45a87bc918f815cc5ac845ab
 git -C "$ROBOLAB_SOURCE" lfs install --local
 git -C "$ROBOLAB_SOURCE" lfs pull --include 'assets/**' --exclude ''
 
@@ -108,6 +108,15 @@ no-policy intent explicit and cannot be combined with `--with-hold-calibration`.
 
 ## Native protocol and independent policies
 
+The [reference runner](https://github.com/NVlabs/RoboLab/blob/364f1b8888b6e15f45a87bc918f815cc5ac845ab/robolab/eval/runner.py)
+defaults to one episode per task, a single environment and seed 0. Generate all 120 samples with
+
+```bash
+python3 -B examples/bench-adapters/embodied/plan.py \
+  --reference-source "$ROBOLAB_SOURCE" --reference-file "$ROBOLAB_CONFIG/reference.json" \
+  --all-tasks --standard > "$ROBOLAB_CONFIG/standard.json"
+```
+
 - Reset seeds are `environmentSeed + int(initialStateId)` and must fit unsigned 32-bit integers.
   Each sample creates one native environment and executes the official runner's two initial resets.
 - Physics runs at 120 Hz with decimation 8, so policy actions run at 15 Hz. Native task duration
@@ -120,16 +129,23 @@ no-policy intent explicit and cannot be combined with `--with-hold-calibration`.
 - Success and termination come from `RobolabEnv.get_env_results()` and `all_terminated`. RoboLab
   ignores some first-two-step termination artifacts by resetting internally, so raw Gym termination
   flags alone are insufficient. A run without a native final verdict remains invalid.
+- The `/2` profile requires fresh v0.3.3 sources and assets including the corrected white-mug scene.
+  Only native `success*` termination terms confer success. The official success rate divides
+  successes by the number of native episode verdicts. Unscored attempts remain visible as invalid.
+  Secondary metrics record progress for all scored episodes and for failures alone. Success gives
+  progress 1. Failed episodes use the last HDF5 subtask score and fall back to the last recorder
+  event if unavailable. Missing progress remains unreported. The verifier checks task, environment,
+  native float32 actions, early resets, ending step and verdict.
 
 A separately registered `policy-ws` service can use the semantic profile in `reference.json`.
-The official [DROID policy clients](https://github.com/NVlabs/RoboLab/tree/9cce00cadd5dc575fd2b8ea3836f5bdcde574229/policies/pi0_family)
+The official [DROID policy clients](https://github.com/NVlabs/RoboLab/tree/364f1b8888b6e15f45a87bc918f815cc5ac845ab/policies/pi0_family)
 support Pi0, Pi0-FAST and Pi0.5 joint-position checkpoints. Model serving, image preprocessing,
 checkpoint identity and resource requirements belong in that independent policy service.
 Use `--replan-steps 15` when deliberately selecting the official Pi0.5 DROID chunk recipe; the default
 benchmark recipe uses one action per policy call. Replan length is frozen and must match the policy.
 
 For a positive simulator sanity check, upstream includes a successful recorded
-`RubiksCubeAndBananaTask` episode and [its native replay procedure](https://github.com/NVlabs/RoboLab/blob/9cce00cadd5dc575fd2b8ea3836f5bdcde574229/docs/replay.md).
+`RubiksCubeAndBananaTask` episode and [its native replay procedure](https://github.com/NVlabs/RoboLab/blob/364f1b8888b6e15f45a87bc918f815cc5ac845ab/docs/replay.md).
 Run that procedure through an Orbit GPU Run with the recorded data and exact native configuration.
 It restores the recorded initial state, so it is a separate replay check, not a policy result on the
 seed-generated sample plan above. Do not substitute replay scores for a trained policy comparison.
@@ -143,5 +159,8 @@ PYTHONPATH=examples/sdk python3 -B -m unittest orbit_embodied.test_robolab -v
 These are explicitly synthetic tests for source and asset identities, reset ordering, native result
 handling, action semantics and application lifetime. They do not attest real Isaac execution or
 positive calibration. The native two-task hold check, independent CPU verification, rescore and
-separate official successful replay have passed; see the [development record](../../../../../docs/tasks/20261109-robodojo-robolab.md).
+separate official successful replay passed on the earlier `/1` profile
+([development record](../../../../../docs/tasks/20261109-robodojo-robolab.md)).
+For v0.3.3 the upstream task catalog, instructions, scene paths, horizons and published asset
+metadata were checked without running Isaac.
 Trained-policy calibration and full-suite statistical equivalence remain unverified.

@@ -8,12 +8,12 @@ export const robolab: Omit<SupportedBenchmark, "registrationNames"> = {
   taxonomyGroups: [group("Native DROID manipulation", native)],
   integrations: [
     nativeRoute(
-      "Original task catalog, joint-position actions and native termination results; requires the pinned Isaac Sim runtime and assets.",
+      "RoboLab v0.3.3 covers 120 DROID tasks. Reports native episode success and separate progress metrics. Requires the pinned Isaac Sim runtime and assets.",
       "examples/bench-adapters/embodied/benchmarks/robolab/README.md",
     ),
   ],
   verification: checked(
-    "Two native hold-control episodes, CPU verification and rescore checked; an official successful replay was checked separately. Trained-policy and full-suite parity are unverified.",
+    "The v0.3.3 catalog and published asset metadata were checked on CPU. Native hold controls, rescore and a successful replay were checked on the earlier profile. The updated simulator remains unverified.",
     "docs/tasks/20261109-robodojo-robolab.md",
   ),
   suites: ["Native DROID tasks"],

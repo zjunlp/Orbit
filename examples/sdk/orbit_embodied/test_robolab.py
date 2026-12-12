@@ -3,6 +3,7 @@
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -109,6 +110,45 @@ class RoboLabTests(unittest.TestCase):
         resolve_binding(native, native, self.ref["observationMap"])
         self.assertEqual(native["action"]["shape"], [8])
         self.assertEqual(native["action"]["controller"], "DroidJointPositionActionCfg")
+
+    def test_default_plan_uses_seed_zero_once_per_task(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "reference.json"
+            path.write_text(json.dumps(self.ref))
+            plan = json.loads(subprocess.check_output([sys.executable, str(HERE / "plan.py"),
+                "--reference-file", str(path), "--reference-source", temporary, "--all-tasks", "--standard"]))
+        self.assertEqual(len(plan["items"]), 120)
+        self.assertEqual({(item["environmentSeed"], item["initialStateId"]) for item in plan["items"]}, {(0, "0")})
+        self.assertEqual(self.ref["scoreUnit"], "sample")
+        self.assertEqual(self.ref["environment"]["horizons"]["WhiteMugInCenterOfTableTask"], 450)
+
+    def test_progress_uses_canonical_score_then_event_fallback(self):
+        read_score = MagicMock(return_value=0.625)
+        summary = SimpleNamespace(_read_final_score_from_hdf5=read_score,
+                                  get_all_env_events=lambda env: [[{"score": 0.25}]])
+        self.native.recorder_manager = SimpleNamespace(cfg=SimpleNamespace(dataset_export_dir_path="/synthetic"))
+        with patch.dict(sys.modules, {"robolab.eval.summarize": summary}):
+            self.assertEqual(robolab.progress_score(self.native, True), 1.0)
+            self.assertEqual(robolab.progress_score(self.native, False), 0.625)
+            read_score.assert_called_once_with("/synthetic/run_0.hdf5", 0)
+            read_score.return_value = None
+            self.assertEqual(robolab.progress_score(self.native, False), 0.25)
+
+    def test_verifier_checks_nested_verdict_and_actions_after_artifact_reset(self):
+        task = sample(self.ref)
+        controls = [{"action": [0.1] * 8, "nativeAction": np.full(8, 0.1, dtype=np.float32).tolist(),
+                     "terminated": i == 4, "nativeSuccess": False, "state": {"artifactReset": i == 1}}
+                    for i in range(5)]
+        native = {"success": False, "step": 3, "env_id": 0}
+        result = {"success": False, "native": {"task": task["taskId"], "success": False, "native": native,
+                                                "progress": 0.25}}
+        robolab.verify_robolab(task, controls, result)
+        for key, wrong in (("success", True), ("step", 5), ("env_id", 1)):
+            with patch.dict(native, {key: wrong}), self.assertRaises(ValueError):
+                robolab.verify_robolab(task, controls, result)
+        controls[0]["nativeAction"][3] = 0.5
+        with self.assertRaisesRegex(ValueError, "action"):
+            robolab.verify_robolab(task, controls, result)
 
     def test_reset_uses_frozen_seed_and_second_native_observation(self):
         with patch.object(self.benchmark, "make_env", return_value=self.native) as create:
@@ -260,8 +300,9 @@ class RoboLabTests(unittest.TestCase):
             info = tarfile.TarInfo("assets/scenes/example.usda")
             info.size = len(pointer)
             stream.addfile(info, io.BytesIO(pointer))
-        with patch.object(configure.subprocess, "check_output", return_value=archive.getvalue()):
+        with patch.object(configure.subprocess, "check_output", return_value=archive.getvalue()) as command:
             expected = configure.published_asset_digest(Path("/synthetic/source"))
+        self.assertEqual(command.call_args.kwargs["env"]["GIT_LFS_SKIP_SMUDGE"], "1")
         self.assertEqual(expected, digest([{"path": "scenes/example.usda", "size": len(data), "digest": checksum}]))
 
     def test_published_assets_match_runtime_path_component_order(self):

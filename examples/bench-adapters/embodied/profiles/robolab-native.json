@@ -1,7 +1,8 @@
 {
-  "id": "robolab-native/1",
+  "id": "robolab-native/2",
   "environment": {
     "kind": "robolab",
+    "environmentSeed": 0,
     "tasks": [
       "AnimalsInBinTask",
       "AppleAndYogurtInBowlTask",
@@ -595,10 +596,11 @@
   "reference": {
     "evaluation": {
       "repository": "https://github.com/NVlabs/RoboLab",
-      "commit": "9cce00cadd5dc575fd2b8ea3836f5bdcde574229"
+      "commit": "364f1b8888b6e15f45a87bc918f815cc5ac845ab"
     },
     "files": {}
   },
-  "scoreName": "RoboLab native task success",
-  "scoreUnit": "task"
+  "scoreName": "RoboLab DROID episode success rate",
+  "scoreUnit": "sample",
+  "scoreErrors": "exclude"
 }

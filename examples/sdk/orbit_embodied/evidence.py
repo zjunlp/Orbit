@@ -327,6 +327,9 @@ def verify_episode(directory, sample_ref, episode_id, expected=None, *, referenc
         verify_calvin_sequence(reference, contract["sample"], controls, result)
     if result["valid"] and reference.get("environment", {}).get("kind") == "robodojo":
         verify_robodojo_episode(reference, contract["sample"], controls, initial["state"], result)
+    if result["valid"] and reference.get("id") == "robolab-native/2":
+        from .robolab import verify_robolab
+        verify_robolab(contract["sample"], controls, result)
     if result["valid"] and reference.get("environment", {}).get("kind") == "robocasa-v02":
         verify_robocasa_v02(controls, contract["horizon"])
     kind = reference.get("environment", {}).get("kind")

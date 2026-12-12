@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tarfile
@@ -16,12 +17,14 @@ from native_runtime import image_id
 from orbit_embodied.robolab import check_assets
 
 
-REVISION = "9cce00cadd5dc575fd2b8ea3836f5bdcde574229"
 PROFILE = HERE / "profiles/robolab-native.json"
+REVISION = json.loads(PROFILE.read_text())["reference"]["evaluation"]["commit"]
 
 
 def published_asset_digest(source):
-    archive = subprocess.check_output(["git", "-C", str(source), "archive", REVISION, "assets"])
+    # Read the published pointers, even when several GB of LFS objects are cached.
+    archive = subprocess.check_output(["git", "-C", str(source), "archive", REVISION, "assets"],
+                                      env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"})
     entries = []
     with tarfile.open(fileobj=io.BytesIO(archive)) as stream:
         for member in stream.getmembers():
@@ -57,6 +60,8 @@ def reference_for(source, assets, tasks=None, replan_steps=1):
         raise ValueError("select unique tasks from the pinned RoboLab catalog")
     if type(replan_steps) is not int or replan_steps <= 0:
         raise ValueError("replan steps must be a positive integer")
+    reference["scoreCoverage"] = {"tasks": list(environment["tasks"]), "perTask": 1,
+                                  "firstStates": True, "environmentSeed": 0}
     environment["tasks"] = selected
     for field in ("horizons", "instructions", "scenes"):
         environment[field] = {task: environment[field][task] for task in selected}

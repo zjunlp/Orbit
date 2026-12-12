@@ -79,6 +79,47 @@ def array(value):
     return np.array(value, copy=True)
 
 
+def progress_score(env, success):
+    if success:
+        return 1.0
+    recorder = getattr(env, "recorder_manager", None)
+    if recorder is None:
+        return None
+    from robolab.eval.summarize import _read_final_score_from_hdf5, get_all_env_events
+
+    path = Path(recorder.cfg.dataset_export_dir_path) / "run_0.hdf5"
+    score = _read_final_score_from_hdf5(str(path), 0)
+    if score is None:
+        events = get_all_env_events(env)
+        if events and events[0]:
+            score = events[0][-1].get("score")
+    return None if score is None else float(score)
+
+
+def verify_robolab(sample, controls, result):
+    verdict = result["native"]
+    native = verdict["native"]
+    steps = 0
+    for index, row in enumerate(controls):
+        steps += 1
+        terminal = index == len(controls) - 1
+        if (row["terminated"] is not terminal or row["nativeSuccess"] is not (terminal and result["success"])
+                or row["nativeAction"] != np.asarray(row["action"], dtype=np.float32).tolist()):
+            raise ValueError("RoboLab action or stop contradicts the native result")
+        if row["state"].get("artifactReset"):
+            if terminal or steps > 2:
+                raise ValueError("RoboLab reset outside the native first-two-step artifact window")
+            steps = 0
+    if (verdict["task"] != sample["taskId"] or native["env_id"] != 0
+            or native["step"] != steps or steps <= 2 or native["success"] is not result["success"]
+            or verdict["success"] is not result["success"]):
+        raise ValueError("RoboLab task, environment or terminal result changed")
+    progress = verdict.get("progress")
+    if (progress is not None and (type(progress) not in (int, float) or not 0 <= progress <= 1)
+            or result["success"] and progress != 1.0):
+        raise ValueError("RoboLab progress contradicts the native result")
+
+
 class RoboLabBenchmark:
     def __init__(self, reference, task, *, prepare_runtime=None):
         self.reference, self.task = reference, task
@@ -91,6 +132,7 @@ class RoboLabBenchmark:
         self.settle_steps = 0
         self.env, self.video, self.directory = None, None, None
         self.steps, self.native_result = 0, None
+        self.artifact_reset = False
         self.reset_actions = []
         self._temporary = None
 
@@ -126,7 +168,12 @@ class RoboLabBenchmark:
         self.env = self.make_env(reset_seed(sample, self.reference))
         self.env.reset()
         raw, _ = self.env.reset()
+        recorder = getattr(self.env, "recorder_manager", None)
+        if recorder is not None:
+            recorder.set_hdf5_file("run_0.hdf5")
+            recorder.set_episode_index(0, env_ids=[0])
         self.steps, self.native_result = 0, None
+        self.artifact_reset = False
         return self.observation(raw)
 
     def observation(self, raw):
@@ -143,7 +190,7 @@ class RoboLabBenchmark:
         action = np.asarray(action, dtype=np.float32)
         if action.shape != (self.action_size,) or not np.isfinite(action).all():
             raise ValueError("RoboLab requires eight finite absolute joint/gripper targets")
-        raw, reward, _terminated, _truncated, _info = self.env.step(
+        raw, reward, terminated, truncated, _info = self.env.step(
             torch.as_tensor(action, device=self.env.device).unsqueeze(0))
         self.steps += 1
         results = self.env.get_env_results()
@@ -151,6 +198,7 @@ class RoboLabBenchmark:
             raise ValueError("RoboLab returned an unexpected native environment result")
         self.native_result = dict(results[0])
         done = bool(self.env.all_terminated)
+        self.artifact_reset = not done and (bool(terminated) or bool(truncated))
         success = self.native_result["success"]
         # Early physics artifacts set the Gym flags but do not freeze a native result.
         if done != (type(success) is bool):
@@ -163,11 +211,13 @@ class RoboLabBenchmark:
         if self.native_result is None or type(self.native_result["success"]) is not bool:
             raise ValueError("RoboLab reached the control horizon without a native terminal result")
         return {"success": self.native_result["success"], "source": "RobolabEnv.get_env_results",
-                "task": self.task, "native": self.native_result}
+                "task": self.task, "native": self.native_result,
+                "progress": progress_score(self.env, self.native_result["success"])}
 
-    @staticmethod
-    def state(observation):
-        return {field: observation[field].tolist() for field in ("joint_position", "gripper_position")}
+    def state(self, observation):
+        return {"joint_position": observation["joint_position"].tolist(),
+                "gripper_position": observation["gripper_position"].tolist(),
+                "artifactReset": self.artifact_reset}
 
     def start_video(self, directory):
         self.directory = Path(directory)

@@ -212,6 +212,9 @@ def tasks(req):
     if robodojo:
         metrics = [{"name": "success_rate", "label": "Native success", "unit": "ratio", "range": [0, 1]},
                    {"name": "process_score", "label": "Native process score", "range": [0, 100]}]
+    if kind == "robolab":
+        metrics = [{"name": "progress_score", "label": "Native progress score", "unit": "ratio", "range": [0, 1]},
+                   {"name": "failure_progress", "label": "Progress on failures", "unit": "ratio", "range": [0, 1]}]
     if kind == "vlabench":
         metrics = [{"name": name, "label": label, "unit": "ratio", "range": [0, 1]}
                    for name, label in VLABENCH_METRICS.items()]
@@ -575,6 +578,12 @@ def score(req):
                 metrics["process_score"] = result["native"]["processScore"]
             return valid(result["native"]["score"], metrics=metrics,
                          issues=result["issues"], review={"files": files})
+        if kind == "robolab":
+            progress = result["native"].get("progress")
+            metrics = {} if progress is None else {"progress_score": progress}
+            if not result["success"] and progress is not None:
+                metrics["failure_progress"] = progress
+            return valid(int(result["success"]), metrics=metrics, issues=result["issues"], review={"files": files})
         if kind == "libero-mem":
             native = result["native"]
             completed, total = native["completedSubgoals"], native["totalSubgoals"]

@@ -849,7 +849,7 @@ definitions.robodojo = renamedSource(
 definitions.robolab = renamedSource(
   native(
     "NVlabs/RoboLab",
-    "9cce00cadd5dc575fd2b8ea3836f5bdcde574229",
+    "364f1b8888b6e15f45a87bc918f815cc5ac845ab",
     "robolab",
     "configure_robolab.py",
     ["--assets", "{assets}", "--benchmark-only"],
