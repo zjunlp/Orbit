@@ -8,7 +8,7 @@ export const behavior1k: Omit<SupportedBenchmark, "registrationNames"> = {
   taxonomyGroups: [group("Native household manipulation", native)],
   integrations: [
     nativeRoute(
-      "Complete released activity catalog, with the prepared 2026 R1Pro public-test subset runnable. Requires licensed assets and an RTX runtime.",
+      "The 2026 R1Pro public score covers 100 tasks × 10 instances on v3.9.3-post1. Requires licensed data and an RTX runtime. Public instances 10–19 are for local testing.",
       "examples/bench-adapters/embodied/benchmarks/behavior-1k/README.md",
     ),
   ],

@@ -11,7 +11,7 @@ import time
 from .binding import check_sample, digest, reference_horizon, validate_observation
 
 SOURCE = {"repository": "https://github.com/StanfordVL/BEHAVIOR-1K",
-          "commit": "b544acbbb76b461349bcba21f93b870b11da6608"}
+          "commit": "bd049de3119acdcdf2334fe9e1ebe060fa20c108"}
 DATA_ROOT = "/behavior-data"
 ASSET_DIRS = ("behavior-1k-assets", "omnigibson-robot-assets", "2026-challenge-task-instances")
 CAMERAS = {"head": "zed_link", "left_wrist": "left_realsense_link", "right_wrist": "right_realsense_link"}
@@ -140,12 +140,25 @@ def verify_behavior(reference, sample, controls, result, directory):
         raise ValueError("A successful BEHAVIOR episode must have Q-score 1")
     if native["score"] != q or native["instanceId"] != instance:
         raise ValueError("BEHAVIOR score or reset identity changed")
+    challenge = reference.get("id") == "behavior1k-2026-r1pro-public/2"
+    charged = 0.0
     for i, row in enumerate(controls):
         raw = np.load(directory / ("chunks/" + str(row["chunk"]) + ".raw.npy"), allow_pickle=False)
         action = np.load(directory / ("chunks/" + str(row["chunk"]) + ".npy"), allow_pickle=False)
         if not np.array_equal(native_float32_action(raw), action):
             raise ValueError("BEHAVIOR action differs from the native float32 cast")
         state = row["state"]
+        if challenge:
+            horizon = reference_horizon(reference, sample["taskId"])
+            query, simulator = row["querySeconds"], row["simulatorSeconds"]
+            if any(type(t) not in (float, int) or not math.isfinite(t) or t < 0 for t in (query, simulator)):
+                raise ValueError("Invalid BEHAVIOR policy or simulator time")
+            charged += query + simulator
+            if query > 600 or charged > horizon:
+                raise ValueError("BEHAVIOR exceeded its query or rollout deadline")
+            if (state["episodeLength"] != i or state["truncated"] is not (i >= horizon)
+                    or row["terminated"] is not (i == len(controls) - 1)):
+                raise ValueError("BEHAVIOR native timeout differs from the recorded step")
         if (state["instanceId"] != instance or state["nativeStep"] != i + 1
                 or state["success"] is not row["nativeSuccess"]
                 or row["nativeDone"] is not row["terminated"]
@@ -174,8 +187,9 @@ def bounded_query(callback, seconds, timeout_error):
 
 
 def run_native_episode(request, destination, policy, *, prepare=None, cancelled=None):
-    """Delegate the entire rollout, first-query allowance and deadlines to upstream."""
+    """Run the challenge evaluator with single-slot policy and simulator time accounting."""
     import numpy as np
+    from .driver import EpisodeFailure
     from .evidence import seal, write_json
 
     reference, sample, binding = request["reference"], request["sample"], request["binding"]
@@ -208,8 +222,7 @@ def run_native_episode(request, destination, policy, *, prepare=None, cancelled=
         from omnigibson.macros import gm
         from omnigibson.eval.evaluator import BatchedEvaluator, resolve_instance_ids
         from omnigibson.eval.policies import WebsocketPolicy
-        from omnigibson.eval.utils.eval_utils import seed_everything
-        from omnigibson.eval.utils.network_utils import PolicyConnectionError, PolicyTimeoutError
+        from omnigibson.eval.utils.eval_utils import EVAL_TIMEOUT_MULTIPLIER, seed_everything
         gm.HEADLESS = True
         gm.RENDER_VIEWER_CAMERA = False
         seed_everything(0)
@@ -217,59 +230,59 @@ def run_native_episode(request, destination, policy, *, prepare=None, cancelled=
             raise ValueError("Native BEHAVIOR public split changed")
 
         class Transport:
-            deadline = None
-
-            def set_deadline(self, deadline):
-                self.deadline = deadline
+            charged = 0.0
 
             def reset(self):
                 policy.definition = {**policy.definition, "callTimeoutSec": min(policy.definition["callTimeoutSec"], 600)}
-                remaining = 600 if self.deadline is None else min(600, self.deadline - time.monotonic())
-                bounded_query(lambda: policy.reset(sample), remaining, PolicyTimeoutError)
+                try:
+                    bounded_query(lambda: policy.reset(sample), policy.definition["callTimeoutSec"], TimeoutError)
+                except TimeoutError as exc:
+                    raise EpisodeFailure("call_watchdog", str(exc)) from exc
+                except Exception as exc:
+                    raise EpisodeFailure(getattr(exc, "kind", "policy_start"), str(exc)) from exc
 
             def act(self, obs):
                 if cancelled and cancelled():
-                    raise PolicyConnectionError("Orbit cancelled the evaluation")
-                policy.client.timeout = min(policy.definition["callTimeoutSec"], 600)
-                if self.deadline is not None:
-                    remaining = self.deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise PolicyTimeoutError("Native evaluation deadline expired")
-                    policy.client.timeout = min(policy.definition["callTimeoutSec"], remaining, 600)
+                    raise EpisodeFailure("infra", "Orbit cancelled the evaluation")
+                policy.client.timeout = min(policy.definition["callTimeoutSec"], horizon - self.charged)
                 inputs = policy_observations(obs, reference["benchmarkProfile"]["observations"])
                 mapped = {target: inputs[source] for target, source in binding["observationMap"].items()}
                 called = time.monotonic()
                 try:
-                    raw = np.asarray(bounded_query(lambda: policy.act(mapped), policy.client.timeout, PolicyTimeoutError))
-                except Exception as exc:
-                    from .driver import EpisodeFailure
-                    if isinstance(exc, PolicyTimeoutError):
-                        raise
-                    if isinstance(exc, EpisodeFailure) and exc.kind == "call_watchdog":
-                        raise PolicyTimeoutError(str(exc)) from exc
-                    raise PolicyConnectionError(str(exc)) from exc
-                try:
+                    raw = np.asarray(bounded_query(lambda: policy.act(mapped), policy.client.timeout, TimeoutError))
+                    elapsed = time.monotonic() - called
+                    if elapsed > policy.client.timeout:
+                        raise TimeoutError("BEHAVIOR policy query deadline expired")
+                    self.charged += elapsed
                     action = native_float32_action(raw)
-                except ValueError as exc:
-                    raise PolicyConnectionError(str(exc)) from exc
+                except TimeoutError as exc:
+                    raise EpisodeFailure("call_watchdog", str(exc)) from exc
+                except ConnectionError as exc:
+                    raise EpisodeFailure("server_unreachable", str(exc)) from exc
+                except EpisodeFailure:
+                    raise
+                except Exception as exc:
+                    raise EpisodeFailure("policy_act", str(exc)) from exc
                 chunk = len(controls)
                 folder = directory / "chunks"
                 folder.mkdir(exist_ok=True)
                 np.save(folder / (str(chunk) + ".npy"), action, allow_pickle=False)
                 np.save(folder / (str(chunk) + ".raw.npy"), raw, allow_pickle=False)
                 write_json(folder / (str(chunk) + ".json"),
-                           {"sourceObservation": chunk, "inferSeconds": time.monotonic() - called,
+                           {"sourceObservation": chunk, "inferSeconds": elapsed,
                             "nativeCast": "float32"})
-                pending.update(chunk=chunk, action=action[0].tolist())
+                pending.update(chunk=chunk, action=action[0].tolist(), elapsed=elapsed)
                 return th.from_numpy(action)
 
             def close(self):
                 policy.close()
 
+        transport = Transport()
+
         class NativePolicy(WebsocketPolicy):
             def __init__(self):
                 super().__init__()
-                self.policy = Transport()
+                self.policy = transport
 
             def close(self):
                 self.policy.close()
@@ -285,7 +298,10 @@ def run_native_episode(request, destination, policy, *, prepare=None, cancelled=
                                {"sampleRef": sample["sampleId"], "initialStateId": sample["initialStateId"],
                                 "initialStateDigest": sample["initialStateDigest"],
                                 "state": {"instanceId": instance, "nativeStep": 0}})
+                called = time.monotonic()
                 terminated, truncated, info = super()._apply_actions(actions, active_env_indices)
+                elapsed = time.monotonic() - called
+                transport.charged += elapsed
                 stopped = bool(terminated[0] or truncated[0])
                 success = bool(state.env_accessor.success)
                 native_action = actions[0].detach().cpu().numpy().tolist()
@@ -295,22 +311,34 @@ def run_native_episode(request, destination, policy, *, prepare=None, cancelled=
                        "chunk": pending["chunk"], "chunkIndex": 0, "action": native_action,
                        "nativeAction": native_action, "reward": float(success), "nativeSuccess": success,
                        "terminated": stopped, "nativeDone": stopped, "wallSeconds": time.monotonic() - start,
+                       "querySeconds": pending["elapsed"], "simulatorSeconds": elapsed,
                        "simulationSeconds": (len(controls) + 1) * float(og.sim.get_rendering_dt()),
-                       "state": {"instanceId": instance, "nativeStep": len(controls) + 1, "success": success}}
+                       "state": {"instanceId": instance, "nativeStep": len(controls) + 1, "success": success,
+                                 "episodeLength": int(info[0]["episode_length"]), "truncated": bool(truncated[0])}}
                 trace.write(json.dumps(row, allow_nan=False) + "\n")
                 trace.flush()
                 controls.append(row)
                 result["steps"] = len(controls)
+                if transport.charged > horizon:
+                    raise EpisodeFailure("call_watchdog", "BEHAVIOR rollout time budget expired")
+                if len(controls) > horizon and not bool(truncated[0]):
+                    raise ValueError("Missing BEHAVIOR native timeout")
                 return terminated, truncated, info
 
         cfg = OmegaConf.create({"task": {"name": sample["taskId"]}, "headless": True,
             "num_envs": 1, "mode": "public_test", "seed": 0, "partial_scene_load": True,
-            "max_steps": None, "write_video": False, "robot": None, "policy_name": "orbit-policy",
+            "max_steps": None, "write_video": True, "robot": None, "policy_name": "orbit-policy",
             "env_wrapper": {"_target_": "omnigibson.eval.wrappers.DefaultWrapper"}})
         with Evaluator(cfg) as evaluator:
-            if evaluator.max_steps != horizon:
+            if int(evaluator.human_stats["length"] * EVAL_TIMEOUT_MULTIPLIER) != horizon:
                 raise ValueError("Native human-demo budget differs from the frozen reference")
-            rows = evaluator.run([instance], metrics_dir=str(directory), rollout_id=0)
+            rows = evaluator.run([instance], write_video=True, video_path=str(directory),
+                                 metrics_dir=str(directory), rollout_id=0)
+            video = directory / f"{sample['taskId']}_{instance}_0.mp4"
+            if video.is_file():
+                video.rename(directory / "video.mp4")
+            else:
+                result["issues"].append("BEHAVIOR submission video is missing")
             report = evidence_report(rows[instance])
             write_json(directory / "behavior-report.json", report)
             result["native"] = {"report": report, "score": report.get("q_score", {}).get("final", 0),

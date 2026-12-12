@@ -1,7 +1,7 @@
 ARG BEHAVIOR_BASE
 FROM ${BEHAVIOR_BASE}
 ARG BEHAVIOR_SOURCE
-RUN test "${BEHAVIOR_SOURCE}" = "b544acbbb76b461349bcba21f93b870b11da6608" \
+RUN test "${BEHAVIOR_SOURCE}" = "bd049de3119acdcdf2334fe9e1ebe060fa20c108" \
     && test -d /behavior-src/OmniGibson/omnigibson
 LABEL org.orbit.behavior.source="${BEHAVIOR_SOURCE}"
 ENV OMNIGIBSON_HEADLESS=True OMNIGIBSON_DATA_PATH=/behavior-data OMNIGIBSON_APPDATA_PATH=/tmp/behavior-appdata

@@ -1,6 +1,10 @@
 """Synthetic CPU evidence and metadata fixtures, not native simulation."""
 import copy
+import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -24,6 +28,45 @@ class BehaviorTest(unittest.TestCase):
         for changes in ({"environmentSeed": 1}, {"initialStateId": "20"}, {"taskId": "unknown"}):
             with self.assertRaises(ValueError):
                 native_instance(self.reference, {**self.sample, **changes})
+
+    def test_public_plan_and_fixed_coverage_are_independent_of_installed_subset(self):
+        adapter = Path(__file__).resolve().parent
+        spec = importlib.util.spec_from_file_location("configure_behavior",
+            adapter / "benchmarks/behavior-1k/configure_behavior.py")
+        configure = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(configure)
+        source, data = self.root / "upstream", self.root / "data"
+        names = [f"activity_{i}" for i in range(100)]
+        challenge = source / configure.CHALLENGE
+        challenge.parent.mkdir(parents=True)
+        challenge.write_text(json.dumps({"tasks": [{"id": name} for name in names]}))
+        metadata = data / "2026-challenge-task-instances/metadata"
+        metadata.mkdir(parents=True)
+        (data / "omnigibson.key").touch()
+        (metadata / "B100_task_misc.csv").write_text("Task,Task ID\n" +
+            "".join(f"{name},{i}\n" for i, name in enumerate(names)))
+        stats = metadata / "task.jsonl"
+        details = [json.dumps({"task_name": name, "length": 11}) for name in names]
+        path = self.root / "reference.json"
+        def plan(selection):
+            return json.loads(subprocess.check_output([sys.executable, str(adapter / "plan.py"),
+                "--reference-file", str(path), "--reference-source", str(source), "--all-tasks", selection]))["items"]
+        with patch.object(configure, "catalog", return_value=names), patch.object(configure, "SOURCE_FILES", ()), \
+                patch.object(configure, "asset_digest", return_value="sha256:" + "a" * 64):
+            stats.write_text("\n".join(details))
+            ref = configure.reference(source, data, "synthetic")
+            self.assertEqual(ref["environment"]["horizons"]["activity_1"], 16)
+            path.write_text(json.dumps(ref))
+            official = plan("--standard")
+            self.assertEqual(len(official), 1000)
+            self.assertEqual({int(row["initialStateId"]) for row in official}, set(range(10)))
+            self.assertEqual(len(plan("--all-initial-states")), 2000)
+            stats.write_text(details[0])
+            subset = configure.reference(source, data, "synthetic")
+            self.assertEqual(subset["scoreCoverage"], {"tasks": names, "perTask": 10,
+                                                       "firstStates": True, "environmentSeed": 0, "missingAsZero": True})
+            path.write_text(json.dumps(subset))
+            self.assertEqual(len(plan("--standard")), 10)
 
     def test_query_watchdog_covers_the_complete_call_and_never_retries(self):
         import time
@@ -101,6 +144,15 @@ class BehaviorTest(unittest.TestCase):
                      "state": {"instanceId": 301, "nativeStep": 1, "success": False}}]
         result = {"success": False, "native": {"report": report, "score": 0.5, "instanceId": 301}}
         verify_behavior(self.reference, self.sample, controls, result, self.root)
+        self.reference.update(id="behavior1k-2026-r1pro-public/2")
+        self.reference["environment"]["horizons"] = {"activity": 10}
+        controls[0].update(querySeconds=0.1, simulatorSeconds=0.2)
+        controls[0]["state"].update(episodeLength=0, truncated=False)
+        verify_behavior(self.reference, self.sample, controls, result, self.root)
+        with patch.dict(controls[0], simulatorSeconds=10), self.assertRaisesRegex(ValueError, "deadline"):
+            verify_behavior(self.reference, self.sample, controls, result, self.root)
+        with patch.dict(controls[0]["state"], truncated=True), self.assertRaisesRegex(ValueError, "timeout"):
+            verify_behavior(self.reference, self.sample, controls, result, self.root)
         changed = copy.deepcopy(result)
         changed["native"]["report"]["q_score"]["final"] = 1
         with self.assertRaises(ValueError):

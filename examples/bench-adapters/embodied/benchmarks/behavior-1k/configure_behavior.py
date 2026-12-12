@@ -16,7 +16,13 @@ BEHAVIOR_PYTHON = "/usr/local/bin/orbit-behavior-python"
 SOURCE_FILES = ("OmniGibson/omnigibson/eval/evaluator.py", "OmniGibson/omnigibson/eval/eval.py",
                 "OmniGibson/omnigibson/eval/r1pro.yaml", "OmniGibson/omnigibson/eval/policies.py",
                 "OmniGibson/omnigibson/eval/utils/eval_utils.py",
+                "OmniGibson/omnigibson/eval/utils/score_utils.py",
+                "OmniGibson/omnigibson/metrics/task_metric.py",
+                "OmniGibson/omnigibson/metrics/agent_metric.py",
+                "OmniGibson/omnigibson/termination_conditions/timeout.py",
+                "OmniGibson/omnigibson/envs/env_base.py",
                 "OmniGibson/omnigibson/eval/wrappers/default_wrapper.py")
+CHALLENGE = "docs/challenge/task_data.json"
 
 
 def catalog(source):
@@ -29,13 +35,16 @@ def catalog(source):
 
 def reference(source, data, dataset):
     tasks = catalog(source)
+    challenge = [row["id"] for row in json.loads((source / CHALLENGE).read_text())["tasks"]]
+    if len(challenge) != 100 or len(set(challenge)) != 100 or not set(challenge).issubset(tasks):
+        raise ValueError("Expected the 100 published BEHAVIOR challenge activities")
     metadata = data / "2026-challenge-task-instances/metadata"
     with (metadata / "B100_task_misc.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     indices = {row["Task"]: int(row["Task ID"]) for row in rows}
     stats = {row["task_name"]: row for row in
              (json.loads(line) for line in (metadata / "task.jsonl").read_text().splitlines() if line.strip())}
-    if len(indices) != len(rows) or any(task not in tasks for task in indices):
+    if len(indices) != len(rows) or len(set(indices.values())) != len(rows) or not set(indices).issubset(challenge):
         raise ValueError("Challenge metadata contains duplicate or unknown activities")
     supported = {task for task in indices if task in stats}
     unsupported = {task: "Not included in the prepared 2026 R1Pro public-test metadata"
@@ -46,7 +55,7 @@ def reference(source, data, dataset):
     if not (data / "omnigibson.key").is_file():
         raise ValueError("Install the licensed key through the official BEHAVIOR workflow")
     semantic = profile()
-    return {"id": "behavior1k-2026-r1pro-public/1",
+    return {"id": "behavior1k-2026-r1pro-public/2",
         "environment": {"kind": "behavior1k", "tasks": tasks, "unsupported": unsupported,
             "horizons": horizons, "initialStateCounts": {task: 20 for task in supported},
             "environmentSeed": 0, "taskIndices": indices,
@@ -54,7 +63,10 @@ def reference(source, data, dataset):
         "parameters": {"settleSteps": 0, "renderSize": 224, "controlHz": 30, "replanSteps": 1},
         "reference": {"evaluation": SOURCE, "files": {name: file_digest(source / name) for name in SOURCE_FILES}},
         "benchmarkProfile": semantic, "observationMap": {key: key for key in semantic["observations"]},
-        "scoreName": "BEHAVIOR native final Q-score", "scoreUnit": "task", "scoreErrors": "fail"}
+        "scoreName": "BEHAVIOR 2026 public final Q-score (100 tasks × 10 instances)",
+        "scoreCoverage": {"tasks": challenge, "perTask": 10, "firstStates": True,
+                          "environmentSeed": 0, "missingAsZero": True},
+        "scoreUnit": "task", "scoreErrors": "fail"}
 
 
 def check_image_source(image, source):
@@ -131,7 +143,7 @@ def main():
     args = parser.parse_args()
     source = args.source.resolve()
     check_source(source, SOURCE, {})
-    subprocess.run(["git", "-C", str(source), "diff", "--quiet", "HEAD", "--", "OmniGibson", "bddl3", "joylo"], check=True)
+    subprocess.run(["git", "-C", str(source), "diff", "--quiet", "HEAD", "--", "OmniGibson", "bddl3", "joylo", CHALLENGE], check=True)
     if args.catalog_only:
         print(json.dumps({"activities": catalog(source), "source": SOURCE, "native_started": False}))
         return

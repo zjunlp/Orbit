@@ -471,7 +471,7 @@ const robommeRevision = "777c595d9c443405fdc145452929bc5890c13e19";
 const nativeDefinitions: Record<string, RecipeDefinition> = {
   "behavior-1k": native(
     "StanfordVL/BEHAVIOR-1K",
-    "b544acbbb76b461349bcba21f93b870b11da6608",
+    "bd049de3119acdcdf2334fe9e1ebe060fa20c108",
     "behavior-1k",
     "configure_behavior.py",
     ["--data", "{data}"],
