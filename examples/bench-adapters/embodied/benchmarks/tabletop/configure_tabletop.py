@@ -21,13 +21,14 @@ MANISKILL_SOURCE = "rlinf/envs/sim/maniskill/tasks/put_on_in_scene_multi.py"
 METAWORLD_CONFIG = "rlinf/envs/sim/metaworld/metaworld_config.json"
 
 
-def reference_for(model, source, assets):
+def reference_for(model, source, assets, object_set="train"):
     if model == "maniskill3":
         files = [MANISKILL_SOURCE, "examples/embodiment/config/maniskill_grpo_openvlaoft.yaml",
-                 "examples/embodiment/config/env/maniskill_put_on_plate_in_scene_25_main.yaml",
+                 "examples/embodiment/config/env/maniskill_ood_template.yaml",
                  "rlinf/envs/sim/maniskill/maniskill_env.py"]
         environment = {"kind": model, "version": MANISKILL_VERSION, "tasks": [MANISKILL_TASK],
-                       "horizon": 80, "controlHz": 5,
+                       "protocol": "full-horizon", "horizon": 80, "controlHz": 5, "objectSet": object_set,
+                       "initialStateCounts": {MANISKILL_TASK: 16}, "environmentSeed": 0,
                        "assets": {"dataset": "maniskill3-plate-assets", "target": "/maniskill-data",
                                   "digest": tree_digest(assets)}}
         height, width, replan, settle, camera = 480, 640, 8, 0, "3rd_view_camera"
@@ -57,8 +58,8 @@ def reference_for(model, source, assets):
                            "frame": "world", "unit": "metre-and-normalized-gripper",
                            "order": ["x", "y", "z", "gripper"]}
     native = {"id": model + "-native/1", "observations": fields, "action": action}
-    return {
-        "id": "maniskill3-rlinf-reference/2" if model == "maniskill3" else "metaworld-rlinf-reference/3",
+    result = {
+        "id": f"maniskill3-rlinf-{object_set}/3" if model == "maniskill3" else "metaworld-rlinf-reference/3",
         "environment": environment,
         "parameters": {"replanSteps": replan, "settleSteps": settle, "successRule": "last"},
         "benchmarkProfile": native,
@@ -71,6 +72,14 @@ def reference_for(model, source, assets):
                        "comparison": "Orbit records the first native success in each frozen episode."},
         "scoreName": "ManiSkill3 plate-25 success" if model == "maniskill3" else "Meta-World MT50 success",
     }
+    if model == "maniskill3":
+        result.update(scoreName=f"ManiSkill3 RLinf Plate-25 {object_set} success once",
+                      scoreCoverage={"tasks": [MANISKILL_TASK], "perTask": 16, "firstStates": True})
+        result["parameters"]["successRule"] = "any"
+        result["randomness"].update(referenceEnvironment="16 RLinf episode IDs from a seed-0 Torch generator.",
+                                    comparison="Success once and success at the end of the 80-step rollout.")
+        result["scoreErrors"] = "exclude"
+    return result
 
 
 def policy_for(model, reference, weights, image):
@@ -98,6 +107,7 @@ def policy_for(model, reference, weights, image):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", choices=("maniskill3", "metaworld"), required=True)
+    parser.add_argument("--object-set", choices=("train", "test", "all"), help="Plate-25 object and overlay split")
     parser.add_argument("--reference-source", type=Path, required=True)
     parser.add_argument("--benchmark-only", action="store_true")
     parser.add_argument("--weights", type=Path)
@@ -107,6 +117,8 @@ def main():
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     mani = args.model == "maniskill3"
+    if args.object_set and not mani:
+        parser.error("--object-set requires --model maniskill3")
     if mani and not args.assets:
         parser.error("ManiSkill3 requires the native simulator assets")
     if not args.benchmark_only and not (args.weights and args.policy_image):
@@ -114,8 +126,10 @@ def main():
     root = args.reference_source.resolve()
     if subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip() != RLINF_REVISION:
         raise ValueError("expected the pinned RLinf reference checkout")
-    reference = reference_for(args.model, root, args.assets)
-    benchmark = {"name": "maniskill3-plate25-native" if mani else "metaworld-mt50-native",
+    object_set = args.object_set or "train"
+    reference = reference_for(args.model, root, args.assets, object_set)
+    plate = "maniskill3-plate25" + ("" if object_set == "train" else "-" + object_set)
+    benchmark = {"name": f"{plate}-native" if mani else "metaworld-mt50-native",
                  "path": str(root), "adapter": str(HERE / "adapter.py"), "config": {
                      "image": image_id(args.benchmark_image), "python": "/usr/local/bin/python",
                      "reference": json.dumps(reference),

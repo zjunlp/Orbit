@@ -379,13 +379,18 @@ def verify_episode(directory, sample_ref, episode_id, expected=None, *, referenc
         from .vla_arena import verify_arena_evidence
         verify_arena_evidence(reference, contract["sample"], controls, result,
                               [row for row in actions if row["phase"] == "settle"])
-    if result["valid"] and kind == "colosseum-v2":
+    if result["valid"] and (kind == "colosseum-v2" or (
+            kind in ("maniskill3", "maniskill3-tabletop") and reference["environment"].get("protocol") == "full-horizon")):
         native = result["native"]
         if (len(controls) != contract["horizon"] or not controls[-1]["terminated"]
                 or any(row["terminated"] for row in controls[:-1])
                 or native["successOnce"] is not success
                 or native["successAtEnd"] is not controls[-1]["nativeSuccess"]):
-            raise ValueError("Colosseum V2 horizon or success flags differ from the controls")
+            raise ValueError(f"{kind} horizon or success flags differ from the controls")
+        if kind == "maniskill3":
+            episode = initial["state"]["plateEpisodeId"]
+            if type(episode) is not int or episode < 0 or any(row["state"]["plateEpisodeId"] != episode for row in controls):
+                raise ValueError("Plate-25 episode ID changed during the rollout")
     protocol = reference.get("environment", {}).get("protocol")
     if result["valid"] and protocol in ("xiaomi-robotics-1", "gigaworld-policy-01"):
         from .robocasa import verify_robocasa_stopping

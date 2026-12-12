@@ -22,7 +22,8 @@ def reference_for(scope, profile, assets):
     tasks = profile["tasks"]
     name = "maniskill3-tabletop-" + scope
     environment = {
-        "kind": "maniskill3-tabletop", "version": MANISKILL_VERSION, "robot": robot, "controlHz": 20,
+        "kind": "maniskill3-tabletop", "protocol": "full-horizon", "version": MANISKILL_VERSION,
+        "robot": robot, "controlHz": 20,
         "tasks": list(tasks), "horizons": {task: row[0] for task, row in tasks.items()},
         "instructions": {task: row[1] for task, row in tasks.items()},
     }
@@ -54,13 +55,14 @@ def reference_for(scope, profile, assets):
         },
     }
     return {
-        "id": name + "/3", "environment": environment,
+        "id": name + "/4", "environment": environment,
         "benchmarkProfile": native, "observationMap": {field: field for field in observations},
-        "parameters": {"replanSteps": 1, "settleSteps": 0, "successRule": "last"},
+        "parameters": {"replanSteps": 1, "settleSteps": 0, "successRule": "any"},
         "reference": {"evaluation": {"repository": "https://github.com/mani-skill/ManiSkill",
                                      "commit": "v" + MANISKILL_VERSION},
                       "files": {CATALOG.relative_to(HERE).as_posix(): file_digest(CATALOG)}},
-        "scoreName": "ManiSkill3 tabletop " + scope + " success", "scoreUnit": "task",
+        "scoreName": "ManiSkill3 tabletop " + scope + " success once", "scoreUnit": "task",
+        "scoreErrors": "exclude",
     }
 
 

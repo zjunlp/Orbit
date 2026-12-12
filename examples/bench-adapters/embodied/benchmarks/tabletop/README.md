@@ -15,14 +15,17 @@ The four recipes reuse the existing fixed-batch, CPU verification and rescore pa
 
 The ManiSkill `3.0.1` [tabletop catalog](../../profiles/maniskill3-tabletop.json) groups tasks by the
 native robot, joint controller and observation contract. The adapter freezes each native time limit
-and reads `info.success`. Each profile uses 128 × 128 RGB, seeded CPU physics, and the
+and runs through the final control, even after an early success. The [native metrics](https://github.com/mani-skill/ManiSkill/blob/v3.0.1/mani_skill/vector/wrappers/gymnasium.py)
+distinguish `success_once` (the primary verdict) from `success_at_end`. Each profile uses 128 × 128 RGB, seeded CPU physics, and the
 native normalized `pd_joint_delta_pos` controller. Dual Panda actions use the simulator's
 flattened Dict order. The language field is a fixed task description from the catalog.
 
 The `panda-pick-cube`, `dual-panda-pick-cube`, `so100`, `widowxai` and `ycb` profiles
 include `goal_pos` as a float32 XYZ target in world metres. The single-arm tasks use the
 native RGB observation's goal field. The dual-arm task uses the native goal marker pose.
-Register the updated profiles and regenerate sample plans for the `/3` recipe.
+Register the updated profiles and regenerate sample plans for the `/4` recipe.
+Choose the number of resets with explicit state indices. ManiSkill sets per-task time
+limits and provides no common tabletop episode quota or leaderboard.
 
 Use the ManiSkill3 simulator image below and choose a profile. These registrations accept
 an independent `policy-ws` service that matches the profile's observation and action
@@ -132,15 +135,21 @@ orbit bench calibrate metaworld-mt50-native --policy pi05-rlinf-metaworld \
 
 Use `orbit bench tasks <registration> --json` to select sample tasks. Pass `--suite libero_goal`
 to the plan generator for MolmoAct2. The SmolVLA recipe uses 10 settle steps and replans every
-50 steps. MolmoAct2 uses 50 settle steps and replans every 10 steps. The ManiSkill3 recipe selects the
-Plate-25 main task and uses an eight-step chunk. Generate its sample plans with
-`maniskill3-rlinf-reference/2`. Meta-World selects the 50-task catalog and uses 15 zero-action
+50 steps. MolmoAct2 uses 50 settle steps and replans every 10 steps. Batches advance the
+policy service's Torch random stream in order. The Meta-World service uses eager Torch.
+Meta-World selects the 50-task catalog and uses 15 zero-action
 settle steps followed by at most 160 control steps, with five actions per inference.
 Meta-World uses the same unsigned 32-bit seed (`environmentSeed + initialStateId`) to construct MT1
 goals and reset the environment. Generate sample plans with the seeded `metaworld-rlinf-reference/3`
 recipe.
-The Meta-World service uses eager Torch to keep the first inference within its deadline.
 
-Each sample stops at native success, native termination or its frozen horizon. Batches advance the
-policy service's Torch random stream in order. These sampling and stopping conditions describe the
-Orbit recipe. [Validation scope](../../../../../docs/tasks/20261108-embodied-native-expansion.md)
+## RLinf Plate-25
+
+The [RLinf evaluation template](https://github.com/RLinf/RLinf/blob/1bf78980d9339cbc67497eddceb9a1e3a74e2acc/examples/embodiment/config/env/maniskill_ood_template.yaml)
+uses a single plate, the training split of 16 objects, eight actions per call and 80 controls.
+The 25 in the name counts the full object library. `--standard` selects 16
+fixed episode IDs with the native seed-0 Torch sampler. Orbit runs each draw in its own episode
+and records both success flags through the horizon. This corresponds to one sampler at seed 0.
+Distributed workers can use different seed offsets. Select `--object-set test` for nine held-out
+objects or `--object-set all` for the full library. These variants have separate registrations.
+Regenerate plans for the `/3` recipe. [Earlier integration checks](../../../../../docs/tasks/20261108-embodied-native-expansion.md)

@@ -18,11 +18,12 @@ export const maniskill3: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "Plate-25 and available tabletop robot/controller profiles; two asset-backed tasks remain unverified.",
+      "20 tabletop tasks in 11 profiles and RLinf Plate-25. Both report success once and success at the time limit.",
+      "examples/bench-adapters/embodied/benchmarks/tabletop/README.md",
     ),
   ],
   verification: checked(
-    "Native tabletop checks and selected OFT Plate-25 episodes passed. AssemblingKits and TurnFaucet still require asset validation.",
+    "Earlier native checks covered 18 tabletop tasks and Plate-25. Full-horizon runs, AssemblingKits and TurnFaucet need validation.",
     "docs/tasks/20261109-embodied-benchmark-coverage.md",
   ),
   suites: ["Plate-25 (RLinf)", "Native tabletop profiles"],

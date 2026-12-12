@@ -29,14 +29,17 @@ class TabletopBenchmark:
         self.settle_steps = reference["parameters"]["settleSteps"]
         self.env, self.video = None, None
         self.success = False
+        self.success_once = False
+        self.steps = 0
         self.reset_actions = []
 
     def reset(self, sample):
         if sample["taskId"] != self.task or sample["initialStateDigest"] != seed_asset(self.reference, self.task):
             raise ValueError("native reset differs from the frozen sample")
         seed = reset_seed(sample, self.reference)
+        self.episode_index = int(sample["initialStateId"])
         self.env = self.make_env(seed)
-        raw, _ = self.env.reset(seed=seed)
+        raw, _ = self.reset_env(seed)
         for step in range(self.settle_steps):
             action = np.zeros(self.action_size, dtype=np.float32)
             raw, reward, terminated, _, _ = self.env.step(action)
@@ -44,13 +47,26 @@ class TabletopBenchmark:
                                        "reward": float(reward), "terminated": bool(terminated)})
         return self.observation(raw)
 
+    def reset_env(self, seed):
+        return self.env.reset(seed=seed)
+
     def step(self, action):
         raw, reward, terminated, truncated, info = self.env.step(np.asarray(action, dtype=np.float32))
+        self.steps += 1
         self.success = bool(info["success"])
+        if self.config.get("protocol") == "full-horizon":
+            if bool(truncated) != (self.steps == self.horizon):
+                raise ValueError("ManiSkill truncation differs from the native horizon")
+            self.success_once |= self.success
+            return StepResult(self.observation(raw), float(reward), bool(truncated), self.success,
+                              native_done=bool(terminated), truncated=bool(truncated))
         return StepResult(self.observation(raw), float(reward), bool(terminated or truncated or self.success),
                           self.success, truncated=bool(truncated and not terminated))
 
     def result(self):
+        if self.config.get("protocol") == "full-horizon":
+            return {"source": "native Gymnasium info.success", "task": self.task, "success": self.success_once,
+                    "successOnce": self.success_once, "successAtEnd": self.success}
         return {"success": self.success, "source": "native Gymnasium info.success", "task": self.task}
 
     @staticmethod
@@ -101,7 +117,26 @@ class ManiSkillBenchmark(TabletopBenchmark):
                         control_mode="arm_pd_ee_target_delta_pose_align2_gripper_pd_joint_pos",
                         sim_backend="gpu", sim_config={"sim_freq": 500, "control_freq": 5},
                         sensor_configs={"shader_pack": "default"}, render_mode="all",
-                        obj_set="train", use_multiple_plates=False)
+                        obj_set=self.config.get("objectSet", "train"), use_multiple_plates=False)
+
+    def reset_env(self, seed):
+        if self.config.get("protocol") != "full-horizon":
+            return super().reset_env(seed)
+        import torch
+
+        native = self.env.unwrapped
+        generator = torch.Generator().manual_seed(seed)
+        count = self.config["initialStateCounts"][self.task]
+        ids = torch.randint(0, native.total_num_trials, (count,), generator=generator)
+        episode = ids[self.episode_index:self.episode_index + 1].to(native.device)
+        raw, info = self.env.reset(seed=seed, options={"episode_id": episode})
+        self.plate_id = int(episode.item())
+        if int(native.episode_id.item()) != self.plate_id:
+            raise ValueError("Plate-25 did not load the selected RLinf episode")
+        return raw, info
+
+    def state(self, observation):
+        return {"plateEpisodeId": self.plate_id} if hasattr(self, "plate_id") else {}
 
     def observation(self, raw):
         return {"front_rgb": raw["sensor_data"]["3rd_view_camera"]["rgb"][0].cpu().numpy(),
