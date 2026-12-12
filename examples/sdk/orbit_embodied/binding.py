@@ -62,6 +62,8 @@ def cliport_episode(environment, sample):
 
 def reference_horizon(reference, task, *, sample=None):
     environment = reference.get("environment", {})
+    if environment.get("kind") == "libero-mem" and environment.get("protocol") == "mem-evaluation":
+        return environment["catalog"][task]["episodes"][int(sample["initialStateId"])]["horizon"]
     if environment.get("kind") == "cliport":
         return cliport_episode(environment, sample)["horizon"]
     if "horizons" in environment:

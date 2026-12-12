@@ -11,12 +11,12 @@ export const liberoMem: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "Ten native ordered tasks and twenty frozen initial states per task. Verification checks ordered progress and whole-sequence completion.",
+      "Ten ordered tasks with separate seen and unseen splits of 20 demonstrations each. The task mean measures ordered progress. Full success is checked at each demonstration’s horizon.",
       "examples/bench-adapters/embodied/benchmarks/libero-mem/README.md",
     ),
   ],
   verification: checked(
-    "All ten tasks passed reset, observation and control checks. A frozen pi0.5 sample passed independent CPU verification and rescore. Full-suite model evaluation remains pending.",
+    "The earlier VoLoAgent timing passed reset, control and sampled model checks. Full-suite model evaluation on the demonstration budgets remains pending.",
     "docs/tasks/20261114-libero-mem.md",
   ),
   suites: ["Ordered manipulation (10 tasks)"],

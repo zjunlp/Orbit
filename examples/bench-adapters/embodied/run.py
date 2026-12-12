@@ -289,7 +289,7 @@ def execute_episode(request, destination, cancelled=None, *, prepare=None):
         benchmark = VLAArenaBenchmark(reference, sample["taskId"])
     elif kind == "libero-mem":
         from orbit_embodied.libero_mem import LiberoMemBenchmark
-        benchmark = LiberoMemBenchmark(reference, sample["taskId"])
+        benchmark = LiberoMemBenchmark(reference, sample)
     elif kind == "libero-pro":
         from orbit_embodied.libero_pro import LiberoProBenchmark
         benchmark = LiberoProBenchmark(reference, sample["taskId"])

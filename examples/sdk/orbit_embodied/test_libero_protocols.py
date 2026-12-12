@@ -93,6 +93,66 @@ class LiberoProtocolTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "160 released"):
                 module.copy_release(root / "assets", root / "checked")
 
+    def test_mem_natural_order_and_per_episode_budgets(self):
+        module = load("raw_data", "benchmarks/libero-mem/raw_data.py")
+        actions = np.zeros((5, 7))
+        actions[0, -1] = 1
+        actions[2, 1] = 1e-4
+        self.assertEqual(module.episode_budget(actions, 10), 23)
+        self.assertEqual(module.episode_budget(actions, 30), 30)
+        self.assertEqual(module.episode_budget(np.zeros((5, 7)), 10), 25)
+        data = {f"demo_{i}": {"states": np.array([[i]]), "actions": actions} for i in range(1, 121)}
+        data["demo_1"]["init_state"] = np.array([9])
+        episodes = module.extract_episodes(data, 10)
+        self.assertEqual(episodes["seen"][0], {"state": [9], "demo": 1, "horizon": 23})
+        self.assertEqual([row["demo"] for row in episodes["seen"]], list(range(1, 21)))
+        self.assertEqual([row["state"][0] for row in episodes["unseen"]], list(range(101, 121)))
+
+    def test_mem_check_precedes_action_and_success_does_not_stop(self):
+        native = Mock(_satisfied_subgoals=[["goal"]], _overshot=False)
+        native.get_satisfied_subgoals.return_value = ["goal"]
+        calls = []
+        native._check_success.side_effect = lambda inc: calls.append(("advance", inc))
+        native.sim.data.time = 1
+        benchmark = LiberoMemBenchmark.__new__(LiberoMemBenchmark)
+        benchmark.full_rollout = True
+        benchmark.instruction = "test"
+        benchmark.entry = {"subgoals": 1}
+        benchmark.env = SimpleNamespace(env=native, step=lambda action: (calls.append("step"), 1, True, {}))
+        with patch.object(benchmark, "observation", return_value={}):
+            step = benchmark.step(np.zeros(7))
+        self.assertEqual(calls, [("advance", True), "step"])
+        self.assertTrue(step.native_done)
+        self.assertTrue(step.success)
+        self.assertFalse(step.terminated)
+
+    def test_mem_end_state_and_progress_are_distinct(self):
+        first = ["and", ["on", "bowl_1", "plate_1"]]
+        second = ["and", ["on", "bowl_2", "plate_2"]]
+        entry = {"subgoals": 2, "instruction": "ordered", "goalBranches": [[first, second]],
+                 "episodes": [{"demo": 1, "horizon": 3}, {"demo": 2, "horizon": 5}]}
+        reference = {"environment": {"kind": "libero-mem", "protocol": "mem-evaluation", "catalog": {"task": entry}}}
+        sample = {"taskId": "task", "initialStateId": "0"}
+        self.assertEqual(reference_horizon(reference, "task", sample=sample), 3)
+        self.assertEqual(reference_horizon(reference, "task", sample={**sample, "initialStateId": "1"}), 5)
+        initial = {"instruction": "ordered", "satisfiedSubgoals": [], "satisfiedPredicates": [], "overshot": False}
+        partial = {**initial, "satisfiedSubgoals": ["one"], "satisfiedPredicates": [first]}
+        done = {**initial, "satisfiedSubgoals": ["one", "two"], "satisfiedPredicates": [first, second]}
+        controls = [{"state": partial, "nativeSuccess": False, "nativeDone": True, "terminated": False},
+                    {"state": done, "nativeSuccess": True, "nativeDone": True, "terminated": False},
+                    {"state": done, "nativeSuccess": False, "nativeDone": False, "terminated": False}]
+        result = {"native": {**done, "completedSubgoals": 2, "totalSubgoals": 2, "success": False, "demo": 1}}
+        verify_mem_episode(reference, sample, initial, controls, result)
+        with self.assertRaisesRegex(ValueError, "horizon"):
+            verify_mem_episode(reference, sample, initial, controls[:2], result)
+        controls[1]["terminated"] = True
+        with self.assertRaisesRegex(ValueError, "stopping"):
+            verify_mem_episode(reference, sample, initial, controls, result)
+        controls[1]["terminated"] = False
+        controls[-1]["nativeSuccess"] = True
+        with self.assertRaisesRegex(ValueError, "native success"):
+            verify_mem_episode(reference, sample, initial, controls, result)
+
 
 if __name__ == "__main__":
     unittest.main()
