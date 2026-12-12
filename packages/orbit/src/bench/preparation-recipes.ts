@@ -304,13 +304,14 @@ const definitions: Record<string, RecipeDefinition> = {
   },
   "embodied-first-exam": {
     resources: [
-      gitResource("mll-lab-nu/embodied-first-exam", "9dfae8611326c4f159ebe2211cb9b71a92139406"),
+      gitResource("mll-lab-nu/embodied-first-exam", "d069b7e1cf76d192839271a59db821c2f1eaf501"),
     ],
     adapter: "harbor",
     path: "{source}/tasks",
     guide: "docs/guides/embodied-first-exam.md",
+    config: { efeSet: "core" },
     instructions:
-      "Original task images are prepared by Orbit when run. Licensed data volumes and unsupported task conditions remain explicit in task coverage.",
+      "Use Python 3.11+ for upstream task_seed.py. Core includes all published modes. Licensed volumes, network and host restrictions still apply.",
   },
   textarena: {
     resources: [gitResource("harbor-framework/harbor", "b9432d2e0f62cb0eea97693501f7cf2e7f37f59f")],

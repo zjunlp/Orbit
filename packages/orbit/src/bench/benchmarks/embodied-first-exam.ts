@@ -19,12 +19,12 @@ export const embodiedFirstExam: Omit<SupportedBenchmark, "registrationNames"> = 
     route(
       "Harbor format",
       "docs/tasks/20261104-p3-browsergym-efe.md",
-      "Program and live task modes retain their original environment conditions. Licensed assets and some GPU tasks remain unsupported or untested.",
+      "Protocol 3.0 selects 951 mode directories for 481 core tasks. The resource monitor needs host namespaces. Network allowlists and licensed assets limit execution.",
     ),
   ],
   verification: checked(
-    "MetaWorld+ sample calibration and a CLI-agent sample were checked; this does not validate every included suite.",
+    "Earlier MetaWorld+ calibration covers the prior protocol. Current core selection and instance materialization were checked on CPU. Full EFE execution and gateway parity remain unverified.",
     "docs/tasks/20261104-p6-mainline.md",
   ),
-  suites: ["Embodied program tasks", "Embodied live tasks"],
+  suites: ["Privileged", "Standard", "Realtime"],
 };

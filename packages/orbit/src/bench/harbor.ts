@@ -18,9 +18,18 @@ import {
 import { basename, dirname, join, relative, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { runAgentDir } from "../config/paths.ts";
-import type { BenchTask, FailureKind, Method, ScoreResult } from "../contracts/index.ts";
-import type { AdapterHandlers, RunDescription, ScoreReply } from "./adapter.ts";
+import type { AgentTool, BenchTask, FailureKind, Method, ScoreResult } from "../contracts/index.ts";
+import type { AdapterHandlers, RunDescription, ScoreReply, TrialRequest } from "./adapter.ts";
 import { type ComposePlan, composeFile, parseCompose } from "./compose.ts";
+import {
+  EFE_VERSION,
+  efeCopy,
+  efeFilter,
+  efeGroup,
+  efeOracleCoversDraw,
+  efeReward,
+  efeRobot,
+} from "./efe.ts";
 import { textarenaService } from "./textarena-trajectory.ts";
 
 export interface Artifact {
@@ -86,6 +95,7 @@ export interface HarborTask {
   deviations: string[];
   /** Explicit upstream task identity, used only for optional game evidence recording. */
   textarena?: boolean;
+  efeTool?: AgentTool;
 }
 
 /** Registration options of the built-in harbor adapter (`orbit bench add -c KEY=VALUE`). */
@@ -102,6 +112,8 @@ export interface HarborOptions {
    */
   category?: string;
   profiles?: string;
+  efeSet?: string;
+  efeMode?: string;
 }
 
 const HARBOR_CONFIG = new Set([
@@ -110,6 +122,8 @@ const HARBOR_CONFIG = new Set([
   "gpuTypes",
   "category",
   "profiles",
+  "efeSet",
+  "efeMode",
 ]);
 
 export function harborOptions(config: Record<string, string>): HarborOptions {
@@ -120,6 +134,13 @@ export function harborOptions(config: Record<string, string>): HarborOptions {
   if (config.allowlistNetwork && config.allowlistNetwork !== "public")
     throw new Error("allowlistNetwork must be public");
   if (config.gpuTypes && config.gpuTypes !== "any") throw new Error("gpuTypes must be any");
+  if (config.efeSet !== undefined && !["core", "all"].includes(config.efeSet))
+    throw new Error("efeSet must be core or all");
+  if (
+    config.efeMode !== undefined &&
+    (!config.efeSet || !["privileged", "standard", "realtime"].includes(config.efeMode))
+  )
+    throw new Error("efeMode requires efeSet and must be privileged, standard or realtime");
   return config;
 }
 
@@ -438,7 +459,22 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     // Harbor uploads tests/ into the Agent's container once it is done and runs test.sh there.
     if (!existsSync(join(dir, "tests", "test.sh"))) problems.push("tests/test.sh missing");
   } else problems.push(`verifier environment_mode "${mode}" is not supported`);
-  problems.push(...unsupportedSettings(toml));
+  const efeTool =
+    opts.efeSet && task.name === `embodied-first-exam/${id}` && meta.protocol === "eai-standard/3.0"
+      ? efeRobot(environment.mcp_servers)
+      : undefined;
+  if (
+    opts.efeSet &&
+    (task.name !== `embodied-first-exam/${id}` ||
+      !Number.isSafeInteger(meta.instance_seed) ||
+      !num(agent.timeout_sec))
+  )
+    problems.push("Missing EFE task identity, instance seed or cutoff");
+  problems.push(
+    ...unsupportedSettings(
+      efeTool ? { ...toml, environment: { ...environment, mcp_servers: [] } } : toml,
+    ),
+  );
   const envNetwork = networkMode(agent, environment, problems, "agent", opts, deviations);
   const verifierNetwork = networkMode(
     verifier,
@@ -488,6 +524,24 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     if (v) tags[k] = v;
   }
   Object.assign(tags, embodiedTags(id, task, meta));
+  if (opts.efeSet) {
+    const sim = compose?.services.find((service) => service.name === "sim")?.env;
+    tags.cutoff = String(agent.timeout_sec);
+    tags.network =
+      agent.network_mode === "public"
+        ? "open"
+        : opts.allowlistNetwork
+          ? "allowlist relaxed"
+          : "allowlist";
+    tags.instanceSeed = String(meta.instance_seed);
+    if (tags.oracle === "full" && !efeOracleCoversDraw(table(meta.seeds), meta.instance_seed))
+      tags.oracle = "partial";
+    if (meta.verifier_wall_clock && num(verifierEnv.cpus))
+      tags.verifierCpus = String(verifierEnv.cpus);
+    if (tags.mode !== "privileged") tags.resets = sim?.RCB_RESET_BUDGET ?? "0";
+    if (tags.mode === "realtime") tags.slowdown = sim?.RCB_SLOWDOWN ?? sim?.RO_SLOWDOWN ?? "";
+    if (efeTool) tags.mcp = efeTool.name;
+  }
   if (typeof meta.oracle_reward_threshold === "number" && meta.oracle_reward_threshold < 1)
     tags.oracle = "partial";
   return {
@@ -500,6 +554,7 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     compose,
     hooks,
     agentTimeoutSec: num(agent.timeout_sec),
+    ...(efeTool ? { efeTool } : {}),
     ...(str(agent.user) ? { agentUser: str(agent.user) as string } : {}),
     verifierTimeoutSec: num(verifier.timeout_sec),
     env: {
@@ -554,7 +609,7 @@ function harborTaskDirs(base: string): string[] {
 /** Task directories (containing task.toml) under `root/tasks` or `root`; ids are directory names. */
 export function findHarborTasks(root: string, opts: HarborOptions = {}): HarborTask[] {
   const base = taskBase(root);
-  const dirs = harborTaskDirs(base);
+  const dirs = harborTaskDirs(base).filter(efeFilter(base, opts));
   const counts = new Map<string, number>();
   for (const d of dirs) counts.set(basename(d), (counts.get(basename(d)) ?? 0) + 1);
   return dirs.map((d) => {
@@ -692,7 +747,10 @@ export function harborSolveSpec(
   if (method.agent === "empty") return { ...run, command: ["true"] };
   return {
     ...run,
-    agentTask: { instruction: readFileSync(join(t.dir, "instruction.md"), "utf8") },
+    agentTask: {
+      instruction: readFileSync(join(t.dir, "instruction.md"), "utf8"),
+      ...(t.efeTool ? { tools: [t.efeTool] } : {}),
+    },
   };
 }
 
@@ -866,7 +924,12 @@ function rawHarborReward(verifierDir: string): ScoreReply {
   return fromTxt() ?? bad("verifier wrote no reward");
 }
 
-function harborTask(root: string, id: string, opts: HarborOptions = {}): HarborTask {
+function harborTask(
+  root: string,
+  id: string,
+  opts: HarborOptions = {},
+  trial?: TrialRequest["trial"],
+): HarborTask {
   const base = taskBase(root);
   let dir: string | undefined;
   if (existsSync(join(base, "task.toml"))) {
@@ -882,7 +945,8 @@ function harborTask(root: string, id: string, opts: HarborOptions = {}): HarborT
     const matches = harborTaskDirs(base).filter((d) => basename(d) === basename(id));
     dir = matches.find((d) => (matches.length > 1 ? relative(base, d) : basename(d)) === id);
   }
-  if (!dir) throw new Error(`task not found: ${id}`);
+  if (!dir || !efeFilter(base, opts)(dir)) throw new Error(`task not found: ${id}`);
+  if (opts.efeSet && trial) dir = efeCopy(base, dir, trial);
   let t: HarborTask;
   try {
     t = parseHarborTask(dir, id, opts);
@@ -949,20 +1013,69 @@ export const harborAdapter: AdapterHandlers = {
   info: (req, tasks) => {
     const opts = harborOptions(req.benchmark.config);
     const embodied = tasks.some((t) => t.tags.domain === "embodied");
+    const groups = opts.efeSet ? Object.fromEntries(tasks.map((t) => [t.id, efeGroup(t)])) : {};
     return {
+      ...(opts.efeSet
+        ? {
+            metrics: [
+              ...(HARBOR_METRICS ?? []),
+              {
+                name: "first_success",
+                label: "First attempt success",
+                unit: "%",
+                range: [0, 100] as [number, number],
+              },
+            ],
+            ...(opts.efeSet === "core" && tasks.length
+              ? {
+                  official: {
+                    name: "EFE core success by configuration",
+                    version: "3.0",
+                    unit: "task" as const,
+                    errors: "exclude" as const,
+                    groups,
+                    groupMetric: "first_success",
+                    groupOnly: new Set(Object.values(groups)).size > 1,
+                    coverage: { tasks: tasks.map((t) => t.id), perTask: 1 },
+                  },
+                }
+              : {}),
+          }
+        : {}),
       capabilities: {
         ...(embodied
           ? {
-              identity: { id: "embodied-first-exam", name: "Embodied First Exam" },
+              identity: {
+                id: "embodied-first-exam",
+                name: "Embodied First Exam",
+                ...(opts.efeSet
+                  ? {
+                      version: EFE_VERSION,
+                      variant: `${opts.efeSet}-${opts.efeMode ?? "all-modes"}`,
+                    }
+                  : {}),
+              },
               taxonomy: { domains: ["robotics"] },
             }
           : {}),
         methods: ["oracle", "empty", "cli"],
+        ...(opts.efeSet && tasks.some((t) => t.tags.mcp) ? { requires: ["mcp" as const] } : {}),
         conditions: {
           Format: "Harbor task directories; each task's own environment and verifier",
+          ...(opts.efeSet
+            ? {
+                Selection:
+                  opts.efeSet +
+                  ", " +
+                  (opts.efeMode ?? "all modes") +
+                  ", uniform upstream seed draw per task and trial seed",
+                Limits:
+                  "Orbit CLI harness without EFE usage gateway. Network and host exceptions are explicit deviations.",
+              }
+            : {}),
           ...(opts.category ? { Category: `${opts.category} (declared at registration)` } : {}),
         },
-        scoreKind: "scalar",
+        scoreKind: opts.efeSet ? "binary" : "scalar",
         rescore: "evidence",
         // Every Harbor task ships solution/solve.sh; tasks tagged with a partial oracle are skipped.
         calibration: { oracle: "max" },
@@ -970,21 +1083,34 @@ export const harborAdapter: AdapterHandlers = {
     };
   },
   solve: ({ benchmark, trial }) => {
-    const t = harborTask(benchmark.path, trial.task, harborOptions(benchmark.config));
+    const t = harborTask(benchmark.path, trial.task, harborOptions(benchmark.config), trial);
+    if (
+      benchmark.config.efeSet &&
+      trial.timeoutMin !== undefined &&
+      trial.timeoutMin * 60 !== t.agentTimeoutSec
+    )
+      throw new Error("EFE requires the task's own agent cutoff");
     return {
       spec: harborSolveSpec(t, trial.method, trial.staging, trial.timeoutMin),
       issues: t.deviations.map((d) => `deviation: ${d}`),
     };
   },
   verify: ({ benchmark, trial, solve }) => {
-    const t = harborTask(benchmark.path, trial.task, harborOptions(benchmark.config));
+    const t = harborTask(benchmark.path, trial.task, harborOptions(benchmark.config), trial);
     const { spec, missing } = harborVerifySpec(t, solve.output, trial.staging);
+    if (benchmark.config.efeSet)
+      spec.env = {
+        ...spec.env,
+        ORBIT_EFE_INSTANCE_SEED: t.tags.instanceSeed ?? "",
+        ORBIT_EFE_RESETS: t.tags.resets ?? "",
+      };
     return { spec, issues: missing.map((m) => `artifact not produced: ${m}`) };
   },
   score: async ({ benchmark, trial, solve, verify }) => {
     // Shared mode: the solve run's after phase collected /logs/verifier into output/after/.
     const sub = verify.run.spec.after ? "after" : "collected";
-    const r = harborReward(join(verify.output, sub, "logs", "verifier"));
+    const dir = join(verify.output, sub, "logs", "verifier");
+    const r = harborReward(dir);
     const reply: ScoreResult = {
       ...r,
       maxScore: r.maxScore ?? 1,
@@ -993,6 +1119,26 @@ export const harborAdapter: AdapterHandlers = {
       ...(r.score === null ? {} : { metrics: { resolved: r.score >= 1 ? 100 : 0 } }),
       review: harborReview(verify.output, sub),
     };
+    if (benchmark.config.efeSet && !r.invalid) {
+      const env = verify.run.spec.env;
+      try {
+        const verdict = efeReward(dir, trial.task.split("-").at(-1) ?? "", env.ORBIT_EFE_RESETS);
+        if (r.score !== verdict.score)
+          throw new Error("EFE reward disagrees with the success verdict");
+        if (verdict.first !== undefined)
+          reply.metrics = { ...reply.metrics, first_success: verdict.first * 100 };
+        if (reply.review) reply.review.details.instanceSeed = env.ORBIT_EFE_INSTANCE_SEED ?? null;
+      } catch (error) {
+        return {
+          score: null,
+          maxScore: 1,
+          invalid: true,
+          failure: "scorer_error",
+          issues: [(error as Error).message],
+          review: reply.review,
+        };
+      }
+    }
     // EFE MetaWorld+ tasks keep a simulator journal; index it with the Agent session for review.
     // Loaded on demand so other adapter calls stay light.
     if (trial.task.startsWith("metaworldplus-")) {

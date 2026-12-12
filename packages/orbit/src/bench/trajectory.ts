@@ -14,14 +14,17 @@ const record = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
-/** MetaWorld+ standard/2.1 journal and render clock; no filesystem access or grading. */
+/** MetaWorld+ standard/2.1 and 3.0 journal and render clock; no filesystem access or grading. */
 export function importEfeTrajectory(input: EfeTrajectoryInput): EpisodeTrajectory {
   const events = input.journal
     .split("\n")
     .filter(Boolean)
     .map((line) => record(JSON.parse(line)));
   const final = record(input.final);
-  if (final.protocol !== "eai-standard/2.1" || !String(final.tool).includes("mw_tool"))
+  if (
+    (final.protocol !== "eai-standard/2.1" && final.protocol !== "eai-standard/3.0") ||
+    !String(final.tool).includes("mw_tool")
+  )
     throw new Error("unsupported EFE trajectory protocol or simulator");
   const count = final.control_steps;
   if (!Number.isSafeInteger(count) || !finite(count) || count < 0)
