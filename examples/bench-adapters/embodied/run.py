@@ -346,6 +346,8 @@ def execute_episode(request, destination, cancelled=None, *, prepare=None):
         expected_render_size = 128
     if kind == "registered-gym" and reference["environment"].get("widowxAreaResize"):
         expected_render_size = WIDOWX_AREA_SIZE
+    if kind == "registered-gym" and reference["environment"].get("simplerPaper"):
+        expected_render_size = 640
     policy = LazyPolicy(request["policy"])
     parameters = request["reference"]["parameters"]
     if (benchmark.horizon != expected_horizon or benchmark.settle_steps != parameters["settleSteps"]

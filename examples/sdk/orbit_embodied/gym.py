@@ -134,10 +134,16 @@ class GymBenchmark:
 class SimplerPolicyTerminationBenchmark(GymBenchmark):
     action_size = 8
     truncated = False
+    grasped = None
 
     def state(self, observation):
-        return {**super().state(observation), "finalSubtask": bool(self.env.env.unwrapped.is_final_subtask()),
-                "truncated": self.truncated}
+        state = {**super().state(observation), "finalSubtask": bool(self.env.env.unwrapped.is_final_subtask()),
+                 "truncated": self.truncated}
+        if "octo_init_rng" in observation:
+            state["octoInitRng"] = int(observation["octo_init_rng"][0])
+        if self.grasped is not None:
+            state["sourceGrasped"] = self.grasped
+        return state
 
     def step(self, action):
         native = self.env.env
@@ -146,11 +152,15 @@ class SimplerPolicyTerminationBenchmark(GymBenchmark):
             native.unwrapped.advance_to_next_subtask()
             terminate = False
         # The native controller needs a writable buffer. Policy wire arrays can be read-only.
-        raw, reward, done, truncated, _ = native.step(action[:7].copy())
+        raw, reward, done, truncated, info = native.step(action[:7].copy())
         self.success, self.truncated = bool(done), bool(truncated)
+        env = self.reference.get("environment", {})
+        if env.get("simplerPaper") and env["simplerRobot"] == "widowx":
+            self.grasped = bool(info["episode_stats"]["is_src_obj_grasped"])
         observation = self.observation(self.env._process_observation(raw))
         return StepResult(observation, float(reward), terminate or self.truncated, self.success,
-                          native_action=self.native_action)
+                          native_action=self.native_action, native_done=self.success, truncated=self.truncated)
 
     def result(self):
-        return {"success": self.success, "source": "native SimplerEnv done", "task": self.task}
+        return {"success": self.success, "source": "native SimplerEnv done", "task": self.task,
+                **({"sourceGrasped": self.grasped} if self.grasped is not None else {})}

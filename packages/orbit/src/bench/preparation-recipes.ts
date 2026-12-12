@@ -698,7 +698,23 @@ definitions["simpler-env"] = renamedSource(
     "3b49067943eb1ab2eb2203b93d461c4390c78da3",
     "simpler-env",
     "configure_simpler.py",
-    ["--profile", "google-prepackaged"],
+    ["--profile", "{profile}", "--recipe", "{recipe}"],
+    [
+      field(
+        "profile",
+        "Scene suite",
+        "text",
+        "Choose a Google or WidowX suite matching the policy and simulator.",
+        "google-visual-matching",
+      ),
+      field(
+        "recipe",
+        "Evaluation recipe",
+        "text",
+        "Use octo or rt1 for paper sweeps. Use groot for prepackaged suites or the original GR00T sweeps.",
+        "octo",
+      ),
+    ],
   ),
   "--reference-source",
 );

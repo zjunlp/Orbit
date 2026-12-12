@@ -5,23 +5,66 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from orbit_embodied.binding import check_distinct_resets, reset_seed, seed_asset
-from orbit_embodied.evidence import verify_simpler_termination
+from orbit_embodied.evidence import verify_simpler_grid, verify_simpler_termination
 from orbit_embodied.gym import SimplerPolicyTerminationBenchmark
 from orbit_embodied.simpler import grid_size, initial_state_count, rt_options, scene_at
 
 
 ADAPTER = Path(__file__).resolve().parents[2] / "bench-adapters/embodied"
 sys.path.insert(0, str(ADAPTER / "benchmarks/simpler-env"))
-from configure_simpler import expand_sweeps
+from configure_simpler import SIMPLER, expand_sweeps, reference_for
 
 SWEEPS = json.loads((ADAPTER / "profiles/simpler-sweeps.json").read_text())
 
 
 class SimplerTests(unittest.TestCase):
+    def test_paper_settings_and_report_groups_are_model_specific(self):
+        for recipe, sim_hz, width in (("octo", 501, 288), ("rt1", 513, 96)):
+            for profile, count in (("google-visual-matching", 864), ("google-variant-aggregation", 1722),
+                                   ("widowx-visual-matching", width)):
+                with self.subTest(recipe=recipe, profile=profile), patch("configure_simpler.file_digest", return_value="fixture"):
+                    ref = reference_for(profile, Path("."), recipe)
+                    evaluator = "simpler_env/evaluation/maniskill2_evaluator.py"
+                    self.assertEqual(ref["reference"]["files"][SIMPLER + evaluator], SWEEPS["files"][evaluator])
+                    env = ref["environment"]
+                    scenes = env["simplerScenes"]
+                    google = env["simplerRobot"] == "google"
+                    fields = ref["benchmarkProfile"]["observations"]
+                    self.assertEqual(fields["image"]["shape"], [512 if google else 480, 640, 3])
+                    self.assertEqual(ref["policyProfile"]["action"]["shape"], [8])
+                    self.assertTrue(env["policyTermination"])
+                    self.assertEqual(ref["parameters"]["successRule"], "last")
+                    self.assertTrue(ref["scoreGroupOnly"])
+                    self.assertEqual(ref.get("scoreGroupMetric"), None if google else "partial_success")
+                    self.assertEqual(sum(ref["scoreCoverage"]["counts"].values()), count)
+                    self.assertEqual(len(set(ref["scoreGroups"].values())), 5 if google else 4)
+                    for task, rows in scenes.items():
+                        self.assertEqual(len(set(map(grid_size, rows))), 1)
+                        self.assertFalse(any("AltGoogleCamera" in row["env"] for row in rows))
+                        if "coke_can" in task and "visual" in profile:
+                            self.assertEqual({row["simHz"] for row in rows}, {sim_hz})
+                        if not google and recipe == "octo":
+                            self.assertEqual([row["octoInitRng"] for row in rows], [0, 2, 4])
+
+    def test_widowx_partial_success_is_separate_from_final_done(self):
+        task = "simpler_env_widowx/widowx_carrot_on_plate"
+        scenes = expand_sweeps(SWEEPS["profiles"]["widowx-visual-matching"], "widowx", "octo")
+        env = {"simplerScenes": scenes, "simplerRobot": "widowx"}
+        sample = {"taskId": task, "initialStateId": "24"}
+        state = {"sourceGrasped": True, "octoInitRng": 2, "truncated": False}
+        controls = [{"nativeDone": done, "nativeSuccess": done, "state": state} for done in (True, False)]
+        result = {"task": task, "success": False, "sourceGrasped": True}
+        verify_simpler_grid(env, sample, controls, state, result)
+        with self.assertRaisesRegex(ValueError, "partial success"):
+            verify_simpler_grid(env, sample, controls, state, {**result, "sourceGrasped": False})
+        with self.assertRaisesRegex(ValueError, "policy seed"):
+            verify_simpler_grid(env, sample, controls, {**state, "octoInitRng": 4}, result)
+
     def test_native_controller_gets_a_writable_copy_of_wire_actions(self):
         benchmark = SimplerPolicyTerminationBenchmark.__new__(SimplerPolicyTerminationBenchmark)
         benchmark.reference = {"benchmarkProfile": {"observations": {}}}

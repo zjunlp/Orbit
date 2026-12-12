@@ -8,6 +8,7 @@ export const simplerEnv: Omit<SupportedBenchmark, "registrationNames"> = {
     "Evaluate robot manipulation with Google Robot and WidowX in fixed simulation recipes and scene grids.",
   taxonomyGroups: [
     group("Native robot tasks with proprioception", native),
+    group("RT-1 and Octo paper sweeps", { ...native, modalities: ["text", "image"] }),
     group("WidowX RGB224 visual-matching recipe", {
       ...native,
       modalities: ["text", "image"],
@@ -15,12 +16,12 @@ export const simplerEnv: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "GR00T recipes, prepackaged tasks, visual matching and variant aggregation; policy termination is available on fixed grids.",
+      "Octo and RT-1 scene grids with native RGB, policy termination and separate task scores. GR00T grids and prepackaged tasks remain available.",
       "examples/bench-adapters/embodied/benchmarks/simpler-env/README.md",
     ),
   ],
   verification: checked(
-    "Native reset/render/control checks and selected GR00T episodes passed. Not every grid has real-model validation.",
+    "Native checks and selected GR00T episodes passed. Octo and RT-1 grids have plan checks only.",
     nativeDocs,
   ),
   suites: ["Google Robot", "WidowX", "Prepackaged", "Visual matching", "Variant aggregation"],

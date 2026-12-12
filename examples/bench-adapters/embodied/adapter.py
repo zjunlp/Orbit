@@ -254,6 +254,8 @@ def tasks(req):
                    {"name": "success_at_end", "label": "Success at horizon", "unit": "ratio", "range": [0, 1]}]
     elif kind == "metaworld" and environment.get("protocol") == "mt50":
         metrics = [{"name": "episode_return", "label": "Episode return"}]
+    elif environment.get("simplerPaper") and environment["simplerRobot"] == "widowx":
+        metrics = [{"name": "partial_success", "label": "Source object grasped", "unit": "ratio", "range": [0, 1]}]
     elif kind == "eb-navigation":
         from orbit_embodied.eb_navigation import SPLITS
         metrics = [{"name": "distance_to_target", "label": "Final distance to target", "unit": "m",
@@ -624,6 +626,8 @@ def score(req):
             metrics = {"success_once": success, "success_at_end": int(result["native"]["successAtEnd"])}
         elif kind == "metaworld" and environment.get("protocol") == "mt50":
             metrics = {"episode_return": result["native"]["episodeReturn"]}
+        elif environment.get("simplerPaper") and environment["simplerRobot"] == "widowx":
+            metrics = {"partial_success": int(result["native"]["sourceGrasped"])}
         elif kind == "eb-navigation":
             task = req["trial"]["sample"]["taskId"]
             split = environment["taskTags"][task]["split"]

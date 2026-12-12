@@ -6,20 +6,22 @@ reuse the corresponding GR00T observation and action conventions. The original
 `simpler-google-native` and `simpler-widowx-native` registrations remain available through the
 [GR00T guide](../../policies/groot/README.md).
 
-| Profile | Task IDs | Frozen sweep points |
-| --- | ---: | ---: |
-| `google-prepackaged` | 21 | Seeded native prepackaged resets |
-| `widowx-prepackaged` | 7 | Seeded native prepackaged resets |
-| `google-visual-matching` | 11 | 1,164 |
-| `google-variant-aggregation` | 11 | 1,992 |
-| `widowx-visual-matching` | 4 | 96 |
+| Profile | Task IDs | Octo | RT-1 / RT-1-X | GR00T |
+| --- | ---: | ---: | ---: | ---: |
+| `google-prepackaged` | 21 | — | — | Seeded resets |
+| `widowx-prepackaged` | 7 | — | — | Seeded resets |
+| `google-visual-matching` | 11 | 864 | 864 | 1,164 |
+| `google-variant-aggregation` | 11 | 1,722 | 1,722 | 1,992 |
+| `widowx-visual-matching` | 4 | 288 | 96 | 96 |
 
 The prepackaged profiles enumerate the pinned fork's native catalog, including its extra WidowX
 tasks. The fixed profiles expand the published RT-1 and Octo scripts in that fork. They retain
 the native task variants, scene and robot assets, camera, lighting, visual overlays and reset
-coordinates. The two source scripts for Google Visual Matching coke-can picking use different
-simulation frequencies, so the profile preserves both. The published WidowX scripts define
-Visual Matching only.
+coordinates. Fixed sweeps default to `--recipe octo`. Choose `--recipe rt1` for the RT-1
+Google and RT-1-X WidowX scripts. The paper profiles use Google coke-can Visual Matching
+at 501 Hz for Octo or 513 Hz for RT-1. Variant Aggregation excludes both extra camera
+experiments as in the [scoring script](https://github.com/squarefk/SimplerEnv/blob/8a2d286c926c1371927caa7651a412b4cc331756/tools/calc_metrics_evaluation_videos.py).
+The `groot` recipe preserves the combined grids and is required for prepackaged tasks.
 [Benchmark](https://github.com/simpler-env/SimplerEnv) ·
 [Pinned evaluation scripts](https://github.com/squarefk/SimplerEnv/tree/8a2d286c926c1371927caa7651a412b4cc331756/scripts)
 
@@ -37,10 +39,26 @@ benchmark. It generates a separate `simpler-<profile>-no-rt-denoiser-native` reg
 the same RT shader and scene grid and with denoising disabled for RT scenes. Raster settings
 are unaffected. The two profiles have different evaluation conditions and sample IDs.
 
+For the complete Octo Google Visual Matching grid, use a compatible `policy-ws` service
+and prepare the following plan.
+
+```bash
+adapter=examples/bench-adapters/embodied
+python3 -B "$adapter/benchmarks/simpler-env/configure_simpler.py" \
+  --reference-source "$GROOT_SOURCE" --benchmark-image "$SIMPLER_IMAGE" \
+  --profile google-visual-matching --recipe octo --output-dir "$SIMPLER_CONFIG"
+orbit bench add-file "$SIMPLER_CONFIG/benchmark.json"
+python3 -B "$adapter/plan.py" --reference-source "$GROOT_SOURCE" \
+  --reference-file "$SIMPLER_CONFIG/reference.json" --all-tasks --standard \
+  > "$SIMPLER_CONFIG/samples.json"
+```
+
+For an existing GR00T policy, select the corresponding seven-channel recipe.
+
 ```bash
 python3 -B examples/bench-adapters/embodied/benchmarks/simpler-env/configure_simpler.py \
   --reference-source "$GROOT_SOURCE" --benchmark-image "$SIMPLER_IMAGE" \
-  --profile google-variant-aggregation --output-dir "$SIMPLER_CONFIG"
+  --profile google-variant-aggregation --recipe groot --output-dir "$SIMPLER_CONFIG"
 orbit bench add-file "$SIMPLER_CONFIG/benchmark.json"
 orbit bench tasks simpler-google-variant-aggregation-native --json
 
@@ -52,7 +70,7 @@ orbit bench calibrate simpler-google-variant-aggregation-native --policy groot-n
   --sample-plan "$SIMPLER_CONFIG/samples.json" --budget 20 --json
 ```
 
-For a fixed sweep, the task catalog exposes `initialStateCount`. Use `--all-initial-states`
+For a fixed sweep, the task catalog exposes `initialStateCount`. Use `--standard`
 with selected tasks to expand every scene and pose, or repeat `--initial-state` for a subset.
 The state index selects a grid point and `--environment-seed` seeds the native simulator.
 Prepackaged profiles use the existing sum of the environment seed and state index. The fork's
@@ -61,18 +79,24 @@ Orbit seeds those draws with the same effective scene seed. The other WidowX tas
 
 ## Evaluation conditions
 
-The fixed sweeps use the published native horizons and the source scene presets. Orbit applies the
-registered policy's action convention and reads native success. Its 7-D GR00T binding uses native
-timed progression in the drawer-placement task at control step 100. The RT-1 and Octo paper
-runners also accept a policy terminate prediction, which can advance a subtask earlier.
-Orbit's native success reports describe the registered policy and frozen sample plan.
-
-Pass `--policy-termination` for a fixed scene grid to register the RT-1/Octo stopping protocol.
-It uses a separate `-stop-native` benchmark name and expects a compatible policy
-to return the seven native controller values followed by a termination value. A positive value
+The paper registrations end in `-octo-native` or `-rt1-native`. They send the original RGB
+`image` (Google 512 × 640, WidowX 480 × 640) and `instruction` at every control. The policy
+handles its own image preprocessing and gripper conversion. It returns seven native controller
+values followed by a termination value. A positive value
 advances a non-final subtask before the control step or stops the episode after that step when
-already on the final subtask. The last native `done` flag determines success. The policy must
-perform any gripper conversion before returning its action.
+already on the final subtask. The last native `done` determines success.
 
-The existing GR00T checkpoints use the seven-channel wrapper registrations. For ray-traced
-settings the policy-termination profile can also be registered with `--disable-rt-denoiser`.
+For WidowX, RT-1-X uses 24 episodes per task. Octo repeats those scenes with initialization
+keys 0, 2 and 4. Its service must use the supplied one-element `octo_init_rng` field as
+the Octo model initializer. Keep each 24-episode sequence together in order with
+`--batch-size 24` to preserve the sampler stream. The adapter verifies the requested keys.
+The model service owns initialization and inference. No Octo or RT-1 checkpoint is bundled.
+
+The report gives separate success rates for the Google task groups and individual WidowX
+tasks. Conditions within each task have equal numbers of trials. Missing trials leave the
+report partial. Each WidowX task also reports how often the policy grasped the source object as `partial_success`.
+These reports cover simulation. Real-robot correlation and ranking require separate measurements.
+
+GR00T uses the seven-channel wrapper, timed drawer progression and success at any step.
+For the older combined grid with wrapper observations and an eighth stop channel, pass
+`--recipe groot --policy-termination`. This produces a `-stop-native` registration.

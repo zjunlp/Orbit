@@ -111,6 +111,8 @@ def make_wrapper(environment, task, index):
             camera_cfgs={"add_segmentation": True}, rgb_overlay_path=overlay, **build,
             **rt_options(environment, ray_tracing),
         )
+        if "simplerPaper" in environment:
+            return PaperObservation(native, scene), reset, ray_tracing
     # The pinned constructors always build a prepackaged environment. Their observation
     # and control methods only need these fields when a native env is supplied.
     wrapper = wrapper_type.__new__(wrapper_type)
@@ -121,6 +123,22 @@ def make_wrapper(environment, task, index):
         from numpy import array
         wrapper.default_rot = array([[0, 0, 1.0], [0, 1.0, 0], [-1.0, 0, 0]])
     return wrapper, reset, ray_tracing
+
+
+class PaperObservation:
+    """The published evaluator gives the policy the original camera pixels and instruction."""
+
+    def __init__(self, env, scene):
+        self.unwrapped, self.env, self.scene = self, env, scene
+
+    def _process_observation(self, raw):
+        from simpler_env.utils.env.observation_utils import get_image_from_maniskill2_obs_dict
+
+        observation = {"image": get_image_from_maniskill2_obs_dict(self.env, raw),
+                       "instruction": self.env.unwrapped.get_language_instruction()}
+        if "octoInitRng" in self.scene:
+            observation["octo_init_rng"] = [self.scene["octoInitRng"]]
+        return observation
 
 
 def check_rt_camera(wrapper, camera):

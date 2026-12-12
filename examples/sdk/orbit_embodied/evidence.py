@@ -124,6 +124,29 @@ def verify_simpler_termination(controls, initial, horizon):
         raise ValueError("SimplerEnv episode ended before the horizon without termination")
 
 
+def verify_simpler_grid(environment, sample, controls, initial, native):
+    from .simpler import scene_at
+
+    task = sample["taskId"]
+    scene, _ = scene_at(environment, task, int(sample["initialStateId"]))
+    if (native["task"] != task or native["success"] is not controls[-1]["nativeSuccess"]
+            or initial.get("octoInitRng") != scene.get("octoInitRng")):
+        raise ValueError("SimplerEnv result or policy seed differs from the selected grid")
+    grasped = False
+    for step, row in enumerate(controls, 1):
+        state = row["state"]
+        if (state["truncated"] is not (step == scene["horizon"])
+                or state.get("octoInitRng") != scene.get("octoInitRng")
+                or type(row["nativeDone"]) is not bool or row["nativeSuccess"] is not row["nativeDone"]):
+            raise ValueError("SimplerEnv native done flag, horizon or policy seed differs from the grid")
+        if environment["simplerRobot"] == "widowx":
+            if type(state["sourceGrasped"]) is not bool or (grasped and not state["sourceGrasped"]):
+                raise ValueError("WidowX partial success must preserve native grasp history")
+            grasped = state["sourceGrasped"]
+    if environment["simplerRobot"] == "widowx" and native["sourceGrasped"] is not grasped:
+        raise ValueError("WidowX partial success differs from native grasp history")
+
+
 def verify_manipulation_stopping(kind, controls, horizon):
     import numpy as np
 
@@ -430,6 +453,8 @@ def verify_episode(directory, sample_ref, episode_id, expected=None, *, referenc
         verify_lingbot_controls(controls, contract["horizon"], initial["state"])
     if result["valid"] and reference.get("environment", {}).get("policyTermination"):
         verify_simpler_termination(controls, initial["state"], contract["horizon"])
+        if reference["environment"].get("simplerPaper"):
+            verify_simpler_grid(reference["environment"], contract["sample"], controls, initial["state"], result["native"])
     if (result["valid"] and contract.get("version") == 3
             and reference.get("environment", {}).get("protocol") == "diffusion-policy"):
         verify_diffusion_stopping(controls, contract["horizon"], contract["replanSteps"])
