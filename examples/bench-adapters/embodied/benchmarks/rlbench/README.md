@@ -15,6 +15,8 @@ MT100 uses the pinned official task split. The 18-task score is a separate evalu
 condition. RVT reset restores the recorded random state and variation. Orbit hashes the two
 native reset files for each episode and renders policy observations live. A rejected RVT pose
 plan ends the episode with score zero, and the saved native result includes the exception class.
+Version 2 registrations record native termination separately and verify that rewards,
+success, planning errors and the final control step agree.
 [RLBench](https://github.com/stepjam/RLBench) · [RVT reference](https://github.com/NVlabs/RVT#evaluate-on-rlbench)
 
 ## Build and register MT100
@@ -69,10 +71,26 @@ orbit bench add-file "$RVT_CONFIG/benchmark.json"
 
 python3 -B examples/bench-adapters/embodied/plan.py --reference-source "$RVT_SOURCE" \
   --reference-file "$RVT_CONFIG/reference.json" \
-  --all-tasks --all-initial-states > "$RVT_CONFIG/samples.json"
+  --all-tasks --standard > "$RVT_CONFIG/samples.json"
 ```
 
-Use explicit `--initial-state` indices to plan MT100. For either registration, a separate
+The [RVT evaluation](https://arxiv.org/pdf/2306.14896#page=6) uses five passes over the
+same 450 demos. The standard plan freezes 2,250 samples with repetition IDs 0–4. Use
+`--all-initial-states` for one pass. The planner and simulation may vary between runs.
+For MT100 use explicit `--initial-state` indices or `--episodes-per-task N` and record
+the environment seed. MT100 has no upstream test budget. For either registration, a separate
 `policy-ws` service can implement the exact observation and action profile in `reference.json`.
 Run its frozen samples with `orbit bench run` and the registered Policy.
 [Policy registration template](../../../../../docs/guides/embodied-onboarding.md)
+
+## RVT paper statistics
+
+Export the completed run and compute the mean and population standard deviation of
+the five round success rates, both per task and averaged equally across all 18 tasks.
+The reducer returns fractions and requires all samples to be valid.
+
+```bash
+orbit bench report "$RVT_JOB" --json > "$RVT_CONFIG/report.json"
+python3 -B examples/bench-adapters/embodied/benchmarks/report_manipulation.py \
+  --method candidate rlbench "$RVT_CONFIG/report.json"
+```

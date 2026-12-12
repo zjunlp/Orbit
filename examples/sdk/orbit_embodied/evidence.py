@@ -384,6 +384,9 @@ def verify_episode(directory, sample_ref, episode_id, expected=None, *, referenc
     if result["valid"] and kind == "bigym2":
         from .bigym2 import verify_bigym2
         verify_bigym2(reference, contract["sample"], controls, result)
+    if result["valid"] and kind == "rlbench" and reference["id"].endswith("/2"):
+        from .rlbench import verify_rlbench
+        verify_rlbench(reference, contract["sample"], controls, result["native"])
     if result["valid"] and kind == "cliport":
         from .cliport import verify_cliport
         verify_cliport(reference, contract["sample"], controls, result)

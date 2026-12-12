@@ -9,7 +9,7 @@ export const rlbench: Omit<SupportedBenchmark, "registrationNames"> = {
   taxonomyGroups: [group("Native manipulation tasks", native)],
   integrations: [
     nativeRoute(
-      "MT100 with seeded variations and a separate RVT 18-task test suite with frozen initial states.",
+      "MT100 with seeded variations. RVT-18 uses five rounds of 25 fixed test demos per task and a 25-command horizon.",
       "examples/bench-adapters/embodied/benchmarks/rlbench/README.md",
     ),
   ],

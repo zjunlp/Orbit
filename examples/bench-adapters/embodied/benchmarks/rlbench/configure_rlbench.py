@@ -128,14 +128,18 @@ def main():
                            demoFiles=demo_fingerprints(args.test_data, tasks))
         environment["assets"]["digest"] = digest(environment["demoFiles"])
     reference = {
-        "id": name + "/1", "environment": environment,
+        "id": name + "/2", "environment": environment,
         "parameters": {"replanSteps": 1, "settleSteps": 0, "renderSize": 128, "controlHz": 20},
         "reference": {"evaluation": RVT if rvt else source, "rlbench": source, "pyrep": pyrep,
                       "coppeliasim": COPPELIASIM_SHA256, "files": files},
         "benchmarkProfile": profile,
         "observationMap": {key: key for key in fields},
         "scoreName": ("RLBench RVT-18" if rvt else "RLBench MT100 seeded") + " success", "scoreUnit": "task",
+        "scoreGroups": {task: task for task in tasks}, "scoreErrors": "exclude",
     }
+    if rvt:
+        reference["scoreCoverage"] = {"tasks": tasks, "perTask": 25, "firstStates": True,
+                                      "environmentSeed": 0, "repetitions": 5, "requireComplete": True}
     benchmark = {"name": name, "path": str(root), "adapter": str(HERE / "adapter.py"), "config": {
         "image": image, "python": "/usr/local/bin/rlbench-python", "renderer": "xvfb-glx",
         "reference": json.dumps(reference, separators=(",", ":")), "profileDigest": digest(reference),

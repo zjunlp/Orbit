@@ -120,7 +120,7 @@ class RLBenchBenchmark(GymBenchmark):
         self.success = bool(reward >= 1)
         truncated = not (done or self.success) and self.steps == self.horizon
         return StepResult(observation, float(self.success), bool(done or self.success or truncated),
-                          self.success, truncated=truncated)
+                          self.success, native_done=bool(done), truncated=truncated)
 
     def result(self):
         return {"success": self.success, "source": "RLBench sparse task success", "task": self.task,
@@ -130,3 +130,24 @@ class RLBenchBenchmark(GymBenchmark):
         if self.env is not None:
             self.env.shutdown()
             self.env = None
+
+
+def verify_rlbench(reference, sample, controls, native):
+    environment = reference["environment"]
+    horizon = environment["horizon"]
+    if not 1 <= len(controls) <= horizon:
+        raise ValueError("RLBench control count is outside the task horizon")
+    for step, row in enumerate(controls, start=1):
+        done, success = row.get("nativeDone"), row["nativeSuccess"]
+        truncated = step == horizon and not (done or success)
+        stop = done or success or truncated
+        if (type(done) is not bool or type(success) is not bool or row["reward"] != int(success)
+                or row["terminated"] is not stop or stop != (step == len(controls))
+                or (stop and row["state"].get("truncated") is not truncated)):
+            raise ValueError("RLBench controls contradict the native sparse reward or termination")
+    if "planningError" in native:
+        if (environment["protocol"] != "rvt-test" or success or not done
+                or native["planningError"] not in ("ConfigurationPathError", "IKError", "InvalidActionError")):
+            raise ValueError("invalid RVT planning failure")
+    if native["task"] != sample["taskId"] or native["success"] is not success:
+        raise ValueError("RLBench task or verdict differs from the recorded controls")
