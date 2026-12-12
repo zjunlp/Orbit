@@ -36,6 +36,14 @@ def reports_arena_safety_cost(environment):
     return environment.get("kind") == "vla-arena" and environment.get("suite", "").startswith("safety_")
 
 
+def report_scope(reference):
+    """Freeze task groups and quotas with the benchmark, independent of the selected plan."""
+    scope = {key: reference[config] for config, key in (
+        ("scoreGroups", "groups"), ("scoreGroupMetric", "groupMetric"),
+        ("scoreGroupOnly", "groupOnly"), ("scoreCoverage", "coverage")) if config in reference}
+    return scope
+
+
 def check_source(root, source, files):
     commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
     if commit != source["commit"]:
@@ -133,6 +141,7 @@ def set_initial_state_count(task, count):
 def tasks(req):
     root, config, reference = settings(req)
     suite = config.get("suite", "libero_spatial")
+    scope = report_scope(reference)
     environment = reference.get("environment", {})
     kind = environment.get("kind")
     calvin = kind == "calvin"
@@ -272,6 +281,7 @@ def tasks(req):
                                                if "gpuModels" in resources else {}),
                                             "Randomness": "fresh policy service per solve Run; fixed batches advance its declared stream in frozen order"}},
             "official": {"name": reference.get("scoreName", "OpenPI LIBERO success"), "version": source["commit"],
+                         **scope,
                          "errors": reference.get("scoreErrors", "fail"), "unit": reference.get("scoreUnit", "sample"),
                          **({"metric": CALVIN_COMPLETED_SUBTASKS} if calvin else
                             {"metric": MEM_SUBGOAL_RATE} if kind == "libero-mem" else {})}}

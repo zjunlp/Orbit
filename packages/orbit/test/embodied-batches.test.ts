@@ -310,6 +310,12 @@ it.each(["final", "progress", "other attempt"] as const)(
       final ? "unknown" : "invalid",
     ]);
     expect(report?.entries[1]?.failure).toBe("env_step");
+    expect(report?.entries[1]?.scene).toEqual({
+      initialStateId: "1",
+      environmentSeed: 0,
+      repetition: 0,
+      benchmarkProfile: "synthetic",
+    });
     expect(report?.entries[2]?.verifyRunId).toBeNull();
     expect(report?.official).toMatchObject({
       samples: final ? 2 : 3,

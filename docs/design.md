@@ -378,8 +378,8 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   跨 job 对比给出全部均值、配对均值和相对基线的配对差（CI 不含 0 才判为更好/更差）。参照 Anthropic《A statistical approach to model evaluations》。
 - **具身配对**按所选配置列计算。配置历史和跨 job 对比都要求每个配对任务的有效样本身份与实际预算一致。
   共享批次还要求批量大小、完整样本顺序与分组一致。
-- **官方口径**：adapter 声明的 `OfficialRule`（`errors: exclude|fail`、`unit: sample|task`、`failValue`、`metric`）在提交时冻结，
-  在 job × method 层计算并与 Orbit 口径并列显示、分别命名；有样本未计入即标 `partial`。不以重算值冒充官方分数。
+- **官方口径**按 job × method 独立计算。提交时冻结适配器的 `OfficialRule`，包括错误处理、计分单位、指标和可选的分组、配额及完整性要求。
+  报告分别记录所选计划和官方范围，缺少规定样本时标 `partial`。有备用场景的协议按原始顺序取足配额，要求完整覆盖的协议在缺样时不发布总分。
 - **报告修订**：`bench_reports` 按 `(job, revision)` 追加不可变报告（`orbit-report/1`；原生样本计划为 `orbit-report/2`），记录计划、
   采用的尝试与聚合规则；结果变化（结束、取消、重评、归并）时写新修订，旧报告保留。`orbit bench report`。
 - attempt 与 retry 分开：attempt 进入 pass@k；retry 只修复基础设施失败，且条件完全相同。
@@ -514,6 +514,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **语义绑定**：`capabilities.embodied` 声明观测与动作语义（单位、frame、相机、动作分量顺序、重规划步数），提交时与 Policy 核对，生成不可变 `ResolvedBinding`。
 - **样本身份**：`spec.samplePlan` 是带摘要的有序计划，sampleId 由任务、profile、初态、环境 seed、模型 seed 与重复编号生成。
   `--batch-size` 让多个 trial 顺序共享一个 solve Run（模型服务启动一次），每个 trial 仍独立 verify、score 与重评。
+- 新版报告从计划保留每个样本的 profile、初态编号、环境 seed 与重复编号，供分组、场景去重和跨配置汇总核验。补充场景须另建计划，保留原样本结论。
 - **证据与验证**：容器内薄 driver（`examples/sdk/orbit_embodied`）调用官方环境，逐步动作、初态与源码包摘要原子封存；
   独立 CPU verifier 只读 solve 证据复核原生判定与停止条件，不启动模型或仿真。原生判定与 Orbit 有效性分开，可选媒体失败不改变分数。
   共享批次以单轮证据清单发布为封存点。封存前收到取消信号则中断该轮。最终回执确认未启动且无证据的回合跳过验分和重评。

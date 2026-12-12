@@ -79,6 +79,185 @@ describe("official aggregation", () => {
     value,
   });
 
+  const episode = (
+    task: string,
+    initial: number,
+    environmentSeed = 0,
+    value = 100,
+    repetition = 0,
+  ): ReportEntry => ({
+    ...e(task, "valid", value),
+    scene: {
+      environmentSeed,
+      initialStateId: String(initial),
+      repetition,
+      benchmarkProfile: "synthetic/1",
+    },
+  });
+
+  it("distinguishes a completed selection from the required scene and repeat coverage", () => {
+    const rule = OfficialRule.parse({
+      name: "scope",
+      unit: "task",
+      errors: "exclude",
+      coverage: { tasks: ["a", "b"], counts: { a: 1, b: 2 }, firstStates: true, repetitions: 2 },
+    });
+    const small = officialValue([episode("a", 0), episode("a", 0, 7)], rule, "score");
+    const strict = OfficialRule.parse({
+      ...rule,
+      coverage: { ...rule.coverage, requireComplete: true },
+    });
+    expect(officialValue([episode("a", 0)], strict, "score").value).toBeNull();
+    expect(small).toMatchObject({
+      value: 100,
+      planned: 2,
+      samples: 2,
+      required: 6,
+      covered: 1,
+      partial: true,
+    });
+    expect(formatOfficialCoverage(small, 2)).toContain("1/6 required, partial");
+    const fixed = OfficialRule.parse({
+      ...rule,
+      coverage: { ...rule.coverage, environmentSeed: 42 },
+    });
+    expect(officialValue([episode("a", 0, 7)], fixed, "score").covered).toBe(0);
+    expect(officialValue([episode("a", 0, 42)], fixed, "score").covered).toBe(1);
+    const complete = [0, 1].flatMap((r) => [
+      episode("a", 0, 0, 100, r),
+      episode("b", 0, 0, 0, r),
+      episode("b", 1, 0, 0, r),
+    ]);
+    expect(officialValue(complete, rule, "score")).toMatchObject({
+      value: 50,
+      covered: 6,
+      partial: false,
+    });
+    expect(officialValue(complete, strict, "score").value).toBe(50);
+    expect(officialValue([...complete.slice(1), episode("a", 2)], rule, "score")).toMatchObject({
+      covered: 5,
+      partial: true,
+    });
+  });
+
+  it("uses a fixed public denominator, excluding held-out scenes without zeroing the ordinary mean", () => {
+    const rule = OfficialRule.parse({
+      name: "challenge",
+      unit: "task",
+      errors: "fail",
+      coverage: { tasks: ["a", "b"], perTask: 2, firstStates: true, missingAsZero: true },
+    });
+    const entries = [episode("a", 0), episode("a", 2), episode("c", 0)];
+    expect(officialValue(entries, rule, "score")).toMatchObject({
+      value: 25,
+      covered: 1,
+      required: 4,
+      samples: 1,
+      excluded: 2,
+      partial: true,
+    });
+    expect(officialValue(entries, { ...rule, coverage: undefined }, "score").value).toBe(100);
+    const publicAndLocal = ["a", "b"].flatMap((task) => [0, 1, 2].map((i) => episode(task, i)));
+    expect(officialValue(publicAndLocal, rule, "score")).toMatchObject({
+      covered: 4,
+      samples: 4,
+      excluded: 2,
+      planned: 6,
+      partial: false,
+      value: 100,
+    });
+  });
+
+  it("reports distinct columns with an auxiliary metric and no invented overall score", () => {
+    const rule = OfficialRule.parse({
+      name: "groups",
+      unit: "sample",
+      errors: "exclude",
+      groups: { a: "one", b: "two", c: "one" },
+      groupOnly: true,
+      groupMetric: "sel",
+    });
+    const entries = [
+      { ...e("a", "valid", 100), secondary: 0.5 },
+      { ...e("c", "valid", 0), secondary: 0 },
+      e("b", "invalid", null),
+    ];
+    expect(OfficialValue.parse(officialValue(entries, rule, "score"))).toMatchObject({
+      value: null,
+      groups: {
+        one: { value: 50, secondary: 0.25, samples: 2 },
+        two: { value: null, secondary: null, samples: 0 },
+      },
+    });
+  });
+
+  it("combines paired quotas by ordinal, then weights dimensions and evaluation seeds equally", () => {
+    const rule = OfficialRule.parse({
+      name: "paired",
+      unit: "sample",
+      errors: "exclude",
+      groups: { a: "general", b: "other", c: "other" },
+      strata: { pairs: { a: "a_random" }, seeds: [0, 1], perTask: 2 },
+    });
+    const one = [
+      episode("a", 0),
+      episode("a_random", 0),
+      episode("b", 0, 0, 0),
+      episode("b", 1, 0, 0),
+      episode("c", 1, 0, 0),
+      episode("c", 0, 0, 0),
+    ];
+    const two = one.map((row) => episode(row.task, Number(row.scene?.initialStateId), 1, 0));
+    expect(officialValue([...one, ...two], rule, "score")).toMatchObject({
+      required: 12,
+      partial: false,
+      samples: 12,
+      value: 25,
+      bySeed: { 0: 50, 1: 0 },
+      std: 25,
+      groups: { general: { samples: 4, value: 50 }, other: { samples: 8, value: 0 } },
+    });
+    const reserve = episode("a_random", 3, 0, 0);
+    expect(
+      formatOfficialCoverage(officialValue([reserve, ...one, ...two], rule, "score"), 13),
+    ).not.toContain("partial");
+    expect(formatOfficialCoverage({ samples: 12, missing: 0 }, 13)).toContain("partial");
+    const withSuccess = [...one, ...two].map((row) => ({
+      ...row,
+      secondary: row.task === "b" ? 1 : 0,
+    }));
+    const dual = { ...rule, groupMetric: "success_rate" };
+    expect(officialValue([reserve, ...withSuccess], dual, "score")).toMatchObject({
+      value: 25,
+      secondary: 0.25,
+      secondaryBySeed: { 0: 0.25, 1: 0.25 },
+      secondaryStd: 0,
+      groups: { other: { secondary: 0.5 } },
+      partial: false,
+    });
+    const incomplete = withSuccess.map((row) =>
+      row.task === "a_random" ? { ...row, secondary: null } : row,
+    );
+    expect(
+      officialValue([{ ...reserve, secondary: 1 }, ...incomplete], dual, "score").secondary,
+    ).toBeNull();
+    expect(officialValue([reserve, ...one, ...two], rule, "score")).toMatchObject({
+      samples: 12,
+      value: 25,
+      excluded: 1,
+    });
+    expect(officialValue([one[0] as ReportEntry, episode("a", 1)], rule, "score")).toMatchObject({
+      samples: 0,
+      value: null,
+      partial: true,
+    });
+    expect(officialValue([one[0] as ReportEntry, reserve], rule, "score")).toMatchObject({
+      samples: 2,
+      value: 50,
+      partial: true,
+    });
+  });
+
   it("pools samples or averages tasks, and counts errors only when the rule says so", () => {
     // Two batches: 1/1 and 1/9 successes. Batch mean 55.6%, pooled episode rate 20%.
     const entries = [

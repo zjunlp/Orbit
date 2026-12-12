@@ -780,6 +780,7 @@ export class BenchService {
         trials,
         job.metrics,
         job.official,
+        job.spec.samplePlan,
       ),
       ...(calibration ? { calibration } : {}),
     };

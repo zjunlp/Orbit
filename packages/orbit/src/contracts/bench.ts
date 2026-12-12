@@ -722,14 +722,67 @@ export type Episode = z.infer<typeof Episode>;
  * `failValue` (`fail`, as harnesses that put infrastructure errors in the denominator).
  * `unit`: the mean over all samples (`sample`) or the mean of per-task means (`task`).
  */
-export const OfficialRule = z.object({
-  name: z.string().min(1).max(80),
-  version: z.string().max(40).optional(),
-  metric: z.string().optional(),
-  errors: z.enum(["exclude", "fail"]),
-  unit: z.enum(["sample", "task"]),
-  failValue: z.number().default(0),
-});
+const Quota = z.number().int().positive().max(100_000);
+const OfficialCoverage = z
+  .strictObject({
+    tasks: z.array(z.string().min(1)).nonempty().max(100_000),
+    perTask: Quota.optional(),
+    counts: z.record(z.string(), Quota).optional(),
+    firstStates: z.boolean().optional(),
+    environmentSeed: z.number().int().nonnegative().optional(),
+    repetitions: Quota.optional(),
+    missingAsZero: z.boolean().optional(),
+    requireComplete: z.boolean().optional(),
+  })
+  .refine(
+    (c) =>
+      new Set(c.tasks).size === c.tasks.length &&
+      (c.perTask !== undefined) !== (c.counts !== undefined) &&
+      c.tasks.every((t) => c.perTask !== undefined || Object.hasOwn(c.counts ?? {}, t)) &&
+      c.tasks.reduce((n, t) => n + (c.perTask ?? c.counts?.[t] ?? 0) * (c.repetitions ?? 1), 0) <=
+        100_000,
+    "Expected unique tasks and exactly one complete set of episode counts",
+  );
+
+export const OfficialRule = z
+  .object({
+    name: z.string().min(1).max(80),
+    version: z.string().max(40).optional(),
+    metric: z.string().optional(),
+    errors: z.enum(["exclude", "fail"]),
+    unit: z.enum(["sample", "task"]),
+    failValue: z.number().default(0),
+    /** Task IDs, not mutable catalog tags, determine result columns. */
+    groups: z.record(z.string(), z.string().min(1)).optional(),
+    groupOnly: z.boolean().optional(),
+    groupMetric: z.string().min(1).optional(),
+    coverage: OfficialCoverage.optional(),
+    /** Each seed is evaluated separately. Merge paired variants before averaging groups. */
+    strata: z
+      .strictObject({
+        seeds: z.array(z.number().int().nonnegative()).nonempty(),
+        perTask: Quota,
+        pairs: z.record(z.string(), z.string().min(1)),
+      })
+      .optional(),
+  })
+  .refine((rule) => {
+    const { groups, strata } = rule;
+    if (!groups || !Object.keys(groups).length)
+      return !rule.groupOnly && !rule.groupMetric && !strata;
+    if (!strata) return true;
+    const variants = new Set(Object.values(strata.pairs));
+    return (
+      !rule.coverage &&
+      strata.perTask % 2 === 0 &&
+      new Set(strata.seeds).size === strata.seeds.length &&
+      variants.size === Object.keys(strata.pairs).length &&
+      Object.entries(strata.pairs).every(
+        ([base, variant]) =>
+          Object.hasOwn(groups, base) && !variants.has(base) && !Object.hasOwn(groups, variant),
+      )
+    );
+  }, "Invalid group or paired-task rule");
 export type OfficialRule = z.infer<typeof OfficialRule>;
 
 export const Outcome = z.object({
@@ -971,8 +1024,27 @@ export const OfficialValue = z.object({
   excluded: z.number().int().nonnegative().optional(),
   /** Planned samples that are pending, cancelled or lost. */
   missing: z.number().int(),
-  /** At least one planned sample did not contribute to the score. */
+  /** The official quota is incomplete, or a required sample was omitted. */
   partial: z.boolean(),
+  /** Full evaluation scope, distinct from a user-selected plan. */
+  required: z.number().int().positive().optional(),
+  covered: z.number().int().nonnegative().optional(),
+  groups: z
+    .record(
+      z.string(),
+      z.object({
+        value: z.number().nullable(),
+        samples: z.number().int().nonnegative(),
+        secondary: z.number().nullable().optional(),
+      }),
+    )
+    .optional(),
+  bySeed: z.record(z.string(), z.number().nullable()).optional(),
+  std: z.number().nonnegative().optional(),
+  /** Companion metric on the same quota-selected scenes, in its native units. */
+  secondary: z.number().nullable().optional(),
+  secondaryBySeed: z.record(z.string(), z.number().nullable()).optional(),
+  secondaryStd: z.number().nonnegative().optional(),
 });
 export type OfficialValue = z.infer<typeof OfficialValue>;
 
@@ -996,6 +1068,15 @@ export const ReportEntry = z
     trial: z.string(),
     /** Legacy `<task>#<seed>` or planned sampleRef, stable across retries and merges. */
     sample: z.string(),
+    scene: z
+      .object({
+        initialStateId: z.string(),
+        environmentSeed: z.number().int(),
+        repetition: z.number().int(),
+        benchmarkProfile: z.string(),
+      })
+      .optional(),
+    secondary: z.number().nullable().optional(),
     task: z.string(),
     solveRunId: z.string().nullable(),
     verifyRunId: z.string().nullable(),

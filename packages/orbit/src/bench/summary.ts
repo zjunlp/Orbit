@@ -7,11 +7,11 @@ import type {
   MethodSummary,
   MetricSpec,
   OfficialRule,
-  OfficialValue,
   Outcome,
   ReportEntry,
   Run,
   SampleIdentity,
+  SamplePlan,
   Trial,
 } from "../contracts/index.ts";
 import {
@@ -31,6 +31,7 @@ import {
 } from "../contracts/metrics.ts";
 import { tokenUsage } from "../sessions/tokens.ts";
 import { splitBatches } from "./batches.ts";
+import { officialValue } from "./official.ts";
 import { solveRuns } from "./resources.ts";
 import { contentDigest } from "./samples.ts";
 
@@ -160,44 +161,25 @@ function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): R
   };
 }
 
-/**
- * A method's value under the benchmark's own rule (design §7.3). Pending, cancelled and lost
- * samples are missing. Invalid ones are left out or count as `failValue`, as the rule says.
- * Valid ones without the metric are excluded. Either kind of omission makes the value partial.
- */
-export function officialValue(
-  entries: ReportEntry[],
-  rule: OfficialRule,
-  metric: string,
-): OfficialValue {
-  const used: { task: string; v: number }[] = [];
-  let missing = 0;
-  for (const e of entries) {
-    if (e.evaluation === "pending" || e.evaluation === "unknown") missing++;
-    else if (e.evaluation === "invalid") {
-      if (rule.errors === "fail") used.push({ task: e.task, v: rule.failValue });
-    } else if (e.value !== null) used.push({ task: e.task, v: e.value });
-  }
-  const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
-  let value: number | null;
-  if (rule.unit === "sample") value = mean(used.map((u) => u.v));
-  else {
-    const by = new Map<string, number[]>();
-    for (const u of used) by.set(u.task, [...(by.get(u.task) ?? []), u.v]);
-    value = mean([...by.values()].map((xs) => mean(xs) as number));
-  }
-  const planned = entries.length;
-  const samples = used.length;
-  return {
-    metric,
-    value,
-    samples,
-    planned,
-    excluded: planned - samples - missing,
-    missing,
-    partial: samples < planned,
+function reportEntries(plan?: SamplePlan, rule?: OfficialRule | null) {
+  const scenes = new Map(
+    plan?.items.map(
+      ({ sampleId, initialStateId, environmentSeed, repetition, benchmarkProfile }) => [
+        sampleId,
+        { initialStateId, environmentSeed, repetition, benchmarkProfile },
+      ],
+    ),
+  );
+  return (t: Trial, metric: string, getRun?: (id: string) => Run | null): ReportEntry => {
+    const row = entry(t, metric, getRun);
+    if (t.sampleRef) row.scene = scenes.get(t.sampleRef);
+    if (rule?.groupMetric)
+      row.secondary = t.outcome ? metricValue(t.outcome, rule.groupMetric) : null;
+    return row;
   };
 }
+
+export { officialValue };
 
 /** The metric a job's official rule is about: the rule's own, else the job's primary metric. */
 export const officialMetric = (rule: OfficialRule, metrics: MetricSpec[]) =>
@@ -209,8 +191,10 @@ export function summarize(
   trials: Trial[],
   metrics: MetricSpec[] = [],
   official?: OfficialRule,
+  plan?: SamplePlan,
 ): MethodSummary[] {
   const specs = resolveMetrics(metrics);
+  const reportEntry = reportEntries(plan, official);
   return methods.map((method) => {
     const ts = trials.filter((t) => t.method === method);
     const done = ts.filter((t) => t.outcome);
@@ -228,7 +212,7 @@ export function summarize(
       ...(official
         ? {
             official: officialValue(
-              ts.map((t) => entry(t, officialMetric(official, metrics))),
+              ts.map((t) => reportEntry(t, officialMetric(official, metrics))),
               official,
               officialMetric(official, metrics),
             ),
@@ -254,6 +238,7 @@ export function buildReport(
   const metric = primaryMetric(resolveMetrics(job.metrics)).name;
   const rule = job.official ?? null;
   const rank = planRank(job.spec.samplePlan);
+  const reportEntry = reportEntries(job.spec.samplePlan, rule);
   return {
     jobId: job.id,
     revision,
@@ -267,13 +252,13 @@ export function buildReport(
       const ts = trials
         .filter((t) => t.method === name)
         .sort((a, b) => a.task.localeCompare(b.task) || sampleOrder(a, b, rank));
-      const entries = ts.map((t) => entry(t, metric, getRun));
+      const entries = ts.map((t) => reportEntry(t, metric, getRun));
       const count = (e: ReportEntry["evaluation"]) =>
         entries.filter((x) => x.evaluation === e).length;
       const failures: Record<string, number> = {};
       for (const e of entries) if (e.failure) failures[e.failure] = (failures[e.failure] ?? 0) + 1;
       const officialEntries = rule
-        ? ts.map((t) => entry(t, officialMetric(rule, job.metrics)))
+        ? ts.map((t) => reportEntry(t, officialMetric(rule, job.metrics)))
         : [];
       return {
         method: name,

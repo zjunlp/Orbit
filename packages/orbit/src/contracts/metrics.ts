@@ -43,7 +43,15 @@ export interface MetricDef {
 
 /** Earlier reports only recorded the scored and missing counts. */
 export function formatOfficialCoverage(
-  value: { samples: number; missing: number; planned?: number; excluded?: number },
+  value: {
+    samples: number;
+    missing: number;
+    planned?: number;
+    excluded?: number;
+    partial?: boolean;
+    required?: number;
+    covered?: number;
+  },
   planned: number,
 ): string {
   const total = value.planned ?? planned;
@@ -52,7 +60,10 @@ export function formatOfficialCoverage(
     `${value.samples}/${total} scored`,
     ...(value.missing ? [`${value.missing} missing`] : []),
     ...(excluded > 0 ? [`${excluded} excluded`] : []),
-    ...(value.samples < total ? ["partial"] : []),
+    ...(value.required !== undefined ? [`${value.covered ?? 0}/${value.required} required`] : []),
+    ...(value.partial || (value.required === undefined && value.samples < total)
+      ? ["partial"]
+      : []),
   ].join(", ");
 }
 

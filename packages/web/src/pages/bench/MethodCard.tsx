@@ -60,7 +60,7 @@ export function MethodCard({
       {off && official && (
         <span
           className="l"
-          title={`${official.name}${official.version ? ` ${official.version}` : ""}: invalid trials ${official.errors === "fail" ? `count as ${official.failValue}` : "are left out"}; mean over ${official.unit}s. Cancelled or unfinished samples are missing.`}
+          title={`${official.name}${official.version ? ` ${official.version}` : ""}: invalid trials ${official.errors === "fail" ? `count as ${official.failValue}` : "are left out"}; ${official.strata ? "equal groups per seed" : official.groupOnly ? "reported by group" : `mean over ${official.unit}s`}. Cancelled or unfinished samples are missing.`}
         >
           Official ({official.name}):{" "}
           <b>
@@ -72,6 +72,30 @@ export function MethodCard({
           </b>{" "}
           · {formatOfficialCoverage(off, s.trials)}
         </span>
+      )}
+      {off?.groups && (
+        <details>
+          <summary>Official scores by group</summary>
+          {Object.entries(off.groups).map(([group, stats]) => (
+            <div className="l" key={group}>
+              {group} ·{" "}
+              {stats.value === null
+                ? "—"
+                : offMetric
+                  ? fmtMetric(stats.value, offMetric)
+                  : stats.value.toFixed(2)}
+              {stats.secondary != null &&
+                ` · ${official?.groupMetric} ${stats.secondary.toFixed(3)}`}{" "}
+              · n={stats.samples}
+            </div>
+          ))}
+          {off.std != null && <div className="l">Across seeds · σ {off.std.toFixed(2)}</div>}
+          {off.secondary != null && (
+            <div className="l">
+              {official?.groupMetric} {off.secondary.toFixed(3)} · σ {off.secondaryStd?.toFixed(3)}
+            </div>
+          )}
+        </details>
       )}
       {others.length > 0 && (
         <div className="stat-more">

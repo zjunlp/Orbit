@@ -149,7 +149,7 @@ function formatReport(r: BenchReport): string {
     `${r.jobId} revision ${r.revision} (${r.reason}, ${r.createdAt})`,
     `plan ${r.planDigest} · ${r.aggregator} · metric ${r.metric}`,
     r.official
-      ? `official rule ${r.official.name}${r.official.version ? ` ${r.official.version}` : ""}: errors ${r.official.errors}, unit ${r.official.unit}`
+      ? `official rule ${r.official.name}${r.official.version ? ` ${r.official.version}` : ""}: errors ${r.official.errors}, unit ${r.official.strata ? "group per seed" : r.official.unit}`
       : "official rule: none declared by the adapter",
     "",
     table([
@@ -182,6 +182,38 @@ function formatReport(r: BenchReport): string {
           .join(" "),
       ]),
     ]),
+    ...r.methods.flatMap((m) => {
+      const groups = m.official?.groups;
+      if (!groups) return [];
+      const secondary = r.official?.groupMetric;
+      return [
+        "",
+        table([
+          [
+            "METHOD",
+            "GROUP",
+            "SAMPLES",
+            r.metric.toUpperCase(),
+            ...(secondary ? [secondary.toUpperCase()] : []),
+          ],
+          ...Object.entries(groups).map(([group, s]) => [
+            m.method,
+            group,
+            String(s.samples),
+            v(s.value),
+            ...(secondary ? [v(s.secondary)] : []),
+          ]),
+        ]),
+        ...(m.official?.bySeed
+          ? [`Seed means ${JSON.stringify(m.official.bySeed)} · std ${v(m.official.std)}`]
+          : []),
+        ...(secondary && m.official?.secondaryBySeed
+          ? [
+              `${secondary} ${v(m.official.secondary)} · seeds ${JSON.stringify(m.official.secondaryBySeed)} · std ${v(m.official.secondaryStd)}`,
+            ]
+          : []),
+      ];
+    }),
     "",
     table([
       ["METHOD", "SAMPLE", "EVAL", "VALUE", "TRIAL", "SOLVE", "TOKENS"],
@@ -230,7 +262,7 @@ function formatJob(d: BenchJobDetail): string {
     "Means over tasks of the per-task mean of valid trials; ± is the 95% CI clustered by task.",
     ...(job.official
       ? [
-          `Official (${job.official.name}${job.official.version ? ` ${job.official.version}` : ""}; errors ${job.official.errors === "fail" ? "count as failures" : "excluded"}, mean over ${job.official.unit}s): ` +
+          `Official (${job.official.name}${job.official.version ? ` ${job.official.version}` : ""}; errors ${job.official.errors === "fail" ? "count as failures" : "excluded"}, ${job.official.strata ? "equal groups per seed" : job.official.groupOnly ? "by group" : `mean over ${job.official.unit}s`}): ` +
             d.summary
               .map((s) => {
                 const o = s.official;
