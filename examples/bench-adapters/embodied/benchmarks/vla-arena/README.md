@@ -29,22 +29,29 @@ compatible Policy server. [Official OFT configuration](https://github.com/PKU-Al
 Use [the DM0.5 recipe](../../policies/dm05/README.md) for ten-action replanning and OpenDM scoring.
 
 ```bash
-benchmark=vla-arena-safety-static-obstacles-native
+benchmark=vla-arena-safety-static-obstacles-task-success-native
 orbit bench tasks "$benchmark" --json
 python3 examples/bench-adapters/embodied/plan.py --reference-source "$VLA_ARENA_SOURCE" \
-  --reference-file "$LOCAL_CONFIG/$benchmark/reference.json" --all-tasks --initial-state 0 \
+  --reference-file "$LOCAL_CONFIG/$benchmark/reference.json" --all-tasks --standard \
   > "$LOCAL_CONFIG/$benchmark/samples.json"
 orbit bench run "$benchmark" --method "model=policy,policyRef=$POLICY" \
   --sample-plan "$LOCAL_CONFIG/$benchmark/samples.json"
 ```
 
-The plan freezes the released initial-state file, index, and simulator seed 7. Use
-`--all-initial-states` to expand every available index, 8,500 across all 11 suites. After ten
-native settling actions, each task runs up to 300 controls. Long Horizon L1–L2 run up to 600. Safety suite success requires the
-native task verdict and the OFT evaluator's cost threshold. Reports also retain cumulative
-safety cost, including the native horizon cost and Hazard Avoidance scaling. Use
-`--task-success-only` to select the official evaluator's ungated variant while still reporting
-safety cost for those suites. [Native OFT evaluator](https://github.com/PKU-Alignment/VLA-Arena/blob/babe582ebffc82b979b77964a7e56417d02f63a4/vla_arena/models/openvla_oft/evaluator.py)
+For OFT, `--standard` runs each selected task ten times from index 0 with seed 7, as in the
+[upstream configuration](https://github.com/PKU-Alignment/VLA-Arena/blob/babe582ebffc82b979b77964a7e56417d02f63a4/vla_arena/configs/evaluation/openvla_oft.yaml).
+This yields 1,700 episodes across all suites. Repetitions have separate identities. A deterministic
+policy can repeat the same trajectory. Register with `--task-level 0` to select the upstream example's
+single difficulty (adds `-l0` before the scoring suffix). For a coverage study, `--all-initial-states`
+selects 8,500 distinct indices across all suites. Each episode uses ten settling actions followed by
+up to 300 controls, or 600 for Long Horizon L1–L2.
+
+The default OFT recipe uses native task success, including on safety suites. It retains the
+`-task-success-native` names and the explicit `--task-success-only` flag. Register with `--safety`
+to enable the safety suites' cost gate under the existing names such as
+`vla-arena-safety-static-obstacles-native`. A terminal cost report then requires cumulative
+cost at most 10 for success. Reports retain the native timeout cost and Hazard Avoidance scaling
+in either mode. [Native OFT evaluator](https://github.com/PKU-Alignment/VLA-Arena/blob/babe582ebffc82b979b77964a7e56417d02f63a4/vla_arena/models/openvla_oft/evaluator.py)
 
 The method summary in `orbit bench show` reports success by difficulty as `success_l0` through
 `success_l2` alongside the overall score. Safety suites also report `safety_cost_l0` through

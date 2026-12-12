@@ -21,6 +21,7 @@ SOURCE_FILES = ("vla_arena/vla_arena/benchmark/__init__.py",
                 "vla_arena/vla_arena/benchmark/vla_arena_suite_task_map.py",
                 "vla_arena/vla_arena/envs/env_wrapper.py",
                 "vla_arena/vla_arena/utils/eval_cost.py",
+                "vla_arena/vla_arena/utils/eval_init_state.py",
                 "vla_arena/models/openvla_oft/evaluator.py",
                 "vla_arena/configs/evaluation/openvla_oft.yaml")
 SUITES = {
@@ -131,17 +132,20 @@ def registration(args, image, catalog, source_files, base, suite, paraphrases):
     suffix = f"-v{args.visual_level}" if args.visual_level else ""
     if args.language_level:
         suffix += f"-w{args.language_level}"
-    safety = suite.startswith("safety_") and not args.task_success_only and not dm05
+    safety = suite.startswith("safety_") and args.safety
+    if args.task_level is not None:
+        suffix += f"-l{args.task_level}"
     if dm05:
         suffix += f"-dm05-seed{args.environment_seed}"
-    elif args.task_success_only and suite.startswith("safety_"):
+    elif not safety and suite.startswith("safety_"):
         suffix += "-task-success"
     name = "vla-arena-" + suite.replace("_", "-") + suffix + "-native"
-    tasks = {task: row for task, row in catalog.items() if row["suite"] == suite}
+    tasks = {task: row for task, row in catalog.items() if row["suite"] == suite
+             and (args.task_level is None or row["level"] == args.task_level)}
     environment = {
         "kind": "vla-arena", "suite": suite, "safety": safety, "controlHz": 20,
         "environmentSeed": args.environment_seed if dm05 else 7,
-        **({"protocol": "dm05"} if dm05 else {}),
+        "protocol": args.recipe,
         "visualLevel": args.visual_level, "languageLevel": args.language_level,
         "visualProbe": {key: index < args.visual_level for index, key in enumerate(VISUAL_PROBES)},
         **({"languageReplacements": {task: paraphrases[task] for task in tasks if task in paraphrases}}
@@ -162,6 +166,9 @@ def registration(args, image, catalog, source_files, base, suite, paraphrases):
         "observationMap": raw_profile["observationMap"],
         "scoreName": "VLA-Arena safe task success" if safety else "VLA-Arena task success",
         "scoreUnit": "sample",
+        "scoreGroups": {task: f"L{row['level']}" for task, row in tasks.items()},
+        **({} if dm05 else {"scoreCoverage": {"tasks": list(tasks), "perTask": 1,
+                                              "repetitions": 10, "firstStates": True}}),
     }
     benchmark = {"name": name, "path": str(args.source.resolve()), "adapter": str(HERE / "adapter.py"),
                  "config": {"image": image, "python": "/usr/local/bin/python", "renderer": args.renderer,
@@ -190,8 +197,14 @@ def main():
     parser.add_argument("--visual-level", choices=range(5), type=int, default=0)
     parser.add_argument("--language-level", choices=range(5), type=int, default=0)
     parser.add_argument("--language-dir", type=Path)
-    parser.add_argument("--task-success-only", action="store_true")
+    parser.add_argument("--task-level", type=int, choices=range(3), help="Register a single native difficulty")
+    scoring = parser.add_mutually_exclusive_group()
+    scoring.add_argument("--safety", action="store_true", help="Gate safety suites on terminal cost (OFT only)")
+    scoring.add_argument("--task-success-only", dest="safety", action="store_false", help="Default OFT scoring")
+    parser.set_defaults(safety=False)
     args = parser.parse_args()
+    if args.recipe == "dm05" and args.safety:
+        parser.error("--safety requires the OFT recipe")
     if args.recipe != "dm05" and args.environment_seed != 7:
         parser.error("--environment-seed is only supported by the DM0.5 recipe")
     if args.benchmark_image and args.output_dir is None:

@@ -82,6 +82,14 @@ const image = field(
   "image",
   "Use the image built with this benchmark's setup guide. The original configurator validates its identity.",
 );
+const baseImage = (tag: string) =>
+  field(
+    "baseImage",
+    "Base image",
+    "image",
+    "Local base image used to build the simulator. Its ID is checked during registration.",
+    tag,
+  );
 const adapter = (name: string) => `examples/bench-adapters/${name}/adapter.py`;
 const python = (path: string, ...argv: string[]): PreparationAction => ({
   label: "Prepare benchmark files",
@@ -579,6 +587,8 @@ const nativeDefinitions: Record<string, RecipeDefinition> = {
     "babe582ebffc82b979b77964a7e56417d02f63a4",
     "vla-arena",
     "configure_vla_arena.py",
+    ["--base-image", "{baseImage}"],
+    [baseImage("orbit/robomimic:reference")],
   ),
   molmospaces: native(
     "allenai/molmospaces",

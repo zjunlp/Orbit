@@ -18,7 +18,7 @@ export const vlaArena: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "Native suites with L0–L2 difficulty, frozen initial states and official safety scoring.",
+      "OFT runs ten trials per task from state 0. Safety cost gating is optional. Levels L0–L2 can run separately.",
       "examples/bench-adapters/embodied/benchmarks/vla-arena/README.md",
     ),
   ],
