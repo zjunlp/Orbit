@@ -91,6 +91,13 @@ def set_benchmark_scope(reference, root, task_set, split, recipe):
     else:
         environment.pop("customHorizons", None)
     environment.update(split=split, tasks=list(horizons), horizons=horizons)
+    reference["scoreCoverage"] = {"tasks": list(horizons), "perTask": 50, "firstStates": True}
+    if task_set == "target50":
+        reference["scoreGroups"] = {"robocasa/" + task: TASK_SETS[group]
+                                    for group in ("atomic_seen", "composite_seen", "composite_unseen")
+                                    for task in scope_tasks(definitions, group)[0]}
+    else:
+        reference.pop("scoreGroups", None)
     name = "robocasa365-" + task_set.replace("_", "-")
     if recipe != "openpi":
         name += "-" + recipe
