@@ -93,7 +93,7 @@ describe("preparation recipes and input boundaries", () => {
       {
         id: "source",
         url: "https://github.com/Lifelong-Robot-Learning/LIBERO",
-        revision: "f78abd68ee283de9f9be3c8f7e2a9ad60246e95c",
+        revision: "8f1084e3132a39270c3a13ebe37270a43ece2a01",
       },
     ]);
     const argv = recipe.actions?.[0]?.argv ?? [];

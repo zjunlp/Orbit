@@ -16,3 +16,14 @@ def benchmark_name(suite, *, oft=False):
     prefix = "libero-oft" if oft else "libero"
     suffix = "" if suite == "libero_spatial" else "-" + LABELS[suite]
     return prefix + suffix + "-native"
+
+
+def verify_libero_controls(controls, settling, horizon, *, lifelong):
+    expected = [0.0] * 7 if lifelong else [0.0] * 6 + [-1.0]
+    if any(row["action"] != expected for row in settling):
+        raise ValueError("LIBERO settle controls differ from the reference")
+    for i, row in enumerate(controls, 1):
+        success = row["nativeSuccess"]
+        if (type(success) is not bool or row["terminated"] is not success
+                or (i == len(controls)) != (success or i == horizon)):
+            raise ValueError("LIBERO must stop at the first native done or the declared horizon")

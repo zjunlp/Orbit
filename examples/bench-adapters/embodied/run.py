@@ -334,12 +334,16 @@ def execute_episode(request, destination, cancelled=None, *, prepare=None):
         native = LiberoPlusBenchmark if kind == "libero-plus" else LiberoBenchmark
         options = {"settle_steps": reference["parameters"]["settleSteps"]}
         libero_seed(sample["environmentSeed"], reference)
-        if fast_wam_seed(reference) is not None:
+        if reference.get("environment", {}).get("protocol") == "lifelong":
+            options.update(horizon=600, lifelong=True)
+        elif fast_wam_seed(reference) is not None:
             options["horizon"] = reference["horizons"][suite]
         benchmark = native(suite, name, **options)
     expected_horizon = reference_horizon(reference, sample["taskId"], sample=sample)
     expected_render_size = {"vlabench": 480, "robocasa-v02": 128, "rlbench": 128, "bigym2": 84,
                             "cliport": 480, "eb-navigation": 500, "chores": 224, "hssd-ov": 360}.get(kind, 256)
+    if kind == "libero" and reference["environment"].get("protocol") == "lifelong":
+        expected_render_size = 128
     if kind == "registered-gym" and reference["environment"].get("widowxAreaResize"):
         expected_render_size = WIDOWX_AREA_SIZE
     policy = LazyPolicy(request["policy"])

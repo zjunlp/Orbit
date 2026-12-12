@@ -9,7 +9,7 @@ export const libero: Omit<SupportedBenchmark, "registrationNames"> = {
   taxonomyGroups: [group("Native manipulation tasks", native)],
   integrations: [
     nativeRoute(
-      "All five suites; OpenPI, OFT and other policy recipes retain their own control conditions.",
+      "All five suites support lifelong evaluation with 20 initial states and 600 actions per task episode. OpenPI and OFT keep their own control conditions.",
     ),
     route(
       "vla-eval adapter",

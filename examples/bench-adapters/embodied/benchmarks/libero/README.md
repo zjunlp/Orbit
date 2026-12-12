@@ -3,6 +3,30 @@
 Build and register the pinned LIBERO simulator and optionally the OpenPI checkpoint, then run a frozen sample plan.
 For other suites or checkpoints, see [LIBERO suite selection](../../../../../docs/guides/libero-suites.md).
 
+## Evaluation recipes
+
+A standalone checkout defaults to the [LIBERO lifelong evaluation settings](https://github.com/Lifelong-Robot-Learning/LIBERO/blob/8f1084e3132a39270c3a13ebe37270a43ece2a01/libero/lifelong/metric.py#L104-L179).
+Use the generated `reference.json` in the planner. With `--standard`, each task starts from its
+first 20 fixed states, settles for five all-zero actions and receives up to 600 policy actions.
+Cameras render at 128 × 128. The policy is queried at every step. Any native done counts as
+success. Orbit stops that episode at first success and averages success rates equally across
+tasks. A registration evaluates a selected checkpoint at one stage. Training across stages,
+task embeddings and the original learner's vectorized random streams are outside this runner.
+
+Use `configure.py --protocol openpi` for [OpenPI conditions](https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/examples/libero/main.py),
+also the default when using `--reference-source` with the OpenPI submodule. This recipe uses
+50 states per task, ten settle actions, 256 × 256 images, five-step replanning and the
+suite-dependent horizons in the [suite guide](../../../../../docs/guides/libero-suites.md).
+Keep registrations and sample plans from different recipes separate.
+
+### Verification scope
+
+The lifelong recipe passed source checks and expanded 2,600 episodes across 130 tasks.
+CPU rendering checks sampled one task from each suite. A synthetic zero-action policy
+ran a full 600-control Spatial episode and the independent verifier accepted its evidence.
+The OpenPI comparison below covers its own protocol. The lifelong checks do not measure
+model quality or reproduce the training schedule.
+
 ## Reference and assets
 
 `reference.json` fixes source revisions, input file hashes, camera/state processing, horizons,
@@ -20,7 +44,7 @@ dependency image built from the same pinned sources can also serve as `BENCHMARK
 
 ```bash
 git clone https://github.com/Lifelong-Robot-Learning/LIBERO "$LIBERO_SOURCE"
-git -C "$LIBERO_SOURCE" checkout --detach f78abd68ee283de9f9be3c8f7e2a9ad60246e95c
+git -C "$LIBERO_SOURCE" checkout --detach 8f1084e3132a39270c3a13ebe37270a43ece2a01
 git clone https://github.com/Physical-Intelligence/openpi "$OPENPI_SOURCE"
 git -C "$OPENPI_SOURCE" checkout --detach 215abfb217dbac7d5f1273282331b9b1866c0479
 
@@ -90,11 +114,13 @@ orbit bench add-file "$LOCAL_CONFIG/benchmark.json"
 orbit bench tasks libero-native --json
 
 python3 examples/bench-adapters/embodied/plan.py --libero-source "$LIBERO_SOURCE" \
-  --task "libero_spatial:$TASK_NAME" --initial-state 0 --initial-state 1 \
+  --reference-file "$LOCAL_CONFIG/reference.json" --all-tasks --standard \
   > "$LOCAL_CONFIG/samples.json"
-orbit bench run libero-native --method pi05=policy,policyRef=pi05-libero \
+orbit bench run libero-native --method pi05=policy,policyRef=pi05-libero-lifelong \
   --sample-plan "$LOCAL_CONFIG/samples.json"
 ```
+
+For the OpenPI recipe, select `policyRef=pi05-libero`. The shared GPU variant adds `-shared` before the optional `-lifelong` suffix.
 
 `--sample-plan` and `--seeds` are mutually exclusive. A planned trial has `sampleRef` and no
 legacy `seed`. The plan stores initial-state asset identity, environment seed, policy seed and
@@ -123,11 +149,11 @@ conversion applies), executed controls with source observation and
 chunk indexes, native verdict, required state, timing, the contract and resolved binding. Optional
 compressed video is separate from scoring evidence; raw camera tensors are not retained by
 default. A score of zero from reaching the horizon is valid, while model/environment failures
-retain their closed Orbit failure kind and the upstream error-inclusive denominator.
+retain their Orbit failure kind. The lifelong metric excludes invalid episodes. The OpenPI recipe counts them as failures.
 
 ## Sampled reference comparison
 
-`parity_plan.py` freezes a comparison against a saved real GPU solve. Export that Run's JSON
+Use the OpenPI recipe for this section. `parity_plan.py` freezes a comparison against a saved real GPU solve. Export that Run's JSON
 with `orbit show "$SOLVE_RUN" --json` and locate its saved output directory. The candidate must
 be the first task and first initial state of the selected official suite, with environment seed 7,
 fresh service-scoped JAX key 0, and the unchanged SDK/driver. The builder checks pinned source

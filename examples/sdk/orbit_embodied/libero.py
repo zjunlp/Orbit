@@ -20,9 +20,10 @@ class LiberoBenchmark:
     settle_steps = 10
     video_camera = "front_rgb"
 
-    def __init__(self, suite, task_name, *, settle_steps=10, horizon=None):
+    def __init__(self, suite, task_name, *, settle_steps=10, horizon=None, lifelong=False):
         from libero.libero import benchmark
 
+        self.lifelong = lifelong
         self.suite_name = suite
         self.suite = benchmark.get_benchmark_dict()[suite]()
         self.task_index = next(i for i in range(self.suite.n_tasks)
@@ -84,7 +85,8 @@ class LiberoBenchmark:
         initial_state = self.initial_state(sample, initial_states)
         np.random.seed(seed)
         bddl = Path(get_libero_path("bddl_files")) / self.task.problem_folder / self.task.bddl_file
-        self.env = OffScreenRenderEnv(bddl_file_name=str(bddl), camera_heights=256, camera_widths=256)
+        size = 128 if self.lifelong else 256
+        self.env = OffScreenRenderEnv(bddl_file_name=str(bddl), camera_heights=size, camera_widths=size)
         self.env.seed(seed)
         self.env.reset()
         raw = self.env.set_init_state(initial_state)
@@ -93,7 +95,7 @@ class LiberoBenchmark:
     def settle(self, raw):
         self.reset_actions = []
         for step in range(self.settle_steps):
-            action = [0.0] * 6 + [-1.0]
+            action = [0.0] * 7 if self.lifelong else [0.0] * 6 + [-1.0]
             raw, reward, done, _ = self.env.step(action)
             self.reset_actions.append({"phase": "settle", "step": step, "action": action,
                                        "reward": float(reward), "terminated": bool(done)})
@@ -101,7 +103,6 @@ class LiberoBenchmark:
 
     def step(self, action):
         raw, reward, done, _ = self.env.step(action.tolist())
-        # This is the native LIBERO done signal used by the selected OpenPI reference runner.
         self.success = bool(done)
         return StepResult(self.observation(raw), float(reward), bool(done), self.success,
                           float(self.env.env.sim.data.time))

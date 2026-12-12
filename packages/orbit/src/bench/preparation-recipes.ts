@@ -657,7 +657,7 @@ const renamedSource = (d: RecipeDefinition, flag: string) => {
 definitions.libero = renamedSource(
   native(
     "Lifelong-Robot-Learning/LIBERO",
-    "f78abd68ee283de9f9be3c8f7e2a9ad60246e95c",
+    "8f1084e3132a39270c3a13ebe37270a43ece2a01",
     "libero",
     "configure.py",
     ["--benchmark-only", "--audit", "{audit}"],

@@ -198,6 +198,8 @@ def tasks(req):
         if suite not in reference["horizons"]:
             raise ValueError("unsupported LIBERO suite")
         listing = catalog(root, suite, standalone=LIBERO_TASK_MAP in reference["reference"]["files"])
+        if listing and reference["id"] in ("openpi-libero-reference/1", "openvla-oft-libero-reference/1"):
+            scope.update(coverage={"tasks": [task["id"] for task in listing], "perTask": 50, "firstStates": True})
         fixed_seed = fast_wam_seed(reference)
         if fixed_seed is not None:
             for task in listing:

@@ -8,7 +8,7 @@ import re
 import subprocess
 import tempfile
 
-from libero_source import require_libero_checkout
+from libero_source import STANDALONE_COMMIT, require_libero_checkout
 
 
 def main():
@@ -48,7 +48,7 @@ def main():
         contexts += ["--build-context", "orbit-python=" + str(runtime)]
     recipe = source.replace(original, replacement)
     if args.libero_source:
-        require_libero_checkout(args.libero_source, reference)
+        require_libero_checkout(args.libero_source)
         original = "COPY ./third_party/libero/requirements.txt /tmp/requirements-libero.txt"
         if recipe.count(original) != 1:
             raise ValueError("upstream LIBERO requirements step changed")
@@ -86,7 +86,7 @@ def main():
         recipe_digest = "sha256:" + hashlib.sha256(recipe.encode()).hexdigest()
         recipe += "\nLABEL orbit.reference.openpi=" + reference["reference"]["openpi"]["commit"]
         if args.libero_source:
-            recipe += "\nLABEL orbit.reference.libero=" + reference["reference"]["libero"]["commit"]
+            recipe += "\nLABEL orbit.reference.libero=" + STANDALONE_COMMIT
         recipe += "\nLABEL orbit.reference.python=" + expected
         recipe += "\nLABEL orbit.reference.source-dockerfile=" + checksum
         recipe += "\nLABEL orbit.reference.build-recipe=" + recipe_digest + "\n"

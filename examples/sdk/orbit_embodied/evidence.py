@@ -384,6 +384,13 @@ def verify_episode(directory, sample_ref, episode_id, expected=None, *, referenc
     if result["valid"] and protocol in ("xiaomi-robotics-1", "gigaworld-policy-01"):
         from .robocasa import verify_robocasa_stopping
         verify_robocasa_stopping(controls, contract["horizon"], protocol, contract["replanSteps"])
+    if (result["valid"] and kind in ("libero", "libero-plus", "libero-pro", "libero-mem")
+            and reference["environment"].get("protocol") in ("lifelong", "one-trial", "published", "generated", "mem-evaluation")):
+        from .libero_suites import verify_libero_controls
+        if kind != "libero-mem":
+            verify_libero_controls(controls, reset_actions, contract["horizon"], lifelong=kind == "libero")
+        elif any(row["action"] != [0.0] * 6 + [-1.0] for row in reset_actions):
+            raise ValueError("LIBERO-Mem settle controls differ from the reference")
     if result["valid"] and kind == "libero-mem":
         from .libero_mem import verify_mem_episode
         verify_mem_episode(reference, contract["sample"], initial["state"], controls, result)

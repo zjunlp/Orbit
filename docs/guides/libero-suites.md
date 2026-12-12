@@ -1,9 +1,11 @@
 # LIBERO suite selection
 
 Native LIBERO registrations cover all 130 tasks from the pinned upstream catalog, including
-the two LIBERO-100 splits (LIBERO-90 and Long). Each suite uses the same native driver, raw
-observation profile, action interpretation and CPU evidence verifier. The suite selects the
-task catalog, initial-state assets and horizon.
+the two LIBERO-100 splits (LIBERO-90 and Long). Standalone LIBERO defaults to the
+[lifelong evaluation recipe](../../examples/bench-adapters/embodied/benchmarks/libero/README.md#evaluation-recipes).
+It uses 20 states per task, five zero settle actions, 128-pixel images and 600 controls per episode.
+Use the generated `reference.json` and `--standard` when planning. Its optional π₀.₅ policy is
+`pi05-libero-lifelong`. The table and commands below use the OpenPI or OFT conditions.
 
 | Suite | CLI identifier | Tasks | Horizon | OpenPI recipe registration | OFT recipe registration |
 | --- | --- | --- | --- | --- | --- |
@@ -58,14 +60,15 @@ mkdir -p "$LOCAL_CONFIG"
 python3 examples/bench-adapters/embodied/benchmarks/libero/audit.py \
   --reference-source "$OPENPI_SOURCE" --libero-source "$LIBERO_SOURCE" --benchmark-image "$LIBERO_SIM_IMAGE" \
   > "$LOCAL_CONFIG/libero-90-audit.json"
-python3 examples/bench-adapters/embodied/benchmarks/libero/configure.py --benchmark-only \
+python3 examples/bench-adapters/embodied/benchmarks/libero/configure.py --protocol openpi --benchmark-only \
   --audit "$LOCAL_CONFIG/libero-90-audit.json" --libero-source "$LIBERO_SOURCE" \
   --suite libero_90 --output-dir "$LOCAL_CONFIG/libero-90"
 orbit bench add-file "$LOCAL_CONFIG/libero-90/benchmark.json"
 orbit bench tasks libero-90-native --json
 ```
 
-Use `plan.py --libero-source "$LIBERO_SOURCE" --suite libero_90` with task IDs from this registration. Its 400-step horizon
+Use `plan.py --libero-source "$LIBERO_SOURCE" --suite libero_90 --reference-file "$LOCAL_CONFIG/libero-90/reference.json"`
+with task IDs from this registration. Its 400-step horizon
 comes from the pinned OpenPI evaluator. The native policy evaluation uses frozen initial states
 and the LIBERO success signal.
 
@@ -73,7 +76,7 @@ Use `SUITE=libero_object`, `libero_goal` or `libero_10` in these model setup exa
 The GR00T and OFT preparation scripts shown here use an OpenPI checkout with its pinned LIBERO submodule.
 
 ```bash
-PYTHONPATH=examples/sdk python3 examples/bench-adapters/embodied/benchmarks/libero/configure.py \
+PYTHONPATH=examples/sdk python3 examples/bench-adapters/embodied/benchmarks/libero/configure.py --protocol openpi \
   --audit "$PI05_AUDIT" --libero-source "$LIBERO_SOURCE" --suite "$SUITE" \
   --share-gpu --output-dir "$LOCAL_CONFIG/pi05/$SUITE"
 

@@ -11,7 +11,7 @@ sys.path[:0] = [str(HERE), str(HERE.parents[1] / "sdk")]
 from orbit_embodied import digest
 from orbit_embodied.assets import checkpoint_tree_digest
 from adapter import file_digest
-from libero_source import audit_file, checkout_status, standalone_profile
+from libero_source import LIFELONG_FILES, audit_file, checkout_status, standalone_profile
 
 
 def main():
@@ -24,15 +24,18 @@ def main():
     args = parser.parse_args()
     reference = json.loads((HERE / "reference.json").read_text())
     libero = args.libero_source or args.reference_source / "third_party/libero"
+    profile = standalone_profile(reference) if args.libero_source else reference
     checks = []
     for name, path in (("openpi", args.reference_source), ("libero", libero)):
         revision, dirty = checkout_status(path)
-        expected = reference["reference"][name]["commit"]
+        expected = profile["reference"][name]["commit"]
         checks.append({"check": name + " source", "result": "passed" if revision == expected and not dirty else "failed", "revision": revision})
     for relative, expected in reference["reference"]["files"].items():
         actual = file_digest(audit_file(args.reference_source, libero, relative))
         checks.append({"check": relative, "result": "passed" if actual == expected else "failed"})
-    profile = standalone_profile(reference) if args.libero_source else reference
+    if args.libero_source:
+        for relative, expected in LIFELONG_FILES.items():
+            checks.append({"check": relative, "result": "passed" if file_digest(libero / relative) == expected else "failed"})
     result = {"reference": profile["id"], "profileDigest": digest(profile), "checks": checks,
               "checkpoint": {"result": "not_run"}, "images": {},
               "nativeParity": "not_run", "positiveCalibration": "not_run"}

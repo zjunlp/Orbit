@@ -28,15 +28,15 @@ def main():
     args = parser.parse_args()
     reference = json.loads((HERE / "reference.json").read_text())
     libero = args.libero_source or args.reference_source / "third_party/libero"
+    profile = standalone_profile(reference) if args.libero_source else reference
     for name, source in (("openpi", args.reference_source), ("libero", libero)):
         revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
-        if revision != reference["reference"][name]["commit"]:
+        if revision != profile["reference"][name]["commit"]:
             raise ValueError("reference source revision differs: " + name)
     for relative, expected in reference["reference"]["files"].items():
         if file_digest(audit_file(args.reference_source, libero, relative)) != expected:
             raise ValueError("reference source content differs: " + relative)
-    if args.libero_source:
-        reference = standalone_profile(reference)
+    reference = profile
     episode = args.orbit_output / "episode"
     contract = json.loads((episode / "contract.json").read_text())
     result = json.loads((episode / "native-result.json").read_text())
