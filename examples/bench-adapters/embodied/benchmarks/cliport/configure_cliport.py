@@ -11,10 +11,10 @@ from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from adapter import SDK, check_source, file_digest
+from adapter import SDK, check_source, digest, file_digest
 from native_runtime import build_native_image, read_native_catalog, require_image, write_benchmark
 from orbit_embodied.assets import tree_digest
-from orbit_embodied.cliport import ACTIONS, GOOGLE_ASSETS, TEST_SEED, profile
+from orbit_embodied.cliport import ACTIONS, GOOGLE_ASSETS, TEST_DATA, TEST_SEED, profile
 
 
 SOURCE = {"repository": "https://github.com/cliport/cliport",
@@ -45,16 +45,18 @@ def build(args, manifest):
                            extra_contexts=(("torch-wheel", wheel.parent),))
 
 
-def load_episodes(path, tasks, assets_digest, image):
+def load_episodes(path, tasks, assets_digest, image, conditioning):
     record = json.loads(path.read_text())
-    if record.get("version") != 2:
-        raise ValueError("regenerate the CLIPort seed catalogue to capture per-sample horizons")
+    if record.get("version") != 3 or record.get("conditioning") != conditioning:
+        raise ValueError("regenerate the CLIPort seed catalogue for this test split and reset stream")
     if (record.get("source") != SOURCE["commit"] or record.get("googleAssetsDigest") != assets_digest
             or record.get("simulatorImage") != image):
         raise ValueError("CLIPort seed catalogue belongs to different source, assets or simulator image")
+    if record.get("seedSource") not in (("dataset",) if conditioning == "demo" else ("dataset", "native-oracle")):
+        raise ValueError("invalid CLIPort seed source for the selected test split")
     episodes = record["episodes"]
     if set(episodes) != set(tasks):
-        raise ValueError("CLIPort seed catalogue must cover all 18 native test entries")
+        raise ValueError("CLIPort seed catalogue must cover the entire native test split")
     counts = {len(entries) for entries in episodes.values()}
     if len(counts) != 1 or not 1 <= next(iter(counts)) <= 100:
         raise ValueError("CLIPort requires the same number of seeds per task, between 1 and 100")
@@ -66,19 +68,29 @@ def load_episodes(path, tasks, assets_digest, image):
                 raise ValueError("CLIPort test seeds must be odd seeds from 10001")
             if type(horizon) is not int or horizon <= 0:
                 raise ValueError("CLIPort requires a positive per-sample reset horizon")
+            if (type(episode.get("randomWords")) is not int or not 0 <= episode["randomWords"] <= 1000000
+                    or not episode.get("resetDigest") or not episode.get("trainColors") or not episode.get("evalColors")
+                    or (conditioning == "demo" and set(episode.get("goal", {})) != {"color", "depth"})):
+                raise ValueError("incomplete CLIPort test reset or demonstration")
             seeds.append(seed)
         if seeds != sorted(set(seeds)):
             raise ValueError("CLIPort test seeds must be unique and ascending")
-    return episodes
+    return episodes, record["seedSource"]
 
 
 def plan_seeds(args, image, assets, assets_digest):
     command = ["docker", "run", "--rm", "--network", "none", "--label", "orbit.task=embodied-eval",
                "--mount", f"type=bind,src={SDK},dst=/orbit-sdk,readonly", "-e", "PYTHONPATH=/orbit-sdk",
                "-e", "OMP_NUM_THREADS=1", "-e", "OPENBLAS_NUM_THREADS=1",
-               "--mount", f"type=bind,src={assets},dst={GOOGLE_ASSETS},readonly",
-               "--mount", f"type=bind,src={SEED_PLANNER.resolve()},dst=/planner.py,readonly",
-               image, "-B", "/planner.py", "--episodes", str(args.episodes), "--jobs", str(args.jobs)]
+               "--mount", f"type=bind,src={SEED_PLANNER.resolve()},dst=/planner.py,readonly"]
+    if assets:
+        command.extend(["--mount", f"type=bind,src={assets},dst={GOOGLE_ASSETS},readonly"])
+    if args.test_data:
+        command.extend(["--mount", f"type=bind,src={args.test_data.resolve()},dst={TEST_DATA},readonly"])
+    command.extend([image, "-B", "/planner.py", "--episodes", str(args.episodes), "--jobs", str(args.jobs),
+                    "--conditioning", args.conditioning])
+    if args.test_data:
+        command.append("--dataset")
     prefix = "ORBIT_CLIPORT_EPISODES="
     episodes = None
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as planner:
@@ -90,7 +102,8 @@ def plan_seeds(args, image, assets, assets_digest):
         if planner.wait() or episodes is None:
             raise RuntimeError("CLIPort native seed planner did not finish")
     args.plan_seeds.parent.mkdir(parents=True, exist_ok=True)
-    args.plan_seeds.write_text(json.dumps({"version": 2, "source": SOURCE["commit"],
+    args.plan_seeds.write_text(json.dumps({"version": 3, "source": SOURCE["commit"], "conditioning": args.conditioning,
+                                         "seedSource": "dataset" if args.test_data else "native-oracle",
                                          "googleAssetsDigest": assets_digest, "simulatorImage": image,
                                          "episodes": episodes}, indent=2) + "\n")
 
@@ -103,6 +116,8 @@ def main():
     mode.add_argument("--benchmark-image")
     parser.add_argument("--torch-wheel", type=Path, help="use a local copy of the pinned CPU wheel for a build")
     parser.add_argument("--google-assets", type=Path)
+    parser.add_argument("--conditioning", choices=("language", "demo"), default="language")
+    parser.add_argument("--test-data", type=Path, help="Native dataset root containing <task>-test directories")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--plan-seeds", type=Path)
     output.add_argument("--output-dir", type=Path)
@@ -115,46 +130,58 @@ def main():
     if args.build_tag:
         build(args, manifest)
         return
-    if not args.google_assets or not (args.plan_seeds or (args.output_dir and args.seed_catalog)):
-        parser.error("supply --google-assets and --plan-seeds, or --output-dir and --seed-catalog")
+    if not (args.plan_seeds or (args.output_dir and args.seed_catalog)):
+        parser.error("supply --plan-seeds, or --output-dir and --seed-catalog")
+    demo = args.conditioning == "demo"
+    if demo and args.plan_seeds and not args.test_data:
+        parser.error("demo conditioning requires --test-data for goal observations")
+    if not demo and not args.google_assets:
+        parser.error("language conditioning requires --google-assets")
     check_source(args.source, SOURCE, {})
     subprocess.run(["git", "-C", str(args.source), "diff", "--quiet", "HEAD", "--"], check=True)
     image = require_image(args.benchmark_image, manifest)
-    assets = args.google_assets.resolve()
-    if not (assets / "object-template.urdf").is_file() or not (assets / "meshes_fixed").is_dir():
+    assets = None if demo else args.google_assets.resolve()
+    if assets and (not (assets / "object-template.urdf").is_file() or not (assets / "meshes_fixed").is_dir()):
         raise ValueError("expected the CLIPort v1.0.0 google asset directory")
-    assets_digest = tree_digest(assets)
+    assets_digest = tree_digest(assets) if assets else None
     if args.plan_seeds:
         plan_seeds(args, image, assets, assets_digest)
         return
 
-    catalog = read_native_catalog(image, "orbit_embodied.cliport")
+    catalog = read_native_catalog(image, "orbit_embodied.cliport")[args.conditioning]
     push_tasks = {task for task, primitive in catalog.items() if primitive == "push"}
-    if len(catalog) != 18 or push_tasks != {"separating-piles-seen-colors", "separating-piles-unseen-colors"}:
-        raise ValueError("CLIPort native language test suite differs from the pinned catalog")
-    episodes = load_episodes(args.seed_catalog, catalog, assets_digest, image)
+    expected = {"sweeping-piles"} if demo else {"separating-piles-seen-colors", "separating-piles-unseen-colors"}
+    if len(catalog) != (10 if demo else 18) or push_tasks != expected:
+        raise ValueError("CLIPort native test suite differs from the pinned catalog")
+    episodes, seed_source = load_episodes(args.seed_catalog, catalog, assets_digest, image, args.conditioning)
     for primitive in ACTIONS:
-        register(args, image, assets_digest, primitive, {task: episodes[task] for task in catalog
-                                                       if catalog[task] == primitive})
+        selected = {task: episodes[task] for task in catalog if catalog[task] == primitive}
+        register(args, image, assets_digest, primitive, selected, seed_source)
 
 
-def register(args, image, assets_digest, primitive, episodes):
-    benchmark_profile = profile("native", primitive)
-    name = "cliport-language-test-native" if primitive == "pick-place" else "cliport-language-test-push-native"
+def register(args, image, assets_digest, primitive, episodes, seed_source):
+    benchmark_profile = profile("native", primitive, args.conditioning)
+    name = f"cliport-{args.conditioning}-test" + ("-native" if primitive == "pick-place" else "-push-native")
+    assets = ({"dataset": "cliport-test-demos", "target": TEST_DATA, "digest": digest(episodes)}
+              if args.conditioning == "demo" else {"dataset": DATASET, "target": GOOGLE_ASSETS, "digest": assets_digest})
     reference = {
-        "id": name + "/3",
+        "id": name + "/4",
         "environment": {"kind": "cliport", "tasks": list(episodes), "primitive": primitive,
+                        "conditioning": args.conditioning, "seedSource": seed_source,
                         "taskTags": {task: {"primitive": primitive, "endEffector": benchmark_profile["action"]["gripper"]}
                                      for task in episodes},
                         "environmentSeed": TEST_SEED, "testEpisodes": episodes,
                         "initialStateCounts": {task: len(entries) for task, entries in episodes.items()},
-                        "assets": {"dataset": DATASET, "target": GOOGLE_ASSETS, "digest": assets_digest}},
+                        "assets": assets},
         "parameters": {"controlHz": 5, "settleSteps": 0, "renderSize": 480, "replanSteps": 1},
         "reference": {"evaluation": SOURCE, "files": {name: file_digest(args.source / name) for name in SOURCE_FILES},
                       "nativePhysicsHz": 480, "split": "test", "fullEpisodesPerTask": 100},
         "benchmarkProfile": benchmark_profile,
         "observationMap": {key: key for key in benchmark_profile["observations"]},
         "scoreName": "CLIPort cumulative task reward", "scoreUnit": "sample",
+        "scoreGroups": {task: task for task in episodes}, "scoreErrors": "exclude",
+        "scoreCoverage": {"tasks": list(episodes), "perTask": 100, "environmentSeed": TEST_SEED,
+                          "firstStates": True, "requireComplete": True},
     }
     write_benchmark(args.output_dir, name, args.source, image, "pybullet-direct", "/usr/local/bin/python", reference)
     print(f"{name} ({len(episodes)} test entries, {sum(len(entries) for entries in episodes.values())} samples)")

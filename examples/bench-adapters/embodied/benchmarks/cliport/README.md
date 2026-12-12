@@ -1,22 +1,21 @@
 # Native CLIPort
 
-The two registrations cover all 18 entries in the upstream `multi-language-conditioned`
-test split, including the seen and unseen variants.
+The four registrations cover the upstream [language and demonstration test splits](https://github.com/cliport/cliport/blob/2be5c47b5bb9bb7040ad90693288b87b1e18e7ad/cliport/dataset.py#L355-L449).
 
 | Benchmark | Tasks | Native action |
 | --- | --- | --- |
 | `cliport-language-test-native` | 16 suction tasks | Pick and place XYZ and XYZW quaternion pairs, 14 values in total |
 | `cliport-language-test-push-native` | 2 Separating Piles variants | Spatula push from one XY endpoint to another, 4 values in total |
+| `cliport-demo-test-native` | 9 demonstration tasks | Pick and place, 14 values |
+| `cliport-demo-test-push-native` | Sweeping Piles | Spatula push, 4 values |
 
 Both actions use world coordinates in metres. The native push primitive computes its own
 height and tool rotation. Orbit checks the task's primitive and end effector at reset
 and enforces the corresponding action profile when binding a policy.
 
-The original TransporterNets demo-conditioned split uses goal images and is a separate
-upstream recipe.
-
 The simulator uses PyBullet 3.0.4 in DIRECT mode on CPU and advances physics at 480 Hz.
-A policy receives three RGB-D camera pairs and the current language subgoal.
+A policy receives three RGB-D camera pairs plus either the current language subgoal
+or the demonstration's final three RGB-D views.
 The episode ends at the primitive limit computed during reset or when the simulator
 signals termination. The primary score is the sum of native rewards for the episode,
 including partial credit. A reward above 0.99 is reported as an
@@ -48,23 +47,62 @@ config="$CLIPORT_CONFIG/cliport-language-test-native"
 orbit data add cliport-google-assets "$CLIPORT_GOOGLE_ASSETS"
 orbit bench add-file "$config/benchmark.json"
 python3 -B examples/bench-adapters/embodied/plan.py --reference-source "$CLIPORT_SOURCE" \
-  --reference-file "$config/reference.json" --all-tasks --initial-state 0 > "$config/samples.json"
+  --reference-file "$config/reference.json" --all-tasks --standard > "$config/samples.json"
 ```
 
 To register and plan the push suite, repeat the last two commands with
 `config="$CLIPORT_CONFIG/cliport-language-test-push-native"`.
 
-The seed planner starts from 10001, tries odd seeds in order, and keeps those where
-the native oracle accumulates a reward above 0.99. It freezes the accepted seeds,
-their post-reset primitive limits, the simulator image and the Google asset digest.
-Each oracle worker uses its own temporary URDF directory. Each reset starts with
-the original task palettes and seeds both NumPy and Python RNGs so the scene and language
-are reproducible when run alone or in a batch. The default is 100
-accepted seeds per task, for 1,800 samples. Use `--episodes 1` for a short catalogue,
-or `--all-initial-states` in `plan.py` to expand a complete catalogue. The full plan
-can take substantially longer to prepare than the short catalogue. Regenerate older seed
-catalogues and sample plans that only froze the seeds. The new registration checks
-that reset reproduces the frozen limit, and CPU verification enforces that limit.
+The [native demo generator](https://github.com/cliport/cliport/blob/2be5c47b5bb9bb7040ad90693288b87b1e18e7ad/cliport/demos.py)
+tries odd seeds beginning at 10001, retaining oracle rollouts whose cumulative
+reward exceeds 0.99. The planner follows this recipe when generating fresh seeds.
+To evaluate an existing language test dataset, add `--test-data "$CLIPORT_TEST"`
+to the planning command. It reads the seed from each `<task>-test/action/NNNNNN-SEED.pkl`
+filename in episode order and skips oracle generation.
+
+The [single-task evaluator](https://github.com/cliport/cliport/blob/2be5c47b5bb9bb7040ad90693288b87b1e18e7ad/cliport/eval.py#L85-L143)
+seeds Python once for the test run and NumPy once per demo. Some tasks shuffle a
+shared color palette. The v3 catalogue captures the Python RNG position and palettes
+for each episode in run 0. At execution, Orbit restores the corresponding state and
+checks the initial RGB-D, instruction and primitive limit. This assumes that the
+policy runs separately and does not change the simulator's RNG. Regenerate v2
+catalogues before registering. Use `--episodes 1` with `--all-initial-states` for
+smoke tests. Standard plans require 100 episodes per task.
+
+## Demonstration-conditioned test
+
+Generate the upstream [test demonstrations](https://github.com/cliport/cliport#dataset-generation)
+and point `CLIPORT_TEST` at the directory containing the ten `<task>-test` folders.
+The planner freezes the seed list and hashes each episode's color and depth files.
+The simulator verifies these hashes and reads the final frames from native Python
+pickles. Use only trusted demonstrations. Register a policy matching the demo
+profile, including the six `goal_` fields.
+
+```bash
+python3 -B "$configurator" --source "$CLIPORT_SOURCE" --benchmark-image orbit/cliport:reference \
+  --conditioning demo --test-data "$CLIPORT_TEST" --plan-seeds "$CLIPORT_CONFIG/demo-seeds.json"
+python3 -B "$configurator" --source "$CLIPORT_SOURCE" --benchmark-image orbit/cliport:reference \
+  --conditioning demo --seed-catalog "$CLIPORT_CONFIG/demo-seeds.json" --output-dir "$CLIPORT_CONFIG"
+orbit data add cliport-test-demos "$CLIPORT_TEST"
+for name in cliport-demo-test-native cliport-demo-test-push-native; do
+  config="$CLIPORT_CONFIG/$name"
+  orbit bench add-file "$config/benchmark.json"
+  python3 -B examples/bench-adapters/embodied/plan.py --reference-source "$CLIPORT_SOURCE" \
+    --reference-file "$config/reference.json" --all-tasks --standard > "$config/samples.json"
+done
+```
+
+## Mean test reward
+
+Save the pick/place and push reports for the same split using
+`orbit bench report JOB --json`. The reducer requires both complete reports and
+returns per-task and overall mean reward on the native 0–1 scale. Language covers
+1,800 episodes and demonstrations cover 1,000. Keep the two splits separate.
+
+```bash
+python3 -B examples/bench-adapters/embodied/benchmarks/report_manipulation.py \
+  --method candidate cliport pick.json push.json
+```
 
 ## Run the released CLIPort policy
 
@@ -76,14 +114,13 @@ Add the [OpenAI CLIP RN50 weights](https://openaipublic.azureedge.net/clip/model
 as `RN50.pt`. Put all three files under `CLIPORT_WEIGHTS`. The configurator and the
 offline policy service check their digests. The service preserves the module modes
 from the upstream checkpoint loader, including training-mode BatchNorm in the U-Net.
-The same weights serve both profiles. The push Policy sends the two XY endpoints from
-the model's pose predictions. When upgrading from the combined registration, reuse a
-version 2 seed catalogue for the same simulator image, regenerate the two registrations
-and sample plans, and rebuild the Policy image. The new pick/place Policy is version 3.
+The same weights serve both language profiles. The push Policy sends the two XY endpoints from
+the model's pose predictions. The pick/place Policy is version 3.
 The service requests one CUDA GPU independently
 of the CPU simulator. Set GPU eligibility in the [daemon configuration](../../../../../docs/guides/multi-node.md).
 
 ```bash
+config="$CLIPORT_CONFIG/cliport-language-test-native"
 policy=examples/bench-adapters/embodied/policies/cliport/configure_cliport_policy.py
 python3 -B "$policy" --source "$CLIPORT_SOURCE" --build-tag orbit/cliport-policy:reference
 python3 -B "$policy" --source "$CLIPORT_SOURCE" --policy-image orbit/cliport-policy:reference \

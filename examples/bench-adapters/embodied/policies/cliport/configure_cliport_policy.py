@@ -42,8 +42,9 @@ def main():
     image = require_image(args.policy_image, manifest)
     check_weights(args.weights)
     reference = json.loads(args.reference_file.read_text())
-    if reference["environment"]["kind"] != "cliport" or reference["parameters"]["replanSteps"] != 1:
-        raise ValueError("expected the CLIPort native test recipe")
+    if (reference["environment"]["kind"] != "cliport" or reference["parameters"]["replanSteps"] != 1
+            or reference["environment"].get("conditioning", "language") != "language"):
+        raise ValueError("expected the CLIPort language-conditioned test recipe")
     primitive = reference["environment"].get("primitive")
     if primitive not in ("pick-place", "push"):
         raise ValueError("regenerate the CLIPort benchmark registration with its native primitive")

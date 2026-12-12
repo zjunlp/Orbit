@@ -646,7 +646,7 @@ const nativeDefinitions: Record<string, RecipeDefinition> = {
         "seeds",
         "Frozen native seed catalog",
         "path",
-        "Generate the seed catalog using configure_cliport.py --plan-seeds from the native guide.",
+        "Generate the v3 language seed catalog using configure_cliport.py --plan-seeds. For demo conditioning, follow the manual guide.",
       ),
       field(
         "assets",

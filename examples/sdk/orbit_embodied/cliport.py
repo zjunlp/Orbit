@@ -1,10 +1,13 @@
 """Native CLIPort RGB-D observations, manipulation primitives and cumulative rewards."""
 
+import hashlib
+from pathlib import Path
+import pickle
 import random
 
 import numpy as np
 
-from .binding import reference_horizon, reset_seed
+from .binding import cliport_episode, file_digest, reference_horizon, reset_seed
 from .driver import StepResult
 from .gym import GymBenchmark
 
@@ -12,6 +15,7 @@ from .gym import GymBenchmark
 CAMERAS = ("front", "left", "right")
 ASSETS_ROOT = "/opt/cliport/cliport/environments/assets"
 GOOGLE_ASSETS = ASSETS_ROOT + "/google"
+TEST_DATA = "/cliport-test"
 TEST_SEED = 10001
 SUCCESS_REWARD = 0.99
 
@@ -44,12 +48,13 @@ def native_catalog():
     from cliport import tasks
     from cliport.dataset import RavensMultiTaskDataset
 
-    names = RavensMultiTaskDataset.MULTI_TASKS["multi-language-conditioned"]["test"]
-    return {name: task_primitive(tasks.names[name]()) for name in names}
+    return {split: {name: task_primitive(tasks.names[name]()) for name in
+                    RavensMultiTaskDataset.MULTI_TASKS[f"multi-{split}-conditioned"]["test"]}
+            for split in ("language", "demo")}
 
 
-def profile(endpoint, primitive):
-    return {
+def profile(endpoint, primitive, conditioning="language"):
+    result = {
         "id": f"cliport-{endpoint}-{primitive}-rgbd/1",
         "observations": {
             **{name + "_rgb": {"semantic": "rgb", "dtype": "uint8", "shape": [480, 640, 3],
@@ -60,22 +65,60 @@ def profile(endpoint, primitive):
         },
         "action": ACTIONS[primitive],
     }
+    if conditioning == "demo":
+        result["id"] = f"cliport-{endpoint}-demo-{primitive}-rgbd/1"
+        fields = result["observations"]
+        del fields["instruction"]
+        fields.update({"goal_" + key: {**field, "camera": "goal_" + field["camera"]}
+                       for key, field in fields.items()})
+    return result
 
 
-def start_test_episode(env, task, seed):
+def reset_digest(raw, instruction):
+    result = hashlib.sha256(instruction.encode())
+    for frame in (*raw["color"], *raw["depth"]):
+        result.update(np.ascontiguousarray(frame))
+    return "sha256:" + result.hexdigest()
+
+
+def demo_goal(task, index, episode):
+    directory = Path(TEST_DATA) / (task + "-test")
+    frames = {}
+    for field, channel in (("color", "rgb"), ("depth", "depth")):
+        path = directory / field / f"{index:06d}-{episode['seed']}.pkl"
+        if file_digest(path) != episode["goal"][field]:
+            raise ValueError("CLIPort demonstration differs from the frozen goal")
+        # As in RavensDataset.load(), only trusted native test sets can be used here.
+        with path.open("rb") as stream:
+            goal = pickle.load(stream)[-1]
+        frames.update({f"goal_{name}_{channel}": np.array(frame, copy=True) for name, frame in zip(CAMERAS, goal)})
+    return frames
+
+
+def start_test_episode(env, task, seed, episode=None):
     from cliport.utils import utils
 
-    # Match the test-dataset oracle's seed for both RNGs; some task resets use random.sample.
     np.random.seed(seed)
-    random.seed(seed)
+    # Legacy catalogues seeded Python per demo. eval.py seeds it once per training run.
+    if episode is None or "randomWords" not in episode:
+        random.seed(seed)
+    else:
+        random.seed(0)
+        if episode["randomWords"]:
+            random.getrandbits(32 * episode["randomWords"])
     env.seed(seed)
     task.mode = "test"
     env.set_task(task)
-    # Kitting, packing shapes and pyramid stacking shuffle the shared palettes in place.
-    # Preserve the upstream first-reset palette order across episodes and batch layouts.
     train_colors, eval_colors = utils.TRAIN_COLORS[:], utils.EVAL_COLORS[:]
     try:
-        return env.reset()
+        if episode and "randomWords" in episode:
+            utils.TRAIN_COLORS[:] = episode["trainColors"]
+            utils.EVAL_COLORS[:] = episode["evalColors"]
+        raw = env.reset()
+        if (episode and "resetDigest" in episode
+                and reset_digest(raw, env.info["lang_goal"]) != episode["resetDigest"]):
+            raise ValueError("CLIPort initial RGB-D or instruction differs from the frozen test reset")
+        return raw
     finally:
         utils.TRAIN_COLORS[:] = train_colors
         utils.EVAL_COLORS[:] = eval_colors
@@ -99,6 +142,7 @@ class CLIPortBenchmark(GymBenchmark):
         self.primitive = reference["environment"]["primitive"]
         self.action_size = ACTIONS[self.primitive]["shape"][0]
         self.rng = None
+        self.goal = {}
 
     def reset(self, sample):
         from cliport import tasks
@@ -113,22 +157,25 @@ class CLIPortBenchmark(GymBenchmark):
         self.env = Environment(ASSETS_ROOT, disp=False, shared_memory=False, hz=480)
         self.score, self.steps = 0.0, 0
         self.success = False
-        raw = start_test_episode(self.env, task, self.seed)
+        environment = self.reference["environment"]
+        episode = cliport_episode(environment, sample)
+        if environment.get("conditioning") == "demo":
+            self.goal = demo_goal(self.task, int(sample["initialStateId"]), episode)
+        raw = start_test_episode(self.env, task, self.seed, episode)
         if task_primitive(task) != self.primitive:
             raise ValueError("CLIPort task primitive or end effector differs from the frozen profile")
         if task.max_steps != self.horizon:
             raise ValueError("CLIPort reset horizon differs from the frozen sample")
         return self.observation(raw, self.env.info)
 
-    @staticmethod
-    def observation(raw, info):
+    def observation(self, raw, info):
         return {**{name + "_rgb": image for name, image in zip(CAMERAS, raw["color"])},
                 **{name + "_depth": np.asarray(depth, dtype=np.float32)
                    for name, depth in zip(CAMERAS, raw["depth"])},
-                "instruction": info["lang_goal"]}
+                **(self.goal or {"instruction": info["lang_goal"]})}
 
     def state(self, observation):
-        return {"instruction": observation["instruction"], "totalReward": self.score}
+        return {"instruction": observation.get("instruction", ""), "totalReward": self.score}
 
     def step(self, action):
         command = native_action(self.primitive, action)

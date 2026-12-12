@@ -143,6 +143,8 @@ const nativeProfiles: Record<string, string> = {
   "bigym2-g1-no-pitch/1": "bigym2",
   "cliport-native-pick-place-rgbd/1": "cliport",
   "cliport-native-push-rgbd/1": "cliport",
+  "cliport-native-demo-pick-place-rgbd/1": "cliport",
+  "cliport-native-demo-push-rgbd/1": "cliport",
   "eb-navigation-projected/1": "eb-navigation",
   "chores-stretch-rgb/1": "chores",
   "hssd-ov-stretch-discrete/1": "hssd-ov",

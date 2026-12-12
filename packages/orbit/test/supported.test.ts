@@ -227,6 +227,8 @@ it("links the implemented BiGym, CLIPort and LIBERO-Mem profiles without inventi
     ["bigym2-g1-pitch/1", "bigym2"],
     ["cliport-native-pick-place-rgbd/1", "cliport"],
     ["cliport-native-push-rgbd/1", "cliport"],
+    ["cliport-native-demo-pick-place-rgbd/1", "cliport"],
+    ["cliport-native-demo-push-rgbd/1", "cliport"],
     ["libero-mem-panda-raw/1", "libero-mem"],
   ] as const;
   for (const [profile, family] of profiles) {

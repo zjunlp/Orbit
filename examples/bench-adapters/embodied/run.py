@@ -92,6 +92,13 @@ def verify_simulator_assets(requests):
     expected = {}
     for request in requests:
         environment = request["reference"].get("environment", {})
+        if environment.get("kind") == "cliport" and environment.get("conditioning") == "demo":
+            from orbit_embodied.cliport import TEST_DATA
+            assets = environment["assets"]
+            if assets["target"] != TEST_DATA or assets["digest"] != digest(environment["testEpisodes"]):
+                raise ValueError("CLIPort goal manifest differs from the frozen registration")
+            # demo_goal verifies just this episode's files before reading their final frames.
+            continue
         root = SIMULATOR_ASSET_ROOTS.get(environment.get("kind"))
         if root is None:
             continue
