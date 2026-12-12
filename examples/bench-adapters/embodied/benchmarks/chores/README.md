@@ -2,6 +2,13 @@
 
 The two registrations cover the complete [published CHORES validation catalogs](https://github.com/spoc-robot/spoc-data). Each catalog entry has its own frozen instruction, house, start pose and goal. Each suite contains the same ten task types, with 1,887 episodes in CHORES-S and 2,091 in CHORES-L.
 
+Run each catalog once at the frozen environment seed 0. The official report follows
+[FLaRe's task-type grouping](https://github.com/JiahengHu/FLaRe/blob/656f46ab332b09490d30bc62b9fb58b7b4ecfd0d/online_evaluation/online_evaluator.py#L609-L657).
+Each group shows the valid episode count, success and mean SEL. Success requires
+an explicit `end` at a valid goal. SEL is zero on failure. On success it equals
+expert steps divided by actual steps, capped at one. Missing, invalid or repeated episodes
+make the full report partial. Orbit's pooled mean gives more weight to larger groups.
+
 Both use the [pinned FLaRe native Stretch simulator and tasks](https://github.com/JiahengHu/FLaRe/tree/656f46ab332b09490d30bc62b9fb58b7b4ecfd0d). The 20-action controller includes navigation, arm, grasp, room confirmation and explicit episode end. The horizon is 600 steps for navigation and manipulation, and 1,000 for SimpleExploreHouse. Orbit records native success and success weighted by episode length (SEL). The Trial timeline shows both RGB cameras and the control trace. CPU verification uses the saved terminal observations of the native success conditions. For RoomVisit, it uses the registered room IDs and the room recorded at each `sub_done` to reconstruct the terminal list of confirmations. Older recordings are checked against the number of `sub_done` actions.
 
 ## Prepare, build and register

@@ -90,6 +90,7 @@ const baseImage = (tag: string) =>
     "Local base image used to build the simulator. Its ID is checked during registration.",
     tag,
   );
+const navigationBase = "pytorch/pytorch:2.8.0-cuda12.8-cudnn9-runtime";
 const adapter = (name: string) => `examples/bench-adapters/${name}/adapter.py`;
 const python = (path: string, ...argv: string[]): PreparationAction => ({
   label: "Prepare benchmark files",
@@ -923,8 +924,9 @@ definitions.chores = native(
   "656f46ab332b09490d30bc62b9fb58b7b4ecfd0d",
   "chores",
   "configure_chores.py",
-  ["--assets", "{assets}", "--downloads", "{downloads}"],
+  ["--assets", "{assets}", "--downloads", "{downloads}", "--base-image", "{baseImage}"],
   [
+    baseImage(navigationBase),
     field(
       "downloads",
       "Original SPOC archives and catalogs",

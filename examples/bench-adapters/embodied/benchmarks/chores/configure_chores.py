@@ -119,11 +119,15 @@ def reference(source, root, prepared, suite, release):
             raise ValueError("CHORES RoomVisit room count differs from the catalog: " + index)
     profile = semantic_profile()
     return {
-        "id": suite + "/1", "scoreName": "CHORES native task success", "scoreErrors": "exclude",
+        "id": suite + "/1", "scoreName": "CHORES validation success by task type", "scoreErrors": "exclude",
+        "scoreGroups": {task: row["task_type"] for task, row in catalog.items()},
+        "scoreGroupOnly": True, "scoreGroupMetric": "sel",
+        "scoreCoverage": {"tasks": list(catalog), "perTask": 1, "firstStates": True, "environmentSeed": 0},
         "reference": {"evaluation": SOURCE, "catalogRevision": CATALOG_REVISIONS[suite],
                       "catalogFiles": files, "unity": release["thor"],
                       "files": {name: file_digest(source / name) for name in (
-                          "online_evaluation/max_episode_configs.py", "tasks/multi_task_eval_sampler.py")}},
+                          "online_evaluation/max_episode_configs.py", "tasks/multi_task_eval_sampler.py",
+                          "tasks/abstract_task.py", "utils/sel_utils.py")}},
         "benchmarkProfile": profile,
         "observationMap": {name: name for name in profile["observations"] if name != "navigation_pose"},
         "parameters": {"replanSteps": 1, "settleSteps": 0, "renderSize": 224, "successRule": "last"},
@@ -132,7 +136,8 @@ def reference(source, root, prepared, suite, release):
                         "controlHz": FPS, "catalog": catalog, "houses": house_digests, "tasks": list(catalog),
                         "roomVisitRooms": room_visit_rooms,
                         "taskTitles": {task: row["natural_language_spec"] for task, row in catalog.items()},
-                        "taskTags": {task: {"taskType": row["task_type"], "scene": str(row["house_index"])}
+                        "taskTags": {task: {"taskType": row["task_type"], "scene": str(row["house_index"]),
+                                            "horizon": str(horizon(row["task_type"]))}
                                      for task, row in catalog.items()},
                         "initialStateCounts": dict.fromkeys(catalog, 1),
                         "initialStateDigests": {task: digest(row) for task, row in catalog.items()},

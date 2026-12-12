@@ -102,6 +102,10 @@ class ChoresProtocolTests(unittest.TestCase):
             truncated[0].update(terminated=True, nativeDone=True)
             with self.assertRaisesRegex(ValueError, "native rule"):
                 verify_chores(reference, sample, initial, truncated, result)
+            changed = copy.deepcopy(controls)
+            changed[-1]["state"]["truncated"] = True
+            with self.assertRaisesRegex(ValueError, "native rule"):
+                verify_chores(reference, sample, initial, changed, result)
             for name in ACTIONS[8:]:
                 with self.subTest(manipulation=name):
                     manipulated = copy.deepcopy(controls)

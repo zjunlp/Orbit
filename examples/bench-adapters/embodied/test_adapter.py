@@ -362,7 +362,8 @@ class AdapterPlanningTests(unittest.TestCase):
                                 ("annotations.json.gz", {"cube": {}})):
                 with gzip.open(root / name, "wt", encoding="utf-8") as stream:
                     stream.write(json.dumps(value) + "\n")
-            for name in ("online_evaluation/max_episode_configs.py", "tasks/multi_task_eval_sampler.py"):
+            for name in ("online_evaluation/max_episode_configs.py", "tasks/multi_task_eval_sampler.py",
+                         "tasks/abstract_task.py", "utils/sel_utils.py"):
                 file = root / name
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text("# fixture\n")
@@ -383,7 +384,12 @@ class AdapterPlanningTests(unittest.TestCase):
                 manifest_path = prepared / "manifest.json"
                 manifest = json.loads(manifest_path.read_text())
                 self.assertEqual(manifest["inputs"], release["assets"])
-                config.reference(root, root, prepared, "chores-small", release)
+                reference = config.reference(root, root, prepared, "chores-small", release)
+                self.assertEqual(adapter.report_scope(reference), {
+                    "groups": {"ObjectNavType:000": "ObjectNavType"}, "groupOnly": True, "groupMetric": "sel",
+                    "coverage": {"tasks": ["ObjectNavType:000"], "perTask": 1, "firstStates": True,
+                                 "environmentSeed": 0}})
+                self.assertEqual(reference["environment"]["horizons"], {"ObjectNavType:000": 600})
 
                 write_archive(b"modified")
                 self.assertEqual(archive.stat().st_size, release["assetArchiveBytes"])

@@ -11,7 +11,7 @@ export const chores: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "Full CHORES-S and CHORES-L catalogs, with 1,887 and 2,091 frozen episodes.",
+      "CHORES-S and CHORES-L have 1,887 and 2,091 validation episodes. Each suite reports success and length-weighted success (SEL) for ten task types.",
       "examples/bench-adapters/embodied/benchmarks/chores/README.md",
     ),
   ],

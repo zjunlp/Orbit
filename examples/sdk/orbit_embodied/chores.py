@@ -224,8 +224,11 @@ class ChoresBenchmark:
                           native_action=[index], native_done=done, truncated=done and name != "end")
 
     def result(self):
-        steps = self.task.num_steps_taken()
-        return {"success": self.success, "successWeightedLength": success_weighted_length(self.row, self.success, steps)}
+        from utils.sel_utils import sel_metric
+
+        sel = sel_metric(success=self.success, optimal_episode_length=self.row["expert_length"],
+                         actual_episode_length=self.task.num_steps_taken())
+        return {"success": self.success, "successWeightedLength": sel}
 
     def start_video(self, directory):
         import imageio.v2 as imageio
@@ -306,6 +309,7 @@ def verify_chores(reference, sample, initial, controls, result):
         if (step["nativeAction"] != [action] or step["state"]["instruction"] != initial["instruction"]
                 or len(pose) != 4 or not all(math.isfinite(x) for x in pose) or step["reward"] != 0
                 or step["nativeSuccess"] is not success
+                or step["state"].get("truncated", False) is not (done and not stopped)
                 or step["terminated"] is not done or step["nativeDone"] is not done
                 or done != (index == len(controls))):
             raise ValueError("CHORES action, stopping or goal evidence differs from the native rule")
