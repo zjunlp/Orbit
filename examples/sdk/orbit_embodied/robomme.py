@@ -1,12 +1,14 @@
 """Native RoboMME public-test catalog, joint-angle rollout, and scoring evidence."""
 
+from base64 import b64decode, b64encode
 from contextlib import ExitStack
 import json
+import zlib
 
 from .binding import reset_seed, seed_asset
 
 
-HORIZON = 1300
+SPLITS = {"test": (50, 1300), "ood_test": (20, 1500)}
 VIDEO_FPS = 20
 CAMERAS = {"front_rgb": "front_rgb_list", "wrist_rgb": "wrist_rgb_list"}
 CAMERA_VIDEOS = {key: f"{key}.mp4" for key in CAMERAS}
@@ -19,33 +21,60 @@ SUITES = {
 NATIVE_STATUSES = ("ongoing", "success", "fail", "timeout", "error")
 
 
-def test_catalog(root):
+def test_catalog(root, split="test"):
     """Read the complete upstream public test metadata without importing the simulator."""
+    count, _ = SPLITS[split]
+    difficulties = ("ood",) if split == "ood_test" else ("easy", "medium", "hard")
     catalog = {}
     for tasks in SUITES.values():
         for task in tasks:
-            filename = root / "src/robomme/env_metadata/test" / f"record_dataset_{task}_metadata.json"
+            filename = root / "src/robomme/env_metadata" / split / f"record_dataset_{task}_metadata.json"
             metadata = json.loads(filename.read_text())
             rows = metadata["records"]
-            if (metadata["env_id"] != task or metadata["record_count"] != 50 or len(rows) != 50
-                    or {row["episode"] for row in rows} != set(range(50))):
-                raise ValueError("RoboMME public episode catalog is incomplete for " + task)
+            if (metadata["env_id"] != task or len(rows) != count
+                    or (split == "test" and metadata["record_count"] != count)
+                    or (split == "ood_test" and metadata["split"] != split)
+                    or {row["episode"] for row in rows} != set(range(count))):
+                raise ValueError(f"RoboMME {split} episode catalog is incomplete for {task}")
             for row in rows:
                 if (row["task"] != task or type(row["seed"]) is not int or not 0 <= row["seed"] < 2 ** 32
-                        or row["difficulty"] not in ("easy", "medium", "hard")):
+                        or row["difficulty"] not in difficulties):
                     raise ValueError("invalid RoboMME initial state for " + task)
             catalog[task] = [{field: row[field] for field in ("seed", "difficulty")}
                              for row in sorted(rows, key=lambda row: row["episode"])]
     return catalog
 
 
+def pack_history(images, states, exec_start_idx):
+    """Losslessly encode the upstream add_buffer payload, including long demonstrations."""
+    import numpy as np
+    from .wire import pack
+
+    front = np.stack(images, axis=0).astype(np.uint8, copy=False)[:, None]
+    front[1:] ^= front[:-1]
+    data = pack({"images": front, "state": np.stack(states).astype(np.float32, copy=False),
+                 "exec_start_idx": exec_start_idx, "add_buffer": True})
+    return b64encode(zlib.compress(data, 1)).decode("ascii")
+
+
+def unpack_history(history):
+    import numpy as np
+    from .wire import unpack
+
+    data = unpack(zlib.decompress(b64decode(history, validate=True)))
+    data["images"] = np.bitwise_xor.accumulate(data["images"], axis=0)
+    return data
+
+
 class RoboMMEBenchmark:
     action_size = 8
-    horizon = HORIZON
     settle_steps = 0
 
     def __init__(self, reference, task):
         self.reference, self.task = reference, task
+        self.split = reference["environment"]["suite"]
+        self.horizon = reference["environment"]["horizons"][task]
+        self.history = reference["environment"].get("history", False)
         self.env = None
         self.video_stack = ExitStack()
         self.videos = {}
@@ -60,9 +89,9 @@ class RoboMMEBenchmark:
         reset_seed(sample, self.reference)
         self.episode = int(sample["initialStateId"])
         self.initial = self.reference["environment"]["testEpisodes"][self.task][self.episode]
-        builder = BenchmarkEnvBuilder(env_id=self.task, dataset="test", action_space="joint_angle",
+        builder = BenchmarkEnvBuilder(env_id=self.task, dataset=self.split, action_space="joint_angle",
                                       gui_render=False, max_steps=self.horizon)
-        if (builder.get_episode_num() != 50 or builder.resolve_episode(self.episode) !=
+        if (builder.get_episode_num() != SPLITS[self.split][0] or builder.resolve_episode(self.episode) !=
                 (self.initial["seed"], self.initial["difficulty"])):
             raise ValueError("native RoboMME episode differs from the frozen test metadata")
         self.env = builder.make_env_for_episode(self.episode)
@@ -70,8 +99,9 @@ class RoboMMEBenchmark:
         task_goal = info["task_goal"]
         self.instruction = task_goal[0] if isinstance(task_goal, list) else task_goal
         self.steps, self.status, self.done = 0, "ongoing", False
-        self.observation = self.observations(raw)
         self.demo_frames = len(raw["front_rgb_list"]) - 1
+        self.images, self.states = [], []
+        self.observation = self.observations(raw)
         if self.directory is not None and self.demo_frames:
             self.record_demonstration(raw)
         return self.observation
@@ -79,12 +109,24 @@ class RoboMMEBenchmark:
     def observations(self, raw):
         import numpy as np
 
-        return {
+        def joint_state(index):
+            return np.concatenate((raw["joint_state_list"][index], raw["gripper_state_list"][index][:1]),
+                                  dtype=np.float32)
+
+        observation = {
             **{key: raw[native][-1] for key, native in CAMERAS.items()},
-            "joint_state": np.concatenate((raw["joint_state_list"][-1], raw["gripper_state_list"][-1][:1]),
-                                          dtype=np.float32),
+            "joint_state": joint_state(-1),
             "instruction": self.instruction,
         }
+        if self.history:
+            for index in (range(self.demo_frames + 1) if self.steps == 0 else [-1]):
+                self.images.append(raw["front_rgb_list"][index].copy())
+                self.states.append(joint_state(index))
+            if self.steps % self.reference["parameters"]["replanSteps"] == 0:
+                observation["history"] = pack_history(self.images, self.states, self.demo_frames if not self.steps else 0)
+                self.images.clear()
+                self.states.clear()
+        return observation
 
     def state(self, observation):
         return {"joint_state": observation["joint_state"].tolist(), "instruction": self.instruction,
@@ -158,7 +200,9 @@ def verify_robomme(reference, sample, initial, controls, result):
     import numpy as np
 
     episode = int(sample["initialStateId"])
-    frozen = reference["environment"]["testEpisodes"][sample["taskId"]][episode]
+    environment = reference["environment"]
+    frozen = environment["testEpisodes"][sample["taskId"]][episode]
+    horizon = environment["horizons"][sample["taskId"]]
     native = result["native"]
     demo = initial["demonstrationFrames"]
     if (native["source"] != "RoboMME native status" or native["task"] != sample["taskId"]
@@ -174,13 +218,14 @@ def verify_robomme(reference, sample, initial, controls, result):
         status = state["status"]
         done = status != "ongoing"
         success = status == "success"
-        if (status not in NATIVE_STATUSES or state["instruction"] != initial["instruction"]
+        if (status not in NATIVE_STATUSES or status == "error" or state["instruction"] != initial["instruction"]
                 or state["demonstrationFrames"] != demo or row["nativeDone"] is not done
                 or row["nativeSuccess"] is not success or row["reward"] != float(success)
-                or row["terminated"] is not (done or index == HORIZON)
+                or row["terminated"] is not (done or index == horizon)
+                or row["terminated"] is not (index == len(controls))
                 or row["nativeAction"] != np.asarray(row["action"], dtype=np.float32).tolist()):
             raise ValueError("RoboMME control evidence contradicts the native protocol")
     last = controls[-1]["state"]["status"]
     if (last != native["nativeStatus"] or native["termination"] != ("horizon" if last == "ongoing" else last)
-            or result["success"] is not (last == "success")):
+            or native.get("success") is not (last == "success") or result["success"] is not (last == "success")):
         raise ValueError("RoboMME terminal status differs from the scoring evidence")

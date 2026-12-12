@@ -467,7 +467,7 @@ for (const id of ["webvoyager", "online-mind2web"])
 
 const rlinf = "1bf78980d9339cbc67497eddceb9a1e3a74e2acc";
 const robommeRepository = "RoboMME/robomme_benchmark";
-const robommeRevision = "777c595d9c443405fdc145452929bc5890c13e19";
+const robommeRevision = "224ca4100395cf934789037c2332eb61cc629a73";
 const nativeDefinitions: Record<string, RecipeDefinition> = {
   "behavior-1k": native(
     "StanfordVL/BEHAVIOR-1K",

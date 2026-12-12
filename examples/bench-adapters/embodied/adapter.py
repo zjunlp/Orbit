@@ -283,7 +283,8 @@ def tasks(req):
                              }, "methods": ["policy"],
                              **({"identity": {"id": "chores", "name": "CHORES", "variant": variant}}
                                 if variant else {}),
-                             **({"identity": {"id": "robomme", "name": "RoboMME", "variant": "Public test"}}
+                             **({"identity": {"id": "robomme", "name": "RoboMME",
+                                              "variant": "OOD test" if environment.get("suite") == "ood_test" else "Public test"}}
                                 if kind == "robomme" else {}),
                              "taxonomy": {"domains": ["robotics"],
                                           "taskTypes": (["navigation", "manipulation"] if kind == "chores" else

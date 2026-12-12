@@ -13,7 +13,7 @@ import numpy as np
 from orbit_embodied import digest, resolve_binding, run_episode, verify_episode
 from orbit_embodied.binding import reset_seed, seed_asset
 from orbit_embodied.evidence import seal, write_json
-from orbit_embodied.robomme import RoboMMEBenchmark
+from orbit_embodied.robomme import RoboMMEBenchmark, SUITES, unpack_history
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench-adapters/embodied/benchmarks/robomme"))
@@ -21,6 +21,59 @@ from configure_robomme import reference
 
 
 class RoboMMETests(unittest.TestCase):
+    def test_ood_catalog_and_lossless_reference_history(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory = root / "src/robomme/env_metadata/ood_test"
+            directory.mkdir(parents=True)
+            for tasks in SUITES.values():
+                for task in tasks:
+                    records = [{"task": task, "episode": index, "seed": index + 100, "difficulty": "ood"}
+                               for index in reversed(range(20))]
+                    file = directory / f"record_dataset_{task}_metadata.json"
+                    write_json(file, {"env_id": task, "split": "ood_test", "records": records})
+            recipe = reference(root, "ood_test", history=True)
+            self.assertEqual(sum(recipe["environment"]["initialStateCounts"].values()), 320)
+            self.assertEqual(recipe["scoreCoverage"]["perTask"], 20)
+            self.assertEqual(recipe["scoreGroups"]["VideoRepick"], "reference")
+            self.assertIn("history", recipe["observationMap"])
+            records[-1]["difficulty"] = "hard"
+            write_json(file, {"env_id": task, "split": "ood_test", "records": records})
+            with self.assertRaisesRegex(ValueError, "invalid RoboMME"):
+                reference(root, "ood_test")
+
+        def raw(frames):
+            return {"front_rgb_list": [np.full((4, 4, 3), i, np.uint8) for i in frames],
+                    "wrist_rgb_list": [np.full((4, 4, 3), 100 + i, np.uint8) for i in frames],
+                    "joint_state_list": [np.full(7, i) for i in frames],
+                    "gripper_state_list": [np.array([0.1, 0.2]) for _ in frames]}
+
+        env, builder = Mock(), Mock()
+        builder.get_episode_num.return_value = 20
+        builder.resolve_episode.return_value = (119, "ood")
+        builder.make_env_for_episode.return_value = env
+        env.reset.return_value = raw(range(4)), {"task_goal": ["Pick it up"]}
+        factory = Mock(return_value=builder)
+        modules = {"robomme": SimpleNamespace(robomme_env=object()), "robomme.robomme_env": object(),
+                   "robomme.env_record_wrapper": SimpleNamespace(BenchmarkEnvBuilder=factory)}
+        benchmark = RoboMMEBenchmark(recipe, "VideoRepick")
+        with patch.dict(sys.modules, modules):
+            initial = benchmark.reset({"taskId": "VideoRepick", "initialStateId": "19", "environmentSeed": 0,
+                                       "initialStateDigest": seed_asset(recipe, "VideoRepick")})
+        factory.assert_called_once_with(env_id="VideoRepick", dataset="ood_test", action_space="joint_angle",
+                                        gui_render=False, max_steps=1500)
+        history = unpack_history(initial["history"])
+        self.assertEqual(history["exec_start_idx"], 3)
+        np.testing.assert_array_equal(history["images"][:, 0, 0, 0, 0], np.arange(4))
+        np.testing.assert_array_equal(history["state"][:, 0], np.arange(4))
+        for step in range(1, 17):
+            env.step.return_value = raw([step + 3]), 0, False, False, {"status": "ongoing"}
+            observation = benchmark.step(np.zeros(8)).observation
+        history = unpack_history(observation["history"])
+        self.assertEqual(history["exec_start_idx"], 0)
+        np.testing.assert_array_equal(history["images"][:, 0, 0, 0, 0], np.arange(4, 20))
+        np.testing.assert_array_equal(history["state"][:, 0], np.arange(4, 20))
+
     def test_native_status_controls_scoring_and_rejects_wrong_reset_evidence(self):
         frozen = {"seed": 730010, "difficulty": "medium"}
         with tempfile.TemporaryDirectory() as temp:
