@@ -9,7 +9,7 @@ export const liberoPlus: Omit<SupportedBenchmark, "registrationNames"> = {
   taxonomyGroups: [group("LIBERO robustness", { ...native, targets: ["control", "robustness"] })],
   integrations: [
     nativeRoute(
-      "Four native suites, with one official initial state per perturbation variant.",
+      "Four native suites with one trial per variant. The pooled registration reports seven perturbation groups and a sample-weighted total.",
       "examples/bench-adapters/embodied/benchmarks/libero-plus/README.md",
     ),
   ],

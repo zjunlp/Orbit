@@ -241,7 +241,12 @@ def check_distinct_resets(samples, reference=None):
 
 
 def check_plan_resets(samples, reference):
-    if reference.get("environment", {}).get("kind") in GENERATED_ENVIRONMENTS:
+    environment = reference.get("environment", {})
+    if environment.get("kind") == "libero-plus" and environment.get("protocol") == "one-trial":
+        if (len({item["taskId"] for item in samples}) != len(samples)
+                or any(item["initialStateId"] != "0" or item["repetition"] != 0 for item in samples)):
+            raise ValueError("LIBERO-Plus evaluates each variant once at initial state 0")
+    if environment.get("kind") in GENERATED_ENVIRONMENTS:
         check_distinct_resets(samples, reference)
     else:
         for sample in samples:

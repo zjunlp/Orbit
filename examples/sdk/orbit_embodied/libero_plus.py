@@ -50,6 +50,8 @@ def initial_state_path(root, suite, name):
 
 
 def catalog(root, suite):
+    if suite == "all":
+        return [row for name in SUITE_COUNTS for row in catalog(root, name)]
     root = root / "libero/libero"
     tree = ast.parse((root / "benchmark/libero_suite_task_map.py").read_text())
     assignment = next(node for node in tree.body if isinstance(node, ast.Assign)

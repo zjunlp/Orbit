@@ -66,6 +66,23 @@ class LiberoProtocolTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "first native done"):
                 verify_libero_controls(rows, settle, 3, lifelong=True)
 
+    def test_plus_uses_one_trial_even_in_pooled_registration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            reference = root / "reference.json"
+            reference.write_text(json.dumps({"environment": {"kind": "libero-plus", "suite": "all",
+                                                               "protocol": "one-trial"}}))
+            sample = {"taskId": "libero_object:variant", "initialStateId": "0", "environmentSeed": 7, "repetition": 0}
+            with self.assertRaisesRegex(ValueError, "each variant once"):
+                check_plan_resets([sample, {**sample, "environmentSeed": 8}], json.loads(reference.read_text()))
+            for selection in (["--initial-state", "0", "--repetitions", "2"],
+                              ["--initial-state", "0", "--initial-state", "0"]):
+                result = subprocess.run([sys.executable, "-B", str(HERE / "plan.py"), "--reference-file",
+                                         str(reference), "--reference-source", str(root), "--all-tasks", *selection],
+                                        text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("each variant once", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

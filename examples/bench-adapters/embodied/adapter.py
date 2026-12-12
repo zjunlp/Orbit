@@ -192,6 +192,9 @@ def tasks(req):
         if suite != environment["suite"]:
             raise ValueError("LIBERO-Plus suite differs from the frozen registration")
         listing = libero_plus_catalog(root, suite)
+        if environment.get("protocol") == "one-trial":
+            groups = {task["id"]: task["tags"]["perturbation"] for task in listing}
+            scope.update(groups=groups, coverage={"tasks": list(groups), "perTask": 1, "firstStates": True})
         for task in listing:
             set_initial_state_count(task, 1)
     else:
@@ -344,7 +347,8 @@ def solve_member(trial, reference, implementation, episode_id):
             raise ValueError("sample differs from the frozen native catalog")
         reset_seed(sample, reference)
     if environment.get("kind") == "libero-plus":
-        if sample["taskId"].partition(":")[0] != environment["suite"] or sample["initialStateId"] != "0":
+        if (sample["taskId"].partition(":")[0] not in reference["horizons"] or sample["initialStateId"] != "0"
+                or (environment.get("protocol") == "one-trial" and sample["repetition"] != 0)):
             raise ValueError("LIBERO-Plus requires the selected suite and one initial state per task")
     definition = trial["method"].get("policySnapshot")
     if not definition:

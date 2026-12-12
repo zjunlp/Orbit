@@ -8,9 +8,15 @@ The four perturbation suites use the native LIBERO-Plus environment at `4976dc30
 | Object | 2,518 | `libero-plus-object-native` |
 | Goal | 2,591 | `libero-plus-goal-native` |
 | Long | 2,519 | `libero-plus-long-native` |
-| Total | 10,030 | |
+| Total | 10,030 | `libero-plus-all-native` |
 
 Each variant uses initial-state index 0 from the fork's native resolver. The fork applies camera, robot, instruction, lighting, texture, noise and layout perturbations. The runtime includes a motion-blur decode compatibility fix for the fork's ImageMagick path. Orbit uses the OpenVLA-OFT runner's standard LIBERO horizons, ten settle actions and eight-action chunks with the LIBERO-Plus one-trial recipe. OFT checkpoints use the normalization key for the selected suite. [OpenVLA-OFT LIBERO reference](https://github.com/moojink/openvla-oft/blob/e4287e94541f459edc4feabc4e181f537cd569a8/experiments/robot/libero/run_libero_eval.py)
+
+The pooled registration records all seven categories as report groups. Its total equals
+the number of successes divided by 10,030 on a complete plan. The category counts differ,
+so their unweighted mean gives a different statistic. Use a policy with one compatible
+normalization rule across all four suites for a pooled run. Suite-specific policies
+should use the four separate registrations.
 
 ## Build and register
 
@@ -22,7 +28,7 @@ docker build --build-arg BENCHMARK_BASE="$LIBERO_RUNTIME" --build-context libero
 python3 examples/bench-adapters/embodied/benchmarks/libero-plus/configure_libero_plus.py --source "$LIBERO_PLUS_SOURCE" \
   --assets "$LIBERO_PLUS_ASSETS" --benchmark-image orbit/libero-plus:reference --output-dir "$LOCAL_CONFIG"
 orbit data add libero-plus-assets "$LIBERO_PLUS_ASSETS"
-for suite in spatial object goal long; do
+for suite in all spatial object goal long; do
   orbit bench add-file "$LOCAL_CONFIG/$suite/benchmark.json"
 done
 ```
@@ -38,6 +44,16 @@ orbit bench run libero-plus-spatial-native \
   --sample-plan "$LOCAL_CONFIG/spatial/samples.json"
 ```
 
+Use `--reference-file "$LOCAL_CONFIG/all/reference.json" --all-tasks --standard` to
+plan the pooled evaluation. Omit `--suite` to use the registered selection. The generator
+checks the complete asset tree and every variant's BDDL and reset file. The one-trial
+planner rejects repeated task IDs, initial states or repetitions.
+
 ## Verification
 
+The pooled plan expands all 10,030 variants. CPU checks sampled one Spatial variant
+from each category. A synthetic zero-action policy ran one 220-control episode under
+the pooled profile, and the independent verifier accepted the evidence.
+
+Earlier checks used individual registrations.
 All 10,030 reset-file resolutions matched the pinned fork's loader. A native GPU sample covered one variant in each of the seven categories for each suite (28 reset, render, and control checks). A two-episode Spatial batch used the existing OpenVLA-OFT checkpoint and succeeded on the sampled light and texture variants. Independent CPU verification and saved-output rescore agreed.

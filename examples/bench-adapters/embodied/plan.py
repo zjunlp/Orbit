@@ -71,6 +71,10 @@ def main():
         args.suite = environment.get("suite", "libero_spatial") if kind in ("libero", "libero-plus") else "libero_spatial"
     if kind == "libero" and environment.get("protocol") == "lifelong" and args.suite not in reference["horizons"]:
         parser.error("--suite must match the registered lifelong LIBERO suite")
+    if kind == "libero-plus" and environment.get("protocol") == "one-trial":
+        if (args.repetitions != 1 or (args.initial_state and args.initial_state != [0])
+                or (args.task and len(set(args.task)) != len(args.task))):
+            parser.error("LIBERO-Plus evaluates each variant once at initial state 0")
     if args.all_candidates:
         if kind != "robodojo":
             parser.error("--all-candidates is only available for RoboDojo")
