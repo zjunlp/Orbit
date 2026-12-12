@@ -224,6 +224,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Embodied: policies and native benchmarks
 
+- [20261212](20261212-embodied-comparison-recovery.md) Align configuration history with comparisons and protect shared episodes on cancellation and rescore
 - [20261128](20261128-native-evaluation-review-baseline.md) Stable review baselines for native evaluations
 - [20261127](20261127-native-recording-timelines.md) Basic native timelines from recorder metadata
 - [20261124](20261124-robotwin-current-source.md) Unify native RoboTwin on the current upstream revision

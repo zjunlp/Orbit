@@ -495,9 +495,9 @@ export class TrialMachine {
     }
   }
 
-  hasEpisodeEvidence(t: Trial, solve: Run): boolean {
+  batchVerification(t: Trial, solve: Run): { hasEvidence: boolean; skipReason: string | null } {
     const member = t.batch?.plan.members[t.batch.index];
-    return Boolean(
+    const hasEvidence = Boolean(
       member &&
         existsSync(
           join(
@@ -508,6 +508,11 @@ export class TrialMachine {
           ),
         ),
     );
+    const skipReason =
+      !hasEvidence && this.batchEpisodeNotStarted(t, solve)
+        ? "shared batch stopped before this episode started"
+        : null;
+    return { hasEvidence, skipReason };
   }
 
   private batchEpisodeNotStarted(t: Trial, solve: Run): boolean {
@@ -544,16 +549,15 @@ export class TrialMachine {
       );
       return this.finish(t, outcome);
     }
-    const batchEvidence = this.hasEpisodeEvidence(t, solve);
-    if (!batchEvidence && this.batchEpisodeNotStarted(t, solve))
-      return this.skipped(t, "unknown", "shared batch stopped before this episode started", solve);
+    const { hasEvidence, skipReason } = this.batchVerification(t, solve);
+    if (skipReason) return this.skipped(t, "unknown", skipReason, solve);
     const sv = solveVerdict(solve);
     // An Agent that could not reach or use its model left nothing worth verifying; an explicit
     // rescore (history kept) verifies anyway, and an after phase has already verified.
     const agent = t.history.length === 0 ? await this.agentFailure(solve) : null;
     if (agent && !solve.spec.after)
       return this.finish(t, classify(solve, null, null, t.issues, agent));
-    if ((!sv.verify || this.cancelled(job.id, t)) && !batchEvidence) {
+    if ((!sv.verify || this.cancelled(job.id, t)) && !hasEvidence) {
       const outcome = classify(solve, null, null, t.issues);
       if (sv.verify) {
         outcome.evaluation = "unknown";

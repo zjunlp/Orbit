@@ -426,8 +426,20 @@ export class OrbitClient {
     );
   benchCancel = (id: string) =>
     this.call(BenchJob, `/bench/jobs/${enc(id)}/cancel`, { method: "POST" });
-  benchCompare = (ids: string[]) =>
-    this.call(BenchCompare, `/bench/compare?jobs=${ids.map(enc).join(",")}`);
+  benchCompare = async (ids: string[], methods?: string[]) => {
+    const scope = methods?.map((method) => `&method=${enc(method)}`).join("") ?? "";
+    const result = await this.call(
+      BenchCompare,
+      `/bench/compare?jobs=${ids.map(enc).join(",")}${scope}`,
+    );
+    if (
+      methods &&
+      (result.columns.length !== methods.length ||
+        result.columns.some((c, i) => c.jobId !== ids[i] || c.method !== methods[i]))
+    )
+      throw new Error("This daemon did not restrict the comparison to the requested methods.");
+    return result;
+  };
 
   folders = () => this.call(FolderList, "/folders").then((r) => r.folders);
   move = (ids: string[], folder: string) =>

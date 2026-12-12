@@ -376,6 +376,8 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   `score` 回复给出每个 trial 的值。内置指标 `score` = `100 · score / maxScore`（%）始终存在。
 - **Orbit 有效口径**：只用 valid trial；先在每个任务内对 seed 取均值，再对任务取均值；标准误按任务聚类，给出 95% CI。
   跨 job 对比给出全部均值、配对均值和相对基线的配对差（CI 不含 0 才判为更好/更差）。参照 Anthropic《A statistical approach to model evaluations》。
+- **具身配对**按所选配置列计算。配置历史和跨 job 对比都要求每个配对任务的有效样本身份与实际预算一致。
+  共享批次还要求批量大小、完整样本顺序与分组一致。
 - **官方口径**：adapter 声明的 `OfficialRule`（`errors: exclude|fail`、`unit: sample|task`、`failValue`、`metric`）在提交时冻结，
   在 job × method 层计算并与 Orbit 口径并列显示、分别命名；有样本未计入即标 `partial`。不以重算值冒充官方分数。
 - **报告修订**：`bench_reports` 按 `(job, revision)` 追加不可变报告（`orbit-report/1`；原生样本计划为 `orbit-report/2`），记录计划、
@@ -514,6 +516,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   `--batch-size` 让多个 trial 顺序共享一个 solve Run（模型服务启动一次），每个 trial 仍独立 verify、score 与重评。
 - **证据与验证**：容器内薄 driver（`examples/sdk/orbit_embodied`）调用官方环境，逐步动作、初态与源码包摘要原子封存；
   独立 CPU verifier 只读 solve 证据复核原生判定与停止条件，不启动模型或仿真。原生判定与 Orbit 有效性分开，可选媒体失败不改变分数。
+  共享批次以单轮证据清单发布为封存点。封存前收到取消信号则中断该轮。最终回执确认未启动且无证据的回合跳过验分和重评。
 - **接入验收**：端点协议、benchmark 原生语义与模型完整套件成绩分别验证，互不替代。`bench calibrate --policy --sample-plan --budget`
   只接受真实模型、2–5 个冻结样本，报告标为 Policy 接入检查。
 - 各 benchmark 的冻结条件见 [具身适配器索引](../examples/bench-adapters/embodied/README.md)，模型 × benchmark 覆盖见[具身兼容矩阵](guides/embodied-compatibility.md)。

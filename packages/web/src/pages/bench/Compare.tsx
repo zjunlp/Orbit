@@ -16,7 +16,7 @@ import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import { Conditions } from "./Conditions.tsx";
 import { jobLabel } from "./common.tsx";
-import { changedRows, withBaseline } from "./conditions.ts";
+import { changedRows, linkedMethods, withBaseline } from "./conditions.ts";
 import "./workflow.css";
 
 const MAX_JOBS = 40;
@@ -24,12 +24,13 @@ const MAX_JOBS = 40;
 export function BenchComparePage() {
   const loc = useLocation();
   const ids = [...new Set((loc.query.get("jobs") ?? "").split(",").filter(Boolean))];
-  const key = ids.join(",");
+  const methods = linkedMethods(ids, loc.query);
+  const key = JSON.stringify({ ids, methods });
   const tooMany = ids.length > MAX_JOBS;
-  const enabled = ids.length > 0 && !tooMany;
+  const enabled = ids.length > 0 && !tooMany && methods !== null;
   const cmp = useAsync(
     async (signal) => ({
-      value: enabled ? await api.benchCompare(ids, signal) : null,
+      value: enabled ? await api.benchCompare(ids, signal, methods) : null,
       receivedAt: new Date().toISOString(),
     }),
     [key],
@@ -48,6 +49,20 @@ export function BenchComparePage() {
   const jobs = c?.jobs ?? (legacy ? selected.data?.jobs : undefined);
   const byId = new Map(jobs?.map((job) => [job.id, job]));
   const choose = `/bench${ids.length ? `?sel=${ids.map(encodeURIComponent).join(",")}` : ""}`;
+  const selectJobs = (next: string[]) =>
+    setQuery({
+      jobs: next.join(",") || null,
+      ...(methods !== undefined && {
+        baselineJob: null,
+        baselineMethod: null,
+        targetJob: null,
+        targetMethod: null,
+        baseline: null,
+        target: null,
+        change: null,
+        metric: null,
+      }),
+    });
 
   return (
     <>
@@ -62,23 +77,28 @@ export function BenchComparePage() {
               <Link className="btn sm" href={choose}>
                 Choose evaluations
               </Link>
+              {methods !== undefined && ids.length > 0 && (
+                <button type="button" className="btn sm" onClick={() => selectJobs(ids)}>
+                  Compare all configurations
+                </button>
+              )}
               {ids.length > 0 && (
-                <button
-                  type="button"
-                  className="btn sm ghost"
-                  onClick={() => setQuery({ jobs: null })}
-                >
+                <button type="button" className="btn sm ghost" onClick={() => selectJobs([])}>
                   Clear selection
                 </button>
               )}
             </div>
+            {methods && (
+              <p className="sub">Pairing uses only the two configurations shown below.</p>
+            )}
             <div className="bench-comparison-selection">
-              {ids.slice(0, MAX_JOBS).map((id) => {
+              {ids.slice(0, MAX_JOBS).map((id, i) => {
                 const job = byId.get(id);
                 return (
                   <div key={id} className="bench-comparison-choice">
                     <div className="col" style={{ gap: 4, minWidth: 0 }}>
                       <Link href={jobPath(id)}>{job ? jobLabel(job) : id}</Link>
+                      {methods && <span>Configuration · {methods[i]}</span>}
                       <span className="faint">
                         {job ? `${job.spec.benchmark} · ${job.state}` : "Saved evaluation"}
                       </span>
@@ -88,9 +108,7 @@ export function BenchComparePage() {
                       className="btn sm ghost"
                       aria-label={`Remove ${id} from comparison`}
                       title="Remove from comparison"
-                      onClick={() =>
-                        setQuery({ jobs: ids.filter((value) => value !== id).join(",") || null })
-                      }
+                      onClick={() => selectJobs(ids.filter((value) => value !== id))}
                     >
                       <IconX size={14} />
                     </button>
@@ -106,10 +124,15 @@ export function BenchComparePage() {
               <button
                 type="button"
                 className="btn sm"
-                onClick={() => setQuery({ jobs: ids.slice(0, MAX_JOBS).join(",") })}
+                onClick={() => selectJobs(ids.slice(0, MAX_JOBS))}
               >
                 Keep first {MAX_JOBS} selections
               </button>
+            </div>
+          ) : methods === null ? (
+            <div className="callout" role="alert">
+              This configuration link must select one configuration from each of two evaluations.
+              Open the comparison again from <Link href="/configurations">Configurations</Link>.
             </div>
           ) : ids.length === 0 ? (
             <Empty title="Pick jobs to compare" icon={<IconCompare size={36} />}>
@@ -249,9 +272,13 @@ function CompareView({ c: original }: { c: Compare }) {
       <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
         <MetricSwitch metrics={c.metrics} value={metric} onChange={setMetric} />
         <span className="faint">
-          {metric.description ?? metric.label} · cells: mean over valid trials (valid/total) ·{" "}
-          <b>paired</b>: the {paired} task{paired === 1 ? "" : "s"} every column has · Δ: mean
-          per-task difference to <b>{base}</b> with 95% CI
+          {metric.description ?? metric.label} · cells show the mean over valid trials (valid/total)
+          ·{" "}
+          <b>
+            {paired} paired task{paired === 1 ? "" : "s"}
+          </b>{" "}
+          with comparable results across all displayed configurations · Δ shows the mean per-task
+          difference from <b>{base}</b> with 95% CI
         </span>
       </div>
       <section className="card">

@@ -7,13 +7,15 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AdapterHandlers, handle } from "../src/bench/adapter.ts";
 import * as batches from "../src/bench/batches.ts";
+import { methodLines } from "../src/bench/hub.ts";
 import { connectorIssues, PolicyRegistry } from "../src/bench/policies.ts";
 import { AdapterClient } from "../src/bench/protocol.ts";
 import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { methodBasis, revisionOf } from "../src/bench/revision.ts";
 import { checkSamplePlan, contentDigest, resolveBinding } from "../src/bench/samples.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { checkPlanAgainstBenchmark } from "../src/bench/submit-validation.ts";
-import { buildReport, compareJobs, planDigest } from "../src/bench/summary.ts";
+import { buildReport, compareJobs, planDigest, summarize } from "../src/bench/summary.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterRequest,
@@ -56,9 +58,10 @@ function sample(
   initialStateId = "0",
   initialStateDigest = `sha256:${"a".repeat(64)}`,
   environmentSeed = 7,
+  taskId = "synthetic:task",
 ) {
   const content = {
-    taskId: "synthetic:task",
+    taskId,
     benchmarkProfile: reference.id,
     initialStateId,
     initialStateDigest,
@@ -69,8 +72,7 @@ function sample(
   return EpisodeSample.parse({ ...content, sampleId: contentDigest(content) });
 }
 
-function plan() {
-  const items = [sample("0"), sample("1")];
+function plan(items = [sample("0"), sample("1")]) {
   return checkSamplePlan({ version: 1, items, digest: contentDigest(items) });
 }
 
@@ -244,13 +246,15 @@ it("binds OpenPI and GR00T policies with the native RoboCasa observation and act
   ).toThrow();
 });
 
-function comparisonFixture() {
+function comparisonFixture(samples?: EpisodeSample[]) {
+  const samplePlan = plan(samples);
+  const { items } = samplePlan;
   const job = BenchJob.parse({
     id: "synthetic-job",
     spec: {
       benchmark: "synthetic",
-      tasks: ["synthetic:task"],
-      samplePlan: plan(),
+      tasks: [...new Set(items.map((s) => s.taskId))],
+      samplePlan,
       methods: [
         { name: "p", agent: "policy", policyRef: "synthetic-policy", policySnapshot: policy() },
       ],
@@ -267,7 +271,7 @@ function comparisonFixture() {
     createdAt: "2026-11-06",
     endedAt: "2026-11-06",
   });
-  const trials = plan().items.map((item, i) =>
+  const trials = items.map((item, i) =>
     Trial.parse({
       id: `synthetic-trial-${i}`,
       jobId: job.id,
@@ -291,6 +295,86 @@ function comparisonFixture() {
   );
   return { job, trials };
 }
+
+function historyFixture(id: string, items: EpisodeSample[]) {
+  const { job, trials } = comparisonFixture(items);
+  job.id = id;
+  job.createdAt = `2026-11-0${id}`;
+  for (const trial of trials) trial.jobId = id;
+  const method = job.spec.methods[0];
+  if (!method?.policySnapshot) throw new Error("missing policy");
+  method.policySnapshot.version = id;
+  job.revisions.p = revisionOf(
+    methodBasis(method, { authKind: null, cliVersion: null, bundleDigest: null }),
+  );
+  return { job, trials };
+}
+
+it.each([false, true])(
+  "pairs configuration history on the same planned samples as Compare (saved=%s)",
+  (saved) => {
+    const original = historyFixture("1", [sample("0")]);
+    const current = historyFixture("2", [sample("1")]);
+    const history = (other: typeof current, baseline = original) => {
+      const rows = [baseline, other];
+      const reports = rows.map(({ job, trials }) =>
+        buildReport(job, trials, "finished", 1, job.createdAt),
+      );
+      const lines = methodLines(
+        rows.map(({ job, trials }) => ({ ...job, summary: summarize(["p"], trials) })),
+        (id) => {
+          if (saved) throw new Error("must pair from saved entries");
+          return rows.find((r) => r.job.id === id)?.trials ?? [];
+        },
+        (id) => (saved ? reports.filter((r) => r.jobId === id) : []),
+      );
+      const [newer, older] = lines[0]?.revisions.map((r) => r.results[0]) ?? [];
+      expect(newer?.versus?.pairedTasks ?? 0).toBe(compareJobs(rows).stats.score?.pairedTasks);
+      return { versus: newer?.versus, sameTrend: newer?.condition === older?.condition };
+    };
+    expect(history(current)).toEqual({ versus: null, sameTrend: false });
+    const same = historyFixture("2", [sample("0")]);
+    same.job.spec.timeoutMin = 10;
+    same.job.resources = { "synthetic:task": { cpus: 2, memGB: 4, gpus: 0, timeoutMin: 99 } };
+    expect(history(same)).toMatchObject({ versus: { pairedTasks: 1 }, sameTrend: true });
+    same.job.spec.timeoutMin = 20;
+    expect(history(same).versus).toBeNull();
+    const partial = historyFixture("2", [sample("0"), sample("1")]);
+    expect(history(partial).versus).toBeNull();
+    if (partial.trials[1]?.outcome) partial.trials[1].outcome.evaluation = "invalid";
+    expect(history(partial).versus?.pairedTasks).toBe(1);
+    partial.job.spec.batchSize = 2;
+    expect(history(partial).versus).toBeNull();
+    const shared = sample("0", undefined, 7, "synthetic:other");
+    const first = historyFixture("1", [sample("0"), shared]);
+    const second = historyFixture("2", [sample("1"), shared]);
+    expect(history(second, first)).toMatchObject({ versus: { pairedTasks: 1 }, sameTrend: false });
+    const reordered = historyFixture("2", [shared, sample("0")]);
+    expect(history(reordered, first)).toMatchObject({
+      versus: { pairedTasks: 2 },
+      sameTrend: true,
+    });
+    first.job.spec.batchSize = 2;
+    reordered.job.spec.batchSize = 2;
+    expect(history(reordered, first)).toEqual({ versus: null, sameTrend: false });
+  },
+);
+
+it("keeps a third method out of the selected pair's sample intersection", () => {
+  const a = historyFixture("1", [sample()]);
+  const b = historyFixture("2", [sample()]);
+  const method = b.job.spec.methods[0];
+  const trial = b.trials[0];
+  if (!method || !trial) throw new Error("missing fixture");
+  b.job.spec.methods.push({ ...method, name: "other" });
+  b.trials.push({ ...trial, id: "other", method: "other", outcome: null });
+  expect(compareJobs([a, b]).stats.score?.pairedTaskIds).toEqual([]);
+  const pair = compareJobs([
+    { ...a, method: "p" },
+    { ...b, method: "p" },
+  ]);
+  expect(pair.stats.score?.pairedTaskIds).toEqual(["synthetic:task"]);
+});
 
 it.each([
   [

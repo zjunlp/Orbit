@@ -1158,10 +1158,15 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
   bench
     .command("compare <jobs...>")
     .description("per-task method comparison; paired means use tasks valid for every method")
+    .option(
+      "--method <name>",
+      "compare one method per job (repeat in job order)",
+      (v, p: string[] = []) => [...p, v],
+    )
     .option("--metric <name>", "metric to compare (default: the primary one)")
     .option("--json", "print JSON")
-    .action(async (ids: string[], o: { json?: boolean; metric?: string }) => {
-      const c = await (await client()).benchCompare(ids);
+    .action(async (ids: string[], o: { json?: boolean; metric?: string; method?: string[] }) => {
+      const c = await (await client()).benchCompare(ids, o.method);
       print(o.json, c, () => formatCompare(c, o.metric));
     });
 }

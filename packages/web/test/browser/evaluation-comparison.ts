@@ -106,7 +106,10 @@ await page.route("**/api/v1/**", async (route) => {
         status: 404,
         json: { error: "Explicit missing selected evaluation" },
       });
-    const value = compareJobs(rows.filter((row) => row !== undefined));
+    const methods = url.searchParams.getAll("method");
+    const value = compareJobs(
+      rows.filter((row) => row !== undefined).map((row, i) => ({ ...row, method: methods[i] })),
+    );
     if (legacy) {
       const { jobs: _jobs, ...old } = value;
       return route.fulfill({ json: old });
@@ -226,6 +229,71 @@ try {
   assert.equal(comparisons, prior);
   checks.push(
     "Excessive URL selections require explicit correction before fetching, and empty selection has a usable choose-evaluations action",
+  );
+  const sampleId = `sha256:${"1".repeat(64)}`;
+  for (const id of ["older", "recent"]) {
+    const row = saved.get(id);
+    assert(row?.trials[0]);
+    const methods = id === "recent" ? ["candidate", "other"] : ["baseline"];
+    row.job.spec = {
+      ...row.job.spec,
+      seeds: undefined,
+      methods: methods.map((name) => ({ name, agent: "policy", policyRef: name })),
+      samplePlan: {
+        version: 1,
+        digest: `sha256:${"2".repeat(64)}`,
+        items: [
+          {
+            sampleId,
+            taskId: "one",
+            benchmarkProfile: "fixture",
+            initialStateId: "0",
+            initialStateDigest: `sha256:${"3".repeat(64)}`,
+            environmentSeed: 0,
+            policySeed: 0,
+            repetition: 0,
+          },
+        ],
+      },
+    };
+    const trial = row.trials[0];
+    row.trials = methods.map((method) =>
+      Trial.parse({
+        ...trial,
+        id: `${id}.${method}`,
+        seed: undefined,
+        sampleRef: sampleId,
+        method,
+        outcome: {
+          ...trial.outcome,
+          evaluation: method === "other" ? "invalid" : "valid",
+          score: method === "other" ? null : method === "baseline" ? 1 : 0,
+        },
+      }),
+    );
+  }
+  const history = `${base}/bench/compare?jobs=older,recent&baselineJob=older&baselineMethod=baseline&targetJob=recent&targetMethod=candidate&change=regressed`;
+  await page.goto(history);
+  const columns = page.locator("table.matrix th a");
+  await columns.first().waitFor();
+  assert.equal(await columns.count(), 2);
+  await page.getByText("Mean (paired, 1)", { exact: true }).waitFor();
+  await page.getByRole("cell", { name: "one", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Compare all configurations" }).click();
+  await page.getByText("Mean (paired, 0)", { exact: true }).waitFor();
+  assert.equal(await columns.count(), 3);
+  await page.getByRole("combobox", { name: "Tasks", exact: true }).selectOption("regressed");
+  await page.getByRole("cell", { name: "one", exact: true }).waitFor({ state: "detached" });
+  await page.goto(history);
+  await page.getByRole("button", { name: "Remove older from comparison" }).click();
+  await columns.first().waitFor();
+  assert.equal(new URL(page.url()).search, "?jobs=recent");
+  assert.equal(await columns.count(), 2);
+  await page.goto(history.replace("&targetMethod=candidate", ""));
+  await page.getByRole("alert").filter({ hasText: "configuration link" }).waitFor();
+  assert.equal(await columns.count(), 0);
+  checks.push(
+    "History comparisons preserve the requested pair despite an invalid third method. Explicitly expanding or removing a selection resets the pair, and incomplete links show an error.",
   );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);

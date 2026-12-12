@@ -1025,11 +1025,19 @@ export class BenchService {
     };
   }
 
-  compare(ids: string[]): BenchCompare {
+  compare(ids: string[], methods?: string[]): BenchCompare {
     if (ids.length === 0) throw new UserError("no jobs to compare");
     if (new Set(ids).size !== ids.length) throw new UserError("a job is listed more than once");
+    if (methods && methods.length !== ids.length)
+      throw new UserError("specify one method per comparison job, in job order");
     return compareJobs(
-      ids.map((id) => this.job(id)),
+      ids.map((id, index) => {
+        const { job, trials } = this.job(id);
+        const method = methods?.[index];
+        if (method !== undefined && !job.spec.methods.some((m) => m.name === method))
+          throw new UserError(`method ${method} not found in job ${id}`);
+        return { job, trials, method };
+      }),
       (id) => this.deps.runs.get(id),
     );
   }
@@ -1302,7 +1310,9 @@ export class BenchService {
     const solve = t.solveRunId ? this.deps.runs.get(t.solveRunId) : null;
     if (!solve) return "has no solve run";
     if (solve.remote) return `solve output stays on ${solve.node}`;
-    if (!solveVerdict(solve).verify && !this.trials.hasEpisodeEvidence(t, solve))
+    const { hasEvidence, skipReason } = this.trials.batchVerification(t, solve);
+    if (skipReason) return skipReason;
+    if (!solveVerdict(solve).verify && !hasEvidence)
       return `solve run ${solve.state}; nothing to verify`;
     if (solve.spec.after) return "verified in the solve environment, which is gone";
     if (!existsSync(this.deps.runs.dirs(solve.id).output)) return "solve output is gone";

@@ -99,11 +99,24 @@ def run_episode(benchmark, policy, sample, binding, directory, episode_id, ident
     completed = False
     sealed = False
 
-    def check_control():
+    def check_cancelled():
         if cancelled is not None and cancelled():
             raise EpisodeCancelled()
+
+    def check_control():
+        check_cancelled()
         if deadline is not None and time.monotonic() >= deadline:
             raise EpisodeFailure("call_watchdog", "episode watchdog expired")
+
+    def seal_result():
+        check_cancelled()
+        result["wallSeconds"] = time.monotonic() - start
+        # Check again after hashing, just before the manifest makes the episode verifiable.
+        try:
+            seal(directory, result, before_publish=check_cancelled)
+        except EpisodeCancelled:
+            (directory / "native-result.json").unlink(missing_ok=True)
+            raise
 
     def final_issue(message):
         if sealed:
@@ -192,6 +205,7 @@ def run_episode(benchmark, policy, sample, binding, directory, episode_id, ident
                 check_control()
                 stage = "env_step"
                 native = benchmark.step(action)
+                check_cancelled()
                 state = recorded_state(native.observation)
                 if native.terminated:
                     truncated = native.truncated
@@ -222,6 +236,7 @@ def run_episode(benchmark, policy, sample, binding, directory, episode_id, ident
                 observation = native.observation
                 if native.terminated:
                     break
+            check_cancelled()
             verdict = benchmark.result()
             result.update(success=bool(verdict["success"]), valid=True, native=verdict)
             completed = True
@@ -234,32 +249,33 @@ def run_episode(benchmark, policy, sample, binding, directory, episode_id, ident
         (directory / "actions.jsonl").touch(exist_ok=True)
         completed = True
     finally:
-        if completed and hasattr(benchmark, "finalize_evidence"):
-            try:
-                benchmark.finalize_evidence()
-            except Exception as exc:
-                result["valid"] = False
-                result.setdefault("failure", "scorer_error")
-                result["issues"].append("evidence finalization: " + str(exc))
-                seal_before_media = False
-        if seal_before_media and completed:
-            result["wallSeconds"] = time.monotonic() - start
-            seal(directory, result)
-            sealed = True
-        if hasattr(benchmark, "finish_video") and (completed or not seal_before_media):
-            try:
-                benchmark.finish_video()
-                closed_video = True
-            except Exception as exc:
-                final_issue("optional video finalization: " + str(exc))
-        for endpoint in (policy, benchmark):
-            try:
-                endpoint.close()
-            except Exception as exc:
-                final_issue("endpoint close: " + str(exc))
+        try:
+            if completed and hasattr(benchmark, "finalize_evidence"):
+                check_cancelled()
+                try:
+                    benchmark.finalize_evidence()
+                except Exception as exc:
+                    result["valid"] = False
+                    result.setdefault("failure", "scorer_error")
+                    result["issues"].append("evidence finalization: " + str(exc))
+                    seal_before_media = False
+            if seal_before_media and completed:
+                seal_result()
+                sealed = True
+        finally:
+            if hasattr(benchmark, "finish_video") and (sealed or not seal_before_media):
+                try:
+                    benchmark.finish_video()
+                    closed_video = True
+                except Exception as exc:
+                    final_issue("optional video finalization: " + str(exc))
+            for endpoint in (policy, benchmark):
+                try:
+                    endpoint.close()
+                except Exception as exc:
+                    final_issue("endpoint close: " + str(exc))
     if not sealed:
-        result["wallSeconds"] = time.monotonic() - start
-        seal(directory, result)
+        seal_result()
     if video is not None and recording and closed_video and video_frames:
         # The recording description is optional review data, published after scoring evidence.
         try:

@@ -129,6 +129,11 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.json(bench.usage((c.req.query("jobs") ?? "").split(",").filter(Boolean))),
   );
   api.get("/bench/compare", (c) =>
-    c.json(bench.compare((c.req.query("jobs") ?? "").split(",").filter(Boolean))),
+    c.json(
+      bench.compare(
+        (c.req.query("jobs") ?? "").split(",").filter(Boolean),
+        c.req.queries("method"),
+      ),
+    ),
   );
 }

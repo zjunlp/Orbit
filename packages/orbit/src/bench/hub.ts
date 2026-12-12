@@ -31,7 +31,7 @@ import {
   revisionOf,
   stableDigest,
 } from "./revision.ts";
-import { planDigest } from "./summary.ts";
+import { evaluationConditions, matchingSampleTasks, planDigest, plannedColumn } from "./summary.ts";
 
 export type JobWithSummary = BenchJob & { summary: MethodSummary[] };
 type Cap = keyof AgentCapabilities;
@@ -282,13 +282,14 @@ export function comparisonCondition(j: BenchJob): string {
           path: b.path,
           config: b.config,
           env: b.env,
-          passEnv: b.passEnv,
+          passEnv: j.spec.samplePlan ? [...b.passEnv].sort() : b.passEnv,
         }
       : null,
     capabilities: executionCapabilities(j.capabilities) ?? null,
     options: j.spec.options,
     seeds: j.spec.seeds,
-    timeoutMin: j.spec.timeoutMin,
+    // Planned jobs compare the timeout actually applied to each task.
+    timeoutMin: j.spec.samplePlan ? undefined : j.spec.timeoutMin,
     metrics: resolveMetrics(j.metrics),
     official: j.official ?? null,
   });
@@ -309,6 +310,8 @@ export function methodLines(
       tasks: Set<string>;
       means: ReturnType<typeof taskMeans>;
       resources: BenchJob["resources"];
+      scope: string;
+      planned?: ReturnType<typeof plannedColumn>;
     }
   >();
   const ordered = [...jobs].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -316,10 +319,16 @@ export function methodLines(
     if (j.spec.calibration) continue;
     const metrics = resolveMetrics(j.metrics);
     const metric = metrics.find((m) => m.name === selectedMetric) ?? primaryMetric(metrics);
-    const report = reportsOf(j.id)
-      .filter((r) => r.metric === metric.name && r.planDigest === planDigest(j))
-      .at(-1);
-    const condition = comparisonCondition(j);
+    const reports = reportsOf(j.id).filter((r) => r.metric === metric.name);
+    const digest = reports.length ? planDigest(j) : undefined;
+    const report = reports.findLast((r) => r.planDigest === digest);
+    const scope = comparisonCondition(j);
+    const plan = j.spec.samplePlan;
+    const conditions = plan && evaluationConditions(j, j.spec.tasks);
+    // Keep the trend tied to the frozen plan, independent of which trials have finished.
+    const condition = plan
+      ? stableDigest({ scope, conditions, samples: plan.items.map((s) => s.sampleId).sort() })
+      : scope;
     let trials: Trial[] | undefined;
     for (const m of j.spec.methods) {
       const rev = jobRevision(j, m.name);
@@ -340,24 +349,23 @@ export function methodLines(
         : live;
       const tasks = new Set(saved ? saved.entries.map((e) => e.task) : j.spec.tasks);
       if (!saved && !trials) trials = trialsOf(j.id);
-      const means = saved
+      const entries = saved?.entries.filter((e) => e.evaluation === "valid");
+      const valid =
+        !entries && trials
+          ? trials.filter((t) => t.method === m.name && t.outcome?.evaluation === "valid")
+          : [];
+      const means = entries
         ? taskMeans(
-            saved.entries
-              .filter((e) => e.evaluation === "valid")
-              .map((e) => ({
-                task: e.task,
-                outcome:
-                  e.value === null
-                    ? null
-                    : { score: null, maxScore: 1, metrics: { saved: e.value } },
-              })),
+            entries.map((e) => ({
+              task: e.task,
+              outcome:
+                e.value === null ? null : { score: null, maxScore: 1, metrics: { saved: e.value } },
+            })),
             "saved",
           )
-        : taskMeans(
-            (trials ?? []).filter((t) => t.method === m.name && t.outcome?.evaluation === "valid"),
-            metric.name,
-          );
-      records.set(`${j.id}/${m.name}`, { tasks, means, resources: j.resources });
+        : taskMeans(valid, metric.name);
+      const planned = conditions && plannedColumn(conditions, entries ?? valid);
+      records.set(`${j.id}/${m.name}`, { tasks, means, resources: j.resources, scope, planned });
       const line = lines.get(m.name) ?? new Map<string, MethodRevisionEntry>();
       const entry = line.get(rev.revision) ?? {
         revision: rev.revision,
@@ -398,24 +406,28 @@ export function methodLines(
           : list.filter((x) => x.revision !== entry.revision);
         const earlier = candidates
           .flatMap((x) => x.results.map((res) => ({ x, res })))
-          .filter(
-            ({ res }) =>
-              res.benchmark === r.benchmark && res.condition === r.condition && res.at < r.at,
-          )
+          .filter(({ res }) => res.benchmark === r.benchmark && res.at < r.at)
           .sort((a, b) => b.res.at.localeCompare(a.res.at));
         const current = records.get(`${r.job}/${r.method}`);
         if (!current) continue;
         for (const pick of earlier) {
           const previous = records.get(`${pick.res.job}/${pick.res.method}`);
-          if (!previous) continue;
-          const resourceMismatch = [...current.tasks].some(
-            (task) =>
-              previous.tasks.has(task) &&
-              stableDigest(current.resources?.[task] ?? {}) !==
-                stableDigest(previous.resources?.[task] ?? {}),
-          );
-          if (resourceMismatch) continue;
-          const diff = pairedDiff(previous.means, current.means);
+          if (!previous || previous.scope !== current.scope) continue;
+          let baseline = previous.means;
+          if (current.planned || previous.planned) {
+            if (!current.planned || !previous.planned) continue;
+            const paired = matchingSampleTasks([previous.planned, current.planned]);
+            baseline = new Map([...baseline].filter(([task]) => paired.has(task)));
+          } else if (
+            [...current.tasks].some(
+              (task) =>
+                previous.tasks.has(task) &&
+                stableDigest(current.resources?.[task] ?? {}) !==
+                  stableDigest(previous.resources?.[task] ?? {}),
+            )
+          )
+            continue;
+          const diff = pairedDiff(baseline, current.means);
           if (!diff) continue;
           r.versus = {
             revision: pick.x.revision,

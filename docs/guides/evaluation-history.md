@@ -41,7 +41,16 @@ orbit bench jobs --limit 50 --page --before '{"createdAt":"2026-12-01T00:00:00Z"
 实际使用时复制前一页返回的游标，并保留相同的 `--search` / `--state` 条件。
 `next: null` 表示本次查询没有更早的匹配记录。
 
+默认比较所选评测中的全部配置。要限定比较范围，按评测顺序各传一个 `--method`，同名配置也要重复传入。
+
+```bash
+orbit bench compare JOB_A JOB_B --method baseline --method candidate
+```
+
 ## API 与更新中的记录
+
+`GET /api/v1/bench/compare?jobs=JOB_A,JOB_B&method=baseline&method=candidate` 按相同顺序选择配置。
+省略所有 `method` 时返回全部配置。指定时，配置数量必须与评测数量一致，每个配置必须属于对应的评测。
 
 `GET /api/v1/bench/jobs` 接受 `limit`、`search`、`state` 和 JSON 编码的 `before`，返回 `{ jobs, next }`。
 类型客户端的 `benchJobsPage(filter)` 保留游标，`benchJobs(limit)` 继续返回一页数组。

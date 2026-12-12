@@ -44,6 +44,20 @@ export function conditionDifferences(jobs: BenchJob[]): string[] {
   return keys.filter((key) => new Set(values.map((v) => v[key] ?? "Not recorded")).size > 1);
 }
 
+/** History links select one method per job. Undefined means all columns, null means an invalid link. */
+export function linkedMethods(ids: string[], query: URLSearchParams): string[] | undefined | null {
+  const fields = ["baselineJob", "baselineMethod", "targetJob", "targetMethod"];
+  if (!fields.some((field) => query.has(field))) return undefined;
+  if (ids.length !== 2 || ["jobs", ...fields].some((field) => query.getAll(field).length !== 1))
+    return null;
+  const byJob = new Map([
+    [query.get("baselineJob"), query.get("baselineMethod")],
+    [query.get("targetJob"), query.get("targetMethod")],
+  ]);
+  const [first, second] = ids.map((id) => byJob.get(id));
+  return first && second ? [first, second] : null;
+}
+
 export function unfinishedTask(t: Trial, job: BenchJob): boolean {
   return (
     job.capabilities?.scoreKind === "binary" &&

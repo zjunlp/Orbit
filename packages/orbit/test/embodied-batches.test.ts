@@ -236,6 +236,15 @@ it.each(["cancelled", "failed"] as const)(
         ),
     ).toBe(true);
     const before = f.store.trials(f.job.id);
+    // A sealed episode still gets verified if the batch receipt disagrees.
+    writeFileSync(
+      join(f.runs.dirs(f.solve.id).output, "batch-result.json"),
+      JSON.stringify({
+        planDigest: f.plan.digest,
+        states: f.plan.members.map(() => "not_started"),
+        cancelled: state === "cancelled",
+      }),
+    );
     f.bench.rescore(f.job.id, { trials: [first.id] });
     await expect.poll(() => f.store.getTrial(first.id)?.state).toBe("verifying");
     f.finishVerify(f.store.getTrial(first.id)?.verifyRunId ?? null);
@@ -246,7 +255,7 @@ it.each(["cancelled", "failed"] as const)(
 );
 
 it.each(["final", "progress", "other attempt"] as const)(
-  "uses only a matching final batch result to report an unstarted sample (%s)",
+  "uses only a matching final batch result to skip an unstarted sample on scoring and rescore (%s)",
   async (summary) => {
     const f = fixture();
     const output = f.runs.dirs(f.solve.id).output;
@@ -308,6 +317,32 @@ it.each(["final", "progress", "other attempt"] as const)(
       partial: final,
     });
     expect(report?.official?.value).toBeCloseTo(final ? 50 : 100 / 3);
+
+    const [first, , last] = f.store.trials(f.job.id);
+    if (!first || !last) throw new Error("missing batch trials");
+    f.verify.mockClear();
+    if (final) {
+      const reports = f.store.reports(f.job.id);
+      for (let i = 0; i < 2; i++)
+        expect(() => f.bench.rescore(f.job.id, { trials: [last.id] })).toThrow(
+          /nothing to rescore: job\.2 .*before this episode started/,
+        );
+      expect(f.store.getTrial(last.id)).toEqual(last);
+      expect(f.store.reports(f.job.id)).toEqual(reports);
+      expect(f.verify).not.toHaveBeenCalled();
+    }
+
+    const result = f.bench.rescore(f.job.id, { trials: [first.id, last.id] });
+    expect(result.trials).toEqual(final ? [first.id] : [first.id, last.id]);
+    expect(result.skipped).toEqual(
+      final ? [{ trial: last.id, reason: "shared batch stopped before this episode started" }] : [],
+    );
+    await expect.poll(() => f.store.getTrial(first.id)?.state).toBe("verifying");
+    f.finishVerify(f.store.getTrial(first.id)?.verifyRunId ?? null);
+    await expect.poll(() => f.store.hasOpenTrials(f.job.id)).toBe(false);
+    expect(f.verify.mock.calls.map(([trial]) => trial.id)).toEqual(result.trials);
+    expect(f.store.getTrial(first.id)?.history).toHaveLength(1);
+    if (final) expect(f.store.getTrial(last.id)).toEqual(last);
   },
 );
 

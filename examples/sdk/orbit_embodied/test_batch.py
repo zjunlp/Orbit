@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import signal
 import unittest
+from unittest.mock import patch
 
 from orbit_embodied import digest, run_episode, verify_episode
 from orbit_embodied.batch import run_batch
@@ -60,6 +61,7 @@ class BatchTests(unittest.TestCase):
             return self.execute(request, directory, cancelled)
         run_batch(self.plan, self.episodes, self.output, execute)
         self.assertEqual(visited, ["0", "1", "2"])
+        self.assertFalse(json.loads((self.output / "batch-result.json").read_text())["cancelled"])
         self.assertEqual([self.verify(index)["steps"] for index in range(3)], [2, 2, 2])
         changed = copy.deepcopy(self.expected(1))
         changed["batch"]["plan"]["attemptId"] = "different"
@@ -72,8 +74,11 @@ class BatchTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "invalid episode"):
             run_batch(self.plan, self.episodes, self.output, execute)
         self.assertTrue(self.verify(0)["valid"])
-        self.assertFalse(self.verify(1)["valid"])
+        invalid = self.verify(1)
+        self.assertFalse(invalid["valid"])
+        self.assertEqual(invalid["failure"], "policy_act")
         summary = json.loads((self.output / "batch-result.json").read_text())
+        self.assertFalse(summary["cancelled"])
         self.assertEqual(summary["states"], ["completed", "invalid", "not_started"])
 
     def test_expert_rejection_preserves_sample_and_continues(self):
@@ -121,6 +126,79 @@ class BatchTests(unittest.TestCase):
         summary = json.loads((self.output / "batch-result.json").read_text())
         self.assertEqual(summary["states"], ["completed", "interrupted", "not_started"])
         self.assertTrue(summary["cancelled"])
+
+    def test_cancel_before_sealing_interrupts_only_current_member(self):
+        class Interruptible(SyntheticBenchmark):
+            def step(self, action):
+                outcome = super().step(action)
+                if outcome.terminated:
+                    reached("step")
+                return outcome
+
+            def result(self):
+                reached("result")
+                return super().result()
+
+            def finalize_evidence(self):
+                reached("finalize")
+
+        def reached(stage):
+            events.append(stage)
+            if stage == interrupt_at:
+                signal.raise_signal(signal.SIGTERM)
+
+        def execute(request, directory, cancelled):
+            current = benchmark if request["batch"]["index"] == 1 else None
+            return self.execute(request, directory, cancelled, benchmark=current)
+
+        stages = ["step", "result", "finalize"]
+        for index, interrupt_at in enumerate(stages):
+            with self.subTest(interrupt_at=interrupt_at):
+                self.output = Path(self.core.temporary.name) / interrupt_at
+                events = []
+                benchmark = Interruptible(success_at=2)
+                run_batch(self.plan, self.episodes, self.output, execute)
+                summary = json.loads((self.output / "batch-result.json").read_text())
+                self.assertTrue(summary["cancelled"])
+                self.assertEqual(summary["states"], ["completed", "interrupted", "not_started"])
+                self.assertEqual(events, stages[:index + 1])
+                self.assertTrue(benchmark.closed)
+                self.assertTrue(self.verify(0)["success"])
+                episode = self.output / "episodes" / self.episodes[1]["episodeId"]
+                self.assertFalse((episode / "evidence-manifest.json").exists())
+                self.assertFalse((episode / "native-result.json").exists())
+
+    def test_cancel_while_writing_manifest_does_not_publish_a_result(self):
+        dump = json.dump
+
+        def interrupt_manifest(value, stream, **kwargs):
+            dump(value, stream, **kwargs)
+            if Path(stream.name).name == "evidence-manifest.json.partial":
+                signal.raise_signal(signal.SIGTERM)
+
+        with patch("orbit_embodied.evidence.json.dump", interrupt_manifest):
+            run_batch(self.plan, self.episodes, self.output, self.execute)
+        summary = json.loads((self.output / "batch-result.json").read_text())
+        self.assertTrue(summary["cancelled"])
+        self.assertEqual(summary["states"], ["interrupted", "not_started", "not_started"])
+        episode = self.output / "episodes" / self.episodes[0]["episodeId"]
+        self.assertFalse((episode / "evidence-manifest.json").exists())
+        self.assertFalse((episode / "evidence-manifest.json.partial").exists())
+        self.assertFalse((episode / "native-result.json").exists())
+
+    def test_cancel_after_sealing_keeps_the_completed_member(self):
+        class CancelDuringVideoClose(SyntheticBenchmark):
+            def finish_video(self):
+                signal.raise_signal(signal.SIGTERM)
+
+        def execute(request, directory, cancelled):
+            return self.execute(request, directory, cancelled, benchmark=CancelDuringVideoClose(success_at=2))
+
+        run_batch(self.plan, self.episodes, self.output, execute)
+        summary = json.loads((self.output / "batch-result.json").read_text())
+        self.assertTrue(summary["cancelled"])
+        self.assertEqual(summary["states"], ["completed", "not_started", "not_started"])
+        self.assertTrue(self.verify(0)["success"])
 
     def test_result_is_sealed_before_optional_video_and_remains_unchanged_on_media_failure(self):
         test = self

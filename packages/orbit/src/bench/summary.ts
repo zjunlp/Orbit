@@ -11,6 +11,7 @@ import type {
   Outcome,
   ReportEntry,
   Run,
+  SampleIdentity,
   Trial,
 } from "../contracts/index.ts";
 import {
@@ -361,20 +362,30 @@ function sharedMetrics(jobs: BenchJob[]): MetricSpec[] {
   return resolveMetrics(shared);
 }
 
-function tasksWithMatchingConditions(jobs: BenchJob[], tasks: string[]): Set<string> {
-  if (jobs.some((job) => !job.spec.samplePlan)) return new Set();
-  const [baseline, ...others] = jobs.map((job) => {
-    const { budgets, ...shared } = evaluationConditions(job, tasks);
-    return { budgets, shared };
-  });
-  if (!baseline || !others.every(({ shared }) => isDeepStrictEqual(shared, baseline.shared)))
-    return new Set();
-  // The budget lists use the same task order for every job.
-  return new Set(
-    baseline.budgets
-      .filter((budget, i) => others.every(({ budgets }) => isDeepStrictEqual(budgets[i], budget)))
-      .map(({ task }) => task),
+/** Index exactly the valid trials or saved entries that a planned column represents. */
+export function plannedColumn(
+  conditions: ReturnType<typeof evaluationConditions>,
+  valid: readonly (SampleIdentity & { task: string })[],
+) {
+  const { budgets, ...shared } = conditions;
+  const byTask = new Map(
+    budgets.map((budget) => [budget.task, { budget, samples: [] as string[] }]),
   );
+  for (const row of valid) byTask.get(row.task)?.samples.push(sampleKey(row));
+  for (const { samples } of byTask.values()) samples.sort();
+  return { shared, byTask };
+}
+
+/** Batch order and partition are shared. Unbatched jobs may overlap on only some tasks. */
+export function matchingSampleTasks(columns: ReturnType<typeof plannedColumn>[]): Set<string> {
+  const [base, ...others] = columns;
+  const matched = new Set<string>();
+  if (!base || others.some((c) => !isDeepStrictEqual(c.shared, base.shared))) return matched;
+  for (const [task, row] of base.byTask) {
+    if (row.samples.length && others.every((c) => isDeepStrictEqual(c.byTask.get(task), row)))
+      matched.add(task);
+  }
+  return matched;
 }
 
 /**
@@ -383,23 +394,30 @@ function tasksWithMatchingConditions(jobs: BenchJob[], tasks: string[]): Set<str
  * `diff` is the paired difference to the first column, so methods are compared on the same tasks.
  */
 export function compareJobs(
-  jobs: { job: BenchJob; trials: Trial[] }[],
+  jobs: { job: BenchJob; trials: Trial[]; method?: string }[],
   getRun?: (id: string) => Run | null,
 ): BenchCompare {
   // Jobs may share a name: fall back to the job id so every column key is unique.
   const keys = new Set<string>();
-  const columns = jobs.flatMap(({ job, trials }) =>
-    job.spec.methods.map((m) => {
+  const planned = jobs.some(({ job }) => job.spec.samplePlan);
+  const plannedColumns: ReturnType<typeof plannedColumn>[] = [];
+  const columns = jobs.flatMap(({ job, trials, method }) => {
+    const conditions = job.spec.samplePlan && evaluationConditions(job, job.spec.tasks);
+    const methods =
+      method === undefined ? job.spec.methods : job.spec.methods.filter((m) => m.name === method);
+    return methods.map((m) => {
       let key = jobs.length > 1 ? `${job.spec.name ?? job.id}/${m.name}` : m.name;
       if (keys.has(key)) key = `${job.id}/${m.name}`;
       keys.add(key);
       const own = trials.filter((t) => t.method === m.name);
-      return { key, jobId: job.id, method: m.name, trials: own, valid: own.filter(isValid) };
-    }),
-  );
+      const valid = own.filter(isValid);
+      if (conditions) plannedColumns.push(plannedColumn(conditions, valid));
+      return { key, jobId: job.id, method: m.name, trials: own, valid };
+    });
+  });
   const comparedJobs = jobs.map(({ job }) => job);
   const metrics = sharedMetrics(comparedJobs);
-  const tasks = [...new Set(jobs.flatMap(({ trials }) => trials.map((t) => t.task)))].sort();
+  const tasks = [...new Set(columns.flatMap(({ trials }) => trials.map((t) => t.task)))].sort();
   const means = Object.fromEntries(
     metrics.map((m) => [m.name, columns.map((c) => taskMeans(c.valid, m.name))]),
   );
@@ -420,24 +438,15 @@ export function compareJobs(
       ]),
     ),
   }));
-  const planned = comparedJobs.some((job) => Boolean(job.spec.samplePlan));
-  let matchingConditions: Set<string> | undefined;
-  const matchedSamples = (task: string) => {
-    matchingConditions ??= tasksWithMatchingConditions(comparedJobs, tasks);
-    if (!matchingConditions.has(task)) return false;
-    const samples = columns.map((column) =>
-      column.valid
-        .filter((trial) => trial.task === task)
-        .map(sampleKey)
-        .sort(),
-    );
-    return samples.every((own) => own.length > 0 && isDeepStrictEqual(own, samples[0]));
-  };
+  const matching =
+    plannedColumns.length === columns.length
+      ? matchingSampleTasks(plannedColumns)
+      : new Set<string>();
   const stats: BenchCompare["stats"] = {};
   for (const m of metrics) {
     const ms = means[m.name] ?? [];
     const paired = new Set(
-      tasks.filter((task) => ms.every((x) => x.has(task)) && (!planned || matchedSamples(task))),
+      tasks.filter((task) => ms.every((x) => x.has(task)) && (!planned || matching.has(task))),
     );
     const base = ms[0];
     stats[m.name] = {

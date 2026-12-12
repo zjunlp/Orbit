@@ -528,6 +528,8 @@ describe("bench jobs", () => {
     const cols = c.stats.score?.columns;
     expect([cols?.oracle?.paired?.mean, cols?.empty?.paired?.mean]).toEqual([100, 0]);
     expect(cols?.empty?.diff).toMatchObject({ mean: -100, tasks: 2 });
+    const selected = await client.benchCompare([job.id], ["empty"]);
+    expect(selected.columns.map((column) => column.method)).toEqual(["empty"]);
     expect((await client.benchJobs()).map((j) => j.id)).toContain(job.id);
   }, 45_000);
 

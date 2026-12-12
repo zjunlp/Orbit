@@ -19,7 +19,7 @@ def validate_action_chunk(chunk, width, required):
         raise ValueError("policy action chunk has invalid shape, length or non-finite values")
 
 
-def write_json(path, value, *, compact=False):
+def write_json(path, value, *, compact=False, before_publish=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".partial")
@@ -29,10 +29,16 @@ def write_json(path, value, *, compact=False):
         stream.write("\n")
         stream.flush()
         os.fsync(stream.fileno())
+    if before_publish is not None:
+        try:
+            before_publish()
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
     temporary.replace(path)
 
 
-def seal(directory, result):
+def seal(directory, result, *, before_publish=None):
     directory = Path(directory)
     write_json(directory / "native-result.json", result)
     files, optional_files = {}, {}
@@ -43,7 +49,7 @@ def seal(directory, result):
     write_json(directory / "evidence-manifest.json", {
         "version": 1, "sampleRef": result["sampleRef"], "episodeId": result["episodeId"],
         "files": files, "optionalFiles": optional_files,
-    })
+    }, before_publish=before_publish)
 
 
 def verify_calvin_sequence(reference, sample, controls, result):

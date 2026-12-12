@@ -1740,3 +1740,49 @@ it("returns saved comparison metadata while accepting older replies without it",
   const { jobs: _jobs, ...legacy } = comparison;
   expect(BenchCompare.parse(legacy).jobs).toBeUndefined();
 });
+
+it("scopes a historical comparison to the requested method of each job", async () => {
+  const f = fixture();
+  for (const id of ["a", "b"]) {
+    const methods = [
+      { name: id, agent: "empty" },
+      { name: "other", agent: "empty" },
+    ];
+    f.store.putJob(BenchJob.parse({ ...f.job, id, spec: { ...f.job.spec, methods } }));
+    for (const { name } of methods) {
+      f.store.putTrial(
+        Trial.parse({
+          ...f.trial,
+          id: `${id}.${name}`,
+          jobId: id,
+          method: name,
+          state: "done",
+          outcome: {
+            execution: "succeeded",
+            evaluation: name === "other" ? "invalid" : "valid",
+            score: id === "a" ? 1 : 0,
+            maxScore: 1,
+            cleanup: "done",
+            issues: [],
+          },
+        }),
+      );
+    }
+  }
+  const app = createApp({ token: "fixture", runs: f.runs, bench: f.bench } as AppDeps);
+  const read = (scope: string) =>
+    app.request(`/api/v1/bench/compare?jobs=a,b${scope}`, {
+      headers: { authorization: "Bearer fixture" },
+    });
+  const scoped = BenchCompare.parse(await (await read("&method=a&method=b")).json());
+  expect(scoped.columns.map((c) => c.method)).toEqual(["a", "b"]);
+  expect(scoped.stats.score?.pairedTasks).toBe(1);
+  expect(scoped.stats.score?.columns["b/b"]?.diff?.mean).toBe(-100);
+  expect(scoped.jobs?.[0]?.spec.methods).toHaveLength(2);
+  const all = BenchCompare.parse(await (await read("")).json());
+  expect(all.columns).toHaveLength(4);
+  expect(all.stats.score?.pairedTasks).toBe(0);
+  for (const bad of ["&method=a", "&method=a&method=", "&method=b&method=a"]) {
+    expect((await read(bad)).status).toBe(400);
+  }
+});

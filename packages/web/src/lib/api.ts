@@ -322,11 +322,26 @@ export const api = {
       body: JSON.stringify(body),
     }),
   benchDeleteJob: (id: string) => req<RunDeletion>(`/bench/jobs/${enc(id)}`, { method: "DELETE" }),
-  benchCompare: (ids: string[], signal?: AbortSignal) =>
-    req<BenchCompare>(`/bench/compare?jobs=${ids.map(enc).join(",")}`, {
-      signal,
-      cache: "no-store",
-    }),
+  benchCompare: async (ids: string[], signal?: AbortSignal, methods?: string[]) => {
+    const scope = methods?.map((method) => `&method=${enc(method)}`).join("") ?? "";
+    const result = await req<BenchCompare>(
+      `/bench/compare?jobs=${ids.map(enc).join(",")}${scope}`,
+      {
+        signal,
+        cache: "no-store",
+      },
+    );
+    // Older daemons may ignore the method parameters and pair across additional columns.
+    if (
+      methods &&
+      (result.columns.length !== ids.length ||
+        ids.some((id, i) => !result.columns.some((c) => c.jobId === id && c.method === methods[i])))
+    )
+      throw new Error(
+        "The server could not compare just the selected configurations. Check the link and daemon version.",
+      );
+    return result;
+  },
   folders: () => req<{ folders: FolderStat[] }>("/folders").then((r) => r.folders),
   move: (ids: string[], folder: string) =>
     req<FolderMoveResult>("/folders/move", {

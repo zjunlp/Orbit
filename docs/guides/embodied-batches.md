@@ -31,12 +31,15 @@ in the Trial's `priorAttempts`. Their shared files remain available until the ow
 Cancelling a shared solve Run or its job stops all unfinished episodes in that group, including a
 solve that was submitted but not yet linked when the daemon stopped: after a restart the daemon
 stops it before scheduling queued work, and its Trials keep cleanup pending until it is confirmed.
-Completed
-results are sealed before optional video work and still get independently verified after collection.
+The driver checks for cancellation when a step returns and before publishing the episode's evidence
+manifest. Cancellation during the last step or scoring leaves that episode interrupted. A published
+manifest preserves the result for independent verification even if cancellation arrives during video work.
 A later model-service failure or Run OOM does not invalidate earlier verified episodes. Incomplete
 evidence receives its own unknown/invalid outcome; the original shared Run's execution state stays
 visible. `orbit bench rescore JOB --trial TRIAL` verifies only the selected saved episode, retains its
 history and appends a report revision. No model or simulator is loaded for verification.
+If the final batch receipt marks an episode as `not_started` and it has no evidence manifest, rescore
+skips it and leaves its history unchanged. A request with only skipped episodes creates no report revision.
 
 Trial configuration shows batch position, stream scope and cancellation scope. Solve duration and
 resource measurements describe the whole batch. `orbit bench usage` counts a shared Run once per
