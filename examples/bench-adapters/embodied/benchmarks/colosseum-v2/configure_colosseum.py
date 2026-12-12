@@ -104,11 +104,13 @@ def reference_for(catalog, morphology, preset, asset_digest, files):
     task_ids = catalog["morphologies"][morphology]
     missing = set(catalog["missingAssets"])
     unsupported = {}
+    applicable = []
     for task in task_ids:
         task_meta = catalog["tasks"][task]
         if preset in task_meta["disabled"]:
             unsupported[task] = "Perturbation disabled by the native evaluator"
             continue
+        applicable.append(task)
         needed = set(task_meta["assets"])
         if preset in ("DISTRACTOR_OBJECT", "ALL"):
             needed.update(catalog["distractorAssets"])
@@ -127,6 +129,10 @@ def reference_for(catalog, morphology, preset, asset_digest, files):
                   "observationMap": {name: name for name in profile["observations"]},
                   "parameters": {"replanSteps": 1, "settleSteps": 0, "controlHz": 20, "successRule": "any"},
                   "reference": {"evaluation": SOURCE, "files": files},
+                  "scoreCoverage": {"tasks": applicable, "perTask": 200, "environmentSeed": 0,
+                                    "firstStates": True, "requireComplete": True},
+                  "scoreGroups": {task: task for task in applicable}, "scoreGroupMetric": "success_at_end",
+                  "scoreErrors": "exclude",
                   "scoreName": "Colosseum V2 success once", "scoreUnit": "sample"}
 
 

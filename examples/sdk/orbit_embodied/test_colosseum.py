@@ -31,10 +31,15 @@ class ColosseumTests(unittest.TestCase):
         self.assertEqual(reference["environment"]["tasks"], ["RaiseCube-v1", "OpenCabinet-v1"])
         self.assertEqual(reference["environment"]["horizons"]["RaiseCube-v1"], 92)
         reasons = reference["environment"]["unsupported"]
+        self.assertEqual(reference["scoreCoverage"]["tasks"], ["OpenCabinet-v1"])
         self.assertIn("disabled", reasons["RaiseCube-v1"])
         self.assertIn("cabinet", reasons["OpenCabinet-v1"])
         _, combined = self.configure.reference_for(catalog, "single-arm", "ALL", "digest", {})
         self.assertNotIn("RaiseCube-v1", combined["environment"]["unsupported"])
+        self.assertEqual(combined["scoreCoverage"], {
+            "tasks": ["RaiseCube-v1", "OpenCabinet-v1"], "perTask": 200, "environmentSeed": 0,
+            "firstStates": True, "requireComplete": True,
+        })
 
     def test_prepare_assets_continues_past_a_failed_download(self):
         root = Path("/assets")

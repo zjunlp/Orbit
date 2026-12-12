@@ -15,7 +15,7 @@ export const colosseumV2: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "Native tasks, applicable perturbation presets and separate single-arm and bimanual control profiles.",
+      "28 tasks and 21 presets yield 518 applicable pairs. Each uses 200 episodes. The paper compares perturbations to tasks scoring at least 10% without perturbations.",
       "examples/bench-adapters/embodied/benchmarks/colosseum-v2/README.md",
     ),
   ],
