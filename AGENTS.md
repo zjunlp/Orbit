@@ -10,11 +10,13 @@ These rules apply to every change, including this file. `CLAUDE.md` imports this
 
 ## 1. Before you start
 
-1. Read this file, [docs/design.md](docs/design.md) and [docs/status.md](docs/status.md);
-   for scheduling work also [docs/scheduling.md](docs/scheduling.md).
-2. If resuming, read the task record in `docs/tasks/` and reconcile it with `git status`, `git log` and the diff.
-   Do not trust a record or conversation memory over the actual files.
-3. Identify the goal, the modules touched and how you will prove it works.
+Identify the goal, affected modules and acceptance criteria. Read the context relevant to the task.
+
+- Architecture, contracts or dependencies — see the relevant sections of [docs/design.md](docs/design.md).
+- Scheduling changes — consult [docs/scheduling.md](docs/scheduling.md).
+- Roadmap, priorities or current capabilities — check [docs/status.md](docs/status.md).
+- Resuming work — reconcile the task record in `docs/tasks/` with the current files, Git status, log and diff.
+  Use the current checkout to resolve discrepancies with records or memory.
 
 ### Downloads
 
@@ -49,7 +51,11 @@ These rules apply to every change, including this file. `CLAUDE.md` imports this
 
 ## 4. Done means verified
 
-- `pnpm verify` (format, lint, types, boundaries, tests, build) passes.
+- During development, run checks focused on the affected behavior.
+- Run `pnpm verify` (format, lint, types, boundaries, tests, build) before handing off implementation
+  changes or proposing integration. Keep the full CI gate.
+- For documentation-only changes, check affected content, references and examples. Run broader
+  checks when they can detect a relevant regression.
 - Changes touching Docker, GPUs, auth or Agent CLIs also need a real check on this machine when feasible.
 - Report every check honestly as `passed`, `failed` or `not_run` (with reason). Never report a fake-backed check as real.
 
