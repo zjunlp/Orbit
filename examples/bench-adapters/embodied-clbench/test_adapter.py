@@ -47,7 +47,54 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(plan["target"], "target")
         self.assertEqual((plan["rollout_extra"], plan["report_extra"]), (6, 3))
 
-    def test_skill_is_visible_but_not_runnable(self):
+    def test_selected_plan_skips_unrelated_skill_files(self):
+        with patch.object(adapter, "skill_text", side_effect=AssertionError("unrelated skill lookup")):
+            plan = adapter.plan_for(self.req)[2]
+            self.assertEqual(plan["mode"], "in_context_l4")
+
+    def test_full_stage_requires_complete_release(self):
+        self.assertEqual(adapter.DEFAULT_SUBSET, "stage3_full")
+        (self.data / "subsets/stage0_smoke").rename(self.data / "subsets/stage3_full")
+        with patch.object(adapter, "settings", return_value=(self.root, self.data, "stage3_full")):
+            with self.assertRaisesRegex(ValueError, "168 L2"):
+                adapter.catalog(self.req)
+
+    def test_smoke_fallback_uses_first_target_and_exactly_its_two_practice_tasks(self):
+        stage = self.data / "subsets/stage2_20pct"
+        (self.data / "subsets/stage0_smoke").rename(stage)
+        adapter.write(stage / "ready_l2_tasks_with_images.json", [{"task_id": name} for name in ("learn_a", "extra", "learn_b")])
+        adapter.write(stage / "ready_l4_tasks_with_images.json", [{"task_id": "target"}, {"task_id": "other"}])
+        response = adapter.tasks(self.req)
+        self.assertEqual([t["id"] for t in response["tasks"]][:2], ["basic_l2/learn_b", "basic_l2/learn_a"])
+        self.assertEqual(len(response["tasks"]), 5)
+        self.assertTrue(response["official"]["groupOnly"])
+        self.assertEqual(len(set(response["official"]["groups"].values())), 4)
+        self.req["trial"].update(seed=1, method={"agent": "empty"})
+        solve = adapter.solve(self.req)
+        plan = adapter.read(self.root / "staging/plan.json")
+        self.assertEqual(plan["choice_seed"], 42)
+        self.assertEqual(plan["context_mode"], "task_compact")
+        self.assertEqual(solve["spec"]["timeoutMin"], 120)
+        self.assertIn("stage2_20pct", solve["issues"][0])
+
+    def test_skill_import_has_a_fresh_target_and_content_digest(self):
+        folder = self.root / "skills"
+        folder.mkdir()
+        path = folder / "target.md"
+        path.write_text("Synthetic prior skill")
+        self.req["benchmark"]["config"]["skillDir"] = str(folder)
+        self.req["trial"]["task"] = "skill_l4/target"
+        with patch.object(adapter, "native_prompt", return_value="Native skill prompt") as prompt:
+            spec = adapter.solve(self.req)["spec"]
+            prompt.assert_called_once_with(self.root, "Synthetic prior skill")
+        plan = adapter.read(self.root / "staging/plan.json")
+        self.assertEqual(plan["task_ids"], ["target"])
+        self.assertEqual(plan["skill_sha256"], adapter.digest(path))
+        self.assertNotIn(str(folder), json.dumps(spec))
+        path.write_text("Changed skill")
+        self.assertNotEqual(plan["skill_sha256"], adapter.plan_for(self.req)[2]["skill_sha256"])
+
+    def test_skill_requires_a_supplied_summary(self):
         rows = adapter.tasks(self.req)["tasks"]
         skill = next(row for row in rows if row["id"] == "skill_l4/target")
         self.assertFalse(skill["supported"])

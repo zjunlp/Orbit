@@ -1079,7 +1079,7 @@ preparationDefinition("embodied-clbench").fields?.push(
 preparationDefinition("embodied-clbench").config = {
   image: "{image}",
   data: "{data}",
-  subset: "stage0_smoke",
+  subset: "stage3_full",
 };
 preparationDefinition("embodiedlab").fields?.push(
   field(

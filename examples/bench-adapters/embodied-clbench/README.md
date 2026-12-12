@@ -13,11 +13,15 @@ The official input archive `tongbench_l2_l4_scaleup_v1_input_subsets.tar.gz` has
 
 - `basic_l2/<task>` runs one native basic task; `zero_shot_l4/<task>` runs one advanced task.
 - `in_context_l4/<task>` is **one complete ordered sequence**: every related basic task in the official
-  `learning_plan.json`, then the advanced target. One Agent process retains the full interaction
-  context within the trial. Other targets, seeds and methods start fresh and cannot reuse memory.
-- `skill_l4/<task>` remains visible but unsupported. The official skill setting distills experience and
-  transfers only that summary into a fresh context. Keeping the learning conversation would change
-  this setting, so it is not advertised as supported.
+  `learning_plan.json`, then the advanced target. One Agent process retains the conversation
+  across the three tasks under the stage’s context policy. Other targets, seeds and methods start fresh and cannot reuse memory.
+- `skill_l4/<task>` supports the upstream external `--skill-file` route. Set
+  `-c skillDir=/private/skills` with one UTF-8 Markdown file named `<target-id>.md`
+  per target. Orbit starts a fresh target session with only this summary in the native
+  prompt. The recorded SHA256 covers the stripped Markdown passed to the Agent.
+  Missing or empty files leave their respective tasks unsupported. The caller supplies
+  the prior learning record. Generating a summary by resuming a learning session inside
+  the trial is still unsupported. Report imported skills separately from end-to-end learning.
 
 The official `safe_choice` MCP server supplies observations, attached images, lettered action choices,
 feedback and automatic sequence advancement. Its prompt, task descriptions, templates, option bank,
@@ -68,14 +72,28 @@ docker build --label orbit.task=embodied-harness-benchmarks \
 orbit bench add embodied-clbench /data/benchmarks/EmbodiedCLBench \
   --adapter "$PWD/examples/bench-adapters/embodied-clbench/adapter.py" \
   --resources "$PWD/examples/bench-adapters/embodied-clbench/resources.json" \
-  -c data=/data/benchmarks/embodied-clbench-data -c subset=stage0_smoke
+  -c data=/data/benchmarks/embodied-clbench-data -c subset=stage3_full
 orbit bench tasks embodied-clbench
 ```
 
-Config accepts only `data`, `subset` and `image`. `data` contains `input/merged` and `subsets`;
-`subset` is `stage0_smoke` (default), `stage2_20pct` or `stage3_full`. Missing subsets do not silently
-fall back. The full release contains 168 basic tasks and 100 advanced targets. Every advanced target
-has zero-shot, ICL and unsupported skill entries. No task is silently omitted.
+Config accepts `data`, `subset`, `image` and `skillDir`. The data directory contains
+`input/merged` and `subsets`. Each L4 target needs exactly two distinct L2 learning IDs
+in the official order. The native choice seed is 42 on the first Orbit repetition and
+increments for each extra repetition. Report each setting separately, including valid
+task counts and the CLI and model in use.
+
+| Subset | L2 | L4 targets | Context | Solve limit |
+| --- | ---: | ---: | --- | ---: |
+| `stage3_full` (default) | 168 | 100 | Full | 180 min |
+| `stage2_20pct` | 66 | 24 | Native task compaction | 180 min |
+| `stage0_smoke` | 2 | 1 | Native task compaction | 120 min |
+
+The full release lists 468 combinations. With all inputs installed, 368 are available
+without skill files and up to 100 more with matching files. A missing smoke directory
+uses the upstream selection from `stage2_20pct`, taking the first L4 target and its two
+L2 tasks. The source directory appears in task tags. Incomplete full releases are rejected.
+Orbit preserves stage wall caps and action budgets. CLI turn limits and session management
+remain specific to the selected Orbit harness.
 
 ```bash
 orbit bench run embodied-clbench \
@@ -90,7 +108,7 @@ orbit bench run embodied-clbench \
   -n 'CLBench Ark visual tasks'
 ```
 
-The default solve reservation is 2 CPU / 4 GB RAM / no GPU / 60 minutes; the private environment
+The default solve reservation is 2 CPU / 4 GB RAM / no GPU with the stage limit above. The private environment
 adds 2 CPU / 4 GB RAM for Agent methods. Verification uses 2 CPU / 4 GB RAM. Inspect `orbit bench usage`
 after real runs before changing these estimates. Trial overrides that request a GPU are rejected.
 

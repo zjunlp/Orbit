@@ -19,7 +19,7 @@ export const embodiedClbench: Omit<SupportedBenchmark, "registrationNames"> = {
       scoringEvidence: ["trajectory", "final-state"],
       scoringMethods: ["rule-check"],
     }),
-    group("In-context continual sequences", {
+    group("Continual sequences and imported skills", {
       domains: ["robotics"],
       taskTypes: ["navigation", "manipulation"],
       targets: [
@@ -44,12 +44,12 @@ export const embodiedClbench: Omit<SupportedBenchmark, "registrationNames"> = {
     route(
       "Native sequence MCP adapter",
       adapter("embodied-clbench"),
-      "Basic, zero-shot and complete in-context sequences preserve native images, tools and grading. Skill-summary sessions remain unsupported.",
+      "The full stage covers 168 basic and 100 advanced targets. Each advanced target supports zero-shot, in-context and imported skill prompts. Automatic skill distillation remains unsupported.",
     ),
   ],
   verification: checked(
-    "A native basic task and complete in-context sequence passed reference/empty and real visual CLI Agent checks. Full-suite parity is unverified.",
+    "CPU reference replay passed one example per setting. Basic and in-context samples also passed visual CLI checks. Full-suite parity is unverified.",
     "docs/tasks/20261110-embodied-harness-benchmarks.md",
   ),
-  suites: ["Basic", "Zero-shot", "In-context continual learning"],
+  suites: ["Basic", "Zero-shot", "In-context continual learning", "Imported skills"],
 };

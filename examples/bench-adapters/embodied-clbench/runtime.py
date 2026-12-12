@@ -73,7 +73,7 @@ def initialize(plan, runtime_root, evidence):
             public_workspace_dir=runtime_root / "workspaces" / step.workspace_name,
             unique_state_image_dir=step.unique_state_image_dir, generic_invalid_action_feedback=True,
             description_field="description_highlevel_hard", protocol_surface="safe_choice",
-            choice_count=4, choice_seed=plan["seed"],
+            choice_count=4, choice_seed=plan.get("choice_seed", plan["seed"]),
             choice_bank_path=Path("/data/option_bank_highlevel_v2_smoke.jsonl"), write_human_trace_md=True)
         dialogue._rewrite_session_config(Path(session.public_workspace_dir), session.bridge_dir)
         sessions.append({"session_id": session.session_id, "task_id": step.task_id,
@@ -205,7 +205,9 @@ def serve(plan):
     runtime, sessions, config = initialize(plan, Path("/tmp/clbench-runtime"), evidence)
     native_mcp._send_sequence_request = dispatcher(runtime, sessions, evidence)
     os.environ["TONGSIM_MCP_IMAGE_CONTENT_ONLY"] = "1"
-    os.environ["TONGSIM_MCP_CONTEXT_MODE"] = "full"
+    os.environ["TONGSIM_MCP_CONTEXT_MODE"] = plan.get("context_mode", "full")
+    if plan.get("context_mode") == "task_compact":
+        native_mcp._CONTEXT_COMPACTOR = native_mcp.SharedMcpCompactor(evidence / "context_compaction_audit.json")
     server = native_mcp._build_server()
     gate = threading.Lock()
     closing = threading.Event()
@@ -283,7 +285,10 @@ def verify(plan):
         if read(source / "plan.json") != plan:
             raise ValueError("Saved source/task/sequence/data fingerprints differ from verification plan")
         if (source / "environment_error.json").exists():
-            raise ValueError(read(source / "environment_error.json")["error"])
+            failure = read(source / "environment_error.json")
+            write(output / "result.json", {"error": failure["error"],
+                  "failure": "call_watchdog" if failure.get("timed_out") else "env_step"})
+            return
         if read(source / "finalized.json") != {"complete": True}:
             raise ValueError("Trusted environment did not finalize")
         expected = read(source / "episodes.json")
@@ -320,6 +325,8 @@ def verify(plan):
             raise ValueError("Native report lacks a shortest-path budget")
         write(output / "result.json", {"task": plan["task"], "target": plan["target"],
             "source_revision": plan["source_revision"], "score": budget["sr"], "budget": budget,
+            "skill_sha256": plan.get("skill_sha256"), "choice_seed": plan.get("choice_seed", plan["seed"]),
+            "context_mode": plan.get("context_mode", "full"),
             "episodes": replayed, "parity": "Independent native action replay and original report functions"})
     except Exception as exc:
         write(output / "result.json", {"error": f"{type(exc).__name__}: {exc}"})
