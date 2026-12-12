@@ -18,6 +18,35 @@ Use the root `adapter.py` for benchmark registration and `plan.py` for frozen sa
 When generating a registration for a recipe that checks the Dockerfile digest, use an image built
 from the current recipe.
 
+## Select the evaluation scope
+
+Use the benchmark's setup guide to regenerate the registration for the intended protocol.
+An older registration keeps its original settings. To generate the reference evaluation for a
+registered native benchmark with a fixed plan, use the following command.
+
+```bash
+python3 examples/bench-adapters/embodied/plan.py \
+  --reference-source "$SOURCE" --reference-file "$CONFIG/reference.json" \
+  --all-tasks --standard > "$CONFIG/samples.json"
+```
+
+Use `--libero-source` in place of `--reference-source` for standalone LIBERO. RoboTwin has a
+[separate expert planner](benchmarks/robotwin/README.md#register-a-suite-and-plan-samples).
+`--standard` applies to the selected registration and tasks. It cannot include a split, controller
+or training seed registered elsewhere. Use `--episodes-per-task N` for a prefix and
+`--all-initial-states` for the available reset catalog. These can differ from the published budget.
+
+The report shows the selected plan, valid-only Orbit statistics and the benchmark's own scoring rule.
+When the registration declares the full test set, check `covered` against `required` and look for
+`partial`. A missing official total may mean that the protocol needs a complete set or reports
+separate columns. See the [scope table](../../../docs/guides/embodied-compatibility.md#benchmark-接入范围)
+before comparing results across protocols. The [manipulation](benchmarks/report_manipulation.py)
+and [RoboTwin](benchmarks/robotwin/report_robotwin.py) tools combine exported JSON reports when the
+reference calculation spans several runs. They read the newest revision from
+`orbit bench report JOB --json`. Use `--revision N` to export one specific revision.
+
+## Benchmark and policy recipes
+
 | Benchmark or runtime | Setup |
 | --- | --- |
 | LIBERO | [OpenPI π₀.₅](benchmarks/libero/README.md) · [All suites](../../../docs/guides/libero-suites.md) · [GR00T N1.7](policies/groot/README.md) · [OpenVLA-OFT](policies/openvla-oft/README.md) · [SmolVLA and MolmoAct2](benchmarks/tabletop/README.md) · [Fast-WAM](policies/fast-wam/README.md) |

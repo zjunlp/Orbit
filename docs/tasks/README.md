@@ -224,6 +224,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Embodied: policies and native benchmarks
 
+- [20261212](20261212-embodied-evaluation-alignment.md) Align embodied evaluation protocols and report official coverage separately from the selected plan
 - [20261212](20261212-robocasa365-alignment.md) Align RoboCasa365 Multitask defaults, task budgets and simulator sources
 - [20261212](20261212-embodied-comparison-recovery.md) Align configuration history with comparisons and protect shared episodes on cancellation and rescore
 - [20261128](20261128-native-evaluation-review-baseline.md) Stable review baselines for native evaluations
