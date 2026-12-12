@@ -16,18 +16,19 @@ def request(path, value=None):
 
 
 def empty():
-    for _ in range(1000):
+    for _ in range(200):
         state = request("/initial")
         if state["completed"]:
             return
         order = state["contract"]["action_order"]
         joints = state["observation"]["joints"]
         hold = [joints[name] for name in order[:20]] + [0.0, 0.0]
-        result = request("/call", {"name": "execute_actions", "arguments": {"actions": [hold] * 600},
+        result = request("/call", {"name": "execute_actions", "arguments": {"actions": [hold] * state["contract"]["max_tool_steps"]},
                                     "id": uuid.uuid4().hex})
         if not result["success"]:
             raise RuntimeError("Native no-op action was rejected")
-    raise RuntimeError("Native no-op control did not reach its own termination")
+    if not request("/initial")["completed"]:
+        raise RuntimeError("Native no-op control did not reach its own termination")
 
 
 async def mcp():

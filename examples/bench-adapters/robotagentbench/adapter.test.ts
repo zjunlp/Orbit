@@ -29,6 +29,10 @@ finally:
   const saved = JSON.parse(result);
   const listing = AdapterTasksResponse.parse(saved.listing);
   expect(listing.capabilities?.requires).toEqual(["mcp"]);
+  expect(listing.validateSeedSubmission).toBe(true);
+  expect(listing.official?.groups?.["short/prepare_coffee"]).toBe("manipulation");
+  expect(listing.official?.groupMetric).toBe("success_rate");
+  expect(listing.official?.coverage?.perTask).toBe(30);
   const spec = RunSpec.parse(saved.spec);
   expect(spec.services[0]?.role).toBe("sim");
   expect(spec.services[0]?.gpus).toBe(1);

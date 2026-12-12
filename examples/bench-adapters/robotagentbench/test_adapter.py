@@ -1,5 +1,6 @@
 """Explicit CPU fixtures; these checks do not simulate robot physics."""
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -91,6 +92,85 @@ class AdapterTest(unittest.TestCase):
         ):
             with self.assertRaises((ValueError, KeyError)):
                 native_score(bad)
+
+    def test_tracks_separate_room_names_and_ordinals(self):
+        names = {"short/prepare_coffee": "manipulation", "cloth/long_task_18": "long",
+                 "cloth/collect_tablecloth": "manipulation", "composite/prepare_dinner": "openend",
+                 "diagnostic/select_trash": "context", "diagnostic/failure_recovery_sofa": "recovery",
+                 "diagnostic/coffee_bag_interference": "robustness",
+                 "diagnostic/task_discovery--prepare_dinner": "discovery"}
+        adapter.catalog.return_value = names
+        listing = adapter.tasks(self.req)
+        self.assertTrue(listing["official"]["groupOnly"])
+        self.assertEqual(listing["official"]["groups"], names)
+        self.assertEqual(listing["official"]["coverage"]["perTask"], 30)
+        self.assertEqual(adapter.owner_name("composite/prepare_dinner"), "openend")
+        self.assertEqual(adapter.owner_name("diagnostic/task_discovery--prepare_dinner"), "task_discovery")
+        self.assertEqual(adapter.selected_ordinal({"ordinals": "27,2"}, 1), 27)
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            adapter.ordinals({"ordinals": "1,1"})
+        self.req["seedSubmission"] = {"tasks": ["short/prepare_coffee"], "seeds": 1}
+        self.assertEqual(adapter.validate_seed_submission(self.req), {"ok": True})
+        self.req["seedSubmission"]["seeds"] = 2
+        with self.assertRaisesRegex(ValueError, "Prepare saved configurations"):
+            adapter.validate_seed_submission(self.req)
+
+    def test_settled_room_scores_and_contact_coverage(self):
+        room = {"status": "finished", "evaluation_valid": True, "episode_id": "room",
+                "native_outcome": {"scoreboard": {"a": {"score": 2, "maximum_score": 5},
+                    "b": {"score": 1, "maximum_score": 2}}, "total_score": 3}}
+        self.assertEqual(native_score(room, "openend"), (3/7, None))
+        room.update(success=False, long_completion={"available": True, "success": False})
+        self.assertEqual(native_score(room, "long_task_20"), (3/7, False))
+        room["native_outcome"]["total_score"] = 5
+        with self.assertRaisesRegex(ValueError, "settled"):
+            native_score(room, "long_task_20")
+        room["discovery"] = {"rule_version": "robotagentbench.task_discovery.object_coverage_budget.v2",
+            "status": "completed", "episode_id": "room", "evaluation_valid": True, "success": False,
+            "target_object_count": 2, "contacted_target_count": 1, "wrong_object_count": 3,
+            "touch_budget": {"used": 4, "limit": 4}, "unmapped_collider_count": 0,
+            "score": 1, "maximum_score": 2, "coverage": .5}
+        self.assertEqual(native_score(room, "task_discovery"), (.5, False))
+        room["discovery"]["touch_budget"]["limit"] = 5
+        with self.assertRaisesRegex(ValueError, "contact budget"):
+            native_score(room, "task_discovery")
+
+    def test_dedicated_operator_cannot_write_inputs_or_use_room_worker(self):
+        task = "spread_tablecloth"
+        selected = self.root / "selection.json"
+        operator, launch = self.root / "operator.json", self.root / "launch.json"
+        locks = self.root / "locks"
+        locks.mkdir()
+        operator.write_text(json.dumps({"schema": "robotagentbench.cloth_operator.v1",
+            "workspace": {"lock_root": "/locks", "output_root": "/out"},
+            "gpu": 0, "outer_lifecycle": {"validation_watchdog_s": 600, "exclusive_gpu": True,
+                 "no_automatic_retry": True, "owned_cleanup_required": True, "read_only_inputs": True}}))
+        launch.write_text(json.dumps({"task_name": task}))
+        row = {"task_id": task, "actual_seed": 31, "owner_config": str(operator),
+               "launch": str(launch), "owner_config_sha256": adapter.sha(operator),
+               "launch_sha256": adapter.sha(launch)}
+        selected.write_text(json.dumps(row))
+        inputs = self.root / "inputs.json"
+        inputs.write_text(json.dumps([{"source": str(p), "target": str(p)} for p in (operator, launch)]))
+        with patch.dict(os.environ, {"OMNI_KIT_ACCEPT_EULA": "YES"}):
+            entry = prepare.dedicated(row, selected, "cloth", self.entry["image"], locks, inputs)
+        group = "cloth/" + task
+        adapter.catalog.return_value = {group: {1}}
+        self.prepared["episodes"][group] = {"1": entry}
+        self.req["trial"]["task"] = group
+        spec = self.solve()
+        bindings = spec["services"][0]["binds"]
+        self.assertEqual({b["target"] for b in bindings if b["mode"] == "rw"}, {"/locks", "/out"})
+        plan = adapter.read(self.root / "stage/plan.json")
+        self.assertIn("robotagentbench.simulation.cloth.launcher", plan["command"])
+        self.assertEqual(Path(plan["nativeOutput"]).parent, Path("/out"))
+        self.assertIsNone(plan["runtime"])
+        inputs.write_text(json.dumps([{"source": str(locks), "target": "/some/inputs"}]))
+        with self.assertRaisesRegex(ValueError, "isolated"):
+            prepare.dedicated(row, selected, "cloth", self.entry["image"], locks, inputs)
+        inputs.write_text(json.dumps([{"source": str(launch), "target": str(launch), "mode": "rw"}]))
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            prepare.dedicated(row, selected, "cloth", self.entry["image"], locks, inputs)
 
     def test_score_cannot_cross_revision(self):
         result = {"valid": True, "score": 1, "success": True, "plan": {

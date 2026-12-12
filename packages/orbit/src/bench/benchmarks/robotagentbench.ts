@@ -18,12 +18,20 @@ export const robotagentbench: Omit<SupportedBenchmark, "registrationNames"> = {
     route(
       "Native raw-22 service adapter",
       adapter("robotagentbench"),
-      "All 49 released groups remain visible; restored ordinary room/short-task configurations use the original worker and private closure receipts. Dedicated owners and OpenEnd/discovery scoring remain unsupported.",
+      "The public bank has 49 groups × 30 saved configurations. Room tasks use the original worker. Cloth, recovery and atomic coffee require separately configured native operators. Report each track separately.",
     ),
   ],
   verification: checked(
-    "Adapter, namespace and native receipt regression checks; real Isaac Sim task calibration remains pending.",
+    "CPU adapter and native receipt fixtures checked. Dedicated operator deployment and Isaac Sim calibration remain unverified.",
     "docs/tasks/20261113-behavior-robotagent.md",
   ),
-  suites: ["Short", "Composite", "Cloth", "Diagnostic"],
+  suites: [
+    "Manipulation",
+    "Long",
+    "Task Discovery",
+    "Context Reasoning",
+    "Failure Recovery",
+    "Robustness",
+    "OpenEnd",
+  ],
 };

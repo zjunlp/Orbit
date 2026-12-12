@@ -20,7 +20,7 @@ async def check(source):
         finished = result(1, 1)
         finished["episode_finished"] = True
         worker = FakeWorker(ready(), [result(), result(status="rejected"), finished])
-        bridge = RawRobotBridge(worker, root / "observations", max_model_responses=1000000)
+        bridge = RawRobotBridge(worker, root / "observations", max_model_responses=200)
         service.ROOT = root
         server = ThreadingHTTPServer(("127.0.0.1", 0), service.make_handler(service.RobotService(bridge, {})))
         thread = threading.Thread(target=server.serve_forever)

@@ -44,7 +44,7 @@ class RobotService:
                     raise RuntimeError("The native episode is closing")
             value = self.bridge.dispatch(call_id, name, arguments)
             if name == "observe":
-                value["contentItems"].insert(0, {"type": "inputText", "text": self.bridge.instructions.replace("You have 1000000 model turns.", "Orbit controls the Agent session budget.")})
+                value["contentItems"].insert(0, {"type": "inputText", "text": self.bridge.instructions})
             return value
 
     def initial(self):
@@ -63,11 +63,10 @@ class RobotService:
                       "completed": self.bridge.completed, "abandoned": self.bridge.abandoned}
             try:
                 closure = self.bridge.close()
-                from robotagentbench.model_examples.native_receipts import collect, verify
-                receipts = collect("room", self.plan["nativeOutput"])
-                accepted = verify("room", self.plan["nativeTask"], self.bridge.observed["episode_id"],
-                    receipts, closed_ack=closure["closed_ack"],
-                    worker_exit_code=closure["transport_exit_code"])
+                from robotagentbench.model_examples.native_receipts import collect
+                from verify import receipt_valid
+                receipts = collect(self.plan.get("family", "room"), self.plan["nativeOutput"])
+                accepted = receipt_valid(self.plan, self.bridge.observed["episode_id"], receipts, closure)
                 result.update(valid=accepted, closure=closure, receipts=receipts,
                     ownerResult=self.bridge.owner_result, episode=self.bridge.observed["episode_id"])
             except Exception as exc:
@@ -146,15 +145,20 @@ def serve():
     for name, expected in plan["runtimeFiles"].items():
         if sha(package_root / name) != expected:
             raise ValueError("Native image package differs from the pinned source")
-    from robotagentbench.simulation.native_deployment import validate, verify_image_baseline
-    deployment = plan["deployment"]
-    prepared = validate(Path(plan["runtime"]), deployment["name"], image=deployment["image"], sdk_site="/opt/robotagentbench/native")
-    if verify_image_baseline(sdk_site="/opt/robotagentbench/native", check_visible_sdk=True) != json.loads((prepared["root"] / "image_baseline.json").read_text()):
-        raise ValueError("Native deployment SDK baseline changed")
+    room = plan.get("family", "room") == "room"
+    if room:
+        from robotagentbench.simulation.native_deployment import validate, verify_image_baseline
+        deployment = plan["deployment"]
+        prepared = validate(Path(plan["runtime"]), deployment["name"], image=deployment["image"], sdk_site="/opt/robotagentbench/native")
+        if verify_image_baseline(sdk_site="/opt/robotagentbench/native", check_visible_sdk=True) != json.loads((prepared["root"] / "image_baseline.json").read_text()):
+            raise ValueError("Native deployment SDK baseline changed")
+    # Claims survive service restarts. An uncertain native launch must not replay.
+    with (ROOT / "dispatch.json").open("x") as stream:
+        json.dump({"trial": plan["trial"], "task": plan["task"], "output": plan["nativeOutput"]}, stream)
     ROOT.mkdir(parents=True, exist_ok=True)
     with (ROOT / "worker-stderr.log").open("w") as stderr:
-        worker = Worker(plan["command"], stderr, timeout=900)
-        bridge = RawRobotBridge(worker, ROOT / "observations", max_model_responses=1000000)
+        worker = Worker(plan["command"], stderr, timeout=900 if room else 600)
+        bridge = RawRobotBridge(worker, ROOT / "observations", max_model_responses=200)
         service = RobotService(bridge, plan)
         server = ThreadingHTTPServer(("0.0.0.0", 8765), make_handler(service))
         try:

@@ -1,11 +1,12 @@
 """Export an already restored native Runtime into the existing Orbit adapter protocol."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 
-from adapter import REVISION, catalog, native_reason, sha
+from adapter import REVISION, catalog, owner_family, owner_name, sha
 
 
 def bindings(argv, image):
@@ -41,21 +42,112 @@ def bindings(argv, image):
     return binds, env
 
 
-def export(source, selected, native_image, name, locks):
+def dedicated(row, selected, family, native_image, locks, inputs):
+    """Use only the original operator and an explicit reviewed read-only namespace."""
+    if not inputs:
+        raise ValueError("Dedicated saved states require --owner-inputs")
+    task = row["task_id"]
+    operator, launch = Path(row["owner_config"]), Path(row["launch"])
+    files = {str(selected): sha(selected), str(operator): row["owner_config_sha256"],
+             str(launch): row["launch_sha256"]}
+    config = json.loads(operator.read_text())
+    lifecycle = {"exclusive_gpu": True, "no_automatic_retry": True, "owned_cleanup_required": True,
+                 "validation_watchdog_s": 600}
+    lifecycle.update({"read_only_inputs": True} if family == "cloth"
+                     else {"read_only_namespace": True, "persistent_dispatch_identity": True})
+    if (type(config["gpu"]) is not int or config["gpu"] != 0 or
+            config["outer_lifecycle"] != lifecycle or
+            json.loads(launch.read_text())["task_name"] != task):
+        raise ValueError("Expected the selected original operator lifecycle with exclusive visible GPU zero")
+    workspace = config["workspace"]
+    python = ["/usr/local/bin/python3.11", "-B", "-u", "-m"]
+    if family == "cloth":
+        if config["schema"] != "robotagentbench.cloth_operator.v1":
+            raise ValueError("Expected the original cloth operator")
+        output = workspace["output_root"]
+        command = [*python, "robotagentbench.simulation.cloth.launcher", str(operator),
+                   "--task", task, "--execute", str(launch), "--output", "{output}"]
+    else:
+        dispatch = Path(row["dispatch"])
+        files[str(dispatch)] = sha(dispatch)
+        descriptor = json.loads(dispatch.read_text())
+        if (config["schema"] != "robotagentbench.specialized_operator.v1"
+                or descriptor["family"] != family or descriptor["task_name"] != task
+                or descriptor["operator_sha256"] != files[str(operator)]
+                or descriptor["launch_sha256"] != files[str(launch)] or descriptor["launch"] != str(launch)):
+            raise ValueError("Dedicated dispatch differs from the selected task")
+        output = config["families"][family]["tasks"][task]["output_parent"]
+        command = [*python, "robotagentbench.simulation.specialized.operator", str(operator),
+                   "--family", family, "--task", task, "--execute", "--launch", str(launch),
+                   "--dispatch", str(dispatch), "--output", "{output}"]
+    binds = []
+    for item in json.loads(inputs.read_text()):
+        src, target = Path(item["source"]), Path(item["target"])
+        if (set(item) != {"source", "target"} or src.resolve(strict=True) != src
+                or len(src.parts) < 3 or src.parts[1] in ("proc", "sys", "dev", "run")
+                or Path.home().is_relative_to(src) or not (src.is_file() or src.is_dir())
+                or "docker.sock" in str(src) or "docker.sock" in str(target)):
+            raise ValueError("Dedicated inputs must be explicit canonical read-only files or directories")
+        binds.append({"source": str(src), "target": str(target), "mode": "ro"})
+    lock_target = workspace["lock_root"]
+    targets = [Path(b["target"]) for b in binds] + [Path(output), Path(lock_target)]
+    if (not locks.is_dir() or len(locks.parts) < 3 or locks.parts[1] in ("proc", "sys", "dev")
+            or Path.home().is_relative_to(locks) or len(set(targets)) != len(targets)
+            or any(locks.is_relative_to(b["source"]) or Path(b["source"]).is_relative_to(locks) for b in binds)
+            or any(not p.is_absolute() or ".." in p.parts or len(p.parts) < 2
+                   or p.parts[1] in ("adapter", "evidence", "dev", "proc", "sys") for p in targets)
+            or any(p != w and (p.is_relative_to(w) or w.is_relative_to(p))
+                   for w in targets[-2:] for p in targets)):
+        raise ValueError("Dedicated writable output and lock mounts must be isolated")
+    for path, digest in files.items():
+        p = Path(path)
+        if p.resolve(strict=True) != p or sha(p) != digest:
+            raise ValueError("Changed dedicated owner input")
+        if p == selected:
+            continue
+        covering = [b for b in binds if p.is_relative_to(b["target"])]
+        if not covering:
+            raise ValueError(f"Missing reviewed namespace binding for {p}")
+        mount = max(covering, key=lambda b: len(Path(b["target"]).parts))
+        if Path(mount["source"]) / p.relative_to(mount["target"]) != p:
+            raise ValueError("Dedicated operator, launch and dispatch must retain canonical paths")
+    binds.append({"source": str(locks), "target": lock_target, "mode": "rw"})
+    accepted = os.environ.get("OMNI_KIT_ACCEPT_EULA", "")
+    if accepted.upper() not in ("YES", "Y", "1"):
+        raise ValueError("Accept the NVIDIA Omniverse EULA before native execution")
+    return {"family": family, "image": native_image, "nativeTask": task, "actualSeed": row["actual_seed"],
+            "files": files, "binds": binds, "command": command, "outputPrefix": output,
+            "env": {"OMNI_KIT_ACCEPT_EULA": accepted, "NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics",
+                    "HOME": "/tmp/rab-home"}}
+
+
+def export(source, selected, native_image, name, locks, owner_inputs=None):
     from robotagentbench import namespace
     from robotagentbench.model_examples import docker_workflow as workflow
     from robotagentbench.model_examples.relocation import aliases
-    selected, row, base, native_source, _ = workflow.selection(selected)
+    row = json.loads(selected.read_text())
+    if row["schema"] != "robotagentbench.restored_compact_initial_state.v1":
+        raise ValueError("Expected a saved configuration restoration")
     task, ordinal = row["task_id"], row["episode"]
     groups = catalog(source)
     matches = [group for group in groups if group.split("/")[1] == task]
     if len(matches) != 1 or ordinal not in groups[matches[0]]:
         raise ValueError("The restored receipt is not a released saved configuration")
     group = matches[0]
-    if native_reason(group):
-        raise ValueError(native_reason(group))
+    release = json.loads((source / "resources/saved-instances-0.2.17.json").read_text())
+    member = f"instances/{group}/{ordinal:02d}.json"
+    hashes = [archive["members"][member]["sha256"] for archive in release["archives"].values()
+              if member in archive["members"]]
+    if hashes != [row.get("state_sha256")]:
+        raise ValueError("Restored configuration differs from the released saved state")
     if row.get("resampled") is not False or row.get("physics_scoring_modified") is not False:
         raise ValueError("Use the unchanged native saved-configuration restoration")
+    family = owner_family(group)
+    if family != "room":
+        return group, str(ordinal), dedicated(row, selected, family, native_image, locks, owner_inputs)
+    if not name or owner_inputs:
+        raise ValueError("The room owner requires --deployment")
+    selected, row, base, native_source, _ = workflow.selection(selected)
     argv = namespace.command(base, native_image, "run", name=name, gpu=0, locks=locks,
                              native_deployment=True)
     binds, env = bindings(argv, native_image)
@@ -67,6 +159,9 @@ def export(source, selected, native_image, name, locks):
     if len(set(targets)) != len(targets):
         raise ValueError("Conflicting native mount aliases")
     launch = Path(row["launch"])
+    declaration = json.loads(launch.read_text())
+    if declaration.get("task_name") != owner_name(group):
+        raise ValueError("Restored launch does not select the expected native owner")
     command = ["/usr/local/bin/python3.11", "-B", "-u", "-m",
                "robotagentbench.model_examples.native_worker", "--runtime", str(base),
                "--sdk-site", "/opt/robotagentbench/native", "--launch", str(launch),
@@ -84,10 +179,10 @@ def export(source, selected, native_image, name, locks):
             files[str(path)] = sha(path)
     files[str(selected)] = sha(selected)
     return group, str(ordinal), {
-        "runtime": str(base), "image": native_image, "nativeTask": task, "actualSeed": row["actual_seed"],
+        "runtime": str(base), "image": native_image, "nativeTask": owner_name(group), "actualSeed": row["actual_seed"],
         "files": files, "binds": binds, "env": env, "command": command,
         "deployment": {"name": name, "image": native_image},
-        "outputPrefix": str(workflow.output_root(native_source, json.loads(launch.read_text())))}
+        "outputPrefix": str(workflow.output_root(native_source, declaration))}
 
 
 def main():
@@ -96,7 +191,9 @@ def main():
     parser.add_argument("--selection", type=Path, required=True)
     parser.add_argument("--native-image", required=True)
     parser.add_argument("--agent-image", required=True)
-    parser.add_argument("--deployment", required=True)
+    route = parser.add_mutually_exclusive_group(required=True)
+    route.add_argument("--deployment")
+    route.add_argument("--owner-inputs", type=Path, help="Reviewed read-only bindings for a dedicated owner")
     parser.add_argument("--lock-root", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
@@ -115,7 +212,7 @@ def main():
     if label != REVISION:
         raise ValueError("Wrap the pinned native image before preparing its deployment")
     group, ordinal, entry = export(source, args.selection.resolve(strict=True), native_image,
-                                   args.deployment, args.lock_root.resolve(strict=True))
+                                   args.deployment, args.lock_root.resolve(strict=True), args.owner_inputs)
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     manifest = output / "prepared.json"
