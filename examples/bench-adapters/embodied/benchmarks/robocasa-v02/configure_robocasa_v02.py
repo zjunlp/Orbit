@@ -80,6 +80,7 @@ def main():
         "benchmarkProfile": profile,
         "observationMap": {key: key for key in fields},
         "scoreName": "RoboCasa v0.2 atomic success", "scoreUnit": "task",
+        "scoreCoverage": {"tasks": list(horizons), "perTask": 50, "firstStates": True},
     }
     benchmark = {"name": name, "path": str(root), "adapter": str(HERE / "adapter.py"), "config": {
         "image": image, "python": "/usr/local/bin/python", "renderer": "osmesa",
