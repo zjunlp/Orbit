@@ -11,12 +11,12 @@ export const liberoPro: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "The initial release's twenty leaderboard conditions, with BDDL language and seeded native initial states.",
+      "The initial release includes 16 groups with published task and reset files plus four generated Environment groups. Each group has 500 trials.",
       "examples/bench-adapters/embodied/benchmarks/libero-pro/README.md",
     ),
   ],
   verification: checked(
-    "All 200 condition entries passed native reset and control checks. Fixed-action language and task probes were compared against the native environment.",
+    "The generated recipe passed reset and control checks on 200 entries. The published recipe has 160 task and reset pairs with 50 states each.",
     "docs/tasks/20261110-libero-pro.md",
   ),
   suites: ["Spatial", "Object", "Goal", "Long"],

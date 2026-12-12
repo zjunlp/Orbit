@@ -4,9 +4,12 @@ import hashlib
 import json
 from pathlib import Path
 import random
+import shutil
 import sys
 import tempfile
 
+import numpy as np
+import torch
 import yaml
 from bddl.parsing import scan_tokens
 from perturbation import BDDLCombinedPerturbator, PerturbFlags
@@ -68,15 +71,27 @@ def prepare(output):
                 entries = catalog[scope] = {}
                 for name in libero_task_map[scope]:
                     original = SOURCE / "libero/libero/bddl_files" / suite / (name + ".bddl")
-                    random.seed(SEED)
-                    changed = perturbator.perturb_content(original.read_text(), suite, name,
-                                                          PerturbFlags(**{"use_" + flag: True}), seed=SEED)
                     bddl = directory / original.name
-                    bddl.write_text(changed)
+                    reset = {}
+                    release = SOURCE / "published"
+                    if mode != "env" and release.is_dir():
+                        shutil.copyfile(release / "bddl_files" / scope / original.name, bddl)
+                        # Only the hash-checked release enters this build context.
+                        states = torch.load(release / "init_files" / scope / (name + ".pruned_init"))
+                        if states.ndim != 2 or len(states) != 50 or not np.isfinite(states).all():
+                            raise ValueError("invalid published LIBERO-PRO reset matrix")
+                        path = bddl.with_suffix(".npy")
+                        np.save(path, states, allow_pickle=False)
+                        reset["stateDigest"] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+                    else:
+                        random.seed(SEED)
+                        changed = perturbator.perturb_content(original.read_text(), suite, name,
+                                                              PerturbFlags(**{"use_" + flag: True}), seed=SEED)
+                        bddl.write_text(changed)
                     before = scan_tokens(filename=str(original))
                     after = scan_tokens(filename=str(bddl))
                     language = next(group[1:] for group in after[1:] if group[0] == ":language")
-                    entries[name] = {"instruction": " ".join(language),
+                    entries[name] = {**reset, "instruction": " ".join(language),
                                      "digest": "sha256:" + hashlib.sha256(bddl.read_bytes()).hexdigest(),
                                      "applied": before != after}
     (output / "catalog.json").write_text(json.dumps(catalog, indent=2) + "\n")

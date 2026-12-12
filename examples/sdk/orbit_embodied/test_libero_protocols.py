@@ -83,6 +83,16 @@ class LiberoProtocolTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("each variant once", result.stderr)
 
+    def test_pro_partial_release_never_falls_back_to_generation(self):
+        module = load("pro_config", "benchmarks/libero-pro/configure_libero_pro.py")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bddl = root / "assets/bddl_files/libero_10_lan/example.bddl"
+            bddl.parent.mkdir(parents=True)
+            bddl.write_text("synthetic")
+            with self.assertRaisesRegex(ValueError, "160 released"):
+                module.copy_release(root / "assets", root / "checked")
+
 
 if __name__ == "__main__":
     unittest.main()

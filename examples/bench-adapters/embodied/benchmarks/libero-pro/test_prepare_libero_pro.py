@@ -1,6 +1,7 @@
 """Regression checks against the pinned LIBERO-PRO source and native object registry."""
 
 from contextlib import redirect_stdout
+import hashlib
 from io import StringIO
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ import unittest
 if not Path("/opt/libero-pro/evaluation_config.yaml").is_file():
     raise unittest.SkipTest("requires the pinned LIBERO-PRO simulator image")
 
+import numpy as np
 import yaml
 
 from prepare_libero_pro import RECIPES, SOURCE, SUITES, get_object_dict, prepare, repair_configs
@@ -65,6 +67,17 @@ class LiberoProPreparationTests(unittest.TestCase):
                 for root in roots:
                     prepare(root)
             first, second = [json.loads((root / "catalog.json").read_text()) for root in roots]
+            for scope, tasks in first.items():
+                released = (SOURCE / "published").is_dir() and not scope.endswith("_env")
+                for name, row in tasks.items():
+                    matrix = roots[0] / scope / (name + ".npy")
+                    self.assertEqual("stateDigest" in row, released)
+                    self.assertEqual(matrix.exists(), released)
+                    if released:
+                        expected = SOURCE / "published/bddl_files" / scope / (name + ".bddl")
+                        self.assertEqual(matrix.with_suffix(".bddl").read_bytes(), expected.read_bytes())
+                        self.assertEqual(row["stateDigest"], "sha256:" + hashlib.sha256(matrix.read_bytes()).hexdigest())
+                        self.assertEqual(len(np.load(matrix, allow_pickle=False)), 50)
         self.assertEqual(first, second)
         self.assertEqual(set(first), {suite + "_" + mode for suite in SUITES for mode in RECIPES})
         self.assertTrue(all(len(tasks) == 10 for tasks in first.values()))
