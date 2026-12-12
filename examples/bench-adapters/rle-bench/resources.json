@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Preserve every upstream task.toml budget. No global defaults: task07 is 4 CPU/6 GiB/240 min; task08 is 4 CPU/4 GiB/120 min; both structurally supported tasks use zero GPUs. Independent verifier resources and budgets come from each native task.toml.",
+  "note": "Native task.toml solve and verifier budgets. Metered and renderer roles split their fixed CPU and RAM with the Agent. Task02 runs one eight-hour development and five one-hour transfer stages. Task05 and task09 remain unsupported.",
   "default": {},
   "tasks": {}
 }

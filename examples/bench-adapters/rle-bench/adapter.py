@@ -12,6 +12,9 @@ import shutil
 import stat
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+
+from services import METERED, metered_verify, planning_tree, private_service
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk"))
 from orbit_bench import invalid, main, pinned
@@ -19,6 +22,8 @@ from orbit_bench import invalid, main, pinned
 REVISION = "c6bf572283b5453c0ee76eaa3054f23d691e433d"
 COUNTS = dict(zip((f"task{i:02}" for i in range(1, 10)), (15, 15, 5, 5, 4, 4, 1, 1, 1)))
 UNSUPPORTED = {
+    "task05": "Native training needs H100, pinned shards and encoders, private simulator and verifier compose, "
+              "a bounded tmpfs socket volume and main no-new-privileges enforcement unavailable in this runner",
     "task09": "Native trim.py runs with the verifier UID and can modify verifier code and reward files; trusted submission isolation is unavailable",
 }
 TAXONOMY = {
@@ -157,7 +162,7 @@ def check_prepared(root):
 def delegate(req):
     forwarded = copy.deepcopy(req)
     cfg = forwarded["benchmark"].get("config", {})
-    unknown = set(cfg) - {"orbit", "imageMap"}
+    unknown = set(cfg) - {"orbit", "imageMap", "robocasaAssets"}
     if unknown:
         raise ValueError(f"unknown RLE-Bench configuration: {sorted(unknown)}")
     executable = cfg.get("orbit") or shutil.which("orbit")
@@ -173,14 +178,24 @@ def delegate(req):
             if task not in mapping:
                 raise ValueError(f"unknown RLE-Bench task: {task}")
             forwarded["trial"]["task"] = mapping[task]
-    result = subprocess.run(
-        [executable, "__adapter", "harbor", req["op"]],
-        input=json.dumps(forwarded), capture_output=True, text=True, timeout=100,
-    )
+    with TemporaryDirectory(prefix="orbit-rle-harbor-") as temp:
+        if req["op"] != "score":
+            if req["op"] == "verify" and task.split("/")[0] in METERED:
+                reply = metered_verify(req)
+                pin_images(req, reply["spec"], family_digests)
+                return reply
+            planning_tree(root, Path(temp), mapping)
+            forwarded["benchmark"]["path"] = temp
+        result = subprocess.run(
+            [executable, "__adapter", "harbor", req["op"]],
+            input=json.dumps(forwarded), capture_output=True, text=True, timeout=100,
+        )
     if result.returncode:
         raise ValueError(f"Orbit Harbor planning failed: {result.stderr.strip()[:2000]}")
     reply = json.loads(result.stdout)
     if req["op"] in ("solve", "verify"):
+        if req["op"] == "solve":
+            private_service(req, reply["spec"])
         pin_images(req, reply["spec"], family_digests)
     return reply
 
@@ -190,18 +205,23 @@ def tasks(req):
     reverse = {v: k for k, v in catalog(Path(req["benchmark"]["path"])).items()}
     for task in reply["tasks"]:
         task["id"] = reverse[task["id"]]
-        if task["id"] in UNSUPPORTED:
+        if task["id"].split("/")[0] in UNSUPPORTED:
             task["supported"] = False
-            task["reason"] = UNSUPPORTED[task["id"]]
+            task["reason"] = UNSUPPORTED[task["id"].split("/")[0]]
         task["tags"].update({"domain": "embodied", "suite": task["id"].split("/")[0],
                              "profile": "embodied-program", "evaluation": "coding-agent-harness"})
         task["taxonomy"] = TAXONOMY
         if task["id"] != "task08":
-            task["tags"]["oracle"] = "partial"
-    reply["metrics"] = [{"name": "score", "label": "Native reward",
-                          "description": "Official verifier reward; 1 is the maximum"}]
+            task["tags"]["oracle"] = "none" if task["id"] == "task03/04-rubik-cube" else "partial"
+    reply["metrics"] = [{"name": "reward", "label": "Native reward", "range": [0, 1], "primary": True,
+                          "description": "Official verifier reward on the original 0–1 scale"}]
+    reply["official"] = {
+        "name": "RLE family reward", "version": REVISION, "unit": "task", "errors": "exclude",
+        "groups": {t["id"]: t["tags"]["suite"] for t in reply["tasks"]}, "groupOnly": True,
+        "coverage": {"tasks": [t["id"] for t in reply["tasks"]], "perTask": 1},
+    }
     reply["capabilities"] = {
-        "identity": {"id": "rle-bench", "name": "RLE-Bench"},
+        "identity": {"id": "rle-bench", "name": "RLE-Bench", "version": REVISION},
         "taxonomy": TAXONOMY,
         "methods": ["cli", "empty", "oracle"], "scoreKind": "scalar", "rescore": "evidence",
         "calibration": {"oracle": {"min": 0.64, "max": 1}},
@@ -252,18 +272,27 @@ def pin_images(req, spec, family_digests):
 
 
 def solve(req):
-    if req["trial"]["task"] in UNSUPPORTED:
-        raise ValueError(UNSUPPORTED[req["trial"]["task"]])
+    if req["trial"]["task"].split("/")[0] in UNSUPPORTED:
+        raise ValueError(UNSUPPORTED[req["trial"]["task"].split("/")[0]])
+    method = req["trial"]["method"]["agent"]
+    if req["trial"]["task"] == "task03/04-rubik-cube" and method == "oracle":
+        raise ValueError("Upstream does not supply a Rubik's Cube reference")
     reply = delegate(req)
     reply["spec"].setdefault("env", {})["PYTHONDONTWRITEBYTECODE"] = "1"
-    if req["trial"]["method"]["agent"] not in ("empty", "oracle"):
+    reply["spec"]["network"] = method not in ("empty", "oracle")
+    if req["trial"].get("timeoutMin"):
+        reply.setdefault("issues", []).append("Explicit Agent timeout override; check the native wall budget before comparison")
+    if reply["spec"]["network"]:
         reply.setdefault("issues", []).append(NETWORK_NOTE)
     return reply
 
 
 def verify(req):
-    if req["trial"]["task"] in UNSUPPORTED:
-        raise ValueError(UNSUPPORTED[req["trial"]["task"]])
+    if req["trial"]["task"].startswith("task06/"):
+        if not (Path(req["solve"]["output"]) / "services/simulator/logs/renderer/live").is_file():
+            raise ValueError("Missing final renderer health check")
+    if req["trial"]["task"].split("/")[0] in UNSUPPORTED:
+        raise ValueError(UNSUPPORTED[req["trial"]["task"].split("/")[0]])
     reply = delegate(req)
     reply["spec"].setdefault("env", {})["PYTHONDONTWRITEBYTECODE"] = "1"
     return reply
@@ -328,8 +357,8 @@ def report_items(path):
 
 
 def score(req):
-    if req.get("trial", {}).get("task") in UNSUPPORTED:
-        return invalid("scorer_error", UNSUPPORTED[req["trial"]["task"]])
+    if req.get("trial", {}).get("task", "").split("/")[0] in UNSUPPORTED:
+        return invalid("scorer_error", UNSUPPORTED[req["trial"]["task"].split("/")[0]])
     reply = delegate(req)
     sub = "after" if req["verify"]["run"]["spec"].get("after") else "collected"
     reward_file = Path(req["verify"]["output"]) / sub / "logs/verifier/reward.json"
@@ -342,17 +371,19 @@ def score(req):
         return invalid("scorer_error", "Native RLE-Bench reward is not an object")
     rejection = rejected_task08_submission(req, reward, reward_file.parent)
     if rejection:
-        return {"score": 0, "maxScore": 1, "invalid": False, "issues": [rejection],
+        return {"score": 0, "maxScore": 1, "invalid": False, "metrics": {"reward": 0}, "issues": [rejection],
                 "review": reply.get("review", {"files": [], "items": [], "details": {}})}
-    for marker in ("scoring_error", "harness_crash", "infra_error", "grader_error"):
+    for marker in ("scoring_error", "harness_crash", "infra_error", "grader_error", "infrastructure_failures"):
         value = reward.get(marker, 0)
-        if value != 0:
+        if type(value) not in (int, float) or value != 0:
             return invalid("scorer_error", f"Native RLE-Bench verifier reported {marker}={value}",
                            review=reply.get("review"))
     value = reward.get("reward")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
         return invalid("scorer_error", "Native RLE-Bench reward must be finite and between 0 and 1")
-    reply.pop("metrics", None)
+    if reply.get("invalid") or reply.get("score") != value:
+        return invalid("scorer_error", "Harbor and native reward disagree", review=reply.get("review"))
+    reply["metrics"] = {"reward": value}
     review = reply.setdefault("review", {"files": [], "items": [], "details": {}})
     review.setdefault("details", {}).update({"upstream revision": REVISION,
                                              "evaluation target": "coding-agent harness"})

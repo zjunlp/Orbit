@@ -22,11 +22,11 @@ export const rleBench: Omit<SupportedBenchmark, "registrationNames"> = {
     route(
       "Native Harbor bridge",
       adapter("rle-bench"),
-      "All 51 workflows remain visible; tasks 07 and 08 use the supported Harbor subset. Task 09 lacks native grader isolation; other unsupported runtime conditions remain explicit.",
+      "Orbit can plan 46 of 51 tasks with prepared assets and images. Task 05 needs unsupported container restrictions and task 09 lacks grader isolation. Results are grouped by family.",
     ),
   ],
   verification: checked(
-    "Native empty/reference calibration passed on task08; saved output from a provider-interrupted Agent run was independently graded. Task07 and full-suite equivalence remain unverified.",
+    "All 51 original tasks were generated and 46 plans checked with placeholder image IDs. Native empty and reference calibration passed on task08. Other native environments remain unverified.",
     "docs/tasks/20261110-embodied-harness-benchmarks.md",
   ),
   suites: ["Robot perception", "Policy learning", "Control", "Robot design"],

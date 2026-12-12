@@ -9,7 +9,7 @@ registration of a pretrained VLA as an Orbit Policy.
 `adapter.py` delegates task parsing and solve/verify planning to Orbit's existing
 Harbor adapter. It adds the RLE identity, canonical task IDs, immutable image references,
 and fail-closed interpretation of native `scoring_error` / `harness_crash` markers.
-It creates no Agent loop, calls no model API, and never launches containers itself.
+Orbit supplies the Agent CLI, model transport and container lifecycle. The transfer wrapper starts the same CLI afresh for each stage.
 
 ## Coverage
 
@@ -18,15 +18,22 @@ running the official generators; unsupported settings are reported on each task.
 
 | Native family | Tasks | Current Orbit route |
 | --- | ---: | --- |
-| task01: kitchen control | 15 | Unsupported: multi-step lifecycle, user/health checks, allowlist and compose bindings |
-| task02: reusable skills | 15 | Unsupported: same lifecycle and simulator requirements |
-| task03: embodied reasoning | 5 | Unsupported: user/health checks, allowlist and explicit GPU bindings |
-| task04: humanoid policy engineering | 5 | Unsupported: explicit GPU binding in compose |
-| task05: VLA training engineering | 4 | Unsupported: private dataset/encoder mounts and verifier compose |
-| task06: perception/estimation | 4 | Unsupported: separate Agent user and environment health checks |
-| task07: bin clearing | 1 | Native separate solve/verifier; requires prepared images |
-| task08: mobile-base design | 1 | Native separate solve/verifier; first CPU validation candidate |
-| task09: teleoperation co-design | 1 | Unsupported: submitted trim.py runs with verifier privileges and can alter trusted code/results |
+| task01 kitchen control | 15 | Private RoboCasa service, one metered development step and native evaluation |
+| task02 reusable skills | 15 | Separate development and five fresh transfer sessions with a frozen handoff |
+| task03 embodied reasoning | 5 | Metered tabletop, hidden center of mass or cube simulator |
+| task04 humanoid policy engineering | 5 | Leased training GPU and original CPU motion grader |
+| task05 VLA training engineering | 4 | Unsupported. H100, encoder bundles, shards and two isolated Compose environments required |
+| task06 perception and estimation | 4 | Unprivileged Agent, separate training renderer and original CPU verifier |
+| task07 bin clearing | 1 | Separate native solve and verification |
+| task08 mobile-base design | 1 | Separate native solve and verification |
+| task09 teleoperation co-design | 1 | Unsupported. Submitted `trim.py` shares verifier privileges |
+
+The adapter can plan 46 of the 51 tasks with prepared images and assets. This is a
+planning count. Only task08 has passed native empty and reference calibration in Orbit.
+For the other tasks, CPU contracts and upstream metadata checks cannot establish simulator,
+GPU or Agent performance. Task05 also needs a bounded tmpfs volume and the native main
+container privilege restrictions, which the current runner cannot express. Task09 uses
+the same UID and Python object IPC for untrusted code and its trusted grader.
 
 Unsupported conditions are not deleted or weakened to make tasks appear runnable.
 The complete catalog is required, preventing an unprepared checkout from silently
@@ -57,14 +64,25 @@ A metadata change triggers content verification, which still rejects changes to 
 files even when the tracked Git revision is unchanged. Run `prepare.py CHECKOUT --refresh-digests`
 to enable reuse on an older preparation lock or a copied checkout. This command verifies the
 existing content digest and needs neither generators nor Docker builds. Rebuild changed inputs.
-Images carry the task label
-`orbit.task=embodied-harness-benchmarks`. Run preparation again
-with `--task task07 --build` to prepare the other structurally supported environment.
-Task09 is blocked even though its Harbor settings parse: its native controller sandbox
-does not separate submission privileges from the trusted verifier. The adapter does not
-silently rewrite that grader or accept its potentially modified rewards.
-Optional registration keys are `orbit=/absolute/path/to/orbit` and
-`imageMap=/absolute/path/to/orbit-images.json`. No other adapter configuration is accepted. Docker build options such as a site proxy
+Adapter image builds use the label `orbit.task=embodied-harness-benchmarks`.
+Repeat `prepare.py CHECKOUT --task FAMILY --build` for each supported family. Follow the
+pinned upstream setup steps first in the external checkout.
+
+- For tasks 01 through 03 build the pinned simulator base with
+  `bash sim/robocasa/robocasa.sh image`. For 01 and 02 run its `setup` and `assets verify`
+  operations for the official RoboCasa assets. An external `robocasaAssets` tree is
+  mounted read-only on the simulator. Its version marker and native startup checks apply.
+- For 01 select the image with `--level L1`, `--level L2` or `--level L3`, building each
+  level separately. L2 and L3 also require `bash sim/perception/perception.sh setup`
+  with authorized SAM3 and grasp model assets.
+- For 04 run `bash sim/motiontrack/motiontrack.sh setup`. The adapter invokes the
+  upstream motion staging operation before building the Agent and verifier images.
+- For 06 the upstream generator prepares all four variants. The build prepares both
+  images for each one. For 07 and 08 each native asset generator prepares one pair.
+
+Optional registration keys are `orbit=/absolute/path/to/orbit`,
+`imageMap=/absolute/path/to/orbit-images.json` and `robocasaAssets=/absolute/path/to/assets`.
+Docker build options such as a site proxy
 or network mode can be supplied through `ORBIT_RLE_BUILD_ARGS` (shell-style argument
 splitting, never shell evaluation). They affect preparation only and are not injected
 into benchmark runs; keep private proxy settings outside source-controlled files.
@@ -95,8 +113,36 @@ Its CPU budget is 90 minutes. Artifacts, native `reward.json`, detailed `report.
 verifier logs and renders are retained by Orbit. Native controller UID isolation and
 trusted asset replacement remain inside the original verifier.
 
-The resources file has no overrides: upstream budgets remain authoritative. Supported
-CPU families use 4 CPUs; task07 requests 6 GiB and 240 minutes and task08 4 GiB and
+Orbit creates a temporary Harbor description for each adapted family. Original task
+files stay unchanged. A change to the pinned lifecycle declaration fails planning.
+For GPU tasks Orbit supplies the leased device in place of the Compose device variable.
+For tasks 01 through 03 the simulator runs without network access. Only public tools
+are available to the Agent through the shared socket directory. Root control finalizes
+the native ledger. Separate CPU verification recomputes the native reward from that
+ledger, checks task identity, handoff, completion and failure markers, and requires
+agreement with the initial native grade. Task06 uses its native readiness marker,
+with a two-second polling interval during startup as well as after startup.
+Verification also requires the private renderer to accept a final socket connection.
+
+The metered roles split eight CPUs and 24 GiB between the Agent and simulator and
+share one GPU. Task01 and four task03 sessions allow nine hours per Agent session.
+The task03 hidden center-of-mass session allows one hour. The task03 readiness check
+also waits for the first private scene, so an empty Agent cannot close an initializing
+scene. Task02 supports
+the built-in Codex and Claude Code commands, empty control and upstream reference
+scripts. A root supervisor starts each CLI as the unprivileged native account with a
+fresh home and no prior transcript. A read-only empty directory conceals
+`/opt/private` in the Agent container. Only a root peer can access the phase-control
+socket. At each boundary the supervisor closes detached processes and refuses to
+continue if any remain. The private service owns the original instructions,
+phase handoff, frozen `agent_harness` and cumulative grade. Development gets eight hours
+and 75,000 interactions. Each of five fresh evaluations gets one hour and 5,000 actions.
+The 833-minute outer cap includes those 13 Agent hours, native hooks and final export.
+The handoff shares a workspace as in the original protocol. Isolation of all possible
+covert channels between phases is outside that protocol.
+
+Task04 uses four hours of GPU training. Task06 shares the original CPU and RAM
+budgets with the renderer. Tasks 07 and 08 use four CPUs each. Task07 requests 6 GiB and 240 minutes and task08 4 GiB and
 120 minutes. A timeout override is a changed experimental
 condition, not the official full-budget result.
 
@@ -109,8 +155,13 @@ trial's saved artifact type/size both prove that rejection. Unrelated exceptions
 error text without matching artifacts remain invalid. Reference solutions can earn partial credit. Automatic oracle calibration uses the
 upstream task08 regression floor of 0.64 (`tests/test_base_design_golden.py`, even
 without shelf control), not an arbitrary zero floor or a full-reward claim. Other
-supported tasks carry `oracle=partial` and skip automatic oracle calibration; their reference
-solutions remain available through an explicit `-m oracle` run.
+supported tasks skip automatic calibration. Use `-m oracle` for partial references
+where supplied. The Rubik’s Cube task lacks an upstream reference.
+
+The primary metric is the native 0–1 reward. Compare means within each family,
+with incomplete coverage and invalid runs reported separately. The complete RLE Index
+needs all nine families averaged within their four workflows. This partial integration
+does not compute a substitute total.
 
 **Known network difference:** Orbit enables public networking for CLI Agent model
 authentication. RLE's native runner adds only provider/setup hosts to its allowlist.
