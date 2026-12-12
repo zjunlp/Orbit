@@ -12,8 +12,18 @@ the latter with `unpack_prompt_context` for example images, masks, object IDs an
 action bounds. The 12-component action describes two XY positions and their XYZW
 quaternions, in pick and place order. Orbit runs the native task primitive and
 reports native success. The command limit follows the VIMA example's
-`oracle_max_steps + 2` from task construction. Each sample tries its exact planned
-seed and records a reset error if scene generation fails.
+`oracle_max_steps + 2` from task construction. The default follows the
+[VIMA reset wrapper](https://github.com/vimalabs/VIMA/blob/8449837aa453f8ec9ba229cb956e3bbef5c796ea/scripts/example.py#L477-L496).
+Start at seed 42 plus the initial-state index and increment the seed on each scene-generation
+exception, with up to ten attempts. If all fail the episode is invalid. Actions are never retried.
+The initial state, controls and native result record the successful `sceneSeed` and
+`resetAttempts`. The report includes the mean reset attempts for valid episodes.
+
+The frozen sample identifies the requested seed. A failed reset can land on the same scene as
+the next requested index. Check the actual seeds when comparing policies. Use `--strict-reset`
+at registration for a single attempt per seed under names ending in `-strict-native`.
+Choose `--episodes-per-task N` for a longer seed series. The paper reports per-task means within
+each partition and does not establish a single episode count for this recipe.
 
 ## Build and register
 

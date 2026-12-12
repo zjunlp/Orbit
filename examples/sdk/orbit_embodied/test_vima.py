@@ -16,11 +16,51 @@ from websockets.server import serve
 
 from orbit_embodied.assets import tree_digest
 from orbit_embodied.binding import file_digest
-from orbit_embodied.vima_bench import prompt_context, unpack_prompt_context
+from orbit_embodied.vima_bench import prompt_context, reset_scene, unpack_prompt_context, verify_vima_reset
 from orbit_embodied.wire import pack, unpack
 
 
 class VIMATests(unittest.TestCase):
+    def test_reference_reset_advances_only_after_failures_and_seals_the_scene(self):
+        class SyntheticScene:
+            def __init__(self):
+                self.task = SimpleNamespace(seed=42)
+                self.unwrapped = self
+                self.calls = []
+
+            def reset(self):
+                self.calls.append(self.task.seed)
+                if len(self.calls) < 3:
+                    raise RuntimeError("synthetic placement failure")
+                self.meta_info = {"seed": self.task.seed}
+                return "observation"
+
+            def set_seed(self, value):
+                self.task.seed = value
+
+            global_seed = property(fset=set_seed)
+
+        scene = SyntheticScene()
+        observation, state = reset_scene(scene, 42, 10)
+        self.assertEqual(observation, "observation")
+        self.assertEqual(scene.calls, [42, 43, 44])
+        self.assertEqual(state, {"sceneSeed": 44, "resetAttempts": 3})
+        sample = {"taskId": "placement", "environmentSeed": 42, "initialStateId": "0"}
+        reference = {"environment": {"kind": "vima-bench", "maxResetAttempts": 10}}
+        verify_vima_reset(reference, sample, state, [{"state": state}], state)
+        with self.assertRaisesRegex(ValueError, "reset evidence"):
+            verify_vima_reset(reference, sample, state, [{"state": state}], {**state, "sceneSeed": 42})
+        reference["environment"]["maxResetAttempts"] = 1
+        with self.assertRaisesRegex(ValueError, "frozen limit"):
+            verify_vima_reset(reference, sample, state, [{"state": state}], state)
+        for attempts in (1, 10):
+            exhausted = Mock()
+            exhausted.reset.side_effect = RuntimeError("synthetic placement failure")
+            exhausted.unwrapped.task.seed = 42
+            with self.assertRaisesRegex(RuntimeError, f"seeds 42 through {41 + attempts}"):
+                reset_scene(exhausted, 42, attempts)
+            self.assertEqual(exhausted.reset.call_count, attempts)
+
     def test_prompt_context_round_trips_object_and_scene_assets(self):
         def asset(kind, offset, mask_ids, object_info):
             rgb = np.arange(18, dtype=np.uint8).reshape(3, 2, 3) + offset

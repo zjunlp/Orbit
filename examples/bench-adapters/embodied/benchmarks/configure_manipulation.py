@@ -191,15 +191,18 @@ def register_vima(args, image):
                                    image, "-B", "-c", VIMA_CATALOG], text=True)
     record, = [line.partition("ORBIT_VIMA_CATALOG=")[2] for line in raw.splitlines() if "ORBIT_VIMA_CATALOG=" in line]
     catalog = json.loads(record)
-    if set(catalog) != set(PARTITIONS) or len(set().union(*(set(tasks) for tasks in catalog.values()))) != 17:
+    if ({key: len(tasks) for key, tasks in catalog.items()} != dict(zip(PARTITIONS, (13, 13, 12, 4)))
+            or len(set().union(*(set(tasks) for tasks in catalog.values()))) != 17):
         raise ValueError("unexpected VIMA-Bench test partitions")
     for partition in PARTITIONS:
         horizons = catalog[partition]
-        name = "vima-bench-" + partition.replace("_", "-") + "-native"
+        suffix = "-strict-native" if args.strict_reset else "-native"
+        name = "vima-bench-" + partition.replace("_", "-") + suffix
         paths = ("vima_bench/tasks/__init__.py", "vima_bench/env/base.py",
                  "vima_bench/tasks/partition_files/" + partition + ".yaml")
         register(args, image, name, {"kind": "vima-bench", "partition": partition, "tasks": list(horizons),
-                                    "horizons": horizons}, vima_profile(), VIMA_BENCH, paths, "VIMA-Bench " + partition)
+                                    "maxResetAttempts": 1 if args.strict_reset else 10, "horizons": horizons},
+                 vima_profile(), VIMA_BENCH, paths, "VIMA-Bench " + partition, example=VIMA_POLICY)
 
 
 def register_vima_policy(args, sources):
@@ -235,6 +238,7 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--robosuite-source", type=Path)
     parser.add_argument("--policy-source", type=Path)
+    parser.add_argument("--strict-reset", action="store_true", help="VIMA only. Disable the example's seed retries")
     parser.add_argument("--data", type=Path)
     parser.add_argument("--policy-image")
     parser.add_argument("--weights", type=Path)
@@ -243,6 +247,8 @@ def main():
     operation.add_argument("--build-tag")
     operation.add_argument("--benchmark-image")
     args = parser.parse_args()
+    if args.strict_reset and args.kind != "vima-bench":
+        parser.error("--strict-reset is only available for VIMA-Bench")
     if args.kind == "robomimic" and not args.robosuite_source:
         parser.error("RoboMimic requires --robosuite-source")
     if args.kind != "vima-bench" and any((args.policy_source, args.policy_image, args.weights)):

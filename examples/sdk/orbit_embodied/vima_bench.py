@@ -4,7 +4,7 @@ from base64 import b64decode, b64encode
 
 import numpy as np
 
-from .binding import digest
+from .binding import digest, reset_seed
 from .driver import StepResult
 from .gym import GymBenchmark
 from .wire import pack, unpack
@@ -45,6 +45,32 @@ def unpack_prompt_context(value):
     return unpack(b64decode(value, validate=True))
 
 
+def reset_scene(env, seed, attempts):
+    """Match the VIMA example's reset wrapper, preserving the attempted seeds."""
+    for attempt in range(1, attempts + 1):
+        try:
+            observation = env.reset()
+        except Exception as exc:
+            if attempt == attempts:
+                raise RuntimeError(f"VIMA-Bench reset failed for seeds {seed} through {seed + attempt - 1}: {exc}") from exc
+            env.global_seed = env.unwrapped.task.seed + 1
+        else:
+            if env.meta_info["seed"] != seed + attempt - 1:
+                raise ValueError("VIMA-Bench native scene seed differs from the reset sequence")
+            return observation, {"resetAttempts": attempt, "sceneSeed": seed + attempt - 1}
+    raise ValueError("VIMA-Bench needs at least one reset attempt")
+
+
+def verify_vima_reset(reference, sample, initial, controls, native):
+    attempts = initial.get("resetAttempts")
+    if type(attempts) is not int or not 1 <= attempts <= reference["environment"]["maxResetAttempts"]:
+        raise ValueError("VIMA-Bench reset count exceeds the frozen limit")
+    seed = reset_seed(sample, reference) + attempts - 1
+    for state in (initial, native, *(row["state"] for row in controls)):
+        if state.get("sceneSeed") != seed or state.get("resetAttempts") != attempts:
+            raise ValueError("VIMA-Bench reset evidence differs from the native scene")
+
+
 class VIMABenchBenchmark(GymBenchmark):
     video_camera = "front_rgb"
     action_size = 12
@@ -60,7 +86,8 @@ class VIMABenchBenchmark(GymBenchmark):
         if self.env.task.oracle_max_steps + 2 != self.horizon:
             raise ValueError("VIMA-Bench horizon differs from the frozen test partition")
         self.success, self.steps = False, 0
-        observation = self.env.reset()
+        attempts = self.reference["environment"].get("maxResetAttempts", 1)
+        observation, self.reset_info = reset_scene(self.env, seed, attempts)
         self.prompt = self.env.prompt
         self.context = prompt_context(self.env)
         self.context_digest = digest([self.prompt, self.context])
@@ -76,7 +103,7 @@ class VIMABenchBenchmark(GymBenchmark):
         self.video.append_data(np.moveaxis(observation[self.video_camera], 0, -1))
 
     def state(self, observation):
-        return {"promptDigest": self.context_digest, "endEffector": int(observation["ee"][0])}
+        return {"promptDigest": self.context_digest, "endEffector": int(observation["ee"][0]), **self.reset_info}
 
     def step(self, action):
         native = primitive_action(action)
@@ -89,4 +116,4 @@ class VIMABenchBenchmark(GymBenchmark):
                           native_done=bool(done), truncated=truncated)
 
     def result(self):
-        return {"success": self.success, "source": "VIMA-Bench task success", "task": self.task}
+        return {"success": self.success, "source": "VIMA-Bench task success", "task": self.task, **self.reset_info}

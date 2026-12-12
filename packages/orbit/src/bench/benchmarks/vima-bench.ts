@@ -14,7 +14,7 @@ export const vimaBench: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "Four official test partitions with multimodal prompt assets and independently served VIMA.",
+      "Four official test partitions with multimodal prompts and up to ten reset attempts per scene.",
       "examples/bench-adapters/embodied/benchmarks/vima-bench/README.md",
     ),
   ],

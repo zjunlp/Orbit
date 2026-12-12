@@ -223,6 +223,8 @@ def tasks(req):
     if kind == "vlabench":
         metrics = [{"name": name, "label": label, "unit": "ratio", "range": [0, 1]}
                    for name, label in VLABENCH_METRICS.items()]
+    elif kind == "vima-bench" and "maxResetAttempts" in environment:
+        metrics = [{"name": "reset_attempts", "label": "Scene reset attempts", "higherIsBetter": False}]
     elif kind == "libero-plus":
         metrics = [{"name": metric_name(category), "label": category + " success", "unit": "ratio",
                     "range": [0, 1]} for category in PERTURBATIONS]
@@ -613,6 +615,8 @@ def score(req):
         metrics = None
         if kind == "vlabench":
             metrics = result["native"]["metrics"]
+        elif kind == "vima-bench" and "maxResetAttempts" in environment:
+            metrics = {"reset_attempts": result["native"]["resetAttempts"]}
         elif kind == "libero-plus":
             metrics = {metric_name(result["native"]["perturbation"]): success}
         elif kind == "vla-arena":
