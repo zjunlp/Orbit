@@ -5,15 +5,19 @@ export const metaworld: Omit<SupportedBenchmark, "registrationNames"> = {
   id: "metaworld",
   name: "Meta-World",
   description: "Evaluate Sawyer manipulation across the native MT50 task set.",
-  taxonomyGroups: [group("MT50 manipulation", native)],
+  taxonomyGroups: [
+    group("MT50 state and task identity", { ...native, modalities: ["structured-data"] }),
+    group("Visual MT50 and RLinf MT1", native),
+  ],
   integrations: [
     nativeRoute(
-      "MT50 catalog through the pinned RLinf reference; keeps native task instructions and control conditions.",
+      "Meta-World 3.1.2 MT50 with 50 episodes per task and 500 controls each. Visual MT50 and 160-step RLinf MT1 are separate profiles.",
+      "examples/bench-adapters/embodied/benchmarks/tabletop/README.md",
     ),
   ],
   verification: checked(
-    "All MT50 tasks passed native reset/render/control checks; selected π₀.₅ episodes passed independent verification.",
-    "docs/tasks/20261108-embodied-native-expansion.md",
+    "3.1.2 CPU resets, software rendering and controls passed for all 50 tasks. A scripted reach and a timeout passed verification. Full policy results remain unverified.",
+    "docs/tasks/20261212-embodied-evaluation-alignment.md",
   ),
-  suites: ["MT50"],
+  suites: ["MT50", "MT50 visual", "RLinf MT1"],
 };

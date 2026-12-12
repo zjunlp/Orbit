@@ -344,6 +344,14 @@ def verify_episode(directory, sample_ref, episode_id, expected=None, *, referenc
     if result["valid"] and reference.get("environment", {}).get("kind") == "robocasa-v02":
         verify_robocasa_v02(controls, contract["horizon"])
     kind = reference.get("environment", {}).get("kind")
+    if result["valid"] and kind == "metaworld" and reference["environment"].get("protocol") == "mt50":
+        success = controls[-1]["nativeSuccess"]
+        native = result["native"]
+        if (not controls[-1]["terminated"] or any(row["nativeSuccess"] for row in controls[:-1])
+                or (not success and len(controls) != contract["horizon"])
+                or native["success"] is not success or native["task"] != contract["sample"]["taskId"]
+                or native["episodeReturn"] != sum(row["reward"] for row in controls)):
+            raise ValueError("MT50 return, task or first-success stopping differs from the controls")
     if result["valid"] and kind == "behavior1k":
         required_native = {"behavior-report.json"} | {"chunks/" + str(row["chunk"]) + ".raw.npy" for row in controls}
         if not required_native.issubset(manifest["files"]):

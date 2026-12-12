@@ -802,7 +802,7 @@ for (const model of ["maniskill3", "metaworld"])
         "--model",
         model,
         "--benchmark-only",
-        ...(model === "maniskill3" ? ["--assets", "{assets}"] : []),
+        ...(model === "maniskill3" ? ["--assets", "{assets}"] : ["--recipe", "{recipe}"]),
       ],
       model === "maniskill3"
         ? [
@@ -810,7 +810,15 @@ for (const model of ["maniskill3", "metaworld"])
               "Obtain the native ManiSkill plate-25 assets from the official RLinf dataset.",
             ),
           ]
-        : [],
+        : [
+            field(
+              "recipe",
+              "Evaluation recipe",
+              "text",
+              "Use mt50 for native observations, mt50-visual for a language policy or rlinf for 160-step MT1.",
+              "mt50",
+            ),
+          ],
     ),
     "--reference-source",
   );

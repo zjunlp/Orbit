@@ -252,6 +252,8 @@ def tasks(req):
     elif kind in ("maniskill3", "maniskill3-tabletop") and environment.get("protocol") == "full-horizon":
         metrics = [{"name": "success_once", "label": "Success once", "unit": "ratio", "range": [0, 1]},
                    {"name": "success_at_end", "label": "Success at horizon", "unit": "ratio", "range": [0, 1]}]
+    elif kind == "metaworld" and environment.get("protocol") == "mt50":
+        metrics = [{"name": "episode_return", "label": "Episode return"}]
     elif kind == "eb-navigation":
         from orbit_embodied.eb_navigation import SPLITS
         metrics = [{"name": "distance_to_target", "label": "Final distance to target", "unit": "m",
@@ -620,6 +622,8 @@ def score(req):
             metrics = {"success_at_end": int(result["native"]["successAtEnd"])}
         elif kind in ("maniskill3", "maniskill3-tabletop") and environment.get("protocol") == "full-horizon":
             metrics = {"success_once": success, "success_at_end": int(result["native"]["successAtEnd"])}
+        elif kind == "metaworld" and environment.get("protocol") == "mt50":
+            metrics = {"episode_return": result["native"]["episodeReturn"]}
         elif kind == "eb-navigation":
             task = req["trial"]["sample"]["taskId"]
             split = environment["taskTags"][task]["split"]

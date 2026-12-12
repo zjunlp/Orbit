@@ -1,7 +1,8 @@
 """Native Gymnasium episodes for the pinned ManiSkill3 and Meta-World recipes."""
 
-from functools import partial
+from functools import lru_cache, partial
 from importlib.metadata import version
+import json
 from pathlib import Path
 
 import numpy as np
@@ -12,8 +13,9 @@ from .driver import StepResult
 
 
 MANISKILL_VERSION = "3.0.1"
-METAWORLD_VERSION = "3.1.1"
+METAWORLD_VERSION = "3.1.2"
 METAWORLD_MUJOCO_VERSION = "3.3.0"
+MT50_CACHE = Path("/opt/mt50-seed0.json")
 
 
 class TabletopBenchmark:
@@ -31,6 +33,7 @@ class TabletopBenchmark:
         self.success = False
         self.success_once = False
         self.steps = 0
+        self.episode_return = 0.0
         self.reset_actions = []
 
     def reset(self, sample):
@@ -53,6 +56,7 @@ class TabletopBenchmark:
     def step(self, action):
         raw, reward, terminated, truncated, info = self.env.step(np.asarray(action, dtype=np.float32))
         self.steps += 1
+        self.episode_return += float(reward)
         self.success = bool(info["success"])
         if self.config.get("protocol") == "full-horizon":
             if bool(truncated) != (self.steps == self.horizon):
@@ -143,22 +147,72 @@ class ManiSkillBenchmark(TabletopBenchmark):
                 "instruction": self.env.unwrapped.get_language_instruction()[0]}
 
 
+@lru_cache(maxsize=1)
+def mt50_tasks(seed):
+    import metaworld
+    from metaworld.wrappers import _deserialize_task
+
+    if seed == 0 and MT50_CACHE.is_file():
+        return [_deserialize_task(row) for row in json.loads(MT50_CACHE.read_text())]
+    return metaworld.MT50(seed=seed).train_tasks
+
+
 class MetaWorldBenchmark(TabletopBenchmark):
+    def __init__(self, reference, task):
+        super().__init__(reference, task)
+        self.state_only = "front_rgb" not in reference["benchmarkProfile"]["observations"]
+        self.mt50 = self.config.get("protocol") == "mt50"
+
     def make_env(self, seed):
         for package, key in (("metaworld", "version"), ("mujoco", "mujocoVersion")):
             if key in self.config and version(package) != self.config[key]:
                 raise ValueError(f"{package} package differs from the frozen Meta-World recipe")
         import gymnasium as gym
-        import metaworld  # noqa: F401
+        import metaworld
 
-        height, width, _ = self.reference["benchmarkProfile"]["observations"]["front_rgb"]["shape"]
-        # MT1 generates its goal catalog before the first reset.
-        env = gym.make("Meta-World/MT1", env_name=self.task, seed=seed, render_mode="rgb_array", camera_id=2,
-                       width=width, height=height, disable_env_checker=True)
-        env.unwrapped.model.cam_pos[2] = [0.75, 0.075, 0.7]
+        camera = {}
+        if not self.state_only:
+            height, width, _ = self.reference["benchmarkProfile"]["observations"]["front_rgb"]["shape"]
+            camera = dict(render_mode="rgb_array", camera_id=2, width=width, height=height)
+        if self.mt50:
+            from metaworld.env_dict import MT50_V3
+
+            tasks = [task for task in mt50_tasks(seed) if task.env_name == self.task]
+            if len(tasks) != 50 or set(MT50_V3) != set(self.config["tasks"]):
+                raise ValueError("MT50 goals or task names differ from the native suite")
+            # Use the same constructor and seeded random draws as make_mt_envs('MT50').
+            env = metaworld._init_each_env(MT50_V3[self.task], tasks, seed=seed, terminate_on_success=True,
+                                           use_one_hot=self.state_only, env_id=list(MT50_V3).index(self.task),
+                                           num_tasks=50, **camera)
+            try:
+                if env.unwrapped.max_path_length != self.horizon:
+                    raise ValueError("MT50 horizon differs from the pinned environment")
+                draw_goal = env.get_wrapper_attr("_set_random_task")
+                for _ in range(self.episode_index):
+                    draw_goal()
+            except Exception:
+                env.close()
+                raise
+        else:
+            env = gym.make("Meta-World/MT1", env_name=self.task, seed=seed, disable_env_checker=True, **camera)
+        if not self.state_only:
+            env.unwrapped.model.cam_pos[2] = [0.75, 0.075, 0.7]
         return env
 
+    def result(self):
+        return {**super().result(), "episodeReturn": self.episode_return}
+
+    def start_video(self, directory):
+        if not self.state_only:
+            return super().start_video(directory)
+
+    def record_frame(self, observation):
+        if not self.state_only:
+            super().record_frame(observation)
+
     def observation(self, raw):
+        if self.state_only:
+            return {"state": raw}
         return {"front_rgb": np.ascontiguousarray(self.env.render()[::-1, ::-1]),
                 "state": np.asarray(raw[:4], dtype=np.float32),
                 "instruction": self.config["instructions"][self.task]}

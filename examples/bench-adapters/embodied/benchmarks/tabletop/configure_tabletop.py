@@ -1,4 +1,4 @@
-"""Build frozen registrations for the native RLinf ManiSkill3 and Meta-World recipes."""
+"""Register Meta-World MT50, its visual profile, or the RLinf manipulation recipes."""
 
 import argparse
 import json
@@ -21,7 +21,9 @@ MANISKILL_SOURCE = "rlinf/envs/sim/maniskill/tasks/put_on_in_scene_multi.py"
 METAWORLD_CONFIG = "rlinf/envs/sim/metaworld/metaworld_config.json"
 
 
-def reference_for(model, source, assets, object_set="train"):
+def reference_for(model, source, assets, recipe=None, object_set="train"):
+    recipe = recipe or ("mt50" if model == "metaworld" else "rlinf")
+    mt50 = recipe in ("mt50", "mt50-visual")
     if model == "maniskill3":
         files = [MANISKILL_SOURCE, "examples/embodiment/config/maniskill_grpo_openvlaoft.yaml",
                  "examples/embodiment/config/env/maniskill_ood_template.yaml",
@@ -46,6 +48,12 @@ def reference_for(model, source, assets, object_set="train"):
                        "tasks": list(instructions), "instructions": instructions,
                        "horizon": 160, "controlHz": 25}
         height, width, replan, settle, camera = 480, 480, 5, 15, "camera-2"
+        if mt50:
+            environment.update(protocol="mt50", horizon=500, environmentSeed=0,
+                               initialStateCounts={task: 50 for task in instructions})
+            settle = 0
+            if recipe == "mt50":
+                replan = 1
         action = {"semantic": "sawyer-ee-delta", "shape": [4], "controller": "metaworld-sawyer-xyz",
                   "frame": "world", "unit": "controller-normalized", "rotation": "fixed",
                   "gripper": "metaworld-signed-gripper"}
@@ -53,13 +61,17 @@ def reference_for(model, source, assets, object_set="train"):
     fields = {"front_rgb": {"semantic": "rgb", "camera": camera, "dtype": "uint8", "layout": "HWC",
                            "shape": [height, width, 3]},
               "instruction": {"semantic": "language-instruction", "dtype": "string", "shape": []}}
-    if model == "metaworld":
+    if recipe == "mt50":
+        fields = {"state": {"semantic": "metaworld-v3-state-and-mt50-one-hot", "dtype": "float64",
+                            "shape": [89], "format": "39 native state values followed by MT50_V3 one-hot task ID"}}
+    elif model == "metaworld":
         fields["state"] = {"semantic": "sawyer-ee-position-gripper", "dtype": "float32", "shape": [4],
                            "frame": "world", "unit": "metre-and-normalized-gripper",
                            "order": ["x", "y", "z", "gripper"]}
-    native = {"id": model + "-native/1", "observations": fields, "action": action}
+    native = {"id": "metaworld-mt50-state/1" if recipe == "mt50" else model + "-native/1",
+              "observations": fields, "action": action}
     result = {
-        "id": f"maniskill3-rlinf-{object_set}/3" if model == "maniskill3" else "metaworld-rlinf-reference/3",
+        "id": f"maniskill3-rlinf-{object_set}/3" if model == "maniskill3" else f"metaworld-{recipe}-reference/4",
         "environment": environment,
         "parameters": {"replanSteps": replan, "settleSteps": settle, "successRule": "last"},
         "benchmarkProfile": native,
@@ -70,7 +82,8 @@ def reference_for(model, source, assets, object_set="train"):
         "randomness": {"referenceEnvironment": "Native task with frozen environment reset seeds.",
                        "referencePolicy": "Published RLinf checkpoint with Torch seed 0 per service.",
                        "comparison": "Orbit records the first native success in each frozen episode."},
-        "scoreName": "ManiSkill3 plate-25 success" if model == "maniskill3" else "Meta-World MT50 success",
+        "scoreName": "Meta-World RLinf MT1 success",
+        "scoreErrors": "exclude",
     }
     if model == "maniskill3":
         result.update(scoreName=f"ManiSkill3 RLinf Plate-25 {object_set} success once",
@@ -78,7 +91,17 @@ def reference_for(model, source, assets, object_set="train"):
         result["parameters"]["successRule"] = "any"
         result["randomness"].update(referenceEnvironment="16 RLinf episode IDs from a seed-0 Torch generator.",
                                     comparison="Success once and success at the end of the 80-step rollout.")
-        result["scoreErrors"] = "exclude"
+    elif mt50:
+        result["reference"]["instructions"] = result["reference"]["evaluation"]
+        result["reference"]["evaluation"] = {"repository": "https://github.com/Farama-Foundation/Metaworld",
+                                             "commit": "v" + METAWORLD_VERSION}
+        result.update(scoreUnit="task", scoreName="Meta-World MT50 mean task success" +
+                      (" (visual)" if recipe == "mt50-visual" else ""),
+                      scoreCoverage={"tasks": environment["tasks"], "perTask": 50, "firstStates": True})
+        result["randomness"]["referenceEnvironment"] = "MT50 seed 0 with native random goal selection on each reset."
+        if recipe == "mt50":
+            result["policyProfile"] = native
+            result["randomness"].pop("referencePolicy")
     return result
 
 
@@ -107,6 +130,7 @@ def policy_for(model, reference, weights, image):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", choices=("maniskill3", "metaworld"), required=True)
+    parser.add_argument("--recipe", choices=("mt50", "mt50-visual", "rlinf"))
     parser.add_argument("--object-set", choices=("train", "test", "all"), help="Plate-25 object and overlay split")
     parser.add_argument("--reference-source", type=Path, required=True)
     parser.add_argument("--benchmark-only", action="store_true")
@@ -117,8 +141,13 @@ def main():
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     mani = args.model == "maniskill3"
+    recipe = args.recipe or ("rlinf" if mani else "mt50" if args.benchmark_only else "mt50-visual")
     if args.object_set and not mani:
         parser.error("--object-set requires --model maniskill3")
+    if mani and recipe != "rlinf":
+        parser.error("MT50 recipes require --model metaworld")
+    if not args.benchmark_only and recipe == "mt50":
+        parser.error("the RLinf checkpoint requires --recipe mt50-visual or --recipe rlinf")
     if mani and not args.assets:
         parser.error("ManiSkill3 requires the native simulator assets")
     if not args.benchmark_only and not (args.weights and args.policy_image):
@@ -127,15 +156,16 @@ def main():
     if subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip() != RLINF_REVISION:
         raise ValueError("expected the pinned RLinf reference checkout")
     object_set = args.object_set or "train"
-    reference = reference_for(args.model, root, args.assets, object_set)
+    reference = reference_for(args.model, root, args.assets, recipe, object_set)
     plate = "maniskill3-plate25" + ("" if object_set == "train" else "-" + object_set)
-    benchmark = {"name": f"{plate}-native" if mani else "metaworld-mt50-native",
+    benchmark = {"name": f"{plate}-native" if mani else f"metaworld-{recipe}-native",
                  "path": str(root), "adapter": str(HERE / "adapter.py"), "config": {
                      "image": image_id(args.benchmark_image), "python": "/usr/local/bin/python",
                      "reference": json.dumps(reference),
                      "profileDigest": digest(reference), "implementationDigest": implementation_digest(),
-                     "simGpus": "1", "simGpuMemGB": "8" if mani else "4",
-                     "renderer": "vulkan" if mani else "egl",
+                     "simGpus": "0" if recipe == "mt50" else "1",
+                     **({} if recipe == "mt50" else {"simGpuMemGB": "8" if mani else "4"}),
+                     "renderer": "vulkan" if mani else "osmesa" if recipe == "mt50" else "egl",
                  }}
     args.output_dir.mkdir(parents=True, exist_ok=True)
     outputs = {"benchmark": benchmark, "reference": reference}

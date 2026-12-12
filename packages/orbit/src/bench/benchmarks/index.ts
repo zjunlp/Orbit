@@ -167,6 +167,7 @@ const nativeProfiles: Record<string, string> = {
   "rlbench-panda-joint-velocity/1": "rlbench",
   "rlbench-panda-rvt-pose/1": "rlbench",
   "metaworld-native/1": "metaworld",
+  "metaworld-mt50-state/1": "metaworld",
   "calvin-native/1": "calvin",
 };
 for (const task of ["lift", "can", "square", "transport", "tool-hang"]) {
