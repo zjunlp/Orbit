@@ -18,7 +18,7 @@ export const robomimic: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "PH v1.5.1 environments with separate low-dimensional and RGB policy profiles.",
+      "PH tasks on robosuite 1.5.1. Evaluate low-dimensional and RGB profiles separately with 50 episodes per checkpoint.",
       "examples/bench-adapters/embodied/benchmarks/robomimic/README.md",
     ),
   ],

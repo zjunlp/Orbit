@@ -22,14 +22,22 @@ VIMA_BENCH = {"repository": "https://github.com/vimalabs/VIMABench",
 VIMA_POLICY = {"repository": "https://github.com/vimalabs/VIMA",
                "commit": "8449837aa453f8ec9ba229cb956e3bbef5c796ea"}
 VIEWS = ("front", "top")
-PH_TASKS = ("lift", "can", "square", "transport", "tool_hang")
+# Official v1.5/<task>/ph/low_dim_v15.hdf5 LFS objects. Other demonstrator types
+# can use the very same robot, controller and task metadata.
+PH_REVISION = "74fa018461f479cd9fd15b924a16103012096203"
+PH_TASKS = {
+    "lift": ("Lift", "2067777cb8b532e9263dd09fd6448c41cc31224bb27be4a3b734010ae13eb540"),
+    "can": ("PickPlaceCan", "3f2eb92e0a5025d0095e866ac16cc8092d6a762abe27dec90dbaff9027282962"),
+    "square": ("NutAssemblySquare", "45d8cabb6d57a4c03e839aa5e4b3e58fb60fe8bd20e1951fec563a2abfd14951"),
+    "transport": ("TwoArmTransport", "260515618f4c8b660e54171497ecceb08c7c6463691a9ce862b158bcacd950b4"),
+    "tool_hang": ("ToolHang", "c5cb01b119a109a3d4842ca515906e86f1f35a8ee1a333d22b3503c1a513a8f4"),
+}
 PARTITIONS = ("placement_generalization", "combinatorial_generalization",
               "novel_object_generalization", "novel_task_generalization")
 ROBOMIMIC_CAMERAS = {
     "transport": ("shouldercamera0", "robot0_eye_in_hand", "shouldercamera1", "robot1_eye_in_hand"),
     "tool_hang": ("sideview", "robot0_eye_in_hand"),
 }
-PH_ENVS = dict(zip(PH_TASKS, ("Lift", "PickPlaceCan", "NutAssemblySquare", "TwoArmTransport", "ToolHang")))
 # The catalog comes from the same installed package and constructor used to solve.
 VIMA_CATALOG = """
 import json
@@ -95,7 +103,7 @@ def robomimic_reference(task, dataset, observation, horizon):
         data = handle["data"]
         metadata = json.loads(data.attrs["env_args"])
         demo = data["demo_0"]
-        if metadata["env_name"] != PH_ENVS[task] or metadata["env_version"] != "1.5.1" or metadata["type"] != 1:
+        if metadata["env_name"] != PH_TASKS[task][0] or metadata["env_version"] != "1.5.1" or metadata["type"] != 1:
             raise ValueError("expected the official RoboMimic PH v1.5.1 environment for " + task)
         kwargs = metadata["env_kwargs"]
         arms = 2 if task == "transport" else 1
@@ -157,6 +165,10 @@ def register(args, image, name, environment, profile, source, paths, score, **ex
                  "reference": {"evaluation": source, "files": files, **extras},
                  "benchmarkProfile": profile, "observationMap": {key: key for key in profile["observations"]},
                  "scoreName": score, "scoreUnit": "task"}
+    if args.kind == "robomimic":
+        reference["scoreErrors"] = "exclude"
+        reference["scoreCoverage"] = {"tasks": environment["tasks"], "perTask": 50, "environmentSeed": 0,
+                                      "firstStates": True, "requireComplete": True}
     benchmark = {"name": name, "path": str(root), "adapter": str(HERE / "adapter.py"), "config": {
         "image": image, "python": "/usr/local/bin/python",
         "renderer": "pybullet-direct" if args.kind == "vima-bench" else "osmesa",
@@ -175,15 +187,17 @@ def register_robomimic(args, image):
 
     paths = ("robomimic/__init__.py", "robomimic/envs/env_robosuite.py", "robomimic/scripts/run_trained_agent.py")
     registry = runpy.run_path(str(args.source / paths[0]))["DATASET_REGISTRY"]
-    for task in PH_TASKS:
+    for task, (_, expected_hash) in PH_TASKS.items():
         dataset = args.data / (task + ".hdf5")
         horizon = registry[task]["ph"]["low_dim"]["horizon"]
         dataset_digest = file_digest(dataset)
+        if dataset_digest != "sha256:" + expected_hash:
+            raise ValueError(f"expected the official v1.5/{task}/ph/low_dim_v15.hdf5 dataset at {dataset}")
         for observation in ("low-dim", "image"):
             environment, profile = robomimic_reference(task, dataset, observation, horizon)
             register(args, image, profile["id"].split("/", 1)[0] + "-native", environment, profile, ROBOMIMIC,
                      paths, "RoboMimic PH " + observation + " success", robosuite=ROBOSUITE,
-                     datasetDigest=dataset_digest)
+                     datasetDigest=dataset_digest, datasetRevision=PH_REVISION)
 
 
 def register_vima(args, image):
