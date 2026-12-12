@@ -9,7 +9,7 @@ export const hssdOv: Omit<SupportedBenchmark, "registrationNames"> = {
   taxonomyGroups: [group("Object navigation", { ...native, taskTypes: ["navigation"] })],
   integrations: [
     nativeRoute(
-      "1,751 published episodes across 43 scenes, with native STOP and frozen scoring geometry.",
+      "1,751 validation episodes across 43 scenes. Success requires STOP within 500 actions and a path shorter than 0.25 m to an accepted viewpoint.",
       "examples/bench-adapters/embodied/benchmarks/hssd-ov/README.md",
     ),
   ],

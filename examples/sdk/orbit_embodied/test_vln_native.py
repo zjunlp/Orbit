@@ -245,6 +245,10 @@ class HssdProtocolTests(unittest.TestCase):
             row["navmeshDigest"] = file_digest(navmesh)
             sample["initialStateDigest"] = digest(row)
             verify_hssd(reference, sample, initial, controls, result, directory)
+            changed = copy.deepcopy(controls)
+            changed[-1]["state"]["truncated"] = True
+            with self.assertRaisesRegex(ValueError, "stopping"):
+                verify_hssd(reference, sample, initial, changed, result, directory)
             for index, invalid in (
                 (0, step(3, initial["agent_position"], left)),
                 (1, step(1, [0.0, 0.0, -0.125], left)),

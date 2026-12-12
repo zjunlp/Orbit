@@ -310,6 +310,9 @@ class AdapterPlanningTests(unittest.TestCase):
             source_config = assets / "configs/eval_hssdov.yaml"
             source_config.parent.mkdir()
             source_config.write_text("# fixture\n")
+            (assets / "stopwatch/eval").mkdir(parents=True)
+            for name in ("score.py", "geometry.py"):
+                (assets / "stopwatch/eval" / name).write_text("# fixture\n")
             catalog = {"room:0": {"scene": "room.scene_instance.json", "category": "cube"}}
             published, generated = config.scene_bundle(assets, catalog)
             release = {"sceneManifestDigest": digest(published), "evaluation": {}}
@@ -329,6 +332,11 @@ class AdapterPlanningTests(unittest.TestCase):
                 self.assertEqual(output.read_bytes(), expected)
             reference = config.reference(assets, assets, catalog, release)
             self.assertEqual(reference["environment"]["assets"]["digest"], release["sceneManifestDigest"])
+            self.assertEqual(reference["environment"]["environmentSeed"], 42)
+            self.assertEqual(reference["environment"]["horizon"], 500)
+            self.assertEqual(adapter.report_scope(reference)["coverage"],
+                             {"tasks": ["room:0"], "perTask": 1, "firstStates": True,
+                              "environmentSeed": 42, "requireComplete": True})
 
             write_json(template_path, {**template, "shader_type": "flat"})
             local, _ = config.scene_bundle(assets, catalog)

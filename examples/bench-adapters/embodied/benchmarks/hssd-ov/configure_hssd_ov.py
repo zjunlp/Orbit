@@ -140,8 +140,11 @@ def reference(source, assets, catalog, release):
     files = release["evaluation"]
     return {
         "id": NAME + "/1", "scoreName": "HSSD-OV native open-vocabulary object navigation", "scoreErrors": "exclude",
+        "scoreCoverage": {"tasks": list(catalog), "perTask": 1, "firstStates": True,
+                          "environmentSeed": 42, "requireComplete": True},
         "reference": {"evaluation": SOURCE, "catalogRevision": CATALOG_REVISION, "habitatSim": SIM, "habitatLab": LAB,
-                      "files": {"configs/eval_hssdov.yaml": file_digest(source / "configs/eval_hssdov.yaml")}},
+                      "files": {name: file_digest(source / name) for name in (
+                          "configs/eval_hssdov.yaml", "stopwatch/eval/score.py", "stopwatch/eval/geometry.py")}},
         "benchmarkProfile": profile, "observationMap": {"rgb": "rgb", "instruction": "instruction"},
         "parameters": {"replanSteps": 1, "settleSteps": 0, "renderSize": 360, "successRule": "last"},
         "environment": {"kind": NAME, "environmentSeed": 42, "horizon": HORIZON, "controlHz": FPS,

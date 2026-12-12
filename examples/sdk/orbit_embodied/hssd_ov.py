@@ -156,10 +156,14 @@ class HssdOvBenchmark:
         from stopwatch.eval.env import _habitat_config, _install_navmesh
         from stopwatch.eval.geometry import _load_goal_sets, destination_targets, load_scene_instances
 
-        reset_seed(sample, self.reference)
+        seed = reset_seed(sample, self.reference)
         if sample["initialStateDigest"] != digest(self.row):
             raise ValueError("HSSD-OV sample differs from the frozen catalog")
         config = load_config(CONFIG, [f"paths.root={ROOT}"])
+        if (config.seed != seed or config.max_episode_steps != HORIZON or config.dataset.benchmark != "hssdov"
+                or config.dataset.split != "val"
+                or config.dataset.expected_population != len(self.reference["environment"]["catalog"])):
+            raise ValueError("HSSD-OV seed, budget or evaluation population differs from the StopWatch release")
         dataset, episode = load_episode_dataset(config, self.row, sample["taskId"])
         scene = self.row["scene"]
         if (episode.start_position != self.row["start"] or episode.start_rotation != self.row["rotation"]
@@ -325,6 +329,7 @@ def verify_hssd(reference, sample, initial, controls, result, directory):
         success = stopped and distance is not None and distance < THRESHOLD
         if (step["nativeAction"] != [action] or step["reward"] != 0 or step["nativeSuccess"] is not success
                 or step["nativeDone"] is not done or step["terminated"] is not done or done != (index == len(controls))
+                or state.get("truncated", False) is not (done and not stopped)
                 or state["instruction"] != initial["instruction"]):
             raise ValueError("HSSD-OV action, stopping or goal evidence contradicts the native protocol")
     if start is None or result["native"] != score_navigation(start, distance, length, stopped):

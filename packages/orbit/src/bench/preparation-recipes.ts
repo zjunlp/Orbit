@@ -943,8 +943,8 @@ definitions["hssd-ov"] = native(
   "bda73cbab833dcb72af23d24067bad2b56ca5ef1",
   "hssd-ov",
   "configure_hssd_ov.py",
-  ["--assets", "{assets}"],
-  [],
+  ["--assets", "{assets}", "--base-image", "{baseImage}"],
+  [baseImage(navigationBase)],
   [
     manual(
       "assets",

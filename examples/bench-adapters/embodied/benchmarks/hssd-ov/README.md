@@ -2,6 +2,14 @@
 
 Orbit exposes all 1,751 published object-goal episodes from 43 scenes. It uses the [StopWatch HSSD-OV protocol](https://github.com/amazon-far/stopwatch/tree/bda73cbab833dcb72af23d24067bad2b56ca5ef1) for scene setup, the Habitat Stretch camera and native movement. Each episode has the original category, starting pose and accepted instance viewpoints. The action set is STOP, forward 25 cm, turn left 30° and turn right 30°. The horizon is 500 steps. Success requires STOP at a geodesic distance strictly below 0.25 m. Orbit additionally reports final distance and SPL. The rebuilt navmesh must match the publisher’s per-scene digest. CPU verification checks that turns and forward motion match the recorded poses, replays collision sliding on the navmesh, and recomputes distances and scoring. In Web, Trial shows first-person RGB, the action IDs and the recorded positions.
 
+The [release configuration](https://github.com/amazon-far/stopwatch/blob/bda73cbab833dcb72af23d24067bad2b56ca5ef1/configs/eval_hssdov.yaml)
+fixes seed 42. A complete score requires one valid result for each of the 1,751 catalog
+episodes. A shorter run, a repeated episode or a missing result is marked partial.
+Orbit shows its valid-sample metrics and withholds the official rate until coverage is complete.
+Timing out near a target without STOP scores zero. An invalid simulation is excluded.
+LightNav-0 converts velocity commands to the four native actions, so its score describes
+that policy and conversion.
+
 ## Prepare, build and register
 
 Set `STOPWATCH_SOURCE` to the pinned checkout linked above. Clone [Habitat-Sim](https://github.com/facebookresearch/habitat-sim/tree/2bc5b4573b37202cb44b771ded34d5992a93f795) with its pinned C++ submodules into `HABITAT_SIM`, and [Habitat-Lab](https://github.com/facebookresearch/habitat-lab/tree/8c403d6645bd320652ff44c2fb5185f6c208c8ab) into `HABITAT_LAB`. Set `IMATH_SOURCE` to [Imath v3.1.9](https://github.com/AcademySoftwareFoundation/Imath/tree/d690a3fcff4e877ead5ae56c7e964595ade8a35e), the version requested by Habitat-Sim's OpenEXR submodule. The headless build uses EGL.
