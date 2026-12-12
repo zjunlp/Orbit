@@ -11,9 +11,25 @@ VLABench is a native MuJoCo / dm_control benchmark. Orbit registers the simulato
 | 5 Cross task | 96 native task IDs | Seeded |
 | 6 Unseen texture | 10 | 500 |
 
-Track 2 includes a task with 10 episodes. Orbit expands each task's actual episode count. Track 5 leaves the train/eval split open. Use the native task IDs and explicit initial-state indices to define the evaluation set. The default environment seed is 42 and the index is added to it. Fixed tracks use the published episode objects and the same seed formula to freeze incidental randomness. The runtime injects the sample seed into dm_control before the loader's first reset and checks the mounted assets once per solve Run. Track 5 covers the tasks registered by the pinned policy simulator, including physical reasoning and composite manipulation. Seed-sampled scenes can fail native initialization. Orbit records those failures against the selected sample.
+The [policy script](https://github.com/OpenMOSS/VLABench/blob/cf588fe60c0c7282174fe979f5913170cfe69017/scripts/evaluate_policy.py)
+defaults to one episode per task. Use `--standard` to run that plan or `--episodes-per-task N` for
+the first N scenes in each task. Track 2 has only ten scenes for `insert_flower`, so its complete
+track permits at most ten per task. `--all-initial-states` expands all 460 scenes with unequal
+counts. Report that coverage separately. Fixed tracks retain the published task order and
+episode objects. The native loader receives `random_init=False`.
 
-Orbit follows the native task-specific horizon, takes one simulator step per command and uses the evaluator's final timestep for success. It saves native intention and progress as separate metrics where the task provides them. Some composite tasks disable the native tracking used by these scorers. The runtime fixes malformed positions in two clustering tasks, preserves their configured receptacle placement, and honors the explicit cylinder and capsule shapes in the weight experiment. The official success rule averages per-task rates over valid episodes. Simulator errors remain visible in the job.
+Track 5 leaves its train and test sets open. At registration, use `--cross-task-split split.json`
+with two disjoint lists of native task IDs such as
+`{"train":["select_fruit"],"test":["select_book"]}`. The registration
+`vlabench-track-5-held-out-native` freezes both lists and exposes only the test tasks.
+Without a split, `vlabench-track-5-native` exposes the entire registry. The open track seeds
+Python and NumPy at 42 plus the initial-state index, matching the reference evaluator.
+
+Orbit follows the [native evaluator](https://github.com/OpenMOSS/VLABench/blob/cf588fe60c0c7282174fe979f5913170cfe69017/VLABench/evaluation/evaluator/base.py)
+with one simulator step per command and the task-specific horizon (default 200). An episode
+succeeds on `timestep.last()`. Intention and progress are auxiliary metrics. The upstream mode
+invokes both scorers. A native exception during scene generation or scoring leaves the episode
+invalid and excluded from its task's mean. Tasks receive equal weight.
 
 ## Build and register
 
@@ -48,9 +64,15 @@ done
 
 Omit both policy flags to generate the benchmark registrations separately. OpenWAM uses the reference RGB camera order, base-relative EEF10 proprioception, and the native checkpoint's normalization. The policy converts its physical EEF10 output back to a world-frame target and two finger positions, and VLABench applies its own Franka IK. OpenWAM's action buffer resets between episodes, including episodes in one Orbit solve batch.
 
+Rebuild the simulator for the current scene labels. The default image uses the unmodified
+simulator. For the earlier scene fixes, build a separate image with `--target compatibility`
+and pass `--scene-compatibility` at registration. The resulting `-compatibility-native` variant
+seeds dm_control, adjusts clustering receptacles and cylinder/capsule shapes, and tolerates
+missing auxiliary trackers. Its results should be reported separately.
+
 ```bash
 python3 examples/bench-adapters/embodied/plan.py --reference-source "$VLABENCH_SOURCE" \
-  --reference-file "$LOCAL_CONFIG/track-1/reference.json" --all-tasks --all-initial-states \
+  --reference-file "$LOCAL_CONFIG/track-1/reference.json" --all-tasks --standard \
   > "$LOCAL_CONFIG/track-1/samples.json"
 orbit bench run vlabench-track-1-native \
   --method openwam=policy,policyRef=openwam-alpha-sim-vlabench \
@@ -61,4 +83,7 @@ For a smaller check, use `--task select_fruit --initial-state 0`. Use explicit `
 
 ## Verification
 
-Orbit registered all six tracks and expanded all 2,460 fixed episode configurations. The 96 cross-task IDs matched the live native registry. Thirteen reset, render, and control checks across the six tracks passed, including the two clustering tasks and the weight experiment. The released OpenWAM checkpoint completed a sampled Track 1 episode. Orbit independently verified its saved native success, intention and progress evidence in a separate CPU run.
+The earlier compatibility runtime registered all six tracks and expanded all 2,460 fixed
+episodes. The 96 cross-task IDs matched the live native registry. Thirteen reset, render and
+control checks and a sampled OpenWAM Track 1 episode passed on that runtime. Recheck each
+policy on the upstream image before comparing results.

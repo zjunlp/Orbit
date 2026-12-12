@@ -43,7 +43,9 @@ def seed_asset(reference, task):
     elif environment.get("protocol") == "gigaworld-policy-01":
         reset = "constructorSeed=environmentSeed,resetSeed=null if initialStateId=0 else environmentSeed+initialStateId"
     if "vlabenchEpisodeCounts" in reference["environment"]:
-        reset = "officialTrack[taskId][initialStateId],environmentSeed+initialStateId"
+        reset = "officialTrack[taskId][initialStateId]"
+        if environment.get("sceneMode") != "upstream":
+            reset += ",environmentSeed+initialStateId"
     if reference["environment"].get("protocol") == "rvt-test":
         reset = "testDemo[taskId][initialStateId]"
     if "initialStateCounts" in environment:

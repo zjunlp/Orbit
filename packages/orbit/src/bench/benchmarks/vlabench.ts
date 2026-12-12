@@ -19,12 +19,12 @@ export const vlabench: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "All five published fixed tracks and the released native task registry for seeded cross-task evaluation.",
+      "Five fixed tracks with equal episode counts per task and a user-defined cross-task split.",
       "examples/bench-adapters/embodied/benchmarks/vlabench/README.md",
     ),
   ],
   verification: checked(
-    "The released catalogs and samples across all six tracks were checked. An OpenWAM episode passed.",
+    "The released catalogs were checked. Earlier compatibility runs covered all six tracks and an OpenWAM episode.",
     nativeDocs,
   ),
   suites: [

@@ -57,20 +57,32 @@ def track_catalog(root, track):
     path = root / "VLABench" / track_path(track)
     episodes = json.loads(path.read_text()) if track != OPEN_TRACK else None
     known = set(native_tasks(root))
-    names = sorted(known if episodes is None else episodes)
+    names = sorted(known) if episodes is None else list(episodes)
     if not names or not set(names) <= known or (episodes is not None and not all(episodes.values())):
         raise ValueError("VLABench track does not match the released task registry")
     configs = root / "VLABench/configs"
     task_configs = json.loads((configs / "task_config.json").read_text())
     series = ast.literal_eval(ast.parse((configs / "__init__.py").read_text()).body[0].value)
     config_for = {task: family for family, tasks in series.items() for task in tasks}
-    horizons = {name: task_configs.get(config_for.get(name), {}).get("evaluation", {})
+    horizons = {name: task_configs.get(config_for.get(name, name), {}).get("evaluation", {})
                                   .get("max_episode_length") or 200 for name in names}
     return names, horizons, {name: len(episodes[name]) for name in names} if episodes is not None else {}
 
 
 def initial_state_count(environment, task):
     return environment.get("vlabenchEpisodeCounts", {}).get(task)
+
+
+def verify_vlabench(sample, controls, native, horizon):
+    if native["task"] != sample["taskId"] or native["success"] is not controls[-1]["nativeSuccess"]:
+        raise ValueError("VLABench task or success differs from the recorded episode")
+    for step, row in enumerate(controls, 1):
+        done = row["nativeDone"]
+        command = row["nativeAction"]
+        if (type(done) is not bool or done is not row["nativeSuccess"] or row["terminated"] is not done
+                or (done or step == horizon) != (step == len(controls))
+                or len(command) != 9 or command[-2:] != row["action"][-2:] or not all(map(isfinite, command))):
+            raise ValueError("VLABench control differs from the native timestep or Franka command")
 
 
 class VLABenchBenchmark:
@@ -95,17 +107,23 @@ class VLABenchBenchmark:
         environment = self.reference["environment"]
         if sample["taskId"] != self.task or seed_asset(self.reference, self.task) != sample["initialStateDigest"]:
             raise ValueError("VLABench reset recipe differs from the frozen sample")
-        if "random_state" not in signature(load_env).parameters:
-            raise ValueError("rebuild the VLABench image with the seeded native loader")
+        compatibility = environment.get("sceneMode", "compatibility") == "compatibility"
+        if ("random_state" in signature(load_env).parameters) != compatibility:
+            raise ValueError("VLABench loader differs from the selected scene mode")
         seed = reset_seed(sample, self.reference)
-        np.random.seed(seed)
-        random.seed(seed)
         track = environment["track"]
+        if track == OPEN_TRACK or compatibility:
+            np.random.seed(seed)
+            random.seed(seed)
+        if not compatibility:
+            for name, expected in self.reference["reference"]["files"].items():
+                if name.startswith("VLABench/") and file_digest(Path(NATIVE_ROOT).parent / name) != expected:
+                    raise ValueError(f"VLABench image differs from the frozen source: {name}")
         episode = None
         if track != OPEN_TRACK:
             path = track_path(track)
             source = Path(NATIVE_ROOT) / path
-            if file_digest(source) != self.reference["reference"]["files"]["VLABench/" + path]:
+            if compatibility and file_digest(source) != self.reference["reference"]["files"]["VLABench/" + path]:
                 raise ValueError("VLABench runtime track differs from the frozen source")
             episodes = json.loads(source.read_text())[self.task]
             if len(episodes) != initial_state_count(environment, self.task):
@@ -114,8 +132,9 @@ class VLABenchBenchmark:
         # load_env mutates the global default task and robot dictionaries.
         defaults, robots = copy.deepcopy(TASK_CONFIG), copy.deepcopy(ROBOT_CONFIG)
         try:
+            options = {"random_state": np.random.RandomState(seed)} if compatibility else {}
             self.env = load_env(self.task, episode_config=episode, random_init=episode is None,
-                                random_state=np.random.RandomState(seed), eval=False, run_mode="eval")
+                                eval=False, run_mode="eval", **options)
             self.env.reset()
         finally:
             TASK_CONFIG.clear()
@@ -148,9 +167,20 @@ class VLABenchBenchmark:
         timestep = self.env.step(command)
         self.success = bool(timestep.last())
         return StepResult(self.observation(), float(timestep.reward or 0), self.success, self.success,
-                          float(self.env.physics.data.time), native_action=command.tolist())
+                          float(self.env.physics.data.time), native_action=command.tolist(), native_done=self.success)
 
     def result(self):
+        if self.reference["environment"].get("sceneMode") == "upstream":
+            # Evaluator.evaluate_single_episode runs both scorers before accepting a trial.
+            scores = {"intention_score": float(self.env.get_intention_score(threshold=0.1)),
+                      "progress_score": float(self.env.get_task_progress())}
+            metrics = {name: score for name, score in scores.items() if isfinite(score)}
+        else:
+            metrics = self.compatibility_metrics()
+        return {"success": self.success, "source": "VLABench evaluator timestep.last",
+                "task": self.task, "metrics": metrics}
+
+    def compatibility_metrics(self):
         from VLABench.tasks.dm_task import LM4ManipBaseTask
 
         task = self.env.task
@@ -175,8 +205,7 @@ class VLABenchBenchmark:
                 raise
             if isfinite(value):
                 metrics[name] = value
-        return {"success": self.success, "source": "VLABench evaluator timestep.last",
-                "task": self.task, "metrics": metrics}
+        return metrics
 
     def start_video(self, directory):
         import imageio
@@ -195,4 +224,7 @@ class VLABenchBenchmark:
 
     def close(self):
         if self.env is not None:
-            self.env.close()
+            env, self.env = self.env, None
+            env.close()
+            # Composer leaves the renderer alive until Python's worker pool has shut down.
+            env.physics.free()
