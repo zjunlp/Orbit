@@ -86,6 +86,25 @@ class SeeNavPlannerTests(unittest.TestCase):
         with Image.open(io.BytesIO(base64.b64decode(encoded_image))) as sent:
             np.testing.assert_array_equal(np.asarray(sent), self.views)
 
+    def test_first_person_sends_only_the_raw_frame_and_no_marker_prompt(self):
+        service = load_service()
+        with patch.object(service, "QwenModel", return_value=self.model):
+            predict, reset = service.make_policy(None, projected=False)
+        reset()
+        frame = self.views[:, 500:]
+        observation = {"front_rgb": frame, "instruction": "Find the bread.", "previous_action": [0],
+                       "previous_feedback": "Last action MoveAhead executed successfully."}
+        with redirect_stdout(io.StringIO()):
+            action, fallback = predict(observation)
+        self.assertEqual((action.item(), fallback), (2, "none"))
+        image, prompt = self.message()
+        self.assertIn("first-person", prompt["text"])
+        self.assertIn(observation["previous_feedback"], prompt["text"])
+        self.assertNotIn("bounding box", prompt["text"])
+        self.assertNotIn("overhead", prompt["text"])
+        with Image.open(io.BytesIO(base64.b64decode(image["image_url"]["url"].split(",", 1)[1]))) as sent:
+            np.testing.assert_array_equal(np.asarray(sent), frame)
+
     def test_reset_clears_previous_episode_feedback(self):
         self.act()
         feedback = "Last action MoveRight is invalid. Blocked by the chair."

@@ -1,8 +1,11 @@
 # SeeNav-Agent and Qwen2.5-VL-3B-Instruct
 
-The paired policies share one local Transformers runtime and the same pinned SeeNav planner on
-[EB-Navigation](../../benchmarks/eb-navigation/README.md). Each call uses the projected dual view,
-instruction and recent action feedback to select one native action. The service uses bfloat16
+The paired policies share one local Transformers runtime and the pinned SeeNav planner on
+[EB-Navigation](../../benchmarks/eb-navigation/README.md). Registration generates two bindings per
+checkpoint. The `-native` binding uses only the original first-person camera with a one-action
+prompt and action feedback history. The original binding uses the projected dual view with the
+SeeNav prompt. Both are local zero-shot policy recipes. EmbodiedBench's default remote GPT
+planner uses three examples and can issue multiple actions at once. The service uses bfloat16
 inference and greedy decoding. It resets feedback and its fixed fallback RNG for each episode.
 The bundled SeeNav evaluation script uses near-zero-temperature decoding and randomly falls
 back on invalid model output. Orbit uses a deterministic per-episode fallback so batch order
@@ -29,10 +32,17 @@ python3 -B "$config" --source "$SEENAV_SOURCE" --policy-image orbit/seenav-eb-na
 
 orbit data add seenav-eb-navigation "$SEENAV_WEIGHTS"
 orbit data add qwen25vl-3b-eb-navigation "$QWEN_WEIGHTS"
+orbit policy add "$EB_NAV_CONFIG/seenav-eb-navigation-native.json"
+orbit policy add "$EB_NAV_CONFIG/qwen25vl-3b-eb-navigation-native.json"
 orbit policy add "$EB_NAV_CONFIG/seenav-eb-navigation.json"
 orbit policy add "$EB_NAV_CONFIG/qwen25vl-3b-eb-navigation.json"
 
-orbit bench run eb-navigation-seenav --sample-plan "$EB_NAV_PLAN" --batch-size 2 \
+orbit bench run eb-navigation-native --sample-plan "$EB_NAV_CONFIG/eb-navigation-native/samples.json" --batch-size 2 \
+  --option "gpuId=$EB_NAV_GPU" \
+  -m seenav=policy,policyRef=seenav-eb-navigation-native \
+  -m qwen=policy,policyRef=qwen25vl-3b-eb-navigation-native
+
+orbit bench run eb-navigation-seenav --sample-plan "$EB_NAV_CONFIG/eb-navigation-seenav/samples.json" --batch-size 2 \
   --option "gpuId=$EB_NAV_GPU" \
   -m seenav=policy,policyRef=seenav-eb-navigation \
   -m qwen=policy,policyRef=qwen25vl-3b-eb-navigation

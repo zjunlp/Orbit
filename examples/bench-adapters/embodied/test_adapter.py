@@ -241,6 +241,37 @@ class AdapterPlanningTests(unittest.TestCase):
         output = subprocess.check_output([sys.executable, "-B", "-E", "-S", str(path), "--help"], text=True)
         self.assertIn("--prepare-assets", output)
 
+    def test_eb_navigation_registrations_share_splits_but_isolate_model_inputs(self):
+        path = ADAPTER.parent / "benchmarks/eb-navigation/configure_eb_navigation.py"
+        spec = importlib.util.spec_from_file_location("configure_eb_fixture", path)
+        config = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", sys.path.copy()):
+            spec.loader.exec_module(config)
+        from orbit_embodied.eb_navigation import SPLITS
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in config.NATIVE_FILES:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("# fixture\n")
+            for split in SPLITS:
+                write_json(root / config.DATASETS / (split + ".json"),
+                           {"tasks": [{"instruction": f"Find cup {n}", "scene": split} for n in range(60)]})
+            native, projected = config.reference(root), config.reference(root, projected=True)
+            self.assertNotEqual(native["id"], projected["id"])
+            self.assertEqual(native["scoreGroups"], projected["scoreGroups"])
+            self.assertEqual(native["environment"]["initialStateDigests"], projected["environment"]["initialStateDigests"])
+            self.assertNotIn("visualPrompt", native["reference"])
+            self.assertEqual(projected["reference"]["visualPrompt"], config.SEENAV)
+            for reference, camera in ((native, "front_rgb"), (projected, "navigation_views")):
+                self.assertEqual(set(reference["observationMap"]),
+                                 {"instruction", "previous_feedback", "previous_action", camera})
+                rule = adapter.report_scope(reference)
+                self.assertTrue(rule["groupOnly"])
+                self.assertEqual(set(rule["groups"].values()), set(SPLITS))
+                self.assertEqual(len(rule["coverage"]["tasks"]), 300)
+                self.assertEqual(rule["coverage"]["perTask"], 1)
+
     def test_molmospaces_horizon_uses_every_episode_duration(self):
         path = ADAPTER.parent / "benchmarks/molmospaces/configure_molmospaces.py"
         spec = importlib.util.spec_from_file_location("configure_molmo_fixture", path)

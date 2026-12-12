@@ -20,18 +20,19 @@ SERVER = HERE / "serve_seenav.py"
 NAME = "seenav-eb-navigation"
 
 
-def policy_definition(model, image, identity):
-    name = model + "-eb-navigation"
-    profile = semantic_profile()
+def policy_definition(model, image, identity, *, projected=True):
+    dataset = model + "-eb-navigation"
+    name = dataset if projected else dataset + "-native"
+    profile = semantic_profile(projected=projected)
     del profile["observations"]["navigation_pose"]
     profile["id"] = name + "/1"
     return {
         "name": name, "version": "1", "connector": "policy-ws", "replanSteps": 1,
         "callTimeoutSec": 180, "randomness": RANDOMNESS, "profile": profile, **identity,
-        "weights": {"dataset": name, "target": "/weights"},
+        "weights": {"dataset": dataset, "target": "/weights"},
         "service": {"name": "policy", "image": image, "gpusOf": "main", "gpus": 0,
                     "memGB": 24, "cpus": 4,
-                    "command": ["--model", model, "--weights", "/weights",
+                    "command": ["--model", model, "--weights", "/weights", *([] if projected else ["--first-person"]),
                                 "--checkpoint-digest", identity["checkpointDigest"],
                                 "--normalization-digest", identity["normalizationDigest"]],
                     "healthcheck": {"command": ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5).close()"],
@@ -62,9 +63,10 @@ def main():
         parser.error("--policy-image requires --model, --weights and --output-dir")
     image = require_image(args.policy_image, manifest)
     identity = asset_identity(args.weights, json.loads(RELEASE.read_text())[args.model])
-    policy = policy_definition(args.model, image, identity)
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    (args.output_dir / (policy["name"] + ".json")).write_text(json.dumps(policy, indent=2) + "\n")
+    for projected in (False, True):
+        policy = policy_definition(args.model, image, identity, projected=projected)
+        (args.output_dir / (policy["name"] + ".json")).write_text(json.dumps(policy, indent=2) + "\n")
 
 
 if __name__ == "__main__":

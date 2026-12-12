@@ -75,7 +75,7 @@ class ProjectedViews:
         return self.front, self.overhead
 
 
-def make_policy(weights):
+def make_policy(weights, *, projected=True):
     import numpy as np
     from PIL import Image
     from planner.EBNavPlanner import EBNavigationPlanner
@@ -101,11 +101,17 @@ def make_policy(weights):
             super().reset()
             self.random = np.random.default_rng(0)
 
-    config = {"image_concat": True, "agent_mark": True, "fv_bbox": True, "bev_bbox": True,
+    config = {"image_concat": projected, "agent_mark": projected, "fv_bbox": projected, "bev_bbox": projected,
               "topK_action": len(ACTION_NAMES), "visual_icl": False, "save_image": False,
-              "record_sft_sample": False, "action_project": True, "planning": False, "align": True}
-    planner = Planner(actions=SKILLS, system_prompt=eb_navigation_system_prompt, n_shot=0, chat_history=True,
-                      multiview=True, config=config)
+              "record_sft_sample": False, "action_project": projected, "planning": not projected, "align": projected}
+    planner = Planner(actions=SKILLS, system_prompt=eb_navigation_system_prompt, n_shot=0, chat_history=projected,
+                      multiview=projected, config=config)
+    if not projected:
+        # The SeeNav planner's single-image prompt still assumes a target box.
+        planner.first_prompt = planner.following_prompt = (
+            '\nUse the first-person image and action feedback. Return one action as JSON in the form '
+            '{"executable_plan":[{"action_id":0}]}. Replace 0 with your chosen action ID from 0 to 7.'
+        )
     planner.model = QwenModel(weights)
     projector = ProjectedViews()
 
@@ -113,12 +119,16 @@ def make_policy(weights):
         previous, = observation["previous_action"]
         if previous >= 0:
             planner.update_info({"action_id": int(previous), "env_feedback": observation["previous_feedback"]})
-        image = Image.fromarray(observation["navigation_views"])
-        center = image.width // 2
-        projector.overhead = image.crop((0, 0, center, image.height))
-        projector.front = image.crop((center, 0, image.width, image.height))
         planner.fallback = None
-        actions, _ = planner.act({}, observation["instruction"], projector=projector)
+        if projected:
+            image = Image.fromarray(observation["navigation_views"])
+            center = image.width // 2
+            projector.overhead = image.crop((0, 0, center, image.height))
+            projector.front = image.crop((center, 0, image.width, image.height))
+            actions, _ = planner.act({}, observation["instruction"], projector=projector)
+        else:
+            image = Image.fromarray(observation["front_rgb"])
+            actions, _ = planner.act({"fv_rgb": image}, observation["instruction"])
         return np.asarray([actions], dtype=np.int32), planner.fallback
 
     return predict, planner.reset
@@ -129,6 +139,7 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", choices=tuple(json.loads(RELEASE.read_text())))
+    parser.add_argument("--first-person", action="store_true")
     parser.add_argument("--weights", type=Path, required=True)
     parser.add_argument("--checkpoint-digest", required=True)
     parser.add_argument("--normalization-digest", required=True)
@@ -137,7 +148,7 @@ def main():
     identity = asset_identity(args.weights, json.loads(RELEASE.read_text())[args.model])
     if identity != {"checkpointDigest": args.checkpoint_digest, "normalizationDigest": args.normalization_digest}:
         raise ValueError("policy assets differ from the frozen registration")
-    policy, reset = make_policy(args.weights)
+    policy, reset = make_policy(args.weights, projected=not args.first_person)
     metadata = {"replanSteps": 1, "actionSize": 1, "orbit": {**identity, "randomness": RANDOMNESS}}
     asyncio.run(serve_actions(policy, metadata, "0.0.0.0", args.port, reset=reset, report_fallback=True))
 

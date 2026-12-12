@@ -28,17 +28,23 @@ def read_catalog(directory):
     return catalog
 
 
-def semantic_profile():
+def semantic_profile(*, projected=False):
     observations = {
-        "navigation_views": {"semantic": "rgb", "dtype": "uint8", "shape": [RENDER_SIZE, RENDER_SIZE * 2, 3],
-                             "camera": "eb-navigation-projected-overhead-then-front", "layout": "HWC"},
         "instruction": {"semantic": "language_instruction", "dtype": "string", "shape": []},
         "previous_feedback": {"semantic": "previous_eb_navigation_feedback", "dtype": "string", "shape": []},
         "previous_action": {"semantic": "previous_eb_navigation_action_id", "dtype": "int32", "shape": [1]},
         "navigation_pose": {"semantic": "agent_pose", "dtype": "float64", "shape": [4],
                             "frame": "ai2thor-world", "order": ["x_m", "z_m", "yaw_deg", "pitch_deg"]},
     }
-    return {"id": "eb-navigation-projected/1", "observations": observations,
+    if projected:
+        observations["navigation_views"] = {"semantic": "rgb", "dtype": "uint8", "layout": "HWC",
+                                            "shape": [RENDER_SIZE, RENDER_SIZE * 2, 3],
+                                            "camera": "eb-navigation-projected-overhead-then-front"}
+    else:
+        observations["front_rgb"] = {"semantic": "rgb", "dtype": "uint8", "layout": "HWC",
+                                     "shape": [RENDER_SIZE, RENDER_SIZE, 3], "camera": "eb-navigation-head"}
+    return {"id": "eb-navigation-projected/1" if projected else "eb-navigation-first-person/1",
+            "observations": observations,
             "action": {"semantic": "discrete_navigation_action_id", "shape": [1],
                        "controller": "eb-navigation-8-actions/1", "frame": "agent", "unit": "index",
                        "rotation": "90-deg-yaw-30-deg-pitch", "gripper": "none", "order": ["action_id"]}}
@@ -67,6 +73,13 @@ class EBNavigationBenchmark:
         self.reference = reference
         self.task = task
         self.native = None
+        # Registrations before the first-person profile always used the SeeNav projection.
+        view = reference["environment"].get("view", "seenav")
+        if view not in ("first-person", "seenav"):
+            raise ValueError("unknown EB-Navigation view")
+        self.projected = view == "seenav"
+        if reference["benchmarkProfile"] != semantic_profile(projected=self.projected):
+            raise ValueError("EB-Navigation camera differs from the registered view")
 
     def start_video(self, directory):
         import imageio.v2 as imageio
@@ -74,25 +87,30 @@ class EBNavigationBenchmark:
         with ExitStack() as stack:
             self.video_front = stack.enter_context(imageio.get_writer(
                 str(Path(directory) / "video.mp4"), fps=VIDEO_FPS, macro_block_size=2))
-            self.video_top = stack.enter_context(imageio.get_writer(
-                str(Path(directory) / "overhead.mp4"), fps=VIDEO_FPS, macro_block_size=2))
-            self.video_policy = stack.enter_context(imageio.get_writer(
-                str(Path(directory) / POLICY_VIDEO), fps=VIDEO_FPS, macro_block_size=2))
+            if self.projected:
+                self.video_top = stack.enter_context(imageio.get_writer(
+                    str(Path(directory) / "overhead.mp4"), fps=VIDEO_FPS, macro_block_size=2))
+                self.video_policy = stack.enter_context(imageio.get_writer(
+                    str(Path(directory) / POLICY_VIDEO), fps=VIDEO_FPS, macro_block_size=2))
             self.videos = stack.pop_all()
 
     def record_frame(self, observation):
         import numpy as np
 
-        self.video_front.append_data(np.asarray(observation["fv_rgb"]))
-        self.video_top.append_data(np.asarray(observation["bev_rgb"]))
-        self.video_policy.append_data(observation["navigation_views"])
+        self.video_front.append_data(np.asarray(observation["fv_rgb" if self.projected else "front_rgb"]))
+        if self.projected:
+            self.video_top.append_data(np.asarray(observation["bev_rgb"]))
+            self.video_policy.append_data(observation["navigation_views"])
 
     def finish_video(self):
         self.videos.close()
 
     def reset(self, sample):
-        from envs.EBNavEnv import EBNavigationEnv
-        from ActionMarker.ActionMarker import ActionMarker
+        if self.projected:
+            from envs.EBNavEnv import EBNavigationEnv
+            from ActionMarker.ActionMarker import ActionMarker
+        else:
+            from embodiedbench.envs.eb_navigation.EBNavEnv import EBNavigationEnv
 
         split, number = self.task.split(":")
         reset_seed(sample, self.reference)
@@ -105,12 +123,14 @@ class EBNavigationBenchmark:
                 # Orbit seals the native feedback with its actual action sequence.
                 pass
 
-        self.native = Native(eval_set=split, selected_indexes=[int(number) - 1], fov=100, multiview=True,
-                             resolution=RENDER_SIZE, full_config={"random_reset": False, "nav_line": True})
+        options = {"full_config": {"random_reset": False, "nav_line": True}} if self.projected else {}
+        self.native = Native(eval_set=split, selected_indexes=[int(number) - 1], fov=100, multiview=self.projected,
+                             resolution=RENDER_SIZE, **options)
         if self.native.dataset != [row] or self.native._max_episode_steps != self.horizon:
             raise ValueError("installed EB-Navigation catalog or horizon differs from the registration")
-        self.marker = ActionMarker(env=self.native.env,
-                                   config={"img_width": RENDER_SIZE, "img_height": RENDER_SIZE})
+        if self.projected:
+            self.marker = ActionMarker(env=self.native.env,
+                                       config={"img_width": RENDER_SIZE, "img_height": RENDER_SIZE})
         observation = self.native.reset()
         if not self.native.env.last_event.metadata["lastActionSuccess"]:
             raise ValueError("AI2-THOR rejected the official EB-Navigation start pose")
@@ -118,18 +138,24 @@ class EBNavigationBenchmark:
         self.reward = 0.0
         return self.observation(observation, -1, "")
 
-    def observation(self, raw, previous, feedback):
+    def projected_views(self, raw):
         import numpy as np
         from PIL import Image
 
-        event = self.native.env.last_event
-        agent = event.metadata["agent"]
         projected = self.native.add_marks_on_obs({name: image.copy() for name, image in raw.items()})
         front, top = self.marker.draw_action(list(range(len(ACTION_NAMES))), projected, agent_mark=True, align=True)
         views = Image.new("RGB", (RENDER_SIZE * 2, RENDER_SIZE))
         views.paste(top, (0, 0))
         views.paste(front, (RENDER_SIZE, 0))
-        return {**raw, "navigation_views": np.asarray(views), "instruction": self.native.episode_language_instruction,
+        return {**raw, "navigation_views": np.asarray(views)}
+
+    def observation(self, raw, previous, feedback):
+        import numpy as np
+
+        event = self.native.env.last_event
+        agent = event.metadata["agent"]
+        views = self.projected_views(raw) if self.projected else {"front_rgb": raw["head_rgb"]}
+        return {**views, "instruction": self.native.episode_language_instruction,
                 "previous_feedback": feedback, "previous_action": np.asarray([previous], dtype=np.int32),
                 "navigation_pose": [agent["position"]["x"], agent["position"]["z"],
                                     agent["rotation"]["y"], agent["cameraHorizon"]],

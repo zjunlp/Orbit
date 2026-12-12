@@ -291,6 +291,10 @@ def tasks(req):
                              }, "methods": ["policy"],
                              **({"identity": {"id": "chores", "name": "CHORES", "variant": variant}}
                                 if variant else {}),
+                             **({"identity": {"id": "eb-navigation", "name": "EB-Navigation",
+                                              "variant": ("First person" if environment.get("view") == "first-person"
+                                                          else "SeeNav annotated dual view")}}
+                                if kind == "eb-navigation" else {}),
                              **({"identity": {"id": "robomme", "name": "RoboMME",
                                               "variant": "OOD test" if environment.get("suite") == "ood_test" else "Public test"}}
                                 if kind == "robomme" else {}),

@@ -2,17 +2,58 @@ import copy
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from orbit_embodied import digest, resolve_binding, run_episode, verify_episode
 from orbit_embodied.binding import seed_asset
 from orbit_embodied.driver import StepResult
-from orbit_embodied.eb_navigation import HORIZON, action_id, semantic_profile, verify_navigation
+from orbit_embodied.eb_navigation import EBNavigationBenchmark, HORIZON, action_id, semantic_profile, verify_navigation
 
 
 class NavigationEvidenceTest(unittest.TestCase):
+    def test_first_person_uses_raw_embodiedbench_camera_and_distinct_binding(self):
+        task = "base:02"
+        row = {"instruction": "Find the bread."}
+        frame = np.zeros((500, 500, 3), dtype=np.uint8)
+        profile = semantic_profile()
+        reference = {"benchmarkProfile": profile, "environment": {
+            "view": "first-person", "catalog": {task: row}, "initialStateCounts": {task: 1},
+            "initialStateDigests": {task: digest(row)}, "environmentSeed": 0}}
+        sample = {"taskId": task, "initialStateId": "0", "initialStateDigest": digest(row), "environmentSeed": 0}
+
+        class SyntheticEnvironment:
+            def __init__(self, *, eval_set, selected_indexes, fov, multiview, resolution):
+                self.args = (eval_set, selected_indexes, fov, multiview, resolution)
+                self.dataset = [row]
+                self._max_episode_steps = HORIZON
+                self.episode_language_instruction = row["instruction"]
+                metadata = {"lastActionSuccess": True, "agent": {"position": {"x": 0, "z": 1},
+                            "rotation": {"y": 0}, "cameraHorizon": 0}}
+                self.env = SimpleNamespace(last_event=SimpleNamespace(metadata=metadata))
+
+            def reset(self):
+                return {"head_rgb": frame}
+
+        benchmark = EBNavigationBenchmark(reference, task)
+        with patch.dict("sys.modules", {"embodiedbench.envs.eb_navigation.EBNavEnv":
+                                       SimpleNamespace(EBNavigationEnv=SyntheticEnvironment)}):
+            observation = benchmark.reset(sample)
+        self.assertEqual(benchmark.native.args, ("base", [1], 100, False, 500))
+        self.assertIs(observation["front_rgb"], frame)
+        self.assertNotIn("navigation_views", observation)
+        self.assertNotIn("bev_rgb", observation)
+        self.assertEqual(profile["observations"]["front_rgb"]["shape"], [500, 500, 3])
+        projected = semantic_profile(projected=True)
+        self.assertEqual(projected["observations"]["navigation_views"]["shape"], [500, 1000, 3])
+        with self.assertRaisesRegex(ValueError, "registered view"):
+            EBNavigationBenchmark({**reference, "benchmarkProfile": projected}, task)
+        with self.assertRaisesRegex(ValueError, "missing benchmark observation"):
+            resolve_binding(profile, projected, {name: name for name in projected["observations"]})
+
     def test_native_success_stops_early_and_verifier_rejects_changed_pose(self):
         task = "base:01"
         row = {"instruction": "Find the bread.", "target_position": {"x": 2.0, "z": 0.0},

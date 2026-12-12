@@ -22,24 +22,31 @@ THOR_BUILD = "thor-CloudRendering-f0825767cd50d69f666c7f282e54abfe58f1e917"
 THOR_DIGEST = "sha256:1fd5f998644a6dd522a4cf6604c05360a75a5c27f450a7486c20e52dc2b67bb9"
 DOCKERFILE = Path(__file__).with_name("eb-navigation.Dockerfile")
 PYTHON = "/opt/eb-navigation/bin/python"
-NAME = "eb-navigation-seenav"
+NAME = "eb-navigation-native"
+SEENAV_NAME = "eb-navigation-seenav"
 UPSTREAM_ENV = Path("embodiedbench/envs/eb_navigation/EBNavEnv.py")
+NATIVE_FILES = (UPSTREAM_ENV, UPSTREAM_ENV.with_name("utils.py"), Path("embodiedbench/configs/eb-nav.yaml"))
 PROJECTION = Path("verl-agent/agent_system/environments/env_package/ebnav/utils")
 
 
-def reference(source):
+def reference(source, *, projected=False):
     catalog = read_catalog(source / DATASETS)
-    profile = semantic_profile()
-    files = sorted((source / DATASETS).glob("*.json"))
+    profile = semantic_profile(projected=projected)
+    files = sorted((source / DATASETS).glob("*.json")) + [source / path for path in NATIVE_FILES]
+    view = "SeeNav annotated dual view" if projected else "EmbodiedBench first person"
     return {
-        "id": NAME + "/1", "scoreName": "EB-Navigation task success", "scoreErrors": "exclude",
-        "reference": {"evaluation": SOURCE, "visualPrompt": SEENAV, "ai2thorBuild": THOR_DIGEST,
-                      "files": {p.relative_to(source).as_posix(): file_digest(p)
-                                for p in [*files, source / UPSTREAM_ENV]}},
+        "id": (SEENAV_NAME if projected else NAME) + "/1",
+        "scoreName": f"EB-Navigation success ({view})", "scoreErrors": "exclude",
+        "scoreGroups": {task: task.split(":")[0] for task in catalog}, "scoreGroupOnly": True,
+        "scoreCoverage": {"tasks": list(catalog), "perTask": 1, "firstStates": True},
+        "reference": {"evaluation": SOURCE, **({"visualPrompt": SEENAV} if projected else {}),
+                      "ai2thorBuild": THOR_DIGEST,
+                      "files": {p.relative_to(source).as_posix(): file_digest(p) for p in files}},
         "benchmarkProfile": profile,
         "observationMap": {name: name for name in profile["observations"] if name != "navigation_pose"},
         "parameters": {"replanSteps": 1, "settleSteps": 0, "renderSize": RENDER_SIZE, "successRule": "last"},
         "environment": {"kind": "eb-navigation", "environmentSeed": 0, "horizon": HORIZON, "controlHz": VIDEO_FPS,
+                        "view": "seenav" if projected else "first-person",
                         "catalog": catalog, "tasks": list(catalog),
                         "taskTitles": {task: row["instruction"] for task, row in catalog.items()},
                         "taskTags": {task: {"split": task.split(":")[0], "scene": row["scene"]}
@@ -75,7 +82,7 @@ def main():
     check_policy_source(args.source, SOURCE)
     check_policy_source(args.seenav_source, SEENAV)
     profile = reference(args.source)
-    manifest = {"kind": NAME, "sources": [SOURCE["commit"], SEENAV["commit"]],
+    manifest = {"kind": "eb-navigation", "sources": [SOURCE["commit"], SEENAV["commit"]],
                 "base": image_id(args.base_image), "dockerfile": file_digest(DOCKERFILE),
                 "catalog": digest(profile["reference"]["files"]), "unity": THOR_DIGEST, "entrypoint": [PYTHON]}
     if args.build_tag:
@@ -87,13 +94,16 @@ def main():
             export_source(args.seenav_source, SEENAV, seenav, ("SeeNav/envs/EBNavEnv.py", str(PROJECTION)))
             extract_unity(args.unity_zip, thor)
             build_native_image(args.build_tag, "eb_navigation", args.source, SOURCE, DOCKERFILE, manifest,
-                               (str(DATASETS),), extra_contexts=(("seenav", seenav), ("thor", thor)),
+                               (str(DATASETS), *map(str, NATIVE_FILES)),
+                               extra_contexts=(("seenav", seenav), ("thor", thor)),
                                build_args=("BENCHMARK_BASE=" + args.base_image,))
         return
     if not args.output_dir:
         parser.error("--benchmark-image requires --output-dir")
     image = require_image(args.benchmark_image, manifest)
     write_benchmark(args.output_dir, NAME, args.source, image, "vulkan", PYTHON, profile, gpu_mem=16)
+    write_benchmark(args.output_dir, SEENAV_NAME, args.source, image, "vulkan", PYTHON,
+                    reference(args.source, projected=True), gpu_mem=16)
 
 
 if __name__ == "__main__":

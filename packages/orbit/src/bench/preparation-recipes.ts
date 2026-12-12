@@ -631,8 +631,8 @@ const nativeDefinitions: Record<string, RecipeDefinition> = {
     "9be4e980e9cd6bcb38373cd4aab7c32724bdd401",
     "eb-navigation",
     "configure_eb_navigation.py",
-    ["--seenav-source", "{seenav}"],
-    [],
+    ["--seenav-source", "{seenav}", "--base-image", "{baseImage}"],
+    [baseImage("ubuntu:24.04")],
     [gitResource("WzcTHU/SeeNav-Agent", "7ed6a59052701951bdb2c7d51dd6d9103219cf3e", "seenav")],
   ),
   cliport: native(

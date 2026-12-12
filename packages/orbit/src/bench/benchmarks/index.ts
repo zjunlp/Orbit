@@ -146,6 +146,7 @@ const nativeProfiles: Record<string, string> = {
   "cliport-native-demo-pick-place-rgbd/1": "cliport",
   "cliport-native-demo-push-rgbd/1": "cliport",
   "eb-navigation-projected/1": "eb-navigation",
+  "eb-navigation-first-person/1": "eb-navigation",
   "chores-stretch-rgb/1": "chores",
   "hssd-ov-stretch-discrete/1": "hssd-ov",
   "robomme-panda-joint-angle/1": "robomme",
