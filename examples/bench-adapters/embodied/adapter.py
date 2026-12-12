@@ -245,6 +245,9 @@ def tasks(req):
         metrics = [{"name": "success_rate", "label": "Native success", "unit": "ratio", "range": [0, 1]}]
     elif kind == "cliport":
         metrics = [{"name": "success_rate", "label": "Reward above 0.99", "unit": "ratio", "range": [0, 1]}]
+    elif kind == "bigym2":
+        metrics = [{"name": "fall_rate", "label": "Fell during episode", "unit": "ratio",
+                    "higherIsBetter": False, "range": [0, 1]}]
     elif kind == "robomme":
         from orbit_embodied.robomme import SUITES
         metrics = [{"name": suite + "_success", "label": suite.title() + " success",
@@ -633,6 +636,8 @@ def score(req):
             metrics = {"episode_return": result["native"]["episodeReturn"]}
         elif environment.get("simplerPaper") and environment["simplerRobot"] == "widowx":
             metrics = {"partial_success": int(result["native"]["sourceGrasped"])}
+        elif kind == "bigym2":
+            metrics = {"fall_rate": int(result["native"]["fell"])}
         elif kind == "eb-navigation":
             task = req["trial"]["sample"]["taskId"]
             split = environment["taskTags"][task]["split"]

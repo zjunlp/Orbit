@@ -64,6 +64,10 @@ def main():
             "benchmarkProfile": benchmark_profile,
             "observationMap": {key: key for key in benchmark_profile["observations"]},
             "scoreName": "BiGym 2.0 success without falling", "scoreUnit": "sample",
+            "scoreGroups": {task: task for task in selected}, "scoreGroupMetric": "fall_rate",
+            "scoreErrors": "exclude",
+            "scoreCoverage": {"tasks": list(selected), "perTask": catalog["episodes"],
+                              "environmentSeed": catalog["seed"], "firstStates": True, "requireComplete": True},
         }
         write_benchmark(args.output_dir, name, args.source, image, "egl", PYTHON, reference, gpu_mem=4)
         print(f"{name} ({len(selected)} tasks, {len(selected) * catalog['episodes']} samples)")

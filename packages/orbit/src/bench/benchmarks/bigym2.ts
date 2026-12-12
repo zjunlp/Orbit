@@ -9,7 +9,7 @@ export const bigym2: Omit<SupportedBenchmark, "registrationNames"> = {
   taxonomyGroups: [group("Native learned-policy tasks", { ...native, targets: ["control"] })],
   integrations: [
     nativeRoute(
-      "Twenty learned-policy tasks with separate pitch and no-pitch action profiles. The coding-agent track is not included.",
+      "20 learned-policy tasks with pitch and no-pitch profiles. Each checkpoint uses 100 seeds per task. Report success and falls over the last five checkpoints. The coding-agent track is separate.",
       "examples/bench-adapters/embodied/benchmarks/bigym2/README.md",
     ),
   ],
