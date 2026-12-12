@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from adapter import file_digest
-from benchmarks.robocasa365.configure_robocasa365 import panda_omron_v101_reference, set_benchmark_scope
+from benchmarks.robocasa365.configure_robocasa365 import panda_omron_reference, set_benchmark_scope
 from native_runtime import build_policy_image, check_policy_source, image_id, policy_manifest, require_image, write_benchmark
 from serve_xiaomi import RANDOMNESS, REPLAN, asset_identity
 
@@ -23,10 +23,10 @@ NAME = "xiaomi-robotics-1-robocasa365"
 
 
 def benchmark_reference(robocasa, assets):
-    reference = panda_omron_v101_reference(robocasa, assets, SOURCE)
+    reference = panda_omron_reference(robocasa, assets, SOURCE)
     reference["parameters"].update(environmentSeed=7, replanSteps=REPLAN, successRule="last")
     environment = reference["environment"]
-    environment.update(protocol="xiaomi-robotics-1", environmentSeed=7, horizonScale=1)
+    environment.update(protocol="xiaomi-robotics-1", environmentSeed=7)
     profile = reference["benchmarkProfile"]
     profile["id"] = "robocasa365-panda-omron-history4-stride2/1"
     for field in profile["observations"].values():

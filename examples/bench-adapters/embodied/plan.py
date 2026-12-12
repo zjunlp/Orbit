@@ -29,7 +29,7 @@ def main():
     states = parser.add_mutually_exclusive_group(required=True)
     states.add_argument("--initial-state", action="append", type=int)
     states.add_argument("--all-initial-states", action="store_true",
-                        help="Expand every initial state in a fixed native catalog")
+                        help="Expand the fixed native catalog or RoboCasa365 trials 0–49 per task")
     parser.add_argument("--environment-seed", type=int)
     parser.add_argument("--repetitions", type=int, default=1)
     args = parser.parse_args()
@@ -38,6 +38,14 @@ def main():
     reference = json.loads(args.reference_file.read_text())
     environment = reference.get("environment", {})
     kind = environment.get("kind")
+    if kind == "robocasa365":
+        if args.all_initial_states and args.repetitions != 1:
+            parser.error("RoboCasa365 --all-initial-states requires --repetitions 1. "
+                         "Use --initial-state to repeat a specific reset.")
+        if args.task and len(set(args.task)) != len(args.task):
+            parser.error("select each RoboCasa365 task only once")
+        if args.initial_state and len(set(args.initial_state)) != len(args.initial_state):
+            parser.error("select each RoboCasa365 initial state only once. Use --repetitions for repeats.")
     fixed_seed = fast_wam_seed(reference)
     environment_seed = args.environment_seed
     if fixed_seed is not None:
@@ -78,6 +86,8 @@ def main():
     for task_id in selected_tasks:
         if task_id in unsupported:
             raise ValueError("unsupported task " + task_id + ": " + unsupported[task_id])
+        if kind == "robocasa365" and task_id not in tasks:
+            parser.error("unknown RoboCasa365 task in this registration: " + task_id)
         task = tasks[task_id]
         if kind == "calvin":
             count = len(environment["catalog"]["sequences"])
@@ -95,9 +105,11 @@ def main():
             count = len(environment.get("layouts", {}).get(task_id, {}).get(str(environment_seed), []))
             if not count:
                 raise ValueError("no frozen RoboDojo layouts for the selected task and evaluation seed")
-        if args.all_initial_states and count is None:
+        # Generated RoboCasa365 resets have a standard trial budget, but no fixed catalog limit.
+        plan_count = 50 if kind == "robocasa365" and count is None else count
+        if args.all_initial_states and plan_count is None:
             parser.error("--all-initial-states requires a fixed native catalog")
-        selected = range(count) if args.all_initial_states else args.initial_state
+        selected = range(plan_count) if args.all_initial_states else args.initial_state
         limit = count if count is not None else 2 ** 31
         for initial_state in selected:
             if not 0 <= initial_state < limit:

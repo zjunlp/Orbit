@@ -92,6 +92,18 @@ it("links known built-in adapters and exact native semantic profiles only", () =
   );
 });
 
+it("distinguishes the RoboCasa365 dataset registry from Orbit's extended task set", () => {
+  const entry = supportedBenchmarks([]).find((row) => row.id === "robocasa365");
+  expect(entry?.suites).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining("target50"),
+      expect.stringMatching(/all_tasks.*317/),
+      expect.stringContaining("full365"),
+    ]),
+  );
+  expect(entry?.integrations[0]?.scope).toMatch(/48.*step limits.*Orbit/);
+});
+
 it("links native RoboTwin and RoboCasa365 setups by frozen environment across profiles", () => {
   const setups = (
     [

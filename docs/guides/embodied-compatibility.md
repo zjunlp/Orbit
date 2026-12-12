@@ -28,7 +28,7 @@
 | [VLABench](../../examples/bench-adapters/embodied/benchmarks/vlabench/README.md) | 6 条 Policy 轨道。五条固定轨道共 2,460 个场景，Cross Task 开放轨道有 96 个任务 ID | 6 条轨道全接入，Cross Task 按选定种子生成场景 | 全量核对轨道目录，6 条轨道均有抽样 reset、渲染和控制检查。[记录](../tasks/20261109-vlabench.md) |
 | [SimplerEnv](../../examples/bench-adapters/embodied/benchmarks/simpler-env/README.md) | Prepackaged 为 Google 21、WidowX 7 个任务；固定网格分别有 1,164（Google Visual Matching）、1,992（Google Variant Aggregation）和 96（WidowX Visual Matching）个初态 | 两套 Prepackaged、三套网格、三套网格的策略终止协议，另有 GR00T 专用登记 | 141 次原生检查覆盖任务 ID 和代表性场景设置；三套网格做过脚本停止与证据检查。Google 的 OptiX 降噪异常可用独立关闭降噪配置。[目录](../tasks/20261108-simplerenv-task-sets.md) · [终止协议](../tasks/20261109-embodied-benchmark-coverage.md) |
 | [RoboCasa v0.2](../../examples/bench-adapters/embodied/benchmarks/robocasa-v02/README.md) | Atomic-24，24 个任务，每任务 50 个种子 | 24 个任务，完整计划 1,200 个样本 | 24 个任务通过 CPU reset、相机和原生控制。另有固定动作对照及脚本 episode 重评。[记录](../tasks/20261109-robocasa-v02.md) |
-| [RoboCasa365](../../examples/bench-adapters/embodied/benchmarks/robocasa365/README.md) | 固定运行时 317 个任务。Multitask 为 18 Atomic-Seen、16 Composite-Seen、16 Composite-Unseen；Lifelong 共 125 个任务 | 317 任务全目录、三个 Multitask 组与汇总、Lifelong 四阶段与三个累计登记。场景划分单独配置 | 317 个任务在 1.0.1 pretrain 场景做过原生检查；50 个 Multitask 任务跨两个运行时和两个场景划分共 200 次检查；核对了 Lifelong 登记范围。[Multitask](../tasks/20261108-robocasa365-task-sets.md) · [全目录与 Lifelong](../tasks/20261109-embodied-benchmark-coverage.md) |
+| [RoboCasa365](../../examples/bench-adapters/embodied/benchmarks/robocasa365/README.md) | 固定版 `8471065f` 提供 365 个环境，其中 317 个有数据集登记和原生步数上限。Multitask 三组各 18、16、16 项，Lifelong 四阶段共 125 项 | 默认 `target50` 配 `pretrain`，每项展开 50 个初态共 2,500 个样本。可分组、按阶段或累计登记。`all_tasks` 取 317 项。`full365` 为另外 48 个组合任务各设 7,200 步，属于 Orbit 扩展，须与榜单分开报告 | 新版 365 项均实测过重置、三路相机和一步控制。原生 Gym 通过 364 项，DrinkwareConsolidation 经 Orbit 兼容处理后通过。尚未跑完整模型评测。[新版检查](../tasks/20261212-robocasa365-alignment.md) · [历史检查](../tasks/20261109-embodied-benchmark-coverage.md) |
 | [RoboTwin 2.0](../../examples/bench-adapters/embodied/benchmarks/robotwin/README.md) | Aloha-AgileX 50 个任务，Clean 与 Randomized 共用任务 ID | 原生评测统一锁定 `ea8b211`，按套件冻结专家通过的种子。支持关节控制、动作块和末端位姿模型配方 | [版本与验证范围](../tasks/20261124-robotwin-current-source.md) |
 | [ManiSkill3](../../examples/bench-adapters/embodied/benchmarks/tabletop/README.md#maniskill3-native-tabletop-tasks) | 固定桌面目录 20 个候选任务，另有独立 RLinf Plate-25 recipe | 桌面和 Plate-25 使用 3.0.1。已验证 18 个有资产的桌面任务登记 | 18 个桌面任务和 Plate-25 均通过原生 reset、渲染和控制。`AssemblingKits-v1` 和 `TurnFaucet-v1` 仍缺官方资产。[记录](../tasks/20261116-maniskill3-refresh.md) |
 | [Meta-World](../../examples/bench-adapters/embodied/benchmarks/tabletop/README.md) | MT50，50 个任务 | Meta-World 3.1.1 与 MuJoCo 3.3.0，按 RLinf 单任务 seeded recipe 执行 | 50 个任务通过原生 reset、渲染和控制，另完成短参考对照和固定动作 episode 的 CPU 验证。[记录](../tasks/20261116-metaworld-refresh.md) |
@@ -52,6 +52,9 @@
 DROID、LingBot 和 StarVLA 的 GPU 短测使用开发镜像。加入镜像来源校验后，新镜像已通过构建、离线导入和登记配置检查，GPU 短测待复验。
 [镜像与短测记录](../tasks/20261111-embodied-policy-expansion.md#validation)
 
+下表中 RoboCasa365 的历史实测保留原来的评测条件。升级到 `/3` 时，请按[新版配置指南](../../examples/bench-adapters/embodied/benchmarks/robocasa365/README.md#prepare-the-runtimes-and-assets)重建相关镜像、登记和样本计划。
+新版对登记任务直接使用原生步数上限。官方口径先算每项任务的有效样本成功率，再按任务等权平均。未计入的样本会使报告标为 `partial`。
+
 | Policy / 权重 | 已实测的 benchmark 协议 | 真实模型样本与参考证据 |
 | --- | --- | --- |
 | [GalaxeaVLA G0.5](../../examples/bench-adapters/embodied/policies/galaxea-vla-g05/README.md) | RoboTwin 2.0 原版 Clean 与 Randomized，LeRobot System 1 转换权重，每 8 步重规划关节目标 | 两套各验证一条冻结的 `adjust_bottle` 样本。每条完成 9 步，覆盖两个动作块，独立 CPU 验证与计分一致。[记录](../tasks/20261117-galaxea-vla-g05.md) |
@@ -73,11 +76,11 @@ DROID、LingBot 和 StarVLA 的 GPU 短测使用开发镜像。加入镜像来�
 | DM0.5 Arena，`dm05-vla-arena` | VLA-Arena Static Obstacles L0、L1，10 步重规划与原始约束代价 | 两个冻结样本通过真实批次和 CPU 重评。双相机、状态、指令及预热后动作与上游一致。[记录](../tasks/20261112-dm05-vla-arena.md) |
 | GR00T N1.7 Bridge / Fractal，`groot-n17-widowx` / `groot-n17-google` | SimplerEnv WidowX / Google Robot 的 GR00T recipe | 两套均有真实抽样、批次和独立验证；WidowX 有参考边界抽查，Google 有固定动作对照。[WidowX](../tasks/20261106-embodied-batches.md) · [参考边界](../tasks/20261106-embodied-endpoints.md) · [Google](../tasks/20261107-groot-google.md) |
 | StarVLA QwenGR00T 20K，`starvla-qwen3vl-groot-widowx` | SimplerEnv WidowX Visual Matching，224×224 RGB 配方 | Carrot on Plate 完成一条真实样本，独立 CPU 验证与重评一致。[记录](../tasks/20261111-embodied-policy-expansion.md) |
-| RoboCasa365 π₀.₅，`pi05-robocasa365-shared` | RoboCasa365 Atomic-Seen，OpenPI recipe | 两个冻结样本通过真实批次及 CPU 验证，另有短原生状态与动作对照。[记录](../tasks/20261107-robocasa365.md) |
+| RoboCasa365 π₀.₅，`pi05-robocasa365-shared` | RoboCasa365 `target50`，OpenPI 配方 | 新版 `/3` 的两个真实样本通过 CPU 验证和重评。早期另有原生状态与动作对照。[新版检查](../tasks/20261212-robocasa365-alignment.md) · [早期实测](../tasks/20261107-robocasa365.md) |
 | RoboCasa365 GR00T N1.5，`groot-n15-robocasa365-shared` | RoboCasa365 Atomic-Seen 与 `target50` pretrain 中的两个 Composite 组 | Atomic 两个样本与官方多步 wrapper 对照；两个 Composite 组各一个真实样本，均有独立验证与重评。[Atomic](../tasks/20261107-robocasa365-gr00t-n15.md) · [Composite](../tasks/20261109-embodied-benchmark-coverage.md) |
-| RoboCasa365 Diffusion Policy，`diffusion-policy-robocasa365-shared` | RoboCasa365 Atomic-Seen，双帧八步 recipe，读取 1.0.1 原生步数上限 | 旧配方两个真实样本覆盖成功停止与步数上限。新配方核对了 317 个上限，冻结动作回放复现成功停止并通过 CPU 验证。[模型实测](../tasks/20261109-robocasa365-diffusion-policy.md) · [协议更新](../tasks/20261116-robocasa365-diffusion-refresh.md) |
+| RoboCasa365 Diffusion Policy，`diffusion-policy-robocasa365-shared` | RoboCasa365 `target50`，双帧八步 | 新版 `/3` 的两个真实样本覆盖成功停止与步数上限，CPU 验证与重评一致。[新版检查](../tasks/20261212-robocasa365-alignment.md) · [早期实测](../tasks/20261109-robocasa365-diffusion-policy.md) · [协议更新](../tasks/20261116-robocasa365-diffusion-refresh.md) |
 | Xiaomi-Robotics-1，`xiaomi-robotics-1-robocasa365` | RoboCasa365 Target50，四帧历史、两步采样间隔、16 步重规划 | 一个冻结样本完成真实模型推理和 900 步原生仿真，通过 CPU 验证和重评。[记录](../tasks/20261114-xiaomi-robocasa365.md) |
-| GigaWorld-Policy-0.1，`gigaworld-policy-01-robocasa365` | RoboCasa365 Target50，三相机 T 形输入，24 步动作块、20 步重规划 | 一个冻结样本完成真实模型推理和 1,350 步原生仿真，CPU 验证和重评一致。[记录](../tasks/20261114-gigaworld-robocasa365.md) |
+| GigaWorld-Policy-0.1，`gigaworld-policy-01-robocasa365` | RoboCasa365 Target50，三相机 T 形输入，24 步动作块、20 步重规划 | 旧配方沿用作者的 1.5 倍步数上限。一个冻结样本完成真实推理和 1,350 步仿真，CPU 验证和重评一致。新版已取消倍率。[记录](../tasks/20261114-gigaworld-robocasa365.md) |
 | 社区 RoboTwin π₀.₅，`pi05-robotwin-adjust-bottle-shared` | RoboTwin Clean 单任务 `adjust_bottle` | 两个专家通过场景的真实批次及独立验证，另有原生固定动作对照。[记录](../tasks/20261107-robotwin.md) |
 | LingBot-VLA 4B RoboTwin，`lingbot-vla-4b-robotwin` | RoboTwin Clean，50 步关节控制配方 | `adjust_bottle` 完成一条真实样本，独立 CPU 验证与重评一致。[记录](../tasks/20261111-embodied-policy-expansion.md) |
 | LingBot-VLA 2.0，`lingbot-vla-v2-robotwin` | RoboTwin 原版 Clean、Randomized，50 步关节控制配方 | 两种模式的 `adjust_bottle` 各完成一条真实样本，CPU 验证与重评一致。[验证记录](../tasks/20261113-lingbot-vla-v2.md) |

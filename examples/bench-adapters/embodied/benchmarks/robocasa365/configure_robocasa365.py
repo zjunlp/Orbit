@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from adapter import HERE, check_source, digest, file_digest, implementation_digest
 from native_runtime import image_id
 from orbit_embodied.assets import checkpoint_tree_digest, tree_digest
-from orbit_embodied.binding import robocasa_horizon
 
 
 RECIPES = {"openpi": "robocasa365-openpi", "gr00t": "robocasa365-gr00t-n15",
@@ -21,9 +20,10 @@ TASK_SETS = {
     "composite_seen": "Composite-Seen",
     "composite_unseen": "Composite-Unseen",
     "target50": "Target 50",
-    "all_tasks": "All Tasks",
+    "all_tasks": "Registered 317",
     "all_atomic_tasks": "All Atomic Tasks",
-    "all_composite_tasks": "All Composite Tasks",
+    "all_composite_tasks": "Registered 252 Composite Tasks",
+    "full365": "Orbit extended 365",
     **{f"lifelong_learning_phase{n}": f"Lifelong Phase {n}" for n in range(1, 5)},
     **{f"lifelong_through_phase{n}": f"Lifelong Through Phase {n}" for n in range(2, 5)},
 }
@@ -33,6 +33,9 @@ def scope_tasks(definitions, task_set):
     atomic = {item.arg: item.value for item in definitions["ATOMIC_TASK_DATASETS"].keywords}
     composite = {item.arg: item.value for item in definitions["COMPOSITE_TASK_DATASETS"].keywords}
     datasets = {**atomic, **composite}
+    entry_count = len(definitions["ATOMIC_TASK_DATASETS"].keywords) + len(definitions["COMPOSITE_TASK_DATASETS"].keywords)
+    if len(datasets) != entry_count:
+        raise ValueError("duplicate task in the pinned RoboCasa365 dataset registry")
     catalogs = {"all_tasks": datasets, "all_atomic_tasks": atomic, "all_composite_tasks": composite}
     if task_set in catalogs:
         return list(catalogs[task_set]), datasets
@@ -49,65 +52,76 @@ def scope_tasks(definitions, task_set):
     return [task for group in selected for task in targets[group]], datasets
 
 
+def full365_custom_horizons(root, definitions, horizons):
+    """Give the 48 environments outside the registry Orbit's maximum composite budget."""
+    module = ast.parse((root / "robocasa/__init__.py").read_text())
+
+    def imported(kind):
+        prefix = "robocasa.environments.kitchen." + kind + "."
+        return {item.name for node in module.body if isinstance(node, ast.ImportFrom)
+                and (node.module or "").startswith(prefix) for item in node.names}
+
+    atomic = imported("atomic") - {"OpenDoor", "CloseDoor"}
+    composite = imported("composite")
+    registered = {item.arg for item in definitions["COMPOSITE_TASK_DATASETS"].keywords}
+    if (len(atomic) != 65 or atomic != {item.arg for item in definitions["ATOMIC_TASK_DATASETS"].keywords}
+            or len(composite) != 300 or atomic & composite
+            or len(registered) != 252 or not registered <= composite):
+        raise ValueError("RoboCasa365 environment imports disagree with the pinned task catalog")
+    budget = max(horizons["robocasa/" + name] for name in registered)
+    return {"robocasa/" + name: budget for name in sorted(composite - registered)}
+
+
 def set_benchmark_scope(reference, root, task_set, split, recipe):
     """Read the pinned registry without importing simulator dependencies on the host."""
     registry = ast.parse((root / "robocasa/utils/dataset_registry.py").read_text())
     definitions = {node.targets[0].id: node.value for node in registry.body
                    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
-    names, datasets = scope_tasks(definitions, task_set)
+    names, datasets = scope_tasks(definitions, "all_tasks" if task_set == "full365" else task_set)
     environment = reference["environment"]
     horizons = {}
     for name in names:
         horizon = next(ast.literal_eval(item.value) for item in datasets[name].keywords if item.arg == "horizon")
-        horizons["robocasa/" + name] = robocasa_horizon(horizon, environment)
+        horizons["robocasa/" + name] = horizon
     if len(horizons) != len(names):
         raise ValueError("duplicate task in the pinned RoboCasa365 task set")
+    if task_set == "full365":
+        environment["customHorizons"] = full365_custom_horizons(root, definitions, horizons)
+        horizons.update(environment["customHorizons"])
+    else:
+        environment.pop("customHorizons", None)
     environment.update(split=split, tasks=list(horizons), horizons=horizons)
     name = "robocasa365-" + task_set.replace("_", "-")
     if recipe != "openpi":
         name += "-" + recipe
     if split == "target":
         name += "-target"
-    reference["id"] = name + ("/2" if recipe == "diffusion-policy" else "/1")
+    reference["id"] = name + "/3"
     reference["scoreName"] = "RoboCasa365 " + TASK_SETS[task_set] + " success"
     if split == "target":
         reference["scoreName"] += " (target scenes)"
     return name + "-native"
 
 
-def use_v101_simulator(reference):
-    benchmark = json.loads((HERE / "profiles/robocasa365-v101.json").read_text())
-    source = reference["reference"]
-    source["robocasa"]["commit"] = benchmark["robocasaCommit"]
-    source["files"].update(benchmark["files"])
-
-
-def panda_omron_v101_reference(robocasa, assets, evaluation):
+def panda_omron_reference(robocasa, assets, evaluation):
     reference = json.loads((HERE / "profiles/robocasa365-atomic-seen.json").read_text())
-    use_v101_simulator(reference)
     source = reference["reference"]
     source["evaluation"] = evaluation
     check_source(robocasa, source["robocasa"], source["files"])
-    reference["scoreErrors"] = "exclude"
     reference["parameters"].pop("resizeSize")
     reference["environment"]["assets"]["digest"] = tree_digest(assets)
     return reference
 
 
 def groot_reference(reference, model):
-    reference["scoreErrors"] = "exclude"
-    use_v101_simulator(reference)
     reference["reference"]["evaluation"] = model["source"]
-    reference["environment"]["horizonScale"] = 1
     reference["parameters"].pop("resizeSize")
     reference["parameters"].update(replanSteps=16, successRule="chunk-last-any")
 
 
 def diffusion_reference(reference, model):
-    reference["scoreErrors"] = "exclude"
-    use_v101_simulator(reference)
     reference["reference"]["evaluation"] = model["source"]
-    reference["environment"].update(protocol="diffusion-policy", horizonScale=1)
+    reference["environment"]["protocol"] = "diffusion-policy"
     parameters = reference["parameters"]
     parameters.pop("resizeSize")
     parameters.update(replanSteps=8, successRule="any", environmentSeed=1111111)
@@ -209,8 +223,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--robocasa-source", type=Path, required=True)
     parser.add_argument("--robosuite-source", type=Path, required=True)
-    parser.add_argument("--task-set", choices=TASK_SETS, default="atomic_seen")
-    parser.add_argument("--split", choices=("pretrain", "target"), default="pretrain")
+    parser.add_argument("--task-set", choices=TASK_SETS, default="target50",
+                        help="Defaults to target50. all_tasks uses 317 registry entries. "
+                             "full365 adds 48 environments with an Orbit-defined step budget.")
+    parser.add_argument("--split", choices=("pretrain", "target"), default="pretrain",
+                        help="Kitchen scenes and objects, independent of the task set. Defaults to pretrain.")
     parser.add_argument("--recipe", choices=RECIPES, help="Defaults to OpenPI or follows the supplied policy source.")
     parser.add_argument("--benchmark-only", action="store_true")
     policy_source = parser.add_mutually_exclusive_group()

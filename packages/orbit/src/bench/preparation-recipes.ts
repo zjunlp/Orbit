@@ -704,19 +704,49 @@ definitions["simpler-env"] = renamedSource(
 definitions.robocasa365 = renamedSource(
   native(
     "robocasa/robocasa",
-    "8f3c96ec8d1bfcd8126cad2bca887da98d30e997",
+    "8471065f52d088a0070d310c0d6ed599d099089e",
     "robocasa365",
     "configure_robocasa365.py",
     [
       "--benchmark-only",
       "--recipe",
-      "openpi",
+      "{recipe}",
+      "--task-set",
+      "{taskSet}",
+      "--split",
+      "{split}",
       "--robosuite-source",
       "{robosuite}",
       "--assets",
       "{assets}",
     ],
-    [assetsField("Use prepare_robocasa365_assets.py to assemble the pinned official archives.")],
+    [
+      field(
+        "recipe",
+        "Evaluation recipe",
+        "text",
+        "Use openpi (default), gr00t or diffusion-policy. Supply the matching simulator image from the guide.",
+        "openpi",
+      ),
+      field(
+        "taskSet",
+        "Task set",
+        "text",
+        "Use target50 (default) or a subset (atomic_seen, composite_seen, composite_unseen). " +
+          "Use all_tasks for the 317 dataset tasks, all_atomic_tasks or all_composite_tasks for one type. " +
+          "full365 adds 48 tasks with step limits set by Orbit. " +
+          "Lifelong options are lifelong_learning_phase1 through lifelong_learning_phase4 and lifelong_through_phase2 through lifelong_through_phase4.",
+        "target50",
+      ),
+      field(
+        "split",
+        "Kitchen and object split",
+        "text",
+        "Use pretrain (default) for the published multitask setup. Choose target for held-out kitchens and objects.",
+        "pretrain",
+      ),
+      assetsField("Use prepare_robocasa365_assets.py to assemble the pinned official archives."),
+    ],
     [
       gitResource(
         "ARISE-Initiative/robosuite",

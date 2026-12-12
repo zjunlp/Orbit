@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from adapter import file_digest
-from benchmarks.robocasa365.configure_robocasa365 import panda_omron_v101_reference, set_benchmark_scope
+from benchmarks.robocasa365.configure_robocasa365 import panda_omron_reference, set_benchmark_scope
 from native_runtime import build_policy_image, check_policy_source, image_id, policy_manifest, require_image, write_benchmark
 from serve_gigaworld import RANDOMNESS, REPLAN, asset_identity
 
@@ -71,7 +71,7 @@ def main():
         parser.error("registration requires --benchmark-image, --robocasa-source, --assets and --output-dir")
     if args.policy_image and not args.weights:
         parser.error("--policy-image requires --weights")
-    reference = panda_omron_v101_reference(args.robocasa_source, args.assets, SOURCE)
+    reference = panda_omron_reference(args.robocasa_source, args.assets, SOURCE)
     reference["parameters"].update(replanSteps=REPLAN, environmentSeed=7, successRule="last")
     reference["environment"].update(protocol=RECIPE, environmentSeed=7)
     benchmark_image = image_id(args.benchmark_image)

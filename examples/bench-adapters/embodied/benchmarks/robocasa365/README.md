@@ -1,50 +1,67 @@
 # Native RoboCasa365
 
-Orbit exposes the official multitask, lifelong and full task catalog on the PandaOmron mobile manipulator.
-It opens the original Gymnasium environment for each sample and uses its controller and success flag.
-The published π₀.₅ policy runs as a separate OpenPI WebSocket service. The reference fixes three
-RGB cameras, 16 state values and the native 12-element action layout.
+The default evaluation uses **50 Multitask targets on pretrain kitchens and objects**.
+Orbit opens a fresh Gymnasium environment for each sample and uses RoboCasa's PandaOmron
+controller and success signal. Model inference runs in a separate service.
 [Task list](https://robocasa.ai/docs/build/html/datasets/datasets_overview.html) · [Published policy recipe](https://github.com/robocasa-benchmark/leaderboard/blob/main/submissions_md/pi05_2026-04-02.md)
+
+## Choose tasks and scenes
+
+The shared configurator supports OpenPI π₀.₅, GR00T N1.5 and Diffusion Policy. Its defaults
+are `--task-set target50 --split pretrain`. Choose one group for a separate group score.
 
 | Task set | Tasks | OpenPI registration | GR00T N1.5 registration |
 | --- | ---: | --- | --- |
+| `target50` | 50 | `robocasa365-target50-native` | `robocasa365-target50-gr00t-native` |
 | `atomic_seen` | 18 | `robocasa365-atomic-seen-native` | `robocasa365-atomic-seen-gr00t-native` |
 | `composite_seen` | 16 | `robocasa365-composite-seen-native` | `robocasa365-composite-seen-gr00t-native` |
 | `composite_unseen` | 16 | `robocasa365-composite-unseen-native` | `robocasa365-composite-unseen-gr00t-native` |
-| `target50` | 50 | `robocasa365-target50-native` | `robocasa365-target50-gr00t-native` |
 
-Pass `--task-set` to select the upstream task group. The default is `atomic_seen`. `target50`
-combines the three disjoint groups into one registration and reports a mean over tasks. Use the
-separate registrations for per-group results. The `--split` option selects the scene and object
-distribution independently of the task group. The default `pretrain` matches the published
-multitask setup. `--split target` selects held-out kitchens and objects and adds `-target` before
-`-native` in the registration name. Each registration freezes the task IDs, per-task horizons,
-scene split and asset digest in the sample-plan reference.
+`target50` combines the three disjoint groups above. The scene split is independent of the
+task group. `--split pretrain` follows the published Multitask setup. `--split target` selects
+held-out kitchens and objects and adds `-target` before `-native` in the registration name.
 
-The [Xiaomi-Robotics-1](../../policies/xiaomi-robotics-1/README.md) and
-[GigaWorld-Policy-0.1](../../policies/gigaworld-policy-01/README.md) setup guides cover their
-separate observation, reset and stopping recipes for the same 50 Multitask task IDs.
+- `all_tasks` covers the 317 tasks in the [dataset registry](https://github.com/robocasa/robocasa/blob/8471065f52d088a0070d310c0d6ed599d099089e/robocasa/utils/dataset_registry.py),
+  including all 50 targets. Select `all_atomic_tasks` for 65 atomic tasks or `all_composite_tasks`
+  for the 252 registered composite tasks.
+- `full365` is an **Orbit extension**. It keeps all 317 registered step limits and adds 48
+  composite environments without registry limits. Orbit assigns each extra environment 7,200
+  control steps, the maximum among registered composite tasks. Report this evaluation separately
+  from leaderboard results.
+- `lifelong_learning_phase1` through `lifelong_learning_phase4` select 65, 20, 20 and 20 tasks
+  respectively. For retention, `lifelong_through_phase2`, `lifelong_through_phase3` and
+  `lifelong_through_phase4` cover 85, 105 and 125 tasks. Use `pretrain` for the
+  [published Lifelong setup](https://robocasa.ai/docs/build/html/benchmarking/lifelong_learning.html)
+  and register the checkpoint for each phase independently.
 
-`all_tasks`, `all_atomic_tasks` and `all_composite_tasks` use the fixed-version dataset registry
-and its native task horizons. The full catalog has 317 entries, including the 50 multitask tasks.
-`lifelong_learning_phase1` through `lifelong_learning_phase4` register the four disjoint phases
-of 65, 20, 20 and 20 tasks. To evaluate retention after phase 2, 3 or 4, use
-`lifelong_through_phase2`, `lifelong_through_phase3` or `lifelong_through_phase4`.
-Use `--split pretrain` for the published lifelong setup and register the checkpoint for that
-phase independently. [RoboCasa lifelong evaluation](https://robocasa.ai/docs/build/html/benchmarking/lifelong_learning.html)
-
-To plan one initial state per task in a registration, pass `--all-tasks --initial-state 0`
-to `plan.py` with that registration's `reference.json`.
+[Xiaomi-Robotics-1](../../policies/xiaomi-robotics-1/README.md) and
+[GigaWorld-Policy-0.1](../../policies/gigaworld-policy-01/README.md) have separate configurators.
+Each writes the four Multitask registrations in the table for `pretrain` scenes with its own
+observation, reset and stopping rules.
 
 ## Prepare the runtimes and assets
 
-Keep source checkouts, downloaded archives, the assembled asset tree and generated registrations
-outside the Orbit checkout. Set the corresponding shell variables below to those locations. The
-[benchmark profile](../../profiles/robocasa365-atomic-seen.json) pins RoboCasa, robosuite and the
-upstream evaluation recipe. The [policy profile](../../profiles/robocasa365-openpi.json) pins the
-official fork and checkpoint separately. Check out each commit before building. Use the audited LIBERO OpenPI serving
-image `orbit/openpi-policy:reference` for the dependency base. The policy image loads source
-from the RoboCasa team's fork.
+**Upgrading to benchmark profile `/3`** requires rebuilding images that use the updated sources,
+regenerating registrations and freezing new plans. Check the tracked scene assets against the
+pinned source before reuse. The `box_links` JSON files serve the upstream download scripts only.
+Adding them changes the asset digest. Assemble changed assets in a fresh directory and keep
+old references with their original results. To use the previous default task selection on
+the new runtime, specify `--task-set atomic_seen`.
+
+Run commands from the Orbit repository root. Set the shell variables to absolute paths outside
+the checkout. Use these clean sources for every recipe.
+
+| Variable | Source revision |
+| --- | --- |
+| `ROBOCASA_SOURCE` | [RoboCasa](https://github.com/robocasa/robocasa/tree/8471065f52d088a0070d310c0d6ed599d099089e) `8471065f52d088a0070d310c0d6ed599d099089e` |
+| `ROBOSUITE_SOURCE` | [robosuite](https://github.com/ARISE-Initiative/robosuite/tree/5ce6643f3092639d08f7b0f90ed1c6a84f50552c) `5ce6643f3092639d08f7b0f90ed1c6a84f50552c` |
+| `ROBOCASA_OPENPI` | [RoboCasa OpenPI](https://github.com/robocasa-benchmark/openpi/tree/5a6beda9ff99da30b4e1b59320f6a32971d7c397) `5a6beda9ff99da30b4e1b59320f6a32971d7c397` |
+
+All recipes share the [benchmark template](../../profiles/robocasa365-atomic-seen.json).
+The configurator replaces the template's task selection when generating `reference.json`.
+The [OpenPI profile](../../profiles/robocasa365-openpi.json) pins the fork and checkpoint.
+Build the [LIBERO OpenPI serving image](../libero/README.md) `orbit/openpi-policy:reference`
+first. It supplies dependencies for the following builds.
 
 ```bash
 for target in simulator policy; do
@@ -52,7 +69,7 @@ for target in simulator policy; do
     --build-context robocasa="$ROBOCASA_SOURCE" --build-context robosuite="$ROBOSUITE_SOURCE" \
     --build-context openpi="$ROBOCASA_OPENPI" \
     -f examples/bench-adapters/embodied/benchmarks/robocasa365/robocasa365.Dockerfile \
-    -t "orbit/robocasa365-${target}:reference" .
+    -t "orbit/robocasa365-${target}:align-8471065f" .
 done
 
 hf download robocasa/robocasa-assets textures.zip generative_textures.zip fixtures.zip objaverse.zip aigen_objs.zip \
@@ -62,60 +79,80 @@ hf download nvidia/PhysicalAI-Robotics-Manipulation-Objects-Kitchen-MJCF --repo-
   --include 'fixtures_lightwheel/*.zip' --include 'objects_lightwheel/*.zip'
 python3 -B examples/bench-adapters/embodied/benchmarks/robocasa365/prepare_robocasa365_assets.py \
   --robocasa-source "$ROBOCASA_SOURCE" --archives "$ROBOCASA_ARCHIVES" --output "$ROBOCASA_ASSETS"
-
-checkpoint=pi05_pretrain_human300/multitask_learning/75000
-hf download robocasa/robocasa365_checkpoints \
-  --revision c484448aba1a9b60a04c9b0ca117241518ea69f3 --local-dir "$ROBOCASA_MODEL_DOWNLOAD" \
-  --include "$checkpoint/params/*" --include "$checkpoint/assets/*" --include "$checkpoint/_CHECKPOINT_METADATA"
-ROBOCASA_WEIGHTS="$ROBOCASA_MODEL_DOWNLOAD/$checkpoint"
 ```
 
 The preparation script combines the repository's tracked scene assets and the two pinned archive
 sets. The simulation asset tree and the model weights are mounted as separate read-only named
 datasets. RoboCasa writes temporary scaled XML next to sampled objects. Each solve container
-creates a writable directory view with links to the read-only asset files. The policy download
-selects the inference files and excludes the optimizer state. Serving disables the training
-dataset statistics fallback in its in-memory config and uses the normalization shipped with the checkpoint.
+creates a writable directory view with links to the read-only asset files.
 [Simulator assets](https://huggingface.co/datasets/robocasa/robocasa-assets) · [Lightwheel assets](https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-Manipulation-Objects-Kitchen-MJCF) · [Checkpoint](https://huggingface.co/robocasa/robocasa365_checkpoints)
 
-## Register and calibrate
+## Register the benchmark only
 
-To register only the benchmark, pass `--benchmark-only` with the simulator and its assets.
-For example, register all 50 tasks on held-out scenes using the OpenPI evaluation recipe.
+Skip to [OpenPI](#register-and-calibrate-openpi), [GR00T](#gr00t-n15) or
+[Diffusion Policy](#diffusion-policy) to register a benchmark and policy together.
+For a benchmark alone, use [resource preparation](../../../../../docs/guides/benchmark-resources.md).
+The CLI and Web preparation form share the same defaults. Choose a fresh `ROBOCASA_PREP`
+directory if a previous preparation used older sources.
+
+```bash
+orbit data add robocasa365-assets "$ROBOCASA_ASSETS"
+orbit bench prepare robocasa365 --directory "$ROBOCASA_PREP" \
+  --reuse source="$ROBOCASA_SOURCE" --reuse robosuite="$ROBOSUITE_SOURCE" \
+  --set image=orbit/robocasa365-simulator:align-8471065f --set assets="$ROBOCASA_ASSETS" \
+  --set recipe=openpi --set taskSet=target50 --set split=pretrain
+```
+
+Check `orbit bench preparation <run-id>` for the registered name and use
+`$ROBOCASA_PREP/registrations/reference.json` when planning samples. To choose another
+recipe, set `recipe=gr00t` or `recipe=diffusion-policy` and supply the corresponding
+simulator image below. For the extended catalog, set `taskSet=full365`.
+
+For manual registration, the equivalent Python option is `--benchmark-only`.
+This example selects the same 50 tasks on **held-out** scenes.
 
 ```bash
 python3 -B examples/bench-adapters/embodied/benchmarks/robocasa365/configure_robocasa365.py \
   --benchmark-only --recipe openpi --task-set target50 --split target \
   --robocasa-source "$ROBOCASA_SOURCE" --robosuite-source "$ROBOSUITE_SOURCE" \
-  --assets "$ROBOCASA_ASSETS" --benchmark-image orbit/robocasa365-simulator:reference \
+  --assets "$ROBOCASA_ASSETS" --benchmark-image orbit/robocasa365-simulator:align-8471065f \
   --output-dir "$ROBOCASA_TARGET_CONFIG"
 orbit data add robocasa365-assets "$ROBOCASA_ASSETS"
 orbit bench add-file "$ROBOCASA_TARGET_CONFIG/benchmark.json"
 orbit bench tasks robocasa365-target50-target-native --json
 ```
 
-For the GR00T benchmark recipe, select `--recipe gr00t`, the pinned RoboCasa 1.0.1 source and
-the `simulator-gr00t` image described below. An independently registered compatible policy can
-be used with the generated benchmark. The paired example below selects the default Atomic-Seen
-task set and `pretrain` scenes.
+## Register and calibrate OpenPI
+
+The examples below generate both benchmark and policy registrations. They use the default
+`target50` task set and `pretrain` scenes. Calibrate on two selected tasks to check the
+service and verifier before planning a larger run. The OpenPI download selects inference
+files only. The service uses the normalization shipped with the checkpoint and disables
+the training dataset statistics fallback.
 
 ```bash
+checkpoint=pi05_pretrain_human300/multitask_learning/75000
+hf download robocasa/robocasa365_checkpoints \
+  --revision c484448aba1a9b60a04c9b0ca117241518ea69f3 --local-dir "$ROBOCASA_MODEL_DOWNLOAD" \
+  --include "$checkpoint/params/*" --include "$checkpoint/assets/*" --include "$checkpoint/_CHECKPOINT_METADATA"
+ROBOCASA_WEIGHTS="$ROBOCASA_MODEL_DOWNLOAD/$checkpoint"
+
 python3 -B examples/bench-adapters/embodied/benchmarks/robocasa365/configure_robocasa365.py \
   --robocasa-source "$ROBOCASA_SOURCE" --robosuite-source "$ROBOSUITE_SOURCE" \
   --openpi-source "$ROBOCASA_OPENPI" --assets "$ROBOCASA_ASSETS" --weights "$ROBOCASA_WEIGHTS" \
-  --benchmark-image orbit/robocasa365-simulator:reference --policy-image orbit/robocasa365-policy:reference \
+  --benchmark-image orbit/robocasa365-simulator:align-8471065f --policy-image orbit/robocasa365-policy:align-8471065f \
   --share-gpu --output-dir "$ROBOCASA_CONFIG"
 orbit data add robocasa365-assets "$ROBOCASA_ASSETS"
 orbit data add pi05-robocasa365 "$ROBOCASA_WEIGHTS"
 orbit bench add-file "$ROBOCASA_CONFIG/benchmark.json"
 orbit policy add "$ROBOCASA_CONFIG/policy.json"
-orbit bench tasks robocasa365-atomic-seen-native --json
+orbit bench tasks robocasa365-target50-native --json
 
 python3 -B examples/bench-adapters/embodied/plan.py --reference-source "$ROBOCASA_SOURCE" \
   --reference-file "$ROBOCASA_CONFIG/reference.json" \
   --task robocasa/OpenStandMixerHead --task robocasa/OpenDrawer \
   --initial-state 0 --environment-seed 7 > "$ROBOCASA_CONFIG/samples.json"
-orbit bench calibrate robocasa365-atomic-seen-native --policy pi05-robocasa365-shared \
+orbit bench calibrate robocasa365-target50-native --policy pi05-robocasa365-shared \
   --sample-plan "$ROBOCASA_CONFIG/samples.json" --budget 20 --json
 ```
 
@@ -126,39 +163,69 @@ simulation plus 24 GB for the model. Omit `--share-gpu` to lease separate GPUs f
 and the `pi05-robocasa365` policy. Renderer and resource placement are
 part of the recorded run conditions.
 
+## Plan the evaluation
+
+Use the generated reference for the exact registration. `--all-initial-states` expands
+each selected task to **50 independent resets** with indices 0–49. With `target50` the
+plan contains 2,500 samples. Generating it does not start a simulation.
+
+```bash
+python3 -B examples/bench-adapters/embodied/plan.py --reference-source "$ROBOCASA_SOURCE" \
+  --reference-file "$ROBOCASA_CONFIG/reference.json" --all-tasks --all-initial-states \
+  > "$ROBOCASA_CONFIG/target50.json"
+```
+
+To run the full plan, submit it with the registered policy.
+
+```bash
+orbit bench run robocasa365-target50-native \
+  --method pi05=policy,policyRef=pi05-robocasa365-shared \
+  --sample-plan "$ROBOCASA_CONFIG/target50.json"
+```
+
+For a short check, replace `--all-initial-states` with `--initial-state 0` and optionally
+replace `--all-tasks` with one or more `--task` options. Leave `--repetitions` at 1 when
+expanding all initial states. Repeating an explicit index requests the same seed.
+
 ## Evaluation conditions
 
-- Each sample recreates the `pretrain` Gymnasium environment and takes its first rollout at
-  `environmentSeed + initialStateId`. The official runner resets a continuing environment stream
-  for subsequent rollouts. The two sampling procedures represent different evaluation conditions.
+- The OpenPI, GR00T and Diffusion Policy recipes take the first rollout of a fresh environment
+  seeded with `environmentSeed + initialStateId`. Upstream runners may instead advance the same
+  environment across episodes. Even with the same seed, the native simulator can choose different
+  kitchens. For instance, repeated resets of `ArrangeCuttingFruits` produced different layouts.
+- All five recipes use the pinned registry's step limits directly. Orbit applies no extra
+  multiplier. Only the 48 additional `full365` environments use the custom limit described above.
 - RoboCasa's wrapper sets the native camera orientation. OpenPI pads and resizes to 224 pixels,
-  sends the three cameras and the concatenated state, and executes the first five actions from
-  each inference. A sample stops at native success or at the task's
-  `ceil(1.5 * get_task_horizon(task))` control steps.
+  sends three RGB views and 16 state values, and executes up to five 12-element actions per
+  prediction. A sample stops at native success or the task limit.
+- Gymnasium can warn that a reset observation lies outside its declared space. The
+  [native wrapper](https://github.com/robocasa/robocasa/blob/8471065f52d088a0070d310c0d6ed599d099089e/robocasa/wrappers/gym_wrapper.py#L74-L76)
+  declares a range of −1 to 1 for all state entries, including base coordinates in meters.
+  Orbit passes through the actual position, which can exceed that range.
 - Fixed sequential batches advance the model service's JAX stream in plan order. Verification
-  and rescore read saved per-episode evidence on CPU. The upstream-style view averages per-task
-  success rates and counts invalid episodes as failures. Orbit also reports its valid-only view.
+  and rescore read saved per-episode evidence on CPU.
+- The report's official view uses `scoreUnit=task` and `scoreErrors=exclude`. It computes success
+  over valid episodes within each task, then weights the contributing tasks equally. A valid
+  failed rollout counts as zero. An invalid or missing episode is omitted and the report is
+  marked `partial`. Check the number of samples used against the planned total.
   [Batch execution](../../../../../docs/guides/embodied-batches.md) · [Integration checks](../../../../../docs/guides/policy-integration-checks.md)
 
-The original Atomic-Seen calibration included native resets and controls for all 18 tasks, direct
-comparisons on two tasks, and a two-episode real policy batch with independent verification and
-rescore. [Atomic-Seen validation](../../../../../docs/tasks/20261107-robocasa365.md) ·
-[Multitask validation](../../../../../docs/tasks/20261108-robocasa365-task-sets.md)
+The [Atomic-Seen](../../../../../docs/tasks/20261107-robocasa365.md) and
+[Multitask](../../../../../docs/tasks/20261108-robocasa365-task-sets.md) checks used earlier
+revisions. See the [profile `/3` checks](../../../../../docs/tasks/20261212-robocasa365-alignment.md)
+for simulator coverage and real-policy smoke tests. Full-suite model scores remain unverified.
 
 ## GR00T N1.5
 
-The RoboCasa team's GR00T N1.5 multitask recipe uses RoboCasa 1.0.1 and `pretrain` scenes.
-The 1.0.1 registry already includes the increased evaluation horizons. This recipe uses those
-horizons directly and executes 16 actions
-per prediction. The episode verdict is true if native success is reported at any chunk end,
-including the final partial chunk. Orbit saves every native control step and applies the
+The GR00T N1.5 recipe executes up to 16 actions per prediction. The episode succeeds if
+native success is reported at any chunk end, including the final partial chunk.
+Orbit saves every native control step and applies the
 chunk-end rule again during evidence verification. The frozen samples use an independent scene
 seed per episode. The reference runner advances multiple Gymnasium environments across episodes.
 The upstream scorer averages per-task rates with available results. Orbit
 excludes invalid episodes from that view. [Official submission](https://github.com/robocasa-benchmark/leaderboard/blob/main/submissions_md/gr00t_n1.5_2026_05_19.md)
 
-Use `ROBOCASA101_SOURCE` and `GROOT_N15_SOURCE` at the commits listed in the
-[RoboCasa 1.0.1 profile](../../profiles/robocasa365-v101.json) and
+Use the same RoboCasa sources as above and set `GROOT_N15_SOURCE` to the commit in the
 [GR00T N1.5 profile](../../profiles/robocasa365-gr00t-n15.json). The runtime uses the published
 policy loader and PandaOmron transforms with four denoising steps. It serves over Orbit's
 GR00T ZeroMQ transport, sending numeric arrays through MessagePack. The weights dataset
@@ -172,10 +239,11 @@ The default policy base supplies Torch 2.7.1 with CUDA 12.6.
 
 ```bash
 docker build --label orbit.task=robocasa365-n15 --target simulator-gr00t \
-  --build-context robocasa="$ROBOCASA101_SOURCE" --build-context robosuite="$ROBOSUITE_SOURCE" \
+  --build-context robocasa="$ROBOCASA_SOURCE" --build-context robosuite="$ROBOSUITE_SOURCE" \
   --build-context openpi="$ROBOCASA_OPENPI" -f examples/bench-adapters/embodied/benchmarks/robocasa365/robocasa365.Dockerfile \
-  -t orbit/robocasa365-n15-simulator:reference .
+  -t orbit/robocasa365-n15-simulator:align-8471065f .
 docker build --label orbit.task=robocasa365-n15 --target policy \
+  --build-arg POLICY_BASE=orbit/robocasa365-policy:align-8471065f \
   --build-context groot="$GROOT_N15_SOURCE" --build-context flash="$FLASH_WHEELS" \
   -f examples/bench-adapters/embodied/policies/groot/groot-n15-policy.Dockerfile \
   -t orbit/robocasa365-n15-policy:reference .
@@ -188,26 +256,25 @@ hf download robocasa/robocasa365_checkpoints \
   --revision c484448aba1a9b60a04c9b0ca117241518ea69f3 --local-dir "$ROBOCASA_MODEL_DOWNLOAD"
 GROOT_N15_WEIGHTS="$ROBOCASA_MODEL_DOWNLOAD/$checkpoint"
 python3 -B examples/bench-adapters/embodied/benchmarks/robocasa365/configure_robocasa365.py \
-  --robocasa-source "$ROBOCASA101_SOURCE" --robosuite-source "$ROBOSUITE_SOURCE" \
+  --robocasa-source "$ROBOCASA_SOURCE" --robosuite-source "$ROBOSUITE_SOURCE" \
   --groot-source "$GROOT_N15_SOURCE" --assets "$ROBOCASA_ASSETS" --weights "$GROOT_N15_WEIGHTS" \
-  --benchmark-image orbit/robocasa365-n15-simulator:reference --policy-image orbit/robocasa365-n15-policy:reference \
+  --benchmark-image orbit/robocasa365-n15-simulator:align-8471065f --policy-image orbit/robocasa365-n15-policy:reference \
   --share-gpu --output-dir "$GROOT_N15_CONFIG"
 orbit data add robocasa365-assets "$ROBOCASA_ASSETS"
 orbit data add groot-n15-robocasa365 "$GROOT_N15_WEIGHTS"
 orbit bench add-file "$GROOT_N15_CONFIG/benchmark.json"
 orbit policy add "$GROOT_N15_CONFIG/policy.json"
 
-python3 -B examples/bench-adapters/embodied/plan.py --reference-source "$ROBOCASA101_SOURCE" \
+python3 -B examples/bench-adapters/embodied/plan.py --reference-source "$ROBOCASA_SOURCE" \
   --reference-file "$GROOT_N15_CONFIG/reference.json" --task robocasa/OpenDrawer \
   --task robocasa/TurnOnMicrowave --initial-state 0 --environment-seed 7 > "$GROOT_N15_CONFIG/samples.json"
-orbit bench calibrate robocasa365-atomic-seen-gr00t-native --policy groot-n15-robocasa365-shared \
+orbit bench calibrate robocasa365-target50-gr00t-native --policy groot-n15-robocasa365-shared \
   --sample-plan "$GROOT_N15_CONFIG/samples.json" --budget 20 --json
 ```
 
 ## Diffusion Policy
 
-Use the RoboCasa 1.0.1 horizon-update checkout (`f970a0aac4675a7e97ed5771cade4ade7044b2af`)
-also used by the GR00T recipe, the shared robosuite source, and the Diffusion
+Use the common simulator and OpenPI policy images built above, and the Diffusion
 Policy and robomimic revisions pinned in the [Diffusion Policy profile](../../profiles/robocasa365-diffusion-policy.json).
 The published epoch-0500 checkpoint supplies the EMA model and its normalization. The policy
 uses the latest two observations, including all three cameras and the end-effector and gripper
@@ -215,26 +282,22 @@ state. It duplicates the reset observation for the first call and encodes the re
 with the pinned CLIP text encoder. Each prediction yields eight native PandaOmron actions.
 [Official submission](https://github.com/robocasa-benchmark/leaderboard/blob/main/submissions_md/dp_2026_04_02.md)
 
-The recipe caps each rollout at the RoboCasa 1.0.1 registry's `get_task_horizon(task)` and scores it successful if
+The recipe caps each rollout at the registered task limit and scores it successful if
 any executed step earns the native sparse reward. Orbit uses the single-environment stopping
 rule of the reference runner, which checks the earlier of the last two success signals after
 each action chunk. Orbit freezes an independent first reset per sample. The upstream runner
 also supports parallel environments, with a joint stop check and continuing reset streams.
-Regenerate the registration and sample plans for the `/2` recipe.
 
 ```bash
 docker build --label orbit.task=robocasa365-diffusion-policy --target simulator \
-  --build-context robocasa="$ROBOCASA101_SOURCE" --build-context robosuite="$ROBOSUITE_SOURCE" \
-  --build-context openpi="$ROBOCASA_OPENPI" \
-  -f examples/bench-adapters/embodied/benchmarks/robocasa365/robocasa365.Dockerfile \
-  -t orbit/robocasa365-simulator:1.0.1 .
-docker build --label orbit.task=robocasa365-diffusion-policy --target simulator \
+  --build-arg SIMULATOR_BASE=orbit/robocasa365-simulator:align-8471065f \
   -f examples/bench-adapters/embodied/policies/diffusion-policy/diffusion-policy.Dockerfile \
-  -t orbit/robocasa365-diffusion-simulator:1.0.1 .
+  -t orbit/robocasa365-diffusion-simulator:align-8471065f .
 docker build --label orbit.task=robocasa365-diffusion-policy --target policy \
+  --build-arg POLICY_BASE=orbit/robocasa365-policy:align-8471065f \
   --build-context diffusion="$DIFFUSION_SOURCE" --build-context robomimic="$ROBOMIMIC_SOURCE" \
   -f examples/bench-adapters/embodied/policies/diffusion-policy/diffusion-policy.Dockerfile \
-  -t orbit/robocasa365-diffusion-policy:reference .
+  -t orbit/robocasa365-diffusion-policy:4121269 .
 
 checkpoint=diffusion_policy/17.40.09_train_diffusion_transformer_hybrid_pretrain_human300/checkpoints
 revision=c484448aba1a9b60a04c9b0ca117241518ea69f3
@@ -247,22 +310,22 @@ for file in config.json merges.txt model.safetensors special_tokens_map.json tok
 done
 
 python3 -B examples/bench-adapters/embodied/benchmarks/robocasa365/configure_robocasa365.py \
-  --robocasa-source "$ROBOCASA101_SOURCE" --robosuite-source "$ROBOSUITE_SOURCE" \
+  --robocasa-source "$ROBOCASA_SOURCE" --robosuite-source "$ROBOSUITE_SOURCE" \
   --diffusion-source "$DIFFUSION_SOURCE" --robomimic-source "$ROBOMIMIC_SOURCE" \
   --assets "$ROBOCASA_ASSETS" --weights "$DIFFUSION_WEIGHTS" \
-  --benchmark-image orbit/robocasa365-diffusion-simulator:1.0.1 \
-  --policy-image orbit/robocasa365-diffusion-policy:reference \
+  --benchmark-image orbit/robocasa365-diffusion-simulator:align-8471065f \
+  --policy-image orbit/robocasa365-diffusion-policy:4121269 \
   --share-gpu --output-dir "$DIFFUSION_CONFIG"
 orbit data add robocasa365-assets "$ROBOCASA_ASSETS"
 orbit data add diffusion-policy-robocasa365 "$DIFFUSION_WEIGHTS"
 orbit bench add-file "$DIFFUSION_CONFIG/benchmark.json"
 orbit policy add "$DIFFUSION_CONFIG/policy.json"
 
-python3 -B examples/bench-adapters/embodied/plan.py --reference-source "$ROBOCASA101_SOURCE" \
+python3 -B examples/bench-adapters/embodied/plan.py --reference-source "$ROBOCASA_SOURCE" \
   --reference-file "$DIFFUSION_CONFIG/reference.json" --task robocasa/OpenDrawer \
   --task robocasa/TurnOnMicrowave --initial-state 0 --environment-seed 1111111 \
   > "$DIFFUSION_CONFIG/samples.json"
-orbit bench calibrate robocasa365-atomic-seen-diffusion-policy-native \
+orbit bench calibrate robocasa365-target50-diffusion-policy-native \
   --policy diffusion-policy-robocasa365-shared --sample-plan "$DIFFUSION_CONFIG/samples.json" --budget 15 --json
 ```
 

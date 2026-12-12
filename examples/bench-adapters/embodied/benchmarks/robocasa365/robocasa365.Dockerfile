@@ -17,8 +17,23 @@ COPY --from=openpi /packages/openpi-client /app/packages/openpi-client
 RUN printf '%s\n' /opt/robocasa /opt/robosuite > /usr/local/lib/python3.11/site-packages/robocasa-source.pth
 COPY examples/bench-adapters/embodied/runtime/nvidia_egl.json /usr/share/glvnd/egl_vendor.d/10_nvidia.json
 ENV PYTHONUNBUFFERED=1 NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility
-RUN MUJOCO_GL=osmesa python -c 'import robocasa; from robocasa.utils.dataset_registry import TARGET_TASKS; assert len(TARGET_TASKS["atomic_seen"]) == 18' && \
-    rm -rf /opt/robocasa/robocasa/models/assets
+COPY examples/bench-adapters/embodied/profiles/robocasa365-atomic-seen.json /opt/orbit/robocasa365.json
+RUN MUJOCO_GL=osmesa python - <<'PY'
+import hashlib, json, pathlib
+import gymnasium
+import robocasa
+from robocasa.utils.dataset_registry import TASK_SET_REGISTRY
+
+source = json.loads(pathlib.Path("/opt/orbit/robocasa365.json").read_text())["reference"]
+for package, files in (("robocasa", source["files"]), ("robosuite", source["robosuite"]["files"])):
+    for name, expected in files.items():
+        path = pathlib.Path("/opt", package, name)
+        assert "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() == expected, name
+assert len(TASK_SET_REGISTRY["target50"]) == 50
+assert len(TASK_SET_REGISTRY["all_tasks"]) == 317
+gymnasium.spec("robocasa/BoilEggs")
+PY
+RUN rm -rf /opt/robocasa/robocasa/models/assets
 ENTRYPOINT ["python"]
 
 FROM simulator AS simulator-gr00t

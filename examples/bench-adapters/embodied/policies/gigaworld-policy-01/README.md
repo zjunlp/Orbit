@@ -7,7 +7,10 @@ service converts the predicted LeRobot action order into the RoboCasa controller
 [Pinned evaluator](https://github.com/buyaojinchang/gigaworld_policy_01_robocasa_multi-task/tree/b9e491965584963b62c31115d8b6416851c155ef) ·
 [Published RoboCasa365 submission](https://github.com/robocasa-benchmark/leaderboard/blob/main/submissions_md/gwp01_2026_05_11.md)
 
-Use the [RoboCasa365 1.0.1 simulator image and assets](../../benchmarks/robocasa365/README.md#gr00t-n15).
+Follow the [RoboCasa365 setup](../../benchmarks/robocasa365/README.md#prepare-the-runtimes-and-assets)
+to prepare the shared sources and assets. Build the [GR00T simulator](../../benchmarks/robocasa365/README.md#gr00t-n15)
+target `simulator-gr00t`. Regenerate benchmark registrations and plans for profile `/3`.
+Run the configuration helper in a host Python environment with NumPy installed.
 Set `GWP_SOURCE` to the pinned evaluator checkout and `GWP_BASE` to a Python 3.11+ image with
 Torch 2.8.0+cu128 and torchvision 0.23.0+cu128. The checkpoint, normalization and backbone each
 have a frozen content identity. The required backbone and checkpoint files total about 44 GB.
@@ -25,8 +28,8 @@ python -B "$config" --source "$GWP_SOURCE" --policy-base "$GWP_BASE" \
   --build-tag orbit/gigaworld-policy-01:reference
 python -B "$config" --source "$GWP_SOURCE" --policy-base "$GWP_BASE" \
   --policy-image orbit/gigaworld-policy-01:reference --weights "$GWP_WEIGHTS" \
-  --robocasa-source "$ROBOCASA101_SOURCE" --assets "$ROBOCASA_ASSETS" \
-  --benchmark-image orbit/robocasa365-n15-simulator:reference --output-dir "$GWP_CONFIG"
+  --robocasa-source "$ROBOCASA_SOURCE" --assets "$ROBOCASA_ASSETS" \
+  --benchmark-image orbit/robocasa365-n15-simulator:align-8471065f --output-dir "$GWP_CONFIG"
 
 orbit data add robocasa365-assets "$ROBOCASA_ASSETS"
 orbit data add gigaworld-policy-01-robocasa365 "$GWP_WEIGHTS"
@@ -34,17 +37,23 @@ orbit bench add-file "$GWP_CONFIG/robocasa365-target50-gigaworld-policy-01-nativ
 orbit policy add "$GWP_CONFIG/policy.json"
 
 registration="$GWP_CONFIG/robocasa365-target50-gigaworld-policy-01-native"
-python -B examples/bench-adapters/embodied/plan.py --reference-source "$ROBOCASA101_SOURCE" \
+python -B examples/bench-adapters/embodied/plan.py --reference-source "$ROBOCASA_SOURCE" \
   --reference-file "$registration/reference.json" --task robocasa/CloseBlenderLid --initial-state 0 \
   > "$registration/smoke.json"
 orbit bench run robocasa365-target50-gigaworld-policy-01-native \
   --method gwp=policy,policyRef=gigaworld-policy-01-robocasa365 --sample-plan "$registration/smoke.json"
 ```
 
-The Target50 and group registrations each use `pretrain` scenes, the client's 1.5× task horizon
-and success-based stopping. Sample zero uses the reference seeded constructor and ordinary
-first reset. Later samples use independent reset seeds derived from the sample index. The
-upstream client advances the environment across trials. The model service starts its CUDA RNG
+The generator writes Target50 and its three groups for `pretrain` scenes. All use
+success-based stopping and the native RoboCasa step limit. The authors' pinned client
+applies a 1.5× multiplier. Orbit's `/3` profile omits that multiplier, so report the two
+budgets separately.
+
+Sample zero uses the reference seeded constructor and ordinary first reset. Later samples
+use independent reset seeds derived from the sample index. The upstream client advances
+the environment across trials. For 50 resets per task, follow the
+[sample planning guide](../../benchmarks/robocasa365/README.md#plan-the-evaluation) with
+`$registration/reference.json`. The model service starts its CUDA RNG
 at 42 and advances it in fixed batch order. The benchmark and the service share the leased GPU.
 Use `--benchmark-only` to generate the benchmark registrations independently of the model assets.
 Where the build host downloads dependencies separately, pass `--policy-wheels` with a wheel

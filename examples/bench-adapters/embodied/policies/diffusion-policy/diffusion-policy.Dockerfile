@@ -1,5 +1,5 @@
 ARG POLICY_BASE=orbit/robocasa365-policy:reference
-ARG SIMULATOR_BASE=orbit/robocasa365-simulator:1.0.1
+ARG SIMULATOR_BASE=orbit/robocasa365-simulator:align-8471065f
 
 FROM ${SIMULATOR_BASE} AS simulator
 RUN --mount=type=cache,target=/root/.cache/uv \

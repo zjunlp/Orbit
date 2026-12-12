@@ -8,12 +8,35 @@ import shutil
 import numpy as np
 
 from .assets import tree_digest
-from .binding import robocasa_horizon
+from .binding import file_digest
 from .driver import StepResult
 from .gym import GymBenchmark
 
 
 RIGHT_VIDEO_CAMERA = "video.robot0_agentview_right"
+
+
+def check_runtime(source, root="/opt"):
+    for package, files in (("robocasa", source["files"]), ("robosuite", source["robosuite"]["files"])):
+        for name, expected in files.items():
+            if file_digest(os.path.join(root, package, name)) != expected:
+                raise ValueError("RoboCasa365 simulator source differs from the frozen reference: " + name)
+
+
+def task_horizon(task, config):
+    from robocasa.utils.dataset_registry import ATOMIC_TASK_DATASETS, COMPOSITE_TASK_DATASETS
+    from robocasa.utils.dataset_registry_utils import get_task_horizon
+
+    name = task.split("/", 1)[1]
+    custom = config.get("customHorizons", {})
+    if task not in custom:
+        return get_task_horizon(name)
+    if name in ATOMIC_TASK_DATASETS or name in COMPOSITE_TASK_DATASETS:
+        raise ValueError("RoboCasa365 cannot override a registered task horizon")
+    budget = max(entry["horizon"] for entry in COMPOSITE_TASK_DATASETS.values())
+    if custom[task] != budget:
+        raise ValueError("RoboCasa365 extended task budget differs from the frozen reference")
+    return budget
 
 
 @lru_cache(maxsize=1)
@@ -36,9 +59,8 @@ class RoboCasaBenchmark(GymBenchmark):
 
         import robocasa  # Registers the native Gymnasium environments.
         import gymnasium
-        from robocasa.utils.dataset_registry_utils import get_task_horizon
 
-        if robocasa_horizon(get_task_horizon(self.task.split("/", 1)[1]), config) != self.horizon:
+        if task_horizon(self.task, config) != self.horizon:
             raise ValueError("RoboCasa task horizon differs from the frozen reference")
         np.random.seed(seed)
         self.env = gymnasium.make(self.task, split=config["split"], seed=self.constructor_seed(seed))

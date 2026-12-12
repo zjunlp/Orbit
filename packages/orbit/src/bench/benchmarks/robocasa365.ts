@@ -5,7 +5,7 @@ export const robocasa365: Omit<SupportedBenchmark, "registrationNames"> = {
   id: "robocasa365",
   name: "RoboCasa365",
   description:
-    "Evaluate kitchen manipulation across atomic, composite, seen, unseen and lifelong task scopes.",
+    "Evaluate kitchen manipulation on 50 multitask targets, lifelong phases, 317 dataset tasks or all 365 environments.",
   taxonomyGroups: [
     group("Seen multitask and full-catalog manipulation", native),
     group("Unseen tasks and held-out kitchen/object splits", {
@@ -19,13 +19,23 @@ export const robocasa365: Omit<SupportedBenchmark, "registrationNames"> = {
   ],
   integrations: [
     nativeRoute(
-      "Pinned full catalog and Lifelong scopes; π₀.₅ and GR00T N1.5 recipes use different runtime and success conditions.",
+      "OpenPI, GR00T N1.5 and Diffusion Policy use different rollout rules. The full365 extension adds 48 tasks with step limits set by Orbit.",
       "examples/bench-adapters/embodied/benchmarks/robocasa365/README.md",
     ),
   ],
   verification: checked(
-    "Native catalog checks and selected real-policy episodes passed; full catalog model evaluation is not implied.",
+    "All 365 environments passed CPU reset, camera and control checks. Real policies have been tested on selected tasks only.",
     nativeDocs,
   ),
-  suites: ["Atomic-Seen", "Composite-Seen", "Composite-Unseen", "Full pinned catalog", "Lifelong"],
+  suites: [
+    "target50 (default)",
+    "Atomic-Seen",
+    "Composite-Seen",
+    "Composite-Unseen",
+    "all_tasks (317 dataset tasks)",
+    "all_atomic_tasks",
+    "all_composite_tasks",
+    "full365 (Orbit extension)",
+    "Lifelong phases and cumulative evaluation",
+  ],
 };

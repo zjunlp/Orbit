@@ -17,7 +17,8 @@ from orbit_embodied import run_episode, verify_episode
 from orbit_embodied.binding import digest, resolve_binding, seed_asset
 from orbit_embodied.episode_trajectory import write_trajectory
 from orbit_embodied.evidence import seal, write_json
-from orbit_embodied.robocasa import RoboCasaBenchmark, RoboCasaDiffusionBenchmark, RoboCasaXiaomiBenchmark
+from orbit_embodied.robocasa import (RoboCasaBenchmark, RoboCasaDiffusionBenchmark, RoboCasaXiaomiBenchmark,
+                                     check_runtime, task_horizon)
 
 HERE = Path(__file__).resolve().parents[2] / "bench-adapters/embodied"
 
@@ -233,9 +234,9 @@ class RoboCasaRegistrationTests(unittest.TestCase):
                     "--assets", str(assets), "--benchmark-image", "synthetic", "--benchmark-only"]
             references = {}
             for recipe, split, task_set, expected in (
-                ("openpi", "pretrain", "atomic_seen", {"robocasa/Atomic": 150}),
-                ("openpi", "pretrain", "composite_seen", {"robocasa/Seen": 302}),
-                ("openpi", "target", "composite_seen", {"robocasa/Seen": 302}),
+                ("openpi", "pretrain", "atomic_seen", {"robocasa/Atomic": 100}),
+                ("openpi", "pretrain", "composite_seen", {"robocasa/Seen": 201}),
+                ("openpi", "target", "composite_seen", {"robocasa/Seen": 201}),
                 ("gr00t", "pretrain", "composite_unseen", {"robocasa/Unseen": 300}),
                 ("gr00t", "target", "target50", {"robocasa/Atomic": 100, "robocasa/Seen": 201, "robocasa/Unseen": 300}),
                 ("diffusion-policy", "pretrain", "composite_seen", {"robocasa/Seen": 201}),
@@ -260,35 +261,35 @@ class RoboCasaRegistrationTests(unittest.TestCase):
                     self.assertEqual(reference["environment"]["tasks"], list(expected))
                     self.assertEqual(reference["environment"]["horizons"], expected)
                     self.assertEqual(reference["environment"]["split"], split)
+                    self.assertEqual(reference["scoreUnit"], "task")
+                    self.assertEqual(reference["scoreErrors"], "exclude")
+                    self.assertNotIn("horizonScale", reference["environment"])
                     self.assertFalse((output / "policy.json").exists())
                     references[recipe, split, task_set] = reference
-            self.assertEqual(references["openpi", "pretrain", "atomic_seen"]["id"], "robocasa365-atomic-seen/1")
+            self.assertEqual(references["openpi", "pretrain", "atomic_seen"]["id"], "robocasa365-atomic-seen/3")
             diffusion = references["diffusion-policy", "pretrain", "composite_seen"]
-            self.assertEqual(diffusion["id"], "robocasa365-composite-seen-diffusion-policy/2")
+            self.assertEqual(diffusion["id"], "robocasa365-composite-seen-diffusion-policy/3")
             self.assertEqual(diffusion["reference"]["robocasa"],
                              references["gr00t", "pretrain", "composite_unseen"]["reference"]["robocasa"])
             self.assertNotEqual(seed_asset(references["openpi", "pretrain", "composite_seen"], "robocasa/Seen"),
                                 seed_asset(references["openpi", "target", "composite_seen"], "robocasa/Seen"))
 
-    def test_default_atomic_references_preserve_legacy_profile_digests(self):
+    def test_atomic_template_uses_the_same_native_budget_for_each_recipe(self):
         _, config = load_config()
-        profile = HERE / "profiles/robocasa365-atomic-seen.json"
-        model = json.loads((HERE / "profiles/robocasa365-gr00t-n15.json").read_text())
-        for recipe, expected in (
-            ("openpi", "6409c5fafc75595deb9da862d73d51af7d31b67ddb118894cfd00d9557255454"),
-            ("gr00t", "ca1d84b28df0a55257e81f063078edecdd326ae53591c4cdbc4a54197908f4e8"),
-        ):
+        template = json.loads((HERE / "profiles/robocasa365-atomic-seen.json").read_text())
+        for recipe in ("openpi", "gr00t", "diffusion-policy"):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                reference = json.loads(profile.read_text())
+                reference = json.loads(json.dumps(template))
+                model = json.loads((HERE / "profiles" / (config.RECIPES[recipe] + ".json")).read_text())
                 if recipe == "gr00t":
                     config.groot_reference(reference, model)
+                elif recipe == "diffusion-policy":
+                    config.diffusion_reference(reference, model)
+                self.assertEqual(reference["reference"]["evaluation"]["commit"], model["source"]["commit"])
                 environment = reference["environment"]
-                environment["assets"]["digest"] = "sha256:" + "0" * 64
                 names = [task.split("/")[1] for task in environment["tasks"]]
                 horizons = list(environment["horizons"].values())
-                if recipe == "openpi":
-                    horizons = [value * 2 // 3 for value in horizons]
                 definitions = [f"{name}=dict(horizon={value})" for name, value in zip(names, horizons)]
                 registry = root / "robocasa/utils/dataset_registry.py"
                 registry.parent.mkdir(parents=True)
@@ -296,4 +297,35 @@ class RoboCasaRegistrationTests(unittest.TestCase):
                                     "COMPOSITE_TASK_DATASETS = OrderedDict()\n"
                                     f"TARGET_TASKS = dict(atomic_seen={names!r})\n")
                 config.set_benchmark_scope(reference, root, "atomic_seen", "pretrain", recipe)
-                self.assertEqual(digest(reference), "sha256:" + expected)
+                self.assertEqual(environment["horizons"], template["environment"]["horizons"])
+                self.assertEqual(reference["reference"]["robocasa"], template["reference"]["robocasa"])
+                self.assertTrue(reference["id"].endswith("/3"))
+
+    def test_custom_budget_only_applies_outside_the_dataset_registry(self):
+        registry = SimpleNamespace(ATOMIC_TASK_DATASETS={"Open": {"horizon": 150}},
+                                   COMPOSITE_TASK_DATASETS={"Brew": {"horizon": 201}})
+        utils = SimpleNamespace(get_task_horizon=lambda name: registry.COMPOSITE_TASK_DATASETS[name]["horizon"])
+        with patch.dict(sys.modules, {"robocasa.utils.dataset_registry": registry,
+                                      "robocasa.utils.dataset_registry_utils": utils}):
+            config = {"customHorizons": {"robocasa/Extra": 201}}
+            self.assertEqual(task_horizon("robocasa/Brew", config), 201)
+            self.assertEqual(task_horizon("robocasa/Extra", config), 201)
+            for name in ("Open", "Brew"):
+                config["customHorizons"]["robocasa/" + name] = 201
+                with self.assertRaisesRegex(ValueError, "cannot override"):
+                    task_horizon("robocasa/" + name, config)
+            config["customHorizons"]["robocasa/Extra"] = 202
+            with self.assertRaisesRegex(ValueError, "extended task budget"):
+                task_horizon("robocasa/Extra", config)
+
+    def test_runtime_rejects_a_stale_simulator_even_with_the_same_registry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "robocasa/robocasa/prepare_coffee.py"
+            path.parent.mkdir(parents=True)
+            path.write_text("# synthetic updated rule")
+            from orbit_embodied.binding import file_digest
+            source = {"files": {"robocasa/prepare_coffee.py": file_digest(path)}, "robosuite": {"files": {}}}
+            check_runtime(source, tmp)
+            path.write_text("# synthetic old rule")
+            with self.assertRaisesRegex(ValueError, "prepare_coffee"):
+                check_runtime(source, tmp)

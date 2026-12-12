@@ -148,6 +148,9 @@ def tasks(req):
             if "taskTitles" in environment:
                 task["title"] = environment["taskTitles"].get(task["id"], task["title"])
             task["tags"] = {**environment.get("taskTags", {}).get(task["id"], {}), **task["tags"]}
+            if kind == "robocasa365" and task["id"] in environment.get("customHorizons", {}):
+                task["tags"]["horizonSource"] = "orbit-extended"
+                task["tags"]["horizon"] = str(environment["customHorizons"][task["id"]])
             if "initialStateCounts" in environment:
                 set_initial_state_count(task, environment["initialStateCounts"].get(task["id"], 0))
             if environment.get("kind") == "robodojo":

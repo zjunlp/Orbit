@@ -102,6 +102,35 @@ describe("preparation recipes and input boundaries", () => {
     expect(argv).toContain("--benchmark-only");
   });
 
+  it("prepares RoboCasa365 with pinned sources and selectable recipe, task set and split", () => {
+    const recipe = preparationRecipes().find((item) => item.id === "robocasa365");
+    if (!recipe) throw new Error("missing RoboCasa365 preparation recipe");
+    expect(recipe.resources).toMatchObject([
+      {
+        id: "source",
+        url: "https://github.com/robocasa/robocasa",
+        revision: "8471065f52d088a0070d310c0d6ed599d099089e",
+      },
+      { id: "robosuite", revision: "5ce6643f3092639d08f7b0f90ed1c6a84f50552c" },
+    ]);
+    const argv = preparationDefinition(recipe.id).actions?.[0]?.argv ?? [];
+    expect(argv).toContain("--benchmark-only");
+    for (const [id, flag, value] of [
+      ["recipe", "--recipe", "openpi"],
+      ["taskSet", "--task-set", "target50"],
+      ["split", "--split", "pretrain"],
+    ] as const) {
+      expect(recipe.fields.find((f) => f.id === id)?.default).toBe(value);
+      const index = argv.indexOf(flag);
+      expect(argv.slice(index, index + 2)).toEqual([flag, `{${id}}`]);
+    }
+    const help = formatRecipe(recipe);
+    expect(help).toContain("full365");
+    expect(help).toContain("all_tasks");
+    expect(help).toContain("diffusion-policy");
+    expect(help).toContain("gr00t");
+  });
+
   it("passes the selected full native RoboTwin suite to the pinned configurator", () => {
     const recipe = preparationDefinition("robotwin");
     expect(recipe.resources[0]).toMatchObject({

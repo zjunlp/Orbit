@@ -103,7 +103,10 @@ def verify_simulator_assets(requests):
     reference = requests[0]["reference"]
     environment = reference.get("environment", {})
     kind = environment.get("kind")
-    if kind == "robolab":
+    if kind == "robocasa365":
+        from orbit_embodied.robocasa import check_runtime
+        check_runtime(reference["reference"])
+    elif kind == "robolab":
         from orbit_embodied.robolab import check_runtime
         check_runtime(reference)
     elif kind == "behavior1k":

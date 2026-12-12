@@ -1,12 +1,13 @@
 {
   "version": 1,
-  "id": "robocasa365-atomic-seen/1",
+  "id": "robocasa365-atomic-seen/3",
   "scoreName": "RoboCasa365 Atomic-Seen success",
   "scoreUnit": "task",
+  "scoreErrors": "exclude",
   "reference": {
     "robocasa": {
       "repository": "https://github.com/robocasa/robocasa.git",
-      "commit": "8f3c96ec8d1bfcd8126cad2bca887da98d30e997"
+      "commit": "8471065f52d088a0070d310c0d6ed599d099089e"
     },
     "robosuite": {
       "repository": "https://github.com/ARISE-Initiative/robosuite.git",
@@ -19,18 +20,22 @@
     },
     "evaluation": {
       "repository": "https://github.com/robocasa-benchmark/openpi.git",
-      "commit": "ca4c6d710db75e276bc7c866a57bd7e4aee5b6e8",
+      "commit": "5a6beda9ff99da30b4e1b59320f6a32971d7c397",
       "files": {
-        "examples/robocasa/main.py": "sha256:14608e8a1aad8a1f938b16b3cc46a33f029f0310ed3625d1334b8d8029254883"
+        "examples/robocasa/main.py": "sha256:8c4edf073b97db0a7c996a15925802c3ad2a079d71500d74eae4af5620884e4f"
       }
     },
     "files": {
-      "robocasa/utils/dataset_registry.py": "sha256:d9a1d9f44442f01514827f8e1c64e08a9e434c3ad641b361ab435041a80063c1",
+      "robocasa/__init__.py": "sha256:5be2bcb2be1639d30747ff6382e23611e6e3038721bca7d20ea97fa69d4e36f8",
+      "robocasa/environments/kitchen/composite/brewing/prepare_coffee.py": "sha256:3be1533f426c5d7641c33fbb83d923ca41163499e5b7af73a4650693a139b27d",
+      "robocasa/environments/kitchen/composite/setting_the_table/arrange_drinkware.py": "sha256:1cfd8d7a4092c1085a69d3d4e906b384a370f06a3c1667a98048153d6df9c220",
+      "robocasa/models/fixtures/sink.py": "sha256:714d0e2962d3cb7cfcecbe2268e5c0db969c38168c959e6d066a0acae8de86d4",
+      "robocasa/utils/dataset_registry.py": "sha256:23e8e31bb56bae80de86c34eafadfe32dd1e1eba6608376152ba9fdda5532a4b",
       "robocasa/utils/dataset_registry_utils.py": "sha256:9ea74602711ab9c499314bc3d94c4b61db6fe85bebf616cce573b9d39ba02e3b",
-      "robocasa/wrappers/gym_wrapper.py": "sha256:185a6f72a5240f5c97e79181f2051d57f8a1e8589d28ebd1ae022ea8eedc4eda",
-      "robocasa/utils/env_utils.py": "sha256:4ccf45bf29fbf460f4f13ed714fd535b393ad913b4a0e8212e377eaa60291f03",
+      "robocasa/wrappers/gym_wrapper.py": "sha256:356d61ca9e4b777ca0515323d38167cb7560b837cb37ea460f16ba01b4cf2d49",
+      "robocasa/utils/env_utils.py": "sha256:2543d593897008b104c0fa7bb83c987675b4e583ae519b324de98f99c71a5fcd",
       "robocasa/environments/kitchen/kitchen.py": "sha256:35b1395ce65d51b993296aff1881fd5371542aec4c4e8ffc38c3f775327b5c56",
-      "robocasa/scripts/download_kitchen_assets.py": "sha256:b7082077c42300b6b75b8a27336f19c96fcd73f0460657c10bd8855f3366c0a6",
+      "robocasa/scripts/download_kitchen_assets.py": "sha256:60e4524869434d0391f4f8a9801b15408338a43bd18192bb68f5d2eae6531033",
       "robocasa/models/objects/objects.py": "sha256:2f09e332ff854aaaf39999c090f025de9a414cbbfd0d1dfc0fca1fee97da59e2"
     }
   },
