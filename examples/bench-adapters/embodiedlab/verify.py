@@ -39,6 +39,8 @@ def verify(root, output):
     if close_reason == 'not_started':
         raise ValueError('The Agent command never started the native trial')
     plan = seal['plan']
+    if not plan.get('commit') or plan['commit'] != os.environ.get('ORBIT_EMBODIEDLAB_SOURCE'):
+        raise ValueError('Native source revision differs from the signed plan')
     if plan != json.loads((root / 'plan.json').read_text()):
         raise ValueError('Evidence plan mismatch')
     instance = snapshot.for_evaluation(root, root / 'unused-store', '')
@@ -55,7 +57,7 @@ def verify(root, output):
         raise ValueError('Native process evidence is missing its manifest')
     logs = json.loads((process / 'bench_logs.json').read_text()) if (process / 'bench_logs.json').is_file() else {}
     sealed = (capture / 'sealed/manifest.json').is_file()
-    if not sealed and infrastructure_end(end, logs):
+    if not sealed and (infrastructure_end(end, logs) or seal.get('capture', {}).get('finalized') is False):
         raise ValueError('Native simulator infrastructure failure; trial must be rerun')
     if (end.get('end_reason') == 'stopped' and 'end_tick' in end and 'horizon_ticks' in end
             and end['horizon_ticks'] - end['end_tick'] < end.get('physics_hz', 240)):
@@ -63,6 +65,8 @@ def verify(root, output):
     report = None
     if sealed:
         report = evaluate(capture / 'sealed', instance)
+        if type(report['task_completed']) is not bool:
+            raise ValueError('Missing native completion verdict')
         gates = report.get('gates', {})
         if any(gates.get(name) is False for name in ('sealed_record_intact', 'sealed_integrity')):
             raise ValueError('Native submitted evidence failed its integrity check')
@@ -78,6 +82,7 @@ def verify(root, output):
     return {'valid': True, 'plan': plan, 'status': status, 'close_reason': close_reason,
             'task_completed': bool(report and report['task_completed']),
             'reward': report['reward'] if report else 0,
+            'attainment': report.get('attainment') if report else None,
             'process_score': process_score['process_score'], 'process_level': process_score['level']}
 
 

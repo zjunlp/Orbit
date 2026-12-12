@@ -15,6 +15,8 @@ from orbit_bench import main as protocol_main
 
 CATALOG = json.loads((HERE / 'catalog.json').read_text())
 COMMIT = CATALOG['commit']
+PAPER_COMMIT = '5dd50ff33ec1211685f47ee38d9abf8db75656bf'
+VERSIONS = {COMMIT: '0.2.1', PAPER_COMMIT: '0.1.0'}
 TASKS = {r['id']: r for r in CATALOG['experiments']}
 PUBLIC_KEY = 'ORBIT_EMBODIEDLAB_EVIDENCE_PUBLIC_KEY'
 CONFIG = {'image', 'labImage', 'exposure', 'wallSeconds'}
@@ -35,17 +37,25 @@ def settings(req):
 def revision(root):
     head = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
     dirty = subprocess.check_output(['git', '-C', str(root), 'status', '--porcelain', '--untracked-files=no'], text=True)
-    if head != COMMIT or dirty:
-        raise ValueError(f'Use the unmodified EmbodiedLab checkout at {COMMIT}')
+    if head not in VERSIONS or dirty:
+        raise ValueError(f'Use the unmodified EmbodiedLab checkout at {COMMIT} (or paper version {PAPER_COMMIT})')
+    return head
+
+
+def experiments(commit):
+    if commit == PAPER_COMMIT:
+        return {key: r for key, r in TASKS.items() if r['tier'] != 'exploration'}
+    return TASKS
 
 
 def tasks(req):
     root, config = settings(req)
-    revision(root)
+    commit = revision(root)
+    rows = experiments(commit)
     return {'tasks': [{'id': r['id'], 'title': r['title'], 'supported': True, 'reason': None,
                       'tags': {'discipline': r['kit'], 'tier': r['tier'], 'exposure': 'T0'}}
-                     for r in TASKS.values()],
-            'capabilities': {'identity': {'id': 'embodiedlab', 'name': 'EmbodiedLab', 'version': COMMIT, 'variant': 'T0'},
+                     for r in rows.values()],
+            'capabilities': {'identity': {'id': 'embodiedlab', 'name': 'EmbodiedLab', 'version': commit, 'variant': f'T0-{len(rows)}'},
                 'taxonomy': {'domains': ['science', 'robotics'], 'taskTypes': ['experimentation', 'analysis', 'manipulation'],
                     'targets': ['knowledge', 'tool-use', 'control'], 'modalities': ['text', 'image', 'structured-data'],
                     'interfaces': ['terminal', 'file-edit', 'physical-control'], 'platforms': ['simulation'],
@@ -56,19 +66,25 @@ def tasks(req):
                     'Evaluation target': 'Model + coding-agent harness + scientific experimentation',
                     'Split': 'Native deterministic dev instances, index = Orbit seed',
                     'Wall budget': ('Bounded smoke: ' + config['wallSeconds'] + 's') if 'wallSeconds' in config else 'Native experiment budget',
-                    'Source': COMMIT, 'Scoring': 'Native sealed-evidence evaluator and six-level process scorer'}},
+                    'Source': commit, 'Scoring': 'Native sealed-evidence evaluator and process scorer',
+                    'Catalog': f'T0 v{VERSIONS[commit]}, {len(rows)} experiments, one submission per trial'}},
             'metrics': [{'name': 'score', 'label': 'Success', 'unit': '%', 'primary': True},
                         {'name': 'processScore', 'label': 'Process score', 'unit': 'pts', 'range': [0, 100]},
-                        {'name': 'reward', 'label': 'Native reward', 'range': [0, 1]}],
-            **({'official': {'name': 'EmbodiedLab success', 'version': '0.1.0', 'unit': 'task', 'errors': 'exclude'}}
+                        {'name': 'reward', 'label': 'Native reward', 'range': [0, 1]},
+                        *([{'name': 'attainmentRatio', 'label': 'Optimization attainment', 'unit': 'ratio'},
+                           {'name': 'filterDeltaDb', 'label': 'Filter vs native search', 'unit': 'dB'}]
+                          if commit == COMMIT else [])],
+            **({'official': {'name': 'EmbodiedLab T0 success', 'version': VERSIONS[commit], 'unit': 'task',
+                              'errors': 'exclude', 'groups': {key: row['tier'] for key, row in rows.items()},
+                              'groupMetric': 'processScore', 'coverage': {'tasks': list(rows), 'perTask': 1}}}
                if 'wallSeconds' not in config else {})}
 
 
 def solve(req):
     root, config = settings(req)
-    revision(root)
+    commit = revision(root)
     trial = req['trial']
-    if trial['task'] not in TASKS:
+    if trial['task'] not in experiments(commit):
         raise ValueError('Unknown native experiment')
     if trial.get('options'):
         raise ValueError('No per-trial options; configure exposure/wallSeconds at registration')
@@ -106,10 +122,10 @@ def solve(req):
     subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', str(key)], check=True, capture_output=True)
     public = base64.b64encode(subprocess.check_output(['openssl', 'pkey', '-in', str(key), '-pubout', '-outform', 'DER'])).decode()
     plan = {'schema': 1, 'task': trial['task'], 'seed': trial['seed'], 'method': trial['method'],
-            'commit': COMMIT, 'exposure': 'T0', 'wall_s': wall, 'official_wall_s': row['budget']['wall_s'],
+            'commit': commit, 'exposure': 'T0', 'wall_s': wall, 'official_wall_s': row['budget']['wall_s'],
             'sim_s': row['budget']['sim_s']}
     (staging / 'plan.json').write_text(json.dumps(plan))
-    image = config.get('image', 'orbit-embodiedlab-agent:5dd50ff')
+    image = config.get('image', f'orbit-embodiedlab-agent:{commit[:7]}')
     launcher = ['python', '/orbit-lab-start.py']
     spec = {'image': image, 'workdir': '/task', 'resources': resources,
             'mounts': [{'source': str(staging / 'start.py'), 'target': '/orbit-lab-start.py', 'mode': 'ro'}],
@@ -117,7 +133,7 @@ def solve(req):
             'runNetworks': ['default', 'lab'], 'volumes': ['workspace'],
             'volumeMounts': [{'volume': 'workspace', 'target': '/task'}], 'dependsOn': ['lab'],
             'env': {'PYTHONDONTWRITEBYTECODE': '1'}, 'collect': ['/task'],
-            'services': [{'name': 'lab', 'image': config.get('labImage', 'orbit-embodiedlab-lab:5dd50ff'),
+            'services': [{'name': 'lab', 'image': config.get('labImage', f'orbit-embodiedlab-lab:{commit[:7]}'),
                 'entrypoint': '/isaac-sim/python.sh', 'command': ['/adapter/service.py', 'serve'],
                 'binds': [{'source': str(staging), 'target': '/adapter', 'mode': 'ro'},
                           {'source': str(root), 'target': '/upstream', 'mode': 'ro'}],
@@ -150,15 +166,20 @@ def public_key(req):
 
 def verify(req):
     root, config = settings(req)
-    revision(root)
+    commit = revision(root)
+    task = req['trial']['task']
+    if task not in experiments(commit):
+        raise ValueError('Unknown native experiment')
+    cpus, memory, minutes = {'active_filter': (48, 32, 120), 'truss_bridge': (2, 8, 60)}.get(task, (2, 4, 10))
     staging = Path(req['trial']['staging'])
     staging.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(HERE / 'verify.py', staging / 'verify.py')
     shutil.copyfile(HERE.parents[1] / 'tools/orbit-gui-service/evidence.py', staging / 'evidence_helpers.py')
-    return {'spec': {'image': config.get('image', 'orbit-embodiedlab-agent:5dd50ff'),
-        'command': ['python', '/adapter/verify.py', '/solve'], 'resources': {'cpus': 2, 'memGB': 4, 'gpus': 0},
-        'network': False, 'timeoutMin': 10,
-        'env': {'PYTHONPATH': '/upstream:/upstream/sdk/src', 'PYTHONDONTWRITEBYTECODE': '1', PUBLIC_KEY: public_key(req)},
+    return {'spec': {'image': config.get('image', f'orbit-embodiedlab-agent:{commit[:7]}'),
+        'command': ['python', '/adapter/verify.py', '/solve'], 'resources': {'cpus': cpus, 'memGB': memory, 'gpus': 0},
+        'network': False, 'timeoutMin': minutes,
+        'env': {'PYTHONPATH': '/upstream:/upstream/sdk/src', 'PYTHONDONTWRITEBYTECODE': '1',
+                'ORBIT_EMBODIEDLAB_SOURCE': commit, PUBLIC_KEY: public_key(req)},
         'mounts': [{'source': str(root), 'target': '/upstream', 'mode': 'ro'},
                    {'source': str(staging), 'target': '/adapter', 'mode': 'ro'},
                    {'source': str(Path(req['solve']['output']) / 'services/lab/evidence'), 'target': '/solve', 'mode': 'ro'}]}}
@@ -170,18 +191,33 @@ def score(req):
                         {'label': 'Agent notes', 'phase': 'solve', 'kind': 'markdown', 'path': 'collected/task/NOTES.md'}]}
     try:
         result = json.loads((Path(req['verify']['output']) / 'result.json').read_text())
-        if not result.get('valid'):
+        if result.get('valid') is not True:
             raise ValueError(result.get('error', 'Native verifier failed'))
         if any(result['plan'][key] != req['trial'][key] for key in ('task', 'seed', 'method')):
             raise ValueError('Verified evidence belongs to another trial')
+        if type(result['task_completed']) is not bool or any(
+                type(result[key]) not in (int, float) or not 0 <= result[key] <= 1
+                for key in ('process_score', 'reward')):
+            raise ValueError('Invalid native success, reward or process score')
         review['details'] = {'Interface': 'T0', 'Wall budget': str(result['plan']['wall_s']) + 's',
                              'Condition': 'Bounded smoke; not a full-budget benchmark result'
                              if result['plan']['wall_s'] < result['plan']['official_wall_s'] else 'Native task budget'}
+        metrics = {'processScore': result['process_score'] * 100, 'reward': result['reward']}
+        if result.get('attainment') is not None:
+            value = result['attainment']
+            # Native active_filter reports a signed dB difference. The other four
+            # use uncapped ratios; a ratio of 1 reaches the instance reference.
+            if value['value'] is not None:
+                if type(value['value']) not in (int, float) or not math.isfinite(value['value']):
+                    raise ValueError('Invalid optimization attainment')
+                metric = {'ratio': 'attainmentRatio', 'dB': 'filterDeltaDb'}[value['unit']]
+                metrics[metric] = value['value']
+            review['details']['Attainment'] = f"{value['value']} {value['unit']} ({value['quantity']})"
         stop = {'wall_limit': 'Wall-clock budget exhausted', 'agent_stop': 'Agent command ended'}
         if result.get('close_reason') in stop:
             review['details']['Native stop reason'] = stop[result['close_reason']]
         return {'score': float(result['task_completed']), 'maxScore': 1, 'invalid': False, 'issues': [],
-                'metrics': {'processScore': result['process_score'] * 100, 'reward': result['reward']}, 'review': review}
+                'metrics': metrics, 'review': review}
     except (OSError, KeyError, ValueError, TypeError) as exc:
         return {'score': None, 'maxScore': 1, 'invalid': True, 'failure': 'scorer_error', 'issues': [str(exc)], 'review': review}
 

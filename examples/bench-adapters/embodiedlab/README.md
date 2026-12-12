@@ -1,8 +1,15 @@
 # EmbodiedLab: coding agents running laboratory experiments
 
-This adapter targets the model, its coding-agent harness and its experimental procedure. It does not evaluate a VLA or a pretrained robot policy. It preserves all 30 experiments from [HexaFuture/EmbodiedLab](https://github.com/HexaFuture/EmbodiedLab) at commit `5dd50ff33ec1211685f47ee38d9abf8db75656bf`.
+This adapter targets the model, its coding-agent harness and its experimental procedure. It does not evaluate a VLA or a pretrained robot policy. It preserves all 35 T0 experiments from [HexaFuture/EmbodiedLab](https://github.com/HexaFuture/EmbodiedLab) at commit `953201ade6f10f439b36daa269de2f82df085906`.
 
 The integrated interface is **T0**: three RGB camera views, calibrated robot state, joint/gripper commands, kinematics-only inverse kinematics, instruments and one submission. Agents implement their own perception, manipulation and measurement procedure. T1 additionally requires SAM3/cuRobo and is explicitly rejected by this adapter; the upstream release does not include T2.
+
+Version 0.2.1 includes 18 basic, 12 advanced and five optimization experiments. A separate
+unmodified checkout of the paper release at `5dd50ff33ec1211685f47ee38d9abf8db75656bf`
+selects the original 30 and the matching `5dd50ff` image tags. Keep these registrations
+and their saved evidence separate. For that release, substitute `5dd50ff` in each build tag
+below and add `--build-arg LAB_BASE=orbit-embodiedlab-native:5dd50ff` when building
+`Dockerfile.lab`. The verifier compares the signed revision with the checkout.
 
 ## Native behavior
 
@@ -15,17 +22,29 @@ The integrated interface is **T0**: three RGB camera views, calibrated robot sta
 
 The primary score is native binary success (`task_completed`). Native reward is also recorded; the six-level process score is displayed on a 0–100 scale. Experiment means receive equal weight. Missing submissions with intact native process records are valid failures; missing or altered evidence, simulator/GPU failures and scorer exceptions are invalid. There is no published reference oracle. `empty` is an explicit no-action control and requires a real simulator to generate its valid zero.
 
+Orbit reports success and process score by tier and tracks coverage against the selected
+release. The original evaluator determines all gates, including restoring the bench.
+For optimization it also records uncapped attainment from the original report when available.
+Four tasks return ratios. The active filter returns a signed difference in dB from the native
+search, so it has its own metric. A missing measurement has no attainment.
+
+Full budgets vary substantially. For example, `truss_bridge` allows 2,900 simulated seconds
+and 63.5 hours on the wall clock. Its CPU verification reserves 2 cores and 8 GB for up
+to 60 minutes. The `active_filter` reference search uses the native pinned arithmetic
+path on x86-64 with AVX2 and FMA. Its verification reserves 48 cores and 32 GB for up to
+120 minutes. Failure to compute the reference invalidates that verification.
+
 ## Build and register
 
 Build outside the source checkout. The upstream checkout and runtime assets must remain outside Git records.
 
 ```bash
 GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/HexaFuture/EmbodiedLab.git /path/to/EmbodiedLab
-git -C /path/to/EmbodiedLab checkout 5dd50ff33ec1211685f47ee38d9abf8db75656bf
+git -C /path/to/EmbodiedLab checkout 953201ade6f10f439b36daa269de2f82df085906
 # Verify there are no unresolved Git LFS pointer files before building.
-docker build --label orbit.task=embodied-harness-benchmarks -t orbit-embodiedlab-native:5dd50ff -f /path/to/EmbodiedLab/docker/lab/Dockerfile /path/to/EmbodiedLab
-docker build --label orbit.task=embodied-harness-benchmarks -t orbit-embodiedlab-lab:5dd50ff -f /path/to/adapter/Dockerfile.lab /path/to/adapter
-docker build --label orbit.task=embodied-harness-benchmarks -t orbit-embodiedlab-agent:5dd50ff -f /path/to/adapter/Dockerfile.agent /path/to/adapter
+docker build --label orbit.task=embodied-harness-benchmarks -t orbit-embodiedlab-native:953201a -f /path/to/EmbodiedLab/docker/lab/Dockerfile /path/to/EmbodiedLab
+docker build --label orbit.task=embodied-harness-benchmarks -t orbit-embodiedlab-lab:953201a -f /path/to/adapter/Dockerfile.lab /path/to/adapter
+docker build --label orbit.task=embodied-harness-benchmarks -t orbit-embodiedlab-agent:953201a -f /path/to/adapter/Dockerfile.agent /path/to/adapter
 orbit bench add embodiedlab /path/to/EmbodiedLab \
   --adapter /path/to/adapter/adapter.py --resources /path/to/adapter/resources.json
 orbit bench tasks embodiedlab

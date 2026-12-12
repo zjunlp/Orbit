@@ -449,7 +449,7 @@ const definitions: Record<string, RecipeDefinition> = {
     config: { image: "{image}" },
   },
   embodiedlab: {
-    ...direct("HexaFuture/EmbodiedLab", "5dd50ff33ec1211685f47ee38d9abf8db75656bf", "embodiedlab"),
+    ...direct("HexaFuture/EmbodiedLab", "953201ade6f10f439b36daa269de2f82df085906", "embodiedlab"),
     fields: [image],
     config: { image: "{image}" },
   },

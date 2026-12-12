@@ -25,11 +25,11 @@ export const embodiedlab: Omit<SupportedBenchmark, "registrationNames"> = {
     route(
       "Native experiment service adapter",
       adapter("embodiedlab"),
-      "30 native experiments through the T0 public robot API and private native grader; T1 services and unreleased T2 remain unsupported. Requires Isaac Sim 6.0.1.",
+      "T0 covers 35 experiments in v0.2.1 and 30 in the paper release. Private grading records native success, process scores and optimization attainment. T1 and T2 remain unsupported.",
     ),
   ],
   verification: checked(
-    "Images and native CPU dependencies were checked. Real startup detected an incompatible RTX runtime; experiment calibration requires a compatible environment.",
+    "All 35 v0.2.1 registry entries and dev instances were checked on CPU. Calibration requires Isaac Sim 6.0.1 with compatible RTX rendering.",
     "docs/tasks/20261110-embodied-harness-benchmarks.md",
   ),
   suites: ["Mechanics", "Circuits", "Optics", "Thermal physics", "Chemistry"],

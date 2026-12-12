@@ -33,7 +33,7 @@ class EmbodiedLabAdapterTests(unittest.TestCase):
         self.req = {'benchmark': {'path': str(self.root), 'config': {}},
                     'trial': {'task': 'pendulum_g', 'seed': 0, 'method': {'agent': 'claude-code'},
                               'staging': str(self.root / 'staging'), 'options': {}, 'hostNetwork': False}}
-        self.revision = patch.object(adapter, 'revision')
+        self.revision = patch.object(adapter, 'revision', return_value=adapter.COMMIT)
         self.revision.start()
 
     def tearDown(self):
@@ -42,11 +42,53 @@ class EmbodiedLabAdapterTests(unittest.TestCase):
 
     def test_all_native_tasks_and_explicit_unsupported_exposure(self):
         reply = adapter.tasks(self.req)
-        self.assertEqual(len(reply['tasks']), 30)
+        self.assertEqual(len(reply['tasks']), 35)
+        self.assertEqual(reply['official']['version'], '0.2.1')
+        self.assertEqual({t['id'] for t in reply['tasks'] if t['tags']['tier'] == 'exploration'},
+                         {'active_filter', 'vibration_absorber', 'fiber_coupling', 'reaction_yield', 'truss_bridge'})
         self.assertEqual(reply['official']['unit'], 'task')
         self.req['benchmark']['config']['exposure'] = 'T1'
         with self.assertRaisesRegex(ValueError, 'SAM3'):
             adapter.tasks(self.req)
+
+    def test_optimization_attainment_keeps_native_units_and_uncapped_values(self):
+        self.req['verify'] = {'output': str(self.root)}
+        for task, metric, unit, value in [('active_filter', 'filterDeltaDb', 'dB', -1.4),
+                                          ('reaction_yield', 'attainmentRatio', 'ratio', 1.1)]:
+            self.req['trial']['task'] = task
+            plan = {k: self.req['trial'][k] for k in ('task', 'seed', 'method')}
+            (self.root / 'result.json').write_text(json.dumps({
+                'valid': True, 'task_completed': False, 'reward': 0.4, 'process_score': 0.5,
+                'plan': dict(plan, wall_s=100, official_wall_s=100),
+                'attainment': {'value': value, 'unit': unit, 'quantity': task}}))
+            reply = adapter.score(self.req)
+            self.assertEqual(reply['score'], 0)
+            self.assertEqual(reply['metrics'][metric], value)
+
+    def test_paper_checkout_preserves_original_catalog_and_images(self):
+        with patch.object(adapter, 'revision', return_value=adapter.PAPER_COMMIT):
+            reply = adapter.tasks(self.req)
+            self.assertEqual(len(reply['tasks']), 30)
+            self.assertEqual(reply['official']['version'], '0.1.0')
+            self.assertTrue(adapter.solve(self.req)['spec']['image'].endswith(':5dd50ff'))
+            self.req['trial']['task'] = 'reaction_yield'
+            with self.assertRaisesRegex(ValueError, 'Unknown native experiment'):
+                adapter.solve(self.req)
+
+    def test_optimization_budgets_and_offline_references(self):
+        for task, sim, wall, cpus, timeout in (('truss_bridge', 2900, 228600, 2, 60),
+                                               ('active_filter', 1900, 45000, 48, 120)):
+            self.req['trial']['task'] = task
+            spec = adapter.solve(self.req)['spec']
+            plan = json.loads((self.root / 'staging/plan.json').read_text())
+            self.assertEqual((plan['sim_s'], plan['wall_s']), (sim, wall))
+            self.assertTrue(spec['services'][0]['image'].endswith(':953201a'))
+            self.req['solve'] = {'run': {'spec': spec}, 'output': str(self.root)}
+            verifier = adapter.verify(self.req)['spec']
+            self.assertEqual(verifier['env']['ORBIT_EMBODIEDLAB_SOURCE'], plan['commit'])
+            self.assertEqual(verifier['resources']['cpus'], cpus)
+            self.assertEqual(verifier['timeoutMin'], timeout)
+            self.assertFalse(verifier['network'])
 
     def test_service_only_holds_source_truth_and_signing_key(self):
         spec = adapter.solve(self.req)['spec']
@@ -140,7 +182,7 @@ class EmbodiedLabAdapterTests(unittest.TestCase):
         sealed = process.parent / 'sealed'
         process.mkdir(parents=True)
         sealed.mkdir()
-        plan = {'task': 'pendulum_g', 'seed': 0}
+        plan = {'task': 'pendulum_g', 'seed': 0, 'commit': adapter.COMMIT}
         instance = {'exp_id': plan['task'], 'index': plan['seed'], 'instance_id': 'fixture'}
         (evidence / 'plan.json').write_text(json.dumps(plan))
         (process / 'episode.json').write_text(json.dumps({**instance, 'submitted': True}))
@@ -172,7 +214,10 @@ class EmbodiedLabAdapterTests(unittest.TestCase):
         }
         output = self.root / 'verify'
         output.mkdir()
-        with patch.dict(sys.modules, upstream), patch.dict(os.environ, {adapter.PUBLIC_KEY: public}):
+        with patch.dict(sys.modules, upstream), patch.dict(os.environ, {adapter.PUBLIC_KEY: public, 'ORBIT_EMBODIEDLAB_SOURCE': adapter.COMMIT}):
+            with patch.dict(os.environ, {'ORBIT_EMBODIEDLAB_SOURCE': 'wrong'}):
+                with self.assertRaisesRegex(ValueError, 'revision'):
+                    verify.verify(evidence, output)
             result = verify.verify(evidence, output)
             self.assertTrue(result['task_completed'])
             self.assertEqual(result['process_score'], 0.8)

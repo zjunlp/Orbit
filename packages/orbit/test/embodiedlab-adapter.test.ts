@@ -41,7 +41,7 @@ finally:
   const tasks = AdapterTasksResponse.parse(result.tasks);
   const solve = AdapterSpecResponse.parse(result.solve);
   const spec = RunSpec.parse({ ...solve.spec, command: ["true"] });
-  expect(tasks.tasks).toHaveLength(30);
+  expect(tasks.tasks).toHaveLength(35);
   expect(tasks.capabilities?.taxonomy?.domains).toEqual(["science", "robotics"]);
   expect(spec.services[0]?.role).toBe("sim");
   expect(spec.services[0]?.gpus).toBe(1);
