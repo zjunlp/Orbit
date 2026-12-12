@@ -31,7 +31,8 @@ const pythonAdapters = readdirSync(adapterDirsRoot, { withFileTypes: true })
   })
   .sort();
 
-const adapterTimeoutMs = 10_000;
+// Native planner tests launch Python subprocesses for multiple benchmark protocols.
+const adapterTimeoutMs = 30_000;
 it.each(pythonAdapters)(
   "checks the %s Python adapter",
   (name) => {
@@ -40,7 +41,7 @@ it.each(pythonAdapters)(
     );
     execFileSync("python3", ["-B", "-m", "unittest", "discover", "-s", dir], {
       encoding: "utf8",
-      timeout: adapterTimeoutMs,
+      timeout: name === "embodied" ? adapterTimeoutMs : 10_000,
       stdio: "pipe",
     });
   },

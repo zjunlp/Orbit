@@ -107,6 +107,11 @@ class AdapterPlanningTests(unittest.TestCase):
             for args, seed in ((command, 1111111), ([*command, "--environment-seed", "9"], 9)):
                 planned = json.loads(subprocess.check_output(args, text=True))
                 self.assertEqual(planned["items"][0]["environmentSeed"], seed)
+            standard = json.loads(subprocess.check_output([*command[:-2], "--standard"], text=True))["items"]
+            self.assertEqual([int(row["initialStateId"]) for row in standard], list(range(50)))
+            self.assertEqual({row["environmentSeed"] for row in standard}, {1111111})
+            short = json.loads(subprocess.check_output([*command[:-2], "--episodes-per-task", "2"], text=True))
+            self.assertEqual(short["items"], standard[:2])
 
     def test_libero_planner_expands_the_count_in_each_initial_state_asset(self):
         import pickle

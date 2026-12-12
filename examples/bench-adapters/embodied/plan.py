@@ -10,9 +10,29 @@ sys.path.insert(0, str(HERE.parents[1] / "sdk"))
 from orbit_embodied import digest
 from orbit_embodied.binding import GENERATED_ENVIRONMENTS, check_plan_resets, fast_wam_seed, seed_asset
 from orbit_embodied.libero_plus import catalog as libero_plus_catalog
+from orbit_embodied.libero_suites import lifelong_conditions
 from orbit_embodied.simpler import initial_state_count
 from orbit_embodied.vlabench import initial_state_count as vlabench_state_count
 from adapter import catalog
+
+
+def validate_manipulation_selection(reference, selected, all_tasks):
+    environment = reference.get("environment", {})
+    kind = environment.get("kind")
+    if kind == "colosseum-v2" and all_tasks:
+        unsupported = environment.get("unsupported", {})
+        applicable = reference.get("scoreCoverage", {}).get("tasks")
+        if applicable is None:
+            # Older registrations only distinguished disabled perturbations in the reason.
+            applicable = [task for task, reason in unsupported.items() if reason.startswith("Missing native assets:")]
+        missing = [f"{task}: {unsupported[task]}" for task in applicable if task in unsupported]
+        if missing:
+            raise ValueError("incomplete Colosseum V2 asset set for --standard: " + ", ".join(missing))
+    if kind == "cliport" and any(environment["initialStateCounts"].get(task) != 100 for task in selected):
+        raise ValueError("CLIPort --standard requires 100 test episodes per task. "
+                         "Use --all-initial-states for a short catalog.")
+    if kind == "cliport" and "testEpisodes" in environment and "seedSource" not in environment:
+        raise ValueError("regenerate the CLIPort registration with the v3 reset catalogue for --standard")
 
 
 def main():
@@ -20,8 +40,8 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--reference-source", type=Path)
     source.add_argument("--libero-source", type=Path, help="Standalone official LIBERO checkout")
-    parser.add_argument("--reference-file", type=Path, default=HERE / "reference.json")
-    parser.add_argument("--suite", default="libero_spatial")
+    parser.add_argument("--reference-file", type=Path)
+    parser.add_argument("--suite")
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--task", action="append")
     selection.add_argument("--all-tasks", action="store_true",
@@ -29,15 +49,44 @@ def main():
     states = parser.add_mutually_exclusive_group(required=True)
     states.add_argument("--initial-state", action="append", type=int)
     states.add_argument("--all-initial-states", action="store_true",
-                        help="Expand the fixed native catalog or RoboCasa365 trials 0–49 per task")
+                        help="Expand the available initial states or the default budget of generated episodes")
+    states.add_argument("--episodes-per-task", type=int, help="Use the first N initial states for each task")
+    states.add_argument("--standard", action="store_true",
+                        help="Use the benchmark's evaluation budget for the selected tasks and recipe")
     parser.add_argument("--environment-seed", type=int)
     parser.add_argument("--repetitions", type=int, default=1)
     args = parser.parse_args()
     if args.repetitions < 1:
         parser.error("--repetitions must be positive")
-    reference = json.loads(args.reference_file.read_text())
+    if args.standard and args.libero_source and args.reference_file is None:
+        reference = lifelong_conditions(args.suite or "libero_spatial")
+    else:
+        reference = json.loads((args.reference_file or HERE / "reference.json").read_text())
     environment = reference.get("environment", {})
     kind = environment.get("kind")
+    if args.suite is None:
+        args.suite = environment.get("suite", "libero_spatial") if kind in ("libero", "libero-plus") else "libero_spatial"
+    if kind == "libero" and environment.get("protocol") == "lifelong" and args.suite not in reference["horizons"]:
+        parser.error("--suite must match the registered lifelong LIBERO suite")
+    if args.episodes_per_task is not None and args.episodes_per_task <= 0:
+        parser.error("--episodes-per-task must be positive")
+    if args.standard:
+        if kind == "robotwin":
+            parser.error("use benchmarks/robotwin/plan_robotwin.py for expert-accepted scenes")
+        if args.repetitions != 1:
+            parser.error("--standard selects its own number of repetitions")
+        if kind == "libero" and environment.get("protocol") == "lifelong":
+            args.episodes_per_task = 20
+        elif kind == "vla-arena" and environment.get("protocol") != "dm05":
+            args.initial_state, args.repetitions = [0], 10
+        elif kind == "vlabench":
+            args.initial_state = [0]
+        elif kind == "behavior1k":
+            args.initial_state = range(10)
+        else:
+            args.all_initial_states = True
+            if kind == "rlbench" and environment.get("protocol") == "rvt-test":
+                args.repetitions = 5
     if kind == "robocasa365":
         if args.all_initial_states and args.repetitions != 1:
             parser.error("RoboCasa365 --all-initial-states requires --repetitions 1. "
@@ -81,6 +130,8 @@ def main():
     items = []
     unsupported = environment.get("unsupported", {})
     selected_tasks = [task for task in tasks if task not in unsupported] if args.all_tasks else args.task
+    if args.standard:
+        validate_manipulation_selection(reference, selected_tasks, args.all_tasks)
     if not selected_tasks:
         parser.error("no available tasks in the selected benchmark")
     for task_id in selected_tasks:
@@ -105,15 +156,23 @@ def main():
             count = len(environment.get("layouts", {}).get(task_id, {}).get(str(environment_seed), []))
             if not count:
                 raise ValueError("no frozen RoboDojo layouts for the selected task and evaluation seed")
-        # Generated RoboCasa365 resets have a standard trial budget, but no fixed catalog limit.
-        plan_count = 50 if kind == "robocasa365" and count is None else count
+        # A generated trial budget must not change the mapping from trial index to scene seed.
+        budgets = {"robocasa365": 50, "robolab": 1, "robomimic": 50, "colosseum-v2": 200}
+        plan_count = budgets.get(kind) if count is None else count
         if args.all_initial_states and plan_count is None:
-            parser.error("--all-initial-states requires a fixed native catalog")
-        selected = range(plan_count) if args.all_initial_states else args.initial_state
+            parser.error("--all-initial-states requires a fixed native catalog or benchmark budget; "
+                         "specify --episodes-per-task N")
+        if args.episodes_per_task is not None:
+            selected = range(args.episodes_per_task)
+        else:
+            selected = range(plan_count) if args.all_initial_states else args.initial_state
         limit = count if count is not None else 2 ** 31
+        if len(items) + len(selected) * args.repetitions > 100000:
+            parser.error("plan exceeds 100,000 samples; split the task selection across jobs")
         for initial_state in selected:
             if not 0 <= initial_state < limit:
-                raise ValueError("initial-state index exceeds the selected reset recipe")
+                parser.error(f"{task_id}: initial-state index exceeds the selected reset recipe "
+                             f"({limit} states available, requested index {initial_state})")
             scene_seed = environment_seed if count is not None else environment_seed + initial_state
             if uint32_seed and scene_seed >= 2 ** 32:
                 raise ValueError("scene seed must fit in an unsigned 32-bit integer")
