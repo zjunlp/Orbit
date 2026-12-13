@@ -1,10 +1,21 @@
 // The `docker` seen by process runs (native benchmark runners). It labels the containers they start
 // so Orbit can stop and remove them, maps `--gpus` to the run's lease, injects the Agent CLI and its
-// credentials, and otherwise passes everything to the real docker unchanged.
+// credentials, adds Orbit's override to compose projects (shim-compose.ts) and otherwise passes
+// everything to the real docker unchanged.
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { LABEL_HOME, LABEL_PARENT } from "../executor/docker.ts";
 import { AGENT_HOME, containerPath } from "../harness/index.ts";
+import {
+  type ComposeCall,
+  composeCall,
+  composeOverride,
+  createsResources,
+  implicitFiles,
+  type ServiceUse,
+  withFiles,
+} from "./shim-compose.ts";
 
 export interface ShimConfig {
   realDocker: string;
@@ -24,6 +35,15 @@ export interface ShimConfig {
     envFile: string | null;
     pathDirs: string[];
   } | null;
+  /** Compose projects of the run; absent in configs written before compose support. */
+  compose?: {
+    /** Run-owned directory for override files and the declared use of each project. */
+    dir: string;
+    cpus: number;
+    memGB: number;
+    /** A project may start only after every earlier project's resources are gone. */
+    sequential: boolean;
+  };
 }
 
 /** Global docker options that take a value. */
@@ -184,21 +204,102 @@ export function rewriteDockerArgs(
   return [...head, ...inject, ...out, ...agentHome, ...rest.slice(i)];
 }
 
+/** Compose projects of this run that still have containers, from Docker's own labels. */
+function liveProjects(cfg: ShimConfig): Set<string> {
+  const r = spawnSync(
+    cfg.realDocker,
+    [
+      "ps",
+      "-a",
+      "--filter",
+      `label=${LABEL_PARENT}=${cfg.runId}`,
+      "--format",
+      '{{.Label "com.docker.compose.project"}}',
+    ],
+    { encoding: "utf8" },
+  );
+  if (r.status !== 0) throw new ShimError("orbit: cannot list this run's containers");
+  return new Set(r.stdout.split("\n").filter(Boolean));
+}
+
+/**
+ * A compose call that creates resources, with Orbit's override added. Refuses calls Orbit could not
+ * track, GPU requests outside the lease and projects whose declared limits exceed the lease (with
+ * those of projects still holding containers).
+ */
+function rewriteCompose(args: string[], call: ComposeCall, cfg: ShimConfig): string[] {
+  const compose = cfg.compose;
+  if (!compose)
+    throw new ShimError("orbit: docker compose needs a run started with compose support");
+  let argv = args;
+  let c = call;
+  if (c.files.length === 0) {
+    const files = implicitFiles(c, process.env, process.cwd());
+    if (!files)
+      throw new ShimError(
+        "orbit: docker compose needs -f, COMPOSE_FILE or a compose file in its directory",
+      );
+    argv = withFiles(args, c, files);
+    c = composeCall(argv, c.at) as ComposeCall;
+  }
+  const env = { ...process.env, DOCKER_CONFIG: process.env.DOCKER_CONFIG || cfg.dockerConfig };
+  const config = spawnSync(
+    cfg.realDocker,
+    [...argv.slice(0, c.sub), "config", "--format", "json"],
+    { encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (config.status !== 0)
+    throw new ShimError(`orbit: docker compose config failed: ${config.stderr.trim().slice(-500)}`);
+  const model = JSON.parse(config.stdout) as { name?: string };
+  const project = c.project ?? model.name ?? "default";
+  const planFile = join(compose.dir, "projects.json");
+  const plans: Record<string, ServiceUse[]> = existsSync(planFile)
+    ? JSON.parse(readFileSync(planFile, "utf8"))
+    : {};
+  const live = liveProjects(cfg);
+  live.delete(project);
+  if (compose.sequential && live.size)
+    throw new ShimError(
+      `orbit: compose project ${project} cannot start before the run's earlier environment (${[...live].join(", ")}) is removed`,
+    );
+  const held = [...live].flatMap((p) => plans[p] ?? []);
+  const sum = (k: "cpus" | "memGB") => held.reduce((n, s) => n + (s[k] ?? 1), 0);
+  const override = composeOverride(model, {
+    runId: cfg.runId,
+    homeLabel: cfg.homeLabel,
+    gpuIds: cfg.gpuIds,
+    gpuMode: cfg.gpuMode,
+    cpus: compose.cpus - sum("cpus"),
+    memGB: compose.memGB - sum("memGB"),
+  });
+  mkdirSync(compose.dir, { recursive: true, mode: 0o700 });
+  plans[project] = override.services;
+  writeFileSync(planFile, `${JSON.stringify(plans, null, 2)}\n`);
+  const file = join(compose.dir, `${project.replace(/[^A-Za-z0-9_.-]/g, "_")}.override.yaml`);
+  writeFileSync(file, override.text);
+  return withFiles(argv, c, [file]);
+}
+
 /** Entry point: `orbit __docker-shim <config.json> <docker args...>`. */
 export function shimMain(configFile: string, args: string[]): void {
   const cfg = JSON.parse(readFileSync(configFile, "utf8")) as ShimConfig;
   let argv: string[];
   try {
-    argv = rewriteDockerArgs(args, cfg, (image) => {
-      const r = spawnSync(
-        cfg.realDocker,
-        ["image", "inspect", "--format", "{{json .Config.Env}}", image],
-        { encoding: "utf8" },
-      );
-      if (r.status !== 0) return null;
-      const env = (JSON.parse(r.stdout || "null") as string[] | null) ?? [];
-      return env.find((e) => e.startsWith("PATH="))?.slice(5) ?? null;
-    });
+    const call = composeCall(args, commandIndex(args));
+    if (call && createsResources(call)) argv = rewriteCompose(args, call, cfg);
+    else
+      argv = call
+        ? args
+        : rewriteDockerArgs(args, cfg, (image) => {
+            const r = spawnSync(
+              cfg.realDocker,
+              ["image", "inspect", "--format", "{{json .Config.Env}}", image],
+              { encoding: "utf8" },
+            );
+            if (r.status !== 0) return null;
+            const env = (JSON.parse(r.stdout || "null") as string[] | null) ?? [];
+            return env.find((e) => e.startsWith("PATH="))?.slice(5) ?? null;
+          });
   } catch (e) {
     process.stderr.write(`${(e as Error).message}\n`);
     process.exit(125);

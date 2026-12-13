@@ -340,6 +340,12 @@ export const RunSpec = z
      * labels, cleans up and injects auth into the containers it starts.
      */
     backend: z.enum(["docker", "process"]).default("docker"),
+    /**
+     * Compose projects a process run starts: `concurrent` (default) fits all live projects in the
+     * lease together; `sequential` sizes the lease for the largest one and refuses to start a
+     * project while an earlier one still has resources.
+     */
+    composeProjects: z.enum(["concurrent", "sequential"]).optional(),
     /** Working directory of a process run (default: the code snapshot, else the project, else the run directory). */
     cwd: z.string().optional(),
     /** Container working directory: an absolute path, or `image` for the image's WORKDIR. */
@@ -481,6 +487,8 @@ export const RunSpec = z
       ctx.addIssue({ code: "custom", message: "use devices or resources.devices, not both" });
     if (s.backend !== "docker" && (s.devices.length || s.resources.devices.length))
       ctx.addIssue({ code: "custom", message: "devices need the docker backend" });
+    if (s.composeProjects && s.backend !== "process")
+      ctx.addIssue({ code: "custom", message: "composeProjects needs the process backend" });
     const problem = servicesProblem(s);
     if (problem) ctx.addIssue({ code: "custom", message: problem });
     if ((s.after || s.hooks.length) && s.backend !== "docker")

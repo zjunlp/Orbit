@@ -1,0 +1,142 @@
+import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
+import {
+  type ComposeCall,
+  type ComposeLease,
+  ComposeRefusal,
+  composeCall,
+  composeOverride,
+  createsResources,
+  implicitFiles,
+  withFiles,
+} from "../src/runs/shim-compose.ts";
+
+// Shape of `docker compose config --format json` (Compose v5) for a GPU main, a memory-limited
+// sidecar and a `gpus: all` service.
+const model = {
+  name: "probe",
+  networks: { default: { name: "probe_default", ipam: {} }, outside: { external: true } },
+  volumes: { data: { name: "probe_data" } },
+  services: {
+    db: { image: "redis", mem_limit: "1073741824", networks: { default: null } },
+    main: {
+      image: "alpine",
+      deploy: {
+        resources: {
+          limits: { cpus: 2, memory: "4294967296" },
+          reservations: { devices: [{ capabilities: ["gpu"], driver: "nvidia", count: 1 }] },
+        },
+      },
+    },
+  },
+};
+
+const lease: ComposeLease = {
+  runId: "r1",
+  homeLabel: "h",
+  gpuIds: ["GPU-a", "GPU-b"],
+  gpuMode: "gpus",
+  cpus: 4,
+  memGB: 6,
+};
+
+const parsed = (text: string) => parseYaml(text, { customTags: [override, reset] });
+// Compose's merge tags; YAML here only needs to read them back.
+const override = { tag: "!override", collection: "seq" as const, resolve: (v: unknown) => v };
+const reset = { tag: "!reset", collection: "seq" as const, resolve: (v: unknown) => v };
+
+describe("compose calls in process runs", () => {
+  it("finds files, project and subcommand after compose options", () => {
+    const args = [
+      "--context",
+      "x",
+      "compose",
+      "-p",
+      "t1",
+      "-f",
+      "a.yaml",
+      "--file=b.yaml",
+      "up",
+      "-d",
+    ];
+    const c = composeCall(args, 2);
+    expect(c).toMatchObject({
+      files: ["a.yaml", "b.yaml"],
+      project: "t1",
+      subcommand: "up",
+      sub: 8,
+    });
+    expect(c && createsResources(c)).toBe(true);
+    expect(withFiles(args, c as ComposeCall, ["o.yaml"]).slice(7, 11)).toEqual([
+      "--file=b.yaml",
+      "-f",
+      "o.yaml",
+      "up",
+    ]);
+    for (const sub of ["exec", "down", "cp", "ps", "build"]) {
+      const other = composeCall(["compose", "-p", "t1", sub], 0);
+      expect(other && createsResources(other)).toBe(false);
+    }
+    expect(composeCall(["run", "img"], 0)).toBeNull();
+  });
+
+  it("names the files compose would pick when the call names none", () => {
+    const c = composeCall(["compose", "up"], 0) as ComposeCall;
+    const have =
+      (...names: string[]) =>
+      (p: string) =>
+        names.some((n) => p.endsWith(`/${n}`));
+    expect(
+      implicitFiles(c, {}, "/w", have("docker-compose.yml", "docker-compose.override.yml")),
+    ).toEqual(["/w/docker-compose.yml", "/w/docker-compose.override.yml"]);
+    expect(implicitFiles(c, { COMPOSE_FILE: "a.yaml:/b.yaml" }, "/w", () => false)).toEqual([
+      "/w/a.yaml",
+      "/b.yaml",
+    ]);
+    expect(implicitFiles(c, {}, "/w", () => false)).toBeNull();
+  });
+});
+
+describe("compose override", () => {
+  it("labels every service, owned network and volume and binds GPUs to the lease", () => {
+    const o = composeOverride(model, lease);
+    const y = parsed(o.text);
+    for (const svc of ["db", "main"])
+      expect(y.services[svc].labels).toEqual({ "orbit.parent": "r1", "orbit.home": "h" });
+    expect(y.networks).toEqual({
+      default: { labels: { "orbit.parent": "r1", "orbit.home": "h" } },
+    });
+    expect(y.volumes.data.labels["orbit.parent"]).toBe("r1");
+    expect(y.services.main.deploy.resources.reservations.devices).toEqual([
+      { driver: "nvidia", device_ids: ["GPU-a"], capabilities: ["gpu"] },
+    ]);
+    expect(y.services.db.environment).toEqual({ NVIDIA_VISIBLE_DEVICES: "void" });
+    expect(o.services).toEqual([
+      { name: "db", cpus: null, memGB: 1, gpus: 0 },
+      { name: "main", cpus: 2, memGB: 4, gpus: 1 },
+    ]);
+  });
+
+  it("uses CDI device names and expands `gpus: all` to the whole lease", () => {
+    const all = {
+      services: {
+        main: { image: "alpine", gpus: [{ count: -1 }], mem_limit: "1073741824", cpus: 1 },
+      },
+    };
+    const y = parsed(composeOverride(all, { ...lease, gpuMode: "cdi" }).text);
+    expect(y.services.main.devices).toEqual(["nvidia.com/gpu=GPU-a", "nvidia.com/gpu=GPU-b"]);
+    expect(y.services.main.gpus).toEqual([]);
+  });
+
+  it("refuses GPUs outside the lease and limits that do not fit", () => {
+    expect(() => composeOverride(model, { ...lease, gpuIds: [] })).toThrow(ComposeRefusal);
+    const many = structuredClone(model);
+    const [gpu] = many.services.main.deploy.resources.reservations.devices;
+    if (gpu) gpu.count = 3;
+    expect(() => composeOverride(many, lease)).toThrow(/requests 3 GPU/);
+    // main 2 CPUs + db unlimited (1) = 3 CPUs; 4 GB + 1 GB = 5 GB.
+    expect(() => composeOverride(model, { ...lease, cpus: 2.5 })).toThrow(/declares 3 CPUs/);
+    expect(() => composeOverride(model, { ...lease, memGB: 4.5 })).toThrow(/5 GB/);
+    expect(() => composeOverride(model, { ...lease, cpus: 3, memGB: 5 })).not.toThrow();
+  });
+});

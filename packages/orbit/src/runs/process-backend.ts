@@ -78,6 +78,12 @@ export async function launchProcess(
       gpuMode: ctx.gpuMode,
       hostNetwork: run.spec.hostNetwork,
       auth: null,
+      compose: {
+        dir: join(dirs.root, "compose"),
+        cpus: run.spec.resources.cpus,
+        memGB: run.spec.resources.memGB,
+        sequential: run.spec.composeProjects === "sequential",
+      },
     };
     if (run.spec.auth) {
       const h = await ctx.prepareAuth(run, dirs);
