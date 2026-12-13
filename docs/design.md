@@ -40,6 +40,9 @@ benchmark setup、verifier 或 grade。Orbit 保留配置来源与血缘，可�
 
 ## 2. 总体结构
 
+两条主线的[目标架构与迁移计划](architecture.md)按服务接口、评测、运行控制、基础设施四层讨论职责，证据贯穿各层。
+其中尚未通过验收的运行时和接口增量属于提案，当前边界和依赖仍以本文为准。
+
 ```
 Agent (Codex / Claude Code, on host)
   │  plugin: skills            CLI: orbit ... --json      HTTP API

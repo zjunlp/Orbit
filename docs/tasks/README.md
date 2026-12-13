@@ -8,6 +8,8 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261213](20261213-orbit-architecture.md) Define the target architecture, module interfaces and migration checks for both mainlines
+
 - [20261211](20261211-slim-design.md) Slim design.md to boundaries, contracts and decisions; move the taxonomy vocabulary to a guide
 
 - [20261209](20261209-bench-cleanup-recovery.md) Reconcile recovered cleanup failures without changing benchmark scores
