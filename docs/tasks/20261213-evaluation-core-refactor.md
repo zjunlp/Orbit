@@ -50,7 +50,10 @@ Real checks ran on prompt (Docker 29.8.0, Compose v5.5.1, CDI, 4× RTX 3090) wit
 | Codex (real model) on official runtime | — | not_run | Needs the user's credentials and model calls; containers here have no internet. Requires authorization and a network route |
 | Compose sidecar task with build-time apt | — | not_run | Builds have no internet in containers here |
 | Timing, trivial separate-verifier task | a9ca993e | measured | Official: 110 s (delete=True) → 84 s (keep images) → 62 s (light shim). TS runtime: about 6 s solve + 4 s verify |
-| `pnpm verify` on branch head | — | not_run yet | Run before handoff |
+| `pnpm check` on branch head | 1027fe46 | passed | Format, lint, types (orbit, web, examples), boundaries, Python syntax |
+| `pnpm test` on branch head | ad6badf4 | failed (pre-existing environment) | scripts 7/7 passed. orbit: 1463 passed; the only failure is the embodied adapter's Python tests, which need `websockets`/`numpy` in the host `python3` (same failure at 3905c4ff). Web (run separately, because `pnpm -r` stops at the first failing package): 283/283 passed. 9174052c had broken `scripts/evaluation-sdk.test.ts` (report fixtures without entries); fixed in ad6badf4 |
+| `pnpm build` on branch head | 1027fe46 | passed | Runner script packaged in `dist/assets/python` |
+| No leftover pilot resources | 1027fe46 | passed | No containers, networks or volumes with the pilot home label |
 
 ## Next / open issues
 
