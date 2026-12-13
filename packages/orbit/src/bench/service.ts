@@ -19,7 +19,6 @@ import type { AuthEntry, AuthStore } from "../auth/index.ts";
 import type { OrbitPaths } from "../config/paths.ts";
 import {
   type AdapterTasksResponse,
-  type AgentCapabilities,
   type AgentCatalog,
   type AgentDefinition,
   type BenchCatalog,
@@ -31,7 +30,6 @@ import {
   type BenchJobDetail,
   type BenchJobFilter,
   type BenchJobList,
-  type BenchJobSpec,
   BenchJobSubmission,
   type BenchJobSubmissionInput,
   BenchLabels,
@@ -55,17 +53,12 @@ import {
   CalibrationRequest,
   type CalibrationRequestInput,
   calibrationMethods,
-  capabilityAllows,
   Folder,
   type FolderExportResult,
   type FolderMoveResult,
-  isAgentMethod,
-  isCliMethod,
   type Method,
   type MethodList,
-  type MethodRevision,
   type Outcome,
-  type ResolvedBinding,
   type Run,
   type RunDeletion,
   sampleTasks,
@@ -74,9 +67,7 @@ import {
   trialRunIds,
 } from "../contracts/index.ts";
 import { resolveMetrics } from "../contracts/metrics.ts";
-import { methodIdentity } from "../harness/identity.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
-import { inspectCandidate } from "../lib/candidate.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { dirBytes } from "../records/index.ts";
 import { AUTH_TEST_GROUP, NotFoundError, type RunService, UserError } from "../runs/service.ts";
@@ -88,23 +79,18 @@ import { supportedBenchmarks } from "./benchmarks/index.ts";
 import { catalogEntry, type Listing } from "./catalog.ts";
 import { solveVerdict } from "./classify.ts";
 import { consolidateOptions, planConsolidation, sameMethodSetup } from "./consolidate.ts";
+import { agentCatalog, agentCompatibility, authTests, compatibility, methodLines } from "./hub.ts";
 import {
-  agentBlocker,
-  agentCatalog,
-  agentCompatibility,
-  authTests,
-  compatibility,
-  jobRevision,
-  methodLines,
-} from "./hub.ts";
+  checkBundleExpectations,
+  checkConfigurations,
+  type PlanningDeps,
+  resolveRevisions,
+} from "./planning.ts";
 import { BenchmarkPreparation } from "./preparation.ts";
 import {
   benchmarkExecutionDigest,
   benchmarkReviewDigest,
-  bundleDigest,
   jobMatchesRegistration,
-  methodBasis,
-  revisionOf,
 } from "./revision.ts";
 import { compareJobs, summarize } from "./summary.ts";
 
@@ -113,11 +99,11 @@ export { compareJobs, summarize } from "./summary.ts";
 
 import { assignSolveBatches } from "./batches.ts";
 import { CalibrationLifecycle } from "./calibration.ts";
-import { connectorIssues, executionPolicySnapshot, PolicyRegistry } from "./policies.ts";
+import { PolicyRegistry } from "./policies.ts";
 import { AdapterClient } from "./protocol.ts";
 import type { BenchmarkRegistry } from "./registry.ts";
 import { loadResources, resolveResources, usageRows } from "./resources.ts";
-import { contentDigest, resolveBinding } from "./samples.ts";
+import { contentDigest } from "./samples.ts";
 import {
   checkPlanAgainstBenchmark,
   checkTasksExist,
@@ -166,6 +152,7 @@ export class BenchService {
   private readonly deps: BenchServiceDeps;
   /** Agent definitions; built-ins when the caller (tests, embedders) did not supply a registry. */
   private readonly agents: AgentRegistry;
+  private readonly planning: PlanningDeps;
   private readonly calibrations: CalibrationLifecycle;
   private readonly trials: TrialMachine;
   private stopped = false;
@@ -189,6 +176,12 @@ export class BenchService {
       registrations: () => deps.registry.list(),
     });
     this.agents = deps.agents ?? builtinRegistry();
+    this.planning = {
+      store: deps.store,
+      agents: this.agents,
+      auth: deps.auth,
+      policies: this.policies,
+    };
     this.calibrations = new CalibrationLifecycle({
       store: deps.store,
       runs: deps.runs,
@@ -463,14 +456,7 @@ export class BenchService {
       expectedBenchmarkDigest,
       ...spec
     } = parsed.data;
-    for (const name of Object.keys(expectedBundleDigests ?? {})) {
-      const method = spec.methods.find((item) => item.name === name);
-      if (!method) throw new UserError(`${name}: expected bundle digest has no matching method`);
-      if (!isCliMethod(method))
-        throw new UserError(`${name}: expected bundle digest requires a CLI Agent method`);
-      if (!method.bundle)
-        throw new UserError(`${name}: expected bundle digest requires a method bundle`);
-    }
+    checkBundleExpectations(spec, { expectedBundleDigests });
     const b = this.benchmark(spec.benchmark);
     const info = await this.infoOf(b);
     const all = info.tasks;
@@ -499,90 +485,13 @@ export class BenchService {
       ? resolveTaskFile(tasksFile, spec.tasks, all, taskBenchmark(b, info, source, resourceFile))
       : undefined;
     if (file) spec.tasks = file.tasks;
-    const names = new Set<string>();
-    const policyDigests = new Map(Object.entries(expectedPolicyDigests ?? {}));
-    const resolvedBindings: Record<string, ResolvedBinding> = {};
-    const policyWarnings: string[] = [];
-    const plannedTasks = new Set(spec.samplePlan?.items.map((sample) => sample.taskId));
-    for (const m of spec.methods) {
-      if (names.has(m.name)) throw new UserError(`duplicate method name: ${m.name}`);
-      names.add(m.name);
-      if (info.capabilities && !capabilityAllows(info.capabilities.methods, m.agent))
-        throw new UserError(`${b.name} does not support ${m.agent} methods`);
-      if (m.candidate) {
-        if (info.capabilities?.candidateProtocol !== "orbit.candidate/1")
-          throw new UserError(`${b.name} does not support the orbit.candidate/1 protocol`);
-        try {
-          inspectCandidate(m.candidate.source, undefined, m.candidate.digest);
-        } catch (error) {
-          throw new UserError(`${m.name}: ${(error as Error).message}`);
-        }
-      }
-      this.checkMethod(m, info.capabilities?.requires ?? []);
-      if (m.agent === "policy") {
-        if (m.effort) throw new UserError(`${m.name}: effort is a CLI Agent option`);
-        const policy = this.policies.get(m.policyRef ?? "");
-        const expectedDigest = policyDigests.get(m.name);
-        if (!policy)
-          throw new UserError(
-            `${m.name}: unknown policy ${m.policyRef}${expectedDigest ? ". Refresh policies and review again." : ""}`,
-          );
-        const snapshot = structuredClone(executionPolicySnapshot(policy));
-        if (expectedDigest && contentDigest(snapshot) !== expectedDigest)
-          throw new UserError(
-            `${m.name}: registered policy ${policy.name} changed since review. Refresh policies and review again.`,
-          );
-        policyDigests.delete(m.name);
-        const issues = connectorIssues(policy);
-        if (issues.length) throw new UserError(`${m.name}: ${issues.join("; ")}`);
-        if (spec.calibration?.mode === "policy" && policy.kind !== "model")
-          throw new UserError(
-            "policy integration checks require a real model registration, not a calibration fixture",
-          );
-        m.policySnapshot = snapshot;
-        const endpoint = info.capabilities?.embodied;
-        if (!endpoint) throw new UserError("the benchmark has no independent policy contract");
-        // Legacy OpenPI registrations use the native runner's five-step default.
-        const policyReplanSteps = policy.replanSteps ?? 5;
-        if (endpoint.replanSteps !== undefined && endpoint.replanSteps !== policyReplanSteps)
-          throw new UserError(
-            `${m.name}: policy replanSteps ${policyReplanSteps} differs from benchmark replanSteps ${endpoint.replanSteps}`,
-          );
-        try {
-          resolvedBindings[m.name] = resolveBinding(
-            endpoint.semanticProfile,
-            policy.profile,
-            endpoint.observationMap,
-          );
-        } catch (e) {
-          throw new UserError(`${m.name}: ${(e as Error).message}`);
-        }
-        const { recommendedScope } = policy;
-        if (recommendedScope) {
-          if (!recommendedScope.profiles.includes(endpoint.profile))
-            policyWarnings.push(
-              `${m.name}: ${policy.name} recommends ${recommendedScope.profiles.join(", ")}. This plan uses ${endpoint.profile}.`,
-            );
-          const supportedTypes = recommendedScope.taskTypes;
-          if (supportedTypes) {
-            const outside = new Set(
-              all.flatMap((task) => {
-                const type = task.tags.taskType;
-                return plannedTasks.has(task.id) && type && !supportedTypes.includes(type)
-                  ? [type]
-                  : [];
-              }),
-            );
-            if (outside.size)
-              policyWarnings.push(
-                `${m.name}: ${policy.name} recommends ${supportedTypes.join(", ")}. The plan also includes ${[...outside].sort().join(", ")}.`,
-              );
-          }
-        }
-      }
-    }
-    for (const name of policyDigests.keys())
-      throw new UserError(`${name}: expected policy digest has no matching policy method`);
+    const { resolvedBindings, policyWarnings } = checkConfigurations(this.planning, {
+      spec,
+      benchmark: b,
+      capabilities: info.capabilities,
+      tasks: all,
+      expectedPolicyDigests,
+    });
     resolveTaskSelection(spec, all);
     checkTasksExist(spec, all, b.name);
     if (new Set(spec.tasks).size !== spec.tasks.length) throw new UserError("duplicate task IDs");
@@ -605,36 +514,11 @@ export class BenchService {
     } catch (e) {
       throw new UserError((e as Error).message);
     }
-    this.checkLineage(spec);
-    const revisions = await this.revisions(spec.methods);
-    for (const [name, expected] of Object.entries(expectedBundleDigests ?? {}))
-      if (revisions[name]?.basis.bundleDigest !== expected)
-        throw new UserError(
-          `${name}: expected bundle digest ${expected}, got ${revisions[name]?.basis.bundleDigest ?? "none"}; the method bundle changed since capture or review`,
-        );
-    for (const [name, expected] of Object.entries(expectedIdentities ?? {})) {
-      const identity = revisions[name]?.identity;
-      if (!identity)
-        throw new UserError(`${name}: expected identity has no matching evaluated configuration`);
-      if (!identity.exact)
-        throw new UserError(
-          `${name}: the exact identity cannot be verified (${identity.inexact.join("; ")})`,
-        );
-      if (identity.digest !== expected)
-        throw new UserError(
-          `${name}: expected identity ${expected}, got ${identity.digest}; the Harness, its dependencies or its settings changed`,
-        );
-    }
-    for (const [name, expected] of Object.entries(expectedRevisions ?? {}))
-      if (revisions[name]?.revision !== expected)
-        throw new UserError(
-          `${name}: expected configuration revision ${expected}, got ${revisions[name]?.revision ?? "none"}; reconcile the method, bundle or CLI before submitting`,
-        );
-    for (const [name, lineage] of Object.entries(spec.lineage))
-      if (lineage.parent && lineage.parent === revisions[name]?.revision)
-        throw new UserError(
-          `${name}: parent revision matches this method; change the method or remove the parent to rerun it`,
-        );
+    const revisions = await resolveRevisions(this.planning, spec, {
+      expectedRevisions,
+      expectedIdentities,
+      expectedBundleDigests,
+    });
     const resources =
       overrides && Object.fromEntries(spec.tasks.map((task) => [task, overrides[task] ?? {}]));
     const job: BenchJob = {
@@ -708,95 +592,11 @@ export class BenchService {
     return job;
   }
 
-  /** Each method's content revision on this node at submission (design §7.2). */
-  private async revisions(methods: Method[]): Promise<Record<string, MethodRevision>> {
-    const out: Record<string, MethodRevision> = {};
-    for (const m of methods) {
-      if (!isAgentMethod(m)) continue;
-      let cliVersion: string | null = null;
-      const def = isCliMethod(m) ? this.agents.get(m.agent) : null;
-      if (def) cliVersion = (await this.agents.info(def)).version ?? null;
-      let digest: string | null = null;
-      if (m.bundle)
-        try {
-          digest = bundleDigest(m.bundle);
-        } catch (e) {
-          throw new UserError(`${m.name}: method bundle: ${(e as Error).message}`);
-        }
-      const profile = m.auth ? this.deps.auth?.get(m.auth)?.profile : null;
-      const authKind = profile?.kind ?? null;
-      const model = m.model ?? profile?.model;
-      // A policy is identified by its frozen snapshot; CLI Agents by version, model and auth.
-      const approximate =
-        m.agent === "policy"
-          ? !m.policySnapshot
-          : m.agent === "external" || !cliVersion || cliVersion === "unknown" || !model;
-      out[m.name] = {
-        ...revisionOf(
-          methodBasis({ ...m, model }, { authKind, cliVersion, bundleDigest: digest }),
-          approximate,
-        ),
-        identity: methodIdentity({
-          method: m,
-          definition: def,
-          cli: def ? await this.agents.host(def) : null,
-          authKind,
-          bundleDigest: digest,
-          model: model ?? null,
-        }),
-      };
-    }
-    return out;
-  }
-
-  /** Lineage names methods of the job, a known parent revision and existing trials. */
-  private checkLineage(spec: BenchJobSpec): void {
-    const names = new Set(spec.methods.map((m) => m.name));
-    let history: BenchJob[] | undefined;
-    const known = (rev: string) => {
-      history ??= this.deps.store.listJobs(-1);
-      return history.some((j) =>
-        j.spec.methods.some((m) => jobRevision(j, m.name)?.revision === rev),
-      );
-    };
-    for (const [name, l] of Object.entries(spec.lineage)) {
-      if (!names.has(name)) throw new UserError(`lineage names no method of this job: ${name}`);
-      if (l.parent && !known(l.parent))
-        throw new UserError(`${name}: parent revision ${l.parent} is not in any job`);
-      for (const t of l.informedBy)
-        if (!this.deps.store.getTrial(t)) throw new UserError(`${name}: trial not found: ${t}`);
-    }
-  }
-
   /** The Agent definition a method names; `external`/`oracle`/`empty` never reach a definition. */
   private agentDef(m: Method): AgentDefinition {
     const def = this.agents.get(m.agent);
     if (!def) throw new UserError(`${m.name}: unknown Agent ${m.agent}`);
     return def;
-  }
-
-  private checkMethod(m: Method, requires: readonly (keyof AgentCapabilities)[] = []): void {
-    if (m.agent === "external") return;
-    if (!isCliMethod(m)) {
-      if (m.auth || m.bundle || m.model)
-        throw new UserError(`${m.name}: ${m.agent} takes no auth, model or bundle`);
-      return;
-    }
-    const def = this.agents.get(m.agent);
-    if (!def) throw new UserError(`${m.name}: unknown Agent ${m.agent}; see \`orbit agent ls\``);
-    // The same check the compatibility matrix shows (bench/hub.ts).
-    const why = agentBlocker(def, undefined, requires);
-    if (why) throw new UserError(`${m.name}: ${why}`);
-    const entry = m.auth ? this.deps.auth?.get(m.auth) : null;
-    if (!entry) throw new UserError(`${m.name}: auth profile not found: ${m.auth}`);
-    if (!def.auth.kinds.includes(entry.profile.kind))
-      throw new UserError(
-        `${m.name}: ${m.agent} does not support ${entry.profile.kind} auth profiles`,
-      );
-    if (entry.profile.harness !== m.agent)
-      throw new UserError(
-        `${m.name}: auth profile ${m.auth} is for ${entry.profile.harness}, not ${m.agent}`,
-      );
   }
 
   job(id: string): BenchJobDetail {
