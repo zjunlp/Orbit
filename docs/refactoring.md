@@ -23,7 +23,7 @@
 | 4 | “谁执行验证”和“是否独立环境”没有显式记录 | 只能从 `solve.spec.after` 是否存在推断 | 无法表达上游 runner 内部验证，报告也无法说明裁判身份 | **已修复**：`TrialVerification {by, environment}` 写入每个新 Trial |
 | 5 | 被测版本身份不完整 | `bench/revision.ts` 的 basis 不含 Agent 定义内容（命令模板、安装、环境），候选摘要不含挂载内容 | 同名 CLI 改了模板或同路径依赖被替换，版本号不变 | **已实现**：`MethodRevision.identity`，不改写既有 `revision`（§4.3） |
 | 6 | 证据未按报告修订锁定 | 报告条目已记录 `solveRunId/verifyRunId`，但轨迹导出和 SDK 文件列表取当前 Trial，`writeReport` 失败只记日志 | 旧报告可能与新文件拼接，报告写入失败时 SDK 可能读到旧修订 | **已实现**：导出 `--report`、SDK 一致性校验、待发布重试（§4.4） |
-| 7 | 提交路径职责过于集中 | `BenchService.createSubmission` 约 250 行，混合方法检查、Policy 绑定、计划校验、版本解析和持久化 | 新增被测对象类型或校验规则时容易互相影响 | 阶段 2：抽出评测计划解析（`bench/planning.ts`） |
+| 7 | 提交路径职责过于集中 | `BenchService.createSubmission` 约 250 行，混合方法检查、Policy 绑定、计划校验、版本解析和持久化 | 新增被测对象类型或校验规则时容易互相影响 | **已实现**：`bench/planning.ts` |
 | 8 | 调度循环混合策略和准入 | `RunService.schedule` 同时负责排序、主机保护、容量保护、远端放置和租约事务 | 主线 B 无法局部替换策略 | 主线 B P0/P1：抽出纯函数策略，RunService 只保留事务（§5.3） |
 | 9 | 少量历史残留 | `contracts/metrics.ts` 中属于已退役 Gate 的 `alphaAt / nonInferior / mcnemarExact`；`contracts/bench.ts` 中 `METHOD_AGENTS`、`SPECIAL_METHOD_AGENTS`（硬编码 codex/claude-code，重复）；`contracts/agent.ts` 的 `templateError`（与 `harness/definitions.ts` 的校验重复）；Warm 迁移代码 | 都是公开包导出，没有内部使用者 | 列入待确认清单（§3.2） |
 
@@ -205,7 +205,7 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | GPU 真实 Trial | not_run | 4 张卡都被 Orbit 之外的进程占用 |
 | CLI Agent 连接器（自定义脚本 Harness，无模型） | passed | 官方与 Orbit 运行时均得 1，会话记录一致，凭据送达，运行目录中没有密钥 |
 | Codex 等真实模型 Agent | not_run | 需要用户凭据和模型调用，本机容器无外网（需授权与网络方案） |
-| 吞吐与冷启动对比 | 部分 | 见任务记录；`delete=True` 时每个 trial 约 110 s，TS 运行时约 10 s 执行时间 |
+| 吞吐与冷启动对比 | 部分 | 同一 trivial 任务：TS 运行时 solve 约 4 s + verify 约 2 s；官方运行时单个约 62 s（保留镜像、轻量 shim 后，原为 110 s），6 个并发约 137 s/个。开销主要在 Harbor 的环境启停（出口侧车、主容器 10 s 停止宽限）。峰值内存约 0.24 GB，申请 4 GB |
 
 ### 5.3 八组合验收进度
 
@@ -261,4 +261,6 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | 阶段 3：按报告修订交付证据、报告发布重试 | 完成 | `9174052c` |
 | 官方运行时按自身能力判定任务支持；多步任务资源与并存 | 完成，真实验证（3 个多步示例得 1） | `11807d28` |
 | process Run 的环境启动计入 `ORBIT_MAX_STARTING` | 完成，真实验证（6 trial 两两准入） | `0aafa313` |
+| 评测计划解析抽出为 `bench/planning.ts` | 完成（检查顺序与消息不变） | `7dd035bb` |
+| 主线 B M0：作业时间线导出 | 完成，真实数据 | `b74c0fc2` |
 | 后续 | 见任务记录 Next | — |

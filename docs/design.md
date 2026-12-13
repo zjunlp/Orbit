@@ -203,7 +203,8 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 - **对账回收**（`runs/reconcile.ts`）：每 10 分钟（或 `orbit reconcile`）列出带本 home 标签的容器、网络与卷，只删除其 Run
   已结束且清理确认、或记录已不存在的资源；任何列表失败则整轮跳过。
 - **阶段计时**：Run 事件保留排队原因变化、`image_ready`、`container_start`，与租约、命令、阶段和清理时间戳一起可归因等待与启动，
-  不另建计时存储。这是主线 B 画像（[scheduling.md](scheduling.md) M0）的起点。
+  不另建计时存储。`GET /bench/jobs/:id/timeline`（`orbit bench timeline`，`bench/timeline.ts`）按 Run 汇总申请与峰值、各时间点、
+  排队/启动/运行/清理秒数与等待原因，是主线 B 画像与回放（[scheduling.md](scheduling.md) M0）的输入。
 
 ### 4.3 容器、服务与阶段
 

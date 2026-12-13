@@ -18,6 +18,8 @@ Audit the whole repository, then turn the target architecture into verified code
 - **Evidence by report revision.** Trajectory export takes `reportRevision` (`--report`) and uses the solve and scoring that revision adopted. The SDK accepts the latest revision only when it covers the current trials, and lists files from that revision's Runs. A failed report write is retried every 30 s and on read.
 - **Runtime-aware task support.** Problems the official runtime handles itself (multi-step, healthcheck, MCP, skills, users, allowlist networks, compose verifiers, untranslated compose keys) only limit the Orbit runtime. Multi-step separate verification leases agent plus verifier environments and runs compose `concurrent`.
 - **Start gate for environment starts.** Process runs with compose projects count as starting until their first `compose up` succeeds.
+- **Planning module.** `bench/planning.ts` now holds configuration resolution (method checks, Policy binding, lineage, revisions, identities and pinned expectations) that used to be inline in `BenchService.createSubmission`.
+- **Job timeline** (`GET /bench/jobs/:id/timeline`, `orbit bench timeline`): per Run, the requests, peaks, timestamps, queue/start/run/cleanup seconds and wait reasons.
 - **Performance**: the runner keeps Harbor-built images (`delete=False`; Orbit removes containers, networks and volumes by label). The docker shim imports dependency-free label/path modules (`executor/labels.ts`, `harness/paths.ts`).
 
 ## Validation
@@ -44,6 +46,7 @@ Real checks ran on prompt (Docker 29.8.0, Compose v5.5.1, CDI, 4× RTX 3090) wit
 | Official coverage beyond the TS runtime | 11807d28 | passed | hello-multi-step-simple/advanced and separate-verifier-multi-step score 1 (TS runtime: unsupported); hello-user, hello-workdir 1; environment-env-multi 1 with empty |
 | hello-healthcheck on official | 11807d28 | failed (environment) | Its image build runs apt-get; build containers have no internet here. Classified invalid/infra |
 | Start gate | 0aafa313 | passed | 6 official trials with ORBIT_MAX_STARTING=2: admitted in pairs with the queue reason, all valid 1. Before the fix, 7 concurrent starts produced one EnvironmentStartTimeoutError |
+| Timeline on real jobs | b74c0fc2 | passed | 6 concurrent official trials: queue 16–33 s behind the start gate, run ≈137 s, peak 0.24 GB vs 4 GB requested. TS runtime on the same task: run 3.5 s + 2.1 s |
 | Codex (real model) on official runtime | — | not_run | Needs the user's credentials and model calls; containers here have no internet. Requires authorization and a network route |
 | Compose sidecar task with build-time apt | — | not_run | Builds have no internet in containers here |
 | Timing, trivial separate-verifier task | a9ca993e | measured | Official: 110 s (delete=True) → 84 s (keep images) → 62 s (light shim). TS runtime: about 6 s solve + 4 s verify |
@@ -52,7 +55,7 @@ Real checks ran on prompt (Docker 29.8.0, Compose v5.5.1, CDI, 4× RTX 3090) wit
 ## Next / open issues
 
 1. Codex rows of the eight-combination matrix: needs authorization to use the user's credentials, plus a container network route to the model API (containers here only reach the host proxy through `hostNetwork`, which compose environments do not use).
-2. Extract `bench/planning.ts` from `BenchService.createSubmission` (method checks, Policy binding, plan validation, revisions and identities).
+2. Mainline B next: a replay of `bench timeline` data through the real allocator, then effective reservations (M1). The official runtime's measured peak is about 6% of its request.
 3. Host CLI identity is checked at submission only; pin it into the Run as for mounts. An old daemon silently ignores `expectedIdentities`; the CLI and daemon must come from the same package.
 4. Official runtime coverage: multi-step tasks (`concurrent` compose mode), healthcheck/MCP/skills (currently unsupported because the task parser is shared with the TS runtime), regrade.
 5. Pending user confirmation: removing the dead public exports listed in refactoring.md §3.2, and the legacy Warm migration path.

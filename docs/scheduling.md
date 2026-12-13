@@ -180,7 +180,7 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
   CPU／内存峰值、IO 量与模型请求量的 p50／p95。画像存在一张派生表中，可以从记录全量重建；缺少候选维度时退化到任务维度，
   缺少任务维度时退化到 benchmark 维度。
 - **端点统计**：从 ATIF 和 token 记账中提取每次模型请求的延迟与 token 数，按端点汇总。
-- **轨迹导出**：`GET bench/jobs/:id/timeline` 与 `orbit bench timeline <job> --json`，供回放模拟器和用户分析使用。
+- **轨迹导出**（**已实现**）：`GET bench/jobs/:id/timeline` 与 `orbit bench timeline <job> --json`，供回放模拟器和用户分析使用。
 - **改进器作为 Run**：在 RSI 评测指南中给出改进阶段以普通 Run 执行的示例，用来拆分模型调用、工具操作和候选校验的耗时。
 - 落点：`runs/`（事件）、`records/`、`bench/resources.ts`（画像汇总）；contracts 增加时间线与画像 schema。
 
