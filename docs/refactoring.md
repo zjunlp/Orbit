@@ -21,7 +21,7 @@
 | 2 | 进程 Run 的 docker shim 不认识 `docker compose` | `runs/shim.ts` 只改写 `run/create/network create/volume create`。Compose 通过 Engine API 建容器，标签和 GPU 映射都会丢失 | 原生 runner 用 Compose 时，Orbit 无法停止、测量和清理这些资源，GPU 租约形同虚设。这也是官方 Harbor 无法受控运行的根因 | **已修复**（`runs/shim-compose.ts`） |
 | 3 | 通用 Harbor 适配器里写死了具体 Benchmark | `harbor.ts` 按 `embodied-first-exam/`、`metaworldplus-`、`textarena/` 分支，EFE 身份由 `domain=embodied` 标签推断 | 违反“benchmark 专有行为放在 adapter 内”的规则，新增同类适配要改通用核心 | **已修复**：`bench/harbor/extensions.ts` 按 Harbor 组织名挂接 |
 | 4 | “谁执行验证”和“是否独立环境”没有显式记录 | 只能从 `solve.spec.after` 是否存在推断 | 无法表达上游 runner 内部验证，报告也无法说明裁判身份 | **已修复**：`TrialVerification {by, environment}` 写入每个新 Trial |
-| 5 | 被测版本身份不完整 | `bench/revision.ts` 的 basis 不含 Agent 定义内容（命令模板、安装、环境），候选摘要不含挂载内容 | 同名 CLI 改了模板或同路径依赖被替换，版本号不变 | 阶段 2：新增精确内容身份，不改写既有 `revision`（§4.3） |
+| 5 | 被测版本身份不完整 | `bench/revision.ts` 的 basis 不含 Agent 定义内容（命令模板、安装、环境），候选摘要不含挂载内容 | 同名 CLI 改了模板或同路径依赖被替换，版本号不变 | **已实现**：`MethodRevision.identity`，不改写既有 `revision`（§4.3） |
 | 6 | 证据未按报告修订锁定 | 报告条目已记录 `solveRunId/verifyRunId`，但轨迹导出和 SDK 文件列表取当前 Trial，`writeReport` 失败只记日志 | 旧报告可能与新文件拼接，报告写入失败时 SDK 可能读到旧修订 | 阶段 3：按 `(job, revision)` 选择证据（§4.4） |
 | 7 | 提交路径职责过于集中 | `BenchService.createSubmission` 约 250 行，混合方法检查、Policy 绑定、计划校验、版本解析和持久化 | 新增被测对象类型或校验规则时容易互相影响 | 阶段 2：抽出评测计划解析（`bench/planning.ts`） |
 | 8 | 调度循环混合策略和准入 | `RunService.schedule` 同时负责排序、主机保护、容量保护、远端放置和租约事务 | 主线 B 无法局部替换策略 | 主线 B P0/P1：抽出纯函数策略，RunService 只保留事务（§5.3） |
@@ -203,8 +203,21 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | 前一环境未释放时阻止下一环境 | passed | 注入残留容器后 verifier 环境被拒绝，trial 记为 invalid/infra，残留被清理 |
 | 验证器需要外网的任务 | failed（环境原因） | hello-alpine 的 test.sh 在容器内下载 uv，本机容器无外网，结果为 VerifierTimeoutError，记为 invalid，不记 0 分 |
 | GPU 真实 Trial | not_run | 4 张卡都被 Orbit 之外的进程占用 |
-| CLI Agent（Codex 等）| not_run | 凭据连接器尚未实现（阶段 4） |
+| CLI Agent 连接器（自定义脚本 Harness，无模型） | passed | 官方与 Orbit 运行时均得 1，会话记录一致，凭据送达，运行目录中没有密钥 |
+| Codex 等真实模型 Agent | not_run | 需要用户凭据和模型调用，本机容器无外网（需授权与网络方案） |
 | 吞吐与冷启动对比 | 部分 | 见任务记录；`delete=True` 时每个 trial 约 110 s，TS 运行时约 10 s 执行时间 |
+
+### 5.3 八组合验收进度
+
+| 入口与实现 | 原生 Workspace（`bench init` 合成夹具） | Harbor Workspace（官方运行时） |
+| --- | --- | --- |
+| 普通用户 · Codex | not_run（需授权真实调用） | not_run（同左） |
+| RSI（Python SDK）· 同一 Codex | not_run | not_run |
+| 普通用户 · 自定义 Harness | passed（valid 0） | passed（valid 1） |
+| RSI（Python SDK）· 同一自定义 Harness | passed（valid 0） | passed（valid 1） |
+
+四个自定义 Harness 组合得到同一 `revision` 和同一精确身份（`exact: true`）。H₁（同一 Harness 加框架产生的 Skills bundle）由 SDK 产生后，
+由用户在 CLI 上以 `--expect-identity` 固定身份，在另一个 Benchmark 上独立复测通过。原生列使用合成教学夹具，只证明接线，不代表真实数据集。
 
 ## 6. 风险与回退
 
@@ -242,4 +255,7 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | Harbor 模块拆分与扩展机制 | 完成 | `f3407469` |
 | 官方 Harbor 运行时试点 + TrialVerification | 完成，真实验证见 §5.2 | `9d78d174` |
 | 官方 runtime 保留镜像、shim 轻量加载 | 完成，单个 trial 110 s → 62 s | `a9ca993e` |
+| Harbor 连接器：官方运行时执行 Orbit Harness（CLI/自定义） | 完成，真实验证 | `ce7cf5e2` |
+| Harbor 与模板声明官方口径（SDK 可用） | 完成 | `2952b1cc` |
+| 阶段 2：精确内容身份、`--expect-identity`、挂载启动前复核 | 完成，真实验证 | `7236edc0` |
 | 后续 | 见任务记录 Next | — |

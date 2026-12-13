@@ -226,7 +226,9 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 由 shim 追加一个覆盖文件（`runs/shim-compose.ts`）：所有服务、自有网络和卷加同样的标签，GPU 请求绑定到租约的 UUID，
 无 GPU 的服务设 `NVIDIA_VISIBLE_DEVICES=void`；GPU 超出租约或存活项目声明的限额之和超过租约（无限额服务按 1 CPU / 1 GB）时拒绝。
 `composeProjects: sequential` 在前一项目的资源全部消失前拒绝启动下一项目，用于按阶段峰值预约。有 compose 项目的 process Run 计入
-`maxConcurrentDockerRuns`。取消/超时先 SIGTERM，10 秒后 SIGKILL；进程组与带标签的资源都确认消失才释放租约。
+`maxConcurrentDockerRuns`。有 `auth` 的 process Run 还得到 `$ORBIT_AGENT_HANDOFF`（`runs/process-backend.ts` 的 `AgentHandoff`）：
+CLI 挂载、Agent home、非密钥环境、私有密钥文件与 PATH 目录，供自行启动 Agent 的 runner 使用（如官方 Harbor 运行时）；文件本身不含密钥。
+取消/超时先 SIGTERM，10 秒后 SIGKILL；进程组与带标签的资源都确认消失才释放租约。
 daemon 重启后按 pid + 启动时间重新接管。process Run 只在提交节点运行。
 
 ### 4.5 快照、预检与证据
@@ -363,6 +365,10 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 - **配置版本与来源**（`MethodRevision`，`bench/revision.ts`）：提交时保存每个配置的 `revision` 与 `basis`（Agent、模型、effort、
   凭据类型、CLI 版本、bundle 摘要、Policy 快照、external 入口或候选摘要）。凭据值不进入摘要。
   external（含候选）、缺少可用版本或模型的 CLI、缺少必要信息的旧记录标 `approximate`。现行修订未固定 CLI 启动模板或候选挂载内容。
+  **精确身份**（`MethodRevision.identity`，`harness/identity.ts`）与 `revision` 并存：`revision` 是历史与可比分组键，`identity` 按内容证明同一性，
+  覆盖 Agent 定义（不含展示字段）、宿主 CLI 与其 Node 运行时的字节、bundle、模型、effort、凭据类型，候选的源码、命令、变量名与每个运行时挂载的内容
+  （`lib/path-digest.ts`：相对路径、可执行位、字节与链接目标，与宿主位置无关）。安装型/镜像型 Agent、external 入口、超限或不可读的目录使其 `exact: false` 并给出原因。
+  `expectedIdentities`（`--expect-identity`）不一致或不精确时拒绝提交；候选挂载在 solve RunSpec 中以 `Mount.digest` 固定，容器启动前再核对。
   可选 `lineage[method] = { parent?, note?, informedBy[] }` 由用户显式填写，只记录来源，不定义方法谱系。`expectedRevisions` /
   `--expect-revision` 在创建 job 前校验。见[配置历史](guides/configuration-history.md)与[评测历史](guides/evaluation-history.md)。
 - **任务资源文件**（`bench/resources.ts`）：`orbit bench add --resources <file>` 登记 `{ version: 1, default, tasks: { <task>: {...} } }`，
@@ -456,7 +462,9 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   让每个 trial 在一个 process Run 中运行一次官方 Harbor `Trial.create()/trial.run()`（`bench/harbor/official-runtime.ts`，
   `assets/python/orbit_harbor_trial.py`）：租约取解题环境（含 compose 与 Harbor 出口侧车）与独立验证环境的较大者，
   `composeProjects: sequential`，runner 在 Run 内验证；未被 Harbor 错误策略收录或无有效奖励的异常记 invalid，验证模式须与任务一致。
-  官方运行时当前只接受 oracle / empty，失败不切换运行时。
+  oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
+  认证与 bundle，连接器经 `$ORBIT_AGENT_HANDOFF` 把 CLI 与 Agent home 上传到 Harbor 环境、以 Harbor 的指令运行、再取回 home，原生任务与 Harbor 任务因此运行同一 Harness。
+  失败不切换运行时；Harbor 的官方口径（mean reward，无奖励计 0）声明为 `official`。
 - **ASI 原生包装**（`bench/asi.ts`）：solve 以 process 后端运行原生 runner，verify 运行原生 scorer；拒绝已知不兼容的上游版本，不 monkey-patch。
 - **外部适配器示例**在 `examples/bench-adapters/<benchmark>/`，每个 README 写明该 benchmark 的协议、条件与已知限制。
 

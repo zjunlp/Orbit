@@ -12,6 +12,9 @@ Audit the whole repository, then turn the target architecture into verified code
 - **Verification ownership** (`contracts.TrialVerification {by: orbit|runner, environment: shared|separate}`). Every new Trial records it. An adapter's solve reply may declare `verification: {by: runner}`; the TrialMachine then scores from the solve Run and starts no verify Run. Rescore is refused for such trials. `classify` treats an Orbit deadline on a runner as `infra`.
 - **Official Harbor runtime** (`bench/harbor/official-runtime.ts`, `assets/python/orbit_harbor_trial.py`). Selected at registration with `-c runtime=official -c harborPython=<abs path>`. Each Orbit Trial is one process Run running one official `Trial.create()` / `trial.run()`. The lease is the larger of the agent environment (with compose sidecars and Harbor's egress sidecar) and the separate verifier environment, plus 1 GB for the runner. Results are imported conservatively: exceptions Harbor does not classify, or without a valid reward, are invalid; the verifier mode must match the task. Methods: oracle and empty. CLI Agents are refused until the credential connector exists.
 - Process Runs with compose projects count toward `maxConcurrentDockerRuns`.
+- **Harness connector for the official runtime.** CLI methods ask for the Agent through `agentTask.wrapper` with an instruction sentinel, so Orbit renders the Harness argv, auth, bundle and network exactly as for its own runs. Process Runs with `auth` get `$ORBIT_AGENT_HANDOFF` (CLI mounts, Agent home, non-secret env, private secret file, PATH dirs). The runner's `orbit` Harbor agent uploads CLI and home, sources credentials from a private file that it removes before the Agent starts, runs with Harbor's instruction and copies the home back. Orbit's session, ATIF and Agent-failure checks then apply unchanged.
+- **Official aggregation** declared by the Harbor adapter (Harbor mean reward, a missing reward counts 0) and by the `bench init` template, so the evaluation SDK accepts their reports.
+- **Exact identity** (`MethodRevision.identity`, `harness/identity.ts`, `lib/path-digest.ts`). This is a content digest of the definition, host CLI bytes, bundle, settings, candidate source and mount contents; the reasons are listed when it is inexact. `expectedIdentities` / `--expect-identity` reject a different or inexact identity. `Mount.digest` pins candidate mounts, and launch re-checks them before the container starts.
 - **Performance**: the runner keeps Harbor-built images (`delete=False`; Orbit removes containers, networks and volumes by label). The docker shim imports dependency-free label/path modules (`executor/labels.ts`, `harness/paths.ts`).
 
 ## Validation
@@ -29,16 +32,21 @@ Real checks ran on prompt (Docker 29.8.0, Compose v5.5.1, CDI, 4× RTX 3090) wit
 | Daemon stopped mid-trial and restarted | 9d78d174 | passed | Process re-attached; trial valid 1; cleanup done |
 | Unreleased earlier environment (injected labelled container) | 9d78d174 | passed | Verifier environment refused; trial invalid/infra; leftover cleaned |
 | GPU official Trial | — | not_run | All 4 GPUs busy with non-Orbit processes |
-| CLI Agent on official runtime | — | not_run | Connector not implemented |
+| Custom Harness (scripted, no model) via connector, official vs Orbit runtime | ce7cf5e2 | passed | Both score 1. Same session record; credential delivered; no secret in the run dir; secret file removed |
+| SDK on Harbor and native benchmarks | 2952b1cc | passed | Same revision as the CLI jobs; failed before the official rule was declared |
+| Exact identity across entries; in-place change of the Harness script | 7236edc0 | passed | CLI/native and SDK/Harbor: same exact identity. After an in-place edit the revision is unchanged but the identity differs, so a pinned submission is rejected; restored content is accepted |
+| H₁ retest | 7236edc0 | passed | SDK produced H₁ (Harness + Skills bundle) on native; a CLI retest on official Harbor pinned to its identity scored valid 1 with the bundle in the Agent home |
+| Codex (real model) on official runtime | — | not_run | Needs the user's credentials and model calls; containers here have no internet. Requires authorization and a network route |
 | Compose sidecar task with build-time apt | — | not_run | Builds have no internet in containers here |
 | Timing, trivial separate-verifier task | a9ca993e | measured | Official: 110 s (delete=True) → 84 s (keep images) → 62 s (light shim). TS runtime: about 6 s solve + 4 s verify |
 | `pnpm verify` on branch head | — | not_run yet | Run before handoff |
 
 ## Next / open issues
 
-1. Phase 2: extract `bench/planning.ts` from `BenchService.createSubmission`; add exact content identity (Agent definition digest, mount content digests, check before launch) without rewriting `revision`.
-2. Phase 4 connector: Agent definitions declare their Harbor agent name and credential mapping, so the official runtime can run CLI Agents (Codex first). Then the Harbor column of the eight-combination matrix.
-3. Phase 3: report-pinned evidence selection for trajectory export and the SDK; a retryable pending state for report publication.
+1. Codex rows of the eight-combination matrix: needs authorization to use the user's credentials, plus a container network route to the model API (containers here only reach the host proxy through `hostNetwork`, which compose environments do not use).
+2. Extract `bench/planning.ts` from `BenchService.createSubmission` (method checks, Policy binding, plan validation, revisions and identities).
+3. Host CLI identity is checked at submission only; pin it into the Run as for mounts. An old daemon silently ignores `expectedIdentities`; the CLI and daemon must come from the same package.
+4. Phase 3: report-pinned evidence selection for trajectory export and the SDK; a retryable pending state for report publication.
 4. Official runtime coverage: multi-step tasks (`concurrent` compose mode), healthcheck/MCP/skills (currently unsupported because the task parser is shared with the TS runtime), regrade.
 5. Pending user confirmation: removing the dead public exports listed in refactoring.md §3.2, and the legacy Warm migration path.
 6. Mainline B P0: extract scheduling policy functions from `RunService.schedule`.
