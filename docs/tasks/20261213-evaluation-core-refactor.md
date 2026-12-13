@@ -16,6 +16,8 @@ Audit the whole repository, then turn the target architecture into verified code
 - **Official aggregation** declared by the Harbor adapter (Harbor mean reward, a missing reward counts 0) and by the `bench init` template, so the evaluation SDK accepts their reports.
 - **Exact identity** (`MethodRevision.identity`, `harness/identity.ts`, `lib/path-digest.ts`). This is a content digest of the definition, host CLI bytes, bundle, settings, candidate source and mount contents; the reasons are listed when it is inexact. `expectedIdentities` / `--expect-identity` reject a different or inexact identity. `Mount.digest` pins candidate mounts, and launch re-checks them before the container starts.
 - **Evidence by report revision.** Trajectory export takes `reportRevision` (`--report`) and uses the solve and scoring that revision adopted. The SDK accepts the latest revision only when it covers the current trials, and lists files from that revision's Runs. A failed report write is retried every 30 s and on read.
+- **Runtime-aware task support.** Problems the official runtime handles itself (multi-step, healthcheck, MCP, skills, users, allowlist networks, compose verifiers, untranslated compose keys) only limit the Orbit runtime. Multi-step separate verification leases agent plus verifier environments and runs compose `concurrent`.
+- **Start gate for environment starts.** Process runs with compose projects count as starting until their first `compose up` succeeds.
 - **Performance**: the runner keeps Harbor-built images (`delete=False`; Orbit removes containers, networks and volumes by label). The docker shim imports dependency-free label/path modules (`executor/labels.ts`, `harness/paths.ts`).
 
 ## Validation
@@ -39,6 +41,9 @@ Real checks ran on prompt (Docker 29.8.0, Compose v5.5.1, CDI, 4× RTX 3090) wit
 | H₁ retest | 7236edc0 | passed | SDK produced H₁ (Harness + Skills bundle) on native; a CLI retest on official Harbor pinned to its identity scored valid 1 with the bundle in the Agent home |
 | Unit: report-pinned selection, repair of an unpublished revision | 9174052c | passed | R1 (verify-1 invalid) and R2 (rescored, valid) export their own verdicts |
 | SDK evaluate after the change | 9174052c | passed | Native and Harbor: report revision 1; artifacts from report entries |
+| Official coverage beyond the TS runtime | 11807d28 | passed | hello-multi-step-simple/advanced and separate-verifier-multi-step score 1 (TS runtime: unsupported); hello-user, hello-workdir 1; environment-env-multi 1 with empty |
+| hello-healthcheck on official | 11807d28 | failed (environment) | Its image build runs apt-get; build containers have no internet here. Classified invalid/infra |
+| Start gate | 0aafa313 | passed | 6 official trials with ORBIT_MAX_STARTING=2: admitted in pairs with the queue reason, all valid 1. Before the fix, 7 concurrent starts produced one EnvironmentStartTimeoutError |
 | Codex (real model) on official runtime | — | not_run | Needs the user's credentials and model calls; containers here have no internet. Requires authorization and a network route |
 | Compose sidecar task with build-time apt | — | not_run | Builds have no internet in containers here |
 | Timing, trivial separate-verifier task | a9ca993e | measured | Official: 110 s (delete=True) → 84 s (keep images) → 62 s (light shim). TS runtime: about 6 s solve + 4 s verify |

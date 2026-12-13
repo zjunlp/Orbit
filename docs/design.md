@@ -193,6 +193,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
   - **内存**：可调度 = min(0.9 × 总量 − 活动预算, `MemAvailable` − 未实测预留)，未实测预留 = max(0, memGB − 已测匿名驻留)。
   - **设备**：探测 KVM、DRI、TUN、adb、串口。shared 类（KVM、DRI、TUN）只按存在性准入；exclusive 类只给一个 Run。
 - **主机保护**（`hostProtection`）：数据盘少于 5 GB，或本地 starting 数达到 `ORBIT_MAX_STARTING`（默认 4）时新任务等待。
+  有 compose 项目的 process Run 在 shim 记录首个 `compose up` 成功（`compose/started`）之前也计为 starting，因为其 runner 在 Run 内构建与启动环境。
   `maxConcurrentDockerRuns`（`orbit config max-docker-runs`，默认不限）限制持有活动租约的本地 Docker Run 数（含启动与未确认清理），
   下个调度轮次生效。镜像拉取与构建有 `ORBIT_IMAGE_DEADLINE_MIN`（默认 60 分钟）期限，到期记为基础设施失败。
 - **调度循环**（`RunService.schedule`）：按显式 priority 降序、提交时间、ID 依次尝试；先本机，再在线 worker；
@@ -461,7 +462,8 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   **运行时**由注册固定：默认 `orbit`（上述 TS 运行时，作为兼容运行时与对照基线）；`-c runtime=official -c harborPython=<路径>`
   让每个 trial 在一个 process Run 中运行一次官方 Harbor `Trial.create()/trial.run()`（`bench/harbor/official-runtime.ts`，
   `assets/python/orbit_harbor_trial.py`）：租约取解题环境（含 compose 与 Harbor 出口侧车）与独立验证环境的较大者，
-  `composeProjects: sequential`，runner 在 Run 内验证；未被 Harbor 错误策略收录或无有效奖励的异常记 invalid，验证模式须与任务一致。
+  `composeProjects: sequential`（多步任务的独立验证与解题环境并存，取两者之和并用 `concurrent`），runner 在 Run 内验证；
+  任务是否支持按将要运行它的运行时判断：多步、healthcheck、MCP、skills、用户、allowlist 网络与 compose verifier 只限制 Orbit 运行时；未被 Harbor 错误策略收录或无有效奖励的异常记 invalid，验证模式须与任务一致。
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
   认证与 bundle，连接器经 `$ORBIT_AGENT_HANDOFF` 把 CLI 与 Agent home 上传到 Harbor 环境、以 Harbor 的指令运行、再取回 home，原生任务与 Harbor 任务因此运行同一 Harness。
   失败不切换运行时；Harbor 的官方口径（mean reward，无奖励计 0）声明为 `official`。
