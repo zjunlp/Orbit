@@ -62,7 +62,8 @@ def main(req):
         return {"tasks": [{"id": "addition", "title": "Synthetic tutorial: add 17 and 25", "supported": True, "reason": "",
                            "tags": {"suite": "synthetic-tutorial"}}],
                 "capabilities": {"methods": ["empty", "oracle", "cli"], "scoreKind": "binary", "rescore": "score",
-                                 "conditions": {"scope": "synthetic tutorial; not real benchmark validation"}}}
+                                 "conditions": {"scope": "synthetic tutorial; not real benchmark validation"}},
+                "official": {"name": "Tutorial accuracy", "errors": "fail", "unit": "sample", "failValue": 0}}
     if op == "solve":
         method = req["trial"]["method"]["agent"]
         if method in ["empty", "oracle"]:

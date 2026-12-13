@@ -75,6 +75,14 @@ export const harborAdapter: AdapterHandlers = {
         // Every Harbor task ships solution/solve.sh; tasks tagged with a partial oracle are skipped.
         calibration: { oracle: "max" },
       },
+      // Harbor's `mean` metric: the mean reward over trials, a trial without a reward counting 0.
+      official: {
+        name: "Harbor mean reward",
+        metric: "score",
+        errors: "fail",
+        unit: "sample",
+        failValue: 0,
+      },
     };
   },
   solve: (req) => {
