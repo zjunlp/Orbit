@@ -74,6 +74,7 @@ import {
   trialRunIds,
 } from "../contracts/index.ts";
 import { resolveMetrics } from "../contracts/metrics.ts";
+import { methodIdentity } from "../harness/identity.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { inspectCandidate } from "../lib/candidate.ts";
 import { newId, nowIso } from "../lib/ids.ts";
@@ -447,6 +448,7 @@ export class BenchService {
       tasksFile,
       taskSet: expectedTaskSet,
       expectedRevisions,
+      expectedIdentities,
       expectedBundleDigests,
       expectedPolicyDigests,
       expectedBenchmarkDigest,
@@ -601,6 +603,19 @@ export class BenchService {
         throw new UserError(
           `${name}: expected bundle digest ${expected}, got ${revisions[name]?.basis.bundleDigest ?? "none"}; the method bundle changed since capture or review`,
         );
+    for (const [name, expected] of Object.entries(expectedIdentities ?? {})) {
+      const identity = revisions[name]?.identity;
+      if (!identity)
+        throw new UserError(`${name}: expected identity has no matching evaluated configuration`);
+      if (!identity.exact)
+        throw new UserError(
+          `${name}: the exact identity cannot be verified (${identity.inexact.join("; ")})`,
+        );
+      if (identity.digest !== expected)
+        throw new UserError(
+          `${name}: expected identity ${expected}, got ${identity.digest}; the Harness, its dependencies or its settings changed`,
+        );
+    }
     for (const [name, expected] of Object.entries(expectedRevisions ?? {}))
       if (revisions[name]?.revision !== expected)
         throw new UserError(
@@ -690,10 +705,8 @@ export class BenchService {
     for (const m of methods) {
       if (!isAgentMethod(m)) continue;
       let cliVersion: string | null = null;
-      if (isCliMethod(m)) {
-        const def = this.agents.get(m.agent);
-        cliVersion = def ? ((await this.agents.info(def)).version ?? null) : null;
-      }
+      const def = isCliMethod(m) ? this.agents.get(m.agent) : null;
+      if (def) cliVersion = (await this.agents.info(def)).version ?? null;
       let digest: string | null = null;
       if (m.bundle)
         try {
@@ -709,10 +722,20 @@ export class BenchService {
         m.agent === "policy"
           ? !m.policySnapshot
           : m.agent === "external" || !cliVersion || cliVersion === "unknown" || !model;
-      out[m.name] = revisionOf(
-        methodBasis({ ...m, model }, { authKind, cliVersion, bundleDigest: digest }),
-        approximate,
-      );
+      out[m.name] = {
+        ...revisionOf(
+          methodBasis({ ...m, model }, { authKind, cliVersion, bundleDigest: digest }),
+          approximate,
+        ),
+        identity: methodIdentity({
+          method: m,
+          definition: def,
+          cli: def ? await this.agents.host(def) : null,
+          authKind,
+          bundleDigest: digest,
+          model: model ?? null,
+        }),
+      };
     }
     return out;
   }

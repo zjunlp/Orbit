@@ -443,6 +443,12 @@ export class TrialMachine {
         ? undefined
         : job.spec.timeoutMin * (batch?.trials.length ?? 1),
     );
+    // Dependencies identified at submission must still be what starts (checked again at launch).
+    const parts = job.revisions[trial.method.name]?.identity?.parts ?? {};
+    for (const m of spec.mounts ?? []) {
+      const digest = parts[`mount:${m.target}`];
+      if (digest && m.source && m.mode === "ro") m.digest = digest;
+    }
     if (batch && (spec.after || reply.verification))
       throw new Error("shared solves require independent verification by Orbit");
     if (reply.verification && spec.after)

@@ -18,6 +18,7 @@ import { agentHomeDir, containerPath, type Prepared, prepareAgent } from "../har
 import { installAgentTools } from "../harness/mcp.ts";
 import { copyInspectedBundle } from "../lib/bundle.ts";
 import { nowIso } from "../lib/ids.ts";
+import { pathDigest } from "../lib/path-digest.ts";
 import { copyTreeInto, readRegular, realDirs } from "../lib/safe-fs.ts";
 import type { RunContext } from "./context.ts";
 import { type Control, containerName, GENERIC_DIRS, usesRunNetworks } from "./execution.ts";
@@ -52,6 +53,20 @@ type Context = Pick<
   | "watch"
 >;
 
+/** Targets of digest-pinned mounts whose source no longer has the pinned content. */
+export function changedMounts(run: Run): string[] {
+  return run.spec.mounts
+    .filter((m) => {
+      if (!m.digest || !m.source) return false;
+      try {
+        return pathDigest(m.source).digest !== m.digest;
+      } catch {
+        return true;
+      }
+    })
+    .map((m) => m.target);
+}
+
 export async function launch(ctx: Context, id: string): Promise<void> {
   const ctl: Control = {};
   ctx.active.set(id, ctl);
@@ -66,6 +81,9 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     run = ctx.mustGet(id);
     if (ctl.cancel)
       return void (await ctx.finalize(run, "cancelled", null, "cancelled before start"));
+    const changed = changedMounts(run);
+    if (changed.length)
+      throw new Error(`mounted content changed since submission: ${changed.join(", ")}`);
 
     const spec = ctx.containerSpec(run, dirs, image);
     if (run.spec.checkpoint) {

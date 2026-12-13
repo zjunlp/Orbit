@@ -24,9 +24,20 @@ export const Mount = z
     dataset: z.string().optional(),
     target: ContainerPath,
     mode: z.enum(["ro", "rw"]).default("ro"),
+    /**
+     * Content (`lib/path-digest.ts`) a read-only source must still have when the run starts; the run
+     * fails before starting otherwise. Freezes dependencies checked at submission.
+     */
+    digest: z
+      .string()
+      .regex(/^sha256:[a-f0-9]{64}$/)
+      .optional(),
   })
   .refine((m) => Boolean(m.source) !== Boolean(m.dataset), {
     message: "a mount needs exactly one of source or dataset",
+  })
+  .refine((m) => !m.digest || (m.source && m.mode === "ro"), {
+    message: "a mount digest needs a read-only source",
   });
 export type Mount = z.infer<typeof Mount>;
 

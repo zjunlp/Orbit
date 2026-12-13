@@ -722,6 +722,12 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
       (value, previous: string[]) => [...previous, value],
       [],
     )
+    .option(
+      "--expect-identity <method=sha256:...>",
+      "require a method's exact identity (Harness content, dependencies, settings) (repeatable)",
+      (value, previous: string[]) => [...previous, value],
+      [],
+    )
     .option("--expect-tasks-sha256 <hash>", "require --tasks-file to match this SHA-256")
     .option("--parent <revision>", "the method revision these methods were derived from")
     .option("--note <text>", "what changed in these methods")
@@ -739,6 +745,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           parent?: string;
           expectRevision?: string;
           expectBundleDigest: string[];
+          expectIdentity: string[];
           expectTasksSha256?: string;
           note?: string;
           informedBy: string[];
@@ -819,6 +826,9 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
               : {}),
             methods: methods as never,
             ...(o.expectBundleDigest.length ? { expectedBundleDigests } : {}),
+            ...(o.expectIdentity.length
+              ? { expectedIdentities: kv(o.expectIdentity, "--expect-identity") }
+              : {}),
             ...(o.expectRevision
               ? { expectedRevisions: { [(methods[0] as { name: string }).name]: o.expectRevision } }
               : {}),

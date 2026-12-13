@@ -380,12 +380,30 @@ export const MethodBasis = z.object({
   candidateDigest: z.string().optional(),
 });
 export type MethodBasis = z.infer<typeof MethodBasis>;
+/**
+ * The exact content a configuration ran with: the Agent definition, the bytes of the host CLI, the
+ * bundle, model settings, a candidate's source and the contents of its mounts. Host paths and
+ * secrets never enter it. `revision` stays the history key; this proves sameness across entries.
+ */
+export const MethodIdentity = z.object({
+  digest: ContentDigest,
+  /** False when a part could only be described (an installer script, an oversized mount, an unreadable file). */
+  exact: z.boolean(),
+  /** Digest of each part, so two identities can be told apart part by part. */
+  parts: z.record(z.string(), z.string().nullable()),
+  /** Why the identity is not exact. */
+  inexact: z.array(z.string()).default([]),
+});
+export type MethodIdentity = z.infer<typeof MethodIdentity>;
+
 export const MethodRevision = z.object({
   /** First 12 hex digits of sha256 over the basis. */
   revision: z.string().regex(/^[0-9a-f]{12}$/),
   basis: MethodBasis,
   /** Some runtime inputs are unknown, or reconstructed from an older job without its bundle digest. */
   approximate: z.boolean().default(false),
+  /** Exact content identity at submission; absent on jobs recorded before it existed. */
+  identity: MethodIdentity.optional(),
 });
 export type MethodRevision = z.infer<typeof MethodRevision>;
 
@@ -552,6 +570,8 @@ export const BenchJobSubmission = BenchJobSpec.and(
     taskSet: TaskSetDigest.optional(),
     /** Submission guard only; never persisted in BenchJob.spec. */
     expectedRevisions: z.record(ProfileName, z.string().regex(/^[a-f0-9]{12}$/)).optional(),
+    /** Expected exact identities (`MethodIdentity.digest`) keyed by method name, for submission only. */
+    expectedIdentities: z.record(ProfileName, ContentDigest).optional(),
     /** Expected method bundle content digests keyed by CLI method name, for submission only. */
     expectedBundleDigests: z.record(ProfileName, z.string().regex(/^[a-f0-9]{64}$/)).optional(),
     /** Reviewed policy snapshot digests keyed by method name, for submission only. */
