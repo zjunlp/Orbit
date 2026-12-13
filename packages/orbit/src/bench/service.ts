@@ -1305,6 +1305,8 @@ export class BenchService {
     if (!solveVerdict(solve).verify && !this.trials.hasEpisodeEvidence(t, solve))
       return `solve run ${solve.state}; nothing to verify`;
     if (solve.spec.after) return "verified in the solve environment, which is gone";
+    if (t.verification?.by === "runner")
+      return "verified by its upstream runner, which Orbit cannot rerun";
     if (!existsSync(this.deps.runs.dirs(solve.id).output)) return "solve output is gone";
     return null;
   }

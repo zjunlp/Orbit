@@ -9,6 +9,7 @@ import {
   OfficialRule,
   ResourceOverride,
   Review,
+  TrialVerification,
 } from "./bench.ts";
 import { CandidateInput } from "./candidate.ts";
 import { EnvName } from "./common.ts";
@@ -209,6 +210,11 @@ export const AdapterSpecResponse = z.object({
   spec: AdapterRunSpec,
   /** Recorded on the trial (e.g. artifacts the solve run did not produce). */
   issues: z.array(z.string()).default([]),
+  /**
+   * Solve only: the solve Run's upstream runner performs the benchmark's own verification, so Orbit
+   * scores from the solve Run and starts no verify Run.
+   */
+  verification: TrialVerification.extend({ by: z.literal("runner") }).optional(),
 });
 export type AdapterSpecResponse = z.input<typeof AdapterSpecResponse>;
 

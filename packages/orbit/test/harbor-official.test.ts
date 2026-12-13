@@ -1,0 +1,246 @@
+// The official Harbor runtime's Orbit side: planning, result import and runner-verified trials.
+// Runs and the Harbor runner are explicit doubles here; real Trials are validated separately.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, expect, it, vi } from "vitest";
+import { handle } from "../src/bench/adapter.ts";
+import { harborAdapter } from "../src/bench/harbor/index.ts";
+import { officialScore, trialResources } from "../src/bench/harbor/official-runtime.ts";
+import { parseHarborTask } from "../src/bench/harbor/task.ts";
+import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { BenchService } from "../src/bench/service.ts";
+import { ensureHome, orbitPaths } from "../src/config/paths.ts";
+import { AdapterRequest, Run } from "../src/contracts/index.ts";
+import { RunService } from "../src/runs/service.ts";
+import { Store } from "../src/store/index.ts";
+
+const dirs: string[] = [];
+const stores: Store[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const s of stores.splice(0)) s.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+const at = "2026-12-13T00:00:00.000Z";
+const write = (file: string, text: string) => {
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, text);
+};
+
+function task(root: string, name: string, toml: string, compose?: string) {
+  const dir = join(root, "tasks", name);
+  write(join(dir, "task.toml"), toml);
+  write(join(dir, "instruction.md"), "Write hello.txt");
+  write(join(dir, "environment", "Dockerfile"), "FROM alpine:3.20\n");
+  if (compose) write(join(dir, "environment", "docker-compose.yaml"), compose);
+  write(join(dir, "tests", "test.sh"), "echo 1 > /logs/verifier/reward.txt\n");
+  write(join(dir, "solution", "solve.sh"), "echo hello > hello.txt\n");
+  return dir;
+}
+
+const SEPARATE = `[agent]
+timeout_sec = 120
+[verifier]
+timeout_sec = 60
+[verifier.environment]
+cpus = 4
+memory_mb = 1024
+[environment]
+cpus = 1
+memory_mb = 2048
+`;
+
+function root() {
+  const r = mkdtempSync(join(tmpdir(), "orbit-harbor-official-"));
+  dirs.push(r);
+  return r;
+}
+
+it("leases the larger of the agent and separate verifier environments plus the runner", () => {
+  const r = root();
+  const t = parseHarborTask(
+    task(r, "sep", SEPARATE, "services:\n  db:\n    image: redis\n    mem_limit: 512m\n"),
+    "sep",
+  );
+  // Agent env 1 CPU / 2 GB + unlimited db (1 CPU) and 0.5 GB; verifier 4 CPU / 1 GB; runner 1 GB.
+  expect(trialResources(t)).toEqual({ cpus: 4, memGB: 3.5, gpus: 0 });
+  // Harbor adds an unlimited egress-control sidecar to environments with a non-public phase.
+  const closed = parseHarborTask(
+    task(
+      r,
+      "closed",
+      SEPARATE.replace("[environment]\n", '[environment]\nnetwork_mode = "no-network"\n'),
+    ),
+    "closed",
+  );
+  expect(trialResources(closed)).toEqual({ cpus: 4, memGB: 4, gpus: 0 });
+});
+
+it("plans one process Run that the runner verifies, with the frozen runtime choice", () => {
+  const r = root();
+  task(r, "sep", SEPARATE);
+  const benchmark = {
+    name: "fixture",
+    path: r,
+    config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
+  };
+  const req = (op: string, method: unknown, extra = {}) =>
+    AdapterRequest.parse({
+      protocol: 1,
+      op,
+      benchmark,
+      trial: {
+        id: "job.00001",
+        task: "sep",
+        method,
+        seed: 1,
+        options: {},
+        staging: join(r, "staging"),
+        hostNetwork: false,
+      },
+      ...extra,
+    });
+  const tasks = handle(
+    harborAdapter,
+    AdapterRequest.parse({ protocol: 1, op: "tasks", benchmark }),
+  );
+  expect(
+    (tasks as { capabilities: { methods: string[]; rescore: string } }).capabilities,
+  ).toMatchObject({
+    methods: ["oracle", "empty"],
+    rescore: "none",
+  });
+  const reply = handle(harborAdapter, req("solve", { name: "o", agent: "oracle" })) as {
+    spec: Record<string, unknown>;
+    verification: unknown;
+  };
+  expect(reply.verification).toEqual({ by: "runner", environment: "separate" });
+  expect(reply.spec).toMatchObject({
+    backend: "process",
+    composeProjects: "sequential",
+    resources: { cpus: 4, memGB: 3, gpus: 0 },
+  });
+  const command = reply.spec.command as string[];
+  expect(command.slice(0, 2)).toEqual(["/opt/harbor/bin/python", "-I"]);
+  expect(command[2]).toMatch(/orbit_harbor_trial\.py$/);
+  expect(() =>
+    handle(harborAdapter, req("solve", { name: "c", agent: "codex", auth: "p" })),
+  ).toThrow(/does not run codex methods yet/);
+  expect(() =>
+    harborAdapter.verify({ ...req("verify", { name: "o", agent: "oracle" }), solve: {} } as never),
+  ).toThrow(/verifies itself/);
+});
+
+function summary(output: string, value: unknown) {
+  write(join(output, "harbor", "t1", "orbit-harbor.json"), JSON.stringify(value));
+}
+
+it("imports Harbor results conservatively", () => {
+  const r = root();
+  const t = parseHarborTask(task(r, "sep", SEPARATE), "sep");
+  const solve = { run: {} as Run, output: join(r, "out") };
+  const score = () => officialScore(t, "t1", solve);
+  expect(score()).toMatchObject({ invalid: true, failure: "infra" });
+  const finished = { state: "finished", verifierMode: "separate", exception: null };
+  summary(solve.output, { ...finished, rewards: { reward: 1 } });
+  expect(score()).toMatchObject({ score: 1, invalid: false, metrics: { resolved: 100 } });
+  summary(solve.output, { ...finished, rewards: { a: 0.5, b: 1 } });
+  expect(score()).toMatchObject({ invalid: true, failure: "scorer_error" });
+  summary(solve.output, { ...finished, verifierMode: "shared", rewards: { reward: 1 } });
+  expect(score().issues?.[0]).toMatch(/shared mode; the task declares separate/);
+  const exception = (type: string, known: boolean, hasValidReward: boolean) => ({
+    ...finished,
+    rewards: { reward: 0 },
+    exception: { type, message: "boom", known, policy: { shouldGrade: true, hasValidReward } },
+  });
+  summary(solve.output, exception("AgentTimeoutError", true, true));
+  expect(score()).toMatchObject({ score: 0, invalid: false });
+  expect(score().issues?.[0]).toMatch(/AgentTimeoutError/);
+  summary(solve.output, exception("AgentAuthenticationError", true, false));
+  expect(score()).toMatchObject({ invalid: true, failure: "model_unavailable" });
+  summary(solve.output, exception("EnvironmentStartTimeoutError", true, false));
+  expect(score()).toMatchObject({ invalid: true, failure: "infra" });
+  summary(solve.output, exception("RuntimeError", false, true));
+  expect(score()).toMatchObject({ invalid: true, failure: "infra" });
+  summary(solve.output, { state: "runner_error", error: "ImportError: harbor" });
+  expect(score().issues?.[0]).toMatch(/did not finish: runner_error/);
+});
+
+it("scores a runner-verified trial from its solve Run without a verify Run", async () => {
+  const r = root();
+  task(r, "sep", SEPARATE);
+  const home = root();
+  const paths = orbitPaths({ ORBIT_HOME: home });
+  ensureHome(paths);
+  const store = new Store(paths.db);
+  stores.push(store);
+  const runs = new RunService({ store, paths, probe: vi.fn() });
+  const submitted: Run[] = [];
+  vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+    const queued = Run.parse({
+      id: `run-${submitted.length + 1}`,
+      spec,
+      state: "queued",
+      reason: null,
+      exitCode: null,
+      node: "fixture",
+      image: null,
+      containerId: null,
+      lease: null,
+      code: null,
+      cleanup: "pending",
+      note: "",
+      createdAt: at,
+      startedAt: null,
+      endedAt: null,
+    });
+    store.putRun(queued);
+    submitted.push(queued);
+    return queued;
+  });
+  const registry = new BenchmarkRegistry(paths.benchmarks);
+  registry.put({
+    name: "fixture",
+    path: r,
+    adapter: "harbor",
+    config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
+  });
+  const bench = new BenchService({
+    store,
+    paths,
+    runs,
+    registry,
+    self: [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))],
+  });
+  bench.start();
+  const job = await bench.submit({
+    benchmark: "fixture",
+    methods: [{ name: "o", agent: "oracle" }],
+  });
+  await expect.poll(() => store.trials(job.id)[0]?.state, { timeout: 15_000 }).toBe("solving");
+  const trial = store.trials(job.id)[0];
+  expect(trial?.verification).toEqual({ by: "runner", environment: "separate" });
+  const solve = submitted[0] as Run;
+  write(
+    join(runs.dirs(solve.id).output, "harbor", trial?.id ?? "", "orbit-harbor.json"),
+    JSON.stringify({ state: "finished", verifierMode: "separate", rewards: { reward: 1 } }),
+  );
+  const done = {
+    ...solve,
+    state: "succeeded" as const,
+    exitCode: 0,
+    cleanup: "done" as const,
+    startedAt: at,
+    endedAt: at,
+  };
+  store.putRun(done);
+  runs.emit("change", { run: done });
+  await expect.poll(() => store.getTrial(trial?.id ?? "")?.state, { timeout: 15_000 }).toBe("done");
+  const outcome = store.getTrial(trial?.id ?? "")?.outcome;
+  expect(outcome).toMatchObject({ evaluation: "valid", score: 1, cleanup: "done" });
+  expect(submitted).toHaveLength(1);
+  expect(() => bench.rescore(job.id)).toThrow(/does not support rescoring/);
+  bench.stop();
+});

@@ -87,6 +87,13 @@ export interface HarborOptions {
    */
   category?: string;
   profiles?: string;
+  /**
+   * `official` runs each trial as one official Harbor Trial in a process Run (official-runtime.ts);
+   * default `orbit` is Orbit's own runtime. Part of the registration, so jobs never mix runtimes.
+   */
+  runtime?: string;
+  /** Absolute path of the Python that has Harbor installed (official runtime). */
+  harborPython?: string;
 }
 
 const HARBOR_CONFIG = new Set([
@@ -95,6 +102,8 @@ const HARBOR_CONFIG = new Set([
   "gpuTypes",
   "category",
   "profiles",
+  "runtime",
+  "harborPython",
 ]);
 
 export function harborOptions(config: Record<string, string>): HarborOptions {
@@ -105,6 +114,14 @@ export function harborOptions(config: Record<string, string>): HarborOptions {
   if (config.allowlistNetwork && config.allowlistNetwork !== "public")
     throw new Error("allowlistNetwork must be public");
   if (config.gpuTypes && config.gpuTypes !== "any") throw new Error("gpuTypes must be any");
+  if (config.runtime && config.runtime !== "orbit" && config.runtime !== "official")
+    throw new Error("runtime must be orbit or official");
+  if (config.runtime === "official" && !config.harborPython?.startsWith("/"))
+    throw new Error(
+      "the official runtime needs -c harborPython=<absolute path to Harbor's Python>",
+    );
+  if (config.harborPython && config.runtime !== "official")
+    throw new Error("harborPython is only used by the official runtime");
   return config;
 }
 

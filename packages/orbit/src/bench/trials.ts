@@ -23,6 +23,7 @@ import {
   sampleIdentity,
   sampleLabel,
   type Trial,
+  type TrialVerification,
   trialRunIds,
 } from "../contracts/index.ts";
 import { metricValue, resolveMetrics } from "../contracts/metrics.ts";
@@ -379,10 +380,11 @@ export class TrialMachine {
       return;
     }
     try {
-      const { spec, issues } = await this.solveSpec(job, t);
+      const { spec, issues, verification } = await this.solveSpec(job, t);
       t.issues.push(...issues);
       const run = await this.submitRun(job, t, "solve", spec);
       t.solveRunId = run.id;
+      t.verification = verification;
       t.state = "solving";
       this.deps.store.putTrial(t);
       await this.cancelIfJobCancelled(job.id, t, run.id);
@@ -441,8 +443,15 @@ export class TrialMachine {
         ? undefined
         : job.spec.timeoutMin * (batch?.trials.length ?? 1),
     );
-    if (batch && spec.after) throw new Error("shared solves require independent verification");
-    return { spec, issues: reply.issues };
+    if (batch && (spec.after || reply.verification))
+      throw new Error("shared solves require independent verification by Orbit");
+    if (reply.verification && spec.after)
+      throw new Error("a solve verified by its runner cannot also define an after phase");
+    const verification: TrialVerification = reply.verification ?? {
+      by: "orbit",
+      environment: spec.after ? "shared" : "separate",
+    };
+    return { spec, issues: reply.issues, verification };
   }
 
   private async stepBatchPending(job: BenchJob, t: Trial): Promise<void> {
@@ -478,6 +487,7 @@ export class TrialMachine {
         for (const member of trials) {
           const fresh = this.deps.store.getTrial(member.id) as Trial;
           fresh.solveRunId = solve.id;
+          fresh.verification = { by: "orbit", environment: "separate" };
           if (fresh.state === "pending") fresh.state = "solving";
           if (fresh.state === "done" && fresh.outcome) fresh.outcome.cleanup = cleanupOf(solve);
           fresh.issues = [...new Set([...fresh.issues, ...issues])];
@@ -550,7 +560,8 @@ export class TrialMachine {
     const sv = solveVerdict(solve);
     // An Agent that could not reach or use its model left nothing worth verifying; an explicit
     // rescore (history kept) verifies anyway, and an after phase has already verified.
-    const agent = t.history.length === 0 ? await this.agentFailure(solve) : null;
+    const runner = t.verification?.by === "runner";
+    const agent = t.history.length === 0 && !runner ? await this.agentFailure(solve) : null;
     if (agent && !solve.spec.after)
       return this.finish(t, classify(solve, null, null, t.issues, agent));
     if ((!sv.verify || this.cancelled(job.id, t)) && !batchEvidence) {
@@ -561,8 +572,9 @@ export class TrialMachine {
       }
       return this.finish(t, outcome);
     }
-    // The verifier ran in the solve container (its after phase): score from the solve run.
-    if (solve.spec.after) return this.score(job, t, solve, solve);
+    // The verifier ran in the solve container (its after phase) or inside the upstream runner:
+    // score from the solve run.
+    if (solve.spec.after || runner) return this.score(job, t, solve, solve);
     let spec: RunSpecInput;
     try {
       const { b, trial } = this.context(job, t);
@@ -598,9 +610,12 @@ export class TrialMachine {
   /** Score a trial whose verification has ended; `verify` is the solve run for an after phase. */
   private async score(job: BenchJob, t: Trial, solve: Run, verify: Run): Promise<void> {
     const inline = verify.id === solve.id;
-    const ran = inline
-      ? solve.after?.state === "succeeded" || solve.after?.state === "failed"
-      : verify.startedAt && verify.state !== "cancelled" && verify.state !== "lost";
+    const runner = inline && t.verification?.by === "runner";
+    const ran = runner
+      ? solve.startedAt !== null && (solve.state === "succeeded" || solve.state === "failed")
+      : inline
+        ? solve.after?.state === "succeeded" || solve.after?.state === "failed"
+        : verify.startedAt && verify.state !== "cancelled" && verify.state !== "lost";
     let score: ScoreResult | null = null;
     if (ran) {
       try {
@@ -638,9 +653,10 @@ export class TrialMachine {
         score.review.details = { ...score.review.details, mcpToolsUsed: mcpTools.join(", ") };
       }
     }
-    const agent = await this.agentFailure(solve);
+    const agent = runner ? null : await this.agentFailure(solve);
     const outcome = classify(solve, verify, score, t.issues, agent, {
       independentEpisode: Boolean(t.batch),
+      runner,
     });
     this.recordMetrics(job, verify, outcome);
     this.finish(t, outcome);

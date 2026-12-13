@@ -768,6 +768,17 @@ export const ExecutionAttempt = z.object({
 export type ExecutionAttempt = z.infer<typeof ExecutionAttempt>;
 
 export const TrialState = z.enum(["pending", "solving", "verifying", "done"]);
+/**
+ * Who executed the benchmark's verification and whether it ran in an environment separate from the
+ * solve. `orbit` verifies with a verify Run (separate) or the solve Run's `after` phase (shared);
+ * `runner` means a trusted upstream runner verified inside the solve Run (no Orbit verify Run).
+ */
+export const TrialVerification = z.strictObject({
+  by: z.enum(["orbit", "runner"]),
+  environment: z.enum(["shared", "separate"]),
+});
+export type TrialVerification = z.infer<typeof TrialVerification>;
+
 export const Trial = z
   .object({
     id: z.string(),
@@ -778,6 +789,8 @@ export const Trial = z
     solveRunId: z.string().nullable(),
     verifyRunId: z.string().nullable(),
     batch: BatchEpisode.optional(),
+    /** How the current solve is verified; absent on trials recorded before it was kept. */
+    verification: TrialVerification.optional(),
     /** Earlier executions retained when a compatible batch retry is adopted. */
     priorAttempts: z.array(ExecutionAttempt).optional(),
     /** Notes gathered before the outcome (e.g. artifacts the solve run did not produce). */

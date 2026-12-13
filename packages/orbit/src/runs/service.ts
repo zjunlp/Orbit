@@ -124,6 +124,10 @@ const SubmissionEnvelope = RunSubmissionEnvelope.extend({ spec: z.unknown() });
 /** Group of the runs created by `testAuth`. */
 export const AUTH_TEST_GROUP = "auth-test";
 
+/** Docker runs and process runs that start compose environments count toward Docker concurrency. */
+const holdsDocker = (spec: RunSpec) =>
+  spec.backend === "docker" || spec.composeProjects !== undefined;
+
 /**
  * The single owner of Run state on this node: submission, queueing, leases, container lifecycle,
  * evidence collection and cleanup. Emits "change" for every persisted update.
@@ -390,9 +394,10 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     const starting = this.localStarting;
     const maxStarting = this.maxStarting;
     const maxConcurrentDockerRuns = readConfig(this.paths.config).maxConcurrentDockerRuns;
-    const activeDockerRuns = leases.filter(
-      (lease) => this.store.getRun(lease.runId)?.spec.backend === "docker",
-    ).length;
+    const activeDockerRuns = leases.filter((lease) => {
+      const spec = this.store.getRun(lease.runId)?.spec;
+      return spec !== undefined && holdsDocker(spec);
+    }).length;
     return {
       ...value,
       admission: {
@@ -893,7 +898,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       );
       const localErr =
         hostProtection(res, this.localStarting, this.maxStarting) ??
-        (run.spec.backend === "docker" &&
+        (holdsDocker(run.spec) &&
         res.admission?.maxConcurrentDockerRuns !== undefined &&
         (res.admission.activeDockerRuns ?? 0) >= res.admission.maxConcurrentDockerRuns
           ? `waiting for Docker concurrency (${res.admission.activeDockerRuns}/${res.admission.maxConcurrentDockerRuns} active; includes cleanup)`

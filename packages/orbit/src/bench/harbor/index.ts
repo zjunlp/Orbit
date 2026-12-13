@@ -1,9 +1,12 @@
-// The built-in `harbor` adapter: lists Harbor task directories and runs them with Orbit's own
-// runtime (orbit-runtime.ts). Benchmark-specific evidence lives in extensions.ts, never here.
+// The built-in `harbor` adapter: lists Harbor task directories and runs them with the runtime the
+// registration chose: Orbit's own (orbit-runtime.ts, default) or the official Harbor Trial
+// (official-runtime.ts). Never both, never a fallback. Benchmark-specific evidence lives in
+// extensions.ts, never here.
 import { join } from "node:path";
 import type { AdapterRequest, ScoreResult } from "../../contracts/index.ts";
-import type { AdapterHandlers } from "../adapter.ts";
+import type { AdapterHandlers, ScoreReply } from "../adapter.ts";
 import { HARBOR_EXTENSIONS } from "./extensions.ts";
+import { officialScore, officialSolve } from "./official-runtime.ts";
 import { harborReview, harborReward, harborSolveSpec, harborVerifySpec } from "./orbit-runtime.ts";
 import {
   findHarborTasks,
@@ -52,46 +55,69 @@ export const harborAdapter: AdapterHandlers = {
   tasks: (req) => listing(req).map(toBenchTask),
   info: (req) => {
     const opts = harborOptions(req.benchmark.config);
+    const official = opts.runtime === "official";
     const orgs = new Set(listing(req).map((t) => t.extension));
     const declared = HARBOR_EXTENSIONS.filter((e) => orgs.has(e.org) && e.capabilities);
     return {
       capabilities: {
         ...Object.assign({}, ...declared.map((e) => e.capabilities)),
-        methods: ["oracle", "empty", "cli"],
+        methods: official ? ["oracle", "empty"] : ["oracle", "empty", "cli"],
         conditions: {
           Format: "Harbor task directories; each task's own environment and verifier",
+          Runtime: official
+            ? "official Harbor Trial per trial (Harbor verifies inside the Run)"
+            : "Orbit's Harbor runtime",
           ...(opts.category ? { Category: `${opts.category} (declared at registration)` } : {}),
         },
         scoreKind: "scalar",
-        rescore: "evidence",
+        // The official runner's verification cannot be repeated from Orbit's records yet.
+        rescore: official ? "none" : "evidence",
         // Every Harbor task ships solution/solve.sh; tasks tagged with a partial oracle are skipped.
         calibration: { oracle: "max" },
       },
     };
   },
-  solve: ({ benchmark, trial }) => {
-    const t = harborTask(benchmark.path, trial.task, harborOptions(benchmark.config));
+  solve: (req) => {
+    const { benchmark, trial } = req;
+    const opts = harborOptions(benchmark.config);
+    const t = harborTask(benchmark.path, trial.task, opts);
+    if (opts.runtime === "official") return officialSolve(t, req, opts);
     return {
       spec: harborSolveSpec(t, trial.method, trial.staging, trial.timeoutMin),
       issues: t.deviations.map((d) => `deviation: ${d}`),
     };
   },
   verify: ({ benchmark, trial, solve }) => {
-    const t = harborTask(benchmark.path, trial.task, harborOptions(benchmark.config));
+    const opts = harborOptions(benchmark.config);
+    if (opts.runtime === "official") throw new Error("the official Harbor runner verifies itself");
+    const t = harborTask(benchmark.path, trial.task, opts);
     const { spec, missing } = harborVerifySpec(t, solve.output, trial.staging);
     return { spec, issues: missing.map((m) => `artifact not produced: ${m}`) };
   },
   score: async ({ benchmark, trial, solve, verify }) => {
-    // Shared mode: the solve run's after phase collected /logs/verifier into output/after/.
-    const sub = verify.run.spec.after ? "after" : "collected";
-    const r = harborReward(join(verify.output, sub, "logs", "verifier"));
+    const opts = harborOptions(benchmark.config);
+    const source = () => {
+      // A missing task source must not invalidate saved rewards.
+      try {
+        return harborTask(benchmark.path, trial.task, opts);
+      } catch {
+        return null;
+      }
+    };
+    let r: ScoreReply;
+    if (opts.runtime === "official") r = officialScore(source(), trial.id, solve);
+    else {
+      // Shared mode: the solve run's after phase collected /logs/verifier into output/after/.
+      const sub = verify.run.spec.after ? "after" : "collected";
+      r = harborReward(join(verify.output, sub, "logs", "verifier"));
+      r.review = harborReview(verify.output, sub);
+      if (r.score !== null) r.metrics = { resolved: r.score >= 1 ? 100 : 0 };
+    }
     const reply: ScoreResult = {
       ...r,
       maxScore: r.maxScore ?? 1,
       invalid: r.invalid ?? false,
       issues: r.issues ?? [],
-      ...(r.score === null ? {} : { metrics: { resolved: r.score >= 1 ? 100 : 0 } }),
-      review: harborReview(verify.output, sub),
     };
     let extension: string | null | undefined;
     const ctx = {
@@ -100,16 +126,7 @@ export const harborAdapter: AdapterHandlers = {
       reply,
       // A missing task source must not invalidate saved rewards.
       extension: () => {
-        if (extension === undefined)
-          try {
-            extension = harborTask(
-              benchmark.path,
-              trial.task,
-              harborOptions(benchmark.config),
-            ).extension;
-          } catch {
-            extension = null;
-          }
+        if (extension === undefined) extension = source()?.extension ?? null;
         return extension;
       },
     };
