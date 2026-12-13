@@ -124,7 +124,7 @@ import {
   resolveTaskSelection,
   trialSlots,
 } from "./submit-validation.ts";
-import { buildReport, sameReport } from "./summary.ts";
+import { buildReport, sameReport, sameResults } from "./summary.ts";
 import {
   readJobTaskFile,
   resolveTaskFile,
@@ -173,6 +173,9 @@ export class BenchService {
   private readonly listings = new Map<string, CachedListing>();
   private listingQueue: Promise<void> = Promise.resolve();
   private readonly submissions = new Map<string, { digest: string; promise: Promise<BenchJob> }>();
+  /** Jobs whose latest report could not be written, with the reason it was due; retried. */
+  private readonly unpublished = new Map<string, BenchReport["reason"]>();
+  private publishTimer: NodeJS.Timeout | null = null;
 
   constructor(deps: BenchServiceDeps) {
     this.deps = deps;
@@ -225,6 +228,10 @@ export class BenchService {
         this.deps.log?.(`bench trial ${t.id}: repaired outcome cleanup`);
     }
     this.trials.advanceAll(this.deps.store.openTrials().map((t) => t.id));
+    this.publishTimer = setInterval(() => {
+      for (const [jobId, reason] of this.unpublished) this.writeReport(jobId, reason);
+    }, 30_000);
+    this.publishTimer.unref();
     // A calibration job that ended while the daemon was down still gets its rescore step.
     for (const j of this.deps.store.recoveryJobs())
       if (j.spec.calibration && j.state !== "running" && j.rescore?.state !== "done")
@@ -233,6 +240,8 @@ export class BenchService {
 
   stop(): void {
     this.stopped = true;
+    if (this.publishTimer) clearInterval(this.publishTimer);
+    this.publishTimer = null;
     this.preparation.stop();
     this.calibrations.stop();
   }
@@ -1354,9 +1363,14 @@ export class BenchService {
 
   /**
    * Append a report revision when the job's results changed since the last one (design §7.3).
-   * Earlier revisions are never rewritten. Failures only log: a report is derived evidence.
+   * Earlier revisions are never rewritten. A failed write is retried (every 30 s and on read) rather
+   * than leaving an earlier revision to stand for the new results.
    */
-  private writeReport(jobId: string, reason: BenchReport["reason"]): BenchReport | null {
+  private writeReport(
+    jobId: string,
+    reason: BenchReport["reason"],
+    same: (a: BenchReport, b: BenchReport) => boolean = sameReport,
+  ): BenchReport | null {
     try {
       const job = this.deps.store.getJob(jobId);
       if (!job) return null;
@@ -1369,25 +1383,29 @@ export class BenchService {
         nowIso(),
         (id) => this.deps.runs.get(id),
       );
-      if (last && sameReport(last, next)) return null;
+      this.unpublished.delete(jobId);
+      if (last && same(last, next)) return null;
       this.deps.store.addReport(next);
       return next;
     } catch (e) {
+      // Never let the previous revision stand for these results: publish it again later.
+      this.unpublished.set(jobId, reason);
       this.deps.log?.(`bench job ${jobId}: report: ${(e as Error).message}`);
       return null;
     }
   }
 
   /**
-   * Report revisions of a job, oldest first. A finished job from before reports existed gets one
-   * (`backfill`) on first read.
+   * Report revisions of a job, oldest first. A finished job from before reports existed, or one whose
+   * last write failed, gets its revision (`backfill`, or the reason it was due) on read.
    */
   reports(id: string): BenchReport[] {
     const job = this.deps.store.getJob(id);
     if (!job) throw new NotFoundError(`bench job not found: ${id}`);
-    const all = this.deps.store.reports(id);
-    if (all.length === 0 && job.state !== "running" && !this.deps.store.hasOpenTrials(id))
-      this.writeReport(id, "backfill");
+    // An ended job whose latest revision does not match its trials (a write failed, also before a
+    // restart) gets the missing revision now; writeReport appends nothing when they match.
+    if (job.state !== "running" && !this.deps.store.hasOpenTrials(id))
+      this.writeReport(id, this.unpublished.get(id) ?? "backfill", sameResults);
     return this.deps.store.reports(id);
   }
 }

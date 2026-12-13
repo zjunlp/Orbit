@@ -205,6 +205,29 @@ class EvaluationClient:
                                      for t in trials):
             raise EvaluationError("benchmark evaluation did not produce valid completed trials",
                                   job_id=job["id"], detail=detail)
+        for attempt in range(10):
+            try:
+                report, entries = self._published_report(job, detail, trials)
+                break
+            except EvaluationError as exc:
+                if not exc.retryable or attempt == 9:
+                    raise
+                time.sleep(3)
+        # Evidence follows the report's adopted Runs, so it matches the scores returned with it.
+        artifacts, seen = [], set()
+        for entry in entries.values():
+            for phase in ("solve", "verify"):
+                run_id = entry.get(f"{phase}RunId")
+                if run_id and run_id not in seen:
+                    seen.add(run_id)
+                    files = json.loads(self._read("artifacts", run_id, "--json").stdout)
+                    artifacts.append({"run_id": run_id, "phase": phase, "files": files["files"],
+                                      "truncated": files.get("truncated", False)})
+        return {"schema": "orbit.evaluation-result/1", **detail, "report": report,
+                "artifacts": artifacts, "cleanup": {"complete": True}, "context": data["context"]}
+
+    def _published_report(self, job, detail, trials):
+        """The latest report, only when it covers exactly these results (else retryable)."""
         reports = json.loads(self._read("bench", "report", job["id"], "--json").stdout)
         if not isinstance(reports, list) or not reports:
             raise EvaluationError("benchmark has no sealed evaluation report", job_id=job["id"])
@@ -220,23 +243,22 @@ class EvaluationClient:
         if (any(not isinstance(m, dict) for m in methods) or len(methods) != len(expected_methods)
                 or {m.get("method") for m in methods} != expected_methods):
             raise EvaluationError("benchmark report method coverage differs from the job", job_id=job["id"], detail=detail)
+        # The report must be the one for these results: a newer outcome without its report means the
+        # report is not published yet, and an older report must not stand in for it.
+        entries = {e.get("trial"): e for m in methods for e in (m.get("entries") or []) if isinstance(e, dict)}
+        for trial in trials:
+            entry = entries.get(trial.get("id"))
+            if (not entry or entry.get("solveRunId") != trial.get("solveRunId")
+                    or entry.get("verifyRunId") != trial.get("verifyRunId")):
+                raise EvaluationError("the report for the latest results is not published yet",
+                                      job_id=job["id"], retryable=True)
         def finite(value):
             return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
         if any(not isinstance(m, dict) or not isinstance(m.get("official"), dict) or not finite(m["official"].get("value"))
                or m["official"].get("partial") or m.get("missing", 1) or m.get("invalid", 1) or m.get("unknown", 1)
                for m in methods):
             raise EvaluationError("benchmark report is incomplete", job_id=job["id"], detail=detail)
-        artifacts, seen = [], set()
-        for trial in trials:
-            for phase in ("solve", "verify"):
-                run_id = trial.get(f"{phase}RunId")
-                if run_id and run_id not in seen:
-                    seen.add(run_id)
-                    files = json.loads(self._read("artifacts", run_id, "--json").stdout)
-                    artifacts.append({"run_id": run_id, "phase": phase, "files": files["files"],
-                                      "truncated": files.get("truncated", False)})
-        return {"schema": "orbit.evaluation-result/1", **detail, "report": report,
-                "artifacts": artifacts, "cleanup": {"complete": True}, "context": data["context"]}
+        return report, entries
 
     def read_artifact(self, run_id, path):
         return self._read("artifact", run_id, path).stdout

@@ -25,6 +25,11 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
     .option("--run <id>", "select a Run (repeatable)", collect, [])
     .option("--trial <id>", "select a trial's solve Run (repeatable)", collect, [])
     .option("--job <id>", "select a job's solve Runs (repeatable)", collect, [])
+    .option(
+      "--report <revision>",
+      "with one --job: the solves that report revision adopted",
+      Number,
+    )
     .option("--tasks-file <path>", "UTF-8 task IDs, one per line")
     .option("--method <name>", "filter method name (repeatable)", collect, [])
     .option("--valid-only", "include only valid evaluations")
@@ -43,6 +48,7 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
         run: string[];
         trial: string[];
         job: string[];
+        report?: number;
         method: string[];
         tasksFile?: string;
         validOnly?: boolean;
@@ -64,6 +70,7 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
           runs: opts.run,
           trials: opts.trial,
           jobs: opts.job,
+          ...(opts.report === undefined ? {} : { reportRevision: opts.report }),
           tasks,
           methods: opts.method,
           validOnly: opts.validOnly,

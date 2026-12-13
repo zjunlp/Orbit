@@ -354,6 +354,19 @@ export function sameReport(a: BenchReport, b: BenchReport): boolean {
   return body(a) === body(b);
 }
 
+/** Whether two reports adopt the same attempts with the same verdicts (costs may still settle). */
+export function sameResults(a: BenchReport, b: BenchReport): boolean {
+  const body = (r: BenchReport) =>
+    JSON.stringify([
+      r.planDigest,
+      r.official,
+      r.methods.map((m) =>
+        m.entries.map((e) => [e.trial, e.solveRunId, e.verifyRunId, e.evaluation, e.value]),
+      ),
+    ]);
+  return body(a) === body(b);
+}
+
 /** Metrics shared by all jobs, as the first job declares them; its primary stays primary. */
 function sharedMetrics(jobs: BenchJob[]): MetricSpec[] {
   const [first, ...rest] = jobs.map((j) => resolveMetrics(j.metrics));
