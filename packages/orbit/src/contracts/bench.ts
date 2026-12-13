@@ -1097,6 +1097,49 @@ export const BenchReport = z.object({
 });
 export type BenchReport = z.infer<typeof BenchReport>;
 
+/**
+ * Where a job's wall-clock time went, per Run (design §4.2, scheduling M0): requests, measured
+ * peaks and the timestamps of queueing, leasing, start, end and the release after cleanup.
+ * Derived from Run records and events only; replays and profiles read this.
+ */
+export const TimelineRun = z.object({
+  runId: z.string(),
+  phase: z.string().nullable(),
+  trials: z.array(z.string()),
+  tasks: z.array(z.string()),
+  method: z.string().nullable(),
+  backend: z.enum(["docker", "process"]),
+  state: z.string(),
+  requested: z.object({ cpus: z.number(), memGB: z.number(), gpus: z.number() }),
+  usage: z.object({ peakCpus: z.number(), meanCpus: z.number(), peakMemGB: z.number() }).nullable(),
+  at: z.object({
+    submitted: z.string(),
+    leased: z.string().nullable(),
+    imageReady: z.string().nullable(),
+    containerStart: z.string().nullable(),
+    started: z.string().nullable(),
+    ended: z.string().nullable(),
+    released: z.string().nullable(),
+  }),
+  /** Seconds: waiting for admission, from lease to running, running, and from end to release. */
+  seconds: z.object({
+    queue: z.number().nullable(),
+    start: z.number().nullable(),
+    run: z.number().nullable(),
+    cleanup: z.number().nullable(),
+  }),
+  /** Distinct reasons the Run waited for admission, in order. */
+  waitedFor: z.array(z.string()),
+});
+export type TimelineRun = z.infer<typeof TimelineRun>;
+export const BenchTimeline = z.object({
+  jobId: z.string(),
+  createdAt: z.string(),
+  endedAt: z.string().nullable(),
+  runs: z.array(TimelineRun),
+});
+export type BenchTimeline = z.infer<typeof BenchTimeline>;
+
 export const BenchJobDetail = z.object({
   job: BenchJob,
   trials: z.array(Trial),

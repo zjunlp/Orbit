@@ -114,6 +114,7 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.header("Cache-Control", "no-store");
     return c.json(bench.taskFile(c.req.param("id")));
   });
+  api.get("/bench/jobs/:id/timeline", (c) => c.json(bench.timeline(c.req.param("id"))));
   api.get("/bench/jobs/:id/reports", (c) =>
     c.json<{ reports: BenchReport[] }>({ reports: bench.reports(c.req.param("id")) }),
   );

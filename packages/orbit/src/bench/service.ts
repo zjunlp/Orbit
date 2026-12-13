@@ -48,6 +48,7 @@ import {
   BenchSubmissionRequestId,
   type BenchTask,
   type BenchTaskList,
+  type BenchTimeline,
   type BenchUsage,
   benchCoverage,
   CalibrationRequest,
@@ -78,7 +79,12 @@ import { gitSource } from "../workspace/snapshot.ts";
 import { supportedBenchmarks } from "./benchmarks/index.ts";
 import { catalogEntry, type Listing } from "./catalog.ts";
 import { solveVerdict } from "./classify.ts";
-import { consolidateOptions, planConsolidation, sameMethodSetup } from "./consolidate.ts";
+import {
+  benchGroup,
+  consolidateOptions,
+  planConsolidation,
+  sameMethodSetup,
+} from "./consolidate.ts";
 import { agentCatalog, agentCompatibility, authTests, compatibility, methodLines } from "./hub.ts";
 import {
   checkBundleExpectations,
@@ -93,6 +99,7 @@ import {
   jobMatchesRegistration,
 } from "./revision.ts";
 import { compareJobs, summarize } from "./summary.ts";
+import { jobTimeline } from "./timeline.ts";
 
 export { benchGroup } from "./consolidate.ts";
 export { compareJobs, summarize } from "./summary.ts";
@@ -597,6 +604,18 @@ export class BenchService {
     const def = this.agents.get(m.agent);
     if (!def) throw new UserError(`${m.name}: unknown Agent ${m.agent}`);
     return def;
+  }
+
+  /** Per-Run requests, usage and timestamps of a job, for scheduling analysis and replay. */
+  timeline(id: string): BenchTimeline {
+    const job = this.deps.store.getJob(id);
+    if (!job) throw new NotFoundError(`bench job not found: ${id}`);
+    return jobTimeline(
+      job,
+      this.deps.runs.storeList({ group: benchGroup(job.id), limit: 100_000 }),
+      (runId) => this.deps.runs.events(runId),
+      (runId) => this.deps.store.trialsByRun(runId),
+    );
   }
 
   job(id: string): BenchJobDetail {
