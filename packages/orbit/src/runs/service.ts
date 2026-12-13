@@ -77,6 +77,7 @@ import { type ReconcileResult, reconcile as reconcileRuns } from "./reconcile.ts
 import * as remoteRuns from "./remote.ts";
 import * as sampling from "./sampling.ts";
 import * as services from "./services.ts";
+import { STARTED } from "./shim.ts";
 import { runTrajectory } from "./trajectory.ts";
 import type { Targets, UsageSampler } from "./usage.ts";
 import * as watch from "./watch.ts";
@@ -959,9 +960,25 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : QUEUE_GRACE_MS;
   }
 
+  /**
+   * Local runs still starting: Docker runs before their container runs, and process runs that start
+   * compose environments until the first one is up (their runner builds and pulls inside the run).
+   */
+  /** Process runs whose first compose environment is known to be up (the marker never goes away). */
+  private readonly environmentsUp = new Set<string>();
+
   private get localStarting(): number {
-    return this.store.listRuns({ states: ["starting"], limit: 10_000 }).filter((r) => !r.remote)
-      .length;
+    const starting = this.store
+      .listRuns({ states: ["starting"], limit: 10_000 })
+      .filter((r) => !r.remote).length;
+    const environments = this.store.listRuns({ states: ["running"], limit: 10_000 }).filter((r) => {
+      if (r.remote || r.spec.composeProjects === undefined || this.environmentsUp.has(r.id))
+        return false;
+      if (!existsSync(join(this.dirs(r.id).root, "compose", STARTED))) return true;
+      this.environmentsUp.add(r.id);
+      return false;
+    }).length;
+    return starting + environments;
   }
 
   private get maxStarting(): number {

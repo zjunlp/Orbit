@@ -46,6 +46,9 @@ export interface ShimConfig {
   };
 }
 
+/** Written in the compose directory once a `compose up` of the run succeeded. */
+export const STARTED = "started";
+
 /** Global docker options that take a value. */
 const GLOBAL_VALUE = new Set(["-H", "--host", "-c", "--context", "--config", "-l", "--log-level"]);
 /** `docker run` / `create` options without a value. */
@@ -284,10 +287,13 @@ function rewriteCompose(args: string[], call: ComposeCall, cfg: ShimConfig): str
 export function shimMain(configFile: string, args: string[]): void {
   const cfg = JSON.parse(readFileSync(configFile, "utf8")) as ShimConfig;
   let argv: string[];
+  let started: string | null = null;
   try {
     const call = composeCall(args, commandIndex(args));
-    if (call && createsResources(call)) argv = rewriteCompose(args, call, cfg);
-    else
+    if (call && createsResources(call)) {
+      argv = rewriteCompose(args, call, cfg);
+      if (cfg.compose && call.subcommand === "up") started = join(cfg.compose.dir, STARTED);
+    } else
       argv = call
         ? args
         : rewriteDockerArgs(args, cfg, (image) => {
@@ -314,5 +320,12 @@ export function shimMain(configFile: string, args: string[]): void {
     process.stderr.write(`orbit docker shim: ${e.message}\n`);
     process.exit(127);
   });
-  child.on("exit", (code, signal) => process.exit(code ?? (signal ? 128 + 15 : 1)));
+  child.on("exit", (code, signal) => {
+    // The daemon counts the run as starting until its first environment is up (design §4.4).
+    if (code === 0 && started)
+      try {
+        writeFileSync(started, "");
+      } catch {}
+    process.exit(code ?? (signal ? 128 + 15 : 1));
+  });
 }
