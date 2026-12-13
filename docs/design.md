@@ -400,7 +400,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 - **官方口径**：adapter 声明的 `OfficialRule`（`errors: exclude|fail`、`unit: sample|task`、`failValue`、`metric`）在提交时冻结，
   在 job × method 层计算并与 Orbit 口径并列显示、分别命名；有样本未计入即标 `partial`。不以重算值冒充官方分数。
 - **报告修订**：`bench_reports` 按 `(job, revision)` 追加不可变报告（`orbit-report/1`；原生样本计划为 `orbit-report/2`），记录计划、
-  采用的尝试与聚合规则。结果变化时尝试追加，旧报告保留。写失败只记日志，读取已结束作业时仅在无历史报告且无未结 Trial 时尝试回填。`orbit bench report`。
+  采用的尝试与聚合规则。结果变化时尝试追加，旧报告保留。写失败时记入待发布并每 30 s 重试；读取已结束作业时，若最新修订采用的 Run 或判定与当前 Trial 不符则补写（成本后到不产生新修订），旧修订不能代表新结果。`orbit bench report`。
 - attempt 与 retry 分开：attempt 进入 pass@k；retry 只修复基础设施失败，且条件完全相同。
 - 证据信任：产物区分生产者（agent / sidecar / verifier / monitor）与信任级（trusted / self-reported）；可信证据由 service 或 verifier 写出并核验。
 
@@ -553,7 +553,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **SDK**（`assets/python/orbit_evals`）：`EvaluationClient` 的 `prepare / submit / wait / evaluate` 使用 `bench submit --plan`、submission 查询、
   wait、report 与普通 artifact API。Ticket 属于调用方（request ID、body、digest、上下文）；只在提交响应不确定时按 ID 恢复。
   传输超时与 408/429/5xx 有限重试，只读恢复不重新提交。SDK 不写 daemon 状态。
-  `wait` 校验最高已保存的报告修订，按当前 Trial 枚举文件。按指定报告修订锁定成绩与全部证据仍是[交付目标](architecture.md#evidence)。
+  `wait` 只接受覆盖当前全部 Trial 所采用 Run 的最高修订（否则为可重试的“尚未发布”），文件按该修订条目中的 Run 枚举。
 - **一次候选评测就是一个 BenchJob**：框架给出任务 ID、seed 与配置；Orbit 运行 solve、独立 verify、score 与报告，返回前等待全部关联 Run
   清理完成、租约释放。无效或不完整评测不变为算法的零分。
 - **候选**：`Method.candidate` 仅用于 external 配置，保存源码目录及 SHA-256、argv、非密钥 env、passEnv 引用与只读运行时挂载；
@@ -577,7 +577,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **环境关联**：GUI step、episode sample 与 conversation turn 通过显式 `sessionStepIds` / 动作 ID 关联到 ATIF 步骤，不按时钟或文本猜测；
   完整度区分 `agent-only`、`environment-only`、`complete`、`truncated`。
 - **导出**（`POST /trajectory/export`，`orbit trajectory export`）：按 Run / trial / job 与有效性筛选，导出 ATIF 或 Chat JSONL 与 manifest；
-  trial / job 取当前选中的 solve。筛选掉共享 Run 内任一样本时拒绝导出，不按任务 ID 拆会话。默认扫描密钥，命中即失败（可显式脱敏），整体成功或整体失败。见[轨迹](guides/trajectories.md)与[导出](guides/trajectory-export.md)。
+  trial / job 取当前选中的 solve；`--report <revision>`（单个 job）按该报告修订采用的 solve 与判定导出，修订引用而 Trial 已不再记录的证据使导出失败。筛选掉共享 Run 内任一样本时拒绝导出，不按任务 ID 拆会话。默认扫描密钥，命中即失败（可显式脱敏），整体成功或整体失败。见[轨迹](guides/trajectories.md)与[导出](guides/trajectory-export.md)。
 
 ## 8. 多节点
 

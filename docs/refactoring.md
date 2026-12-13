@@ -22,7 +22,7 @@
 | 3 | 通用 Harbor 适配器里写死了具体 Benchmark | `harbor.ts` 按 `embodied-first-exam/`、`metaworldplus-`、`textarena/` 分支，EFE 身份由 `domain=embodied` 标签推断 | 违反“benchmark 专有行为放在 adapter 内”的规则，新增同类适配要改通用核心 | **已修复**：`bench/harbor/extensions.ts` 按 Harbor 组织名挂接 |
 | 4 | “谁执行验证”和“是否独立环境”没有显式记录 | 只能从 `solve.spec.after` 是否存在推断 | 无法表达上游 runner 内部验证，报告也无法说明裁判身份 | **已修复**：`TrialVerification {by, environment}` 写入每个新 Trial |
 | 5 | 被测版本身份不完整 | `bench/revision.ts` 的 basis 不含 Agent 定义内容（命令模板、安装、环境），候选摘要不含挂载内容 | 同名 CLI 改了模板或同路径依赖被替换，版本号不变 | **已实现**：`MethodRevision.identity`，不改写既有 `revision`（§4.3） |
-| 6 | 证据未按报告修订锁定 | 报告条目已记录 `solveRunId/verifyRunId`，但轨迹导出和 SDK 文件列表取当前 Trial，`writeReport` 失败只记日志 | 旧报告可能与新文件拼接，报告写入失败时 SDK 可能读到旧修订 | 阶段 3：按 `(job, revision)` 选择证据（§4.4） |
+| 6 | 证据未按报告修订锁定 | 报告条目已记录 `solveRunId/verifyRunId`，但轨迹导出和 SDK 文件列表取当前 Trial，`writeReport` 失败只记日志 | 旧报告可能与新文件拼接，报告写入失败时 SDK 可能读到旧修订 | **已实现**：导出 `--report`、SDK 一致性校验、待发布重试（§4.4） |
 | 7 | 提交路径职责过于集中 | `BenchService.createSubmission` 约 250 行，混合方法检查、Policy 绑定、计划校验、版本解析和持久化 | 新增被测对象类型或校验规则时容易互相影响 | 阶段 2：抽出评测计划解析（`bench/planning.ts`） |
 | 8 | 调度循环混合策略和准入 | `RunService.schedule` 同时负责排序、主机保护、容量保护、远端放置和租约事务 | 主线 B 无法局部替换策略 | 主线 B P0/P1：抽出纯函数策略，RunService 只保留事务（§5.3） |
 | 9 | 少量历史残留 | `contracts/metrics.ts` 中属于已退役 Gate 的 `alphaAt / nonInferior / mcnemarExact`；`contracts/bench.ts` 中 `METHOD_AGENTS`、`SPECIAL_METHOD_AGENTS`（硬编码 codex/claude-code，重复）；`contracts/agent.ts` 的 `templateError`（与 `harness/definitions.ts` 的校验重复）；Warm 迁移代码 | 都是公开包导出，没有内部使用者 | 列入待确认清单（§3.2） |
@@ -258,4 +258,5 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | Harbor 连接器：官方运行时执行 Orbit Harness（CLI/自定义） | 完成，真实验证 | `ce7cf5e2` |
 | Harbor 与模板声明官方口径（SDK 可用） | 完成 | `2952b1cc` |
 | 阶段 2：精确内容身份、`--expect-identity`、挂载启动前复核 | 完成，真实验证 | `7236edc0` |
+| 阶段 3：按报告修订交付证据、报告发布重试 | 完成 | `9174052c` |
 | 后续 | 见任务记录 Next | — |

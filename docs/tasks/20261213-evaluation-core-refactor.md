@@ -15,6 +15,7 @@ Audit the whole repository, then turn the target architecture into verified code
 - **Harness connector for the official runtime.** CLI methods ask for the Agent through `agentTask.wrapper` with an instruction sentinel, so Orbit renders the Harness argv, auth, bundle and network exactly as for its own runs. Process Runs with `auth` get `$ORBIT_AGENT_HANDOFF` (CLI mounts, Agent home, non-secret env, private secret file, PATH dirs). The runner's `orbit` Harbor agent uploads CLI and home, sources credentials from a private file that it removes before the Agent starts, runs with Harbor's instruction and copies the home back. Orbit's session, ATIF and Agent-failure checks then apply unchanged.
 - **Official aggregation** declared by the Harbor adapter (Harbor mean reward, a missing reward counts 0) and by the `bench init` template, so the evaluation SDK accepts their reports.
 - **Exact identity** (`MethodRevision.identity`, `harness/identity.ts`, `lib/path-digest.ts`). This is a content digest of the definition, host CLI bytes, bundle, settings, candidate source and mount contents; the reasons are listed when it is inexact. `expectedIdentities` / `--expect-identity` reject a different or inexact identity. `Mount.digest` pins candidate mounts, and launch re-checks them before the container starts.
+- **Evidence by report revision.** Trajectory export takes `reportRevision` (`--report`) and uses the solve and scoring that revision adopted. The SDK accepts the latest revision only when it covers the current trials, and lists files from that revision's Runs. A failed report write is retried every 30 s and on read.
 - **Performance**: the runner keeps Harbor-built images (`delete=False`; Orbit removes containers, networks and volumes by label). The docker shim imports dependency-free label/path modules (`executor/labels.ts`, `harness/paths.ts`).
 
 ## Validation
@@ -36,6 +37,8 @@ Real checks ran on prompt (Docker 29.8.0, Compose v5.5.1, CDI, 4× RTX 3090) wit
 | SDK on Harbor and native benchmarks | 2952b1cc | passed | Same revision as the CLI jobs; failed before the official rule was declared |
 | Exact identity across entries; in-place change of the Harness script | 7236edc0 | passed | CLI/native and SDK/Harbor: same exact identity. After an in-place edit the revision is unchanged but the identity differs, so a pinned submission is rejected; restored content is accepted |
 | H₁ retest | 7236edc0 | passed | SDK produced H₁ (Harness + Skills bundle) on native; a CLI retest on official Harbor pinned to its identity scored valid 1 with the bundle in the Agent home |
+| Unit: report-pinned selection, repair of an unpublished revision | 9174052c | passed | R1 (verify-1 invalid) and R2 (rescored, valid) export their own verdicts |
+| SDK evaluate after the change | 9174052c | passed | Native and Harbor: report revision 1; artifacts from report entries |
 | Codex (real model) on official runtime | — | not_run | Needs the user's credentials and model calls; containers here have no internet. Requires authorization and a network route |
 | Compose sidecar task with build-time apt | — | not_run | Builds have no internet in containers here |
 | Timing, trivial separate-verifier task | a9ca993e | measured | Official: 110 s (delete=True) → 84 s (keep images) → 62 s (light shim). TS runtime: about 6 s solve + 4 s verify |
@@ -46,7 +49,6 @@ Real checks ran on prompt (Docker 29.8.0, Compose v5.5.1, CDI, 4× RTX 3090) wit
 1. Codex rows of the eight-combination matrix: needs authorization to use the user's credentials, plus a container network route to the model API (containers here only reach the host proxy through `hostNetwork`, which compose environments do not use).
 2. Extract `bench/planning.ts` from `BenchService.createSubmission` (method checks, Policy binding, plan validation, revisions and identities).
 3. Host CLI identity is checked at submission only; pin it into the Run as for mounts. An old daemon silently ignores `expectedIdentities`; the CLI and daemon must come from the same package.
-4. Phase 3: report-pinned evidence selection for trajectory export and the SDK; a retryable pending state for report publication.
 4. Official runtime coverage: multi-step tasks (`concurrent` compose mode), healthcheck/MCP/skills (currently unsupported because the task parser is shared with the TS runtime), regrade.
 5. Pending user confirmation: removing the dead public exports listed in refactoring.md §3.2, and the legacy Warm migration path.
 6. Mainline B P0: extract scheduling policy functions from `RunService.schedule`.
