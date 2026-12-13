@@ -8,6 +8,8 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261213](20261213-architecture-review.md) Clarify Harness identity, report delivery and the boundary between evaluation and scheduling
+
 - [20261213](20261213-orbit-architecture.md) Define the target architecture, module interfaces and migration checks for both mainlines
 
 - [20261211](20261211-slim-design.md) Slim design.md to boundaries, contracts and decisions; move the taxonomy vocabulary to a guide

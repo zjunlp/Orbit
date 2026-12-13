@@ -1,6 +1,6 @@
 # Orbit status
 
-Updated 2026-12-09. Architecture: [design](design.md). Scheduling plan: [scheduling](scheduling.md). Docs: [map](README.md).
+Updated 2026-12-13. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
 
 **Positioning.** Two mainlines: **(A)** onboard benchmarks and agents and evaluate them Harbor-style; **(B)** schedule resources to speed up agent evaluation and large-scale RSI experiments. Other implemented features are maintained, not expanded.
 
@@ -15,12 +15,13 @@ Updated 2026-12-09. Architecture: [design](design.md). Scheduling plan: [schedul
 ## Mainline B: resources and efficiency
 
 - **Implemented.** One daemon/state writer and Run lifecycle (Docker and native process runners, snapshots, sweeps, preflight, timeouts, cancellation, durable ending phases, confirmed cleanup); GPU exclusive/shared reservations and role allocation, CPU/RAM/device accounting, external-use detection, queue capacity protection, startup/disk limits, live Docker concurrency limits, measured usage and retained phase timing events; request identities and restart recovery; bounded Docker [checkpoints](guides/checkpoints.md); worker placement, code bundles, datasets and mirrored records.
-- **Planned.** [Scheduling plan](scheduling.md) P0–P3: profiling and trace replay; verify pre-creation, image prefetch, measured reservations and adaptive start gate; workload declarations, sibling-batch merging, endpoint limits and environment templates; memory elasticity, multi-node scoring, slack filling and evaluation budgets. Nothing in the plan is implemented yet.
+- **Planned.** [Scheduling plan](scheduling.md) P0–P3 covers profiling and replay, verify preparation, prefetch, adaptive admission, interleaving ready Runs across Jobs, endpoint limits, environment templates, memory elasticity, placement and evaluation budgets.
 - **Measured motivation.** A real SWE-bench Verified RSI run was bounded by container start throughput and conservative memory reservations, with evaluation resources idle during improvement; model serving did not queue.
 
 ## Validation and gaps
 
-- **Validation.** Full `pnpm verify` passes. [SWE-bench Verified](tasks/20261207-swebench-verified-rsi.md) adds sampled official calibration/native parity, a real HarnessGrad improvement and held-out loop, audits and confirmed cleanup. Integration evidence, not full-suite parity or method efficacy.
+- **Prior validation.** [SWE-bench Verified](tasks/20261207-swebench-verified-rsi.md) records a passing `pnpm verify`, sampled calibration and native parity, a real HarnessGrad improvement and held-out loop, audits and confirmed cleanup. This covers the integration only.
+- **Architecture gaps.** Current revisions omit mounted dependency contents and CLI command templates. Job and Trial exports select the current solve. Report-pinned exports, general two-way Harness reuse and hosted official Harbor Trials remain targets.
 - **RSI limits.** Candidate execution is same-host Docker with prepared dependencies. FlashRSI supports text input with public prompts and mean scoring. Live budgets, automatic checkpoint/Ticket association and SICA statistical selection are unsupported or unverified.
 - **Real validation gaps.** Two-machine placement; several GUI/KVM/GPU integrations; full-suite parity for every adapter.
 - **Known issues.** Docker userns-remap/rootless output-permission adaptation is missing; independent users' daemons can lease the same free GPU.
@@ -28,6 +29,5 @@ Updated 2026-12-09. Architecture: [design](design.md). Scheduling plan: [schedul
 
 ## Next
 
-1. Mainline B, P0: per-stage start timing, profiles, timeline export and a replay simulator ([scheduling §9](scheduling.md)).
-2. Mainline B, P1: verify pre-creation, image prefetch, measured reservations, adaptive start gate and streamed results.
-3. Mainline A: continue onboarding through the integration layer (design §7.6) and verify the remaining agent definitions.
+1. Mainline A starts with one H₀ through CLI and RSI, frozen dependencies and report-pinned evidence. Then check the workspace protocol and [eight combinations](architecture.md#migration). Existing integrations and Agent verification can proceed in parallel.
+2. Mainline B starts in parallel with P0 timing, profiles and replay. P1 covers startup and admission, progress streaming and batch reads tied to report revisions ([scheduling §9](scheduling.md)).

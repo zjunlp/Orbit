@@ -19,10 +19,9 @@
 两条主线共用一套基础：一个 daemon（本机状态唯一写者）、一个 Run 生命周期（Docker／原生 runner、快照、超时、
 取消、恢复与确认清理）、一个资源账本和一个记录库（日志、指标、产物、ATIF、评测证据）。
 
-**与 RSI 框架的边界**：框架只通过候选评测接口（SDK 与框架插件，§7.11）接入。框架决定候选、训练／验证／测试划分、
-任务选择、采样和进化方法；benchmark 定义任务环境与评分；Orbit 执行并交付官方报告与产物。框架插件不调用框架原生
-benchmark setup、verifier 或 grade。Orbit 保留配置来源与血缘，可以依据框架声明的依赖结构做调度，但不建立候选或
-进化状态机，不替框架做选择。普通 Run 与参数 Sweep 继续作为通用执行接口。
+**与 RSI 框架的边界。** 框架通过 SDK 与插件（§7.11）提交候选评测，决定 H₀、修改范围、数据划分、采样、反馈使用与下一轮选择。
+Benchmark 定义任务环境和评分。Orbit 执行、核验并交付报告与获准产物。插件只转换输入和反馈，不另行调用框架的 benchmark setup、verifier 或 grade。
+Orbit 记录来源与血缘，不维护进化状态机。改进计算可单独使用普通 Run，参数 Sweep 仍为通用执行接口。
 
 **核心不变量**
 
@@ -40,8 +39,14 @@ benchmark setup、verifier 或 grade。Orbit 保留配置来源与血缘，可�
 
 ## 2. 总体结构
 
-两条主线的[目标架构与迁移计划](architecture.md)按服务接口、评测、运行控制、基础设施四层讨论职责，证据贯穿各层。
-其中尚未通过验收的运行时和接口增量属于提案，当前边界和依赖仍以本文为准。
+[目标架构与迁移计划](architecture.md)采用服务接口、评测、运行控制、基础设施四层。证据贯穿各层。本文约束当前实现，目标接口与验收用例见架构稿。
+
+- **评测状态归 `bench`。** BenchService 和 TrialMachine 管理作业、样本、尝试、判定和报告。适配器只描述执行、解释证据。
+- **执行状态归 RunService。** 评测通过 RunSpec 提交就绪工作，读取 Run 事件与产物。普通 Run 直接进入同一条执行路径。调度策略提供建议，RunService 通过资源账本完成准入、持租与清理。
+- **单一写入者。** 每节点只有 daemon 写本地状态。查询、轨迹转换与导出沿用现有记录，不能推进另一套任务生命周期。
+
+**后续接口遵循的边界。** 普通用户和框架都能指定被测实现，目标是让同一配置既能作为兼容框架的 H₀，也能脱离框架复测。
+评测层按交互协议组合 Harness、Benchmark 和运行时，分别核验验证执行者与环境隔离。进度通知不授予反馈权限。具体支持范围见 §7。
 
 ```
 Agent (Codex / Claude Code, on host)
@@ -279,7 +284,7 @@ Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态�
 ## 6. Agent 与认证
 
 **Agent 定义**（`contracts.AgentDefinition`）：Orbit 能驱动的每个 Agent CLI 都是一份声明，内置在 `harness/definitions.ts`，
-用户定义在 `~/.orbit/agents.json`。Agent 名同时是 auth profile 的 `harness`、评测配置的 `agent` 和会话的 `harness`，是稳定标识。
+用户定义在 `~/.orbit/agents.json`。Agent 名关联 auth profile 的 `harness`、评测配置的 `agent` 和会话的 `harness`。判断被测版本还要核对 §7.2 的配置修订及其覆盖范围。
 
 ```
 { name, description?, install, auth, command, env, capabilities, verified, origin }
@@ -322,15 +327,15 @@ Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态�
 ### 7.1 模型
 
 ```
-Configuration = Agent definition + model + effort + auth + optional bundle, or Policy snapshot, or external entrypoint + config
+Configuration = Agent definition + model + effort + auth + optional bundle, or Policy snapshot, or external entrypoint / candidate
 Benchmark     = tasks + per-task environment + instruction + verifier + aggregation
-Trial         = task (or frozen sample) × Configuration × seed → solve Run + verify Run (independent)
+Trial         = (task × seed or frozen sample) × Configuration → solve → verify → score
 Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore, metrics?, failure?, issues[], episode?, review?, cleanup }
 ```
 
 **评测配置**（兼容类型 `contracts.Method`，API/CLI 中仍叫 `method`）：
 `{ name, agent, auth?, model?, effort?, bundle?, policyRef?, policySnapshot?, entrypoint?, config?, passEnv?, candidate? }`。
-`agent` 是已注册的 Agent 名，或保留名：`external`（adapter 解释的 `entrypoint`）、`oracle`（参考解）、`empty`（不作答）、
+`agent` 是已注册的 Agent 名，或保留名：`external`（adapter 解释的 `entrypoint` 或 §7.11 的 `candidate`）、`oracle`（参考解）、`empty`（不作答）、
 `policy`（独立具身策略，§7.10）。提交前检查 Agent 已注册、auth 的 harness 与 kind 匹配、能力满足 benchmark 的 `requires`。
 `install` 型 Agent 在 solve 命令前安装，时限 `ORBIT_AGENT_SETUP_TIMEOUT_SEC`（默认 900 s），失败归为 `agent_install` 并跳过 verify。
 `bundle`（AGENTS.md / CLAUDE.md、skills）复制进 Agent home，内容摘要参与配置版本；提交可带 `expectedBundleDigests` 防止运行旧修订之外的内容。
@@ -339,18 +344,20 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 ### 7.2 登记、作业与 trial
 
 - **登记**：`~/.orbit/benchmarks.json` 存 `{ name, adapter, path, config, env, passEnv[] }`。`adapter` 为内置名（`harbor`、`asi`、`manifest`）
-  或适配器可执行文件的绝对路径；`passEnv` 只给 verify Run（如评审模型的 key）。登记时先调用一次 `tasks`，失败不保存。
+  或适配器可执行文件的绝对路径；登记的 `passEnv` 只给验证阶段（独立 verify 或 `after`）。登记时先调用一次 `tasks`，失败不保存。
 - **Job / Trial**（sqlite `bench_jobs`、`trials`、`trial_runs`）：每个 trial 独立推进 `pending → solving → verifying → done`。
-  新 job 保存登记快照 `benchmarkSnapshot` 与适配器 `capabilities`，执行、重启恢复与重查都用同一快照。solve 与 verify 都是普通 Run
-  （`group = bench-<job>`，tags `{bench, job, trial, phase}`），verify Run `priority = 1`，先于新 solve 调度。
-  `BenchService` 监听 Run 变化推进，daemon 重启后从库中恢复；adapter 调用在后台依次进行，不阻塞 API。
+  新 job 保存登记快照 `benchmarkSnapshot` 与适配器 `capabilities`，执行、重启恢复与重查都用同一快照。
+  独立验证按需提交 solve 和 verify Run（`group = bench-<job>`，tags `{bench, job, trial, phase}`，verify 的 `priority = 1`）。
+  共享环境通过 solve Run 的 `after` 验证。具身合批可让多个 Trial 共享 solve（§7.10）。Run 数不能用来推断样本数。
+  `BenchService` 监听 Run 变化推进，daemon 重启后从库中恢复。adapter 调用在后台依次进行，不阻塞 API。
   取消先保存 cancelled job 并取消关联 Run，再在后台推进 trial。
 - **提交身份**：`BenchJobSubmission.requestId` 与 Run 创建身份同一语义（§4.1）；`GET /bench/submissions/:requestId` 精确查询。
   见[提交恢复](guides/evaluation-recovery.md)。
 - **任务集冻结**：`orbit bench split` 按 SHA-256(seed, suite, task) 确定性生成 evolve/gate/final 任务文件与 `split.json` 清单；
   `bench run --tasks-file` 提交时 daemon 校验原始字节哈希、清单与重算的划分摘要，job 保存 `taskSet` 与已验证原文。见[任务集](guides/task-sets.md)。
 - **配置版本与来源**（`MethodRevision`，`bench/revision.ts`）：提交时保存每个配置的 `revision` 与 `basis`（Agent、模型、effort、
-  凭据类型、CLI 版本、bundle 摘要、Policy 快照或 external 入口）；凭据值不进入摘要，缺少字段的旧作业标 approximate。
+  凭据类型、CLI 版本、bundle 摘要、Policy 快照、external 入口或候选摘要）。凭据值不进入摘要。
+  external（含候选）、缺少可用版本或模型的 CLI、缺少必要信息的旧记录标 `approximate`。现行修订未固定 CLI 启动模板或候选挂载内容。
   可选 `lineage[method] = { parent?, note?, informedBy[] }` 由用户显式填写，只记录来源，不定义方法谱系。`expectedRevisions` /
   `--expect-revision` 在创建 job 前校验。见[配置历史](guides/configuration-history.md)与[评测历史](guides/evaluation-history.md)。
 - **任务资源文件**（`bench/resources.ts`）：`orbit bench add --resources <file>` 登记 `{ version: 1, default, tasks: { <task>: {...} } }`，
@@ -382,7 +389,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 - **官方口径**：adapter 声明的 `OfficialRule`（`errors: exclude|fail`、`unit: sample|task`、`failValue`、`metric`）在提交时冻结，
   在 job × method 层计算并与 Orbit 口径并列显示、分别命名；有样本未计入即标 `partial`。不以重算值冒充官方分数。
 - **报告修订**：`bench_reports` 按 `(job, revision)` 追加不可变报告（`orbit-report/1`；原生样本计划为 `orbit-report/2`），记录计划、
-  采用的尝试与聚合规则；结果变化（结束、取消、重评、归并）时写新修订，旧报告保留。`orbit bench report`。
+  采用的尝试与聚合规则。结果变化时尝试追加，旧报告保留。写失败只记日志，读取已结束作业时仅在无历史报告且无未结 Trial 时尝试回填。`orbit bench report`。
 - attempt 与 retry 分开：attempt 进入 pass@k；retry 只修复基础设施失败，且条件完全相同。
 - 证据信任：产物区分生产者（agent / sidecar / verifier / monitor）与信任级（trusted / self-reported）；可信证据由 service 或 verifier 写出并核验。
 
@@ -411,9 +418,9 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   （在 `tasks` 回复中声明后才调用）。请求含 `benchmark`、`trial`（id、task、method、seed、options、timeoutMin、resources、私有 `staging`）
   以及 solve / verify 的 Run 记录与输出路径。
 - **Run 描述**：适配器只生成 RunSpec 字段、读文件，不提交 Run，不判定取消、超时或未启动。不能设置 Orbit 自己管的字段
-  （name、group、project、snapshot、auth、agentBundle、parentId、priority、passEnv 等）；`command` 与 `agentTask: { instruction, tools?, wrapper? }`
-  二选一。Agent 配置的 solve 用 `agentTask`，Orbit 按 Agent 定义渲染命令并设置 auth、bundle 与网络；`tools` 是最多 8 个 stdio MCP server。
-  oracle / empty / external 只能给 `command`。verify 不能请求 Agent。显式 `network: false` 不被覆盖。
+  （name、group、project、snapshot、auth、agentBundle、parentId、priority、passEnv 等）；`command` 与 `agentTask: { instruction, input?, tools?, wrapper? }`
+  二选一。CLI solve 可用 `agentTask`，由 Orbit 渲染命令并设置 auth、bundle 与网络。`tools` 最多 8 个 stdio MCP server。
+  external 候选必须用 `agentTask.input`（§7.11）。oracle、empty 与无候选的 external 只用 `command`。verify 不能请求 Agent。显式 `network: false` 不被覆盖。
 - **capabilities**：身份（`identity`）、六维分类（`taxonomy`）、支持的配置（`methods`；`cli` 表示所有 Agent CLI）、`requires`
   （`oneShot | multiTurn | mcp | gui`）、固定条件、二元/标量成绩、重查语义、`calibration` 期望、`parity` 证据、`candidateProtocol`、`embodied` 语义等。
   daemon 在提交时据此检查，Web 不按 benchmark 名称猜能力。
@@ -428,12 +435,12 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 
 | 方式 | 适用 | 新 benchmark 需要做的事 |
 | --- | --- | --- |
-| `harbor` | 已是 Harbor 格式，或 hub 可导出 Harbor | `orbit bench add --adapter harbor`；缺的 compose 能力补进核心（惠及整类） |
+| `harbor` | 已是 Harbor 格式，或 hub 可导出 Harbor | `orbit bench add --adapter harbor`，核对 TS 适配器覆盖的任务与 Compose 能力 |
 | `manifest` | 有镜像、入口命令、结果文件 | `orbit-bench.yaml`（`bench/manifest.ts`）：镜像、任务枚举、运行命令、角色资源、结果解析、上游错误 → `FailureKind`、官方聚合 |
 | `sdk` | 需要交互桥或可信 sidecar | 基于 Python SDK `examples/sdk/orbit_bench`（service 框架、证据签名与复核、失败映射、readiness），只写环境启动与读结果 |
 | `native` | 必须保留上游 runner 或原生仿真协议 | 内置包装（ASI）或原生具身 adapter（§7.10） |
 
-所有方式都编译成 §7.5 的协议，不新增执行路径。做法见[接入指南](guides/bench-adapter.md)与[发现与接入](guides/benchmark-onboarding.md)。
+接入方式与任务交互要求分开判断。同协议接入优先复用 `agentTask`，按品牌绑定上游脚本的组合须标明限制。所有方式复用 §7.5 和同一条 Run 执行路径。做法见[接入指南](guides/bench-adapter.md)与[发现与接入](guides/benchmark-onboarding.md)。
 
 - **Harbor 适配器**（`bench/harbor.ts`、`bench/compose.ts`）：任务目录含 `task.toml`、`instruction.md`、`environment/`、`tests/`、`solution/`。
   镜像、资源、超时、网络和用户来自 `task.toml`；verifier 模式按 Harbor 规则解析——shared 在 solve 容器的 after 阶段运行 `tests/test.sh`，
@@ -486,8 +493,8 @@ calibration  empty / oracle / 重复的期望，及其依据
 
 ### 7.9 任务形态与环境
 
-职责分三层：**Orbit**（唯一状态）管资源账本与租约、Run/Trial、排队、节点、清理确认、证据归档、轨迹索引、Web 与统计；
-**hub / 原生 runner** 管 episode 循环、reset/step、动作语义与原版 evaluator；**benchmark** 定义任务、初始状态、成功判定与官方聚合。
+**Orbit** 管资源账本与租约、Run/Trial、排队、节点、清理确认、证据归档、轨迹索引、Web 与统计。
+**hub / 原生 runner** 管 episode 循环、reset/step、动作语义与原版 evaluator。**benchmark** 定义任务、初始状态、成功判定与官方聚合。
 hub 自带的队列与数据库只作为产物单向导入，不成为第二个状态源；hub 的内部并发必须由 Orbit 预算（一个 trial 一个 episode，或一次租齐）。
 
 | kind | 适用 | Orbit 负责 | 原生负责 |
@@ -504,8 +511,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   以新尝试身份重建，不额外授予重试次数。
 - **环境生命周期**：接入固定版本任务前先列出它用到的全部能力，实现范围按清单定，放宽条件的运行记为偏差。
   agent 截止不等于释放：finalize、渲染、verifier 仍占资源，租约覆盖整段（§4.3）。
-- **后置**（有具体 hub 需要时再做）：adapter 声明内部 `slots` 由 Orbit 一次租齐；可复位复用（pooled）与共享后端（singleton）环境实例账本
-  （需要新的实例状态机，等 WebArena 共享后端或 OSWorld VM 复用接入时一起设计）。在此之前，需要它们的任务明确拒绝而不是改条件运行。
+- **后置。** 有具体 hub 需求时，再设计内部 `slots` 的整组准入和可复位或共享的环境实例。须沿用现有 Run 生命周期和资源账本并验证重置与隔离。当前需要这些能力的任务明确拒绝。
 
 ### 7.10 Policy 与原生具身评测
 
@@ -514,7 +520,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   评测配置 `agent: policy` 通过 `policyRef` 选择，提交时冻结快照。Policy 作为独立 GPU 服务角色与仿真整组准入（§4.2）。
 - **语义绑定**：`capabilities.embodied` 声明观测与动作语义（单位、frame、相机、动作分量顺序、重规划步数），提交时与 Policy 核对，生成不可变 `ResolvedBinding`。
 - **样本身份**：`spec.samplePlan` 是带摘要的有序计划，sampleId 由任务、profile、初态、环境 seed、模型 seed 与重复编号生成。
-  `--batch-size` 让多个 trial 顺序共享一个 solve Run（模型服务启动一次），每个 trial 仍独立 verify、score 与重评。
+  `--batch-size` 在单 Job、同一配置内按顺序和有效预算分组，共享 solve Run。成员、位置和随机流影响可比性。各 trial 仍独立 verify、score 与重评。
 - **证据与验证**：容器内薄 driver（`examples/sdk/orbit_embodied`）调用官方环境，逐步动作、初态与源码包摘要原子封存；
   独立 CPU verifier 只读 solve 证据复核原生判定与停止条件，不启动模型或仿真。原生判定与 Orbit 有效性分开，可选媒体失败不改变分数。
 - **接入验收**：端点协议、benchmark 原生语义与模型完整套件成绩分别验证，互不替代。`bench calibrate --policy --sample-plan --budget`
@@ -529,10 +535,12 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **SDK**（`assets/python/orbit_evals`）：`EvaluationClient` 的 `prepare / submit / wait / evaluate` 使用 `bench submit --plan`、submission 查询、
   wait、report 与普通 artifact API。Ticket 属于调用方（request ID、body、digest、上下文）；只在提交响应不确定时按 ID 恢复。
   传输超时与 408/429/5xx 有限重试，只读恢复不重新提交。SDK 不写 daemon 状态。
+  `wait` 校验最高已保存的报告修订，按当前 Trial 枚举文件。按指定报告修订锁定成绩与全部证据仍是[交付目标](architecture.md#evidence)。
 - **一次候选评测就是一个 BenchJob**：框架给出任务 ID、seed 与配置；Orbit 运行 solve、独立 verify、score 与报告，返回前等待全部关联 Run
   清理完成、租约释放。无效或不完整评测不变为算法的零分。
 - **候选**：`Method.candidate` 仅用于 external 配置，保存源码目录及 SHA-256、argv、非密钥 env、passEnv 引用与只读运行时挂载；
-  benchmark 须声明 `candidateProtocol: orbit.candidate/1`。daemon 复制校验过的字节到 trial staging 只读挂载；候选读取
+  候选摘要覆盖源码摘要、命令、环境配置、传递的变量名与挂载声明。benchmark 须声明 `candidateProtocol: orbit.candidate/1`。
+  此路径要求 Docker、独立验证和公开输入，不支持 `agentTask.tools`。daemon 校验源码并复制到 trial staging 只读挂载。候选读取
   `ORBIT_CANDIDATE_TASK` 请求（task_id、seed、公开 instruction 与 input），产出 benchmark 要求的答案／补丁，不能自报分数。
   verify 不接收候选环境、凭据或源码。task catalog 的 `public` 字段只含可公开的题干与元数据。
 - 候选依赖必须预装或显式只读挂载，Orbit 不悄悄替换 benchmark 镜像。HarnessGrad 与 FlashRSI 插件只调用候选入口，评分由 Orbit benchmark 产生。
@@ -551,7 +559,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **环境关联**：GUI step、episode sample 与 conversation turn 通过显式 `sessionStepIds` / 动作 ID 关联到 ATIF 步骤，不按时钟或文本猜测；
   完整度区分 `agent-only`、`environment-only`、`complete`、`truncated`。
 - **导出**（`POST /trajectory/export`，`orbit trajectory export`）：按 Run / trial / job 与有效性筛选，导出 ATIF 或 Chat JSONL 与 manifest；
-  默认扫描密钥，命中即失败（可显式脱敏），整体成功或整体失败。见[轨迹](guides/trajectories.md)与[导出](guides/trajectory-export.md)。
+  trial / job 取当前选中的 solve。筛选掉共享 Run 内任一样本时拒绝导出，不按任务 ID 拆会话。默认扫描密钥，命中即失败（可显式脱敏），整体成功或整体失败。见[轨迹](guides/trajectories.md)与[导出](guides/trajectory-export.md)。
 
 ## 8. 多节点
 
@@ -561,7 +569,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   明文 HTTP，只用于 Tailscale / 内网 / SSH 隧道；cluster token 等同于在该节点运行容器的权限。登记、心跳与派发前都检查集群协议版本。
 - **放置**（`runs/service.ts` 决定，`cluster/` 实现 `RemotePlacement`）：先本机，再按名字顺序的在线 worker。process 后端、宿主路径 mount、
   `snapshot: false` 与有服务的 Run 只在提交节点运行。worker 资格按心跳（资源、租约、数据集、auth profile、CLI）判断；
-  主节点为已派出未上报的 Run 保留预测租约。**主节点只做规划，worker 以本机测量最终准入。**
+  Bench 评分读取本地输出，Trial 提交的 Run 还显式绑定提交节点。主节点为已派出未上报的 Run 保留预测租约。**主节点只做规划，worker 以本机测量最终准入。**
 - **派发**：主节点置 Run 为 `starting`、`remote: true`，按 Run ID 幂等提交；worker 以同一 ID 保存（`origin` = 主节点），按本机规则执行，
   密钥与 auth 取 worker 上的同名配置。
 - **代码与数据**：快照、Dockerfile 目录与 agent bundle 按内容哈希打包传输并缓存（上限 2 GiB）；数据集在每个节点各自登记同名路径，
@@ -572,7 +580,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 
 ## 9. 不做与后置
 
-- **不做**：多用户云控制面；hub 的队列/数据库作为第二状态源；内嵌 OSMO / Kubernetes / Ray 控制面；移植 Harbor 运行时；
+- **不做**：多用户云控制面；hub 的队列/数据库作为第二状态源；内嵌 OSMO / Kubernetes / Ray 控制面；把 Harbor 运行时移植进 daemon（外部官方 Trial 仅为[待验证试点](architecture.md#evaluation)）；
   daemon 依赖 Python；把 hub 声称的套件数当作支持数；用重算口径冒充官方分数；跨 benchmark 总分或单一健康分；
   内置进化门、迁移矩阵或 Web 内科研编排；从缺失证据推测成功或补 0；把 Rescore 表述为重跑 Agent。
 - **后置**：adapter 内部 `slots`、pooled/singleton 环境实例（§7.9）；跨 Run 模型池与共享 verify；实时画面（noVNC）与静态 HTML 导出；
@@ -584,8 +592,8 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 
 | 主线 | 下一步 | 验收 |
 | --- | --- | --- |
-| A. Benchmark 接入与评测 | 按 §7.6 继续接入 benchmark 与 Agent：优先 Harbor 兼容格式、hub 和 SDK 路径；补齐未实跑 Agent 的真实验证 | 每个新接入都有 empty／oracle／重复／清理／重评分校准记录；官方口径与 Orbit 有效性口径分开 |
-| B. 评测与大规模 RSI 的资源调度 | 按[资源调度方案](scheduling.md)分阶段实施：画像与计时 → 环境层与实测预约 → DAG 感知调度与流式结果 → 内存弹性、多节点与预算 | 每个模块可单独开关；以轨迹回放消融和真实运行证明收益，且不改变 trial 条件与评测决策 |
+| A. Benchmark 接入与评测 | 先固定被测版本与报告证据，再验证工作区协议和外部 Harbor Trial。沿用现有协议的新接入可并行 | [八组组合验收](architecture.md#migration)及 H₁ 独立复测。逐项校准并列出未验证能力，官方口径与有效性分开 |
+| B. 评测与大规模 RSI 的资源调度 | 按[调度方案](scheduling.md)并行推进画像与回放、启动与准入、结构感知调度、多节点和预算 | 逐项开关，对照冻结条件、实跑吞吐和清理。跨 Job 只交错排队。改变覆盖、复用成绩或异步使用反馈须由发起方授权并记录 |
 
 历史阶段（R0–R5、P1–P8）与已退役工作流的开发记录保留在 `docs/tasks/` 和 Git 历史中，不再构成路线。
 
