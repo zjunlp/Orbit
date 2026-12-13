@@ -41,6 +41,8 @@ class Ticket:
 
 
 class EvaluationClient:
+    # A report is published right after its trials end; wait this long for it before giving up.
+    report_attempts, report_delay = 10, 3
     def __init__(self, *, work_root, orbit=("orbit",), folder=""):
         self.work_root = Path(work_root).resolve()
         self.work_root.mkdir(parents=True, exist_ok=True)
@@ -205,14 +207,14 @@ class EvaluationClient:
                                      for t in trials):
             raise EvaluationError("benchmark evaluation did not produce valid completed trials",
                                   job_id=job["id"], detail=detail)
-        for attempt in range(10):
+        for attempt in range(self.report_attempts):
             try:
                 report, entries = self._published_report(job, detail, trials)
                 break
             except EvaluationError as exc:
-                if not exc.retryable or attempt == 9:
+                if not exc.retryable or attempt == self.report_attempts - 1:
                     raise
-                time.sleep(3)
+                time.sleep(self.report_delay)
         # Evidence follows the report's adopted Runs, so it matches the scores returned with it.
         artifacts, seen = [], set()
         for entry in entries.values():

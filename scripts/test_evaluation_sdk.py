@@ -27,6 +27,7 @@ class FakeCLI(EvaluationClient):
         self.reject = self.uncertain = self.bad_recovery = False
         self.detail = None
         self.report = None
+        self.report_delay = 0
 
     def _call(self, *args, payload=None, **kwargs):
         self.calls.append(args)
@@ -72,8 +73,9 @@ class EvaluationTests(unittest.TestCase):
         self.body={'benchmark':'control','tasks':['one'],'seeds':1,'methods':[{'name':'candidate','agent':'external','candidate':{'env':{'MODEL':'A'}}}]}
 
     def ready(self):
-        self.client.detail={'trials':[{'state':'done','task':'one','solveRunId':'run-s','verifyRunId':'run-v','outcome':{'execution':'succeeded','evaluation':'valid','cleanup':'done','score':0}}]}
-        self.client.report={'jobId':'job-1','revision':1,'official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0}]}
+        self.client.detail={'trials':[{'id':'job-1.00001','state':'done','task':'one','solveRunId':'run-s','verifyRunId':'run-v','outcome':{'execution':'succeeded','evaluation':'valid','cleanup':'done','score':0}}]}
+        entries=[{'trial':'job-1.00001','solveRunId':'run-s','verifyRunId':'run-v','evaluation':'valid','value':0}]
+        self.client.report={'jobId':'job-1','revision':1,'official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0,'entries':entries}]}
         return self.client.submit(self.client.prepare(self.body))
 
     def test_rejected_submission_never_recovers_old_result(self):
@@ -178,6 +180,19 @@ class EvaluationTests(unittest.TestCase):
     def test_missing_official_aggregate_is_not_invented(self):
         ticket=self.ready(); self.client.report['official']=None
         with self.assertRaisesRegex(EvaluationError,'official'): self.client.wait(ticket)
+
+    def test_older_report_never_stands_for_newer_results(self):
+        ticket=self.ready()
+        # The trial was rescored (verify-2) but only the report of verify-1 is saved.
+        self.client.report['methods'][0]['entries'][0]['verifyRunId']='run-v-old'
+        with self.assertRaisesRegex(EvaluationError,'not published yet') as caught: self.client.wait(ticket)
+        self.assertTrue(caught.exception.retryable)
+        self.assertNotIn(('artifacts','run-v-old','--json'), self.client.calls)
+
+    def test_evidence_follows_the_report(self):
+        ticket=self.ready()
+        result=self.client.wait(ticket)
+        self.assertEqual([(a['run_id'],a['phase']) for a in result['artifacts']], [('run-s','solve'),('run-v','verify')])
 
     def test_partial_report_is_not_valid_fitness(self):
         ticket=self.ready(); self.client.report['methods'][0]['official']['partial']=True
