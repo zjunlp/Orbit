@@ -270,3 +270,49 @@ it("scores a runner-verified trial from its solve Run without a verify Run", asy
   expect(() => bench.rescore(job.id)).toThrow(/does not support rescoring/);
   bench.stop();
 });
+
+it("judges support by the runtime that will run the task", () => {
+  const r = root();
+  const dir = join(r, "tasks", "steps");
+  write(
+    join(dir, "task.toml"),
+    `[environment]
+cpus = 1
+memory_mb = 1024
+healthcheck = { command = "true" }
+[verifier]
+environment_mode = "separate"
+[verifier.environment]
+cpus = 2
+memory_mb = 2048
+[[steps]]
+name = "a"
+[[steps]]
+name = "b"
+`,
+  );
+  write(join(dir, "environment", "Dockerfile"), "FROM alpine:3.20\n");
+  write(join(dir, "steps", "a", "instruction.md"), "a");
+  write(join(dir, "steps", "b", "instruction.md"), "b");
+  write(join(dir, "tests", "Dockerfile"), "FROM alpine:3.20\n");
+  const orbit = parseHarborTask(dir, "steps");
+  expect(orbit.supported).toBe(false);
+  expect(orbit.reason).toMatch(/healthcheck.*not supported/);
+  expect(orbit.reason).toMatch(/multi-step/);
+  const official = parseHarborTask(dir, "steps", {
+    runtime: "official",
+    harborPython: "/opt/harbor/bin/python",
+  });
+  expect(official).toMatchObject({ supported: true, steps: 2 });
+  // Earlier steps verify next to the agent environment: their demands add up.
+  expect(trialResources(official)).toEqual({ cpus: 3, memGB: 4, gpus: 0 });
+  // A task that is broken for every runtime stays unsupported.
+  write(join(r, "tasks", "broken", "task.toml"), '[environment]\nos = "windows"\n');
+  write(join(r, "tasks", "broken", "environment", "Dockerfile"), "FROM x\n");
+  expect(
+    parseHarborTask(join(r, "tasks", "broken"), "broken", {
+      runtime: "official",
+      harborPython: "/p",
+    }).supported,
+  ).toBe(false);
+});

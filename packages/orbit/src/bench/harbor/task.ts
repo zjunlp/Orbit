@@ -71,6 +71,8 @@ export interface HarborTask {
   deviations: string[];
   /** The Orbit extension serving this task's Harbor organisation (`extensions.ts`), if any. */
   extension: string | null;
+  /** `[[steps]]` of a multi-step task (0 for a single-step task). */
+  steps: number;
 }
 
 /** Registration options of the built-in harbor adapter (`orbit bench add -c KEY=VALUE`). */
@@ -231,6 +233,8 @@ function networkMode(
   const mode = str(phase.network_mode) ?? str(env.network_mode) ?? legacy;
   if (mode === "public") return true;
   if (mode === "no-network") return false;
+  // Harbor filters allowlisted egress itself; the phase is not public internet.
+  if (mode === "allowlist" && opts.runtime === "official") return false;
   if (mode === "allowlist" && opts.allowlistNetwork === "public") {
     deviations.push(`${label} network: allowlist run as public internet (no egress filter)`);
     return true;
@@ -242,7 +246,12 @@ function networkMode(
 }
 
 /** `[[verifier.collect]]` entries as run hooks (in `main` or a compose service). */
-function collectHooks(v: unknown, compose: ComposePlan | null, problems: string[]) {
+function collectHooks(
+  v: unknown,
+  compose: ComposePlan | null,
+  problems: string[],
+  limits: string[],
+) {
   const out: HarborTask["hooks"] = [];
   for (const raw of Array.isArray(v) ? v : []) {
     const t = table(raw);
@@ -252,7 +261,7 @@ function collectHooks(v: unknown, compose: ComposePlan | null, problems: string[
       problems.push("[[verifier.collect]] without a command");
       continue;
     }
-    if (nonEmpty(t.user)) problems.push("[[verifier.collect]] user is not supported");
+    if (nonEmpty(t.user)) limits.push("[[verifier.collect]] user is not supported");
     if (service !== "main" && !compose?.services.some((x) => x.name === service))
       problems.push(`[[verifier.collect]] names unknown service ${service}`);
     out.push({
@@ -270,29 +279,36 @@ function workdir(env: Table, problems: string[]): string | null {
   return w?.startsWith("/") ? w : null;
 }
 
-/** Settings Orbit does not implement; running without them would change the task's conditions. */
-function unsupportedSettings(toml: Table): string[] {
+/**
+ * Settings that change the task's conditions if ignored: `problems` no Harbor runtime here can honour,
+ * `limits` only Orbit's own runtime cannot (the official Harbor runtime implements them).
+ */
+function unsupportedSettings(toml: Table): { problems: string[]; limits: string[] } {
   const environment = table(toml.environment);
   const agent = table(toml.agent);
   const verifier = table(toml.verifier);
   const verifierEnv = table(verifier.environment);
   const out: string[] = [];
-  const check = (cond: boolean, what: string) => cond && out.push(`${what} is not supported`);
+  const limits: string[] = [];
+  const check = (cond: boolean, what: string, into = out) =>
+    cond && into.push(`${what} is not supported`);
   for (const [label, env] of [
     ["[environment]", environment],
     ["[verifier.environment]", verifierEnv],
   ] as const) {
     check((str(env.os) ?? "linux").toLowerCase() !== "linux", `${label} os "${str(env.os)}"`);
-    for (const k of ["tpu", "mcp_servers", "skills_dir", "healthcheck"])
-      check(nonEmpty(env[k]), `${label} ${k}`);
+    check(nonEmpty(env.tpu), `${label} tpu`);
+    for (const k of ["mcp_servers", "skills_dir", "healthcheck"])
+      check(nonEmpty(env[k]), `${label} ${k}`, limits);
   }
   check(
     nonEmpty(agent.user) &&
       (typeof agent.user !== "string" || !/^[a-z_][a-z0-9_-]{0,31}$/.test(agent.user)),
     "[agent] user (expected an existing image account name)",
+    limits,
   );
-  check(nonEmpty(verifier.user), "[verifier] user");
-  check(nonEmpty(toml.steps), "[[steps]] (multi-step tasks)");
+  check(nonEmpty(verifier.user), "[verifier] user", limits);
+  check(nonEmpty(toml.steps), "[[steps]] (multi-step tasks)", limits);
   const tables: [string, unknown][] = [
     ["[environment.env]", environment.env],
     ["[verifier.env]", verifier.env],
@@ -304,11 +320,16 @@ function unsupportedSettings(toml: Table): string[] {
       Object.values(table(v)).some((x) => String(x).includes("${") && !DEFAULTED.test(String(x))),
       `${label} \${VAR} template without a default`,
     );
-  return out;
+  return { problems: out, limits };
 }
 
 /** The solve image: `docker_image` (Harbor prefers it), else environment/Dockerfile. */
-function solveImage(dir: string, environment: Table, problems: string[]): HarborImage | null {
+function solveImage(
+  dir: string,
+  environment: Table,
+  problems: string[],
+  limits: string[],
+): HarborImage | null {
   const envDir = join(dir, "environment");
   const image = str(environment.docker_image);
   const dockerfile = join(envDir, "Dockerfile");
@@ -316,7 +337,7 @@ function solveImage(dir: string, environment: Table, problems: string[]): Harbor
     // Harbor uploads the environment directory into prebuilt images that have no build spec.
     const files = existsSync(envDir) ? readdirSync(envDir) : [];
     if (!existsSync(dockerfile) && !hasCompose(envDir) && files.length > 0)
-      problems.push("docker_image with environment files but no Dockerfile is not supported");
+      limits.push("docker_image with environment files but no Dockerfile is not supported");
     return { image };
   }
   if (existsSync(dockerfile)) return { dockerfile };
@@ -334,6 +355,7 @@ function verifierImage(
   verifierEnv: Table,
   solve: HarborImage | null,
   problems: string[],
+  limits: string[],
 ): { image: HarborImage | null; bundledTests: boolean } {
   const tests = join(dir, "tests");
   const image = str(verifierEnv.docker_image);
@@ -341,7 +363,7 @@ function verifierImage(
   if (existsSync(join(tests, "Dockerfile")))
     return { image: { dockerfile: join(tests, "Dockerfile") }, bundledTests: true };
   if (hasCompose(tests)) {
-    problems.push("docker-compose verifier environments are not supported");
+    limits.push("docker-compose verifier environments are not supported");
     return { image: null, bundledTests: true };
   }
   if (!existsSync(join(tests, "test.sh"))) problems.push("tests/test.sh missing");
@@ -377,9 +399,13 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
   const verifierEnv = ownVerifierEnv ? table(verifier.environment) : environment;
   const envRes = resources(environment);
   const problems: string[] = [];
+  const limits: string[] = [];
   const deviations = defaultedTemplates(toml);
-  const image = solveImage(dir, environment, problems);
-  if (!existsSync(join(dir, "instruction.md"))) problems.push("instruction.md missing");
+  const image = solveImage(dir, environment, problems, limits);
+  // A multi-step task keeps instructions and tests per step; Harbor checks those itself.
+  const steps = Array.isArray(toml.steps) ? toml.steps.length : 0;
+  const perTask = steps ? limits : problems;
+  if (!existsSync(join(dir, "instruction.md"))) perTask.push("instruction.md missing");
   const envDir = join(dir, "environment");
   const composePath = composeFile(envDir);
   const memMb = num(environment.memory_mb);
@@ -396,7 +422,8 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
           ...(memMb !== null ? { MEMORY: `${memMb}M` } : {}),
           ...(image && "image" in image ? { PREBUILT_IMAGE_NAME: image.image } : {}),
         },
-        problems,
+        // Compose keys Orbit does not translate only limit its own runtime; Harbor runs Compose.
+        limits,
         { hostNamespaces: opts.hostNamespaces === "allow" },
       )
     : null;
@@ -408,31 +435,26 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
   for (const a of artifacts)
     if (a.service && !compose?.services.some((x) => x.name === a.service))
       problems.push(`artifact ${a.source} names unknown service ${a.service}`);
-  const hooks = collectHooks(verifier.collect, compose, problems);
+  const hooks = collectHooks(verifier.collect, compose, problems, limits);
   const mode = verifierMode(verifier);
   let verify: ReturnType<typeof verifierImage> = { image: null, bundledTests: true };
   if (mode === "separate") {
-    verify = verifierImage(dir, table(verifier.environment), image, problems);
+    verify = verifierImage(dir, table(verifier.environment), image, perTask, limits);
     if (compose && !verify.bundledTests)
-      problems.push("a separate verifier copying a docker-compose environment is not supported");
+      limits.push("a separate verifier copying a docker-compose environment is not supported");
   } else if (mode === "shared") {
     // Harbor uploads tests/ into the Agent's container once it is done and runs test.sh there.
-    if (!existsSync(join(dir, "tests", "test.sh"))) problems.push("tests/test.sh missing");
+    if (!existsSync(join(dir, "tests", "test.sh"))) perTask.push("tests/test.sh missing");
   } else problems.push(`verifier environment_mode "${mode}" is not supported`);
-  problems.push(...unsupportedSettings(toml));
-  const envNetwork = networkMode(agent, environment, problems, "agent", opts, deviations);
-  const verifierNetwork = networkMode(
-    verifier,
-    verifierEnv,
-    problems,
-    "verifier",
-    opts,
-    deviations,
-  );
+  const settings = unsupportedSettings(toml);
+  problems.push(...settings.problems);
+  limits.push(...settings.limits);
+  const envNetwork = networkMode(agent, environment, limits, "agent", opts, deviations);
+  const verifierNetwork = networkMode(verifier, verifierEnv, limits, "verifier", opts, deviations);
   if (compose?.mainGpus) envRes.gpus = Math.max(envRes.gpus, compose.mainGpus);
   else if (envRes.gpus > 0 && compose?.sharedGpuOwner && compose.sharedGpuOwner !== "main")
     // Compose would put main and the sharing services on the same cards; Orbit cannot express that.
-    problems.push("[environment] gpus with a compose GPU service is not supported");
+    limits.push("[environment] gpus with a compose GPU service is not supported");
   const gpuModels = gpuTypes(environment.gpu_types, problems);
   if (gpuModels.length) {
     // gpu_types restricts every card the task gets: main's and each GPU role's.
@@ -472,12 +494,16 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
   Object.assign(tags, extension?.tags?.(id, task, meta));
   if (typeof meta.oracle_reward_threshold === "number" && meta.oracle_reward_threshold < 1)
     tags.oracle = "partial";
+  const env = { network: envNetwork, workdir: workdir(environment, problems) };
+  const verifierWorkdir = workdir(verifierEnv, problems);
+  const blocking = opts.runtime === "official" ? problems : [...problems, ...limits];
   return {
     id,
     dir,
     title: str(task.description) ?? str(task.name),
-    supported: problems.length === 0,
-    reason: problems.length ? [...new Set(problems)].join("; ") : null,
+    supported: blocking.length === 0,
+    reason: blocking.length ? [...new Set(blocking)].join("; ") : null,
+    steps,
     artifacts,
     compose,
     hooks,
@@ -486,10 +512,10 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     verifierTimeoutSec: num(verifier.timeout_sec),
     env: {
       ...envRes,
-      network: envNetwork,
+      network: env.network,
       vars: vars(environment.env),
       image,
-      workdir: workdir(environment, problems),
+      workdir: env.workdir,
     },
     solutionEnv: vars(table(toml.solution).env),
     verifier: {
@@ -499,7 +525,7 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
       mode: mode === "shared" ? "shared" : "separate",
       image: verify.image,
       bundledTests: verify.bundledTests,
-      workdir: workdir(verifierEnv, problems),
+      workdir: verifierWorkdir,
     },
     tags: deviations.length ? { ...tags, deviations: deviations.join("; ") } : tags,
     deviations,
@@ -573,6 +599,7 @@ function brokenTask(dir: string, id: string, reason: string): HarborTask {
     tags: {},
     deviations: [],
     extension: null,
+    steps: 0,
   };
 }
 
