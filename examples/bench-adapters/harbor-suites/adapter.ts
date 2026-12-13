@@ -8,7 +8,7 @@ import {
   harborAdapter,
   harborReview,
   harborReward,
-} from "../../../packages/orbit/src/bench/harbor.ts";
+} from "../../../packages/orbit/src/bench/harbor/index.ts";
 import { AdapterRequest, type BenchTask } from "../../../packages/orbit/src/contracts/index.ts";
 
 const SOURCES = {

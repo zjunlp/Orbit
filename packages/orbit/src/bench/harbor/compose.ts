@@ -11,7 +11,7 @@ import {
   type NetworkSpec,
   type ServiceSpec,
   type VolumeMount,
-} from "../contracts/index.ts";
+} from "../../contracts/index.ts";
 
 export interface ComposeOptions {
   /**

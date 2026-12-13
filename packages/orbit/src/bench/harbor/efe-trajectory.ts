@@ -1,4 +1,5 @@
-import { EpisodeTrajectory, type SessionMessage } from "../contracts/index.ts";
+// Embodied First Exam MetaWorld+ journal → EpisodeTrajectory (pure; no filesystem access or grading).
+import { EpisodeTrajectory, type SessionMessage } from "../../contracts/index.ts";
 
 export interface EfeTrajectoryInput {
   goal: string;

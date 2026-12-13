@@ -1,7 +1,12 @@
+// TextArena game evidence: an optional recorder in the protected game sidecar and its conversation view.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { lstat, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { ConversationTrajectory, type ScoreResult, type ServiceSpec } from "../contracts/index.ts";
+import {
+  ConversationTrajectory,
+  type ScoreResult,
+  type ServiceSpec,
+} from "../../contracts/index.ts";
 
 const PREFIX = "orbit-textarena: ";
 const PREVIEW_LIMIT = 2 * 1024 * 1024;

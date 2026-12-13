@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
-import { findHarborTasks, harborSolveSpec, harborVerifySpec } from "../src/bench/harbor.ts";
+import { findHarborTasks, harborSolveSpec, harborVerifySpec } from "../src/bench/harbor/index.ts";
 import { toRunSpec } from "../src/bench/protocol.ts";
 import {
   AdapterSpecResponse,

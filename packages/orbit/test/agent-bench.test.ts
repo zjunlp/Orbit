@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { asiAdapter } from "../src/bench/asi.ts";
 import { solveVerdict } from "../src/bench/classify.ts";
-import { parseCompose } from "../src/bench/compose.ts";
-import { harborReview, harborReward } from "../src/bench/harbor.ts";
+import { parseCompose } from "../src/bench/harbor/compose.ts";
+import { harborReview, harborReward } from "../src/bench/harbor/index.ts";
 import { toRunSpec } from "../src/bench/protocol.ts";
 import {
   type AuthProfile,

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { handle } from "../src/bench/adapter.ts";
-import { findHarborTasks, harborAdapter } from "../src/bench/harbor.ts";
+import { findHarborTasks, harborAdapter } from "../src/bench/harbor/index.ts";
 import { BenchmarkRegistry } from "../src/bench/registry.ts";
 import { type AdapterRequest, Benchmark } from "../src/contracts/index.ts";
 

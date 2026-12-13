@@ -12,7 +12,7 @@ import {
   scorerIssues,
 } from "../src/bench/asi.ts";
 import { classify, solveVerdict } from "../src/bench/classify.ts";
-import { durationSec, interpolate, parseCompose, sizeGB } from "../src/bench/compose.ts";
+import { durationSec, interpolate, parseCompose, sizeGB } from "../src/bench/harbor/compose.ts";
 import {
   findHarborTasks,
   harborAdapter,
@@ -20,7 +20,7 @@ import {
   harborSolveSpec,
   harborVerifySpec,
   parseArtifacts,
-} from "../src/bench/harbor.ts";
+} from "../src/bench/harbor/index.ts";
 import { AdapterClient, callAdapter, toRunSpec } from "../src/bench/protocol.ts";
 import {
   applyOverride,

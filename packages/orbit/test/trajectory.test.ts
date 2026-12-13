@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { handle } from "../src/bench/adapter.ts";
-import { harborAdapter } from "../src/bench/harbor.ts";
-import { efeActions, importEfeTrajectory } from "../src/bench/trajectory.ts";
-import { addEfeTrajectory } from "../src/bench/trajectory-artifacts.ts";
+import { addEfeTrajectory } from "../src/bench/harbor/efe.ts";
+import { efeActions, importEfeTrajectory } from "../src/bench/harbor/efe-trajectory.ts";
+import { harborAdapter } from "../src/bench/harbor/index.ts";
 import {
   type Run,
   RunSpec,

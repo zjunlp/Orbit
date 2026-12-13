@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
-import { parseCompose } from "../src/bench/compose.ts";
-import { findHarborTasks, harborSolveSpec, harborVerifySpec } from "../src/bench/harbor.ts";
+import { parseCompose } from "../src/bench/harbor/compose.ts";
+import { findHarborTasks, harborSolveSpec, harborVerifySpec } from "../src/bench/harbor/index.ts";
 import {
   Lease,
   leaseRequest,
@@ -401,8 +401,10 @@ it("refuses ambiguous GPU layouts and applies gpu_types to every GPU role", () =
 });
 
 it("tags Embodied First Exam tasks with their workspace profile by mode", async () => {
-  const { embodiedTags } = await import("../src/bench/harbor.ts");
+  const { extensionOf } = await import("../src/bench/harbor/extensions.ts");
   const task = { name: "embodied-first-exam/x" };
+  const embodiedTags = (id: string, t: { name: string }, meta: Record<string, unknown>) =>
+    extensionOf(t.name)?.tags?.(id, t, meta) ?? {};
   expect(embodiedTags("mw-i00-privileged", task, { oracle: "full" })).toMatchObject({
     domain: "embodied",
     profile: "embodied-program",

@@ -442,7 +442,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 
 接入方式与任务交互要求分开判断。同协议接入优先复用 `agentTask`，按品牌绑定上游脚本的组合须标明限制。所有方式复用 §7.5 和同一条 Run 执行路径。做法见[接入指南](guides/bench-adapter.md)与[发现与接入](guides/benchmark-onboarding.md)。
 
-- **Harbor 适配器**（`bench/harbor.ts`、`bench/compose.ts`）：任务目录含 `task.toml`、`instruction.md`、`environment/`、`tests/`、`solution/`。
+- **Harbor 适配器**（`bench/harbor/`：任务解析 `task.ts`、Compose 子集 `compose.ts`、Orbit 运行时 `orbit-runtime.ts`；EFE、TextArena 等组织专有证据只在 `extensions.ts`）：任务目录含 `task.toml`、`instruction.md`、`environment/`、`tests/`、`solution/`。
   镜像、资源、超时、网络和用户来自 `task.toml`；verifier 模式按 Harbor 规则解析——shared 在 solve 容器的 after 阶段运行 `tests/test.sh`，
   separate 起独立 verify Run；`environment/docker-compose.yaml` 翻译成服务容器（无 `x-orbit-role` 的 GPU reservation 按 Compose
   单机语义共享同一组卡）。**未实现的设置一律标为 unsupported 而不是忽略**；用户显式允许的偏差（如 `allowlistNetwork=public`、

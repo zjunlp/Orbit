@@ -100,7 +100,7 @@ export async function adapterMain(name: string, op: string): Promise<void> {
 }
 
 async function builtin(name: string): Promise<AdapterHandlers> {
-  if (name === "harbor") return (await import("./harbor.ts")).harborAdapter;
+  if (name === "harbor") return (await import("./harbor/index.ts")).harborAdapter;
   if (name === "asi") return (await import("./asi.ts")).asiAdapter;
   if (name === "manifest") return (await import("./manifest.ts")).manifestAdapter;
   throw new Error(`unknown built-in adapter: ${name}`);

@@ -187,7 +187,7 @@ CLI、Web、MCP、SDK 可按受众提供不同操作子集，语义由 daemon �
 
 **当前差距。** [Method](../packages/orbit/src/contracts/bench.ts) 将 CLI 与 `external + candidate` 分开。现有 [HarnessGrad 接入](../packages/orbit/assets/python/orbit_evals/adapters/harnessgrad.py) 冻结候选并传递有效配置。
 [候选组装](../packages/orbit/src/bench/protocol.ts) 要求 Docker、独立验证和明确的公开输入，不支持通过此路径注入 Agent 工具。
-[SWE-bench](../examples/bench-adapters/swebench/adapter.py) 声明 `orbit.candidate/1`，当前[通用 Harbor 适配器](../packages/orbit/src/bench/harbor.ts) 只声明 oracle、empty、CLI。引入官方 Trial 并不会自动使它支持 RSI 候选。
+[SWE-bench](../examples/bench-adapters/swebench/adapter.py) 声明 `orbit.candidate/1`，当前[通用 Harbor 适配器](../packages/orbit/src/bench/harbor/index.ts) 只声明 oracle、empty、CLI。引入官方 Trial 并不会自动使它支持 RSI 候选。
 
 ### 4.2 怎样证明实际执行的是指定版本
 

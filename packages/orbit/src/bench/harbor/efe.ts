@@ -1,7 +1,8 @@
+// Embodied First Exam evidence: the MetaWorld+ simulator journal indexed with the Agent session.
 import { lstat, open, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Run, ScoreResult, SessionMessage } from "../contracts/index.ts";
-import { efeActions, importEfeTrajectory } from "./trajectory.ts";
+import type { Run, ScoreResult, SessionMessage } from "../../contracts/index.ts";
+import { efeActions, importEfeTrajectory } from "./efe-trajectory.ts";
 
 async function readArtifact(root: string, relative: string, limit: number): Promise<Buffer | null> {
   let path = root;
