@@ -5,8 +5,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LABEL_HOME, LABEL_PARENT } from "../executor/docker.ts";
-import { AGENT_HOME, containerPath } from "../harness/index.ts";
+import { LABEL_HOME, LABEL_PARENT } from "../executor/labels.ts";
+import { AGENT_HOME, containerPath } from "../harness/paths.ts";
 import {
   type ComposeCall,
   composeCall,

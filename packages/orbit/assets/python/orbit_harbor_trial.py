@@ -67,7 +67,9 @@ async def _run(request: dict) -> dict:
             kwargs=agent.get("kwargs", {}),
             override_timeout_sec=agent.get("overrideTimeoutSec"),
         ),
-        environment=EnvironmentConfig(type="docker", delete=True),
+        # Orbit removes the run's containers, networks and volumes by label once the Run ends; Harbor's
+        # delete=True would also remove the images it built and rebuild them for every trial.
+        environment=EnvironmentConfig(type="docker", delete=request.get("deleteImages", False)),
     )
     trial = await Trial.create(config)
     result = await trial.run()

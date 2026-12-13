@@ -4,13 +4,12 @@ import { type AuthEntry, parseCodexLogin, secretValues } from "../auth/index.ts"
 import type { AgentDefinition, Method } from "../contracts/index.ts";
 import { readRegular, realDirs, writePrivateFile } from "../lib/safe-fs.ts";
 import { preserveCodexMcp } from "./mcp.ts";
+import { AGENT_HOME } from "./paths.ts";
 import { AgentError, type HostCli, renderCommand } from "./registry.ts";
 
 export { BUILTIN_SEEDS } from "./definitions.ts";
+export { AGENT_HOME, containerPath } from "./paths.ts";
 export { AgentError, type HostCli } from "./registry.ts";
-
-/** Where the Agent home lives inside the container (under the `/orbit` mount). */
-export const AGENT_HOME = "/orbit/agent";
 
 /** Translate the declared container home into its host directory. */
 export function agentHomeDir(def: AgentDefinition, agentDir: string): string {
@@ -202,12 +201,6 @@ export function finishHarness(
     if (home) for (const f of GENERIC_CREDENTIALS) rmSync(join(home, f), { force: true });
   }
   return out;
-}
-
-/** `PATH` for the container: Agent directories first, then the image's own PATH. */
-export function containerPath(pathDirs: string[], imagePath: string | null): string {
-  const base = imagePath || "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-  return [...pathDirs, base].join(":");
 }
 
 /**

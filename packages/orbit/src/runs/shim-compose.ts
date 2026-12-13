@@ -4,7 +4,7 @@
 // requests bound to the run's lease. It also checks that the declared limits fit the lease.
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { LABEL_HOME, LABEL_PARENT } from "../executor/docker.ts";
+import { LABEL_HOME, LABEL_PARENT } from "../executor/labels.ts";
 
 /** Compose options before the subcommand that take a value. */
 const VALUE = new Set([
