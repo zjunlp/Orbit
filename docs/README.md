@@ -8,6 +8,7 @@ Rules for keeping documents are in [AGENTS.md §5](../AGENTS.md).
 | --- | --- | --- |
 | [design.md](design.md) | Architecture, contracts, module boundaries, invariants, decisions | Only source for design; update in the same branch as the change; no UI, edge-case or per-benchmark detail |
 | [architecture.md](architecture.md) | Target architecture, state ownership, Harness reuse, evidence and [migration checks](architecture.md#migration) | Design direction and planned acceptance tests. Current contracts live in design.md |
+| [refactoring.md](refactoring.md) | Evaluation-core refactor: audit conclusions, module dispositions, decisions, phased plan and progress | Plan and progress of the refactor; implemented contracts move into design.md |
 | [scheduling.md](scheduling.md) | Mainline B: resource scheduling and evaluation-efficiency design and plan | Target design and phased plan; implemented parts move into design.md |
 | [scheduling-scenarios.md](scheduling-scenarios.md) | Mainline B: taxonomy of RSI resource scheduling scenarios and constraints | Problem catalog and scenario input for scheduling.md |
 | [status.md](status.md) | What works now, main gaps, next steps | Current state; replace, never append history |

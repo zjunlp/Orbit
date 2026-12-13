@@ -222,9 +222,12 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 
 `backend: "process"` 让原生 runner 直接在宿主以独立进程组运行（cwd 为快照、project 或 Run 目录，HOME 为 Run 私有目录，
 `CUDA_VISIBLE_DEVICES` 为租约 GPU）。PATH 最前面是 Run 私有的 docker shim（`runs/shim.ts`）：给 runner 创建的容器、网络、卷
-和 commit 镜像加 `orbit.parent` 标签，把 `--gpus` 换成租约中的 GPU，有 auth 时注入 Agent CLI 与凭据挂载。取消/超时先 SIGTERM，
-10 秒后 SIGKILL；进程组与带标签的资源都确认消失才释放租约。daemon 重启后按 pid + 启动时间重新接管。
-process Run 只在提交节点运行。
+和 commit 镜像加 `orbit.parent` 标签，把 `--gpus` 换成租约中的 GPU，有 auth 时注入 Agent CLI 与凭据挂载。`docker compose up/create/run`
+由 shim 追加一个覆盖文件（`runs/shim-compose.ts`）：所有服务、自有网络和卷加同样的标签，GPU 请求绑定到租约的 UUID，
+无 GPU 的服务设 `NVIDIA_VISIBLE_DEVICES=void`；GPU 超出租约或存活项目声明的限额之和超过租约（无限额服务按 1 CPU / 1 GB）时拒绝。
+`composeProjects: sequential` 在前一项目的资源全部消失前拒绝启动下一项目，用于按阶段峰值预约。有 compose 项目的 process Run 计入
+`maxConcurrentDockerRuns`。取消/超时先 SIGTERM，10 秒后 SIGKILL；进程组与带标签的资源都确认消失才释放租约。
+daemon 重启后按 pid + 启动时间重新接管。process Run 只在提交节点运行。
 
 ### 4.5 快照、预检与证据
 
@@ -349,6 +352,8 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   新 job 保存登记快照 `benchmarkSnapshot` 与适配器 `capabilities`，执行、重启恢复与重查都用同一快照。
   独立验证按需提交 solve 和 verify Run（`group = bench-<job>`，tags `{bench, job, trial, phase}`，verify 的 `priority = 1`）。
   共享环境通过 solve Run 的 `after` 验证。具身合批可让多个 Trial 共享 solve（§7.10）。Run 数不能用来推断样本数。
+  每个新 Trial 记录 `verification: { by: orbit | runner, environment: shared | separate }`：适配器在 solve 回复中声明
+  `verification.by = runner` 时，可信上游 runner 在 solve Run 内验证，Orbit 直接从 solve Run 评分，不提交 verify Run，也不允许重评。
   `BenchService` 监听 Run 变化推进，daemon 重启后从库中恢复。adapter 调用在后台依次进行，不阻塞 API。
   取消先保存 cancelled job 并取消关联 Run，再在后台推进 trial。
 - **提交身份**：`BenchJobSubmission.requestId` 与 Run 创建身份同一语义（§4.1）；`GET /bench/submissions/:requestId` 精确查询。
@@ -447,6 +452,11 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   separate 起独立 verify Run；`environment/docker-compose.yaml` 翻译成服务容器（无 `x-orbit-role` 的 GPU reservation 按 Compose
   单机语义共享同一组卡）。**未实现的设置一律标为 unsupported 而不是忽略**；用户显式允许的偏差（如 `allowlistNetwork=public`、
   `gpuTypes=any`）写入任务 tag `deviations` 并作为每个 trial 的 issue。主指标 `resolved`（reward ≥ 1 的比例）。
+  **运行时**由注册固定：默认 `orbit`（上述 TS 运行时，作为兼容运行时与对照基线）；`-c runtime=official -c harborPython=<路径>`
+  让每个 trial 在一个 process Run 中运行一次官方 Harbor `Trial.create()/trial.run()`（`bench/harbor/official-runtime.ts`，
+  `assets/python/orbit_harbor_trial.py`）：租约取解题环境（含 compose 与 Harbor 出口侧车）与独立验证环境的较大者，
+  `composeProjects: sequential`，runner 在 Run 内验证；未被 Harbor 错误策略收录或无有效奖励的异常记 invalid，验证模式须与任务一致。
+  官方运行时当前只接受 oracle / empty，失败不切换运行时。
 - **ASI 原生包装**（`bench/asi.ts`）：solve 以 process 后端运行原生 runner，verify 运行原生 scorer；拒绝已知不兼容的上游版本，不 monkey-patch。
 - **外部适配器示例**在 `examples/bench-adapters/<benchmark>/`，每个 README 写明该 benchmark 的协议、条件与已知限制。
 
@@ -580,7 +590,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 
 ## 9. 不做与后置
 
-- **不做**：多用户云控制面；hub 的队列/数据库作为第二状态源；内嵌 OSMO / Kubernetes / Ray 控制面；把 Harbor 运行时移植进 daemon（外部官方 Trial 仅为[待验证试点](architecture.md#evaluation)）；
+- **不做**：多用户云控制面；hub 的队列/数据库作为第二状态源；内嵌 OSMO / Kubernetes / Ray 控制面；把 Harbor 运行时移植进 daemon（官方 Trial 作为外部 Python 运行时由 process Run 承载，§7.6）；
   daemon 依赖 Python；把 hub 声称的套件数当作支持数；用重算口径冒充官方分数；跨 benchmark 总分或单一健康分；
   内置进化门、迁移矩阵或 Web 内科研编排；从缺失证据推测成功或补 0；把 Rescore 表述为重跑 Agent。
 - **后置**：adapter 内部 `slots`、pooled/singleton 环境实例（§7.9）；跨 Run 模型池与共享 verify；实时画面（noVNC）与静态 HTML 导出；

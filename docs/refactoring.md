@@ -1,0 +1,245 @@
+# Orbit 评测核心重构：审计结论与总体计划
+
+**分支 `refactor/evaluation-core` · 起点 `3905c4ff` · 2026-12-13。** 本文是这次重构的总计划和进度入口，
+记录审计结论、模块处置、关键决策、验证基线、分阶段计划及验收条件。现行契约以 [design.md](design.md) 为准，
+长期目标见 [architecture.md](architecture.md)，资源调度专项见 [scheduling.md](scheduling.md)。
+每个阶段的过程与验证记录在 [任务记录](tasks/20261213-evaluation-core-refactor.md)。
+
+**新对话如何继续**：先读本文 §8 的进度表和任务记录的 Next 一节，再用 `git log 3905c4ff..` 和 `git status` 核对实际代码。
+远端工作树为 prompt 服务器的 `/disk/disk_20T/wangxuehai/infra-wt-refactor`。
+
+## 1. 审计结论
+
+**总体判断。** Orbit 的核心骨架经过真实使用检验，值得保留：单写者 daemon、单一 Run 生命周期（确认清理后才释放租约）、
+资源账本、独立的 `TrialMachine`、`tasks / solve / verify / score` 适配器协议、报告修订、按 `requestId` 的提交幂等，
+以及 `scripts/boundaries.ts` 强制的单向依赖。约 9.7 万行 TypeScript、1500 个测试，仓内没有孤立源文件，
+也没有第二套状态机。因此不做推倒重写。问题集中在少数几个位置，按严重程度排列如下。
+
+| # | 问题 | 证据 | 影响 | 处理 |
+| --- | --- | --- | --- | --- |
+| 1 | Orbit 自研的 Harbor 执行语义与官方实现并行演化 | `bench/harbor.ts` 1032 行、`bench/compose.ts` 625 行，加上 `runs/phases.ts` 的 after/hooks 与 `runs/services.ts`，复刻了 Harbor 的 verifier 模式、产物搬运、Compose 子集和网络策略。未实现的设置只能标为 unsupported（如多步任务、healthcheck、MCP、skills） | 每次上游变化都需要手工跟进，覆盖面受限，对齐靠人工核对 | 引入官方 Trial 运行时（已完成试点），TS 运行时降为显式选择的兼容运行时和对照基线，第二轮清洗时再评估淘汰（§5.1） |
+| 2 | 进程 Run 的 docker shim 不认识 `docker compose` | `runs/shim.ts` 只改写 `run/create/network create/volume create`。Compose 通过 Engine API 建容器，标签和 GPU 映射都会丢失 | 原生 runner 用 Compose 时，Orbit 无法停止、测量和清理这些资源，GPU 租约形同虚设。这也是官方 Harbor 无法受控运行的根因 | **已修复**（`runs/shim-compose.ts`） |
+| 3 | 通用 Harbor 适配器里写死了具体 Benchmark | `harbor.ts` 按 `embodied-first-exam/`、`metaworldplus-`、`textarena/` 分支，EFE 身份由 `domain=embodied` 标签推断 | 违反“benchmark 专有行为放在 adapter 内”的规则，新增同类适配要改通用核心 | **已修复**：`bench/harbor/extensions.ts` 按 Harbor 组织名挂接 |
+| 4 | “谁执行验证”和“是否独立环境”没有显式记录 | 只能从 `solve.spec.after` 是否存在推断 | 无法表达上游 runner 内部验证，报告也无法说明裁判身份 | **已修复**：`TrialVerification {by, environment}` 写入每个新 Trial |
+| 5 | 被测版本身份不完整 | `bench/revision.ts` 的 basis 不含 Agent 定义内容（命令模板、安装、环境），候选摘要不含挂载内容 | 同名 CLI 改了模板或同路径依赖被替换，版本号不变 | 阶段 2：新增精确内容身份，不改写既有 `revision`（§4.3） |
+| 6 | 证据未按报告修订锁定 | 报告条目已记录 `solveRunId/verifyRunId`，但轨迹导出和 SDK 文件列表取当前 Trial，`writeReport` 失败只记日志 | 旧报告可能与新文件拼接，报告写入失败时 SDK 可能读到旧修订 | 阶段 3：按 `(job, revision)` 选择证据（§4.4） |
+| 7 | 提交路径职责过于集中 | `BenchService.createSubmission` 约 250 行，混合方法检查、Policy 绑定、计划校验、版本解析和持久化 | 新增被测对象类型或校验规则时容易互相影响 | 阶段 2：抽出评测计划解析（`bench/planning.ts`） |
+| 8 | 调度循环混合策略和准入 | `RunService.schedule` 同时负责排序、主机保护、容量保护、远端放置和租约事务 | 主线 B 无法局部替换策略 | 主线 B P0/P1：抽出纯函数策略，RunService 只保留事务（§5.3） |
+| 9 | 少量历史残留 | `contracts/metrics.ts` 中属于已退役 Gate 的 `alphaAt / nonInferior / mcnemarExact`；`contracts/bench.ts` 中 `METHOD_AGENTS`、`SPECIAL_METHOD_AGENTS`（硬编码 codex/claude-code，重复）；`contracts/agent.ts` 的 `templateError`（与 `harness/definitions.ts` 的校验重复）；Warm 迁移代码 | 都是公开包导出，没有内部使用者 | 列入待确认清单（§3.2） |
+
+**不需要改的地方。** 资源账本与 GPU/CPU/内存准入算法、Run 收尾阶段、ATIF 转换、跨节点镜像同步、报告修订、
+提交幂等等都有测试覆盖，并且做过真实验证。这些模块只在新需求出现时扩展。
+
+## 2. 架构图
+
+### 2.1 当前（起点 `3905c4ff`）
+
+```mermaid
+flowchart LR
+  CLI & Web & MCP & SDK --> client --> daemon
+  daemon --> bench & runs & cluster
+  subgraph bench
+    BS[BenchService 提交/报告/重评] --> TM[TrialMachine]
+    TM --> P[protocol.ts 适配器调用与 RunSpec 组装]
+    P --> H[harbor.ts + compose.ts\nTS 复刻的 Harbor 语义\n含 EFE/TextArena 分支]
+    P --> X[外部 adapter / manifest / asi]
+  end
+  TM -->|RunSpec| RS[RunService\n调度+准入+生命周期]
+  RS --> D[docker 后端\nafter/hooks/services]
+  RS --> PR[process 后端\nshim 仅改写 docker run]
+  RS --> L[(资源账本/租约)]
+```
+
+### 2.2 目标
+
+```mermaid
+flowchart LR
+  subgraph L1[接口]
+    CLI2[CLI/Web/MCP] --> C2[client]
+    SDK2[Python SDK/框架插件] --> C2
+  end
+  C2 --> API[daemon HTTP API]
+  subgraph L2[评测 bench]
+    PL[planning 配置与计划解析\n身份/能力/授权] --> TM2[TrialMachine\nTrialVerification]
+    TM2 --> RT{运行时}
+    RT --> HO[harbor/official-runtime\n官方 Trial]
+    RT --> HT[harbor/orbit-runtime\n兼容基线]
+    RT --> NA[原生/manifest/sdk adapter]
+    TM2 --> EV[outcome/report/export\n按报告修订选证据]
+  end
+  subgraph L3[运行控制 runs]
+    POL[调度策略 纯函数] --> RS2[RunService 事务与生命周期]
+    RS2 --> LED[(资源账本)]
+  end
+  subgraph L4[基础设施]
+    DK[docker 后端] 
+    PB[process 后端 + shim\nrun/compose 标签、GPU 绑定、\n声明资源 ≤ 租约、顺序环境闸门]
+  end
+  API --> PL
+  TM2 -->|RunSpec| RS2
+  RS2 --> DK & PB
+  HO -.官方 Trial 在 process Run 内.-> PB
+```
+
+依赖方向不变：`bench → runs → 基础模块`，`harness` 不依赖 `bench`，`cluster` 经 `RemotePlacement` 注入。
+目录层面只在 `bench/` 内新增子目录（`bench/harbor/`），没有新增顶层模块，因此边界规则无需修改。
+
+## 3. 模块处置清单
+
+### 3.1 模块级
+
+| 模块 / 文件 | 结论 | 依据与说明 | 风险 |
+| --- | --- | --- | --- |
+| `contracts/` | KEEP，按需扩展 | 契约集中、zod 校验完整。新增字段一律可选 | 公开包导出，删除需确认 |
+| `store/` | KEEP | 迁移、备份、SAVEPOINT 已验证 | — |
+| `resources/` | KEEP（主线 B 扩展） | 准入算法是纯函数，适合回放 | — |
+| `executor/docker.ts` | KEEP | — | — |
+| `runs/service.ts` | REFACTOR（主线 B） | 把排序、启动闸门、容量保护抽成 `runs/scheduling.ts` 纯函数，事务留在 RunService | 调度回归：`scheduler-fairness.test.ts` 是门禁 |
+| `runs/shim.ts`、`runs/shim-compose.ts` | KEEP + 已扩展 | 通用于所有进程 Run，不只服务 Harbor | 改写 compose 参数的兼容性：只在创建类子命令插入覆盖文件 |
+| `runs/phases.ts` after/hooks、`runs/services.ts` | KEEP（过渡），DEFER 淘汰评估 | 当前 Harbor TS 运行时、具身与 GUI 侧车仍依赖它们 | 等第二轮清洗再决定 |
+| `bench/harbor/`（原 `harbor.ts`、`compose.ts`、轨迹文件） | REFACTOR 已完成 + REPLACE 进行中 | 拆为 task/compose/orbit-runtime/official-runtime/extensions | harbor-suites 适配器依赖 `index.ts` 导出（已保留） |
+| `bench/trials.ts` | REFACTOR（已加 runner 验证分支） | 下一步：尝试（Attempt）与验证资源统一表达，见阶段 3 | 批次与 Policy 校准分支复杂，需逐项回归 |
+| `bench/service.ts` | REFACTOR | 抽出 `planning.ts`（方法、Policy、版本、计划校验） | 提交幂等与冲突语义必须不变 |
+| `bench/protocol.ts` | KEEP，局部重构 | `toRunSpec` 同时处理 CLI、候选、Policy。阶段 4 改为由 Harness 连接器提供被测侧 RunSpec 片段 | 候选隔离规则（无 after、无 tools）不能放宽 |
+| `bench/revision.ts` | EXTRACT → `harness/` | 身份属于被测对象，不属于评测层 | 旧 revision 必须保持可读、可比 |
+| `bench/summary.ts`、`consolidate.ts`、`classify.ts` | KEEP | 报告与有效性规则已成熟 | — |
+| `bench/preparation-recipes.ts`（1308 行）、`bench/benchmarks/*` | KEEP（数据），DEFER | 产品目录数据，按家族组织 | 体积大但不承担执行语义 |
+| `bench/asi.ts`、`bench/manifest.ts` | KEEP | 原生/清单接入 | — |
+| `harness/` | REFACTOR（阶段 4） | 增加运行时连接器声明（如 Harbor agent 名）和定义内容摘要 | 内置定义名不能变 |
+| `sessions/`、`records/` | KEEP | ATIF 转换与证据读取 | — |
+| `cluster/` | KEEP | 两台真机验收仍是缺口 | — |
+| `cli/`、`daemon/routes/`、Web | 跟随契约 | 只做展示与入口 | — |
+| `assets/python/orbit_evals` | REFACTOR（阶段 3/5） | `wait` 改为按修订读取证据、加入批量读取 | 框架插件兼容 |
+| `assets/python/orbit_harbor_trial.py` | 新增 | 官方 Trial 的薄封装，只构造配置、调用、写摘要 | Harbor 版本漂移，见 §6 |
+
+### 3.2 文件级清理清单
+
+| 状态 | 范围 | 说明 |
+| --- | --- | --- |
+| 已完成 | `bench/harbor.ts` → `bench/harbor/{task,orbit-runtime,index}.ts`；`bench/compose.ts`、`textarena-trajectory.ts`、`trajectory.ts`、`trajectory-artifacts.ts` → `bench/harbor/` | `git mv` 保留历史；测试与 harbor-suites 导入已更新 |
+| 已完成 | 删除 `harbor.ts` 中的 EFE/TextArena 分支，改为 `extensions.ts` | 行为不变；EFE 身份改为按任务组织判断 |
+| **待确认（破坏公开导出）** | `contracts/metrics.ts`: `alphaAt`、`nonInferior`、`mcnemarExact`；`contracts/bench.ts`: `METHOD_AGENTS`、`SPECIAL_METHOD_AGENTS`；`contracts/agent.ts`: `templateError` | 仓内无引用，属于已退役 Gate 和重复常量。它们是 npm 包 `@zjunlp/orbit/{metrics,contracts}` 的导出，外部使用者理论上可能受影响 |
+| 待确认（移除兼容路径） | `store/index.ts` 的 `legacyWarmRuns`、`runs/service.ts` 调度中取消遗留 Warm Run 的分支 | 只在从 Warm 时代升级时有用。删除前需确认没有仍在运行的旧库 |
+| 计划（第二轮） | Harbor TS 运行时（`orbit-runtime.ts`、`compose.ts` 及其在 `phases.ts`/`services.ts` 中只服务 Harbor 的部分） | 官方运行时覆盖已接入的全部 Harbor 家族并通过校准之后，才能评估。依赖清单见 §5.1 |
+
+## 4. 关键技术决策
+
+### 4.1 官方 Harbor 运行时的接入方式
+
+评估过的三种方式：
+
+| 方式 | 结论 | 理由 |
+| --- | --- | --- |
+| A. 继承 `DockerEnvironment`（`EnvironmentConfig.import_path`） | 不采用为主路径 | 需要覆写私有方法 `_docker_compose_paths`、`_run_docker_compose_command`，耦合 Harbor 内部实现。资源归属仍要 Orbit 外部核对 |
+| B. 扩展 Orbit 的 docker shim，让它识别 `docker compose` | **采用** | Harbor 的 Docker 环境把所有操作都交给 `docker compose` 命令行，Orbit 已经在进程 Run 的 PATH 上放了 shim。shim 用 `docker compose config` 得到解析后的模型，再追加一个覆盖文件（标签、GPU 绑定），不改动 Harbor。这个能力对所有用 Compose 的原生 runner 通用 |
+| C. 运行完整 Harbor Job | 不采用 | 会多出一个调度队列和一套状态 |
+
+实现方式是：**一个 Orbit Trial = 一个进程 Run = 一次官方 `Trial.create()` / `trial.run()`**。由注册配置 `-c runtime=official`
+固定选择，进入 `benchmarkSnapshot`，同一个 job 不会混用运行时，执行失败也不会切换运行时。Python 只是外部运行时
+（`-c harborPython=`），daemon 本身不依赖 Python。
+
+**资源。** 租约取 `max(解题环境, 独立验证环境)`，再加 1 GB 给 runner。解题环境包括 Compose 侧车，不设限额的侧车按 1 CPU / 1 GB 计，
+环境有非公网阶段时还要加上 Harbor 的出口控制侧车。之所以能按峰值预约，是因为
+`RunSpec.composeProjects = "sequential"` 让 shim 在前一个环境的标签资源全部消失之前拒绝启动下一个环境。
+上游 `stop()` 会吞掉 `compose down` 的失败，这道闸门弥补了它。多步任务和存在重叠的场景用 `concurrent` 模式，按所有存活项目的声明之和核对。
+
+**结果导入。** 先看 Orbit 自己的事实（取消、丢失、超时、OOM），再看 Harbor 的结果：未被 Harbor 错误策略表收录的异常类型一律不可信；
+`has_valid_reward=false` 记为 invalid 并映射失败类型；verifier 模式必须与任务声明一致；奖励字段的取法与 TS 运行时相同。
+runner 的退出码本身不代表成功。
+
+**镜像。** Harbor 的 `delete=True` 会执行 `down --rmi local`，每个 trial 都要重建镜像。Orbit 改用 `delete=False`，
+容器、网络和卷仍由 Orbit 按标签确认清理，镜像作为缓存保留（受磁盘保护约束）。
+
+### 4.2 验证责任
+
+`TrialVerification = { by: orbit | runner, environment: shared | separate }` 写入每个新 Trial，从而把两个维度分开：
+
+| | shared | separate |
+| --- | --- | --- |
+| orbit | solve Run 的 `after` 阶段 | 单独的 verify Run |
+| runner | 上游 runner 在原环境内验证（Harbor shared） | 上游 runner 起独立环境验证（Harbor separate） |
+
+runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 solve Run 评分，不再提交 verify Run，也不重复执行验证器。
+这类 trial 暂不支持重评（Harbor 的 regrade 需要原环境产物的契约，留到阶段 3）。
+
+### 4.3 被测对象身份（阶段 2 设计）
+
+现有 `revision` 是配置历史和可比性的分组键，不修改，以免拆断历史。另外新增**精确内容身份** `contentDigest`：
+
+- CLI：Agent 定义的规范化内容（install、command、env、auth 映射，不含 `verified/description`）+ 实测 CLI 版本 + bundle 摘要 + 模型与推理参数 + 工具授权。
+- 候选：源码摘要 + 命令 + env + passEnv 名 + **每个只读挂载的内容摘要**。内容按“相对路径、大小、模式、内容哈希”计算，与宿主绝对路径无关。超过上限时标记为近似，不会冒充精确值。
+- 提交时可以传 `expectedContentDigests`。启动前（`launch`）对挂载内容再核对一次，防止排队期间被替换。
+
+### 4.4 证据按报告修订交付（阶段 3 设计）
+
+`(jobId, revision)` → `ReportEntry`（已含 `solveRunId/verifyRunId/batch`）→ Run → 文件。轨迹导出与 SDK 增加 `revision` 参数，
+默认取最高修订。如果该修订的条目与当前 Trial 不一致，说明报告还没写入成功，此时返回明确错误，不拼接。
+`writeReport` 失败改为可重试的待发布状态，不能拿旧报告顶替。
+
+## 5. Harbor 专项
+
+### 5.1 现有依赖（迁移与淘汰评估的输入）
+
+| 使用者 | 依赖 | 迁移去向 |
+| --- | --- | --- |
+| Terminal-Bench、Terminal-Bench Science（`bench/benchmarks/terminal-bench-*.ts`） | 内置 `harbor` 适配器 | 官方运行时 + CLI 连接器（阶段 4） |
+| Embodied First Exam | `extensions.ts` 的标签、MetaWorld+ 轨迹（读 `services/sim/data`） | 官方运行时下侧车证据路径不同，需要在扩展里增加官方产物路径的读取 |
+| TextArena | 游戏侧车记录器（改写 Orbit 服务规格） | 官方运行时下不能改写侧车，改为只读导入游戏日志，或保留 TS 运行时 |
+| WANDR、FrontierSWE v2（`examples/bench-adapters/harbor-suites`） | 直接导入 `harborAdapter/harborReview/harborReward` | 保持导出。WANDR 多指标打分可在官方结果的 rewards 上复用 |
+| RLE-Bench 等 external `agentTask` 适配器 | 不依赖 Harbor 代码 | 不受影响 |
+
+### 5.2 可行性验证结果
+
+隔离的 daemon（临时 `ORBIT_HOME`）+ Harbor 0.27.0（本地源码 `fc5ab8eb`，独立 venv）+ 本机 Docker 29 / Compose v5.5.1 / CDI。
+详细数据见任务记录。
+
+| 检查 | 结果 | 说明 |
+| --- | --- | --- |
+| Compose 资源全部带 Orbit 标签、GPU 绑定到租约（CDI） | passed | 用 shim 直接调用真实 Docker 验证 |
+| 官方 Trial 在进程 Run 中完成，结果导入 | passed | oracle=1、empty=0，与 TS 运行时一致（separate 验证任务） |
+| 独立验证环境串行、出口侧车计入 | passed | 两个 compose 项目先后运行 |
+| 取消 | passed | Harbor 未能在 10 s 内自行清理，Orbit 按标签清理后才释放租约，trial 记为 unknown |
+| daemon 重启 | passed | 重启后重新接管进程，trial 有效，清理已确认 |
+| 前一环境未释放时阻止下一环境 | passed | 注入残留容器后 verifier 环境被拒绝，trial 记为 invalid/infra，残留被清理 |
+| 验证器需要外网的任务 | failed（环境原因） | hello-alpine 的 test.sh 在容器内下载 uv，本机容器无外网，结果为 VerifierTimeoutError，记为 invalid，不记 0 分 |
+| GPU 真实 Trial | not_run | 4 张卡都被 Orbit 之外的进程占用 |
+| CLI Agent（Codex 等）| not_run | 凭据连接器尚未实现（阶段 4） |
+| 吞吐与冷启动对比 | 部分 | 见任务记录；`delete=True` 时每个 trial 约 110 s，TS 运行时约 10 s 执行时间 |
+
+## 6. 风险与回退
+
+| 风险 | 应对 |
+| --- | --- |
+| Harbor 版本漂移改变 Compose 用法或结果格式 | runner 记录 Harbor 版本，结果按 schema 解析，失败归为 infra，不改分；注册中固定 `harborPython`，升级视为新的运行时条件 |
+| shim 改写 compose 参数出错 | 只在 `up/create/run` 插入覆盖文件，其他子命令原样透传；不支持的调用（无 `-f` 且找不到默认文件）直接拒绝，不放过 |
+| 官方运行时覆盖面不足 | TS 运行时保留为显式选择，不会自动回退 |
+| 契约扩展影响旧客户端 | 新字段均为可选。旧 Trial 没有 `verification` 字段，读取逻辑按旧语义推断 |
+
+## 7. 分阶段计划（按实际依赖调整）
+
+审计显示阶段 0、阶段 1 与 Harbor 可行性之间耦合很紧：shim 缺陷同时阻塞官方运行时和 Compose 原生 runner 的资源管理。
+因此提前修复，并把 Harbor 试点并入阶段 0/1。其余阶段顺序与原建议一致。
+
+| 阶段 | 内容 | 验收 | 回退 |
+| --- | --- | --- | --- |
+| 0 审计、基线、Harbor 可行性 | 本文；基线测试；真实试点 | §5.2 全部有结论 | — |
+| 1 第一轮清洗 | shim Compose、Harbor 模块拆分、扩展机制、验证责任、确认后的死代码删除 | `pnpm verify`，Harbor 相关测试通过 | 单独提交，可回退 |
+| 2 契约、身份与计划 | `planning.ts` 抽取；精确内容身份；挂载内容摘要；启动前复核 | 改模板或同路径依赖会被拒绝；路径迁移不改身份 | 新字段可选，旧路径不受影响 |
+| 3 评测引擎与证据 | 按报告修订导出与 SDK 读取；报告发布失败的重试状态；runner 验证的 regrade 设计 | R1/R2 证据不串用；写入失败不冒充 | 保留按 Run 读取 |
+| 4 Harness 统一与连接器 | Agent 定义声明运行时连接器（Harbor agent 名、凭据映射）；官方运行时支持 CLI Agent；自定义 Harness 走同一路径 | 八组验收中的 Harbor 列 | 未声明连接器的 Agent 明确拒绝 |
+| 5 Benchmark 协议解耦 | 工作区协议在原生（SWE-bench）与 Harbor 两侧共用 | 新增同协议一端不改另一端 | 限定组合继续声明 |
+| 6 统一导出 | 五类证据按报告交付 | — | — |
+| 7 官方运行时正式化 | 扩大覆盖（多步、healthcheck、MCP）；校准；对比报告 | Oracle/Empty 校准、与官方结果一致 | 注册层面切回 orbit 运行时 |
+| 8–10 | RSI SDK、迁移已接入家族、第二轮清洗 | 见 architecture.md 第 8 节 | — |
+| B（并行） | P0 计时与回放、P1 启动与准入（含 `runs/scheduling.ts` 抽取） | scheduling.md 第 9 节 | 开关默认关闭 |
+
+## 8. 进度
+
+| 项 | 状态 | 提交 |
+| --- | --- | --- |
+| 基线 `pnpm verify` | check 通过；test 1 个失败（宿主 Python 缺 `websockets`，与代码无关，重构前即存在） | 起点 `3905c4ff` |
+| shim 支持 Compose（标签、GPU、声明资源 ≤ 租约、顺序闸门） | 完成，真实 Docker 验证 | `d7fc34e1` |
+| Harbor 模块拆分与扩展机制 | 完成 | `f3407469` |
+| 官方 Harbor 运行时试点 + TrialVerification | 完成，真实验证见 §5.2 | `9d78d174` |
+| 官方 runtime 保留镜像、shim 轻量加载 | 完成，单个 trial 110 s → 62 s | `a9ca993e` |
+| 后续 | 见任务记录 Next | — |
