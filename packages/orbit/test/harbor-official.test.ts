@@ -7,12 +7,19 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { handle } from "../src/bench/adapter.ts";
 import { harborAdapter } from "../src/bench/harbor/index.ts";
-import { officialScore, trialResources } from "../src/bench/harbor/official-runtime.ts";
+import {
+  INSTRUCTION_SENTINEL,
+  officialScore,
+  trialResources,
+} from "../src/bench/harbor/official-runtime.ts";
 import { parseHarborTask } from "../src/bench/harbor/task.ts";
+import { toRunSpec } from "../src/bench/protocol.ts";
 import { BenchmarkRegistry } from "../src/bench/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
-import { AdapterRequest, Run } from "../src/contracts/index.ts";
+import { AdapterRequest, type AdapterRunSpec, Method, Run } from "../src/contracts/index.ts";
+import { agentCommand } from "../src/harness/index.ts";
+import { builtinRegistry } from "../src/harness/registry.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 
@@ -109,7 +116,7 @@ it("plans one process Run that the runner verifies, with the frozen runtime choi
   expect(
     (tasks as { capabilities: { methods: string[]; rescore: string } }).capabilities,
   ).toMatchObject({
-    methods: ["oracle", "empty"],
+    methods: ["oracle", "empty", "cli"],
     rescore: "none",
   });
   const reply = handle(harborAdapter, req("solve", { name: "o", agent: "oracle" })) as {
@@ -125,9 +132,28 @@ it("plans one process Run that the runner verifies, with the frozen runtime choi
   const command = reply.spec.command as string[];
   expect(command.slice(0, 2)).toEqual(["/opt/harbor/bin/python", "-I"]);
   expect(command[2]).toMatch(/orbit_harbor_trial\.py$/);
-  expect(() =>
-    handle(harborAdapter, req("solve", { name: "c", agent: "codex", auth: "p" })),
-  ).toThrow(/does not run codex methods yet/);
+  // A CLI Agent is Orbit's own Harness behind the runner: Orbit renders its argv, auth and bundle.
+  const codex = { name: "c", agent: "codex", auth: "p", model: "gpt-5" };
+  const cli = handle(harborAdapter, req("solve", codex)) as { spec: AdapterRunSpec };
+  expect(cli.spec.command).toBeUndefined();
+  expect(cli.spec.agentTask).toEqual({
+    instruction: INSTRUCTION_SENTINEL,
+    wrapper: [...command, "--"],
+  });
+  const def = builtinRegistry().get("codex");
+  if (!def) throw new Error("missing codex definition");
+  const method = Method.parse(codex);
+  const spec = toRunSpec(
+    cli.spec,
+    method,
+    { ...benchmark, env: {}, passEnv: [] } as never,
+    "solve",
+    () => def,
+  );
+  expect(spec.backend).toBe("process");
+  expect(spec.auth).toBe("p");
+  expect(spec.command?.slice(0, 5)).toEqual([...command, "--"]);
+  expect(spec.command?.slice(5)).toEqual(agentCommand(def, method, INSTRUCTION_SENTINEL, false));
   expect(() =>
     harborAdapter.verify({ ...req("verify", { name: "o", agent: "oracle" }), solve: {} } as never),
   ).toThrow(/verifies itself/);

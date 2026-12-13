@@ -1,11 +1,16 @@
 """Run one official Harbor Trial inside an Orbit process Run.
 
-Usage: <harbor python> -I orbit_harbor_trial.py <request.json>
+Usage: <harbor python> -I orbit_harbor_trial.py <request.json> [-- <Agent argv>]
 
 Orbit owns scheduling, the lease, cleanup and validity; this file only hands the request to Harbor's
 own `Trial.create()` / `trial.run()` and writes a summary next to Harbor's `result.json`. It never
 retries, never changes the runtime and never decides a score. Containers that Harbor starts go
 through Orbit's docker shim, which labels them and binds GPUs to the run's lease.
+
+A CLI Agent runs as the `orbit` connector agent: the Harness, home and credentials Orbit prepared for
+this Run (`$ORBIT_AGENT_HANDOFF`) are copied into Harbor's environment, the argv Orbit rendered runs
+there with Harbor's instruction, and the Agent home comes back to the Run for Orbit's own session and
+trajectory evidence.
 """
 
 import asyncio
@@ -17,6 +22,89 @@ import traceback
 from pathlib import Path
 
 SUMMARY = "orbit-harbor.json"
+CONNECTOR = "orbit"
+
+
+def _connector_class():
+    """Orbit's Harness as a Harbor agent; defined lazily so this file parses without Harbor."""
+    import shlex
+    import tempfile
+
+    from harbor.agents.base import BaseAgent
+    from harbor.agents.installed.base import NonZeroAgentExitCodeError
+
+    class OrbitHarness(BaseAgent):
+        def __init__(self, logs_dir, argv=None, sentinel=None, **kwargs):
+            super().__init__(logs_dir=logs_dir, **kwargs)
+            self._argv = list(argv or [])
+            self._sentinel = sentinel
+            self._handoff = json.loads(Path(os.environ["ORBIT_AGENT_HANDOFF"]).read_text())
+
+        @staticmethod
+        def name() -> str:
+            return CONNECTOR
+
+        def version(self) -> str | None:
+            return self._handoff.get("version")
+
+        async def _mkdir(self, environment, path: str) -> None:
+            await environment.exec(f"mkdir -p {shlex.quote(path)}", user="root")
+
+        async def setup(self, environment) -> None:
+            h = self._handoff
+            for mount in h["mounts"]:
+                source = Path(mount["source"])
+                if source.is_dir():
+                    await self._mkdir(environment, mount["target"])
+                    await environment.upload_dir(source, mount["target"])
+                else:
+                    await self._mkdir(environment, str(Path(mount["target"]).parent))
+                    await environment.upload_file(source, mount["target"])
+            await self._mkdir(environment, h["home"])
+            await environment.upload_dir(h["agentDir"], h["home"])
+            user = getattr(environment, "default_user", None)
+            if user not in (None, "root", 0):
+                # The task runs its agent as another account, which must own its home.
+                await environment.exec(f"chown -R {shlex.quote(str(user))} {shlex.quote(h['home'])}", user="root")
+
+        def _env_script(self) -> str:
+            h = self._handoff
+            env = dict(h["env"])
+            if h.get("envFile"):
+                for line in Path(h["envFile"]).read_text().splitlines():
+                    key, sep, value = line.partition("=")
+                    if sep:
+                        env[key] = value
+            lines = [f"export {k}={shlex.quote(v)}" for k, v in env.items() if k != "PATH"]
+            if h["pathDirs"]:
+                lines.append(f'export PATH={shlex.quote(":".join(h["pathDirs"]))}:"$PATH"')
+            return "\n".join(lines) + "\n"
+
+        async def run(self, instruction, environment, context) -> None:
+            h = self._handoff
+            argv = [a.replace(self._sentinel, instruction) if self._sentinel else a for a in self._argv]
+            # Credentials go through a private file that the command removes before the Agent starts:
+            # never through the docker command line on the host, never into the Agent home.
+            remote = f"/tmp/.orbit-agent-env-{os.urandom(8).hex()}"
+            with tempfile.TemporaryDirectory() as tmp:
+                local = Path(tmp) / "env"
+                local.write_text(self._env_script())
+                local.chmod(0o600)
+                await environment.upload_file(local, remote)
+            command = f". {remote}; rm -f {remote}; exec {shlex.join(argv)}"
+            try:
+                result = await environment.exec(command)
+            finally:
+                try:
+                    await environment.download_dir(h["home"], h["agentDir"])
+                except Exception as e:  # The score never depends on it; Orbit reports missing sessions.
+                    self.logger.warning(f"could not copy the Agent home back: {e}")
+            log = Path(self.logs_dir) / "orbit-agent.txt"
+            log.write_text((result.stdout or "") + (result.stderr or ""))
+            if result.return_code != 0:
+                raise NonZeroAgentExitCodeError(f"the Agent exited with code {result.return_code}")
+
+    return OrbitHarness
 
 
 def _summary(request: dict, trial_dir: Path, **fields) -> None:
@@ -44,7 +132,7 @@ def _runtime() -> dict:
     return info
 
 
-async def _run(request: dict) -> dict:
+async def _run(request: dict, argv: list[str]) -> dict:
     from harbor.models.trial.config import (
         AgentConfig,
         EnvironmentConfig,
@@ -55,18 +143,20 @@ async def _run(request: dict) -> dict:
     from harbor.trial.trial import Trial
 
     agent = request["agent"]
-    env = {name: os.environ[name] for name in agent.get("passEnv", []) if name in os.environ}
+    if agent["name"] == CONNECTOR:
+        # Harbor imports agents by path; this script is __main__.
+        globals()["OrbitHarness"] = _connector_class()
+        selected = {
+            "import_path": "__main__:OrbitHarness",
+            "kwargs": {"argv": argv, "sentinel": agent["instructionSentinel"]},
+        }
+    else:
+        selected = {"name": agent["name"]}
     config = TrialConfig(
         task=TaskConfig(path=Path(request["taskPath"])),
         trial_name=request["trialName"],
         trials_dir=_trials_dir(request),
-        agent=AgentConfig(
-            name=agent["name"],
-            model_name=agent.get("model"),
-            env=env,
-            kwargs=agent.get("kwargs", {}),
-            override_timeout_sec=agent.get("overrideTimeoutSec"),
-        ),
+        agent=AgentConfig(**selected, override_timeout_sec=agent.get("overrideTimeoutSec")),
         # Orbit removes the run's containers, networks and volumes by label once the Run ends; Harbor's
         # delete=True would also remove the images it built and rebuild them for every trial.
         environment=EnvironmentConfig(type="docker", delete=request.get("deleteImages", False)),
@@ -100,6 +190,7 @@ async def _run(request: dict) -> dict:
 
 def main() -> int:
     request = json.loads(Path(sys.argv[1]).read_text())
+    argv = sys.argv[3:] if len(sys.argv) > 2 and sys.argv[2] == "--" else []
     trial_dir = _trials_dir(request) / request["trialName"]
 
     def stop(_signum, _frame):
@@ -109,7 +200,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, stop)
     runtime = _runtime()
     try:
-        outcome = asyncio.run(_run(request))
+        outcome = asyncio.run(_run(request, argv))
     except KeyboardInterrupt:
         _summary(request, trial_dir, runtime=runtime, state="cancelled")
         return 130

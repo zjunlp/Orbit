@@ -61,7 +61,7 @@ export const harborAdapter: AdapterHandlers = {
     return {
       capabilities: {
         ...Object.assign({}, ...declared.map((e) => e.capabilities)),
-        methods: official ? ["oracle", "empty"] : ["oracle", "empty", "cli"],
+        methods: ["oracle", "empty", "cli"],
         conditions: {
           Format: "Harbor task directories; each task's own environment and verifier",
           Runtime: official

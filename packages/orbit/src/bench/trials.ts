@@ -653,7 +653,8 @@ export class TrialMachine {
         score.review.details = { ...score.review.details, mcpToolsUsed: mcpTools.join(", ") };
       }
     }
-    const agent = runner ? null : await this.agentFailure(solve);
+    // A runner that started an Orbit-prepared Agent returns its home, so the same check applies.
+    const agent = await this.agentFailure(solve);
     const outcome = classify(solve, verify, score, t.issues, agent, {
       independentEpisode: Boolean(t.batch),
       runner,

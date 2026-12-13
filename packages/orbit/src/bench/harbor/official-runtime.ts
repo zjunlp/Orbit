@@ -6,7 +6,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AdapterRunRef, FailureKind, ScoreResult } from "../../contracts/index.ts";
+import {
+  type AdapterRunRef,
+  type FailureKind,
+  isCliMethod,
+  type ScoreResult,
+} from "../../contracts/index.ts";
 import type { RunDescription, ScoreReply, TrialRequest } from "../adapter.ts";
 import type { HarborOptions, HarborTask } from "./task.ts";
 
@@ -18,13 +23,22 @@ const RUNNER_MEM_GB = 1;
 /** Harbor's default environment build and agent setup limits, inside Orbit's outer deadline. */
 const HARBOR_SETUP_SEC = 600 + 360;
 
-/** Orbit method → Harbor agent name. CLI Agents need a credential connector (not yet wired). */
-function harborAgent(method: TrialRequest["trial"]["method"]): string {
+/**
+ * Stands for the instruction in the Agent argv Orbit renders. The runner substitutes the instruction
+ * Harbor gives its agent, so the Harness sees exactly what Harbor would pass (also per step).
+ */
+export const INSTRUCTION_SENTINEL = "__ORBIT_HARBOR_INSTRUCTION__";
+
+/**
+ * Orbit method → Harbor agent. Reference and empty methods use Harbor's own `oracle` and `nop`; a
+ * CLI Agent runs as Orbit's connector agent (`orbit`): the same Harness, home and credentials Orbit
+ * prepares for its own runs, executed inside Harbor's environment.
+ */
+function harborAgent(method: TrialRequest["trial"]["method"]): "oracle" | "nop" | "orbit" {
   if (method.agent === "oracle") return "oracle";
   if (method.agent === "empty") return "nop";
-  throw new Error(
-    `the official Harbor runtime does not run ${method.agent} methods yet; use oracle or empty, or the orbit runtime`,
-  );
+  if (isCliMethod(method)) return "orbit";
+  throw new Error(`the official Harbor runtime does not run ${method.agent} methods`);
 }
 
 export function runnerScript(): string {
@@ -85,6 +99,7 @@ export function officialSolve(t: HarborTask, req: TrialRequest, opts: HarborOpti
         trialsDir: TRIALS_DIR,
         agent: {
           name: agent,
+          ...(agent === "orbit" ? { instructionSentinel: INSTRUCTION_SENTINEL } : {}),
           ...(trial.timeoutMin ? { overrideTimeoutSec: trial.timeoutMin * 60 } : {}),
         },
       },
@@ -95,9 +110,13 @@ export function officialSolve(t: HarborTask, req: TrialRequest, opts: HarborOpti
   );
   const agentSec = trial.timeoutMin ? trial.timeoutMin * 60 : (t.agentTimeoutSec ?? 600);
   const verifierSec = t.verifierTimeoutSec ?? 600;
+  const runner = [opts.harborPython as string, "-I", runnerScript(), request];
   const spec: RunDescription = {
     backend: "process",
-    command: [opts.harborPython as string, "-I", runnerScript(), request],
+    // Orbit appends the Harness argv (with its auth, bundle and network) after the runner's own.
+    ...(agent === "orbit"
+      ? { agentTask: { instruction: INSTRUCTION_SENTINEL, wrapper: [...runner, "--"] } }
+      : { command: runner }),
     composeProjects: "sequential",
     resources: trialResources(t),
     // Harbor enforces the task's own limits; Orbit's deadline only bounds a stuck runner.

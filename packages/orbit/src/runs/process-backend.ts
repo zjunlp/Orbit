@@ -13,6 +13,7 @@ import { pipeline } from "node:stream/promises";
 import type { RunDirs } from "../config/paths.ts";
 import type { Run } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
+import { AGENT_HOME } from "../harness/paths.ts";
 import { nowIso } from "../lib/ids.ts";
 import type { RunContext } from "./context.ts";
 import { type Control, outcome, PROC_POLL_MS, STOP_GRACE_MS, sleep } from "./execution.ts";
@@ -54,6 +55,22 @@ type Context = Pick<
   | "store"
   | "watchProcess"
 >;
+
+/** `$ORBIT_AGENT_HANDOFF` of a process run with an Agent (design §4.4). */
+export interface AgentHandoff {
+  schema: "orbit.agent-handoff/1";
+  /** Container path of the Agent home; `agentDir` is its host directory, kept with the run. */
+  home: string;
+  agentDir: string;
+  version: string | null;
+  mounts: { source: string; target: string; mode: "ro" | "rw" }[];
+  env: Record<string, string>;
+  /** Private `KEY=VALUE` file of the Agent's secrets, removed during cleanup. */
+  envFile: string | null;
+  pathDirs: string[];
+}
+
+const handoffFile = (dirs: RunDirs) => join(dirs.root, "agent.json");
 
 export async function launchProcess(
   ctx: Context,
@@ -100,6 +117,15 @@ export async function launchProcess(
         envFile: Object.keys(h.secretEnv).length > 0 ? envFile : null,
         pathDirs: h.cli?.pathDirs ?? [],
       };
+      // A runner that starts the Agent itself (e.g. inside an upstream environment) reads what the
+      // shim would inject: the same CLI, home, environment and credentials. No secret is in here.
+      const handoff: AgentHandoff = {
+        schema: "orbit.agent-handoff/1",
+        home: AGENT_HOME,
+        version: h.cli?.version ?? null,
+        ...cfg.auth,
+      };
+      writeFileSync(handoffFile(dirs), `${JSON.stringify(handoff, null, 2)}\n`, { mode: 0o600 });
     }
     writeShim(binDir, join(dirs.root, "shim.json"), ctx.deps.shim as string[], cfg);
     const cwd =
@@ -120,6 +146,7 @@ export async function launchProcess(
         ORBIT_RUN_GPUS: String(gpuIds.length),
         PYTHONUNBUFFERED: "1",
         CUDA_VISIBLE_DEVICES: gpuIds.join(","),
+        ...(run.spec.auth ? { ORBIT_AGENT_HANDOFF: handoffFile(dirs) } : {}),
       },
     });
     if (ctl.cancel)
