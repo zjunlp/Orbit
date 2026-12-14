@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { AuthStore } from "../auth/index.ts";
-import { type OrbitPaths, type RunDirs, readConfig, runDirs } from "../config/paths.ts";
+import { type OrbitPaths, type RunDirs, runDirs } from "../config/paths.ts";
 import type { AtifSource, AtifTrajectory } from "../contracts/index.ts";
 import {
   type AuthTestResult,
@@ -29,7 +29,6 @@ import {
   type RunSubmissionInput,
   type RunSubmissionLookup,
   RunSubmissionRequestId,
-  roleRequests,
 } from "../contracts/index.ts";
 import * as agentSetup from "../executor/container/agent-setup.ts";
 import * as launch from "../executor/container/launch.ts";
@@ -40,21 +39,14 @@ import { type Control, containerName, DOCKER_RETRY_MS } from "../executor/contro
 import * as docker from "../executor/docker.ts";
 import * as processBackend from "../executor/process/backend.ts";
 import { SECRET_NAME } from "../executor/process/group.ts";
-import { STARTED } from "../executor/process/shim.ts";
 import type { UsageSampler } from "../executor/usage.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
-import {
-  allocateRoles,
-  cpuCapacity,
-  hostProtection,
-  memoryCapacity,
-} from "../resources/allocate.ts";
+import { cpuCapacity, memoryCapacity } from "../resources/allocate.ts";
 import { gpuCapacity } from "../resources/gpu-capacity.ts";
-import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import { resolveAgentRef } from "../sessions/index.ts";
 import { trajectoryTokens } from "../sessions/tokens.ts";
 import { redactTrajectory, trajectorySummary } from "../sessions/trajectory.ts";
@@ -66,17 +58,11 @@ import * as checkpoint from "./checkpoint.ts";
 import * as cleanup from "./cleanup.ts";
 import type { RunContext } from "./context.ts";
 import { RunSubmissionConflict } from "./errors.ts";
-import {
-  joinReasons,
-  nodeLeases,
-  type RemoteNode,
-  type RemotePlacement,
-  remoteBlocker,
-  remoteStartBlocker,
-} from "./placement.ts";
+import type { RemoteNode, RemotePlacement } from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import { type ReconcileResult, reconcile as reconcileRuns } from "./reconcile.ts";
 import * as remoteRuns from "./remote.ts";
+import { Scheduler } from "./scheduler.ts";
 import { runTrajectory } from "./trajectory.ts";
 
 export interface RunServiceDeps {
@@ -119,10 +105,6 @@ const SubmissionEnvelope = RunSubmissionEnvelope.extend({ spec: z.unknown() });
 /** Group of the runs created by `testAuth`. */
 export const AUTH_TEST_GROUP = "auth-test";
 
-/** Docker runs and process runs that start compose environments count toward Docker concurrency. */
-const holdsDocker = (spec: RunSpec) =>
-  spec.backend === "docker" || spec.composeProjects !== undefined;
-
 /**
  * The single owner of Run state on this node: submission, queueing, leases, container lifecycle,
  * evidence collection and cleanup. Emits "change" for every persisted update.
@@ -164,6 +146,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   private readonly deps: RunServiceDeps;
 
   private readonly context: RunContext;
+  private readonly scheduler: Scheduler;
 
   constructor(deps: RunServiceDeps) {
     super();
@@ -252,6 +235,10 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       .update(resolve(deps.paths.home))
       .digest("hex")
       .slice(0, 12);
+    this.scheduler = new Scheduler(this.context, {
+      lease: (run, roles) => this.leaseLocal(run, roles),
+      cancel: (id) => this.cancel(id),
+    });
   }
 
   // ---- public API ----
@@ -358,22 +345,9 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       value = await this.resourceProbe;
     }
     const leases = this.store.activeLeases();
-    const starting = this.localStarting;
-    const maxStarting = this.maxStarting;
-    const maxConcurrentDockerRuns = readConfig(this.paths.config).maxConcurrentDockerRuns;
-    const activeDockerRuns = leases.filter((lease) => {
-      const spec = this.store.getRun(lease.runId)?.spec;
-      return spec !== undefined && holdsDocker(spec);
-    }).length;
     return {
       ...value,
-      admission: {
-        starting,
-        maxStarting,
-        activeDockerRuns,
-        ...(maxConcurrentDockerRuns === undefined ? {} : { maxConcurrentDockerRuns }),
-        reason: hostProtection(value, starting, maxStarting),
-      },
+      admission: this.scheduler.admission(value, leases),
       cpu: { ...value.cpu, scheduling: cpuCapacity(value.cpu, leases) },
       memory: { ...value.memory, scheduling: memoryCapacity(value.memory, leases) },
       gpus: value.gpus.map((gpu) => ({ ...gpu, scheduling: gpuCapacity(gpu, leases) })),
@@ -753,7 +727,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       try {
         do {
           this.tickAgain = false;
-          await this.schedule();
+          await this.scheduler.pass();
           if (this.stopped) return;
           await cleanup.retryCleanup(this.context);
         } while (this.tickAgain && !this.stopped);
@@ -777,156 +751,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   private async preflight(spec: RunSpec, full = false): Promise<DoctorCheck[]> {
     return preflight.preflight(this.context, spec, full);
-  }
-
-  /**
-   * Place queued runs: on this node when it can run them now, else on the first worker node (by
-   * name) that can. Runs received from a primary stay here.
-   */
-  private async schedule(): Promise<void> {
-    if (this.stopped) return;
-    const queued = this.store.queuedRuns();
-    if (queued.length === 0) return;
-    await this.resources(true);
-    if (this.stopped) return;
-    const protections = new Map<string, Lease>();
-    for (const q of queued) {
-      if (q.spec.warm !== undefined) {
-        await this.cancel(q.id);
-        continue;
-      }
-      const reasons: [string, string][] = [];
-      let res = await this.resources();
-      if (this.stopped) return;
-      const hostBlocked = hostProtection(res, this.localStarting, this.maxStarting);
-      const blocked = hostBlocked ?? (await this.localBlocker(q.spec));
-      if (!hostBlocked) res = await this.resources();
-      if (this.stopped) return;
-      const nodes = remoteRuns.remoteNodes(this.context);
-      const mirrors = nodes.length ? remoteRuns.mirrors(this.context) : [];
-      // Re-read after the awaits: a cancel may have ended the run meanwhile. No await from here on
-      // until it is leased, placed or its reason saved.
-      const run = this.store.getRun(q.id);
-      if (run?.state !== "queued") continue;
-      const decision: NonNullable<Run["queue"]> = { blockedBy: [] };
-      let candidate: Lease | null = null;
-      const mature = Date.now() - Date.parse(run.createdAt) >= this.queueGraceMs;
-      const allocateHere = (node: string, resources: NodeResources, leases: Lease[]) => {
-        let protection = protections.get(node);
-        if (protection && this.store.getRun(protection.runId)?.state !== "queued") {
-          protections.delete(node);
-          protection = undefined;
-        }
-        const roles = roleRequests(run.spec);
-        const actual = allocateRoles(roles, resources, leases);
-        if (protection) {
-          if (!actual.ok) return actual;
-          const guarded = allocateRoles(roles, resources, [...leases, protection]);
-          if (!guarded.ok) {
-            decision.blockedBy.push({ node, runId: protection.runId });
-            return {
-              ok: false as const,
-              reason: `waiting for queued run ${protection.runId}; its needed capacity is protected`,
-            };
-          }
-          return guarded;
-        }
-        if (!actual.ok && mature && !candidate) {
-          candidate = queueReservation(run.id, roles, resources, leases);
-          if (candidate) candidate.node = node;
-        }
-        return actual;
-      };
-      const localHostNet = Boolean(
-        run.spec.auth && this.deps.auth?.get(run.spec.auth)?.profile.hostNetwork,
-      );
-      const localErr =
-        hostProtection(res, this.localStarting, this.maxStarting) ??
-        (holdsDocker(run.spec) &&
-        res.admission?.maxConcurrentDockerRuns !== undefined &&
-        (res.admission.activeDockerRuns ?? 0) >= res.admission.maxConcurrentDockerRuns
-          ? `waiting for Docker concurrency (${res.admission.activeDockerRuns}/${res.admission.maxConcurrentDockerRuns} active; includes cleanup)`
-          : null) ??
-        blocked ??
-        (localHostNet ? preflight.hostNetworkError(run.spec) : null);
-      if (localErr) reasons.push([this.node, localErr]);
-      else {
-        const a = allocateHere(this.node, res, this.store.activeLeases());
-        if (a.ok) {
-          if (localHostNet) run.spec.hostNetwork = true;
-          this.leaseLocal(run, a.roles);
-          continue;
-        }
-        reasons.push([this.node, a.reason]);
-      }
-      let placed = false;
-      for (const n of run.origin ? [] : nodes) {
-        const why =
-          remoteRuns.refusal(this.context, `${run.id}@${n.name}`) ??
-          remoteBlocker(run.spec, n) ??
-          remoteStartBlocker(n, mirrors);
-        if (why) {
-          reasons.push([n.name, why]);
-          continue;
-        }
-        const a = allocateHere(n.name, n.resources as NodeResources, nodeLeases(n, mirrors));
-        if (!a.ok) {
-          reasons.push([n.name, a.reason]);
-          continue;
-        }
-        delete run.queue;
-        remoteRuns.placeRemote(this.context, run, n.name, a.roles);
-        placed = true;
-        break;
-      }
-      if (placed) continue;
-      let reason = joinReasons(reasons);
-      const claim = candidate as Lease | null;
-      if (claim) {
-        protections.set(claim.node, claim);
-        decision.protectedOn = claim.node;
-        reason += `; capacity protected on ${claim.node} while active leases clear`;
-      }
-      const nextQueue = decision.protectedOn || decision.blockedBy.length ? decision : undefined;
-      if (run.reason !== reason || JSON.stringify(run.queue) !== JSON.stringify(nextQueue)) {
-        run.reason = reason;
-        run.queue = nextQueue;
-        this.save(run, "waiting", reason);
-      }
-    }
-  }
-
-  private get queueGraceMs(): number {
-    if (this.deps.queueGraceMs !== undefined) return Math.max(0, this.deps.queueGraceMs);
-    const raw = process.env.ORBIT_QUEUE_GRACE_SEC;
-    const seconds = raw?.trim() ? Number(raw) : Number.NaN;
-    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : QUEUE_GRACE_MS;
-  }
-
-  /**
-   * Local runs still starting: Docker runs before their container runs, and process runs that start
-   * compose environments until the first one is up (their runner builds and pulls inside the run).
-   */
-  /** Process runs whose first compose environment is known to be up (the marker never goes away). */
-  private readonly environmentsUp = new Set<string>();
-
-  private get localStarting(): number {
-    const starting = this.store
-      .listRuns({ states: ["starting"], limit: 10_000 })
-      .filter((r) => !r.remote).length;
-    const environments = this.store.listRuns({ states: ["running"], limit: 10_000 }).filter((r) => {
-      if (r.remote || r.spec.composeProjects === undefined || this.environmentsUp.has(r.id))
-        return false;
-      if (!existsSync(join(this.dirs(r.id).root, "compose", STARTED))) return true;
-      this.environmentsUp.add(r.id);
-      return false;
-    }).length;
-    return starting + environments;
-  }
-
-  private get maxStarting(): number {
-    const env = Number(process.env.ORBIT_MAX_STARTING);
-    return this.deps.maxStarting ?? (Number.isInteger(env) && env > 0 ? env : 4);
   }
 
   private leaseLocal(run: Run, roles: RoleAllocation[]): void {
