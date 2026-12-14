@@ -28,6 +28,19 @@ function transcript(agent: "codex" | "claude", rows: unknown[]) {
   return root;
 }
 
+it("treats a setsid failure of the actual entry command as failed setup", async () => {
+  const log = join(home, "launch.log");
+  writeFileSync(
+    log,
+    "[orbit] build done\nsetsid: failed to execute fixture-agent: No such file or directory\n",
+  );
+  expect(await runAgentFailure(home, log, undefined, "fixture-agent")).toMatchObject({
+    kind: "agent_configuration_failed",
+  });
+  expect(await runAgentFailure(home, log, undefined, "other")).toBeNull();
+  expect(await runAgentFailure(home, log)).toBeNull();
+});
+
 describe("final model failures before any successful response", () => {
   it.each([
     ["Unauthorized", undefined, "model_authentication_failed"],

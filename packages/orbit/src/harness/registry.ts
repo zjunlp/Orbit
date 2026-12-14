@@ -11,7 +11,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   type AgentDefinition,
   type AgentDefinitionInput,
@@ -236,7 +236,10 @@ export function locateHost(
     name: def.name,
     source: bin,
     hostBin: bin,
-    target: join(install.mount, install.binary),
+    target: join(
+      install.mount,
+      isAbsolute(install.binary) ? basename(install.binary) : install.binary,
+    ),
     pathDirs: install.pathDirs ?? [install.mount],
     ...(node ? { node } : {}),
   };

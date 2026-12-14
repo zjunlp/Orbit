@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { AgentRegistry, locateCodex } from "../src/harness/registry.ts";
+import { AgentRegistry, locateCodex, locateHost } from "../src/harness/registry.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -34,6 +34,21 @@ function info(env: NodeJS.ProcessEnv) {
   if (!def) throw new Error("Codex definition is missing");
   return registry.info(def);
 }
+
+it("mounts an absolute host CLI as its basename in the container PATH", () => {
+  const root = temp();
+  const binary = file(join(root, "bin", "fixture-agent"), elf);
+  const definition = new AgentRegistry(join(root, "agents.json")).put({
+    name: "fixture-agent",
+    install: { kind: "host", binary, mount: "/opt/example" },
+    command: { run: ["fixture-agent", "{instruction}"] },
+  });
+  expect(locateHost(definition)).toMatchObject({
+    source: binary,
+    target: "/opt/example/fixture-agent",
+    pathDirs: ["/opt/example"],
+  });
+});
 
 it("skips an automatic shell wrapper and finds a later native PATH entry without executing the wrapper", async () => {
   const root = temp();

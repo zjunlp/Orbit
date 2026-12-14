@@ -81,10 +81,11 @@ export async function runAgentFailure(
   agentDir: string,
   log?: string,
   redact: (text: string) => string = (text) => text,
+  failedLauncher?: string,
 ): Promise<AgentFailure | null> {
   const source = await readAgentEvidence(agentDir);
   if (!source) {
-    const failure = log ? await codexStartupFailure(agentDir, log) : null;
+    const failure = log ? await startupFailure(agentDir, log, failedLauncher) : null;
     return failure ? { ...failure, message: clip(redact(failure.message), 200).text } : null;
   }
   const { responded, open, text, code } = source.status;
@@ -99,10 +100,14 @@ export async function runAgentFailure(
     : null;
 }
 
-/** A failed config read precedes Codex session creation; accept only its native startup output. */
-async function codexStartupFailure(agentDir: string, log: string): Promise<AgentFailure | null> {
-  if (!(await stat(join(agentDir, "codex", "config.toml")).catch(() => null))?.isFile())
-    return null;
+/** Use launcher diagnostics only before a session and only for the failed entry command. */
+async function startupFailure(
+  agentDir: string,
+  log: string,
+  launcher?: string,
+): Promise<AgentFailure | null> {
+  const codex = (await stat(join(agentDir, "codex", "config.toml")).catch(() => null))?.isFile();
+  if (!launcher && !codex) return null;
   const fh = await open(log, "r").catch(() => null);
   if (!fh) return null;
   let head: string;
@@ -123,7 +128,10 @@ async function codexStartupFailure(agentDir: string, log: string): Promise<Agent
     .map((line) => line.trim())
     .filter(Boolean);
   const error = lines.pop();
+  if (launcher && error?.startsWith(`setsid: failed to execute ${launcher}: `))
+    return { kind: "agent_configuration_failed", message: error };
   if (
+    !codex ||
     error !==
       "Error loading config.toml: Failed to read config file /orbit/agent/codex/config.toml: Permission denied (os error 13)" ||
     lines.some(
