@@ -39,6 +39,10 @@ function source(req: AdapterRequest) {
   const { suite, ...config } = req.benchmark.config;
   if (suite !== "wandr" && suite !== "frontierswe")
     throw new Error("suite must be wandr or frontierswe");
+  // Scores read the verify Run's collected evidence and oracle runs set task environment variables;
+  // the official runtime has neither (Harbor verifies inside the solve Run).
+  if (config.runtime !== undefined && config.runtime !== "orbit")
+    throw new Error("harbor-suites runs Orbit's Harbor runtime; runtime=official is not supported");
   const upstream = SOURCES[suite];
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", req.benchmark.path, ...args], {
@@ -213,7 +217,7 @@ export const suiteAdapter: AdapterHandlers = {
     }
     return source(req).suite === "wandr"
       ? wandrScore(req.verify.output, req.verify.run.spec.after ? "after" : "collected")
-      : harborAdapter.score(req);
+      : harborAdapter.score(translated(req));
   },
 };
 
@@ -221,7 +225,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const req = AdapterRequest.parse(JSON.parse(readFileSync(0, "utf8")));
     if (req.op !== process.argv[2]) throw new Error("operation mismatch");
-    process.stdout.write(`${JSON.stringify(handle(suiteAdapter, req))}\n`);
+    process.stdout.write(`${JSON.stringify(await handle(suiteAdapter, req))}\n`);
   } catch (error) {
     process.stderr.write(`${String(error)}\n`);
     process.exitCode = 1;

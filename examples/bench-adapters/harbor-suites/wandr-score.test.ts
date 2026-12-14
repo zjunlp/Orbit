@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import { ScoreResult } from "../../../packages/orbit/src/contracts/index.ts";
-import { wandrScore } from "./adapter.ts";
+import { suiteAdapter, wandrScore } from "./adapter.ts";
 
 const root = mkdtempSync(join(tmpdir(), "orbit-wandr-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -36,4 +36,15 @@ it("keeps all WANDR metrics and refuses missing, inconsistent and failed judgeme
   write(join(dir, "reward.json"), JSON.stringify({ ...values, reward: 0.25 }));
   write(join(dir, "error.json"), '{"error":"API failed"}');
   expect(wandrScore(output, "after").score).toBeNull();
+});
+
+it("refuses the official Harbor runtime before reading the checkout", () => {
+  for (const suite of ["wandr", "frontierswe"])
+    expect(() =>
+      suiteAdapter.tasks({
+        protocol: 1,
+        op: "tasks",
+        benchmark: { name: "s", path: root, config: { suite, runtime: "official" } },
+      } as never),
+    ).toThrow(/runtime=official is not supported/);
 });

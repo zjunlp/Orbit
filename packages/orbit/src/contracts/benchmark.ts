@@ -110,6 +110,13 @@ export const BenchTask = z.object({
   supported: z.boolean(),
   reason: z.string().nullable(),
   initialStates: BenchInitialStates.optional(),
+  /**
+   * The method kinds this task admits when fewer than the benchmark's (e.g. a runtime cannot give a
+   * CLI Agent the task's MCP servers); submissions pairing it with another kind are rejected.
+   */
+  methodLimit: z
+    .object({ methods: z.array(CapabilityMethod).min(1), reason: z.string().max(500) })
+    .optional(),
   /** Public problem data for task selection and learning; never reference answers or grader secrets. */
   public: z
     .object({
@@ -253,6 +260,11 @@ export const BenchCapabilities = z.object({
   /** Discovery metadata; it does not grant capabilities or change execution conditions. */
   taxonomy: BenchTaxonomy.optional(),
   methods: z.array(CapabilityMethod).min(1),
+  /**
+   * The backend every solve Run uses, when the adapter always uses one. `process` solves can only
+   * run CLI Agents mounted from the host; others are rejected at submission.
+   */
+  solveBackend: z.enum(["docker", "process"]).optional(),
   conditions: z.record(z.string().max(80), z.string().max(2000)),
   scoreKind: z.enum(["binary", "scalar"]),
   rescore: z.enum(["evidence", "score", "none"]),

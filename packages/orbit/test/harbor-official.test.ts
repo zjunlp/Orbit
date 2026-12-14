@@ -13,14 +13,17 @@ import {
   officialScore,
   trialResources,
 } from "../src/bench/adapters/harbor/official-runtime.ts";
-import { parseHarborTask } from "../src/bench/adapters/harbor/task.ts";
+import { parseHarborTask, toBenchTask } from "../src/bench/adapters/harbor/task.ts";
+import { agentBlocker } from "../src/bench/hub.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
+import { checkTaskMethods } from "../src/bench/planning.ts";
 import { toRunSpec } from "../src/bench/run-spec.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterRequest,
   type AdapterRunSpec,
+  type BenchJobSpec,
   Method,
   Run,
   type RunSpecInput,
@@ -486,6 +489,43 @@ print(json.dumps(runner._outcome(result)))
     summary(solve.output, { state: "finished", ...outcome(false) });
     expect(officialScore(null, "t1", solve)).toMatchObject({ invalid: false, score: 1 });
   });
+});
+
+it("admits only oracle and empty for official tasks with MCP servers or skills", () => {
+  const r = root();
+  const dir = task(
+    r,
+    "tools",
+    `${SEPARATE}[[environment.mcp_servers]]
+name = "tools"
+transport = "stdio"
+command = "true"
+`,
+  );
+  const official = toBenchTask(parseHarborTask(dir, "tools", { runtime: "official" }));
+  expect(official).toMatchObject({
+    supported: true,
+    methodLimit: { methods: ["oracle", "empty"], reason: expect.stringMatching(/mcp_servers/) },
+  });
+  expect(toBenchTask(parseHarborTask(dir, "tools")).supported).toBe(false);
+  const spec = (agent: string) =>
+    ({ tasks: ["tools"], methods: [{ name: "m", agent }] }) as unknown as BenchJobSpec;
+  expect(() => checkTaskMethods(spec("oracle"), [official])).not.toThrow();
+  expect(() => checkTaskMethods(spec("codex"), [official])).toThrow(
+    /tools does not admit method m \(codex\).*official runtime/,
+  );
+});
+
+it("rejects Agents installed in a container when solves are process Runs", () => {
+  const codex = builtinRegistry().get("codex");
+  if (!codex) throw new Error("missing built-in codex definition");
+  const installed = {
+    ...codex,
+    install: { kind: "install" as const, script: "npm i -g x", binary: "x" },
+  } as typeof codex;
+  expect(agentBlocker(installed, undefined, [], "process")).toMatch(/process Runs/);
+  expect(agentBlocker(installed, undefined, [], "docker")).toBeNull();
+  expect(agentBlocker(codex, undefined, [], "process")).toBeNull();
 });
 
 it("judges support by the runtime that will run the task", () => {

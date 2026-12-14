@@ -73,6 +73,8 @@ export interface HarborTask {
   extension: string | null;
   /** `[[steps]]` of a multi-step task (0 for a single-step task). */
   steps: number;
+  /** Method kinds the task admits under the registration's runtime, when fewer than all. */
+  methodLimit?: BenchTask["methodLimit"];
 }
 
 /** Registration options of the built-in harbor adapter (`orbit bench add -c KEY=VALUE`). */
@@ -497,6 +499,18 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
   const env = { network: envNetwork, workdir: workdir(environment, problems) };
   const verifierWorkdir = workdir(verifierEnv, problems);
   const blocking = opts.runtime === "official" ? problems : [...problems, ...limits];
+  // Harbor gives task MCP servers and skills only to agents that declare them; its utility agents
+  // (oracle, nop) ignore them, and the `orbit` connector does not pass them to the Harness yet.
+  const agentTools = (["mcp_servers", "skills_dir"] as const).filter((k) =>
+    nonEmpty(environment[k]),
+  );
+  const methodLimit =
+    opts.runtime === "official" && agentTools.length
+      ? {
+          methods: ["oracle" as const, "empty" as const],
+          reason: `the official runtime does not give an Orbit Harness the task's ${agentTools.join(" and ")} yet`,
+        }
+      : undefined;
   return {
     id,
     dir,
@@ -530,6 +544,7 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     tags: deviations.length ? { ...tags, deviations: deviations.join("; ") } : tags,
     deviations,
     extension: extension?.org ?? null,
+    ...(methodLimit ? { methodLimit } : {}),
   };
 }
 
@@ -608,6 +623,7 @@ export const toBenchTask = (t: HarborTask): BenchTask => ({
   title: t.title,
   supported: t.supported,
   reason: t.reason,
+  ...(t.methodLimit ? { methodLimit: t.methodLimit } : {}),
   tags: t.tags,
 });
 

@@ -129,6 +129,7 @@ export async function freezePlan(
   });
   resolveTaskSelection(spec, all);
   checkTasksExist(spec, all, b.name);
+  checkTaskMethods(spec, all);
   if (new Set(spec.tasks).size !== spec.tasks.length) throw new UserError("duplicate task IDs");
   const taskSet = taskSetDigest(spec.tasks);
   if (expectedTaskSet && expectedTaskSet !== taskSet)
@@ -223,7 +224,7 @@ export function checkConfigurations(
         throw new UserError(`${m.name}: ${(error as Error).message}`);
       }
     }
-    checkMethod(deps, m, capabilities?.requires ?? []);
+    checkMethod(deps, m, capabilities?.requires ?? [], capabilities?.solveBackend);
     if (m.agent === "policy") {
       if (m.effort) throw new UserError(`${m.name}: effort is a CLI Agent option`);
       const policy = deps.policies.get(m.policyRef ?? "");
@@ -402,6 +403,7 @@ export function checkMethod(
   deps: PlanningDeps,
   m: Method,
   requires: readonly (keyof AgentCapabilities)[] = [],
+  solveBackend?: BenchCapabilities["solveBackend"],
 ): void {
   if (m.agent === "external") return;
   if (!isCliMethod(m)) {
@@ -412,7 +414,7 @@ export function checkMethod(
   const def = deps.agents.get(m.agent);
   if (!def) throw new UserError(`${m.name}: unknown Agent ${m.agent}; see \`orbit agent ls\``);
   // The same check the compatibility matrix shows (bench/hub.ts).
-  const why = agentBlocker(def, undefined, requires);
+  const why = agentBlocker(def, undefined, requires, solveBackend);
   if (why) throw new UserError(`${m.name}: ${why}`);
   const entry = m.auth ? deps.auth?.get(m.auth) : null;
   if (!entry) throw new UserError(`${m.name}: auth profile not found: ${m.auth}`);
@@ -427,6 +429,18 @@ export function checkMethod(
 }
 
 // ---- task selection and sample plans ----
+
+/** Every selected task admits every method kind (`BenchTask.methodLimit`). */
+export function checkTaskMethods(spec: BenchJobSpec, tasks: BenchTask[]): void {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  for (const id of new Set(spec.tasks)) {
+    const limit = byId.get(id)?.methodLimit;
+    if (!limit) continue;
+    for (const m of spec.methods)
+      if (!capabilityAllows(limit.methods, m.agent))
+        throw new UserError(`${id} does not admit method ${m.name} (${m.agent}): ${limit.reason}`);
+  }
+}
 
 const LegacySeedCounts = z.record(z.string().regex(/^\d+$/), z.number().int().nonnegative());
 
