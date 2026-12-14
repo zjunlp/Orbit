@@ -23,6 +23,7 @@ export const rleBench: Omit<SupportedBenchmark, "registrationNames"> = {
       "Native Harbor bridge",
       adapter("rle-bench"),
       "All 51 workflows remain visible; tasks 07 and 08 use the supported Harbor subset. Task 09 lacks native grader isolation; other unsupported runtime conditions remain explicit.",
+      "harbor-bridge",
     ),
   ],
   verification: checked(

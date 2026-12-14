@@ -15,10 +15,28 @@ Discover the same product library from the CLI:
 ```bash
 orbit bench catalog
 orbit bench catalog --search "browser tool"
+orbit bench catalog --execution harbor
+orbit bench catalog --execution harbor-bridge --json
 orbit bench catalog --filter domains=software --filter interfaces=terminal
 orbit bench catalog humaneval
 orbit bench catalog --registered --json
 ```
+
+The Web execution filter and `--execution` match any integration and retain the whole family.
+The catalog has **63 families and 65 integrations**. MiniWoB++ has two browser routes. LIBERO
+has both a native Policy route and a separate vla-eval route.
+
+| `integrations[].execution` | Routes | What runs |
+| --- | ---: | --- |
+| `harbor` | 4 | Terminal-Bench 4.0, Terminal-Bench Science, TextArena and Embodied First Exam use the built-in Harbor adapter. The local registration selects the runtime. |
+| `harbor-bridge` | 3 | FrontierSWE v2, WANDR and RLE-Bench delegate to the TypeScript Harbor runtime through their own adapters. They retain their original grading conditions. |
+| `native` | 31 | Benchmark runners, SDKs and external adapters, including SWE-bench Verified and the offline τ² controls. |
+| `policy` | 27 | Native embodied Policy integrations with their own simulator and episode protocol. |
+
+These categories describe Orbit's execution dependencies. They say nothing about whether a
+similarly named Harbor Hub dataset has equivalent tasks, tools or grading. Check the local
+registration and [method-specific coverage](guides/benchmark-resources.md#harbor-task-registrations)
+before selecting samples. Older daemons can omit `execution`. Such routes remain visible without a filter.
 
 Lists stay compact; a family detail shows profiles, integration scope, verification facts and
 source links, local registrations, and resource commands. Filters use the field/value IDs below

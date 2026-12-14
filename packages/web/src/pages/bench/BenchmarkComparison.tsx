@@ -5,7 +5,7 @@ import { Link } from "../../components/ui.tsx";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import type { TaxonomyFilters } from "../../lib/taxonomy.ts";
 import { TaxonomyTags } from "./Catalog.tsx";
-import { comparisonProfile, comparisonProfileKey } from "./comparison-model.ts";
+import { comparisonProfile, comparisonProfileKey, EXECUTION_LABELS } from "./comparison-model.ts";
 import "./comparison.css";
 
 export function BenchmarkComparison({
@@ -128,7 +128,10 @@ export function BenchmarkComparison({
                       <a href={route.url} target="_blank" rel="noreferrer">
                         {route.name} ↗
                       </a>
-                      <p>{route.scope}</p>
+                      <p>
+                        {route.execution && <strong>{EXECUTION_LABELS[route.execution]} · </strong>}
+                        {route.scope}
+                      </p>
                     </div>
                   ))}
                 </td>

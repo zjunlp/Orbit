@@ -1,6 +1,10 @@
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
-import type { BenchCatalog, SupportedBenchmark } from "../contracts/index.ts";
+import {
+  type BenchCatalog,
+  BenchmarkExecution,
+  type SupportedBenchmark,
+} from "../contracts/index.ts";
 import {
   TAXONOMY_FIELDS,
   TAXONOMY_VALUES,
@@ -53,7 +57,7 @@ function searchText(entry: SupportedBenchmark): string {
     entry.description,
     ...entry.suites,
     ...labels,
-    ...entry.integrations.flatMap((i) => [i.name, i.scope]),
+    ...entry.integrations.flatMap((i) => [i.name, i.scope, i.execution ?? ""]),
     entry.verification.detail,
   ]
     .join(" ")
@@ -62,7 +66,13 @@ function searchText(entry: SupportedBenchmark): string {
 
 export function selectCatalog(
   catalog: BenchCatalog,
-  options: { family?: string; search?: string; filter?: string[]; registered?: boolean },
+  options: {
+    family?: string;
+    search?: string;
+    filter?: string[];
+    execution?: BenchmarkExecution;
+    registered?: boolean;
+  },
 ): BenchCatalog {
   const filters = parseCatalogFilters(options.filter ?? []);
   const words = options.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
@@ -70,6 +80,8 @@ export function selectCatalog(
     (entry) =>
       (!options.family || entry.id.toLowerCase() === options.family.toLowerCase()) &&
       (!options.registered || entry.registrationNames.length > 0) &&
+      (!options.execution ||
+        entry.integrations.some((route) => route.execution === options.execution)) &&
       entry.taxonomyGroups.some((group) => taxonomyMatches(group.taxonomy, filters)) &&
       words.every((word) => searchText(entry).includes(word)),
   );
@@ -82,10 +94,11 @@ export function formatCatalog(catalog: BenchCatalog, detail: boolean): string {
   if (!detail)
     return [
       table([
-        ["FAMILY", "NAME", "ROUTES", "REGISTERED"],
+        ["FAMILY", "NAME", "EXECUTION", "ROUTES", "REGISTERED"],
         ...catalog.supported.map((entry) => [
           entry.id,
           entry.name,
+          [...new Set(entry.integrations.map((i) => i.execution ?? "-"))].join(", "),
           entry.integrations.map((i) => i.name).join(", "),
           entry.registrationNames.join(", ") || "-",
         ]),
@@ -110,7 +123,7 @@ export function formatCatalog(catalog: BenchCatalog, detail: boolean): string {
               .join("; ")}`,
         ),
         ...entry.integrations.flatMap((route) => [
-          `Route ${route.name}: ${route.scope}`,
+          `Route ${route.name}${route.execution ? ` [${route.execution}]` : ""}: ${route.scope}`,
           `  ${route.url}`,
         ]),
         `Verification: ${entry.verification.detail}`,
@@ -121,6 +134,11 @@ export function formatCatalog(catalog: BenchCatalog, detail: boolean): string {
           .map((local) =>
             [
               `${local.benchmark.name}: listing ${local.listing ? `${local.listing.coverage.supported}/${local.listing.coverage.total} supported tasks` : "not available"}; ${local.calibrations.length} recorded calibration(s)${local.setupEvidence ? " with matching registered settings" : ""}${local.listingError ? `; listing error: ${local.listingError}` : ""}`,
+              ...(local.benchmark.adapter === "harbor"
+                ? [
+                    `  Runtime: ${local.benchmark.config.runtime === "official" ? "official Harbor" : "Orbit TypeScript"}${local.benchmark.config.harborVersion ? ` ${local.benchmark.config.harborVersion}` : ""}`,
+                  ]
+                : []),
               ...(local.setupEvidence
                 ? [
                     `  Saved evaluations: ${local.setupEvidence.matchingJobs} matching settings; ${local.setupEvidence.otherJobs} other settings; ${local.setupEvidence.unknownJobs} without a saved setup. History: orbit bench jobs`,
@@ -151,12 +169,30 @@ export function registerBenchCatalog(
       (value, previous: string[]) => [...previous, value],
       [],
     )
+    .option(
+      "--execution <path>",
+      `families with this integration (${BenchmarkExecution.options.join(" | ")})`,
+      (raw: string) => {
+        const parsed = BenchmarkExecution.safeParse(raw);
+        if (!parsed.success)
+          throw new Error(
+            `unknown execution path: ${raw}. Use ${BenchmarkExecution.options.join(", ")}`,
+          );
+        return parsed.data;
+      },
+    )
     .option("--registered", "only families with an associated local registration")
     .option("--json", "print filtered { supported, entries }")
     .action(
       async (
         family: string | undefined,
-        options: { search?: string; filter: string[]; registered?: boolean; json?: boolean },
+        options: {
+          search?: string;
+          filter: string[];
+          execution?: BenchmarkExecution;
+          registered?: boolean;
+          json?: boolean;
+        },
       ) => {
         parseCatalogFilters(options.filter);
         const result = selectCatalog(await (await client()).benchCatalog(), { ...options, family });

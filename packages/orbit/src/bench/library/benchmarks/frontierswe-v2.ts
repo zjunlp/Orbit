@@ -54,6 +54,7 @@ export const frontiersweV2: Omit<SupportedBenchmark, "registrationNames"> = {
       "Pinned Harbor suite adapter",
       adapter("harbor-suites"),
       "Original task images, dedicated agent accounts, artifact exclusions and independent verifiers. Missing source files and unsupported task conditions remain visible.",
+      "harbor-bridge",
     ),
   ],
   verification: checked(

@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
+import { registerBench } from "../src/cli/bench.ts";
 import {
   formatCatalog,
   parseCatalogFilters,
@@ -29,6 +30,20 @@ const family: SupportedBenchmark = {
 const catalog: BenchCatalog = { supported: [family], entries: [] };
 
 describe("benchmark catalog CLI", () => {
+  it("matches any integration while retaining the other routes and legacy data", () => {
+    const both: SupportedBenchmark = {
+      ...family,
+      integrations: family.integrations.flatMap((route) => [
+        { ...route, execution: "native" as const },
+        { ...route, execution: "policy" as const },
+      ]),
+    };
+    const sample = { supported: [both, { ...family, id: "older" }], entries: [] };
+    expect(selectCatalog(sample, { execution: "policy" }).supported).toEqual([both]);
+    expect(selectCatalog(sample, { execution: "native" }).supported).toEqual([both]);
+    expect(selectCatalog(sample, { execution: "harbor" }).supported).toEqual([]);
+    expect(selectCatalog(sample, {}).supported).toHaveLength(2);
+  });
   it("requires one profile to satisfy all fields, with OR inside a field", () => {
     expect(
       selectCatalog(catalog, { filter: ["modalities=image", "platforms=browser"] }).supported,
@@ -105,6 +120,7 @@ describe("benchmark catalog CLI", () => {
     });
     const result = { supported: [{ ...family, registrationNames: ["sample"] }], entries: [local] };
     const text = formatCatalog(result, true);
+    expect(text).toContain("Runtime: Orbit TypeScript");
     expect(text).toContain("0 recorded calibration(s) with matching registered settings");
     expect(text).toContain("1 matching settings; 2 other settings; 1 without a saved setup");
     expect(text).toContain("orbit bench jobs");
@@ -117,4 +133,38 @@ describe("benchmark catalog CLI", () => {
     expect(detail).toContain(family.verification.url);
     expect(detail).toContain("orbit bench resources sample");
   });
+});
+
+it("applies global and per-task method restrictions without dropping tasks or changing the source", async () => {
+  const base = { supported: true, reason: null, title: null, tags: {} };
+  const tasks = [
+    { ...base, id: "all" },
+    {
+      ...base,
+      id: "limited",
+      methodLimit: { methods: ["oracle", "empty"], reason: "controls only" },
+    },
+    { ...base, id: "missing", supported: false, reason: "missing image" },
+  ];
+  const client = {
+    benchInfo: async () => ({ tasks, capabilities: { methods: ["cli", "oracle", "empty"] } }),
+    benchTasks: async () => tasks,
+  };
+  const run = async (command: string, ...flags: string[]) => {
+    const program = new Command();
+    const print = vi.fn();
+    registerBench(program, async () => client as unknown as OrbitClient, print);
+    await program.parseAsync(["bench", command, "fixture", "--json", ...flags], { from: "user" });
+    return print.mock.calls[0]?.[1];
+  };
+  expect(await run("coverage", "--method", "custom-cli")).toMatchObject({ total: 3, supported: 1 });
+  expect(await run("coverage", "--method", "oracle")).toMatchObject({ total: 3, supported: 2 });
+  expect(await run("coverage", "--method", "policy")).toMatchObject({ total: 3, supported: 0 });
+  expect(await run("tasks", "--method", "codex")).toMatchObject([
+    { supported: true },
+    { supported: false, reason: "controls only" },
+    { supported: false, reason: "missing image" },
+  ]);
+  expect(await run("tasks")).toEqual(tasks);
+  expect(tasks[1]?.supported).toBe(true);
 });

@@ -23,7 +23,8 @@ export const textarena: Omit<SupportedBenchmark, "registrationNames"> = {
     route(
       "Harbor TextArena conversion",
       "docs/tasks/20261105-samples-c1-c7.md",
-      "38 single-player games with reference solutions; multiplayer and Elo ratings are outside this integration.",
+      "38 single-player games with reference solutions. Conversation recording requires Orbit's TypeScript runtime. Multiplayer and Elo are outside this integration.",
+      "harbor",
     ),
   ],
   verification: checked(

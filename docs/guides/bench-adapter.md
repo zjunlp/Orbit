@@ -116,6 +116,10 @@ orbit bench add tbs-official /path/to/tasks --adapter harbor \
 orbit bench run tbs-official -t <task> -m oracle -m empty -n smoke
 ```
 
+用[固定源码配方](benchmark-resources.md#harbor-task-registrations)准备时，`--set harborPython=...` 会同时记录 Harbor 版本。
+手动登记可附加 `-c harborVersion=0.27.0` 来固定版本。`orbit bench coverage tbs-official --method codex --all` 按该方法检查任务限制。
+官方 Trial 的评审详情会从 `lock.json` 读取实际任务的 `taskDigest`，并在存在时列出产物清单。
+
 每个 trial 是一个 process Run，内部调用一次官方 `Trial.create()` / `trial.run()`，由 Harbor 完成环境、Agent 与验证。
 Harbor 的产物在 solve Run 的 `output/harbor/<trial>/`（`result.json`、`trial.log`、`verifier/`）。Orbit 负责租约、
 给所有 Compose 容器加标签并绑定租约内的 GPU、确认清理，以及导入结果。官方运行时的 trial 暂不支持 `bench rescore`。

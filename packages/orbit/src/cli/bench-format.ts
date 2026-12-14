@@ -51,7 +51,11 @@ export function formatTasks(ts: BenchTask[]): string {
   const ok = ts.filter((t) => t.supported).length;
   const rows = [["TASK", "OK", "TITLE / REASON"]];
   for (const t of ts)
-    rows.push([t.id, t.supported ? "yes" : "no", (t.supported ? t.title : t.reason) ?? ""]);
+    rows.push([
+      t.id,
+      !t.supported ? "no" : t.methodLimit ? t.methodLimit.methods.join("/") : "yes",
+      (t.supported ? t.title : t.reason) ?? "",
+    ]);
   return `${table(rows)}\n${ok}/${ts.length} supported`;
 }
 

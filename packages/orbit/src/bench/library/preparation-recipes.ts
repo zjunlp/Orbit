@@ -76,6 +76,13 @@ const field = (
   required: true,
   ...(value ? { default: value } : {}),
 });
+const harborPython: PreparationField = {
+  id: "harborPython",
+  label: "Official Harbor Python (optional)",
+  kind: "path",
+  required: false,
+  help: "Use the official Trial by supplying the absolute path of a Python with Harbor installed. Orbit checks and pins its Harbor version. Leave blank for Orbit's TypeScript runtime. Use a new name to compare registrations.",
+};
 const image = field(
   "image",
   "Prepared runtime image",
@@ -267,6 +274,7 @@ const definitions: Record<string, RecipeDefinition> = {
       ),
     ],
     adapter: "harbor",
+    fields: [harborPython],
     path: "{source}/tasks",
     guide: "docs/guides/bench-adapter.md",
   },
@@ -275,6 +283,7 @@ const definitions: Record<string, RecipeDefinition> = {
       gitResource("harbor-framework/terminal-bench", "452bf305c6daa62fc59061d22133a7cbc7c1572e"),
     ],
     adapter: "harbor",
+    fields: [harborPython],
     path: "{source}/tasks",
     guide: "docs/guides/bench-adapter.md",
   },
@@ -298,6 +307,7 @@ const definitions: Record<string, RecipeDefinition> = {
       gitResource("mll-lab-nu/embodied-first-exam", "9dfae8611326c4f159ebe2211cb9b71a92139406"),
     ],
     adapter: "harbor",
+    fields: [harborPython],
     path: "{source}/tasks",
     guide: "docs/guides/embodied-first-exam.md",
     instructions:
@@ -306,6 +316,7 @@ const definitions: Record<string, RecipeDefinition> = {
   textarena: {
     resources: [gitResource("harbor-framework/harbor", "b9432d2e0f62cb0eea97693501f7cf2e7f37f59f")],
     adapter: "harbor",
+    fields: [harborPython],
     path: "{directory}/tasks",
     actions: [
       {

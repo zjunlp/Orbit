@@ -22,6 +22,7 @@ export const wandr: Omit<SupportedBenchmark, "registrationNames"> = {
       "Pinned Harbor suite adapter",
       adapter("harbor-suites"),
       "501 public tasks. CLI agent or empty baseline; no published oracle. Nonempty grading needs the original judge and page-fetch services.",
+      "harbor-bridge",
     ),
   ],
   verification: checked(

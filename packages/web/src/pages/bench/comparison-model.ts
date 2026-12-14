@@ -1,6 +1,13 @@
-import type { SupportedBenchmark } from "@zjunlp/orbit/contracts";
+import type { BenchmarkExecution, SupportedBenchmark } from "@zjunlp/orbit/contracts";
 import { taxonomyMatches } from "@zjunlp/orbit/taxonomy";
 import type { TaxonomyFilters } from "../../lib/taxonomy.ts";
+
+export const EXECUTION_LABELS: Record<BenchmarkExecution, string> = {
+  harbor: "Harbor tasks",
+  "harbor-bridge": "Harbor via adapter",
+  native: "Native benchmark",
+  policy: "Native policy",
+};
 
 export const COMPARISON_LIMIT = 4;
 

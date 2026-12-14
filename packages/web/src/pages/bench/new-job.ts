@@ -454,6 +454,13 @@ export function evaluationSpec(
     throw new Error("Timeout must be a positive number of minutes, or blank for the preset.");
   if (fields.name.length > 200) throw new Error("Evaluation name must be at most 200 characters.");
   if (!methods.length) throw new Error("Add at least one configuration.");
+  const selection = new Set(selected);
+  for (const task of tasks) {
+    const limit = task.methodLimit;
+    if (!limit || !selection.has(task.id)) continue;
+    const rejected = methods.find((method) => !capabilityAllows(limit.methods, method.agent));
+    if (rejected) throw new Error(`${task.id} cannot run ${rejected.name}. ${limit.reason}`);
+  }
   const spec = {
     benchmark: fields.benchmark,
     tasks: selected,

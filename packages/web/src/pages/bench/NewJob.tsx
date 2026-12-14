@@ -886,6 +886,11 @@ function NewJobForm({
                               <span>
                                 <span className="mono">{t.id}</span>
                                 {t.title && <span className="muted"> · {t.title}</span>}
+                                {t.supported && t.methodLimit && (
+                                  <span className="bench-task-reason">
+                                    {t.methodLimit.methods.join(", ")} only · {t.methodLimit.reason}
+                                  </span>
+                                )}
                                 {!t.supported && (
                                   <span className="bench-task-reason">
                                     Unsupported: {t.reason ?? "Not supported by this adapter"}

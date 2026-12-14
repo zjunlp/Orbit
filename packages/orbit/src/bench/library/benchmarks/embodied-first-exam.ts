@@ -19,7 +19,8 @@ export const embodiedFirstExam: Omit<SupportedBenchmark, "registrationNames"> = 
     route(
       "Harbor format",
       "docs/tasks/20261104-p3-browsergym-efe.md",
-      "Program and live task modes retain their original environment conditions. Licensed assets and some GPU tasks remain unsupported or untested.",
+      "Program and live tasks retain their environment conditions. Official MetaWorld+ journal import has fixture coverage only. Licensed assets and some GPU tasks remain unsupported or untested.",
+      "harbor",
     ),
   ],
   verification: checked(

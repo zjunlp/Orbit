@@ -863,13 +863,27 @@ export const CatalogEntry = z.object({
 
 export type CatalogEntry = z.infer<typeof CatalogEntry>;
 
+/** How a catalog integration executes tasks. Local runs use the registered adapter and config. */
+export const BenchmarkExecution = z.enum(["harbor", "harbor-bridge", "native", "policy"]);
+export type BenchmarkExecution = z.infer<typeof BenchmarkExecution>;
+
 /** Product integrations shipped or documented by Orbit, independent of local runs and setup. */
 export const SupportedBenchmark = z.object({
   id: BenchIdentity.shape.id,
   name: z.string(),
   description: z.string(),
   taxonomyGroups: z.array(z.object({ label: z.string(), taxonomy: BenchTaxonomy })).min(1),
-  integrations: z.array(z.object({ name: z.string(), url: z.url(), scope: z.string() })).min(1),
+  integrations: z
+    .array(
+      z.object({
+        name: z.string(),
+        url: z.url(),
+        scope: z.string(),
+        /** Absent on older daemons. Never infer this from an integration's display name. */
+        execution: BenchmarkExecution.optional(),
+      }),
+    )
+    .min(1),
   /** What was checked, on what scope, with a link to the evidence (facts, not a grade). */
   verification: z.object({
     detail: z.string(),

@@ -8,7 +8,9 @@ import {
   BenchSplitRequest,
   BenchTaxonomy,
   benchCoverage,
+  capabilityAllows,
   formatCalibration,
+  MethodAgent,
   PolicyDefinition,
   SamplePlan,
 } from "../contracts/index.ts";
@@ -28,6 +30,21 @@ import { compactTable as table } from "./format.ts";
 import { kv, numericOption } from "./options.ts";
 import { registerPreparation } from "./preparation.ts";
 import { readBounded } from "./task-file.ts";
+
+async function listedTasks(client: OrbitClient, name: string, method?: string) {
+  if (method === undefined) return client.benchTasks(name);
+  const agent = MethodAgent.parse(method);
+  const { tasks, capabilities } = await client.benchInfo(name);
+  const allowed = !capabilities || capabilityAllows(capabilities.methods, agent);
+  return tasks.map((task) => {
+    if (!task.supported) return task;
+    if (!allowed)
+      return { ...task, supported: false, reason: `${name} does not support ${agent} methods` };
+    if (task.methodLimit && !capabilityAllows(task.methodLimit.methods, agent))
+      return { ...task, supported: false, reason: task.methodLimit.reason };
+    return task;
+  });
+}
 
 export function registerBench(program: Command, client: () => Promise<OrbitClient>, print: Print) {
   const policy = program.command("policy").description("independent model service definitions");
@@ -171,9 +188,10 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
   bench
     .command("tasks <benchmark>")
     .description("list tasks and whether Orbit can run them")
+    .option("--method <agent>", "apply adapter and task limits for this Agent or control")
     .option("--json", "print JSON")
-    .action(async (name: string, o: { json?: boolean }) => {
-      const ts = await (await client()).benchTasks(name);
+    .action(async (name: string, o: { json?: boolean; method?: string }) => {
+      const ts = await listedTasks(await client(), name, o.method);
       print(o.json, ts, () => formatTasks(ts));
     });
 
@@ -216,9 +234,10 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     .command("coverage <benchmark>")
     .description("count supported tasks by suite and the reasons the others cannot run")
     .option("--all", "list every reason")
+    .option("--method <agent>", "apply adapter and task limits for this Agent or control")
     .option("--json", "print JSON")
-    .action(async (name: string, o: { all?: boolean; json?: boolean }) => {
-      const c = benchCoverage(await (await client()).benchTasks(name));
+    .action(async (name: string, o: { all?: boolean; json?: boolean; method?: string }) => {
+      const c = benchCoverage(await listedTasks(await client(), name, o.method));
       print(o.json, c, () => formatCoverage(c, Boolean(o.all)));
     });
 

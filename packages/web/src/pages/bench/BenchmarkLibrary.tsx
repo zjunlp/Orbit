@@ -37,6 +37,7 @@ import { CoverageMatrix, TaxonomyTags } from "./Catalog.tsx";
 import {
   COMPARISON_LIMIT,
   comparisonProfileKey,
+  EXECUTION_LABELS,
   readComparison,
   toggleComparison,
 } from "./comparison-model.ts";
@@ -73,6 +74,10 @@ export function BenchmarkLibrary() {
     (filters[field] ?? []).map((value) => ({ field, value })),
   );
   const q = (query.get("q") ?? "").trim().toLowerCase();
+  const execution = Object.entries(EXECUTION_LABELS).find(
+    ([key]) => key === query.get("execution"),
+  );
+  const path = execution?.[0];
   const localValue = query.get("local");
   const local = localValue === "registered" || localValue === "unregistered" ? localValue : "all";
   const view = query.get("view") ?? "grid";
@@ -86,7 +91,11 @@ export function BenchmarkLibrary() {
           ...entry.taxonomyGroups.map((group) => group.label),
           entry.description,
           ...entry.suites,
-          ...entry.integrations.map((route) => route.name),
+          ...entry.integrations.flatMap((route) => [
+            route.name,
+            route.scope,
+            route.execution ? EXECUTION_LABELS[route.execution] : "",
+          ]),
           ...taxonomyFields.flatMap((field) =>
             (entry.taxonomy[field] ?? []).map((value) => taxonomyLabel(field, value)),
           ),
@@ -102,13 +111,14 @@ export function BenchmarkLibrary() {
         .filter(
           ({ entry, text }) =>
             text.includes(q) &&
+            (!path || entry.integrations.some((route) => route.execution === path)) &&
             (local === "all" ||
               (local === "registered"
                 ? entry.registrationNames.length > 0
                 : entry.registrationNames.length === 0)),
         )
         .map(({ entry }) => entry),
-    [index, q, local],
+    [index, q, local, path],
   );
   const shown = useMemo(
     () =>
@@ -145,6 +155,7 @@ export function BenchmarkLibrary() {
       ...Object.fromEntries(taxonomyFields.map((field) => [field, null])),
       q: null,
       local: null,
+      execution: null,
     });
   if (!catalog.data)
     return (
@@ -188,6 +199,19 @@ export function BenchmarkLibrary() {
         </label>
         <select
           className="input library-select"
+          aria-label="Filter by execution path"
+          value={path ?? ""}
+          onChange={(event) => setQuery({ execution: event.target.value || null })}
+        >
+          <option value="">All execution paths</option>
+          {Object.entries(EXECUTION_LABELS).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <select
+          className="input library-select"
           aria-label="Filter by local setup"
           value={local}
           onChange={(event) =>
@@ -200,7 +224,7 @@ export function BenchmarkLibrary() {
         </select>
       </div>
       <TaxonomyFacets entries={base} filters={filters} toggle={toggle} />
-      {(active.length > 0 || q || local !== "all") && (
+      {(active.length > 0 || q || execution || local !== "all") && (
         <section className="library-active-filters" aria-label="Active filters">
           <IconFilter size={14} />
           {active.map(({ field, value }) => (
@@ -218,6 +242,16 @@ export function BenchmarkLibrary() {
           {q && (
             <button type="button" className="filter-token" onClick={() => setQuery({ q: null })}>
               Search: {query.get("q")}
+              <IconX size={11} />
+            </button>
+          )}
+          {execution && (
+            <button
+              type="button"
+              className="filter-token"
+              onClick={() => setQuery({ execution: null })}
+            >
+              {execution[1]}
               <IconX size={11} />
             </button>
           )}
@@ -565,7 +599,10 @@ function SupportedDetail({
               <a href={route.url} target="_blank" rel="noreferrer">
                 {route.name} <span aria-hidden="true">↗</span>
               </a>
-              <p>{route.scope}</p>
+              <p>
+                {route.execution && <strong>{EXECUTION_LABELS[route.execution]} · </strong>}
+                {route.scope}
+              </p>
             </div>
           ))}
         </section>

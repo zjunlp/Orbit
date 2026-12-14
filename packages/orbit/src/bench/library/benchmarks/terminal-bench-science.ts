@@ -53,11 +53,12 @@ export const terminalBenchScience: Omit<SupportedBenchmark, "registrationNames">
       "Harbor format",
       "docs/tasks/20261010-harbor-verifier-modes.md",
       "Task directories, compose services and separate/shared verifiers; individual task conditions still apply.",
+      "harbor",
     ),
   ],
   verification: checked(
-    "Reference/empty samples checked. Score parity with official Harbor execution remains unverified.",
-    "docs/tasks/20261010-harbor-verifier-modes.md",
+    "Oracle and empty on symbolic-regression matched independent Harbor 0.27.0 Trials. All 70 Git task digests match the bundled dataset manifest. Full-suite score parity remains unverified.",
+    "docs/tasks/20261214-benchmark-routes.md",
   ),
   suites: ["Science task catalog"],
 };

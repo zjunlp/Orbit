@@ -115,6 +115,25 @@ it("does not fall back to registration cards when an older daemon omits the prod
   expect(html).not.toContain("fixture-old-local");
 });
 
+it("filters by execution path on a family with more than one integration", () => {
+  const integrations: SupportedBenchmark["integrations"] = definition.integrations.flatMap(
+    (route) => [
+      { ...route, execution: "native" },
+      { ...route, execution: "policy" },
+    ],
+  );
+  fixtureState.data = {
+    entries: [],
+    supported: [{ ...definition, integrations }],
+  } satisfies BenchCatalog;
+  fixtureState.query = "execution=harbor";
+  expect(renderToStaticMarkup(<BenchmarkLibrary />)).toContain("No benchmarks match these filters");
+  for (const path of ["native", "policy"]) {
+    fixtureState.query = `execution=${path}`;
+    expect(renderToStaticMarkup(<BenchmarkLibrary />)).toContain("<h2>Fixture Benchmark</h2>");
+  }
+});
+
 it("filters one protocol at a time instead of combining a family display union", () => {
   const entry = libraryEntry(definition);
   expect(entry.taxonomy.domains).toEqual(["science", "software"]);

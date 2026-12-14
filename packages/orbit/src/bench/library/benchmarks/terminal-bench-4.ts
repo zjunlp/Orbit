@@ -12,11 +12,12 @@ export const terminalBench4: Omit<SupportedBenchmark, "registrationNames"> = {
       "Harbor format",
       "docs/tasks/20261010-harbor-sidecars.md",
       "Supported task subset includes compose services; unsupported task conditions remain explicit.",
+      "harbor",
     ),
   ],
   verification: checked(
-    "Reference/empty samples checked. Coverage is partial and official-runner score parity is unverified.",
-    "docs/tasks/20261010-harbor-sidecars.md",
+    "Oracle and empty matched independent Harbor 0.27.0 Trials on two Git tasks (single container and Compose). Two of 66 tasks admit only controls on the official path. Source digests differ from the bundled dataset manifest. Hub parity is unverified.",
+    "docs/tasks/20261214-benchmark-routes.md",
   ),
   suites: ["4.0 task catalog (supported subset)"],
 };

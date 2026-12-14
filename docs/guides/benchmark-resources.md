@@ -104,6 +104,54 @@ Complete the original adapter guide first, then pass `--registration-file` or se
 `registration` input. These entries do not automate source downloads, image preparation,
 judge configuration or toolchain installation. Missing setup stays pending.
 
+## Harbor task registrations
+
+The direct Harbor recipes accept `harborPython`. To compare an official Trial with a current
+setup, choose a new registration name. In Web, fill **Official Harbor Python** with the absolute
+path on the daemon host. A blank field keeps the TypeScript runtime. In the CLI, omit the setting
+for that default. A complete `--registration-file` carries its own settings.
+
+```bash
+orbit bench prepare terminal-bench-4 --name tb4-official \
+  --set harborPython=/opt/harbor-venv/bin/python
+orbit bench prepare terminal-bench-science --name science-official \
+  --set harborPython=/opt/harbor-venv/bin/python
+```
+
+Use `--reuse source=/absolute/path/to/checkout` to reuse the pinned checkout. Generated
+registrations of upstream Git task directories identify the revision and require a clean
+`tasks/` tree, including untracked files. Preparation checks that the interpreter imports
+Harbor Trial and records the Harbor version. A version change stops execution before the
+Trial starts. This check cannot detect in-place changes to a package with the same version.
+For a new version, prepare a separate registration and recalibrate.
+
+After `orbit bench preparation <run>` reports registration, inspect the task and method limits.
+
+```bash
+orbit bench catalog terminal-bench-4
+orbit bench coverage tb4-official --method codex --all
+orbit bench tasks tb4-official --method oracle --json
+orbit bench calibrate tb4-official -t wal-recovery-ordering heat-pump-warranty --seeds 2 --no-rescore
+orbit bench calibrate science-official -t symbolic-regression --seeds 2 --no-rescore
+```
+
+`--method` takes an Agent name or a method kind. It applies declared adapter and task limits,
+keeps every task in the denominator and preserves existing exclusion reasons. Without it the
+listing includes controls-only tasks. Neither view checks credentials, resources or model access.
+Select task IDs explicitly when any chosen method has restrictions. Orbit rejects incompatible
+submissions without discarding samples.
+
+The two Terminal-Bench recipes run **Git source snapshots**. With Harbor 0.27.0, the 4.0
+checkout lists 66 tasks, of which two require MCP or Skills unavailable to the CLI connector.
+Only one local task digest matches its entry in that checkout's `dataset.toml`. All 70 Science
+digests match. Keep these source runs separate from Hub results until the published task packages
+are compared directly. [Scope and comparison procedure](../tasks/20261214-benchmark-routes.md).
+
+TextArena and Embodied First Exam also accept explicit official Trial setups. TextArena's
+conversation recorder still requires the TypeScript path. MetaWorld+ simulator evidence import
+has fixture coverage on the official path. Tasks requesting host namespaces require explicit
+registration consent. FrontierSWE v2, WANDR and RLE-Bench keep their own adapter recipes.
+
 ## Authorization and network access
 
 Resources requiring upstream permission show their official access/license page and specific

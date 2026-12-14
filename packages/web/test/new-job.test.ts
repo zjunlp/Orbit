@@ -144,6 +144,23 @@ it("validates capabilities, duplicate names, installed policy entrypoints and va
   ).toThrow(/auth profile/i);
 });
 
+it("reports a restricted method on a selected task without silently changing the sample", () => {
+  const limited = tasks.map((task) =>
+    task.id === "click"
+      ? {
+          ...task,
+          methodLimit: { methods: ["oracle", "empty"], reason: "controls only" },
+        }
+      : task,
+  );
+  const agent = { name: "probe", agent: "codex" };
+  expect(() => evaluationSpec(fields, [empty, agent], limited)).toThrow(
+    "click cannot run probe. controls only",
+  );
+  expect(evaluationSpec(fields, [empty], limited).tasks).toEqual(["click"]);
+  expect(evaluationSpec({ ...fields, tasks: ["type"] }, [agent], limited).tasks).toEqual(["type"]);
+});
+
 it("does not turn an empty or unsupported task selection into all tasks", () => {
   expect(() => evaluationSpec({ ...fields, tasks: [] }, [empty], tasks)).toThrow("at least one");
   expect(() => evaluationSpec({ ...fields, tasks: ["unsupported"] }, [empty], tasks)).toThrow(

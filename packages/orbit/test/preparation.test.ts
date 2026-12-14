@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { supportedBenchmarks } from "../src/bench/library/benchmarks/index.ts";
 import {
   preparationBundle,
@@ -72,6 +72,74 @@ describe("preparation recipes and input boundaries", () => {
       else expect(text, recipe.id).toContain("Resources: download or reuse");
       expect(text, recipe.id).toContain("Importing a complete definition skips");
     }
+  });
+
+  it("exposes official Trial preparation only for direct Harbor integrations", () => {
+    const routes = supportedBenchmarks([]).flatMap((row) =>
+      row.integrations.map((i) => ({ family: row.id, execution: i.execution })),
+    );
+    expect(routes).toHaveLength(65);
+    const paths = (path: string) =>
+      routes
+        .filter((r) => r.execution === path)
+        .map((r) => r.family)
+        .sort();
+    expect(paths("harbor")).toEqual([
+      "embodied-first-exam",
+      "terminal-bench-4",
+      "terminal-bench-science",
+      "textarena",
+    ]);
+    expect(paths("harbor-bridge")).toEqual(["frontierswe-v2", "rle-bench", "wandr"]);
+    expect(paths("native")).toHaveLength(31);
+    expect(paths("policy")).toHaveLength(27);
+    expect(paths("native")).toContain("libero");
+    expect(paths("policy")).toContain("libero");
+    for (const recipe of preparationRecipes()) {
+      const direct = paths("harbor").includes(recipe.id);
+      expect(preparationDefinition(recipe.id).adapter === "harbor", recipe.id).toBe(direct);
+      expect(
+        recipe.fields.some((f) => f.id === "harborPython"),
+        recipe.id,
+      ).toBe(direct);
+    }
+  });
+
+  it("pins a probed official version and never falls back on a failed probe", async () => {
+    const family = "terminal-bench-4";
+    const directory = join(root, "runtime");
+    const definition = {
+      ...preparationDefinition(family),
+      resources: [],
+      path: "{directory}/tasks",
+    };
+    const prepare = (values: Record<string, string>, registrationFile?: string) =>
+      prepareResources(
+        {
+          family,
+          directory,
+          input: PreparationInput.parse({ values, registrationFile }),
+        },
+        definition,
+      );
+    const fake = join(root, "fake-harbor-python");
+    writeFileSync(
+      fake,
+      `#!/bin/sh
+[ "$1" = "-I" ] || exit 1
+echo 0.27.0
+`,
+      { mode: 0o700 },
+    );
+    expect((await prepare({})).definitions[0]?.config).toEqual({});
+    expect((await prepare({ harborPython: fake })).definitions[0]?.config).toEqual({
+      runtime: "official",
+      harborPython: fake,
+      harborVersion: "0.27.0",
+    });
+    await expect(prepare({ harborPython: "/bin/false" })).rejects.toThrow(/official Harbor Trial/);
+    await expect(prepare({ harborPython: "" })).rejects.toThrow(/harborPython/);
+    await expect(prepare({ harborPython: fake }, fake)).rejects.toThrow(/generated registration/);
   });
 
   it("does not accept relative paths or credentials embedded in proxy settings", () => {
@@ -177,6 +245,24 @@ describe("preparation recipes and input boundaries", () => {
       instructions: "Fixture only",
     });
     await validateResource(resource, path);
+    const family = "terminal-bench-4";
+    const prepare = () =>
+      prepareResources(
+        {
+          family,
+          directory: join(root, "pinned"),
+          input: PreparationInput.parse({ reuse: { source: path } }),
+        },
+        { ...preparationDefinition(family), resources: [resource] },
+      );
+    expect((await prepare()).definitions[0]?.labels?.identity).toMatchObject({
+      id: family,
+      version: resource.revision,
+      variant: "Git source",
+    });
+    mkdirSync(join(path, "tasks", "extra"), { recursive: true });
+    writeFileSync(join(path, "tasks", "extra", "task.toml"), "");
+    await expect(prepare()).rejects.toThrow("clean Harbor task tree");
     writeFileSync(join(path, "task.txt"), "user edit");
     await expect(validateResource(resource, path)).rejects.toThrow("unmodified");
     expect(readFileSync(join(path, "task.txt"), "utf8")).toBe("user edit");
@@ -416,13 +502,20 @@ describe("daemon preparation (explicit adapter fixture)", () => {
     );
   });
 
+  // A successful process still waits for the daemon to confirm resource cleanup.
+  function waitForPreparation(id: string) {
+    return vi.waitUntil(
+      async () => {
+        const status = await client.benchPreparation(id);
+        return status.state === "running" ? undefined : status;
+      },
+      { interval: 100, timeout: 20_000 },
+    );
+  }
+
   it("imports an existing definition and registers through a real managed process run", async () => {
     const run = await client.benchPrepare("textarena", { registrationFile: definitionFile });
-    let status = await client.benchPreparation(run.id);
-    for (let i = 0; i < 200 && status.state === "running"; i++) {
-      await new Promise((ok) => setTimeout(ok, 50));
-      status = await client.benchPreparation(run.id);
-    }
+    const status = await waitForPreparation(run.id);
     expect(status.pending).toEqual([]);
     expect(status.state).toBe("registered");
     expect(status.run.cleanup).toBe("done");
@@ -430,7 +523,7 @@ describe("daemon preparation (explicit adapter fixture)", () => {
     expect((await client.benchTasks("fixture-prepared"))[0]?.id).toBe("fixture");
     expect((await client.benchPreparation(run.id)).registrations).toEqual(status.registrations);
     expect(status.input?.registrationFile).toBe(definitionFile);
-  }, 20000);
+  }, 30_000);
 
   it("refuses to overwrite a registered configuration, including environment settings", async () => {
     const before = (await client.benchmarks()).find((b) => b.name === "fixture-prepared");
@@ -438,15 +531,11 @@ describe("daemon preparation (explicit adapter fixture)", () => {
     const file = join(root, "conflict.json");
     writeFileSync(file, JSON.stringify({ ...before, env: { CHANGED: "1" } }));
     const run = await client.benchPrepare("textarena", { registrationFile: file });
-    let status = await client.benchPreparation(run.id);
-    for (let i = 0; i < 200 && status.state === "running"; i++) {
-      await new Promise((ok) => setTimeout(ok, 50));
-      status = await client.benchPreparation(run.id);
-    }
+    const status = await waitForPreparation(run.id);
     expect(status.state).toBe("needs_input");
     expect(status.pending.join(" ")).toContain("existing setup was kept");
     expect((await client.benchmarks()).find((b) => b.name === "fixture-prepared")).toEqual(before);
-  }, 20000);
+  }, 30_000);
 
   it("protects an existing directory from becoming a preparation workspace", async () => {
     await expect(

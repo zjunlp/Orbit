@@ -493,6 +493,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
   认证与 bundle，连接器经 `$ORBIT_AGENT_HANDOFF` 把 CLI 与 Agent home 上传到 Harbor 环境、以 Harbor 的指令运行、再取回 home，原生任务与 Harbor 任务因此运行同一 Harness。
   失败不切换运行时；Harbor 的官方口径（mean reward，无奖励计 0）声明为 `official`。
+  直连配方指定 `harborPython` 时探测并固定 `harborVersion`，版本不符时终止。源码任务树登记注明 Git 修订，官方 Trial 的任务摘要取自其锁文件。
   Orbit 自研的 TS Harbor 运行时保留为默认与对照基线，只做正确性修复，不再扩展新功能；各家族与官方运行时结果对齐后再退役。
 - **ASI 原生包装**（`bench/adapters/asi.ts`）：solve 以 process 后端运行原生 runner，verify 运行原生 scorer；拒绝已知不兼容的上游版本，不 monkey-patch。
 - **外部适配器示例**在 `examples/bench-adapters/<benchmark>/`，每个 README 写明该 benchmark 的协议、条件与已知限制。
@@ -532,6 +533,7 @@ calibration  empty / oracle / 重复的期望，及其依据
 - **身份**：`capabilities.identity`（`id`、`name`、`version?`、`variant?`）声明 benchmark 身份；无声明时按 adapter 与数据路径派生。
   标签（`orbit bench label`）只改展示，不改执行。
 - **产品目录**（`bench/library/benchmarks/<family>.ts` 汇总于 `index.ts`，`GET /bench/catalog` 的 `supported[]`）：随源码发布的已适配 benchmark 家族，
+  `integrations[].execution` 区分直连 Harbor、经适配器委托 Harbor、原生任务和原生 Policy。实际运行仍由登记配置决定。
   本机没有登记时也能浏览；一个家族一条记录，接入路径、suite、recipe 与验证事实放在详情。`entries[]` 是本地登记及其证据
   （最近校准、真实运行），两者分开呈现，本机证据不推广到整个家族。目录不是运行注册表或成绩库。见 [catalog](catalog.md)。
 - **资源准备**（`bench/library/preparation-recipes.ts`，`contracts/preparation.ts`）：每个家族有准备配方（官方来源、版本/校验和、许可入口、步骤）。

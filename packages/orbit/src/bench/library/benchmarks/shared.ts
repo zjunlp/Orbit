@@ -1,10 +1,16 @@
 // Shared product-catalog helpers and taxonomy presets for the per-family entries.
-import type { BenchTaxonomy } from "../../../contracts/index.ts";
+import type { BenchmarkExecution, BenchTaxonomy } from "../../../contracts/index.ts";
 
 export const source = (path: string) => `https://github.com/zjunlp/Orbit/blob/main/${path}`;
 export const adapter = (name: string) => `examples/bench-adapters/${name}/README.md`;
-export const route = (name: string, path: string, scope: string) => ({
+export const route = (
+  name: string,
+  path: string,
+  scope: string,
+  execution: BenchmarkExecution = "native",
+) => ({
   name,
+  execution,
   url: source(path),
   scope,
 });
@@ -39,4 +45,4 @@ export const native: BenchTaxonomy = {
 };
 export const nativeDocs = "docs/guides/embodied-compatibility.md";
 export const nativeRoute = (scope: string, path = adapter("embodied")) =>
-  route("Native policy adapter", path, scope);
+  route("Native policy adapter", path, scope, "policy");

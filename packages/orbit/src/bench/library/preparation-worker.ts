@@ -219,12 +219,37 @@ function generatedFiles(root: string, depth = 0): string[] {
   );
 }
 
+/** Run the same isolated interpreter the Trial will use. The version is part of the job snapshot. */
+async function officialHarbor(python: string) {
+  const probe = await exec(
+    python,
+    [
+      "-I",
+      "-B",
+      "-c",
+      `import harbor
+from harbor.trial.trial import Trial
+from importlib.metadata import version
+print(getattr(harbor, "__version__", None) or version("harbor"))`,
+    ],
+    { timeoutMs: 60_000 },
+  );
+  const version = probe.stdout.trim();
+  if (probe.code !== 0 || !/^[0-9][0-9A-Za-z.+_-]*$/.test(version))
+    throw new Error(
+      `Cannot load the official Harbor Trial with ${python}. Check the Harbor installation in that Python environment.`,
+    );
+  return { runtime: "official", harborPython: python, harborVersion: version };
+}
+
 export async function prepareResources(
   plan: PreparationPlan,
   definition = preparationDefinition(plan.family),
 ): Promise<PreparedResources> {
   const { family, directory, input } = plan;
   const importFile = input.registrationFile ?? input.values.registration;
+  if (input.values.harborPython !== undefined && (importFile || !input.values.harborPython.trim()))
+    throw new Error("Use harborPython with an absolute path and a generated registration only.");
   const resources: Record<string, string> = {};
   const pending: string[] = [];
   const variables: Record<string, string> = {
@@ -249,6 +274,10 @@ export async function prepareResources(
           throw new Error(`${f.label}: credentials must not appear in URLs`);
       }
     }
+  const harbor =
+    !importFile && definition.adapter === "harbor" && input.values.harborPython
+      ? await officialHarbor(input.values.harborPython)
+      : undefined;
   const token = input.tokenEnv ? process.env[input.tokenEnv] : undefined;
   if (token && /[\r\n]/.test(token)) throw new Error("Download token contains a line break");
   for (const resource of importFile ? [] : definition.resources) {
@@ -278,6 +307,25 @@ export async function prepareResources(
     }
   }
   Object.assign(variables, resources);
+  const taskSource =
+    definition.adapter === "harbor" && definition.path === "{source}/tasks"
+      ? definition.resources.find((r) => r.id === "source" && r.kind === "git")
+      : undefined;
+  if (taskSource && resources.source) {
+    // Git diff alone misses extra task directories and files copied into image build contexts.
+    const extra = await exec("git", [
+      "-C",
+      resources.source,
+      "ls-files",
+      "--others",
+      "--",
+      "tasks",
+    ]);
+    if (extra.code !== 0 || extra.stdout.trim())
+      throw new Error(
+        "Could not confirm a clean Harbor task tree. Check for untracked files under tasks/ or use bench add for a custom checkout.",
+      );
+  }
   if (!importFile) {
     mkdirSync(join(directory, "data"), { recursive: true, mode: 0o700 });
     for (const action of definition.actions ?? []) {
@@ -359,12 +407,15 @@ export async function prepareResources(
         name: input.name ?? family,
         adapter: path,
         path: expand(definition.path ?? "{source}", variables),
-        config: Object.fromEntries(
-          Object.entries(definition.config ?? {}).map(([key, value]) => [
-            key,
-            expand(value, variables),
-          ]),
-        ),
+        config: {
+          ...Object.fromEntries(
+            Object.entries(definition.config ?? {}).map(([key, value]) => [
+              key,
+              expand(value, variables),
+            ]),
+          ),
+          ...harbor,
+        },
         passEnv: definition.passEnv ?? [],
         ...(path.includes("/") && existsSync(join(dirname(path), "resources.json"))
           ? { resources: join(dirname(path), "resources.json") }
@@ -390,6 +441,9 @@ export async function prepareResources(
     registration.labels = {
       ...registration.labels,
       identity: {
+        ...(!importFile && taskSource?.revision
+          ? { version: taskSource.revision, variant: "Git source" }
+          : {}),
         ...registration.labels?.identity,
         id: identity.id,
         name: registration.labels?.identity?.name ?? identity.name,
