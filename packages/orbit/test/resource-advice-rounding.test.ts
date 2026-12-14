@@ -1,6 +1,6 @@
 // Explicit measurements exercise advice only; no resource allocation or experiment execution.
 import { describe, expect, it } from "vitest";
-import { usageRow } from "../src/bench/resources.ts";
+import { usageRow } from "../src/bench/usage.ts";
 import { suggestFragment } from "../src/cli/bench.ts";
 import { type ResourceOverride, Run } from "../src/contracts/index.ts";
 

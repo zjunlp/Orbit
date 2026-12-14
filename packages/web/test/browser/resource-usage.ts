@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
-import { usageRow, usageRows } from "../../../orbit/src/bench/resources.ts";
+import { usageRow, usageRows } from "../../../orbit/src/bench/usage.ts";
 import { BenchJob, Run, Trial } from "../../../orbit/src/contracts/index.ts";
 import { conversationRun } from "../fixtures/conversation.ts";
 

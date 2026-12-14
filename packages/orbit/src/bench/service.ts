@@ -2,23 +2,12 @@
 // solve Run's after phase, for verifiers that need its container) on the same lease model as every
 // other run. BenchService owns job-level operations; the TrialMachine (trials.ts) advances trials
 // when their runs change and recovers open trials from the store after a daemon restart.
-import {
-  accessSync,
-  constants,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { AuthEntry, AuthStore } from "../auth/index.ts";
 import type { OrbitPaths } from "../config/paths.ts";
 import {
-  type AdapterTasksResponse,
   type AgentCatalog,
   type AgentDefinition,
   type BenchCatalog,
@@ -32,25 +21,18 @@ import {
   type BenchJobList,
   BenchJobSubmission,
   type BenchJobSubmissionInput,
-  BenchLabels,
   type Benchmark,
-  BenchmarkInput,
-  type BenchRegistrationCheck,
   type BenchReport,
   BenchRescore,
   type BenchRescoreInput,
   type BenchRescoreResult,
-  type BenchResources,
   BenchSplitRequest,
   type BenchSplitResult,
   BenchSubmissionIdentity,
   type BenchSubmissionLookup,
   BenchSubmissionRequestId,
-  type BenchTask,
-  type BenchTaskList,
   type BenchTimeline,
   type BenchUsage,
-  benchCoverage,
   CalibrationRequest,
   type CalibrationRequestInput,
   calibrationMethods,
@@ -75,9 +57,8 @@ import { dirBytes } from "../records/index.ts";
 import { AUTH_TEST_GROUP, type RunService } from "../runs/service.ts";
 import type { AgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
-import { DatasetRegistry } from "../workspace/datasets.ts";
 import { gitSource } from "../workspace/snapshot.ts";
-import { catalogEntry, type Listing } from "./catalog.ts";
+import { catalogEntry } from "./catalog.ts";
 import { solveVerdict } from "./classify.ts";
 import {
   benchGroup,
@@ -87,18 +68,14 @@ import {
 } from "./consolidate.ts";
 import { agentCatalog, agentCompatibility, authTests, compatibility, methodLines } from "./hub.ts";
 import { supportedBenchmarks } from "./library/benchmarks/index.ts";
-import { BenchmarkPreparation } from "./library/preparation.ts";
+import { BenchmarkLibrary } from "./library/index.ts";
+import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
 import {
   checkBundleExpectations,
   checkConfigurations,
   type PlanningDeps,
   resolveRevisions,
 } from "./planning.ts";
-import {
-  benchmarkExecutionDigest,
-  benchmarkReviewDigest,
-  jobMatchesRegistration,
-} from "./revision.ts";
 import { compareJobs, summarize } from "./summary.ts";
 import { jobTimeline } from "./timeline.ts";
 
@@ -109,9 +86,8 @@ import { contentDigest } from "../lib/content-digest.ts";
 import { assignSolveBatches } from "./batches.ts";
 import { CalibrationLifecycle } from "./calibration.ts";
 import type { BenchmarkRegistry } from "./library/registry.ts";
+import { loadResources, resolveResources } from "./library/resources.ts";
 import { PolicyRegistry } from "./policies.ts";
-import { AdapterClient } from "./protocol.ts";
-import { loadResources, resolveResources, usageRows } from "./resources.ts";
 import {
   checkPlanAgainstBenchmark,
   checkTasksExist,
@@ -129,6 +105,7 @@ import {
   writeTaskSplit,
 } from "./task-sets.ts";
 import { TrialMachine } from "./trials.ts";
+import { usageRows } from "./usage.ts";
 
 export interface BenchServiceDeps {
   store: Store;
@@ -143,20 +120,12 @@ export interface BenchServiceDeps {
   log?: (msg: string) => void;
 }
 
-/** How long a cached task listing is shown before the catalog lists the tasks again. */
-const LISTING_TTL_MS = 10 * 60_000;
-
-interface CachedListing extends Listing {
-  registrationKey: string;
-}
-
-const listingKey = (b: Benchmark) => `${b.createdAt}:${benchmarkExecutionDigest(b)}`;
-
 export class BenchSubmissionConflict extends UserError {}
 
 export class BenchService {
   readonly policies: PolicyRegistry;
-  readonly preparation: BenchmarkPreparation;
+  /** Registered benchmarks, their adapters and listings, and dataset preparation. */
+  readonly library: BenchmarkLibrary;
   private readonly deps: BenchServiceDeps;
   /** Agent definitions; built-ins when the caller (tests, embedders) did not supply a registry. */
   private readonly agents: AgentRegistry;
@@ -164,9 +133,6 @@ export class BenchService {
   private readonly calibrations: CalibrationLifecycle;
   private readonly trials: TrialMachine;
   private stopped = false;
-  /** Task listings of registered benchmarks for the catalog, refreshed in the background. */
-  private readonly listings = new Map<string, CachedListing>();
-  private listingQueue: Promise<void> = Promise.resolve();
   private readonly submissions = new Map<string, { digest: string; promise: Promise<BenchJob> }>();
   /** Jobs whose latest report could not be written, with the reason it was due; retried. */
   private readonly unpublished = new Map<string, BenchReport["reason"]>();
@@ -175,14 +141,7 @@ export class BenchService {
   constructor(deps: BenchServiceDeps) {
     this.deps = deps;
     this.policies = new PolicyRegistry(join(deps.paths.home, "policies.json"));
-    this.preparation = new BenchmarkPreparation({
-      ...deps,
-      self: deps.self ?? [],
-      datasets: new DatasetRegistry(deps.paths.datasets),
-      validate: async (input) => (await this.validateRegistration(input)).definition,
-      commit: (input) => this.putRegistration(input),
-      registrations: () => deps.registry.list(),
-    });
+    this.library = new BenchmarkLibrary(deps);
     this.agents = deps.agents ?? builtinRegistry();
     this.planning = {
       store: deps.store,
@@ -206,8 +165,8 @@ export class BenchService {
       log: deps.log,
       calibrations: this.calibrations,
       stopped: () => this.stopped,
-      benchmark: (name) => this.benchmark(name),
-      adapter: (b) => this.adapter(b),
+      benchmark: (name) => this.library.benchmark(name),
+      adapter: (b) => this.library.adapter(b),
       agentDef: (m) => this.agentDef(m),
       report: (jobId, reason) => {
         this.writeReport(jobId, reason);
@@ -222,7 +181,7 @@ export class BenchService {
    */
   start(): void {
     this.stopped = false;
-    this.preparation.recover();
+    this.library.preparation.recover();
     for (const job of this.deps.store.recoveryJobs()) this.calibrations.arm(job);
     for (const t of this.deps.store.pendingTrialCleanup()) {
       if (this.trials.reconcileCleanup(t))
@@ -243,7 +202,7 @@ export class BenchService {
     this.stopped = true;
     if (this.publishTimer) clearInterval(this.publishTimer);
     this.publishTimer = null;
-    this.preparation.stop();
+    this.library.preparation.stop();
     this.calibrations.stop();
   }
 
@@ -252,7 +211,8 @@ export class BenchService {
     this.trials.captureLiveSolves();
     for (const stored of this.deps.store.recoveryJobs()) {
       const adapter =
-        stored.benchmarkSnapshot?.adapter ?? this.deps.registry.get(stored.spec.benchmark)?.adapter;
+        stored.benchmarkSnapshot?.adapter ??
+        this.library.registry.get(stored.spec.benchmark)?.adapter;
       if (stored.state === "cancelled" && this.trials.hasLiveSolves(stored.id))
         await this.trials.stopRuns(stored, this.deps.store.trials(stored.id));
       if (adapter === "scenario") {
@@ -265,120 +225,10 @@ export class BenchService {
 
   // ---- benchmarks ----
 
-  async register(value: unknown, options: { createOnly?: boolean } = {}): Promise<Benchmark> {
-    const input = BenchmarkInput.parse(value);
-    const checkName = () => {
-      if (options.createOnly && this.deps.registry.get(input.name))
-        throw new UserError(`benchmark already registered: ${input.name}`);
-    };
-    checkName();
-    const checked = await this.validateRegistration(input);
-    checkName();
-    return this.putRegistration(checked.definition);
-  }
-
-  private putRegistration(input: BenchmarkInput): Benchmark {
-    const b = this.deps.registry.put(input);
-    this.listings.delete(b.name);
-    return b;
-  }
-
-  unregister(name: string): boolean {
-    const removed = this.deps.registry.remove(name);
-    if (removed) this.listings.delete(name);
-    return removed;
-  }
-
-  async checkRegistration(value: unknown): Promise<BenchRegistrationCheck> {
-    const checked = await this.validateRegistration(value);
-    return { ...checked, existing: Boolean(this.deps.registry.get(checked.definition.name)) };
-  }
-
-  private async validateRegistration(
-    value: unknown,
-  ): Promise<Omit<BenchRegistrationCheck, "existing">> {
-    const input = BenchmarkInput.parse(value);
-    if (!existsSync(input.path)) throw new UserError(`benchmark path not found: ${input.path}`);
-    if (input.adapter.startsWith("/")) {
-      try {
-        if (!statSync(input.adapter).isFile()) throw new Error();
-        accessSync(input.adapter, constants.X_OK);
-      } catch {
-        throw new UserError(`adapter is not an executable file: ${input.adapter}`);
-      }
-    }
-    const info = await this.infoOf({ ...input, createdAt: "", updatedAt: "" });
-    const { tasks } = info;
-    let resourceFile: BenchResources | null = null;
-    if (input.resources) {
-      try {
-        const ids = tasks.map((t) => t.id);
-        resourceFile = loadResources(input.resources);
-        resolveResources(resourceFile, ids, ids);
-      } catch (e) {
-        throw new UserError((e as Error).message);
-      }
-    }
-    const labels = input.labels ?? this.deps.registry.get(input.name)?.labels;
-    return {
-      definition: { ...input, ...(labels ? { labels } : {}) },
-      resourceFile,
-      coverage: benchCoverage(tasks),
-      metrics: info.metrics ?? [],
-      ...(info.capabilities ? { capabilities: info.capabilities } : {}),
-    };
-  }
-
-  benchmark(name: string): Benchmark {
-    const b = this.deps.registry.get(name);
-    if (!b) throw new NotFoundError(`benchmark not found: ${name}`);
-    return b;
-  }
-
-  private adapter(b: Benchmark): AdapterClient {
-    if (b.adapter === "scenario")
-      throw new UserError("Scenario workflow has been retired; use an external benchmark adapter");
-    return new AdapterClient(b, this.deps.self);
-  }
-
-  /** Tasks and metrics as the adapter lists them; adapter failures are the user's to fix. */
-  async infoOf(b: Benchmark): Promise<AdapterTasksResponse> {
-    if (!existsSync(b.path)) throw new UserError(`benchmark path not found: ${b.path}`);
-    try {
-      return await this.adapter(b).tasks();
-    } catch (e) {
-      throw new UserError((e as Error).message);
-    }
-  }
-
-  async tasks(name: string): Promise<BenchTask[]> {
-    return (await this.infoOf(this.benchmark(name))).tasks;
-  }
-
-  async taskList(name: string): Promise<BenchTaskList> {
-    const registration = this.benchmark(name);
-    const info = await this.infoOf(registration);
-    const listing = { ...info, registration };
-    const ids = info.tasks.map((task) => task.id);
-    try {
-      const overrides = registration.resources
-        ? resolveResources(loadResources(registration.resources), ids, ids)
-        : null;
-      return {
-        ...listing,
-        ...(overrides ? { resourceOverrides: overrides } : {}),
-        benchmarkDigest: benchmarkReviewDigest(registration, overrides),
-      };
-    } catch (e) {
-      if (!(e instanceof UserError)) throw e;
-      return { ...listing, resourceError: e.message };
-    }
-  }
-
   async split(name: string, input: unknown): Promise<BenchSplitResult> {
     const request = BenchSplitRequest.parse(input);
-    const b = this.benchmark(name);
-    const info = await this.infoOf(b);
+    const b = this.library.benchmark(name);
+    const info = await this.library.infoOf(b);
     const fingerprint = taskBenchmark(b, info, await gitSource(b.path));
     return writeTaskSplit(this.deps.paths, request, splitTasks(info.tasks, request, fingerprint));
   }
@@ -465,8 +315,8 @@ export class BenchService {
       ...spec
     } = parsed.data;
     checkBundleExpectations(spec, { expectedBundleDigests });
-    const b = this.benchmark(spec.benchmark);
-    const info = await this.infoOf(b);
+    const b = this.library.benchmark(spec.benchmark);
+    const info = await this.library.infoOf(b);
     const all = info.tasks;
     const taskIds = all.map((task) => task.id);
     const resourceFile = b.resources ? loadResources(b.resources) : null;
@@ -511,9 +361,9 @@ export class BenchService {
     checkPlanAgainstBenchmark(spec, all, info.capabilities);
     try {
       if (spec.samplePlan && info.validateSamplePlan) {
-        await this.adapter(b).validatePlan(spec.samplePlan);
+        await this.library.adapter(b).validatePlan(spec.samplePlan);
       } else if (!spec.samplePlan && info.validateSeedSubmission) {
-        await this.adapter(b).validateSeedSubmission({
+        await this.library.adapter(b).validateSeedSubmission({
           tasks: spec.tasks,
           seeds: spec.seeds ?? 1,
           options: spec.options,
@@ -675,14 +525,12 @@ export class BenchService {
         calibration: { mode: "policy", budgetMin: r.budgetMin, rescore: r.rescore },
         timeoutMin: Math.min(r.timeoutMin ?? r.budgetMin, r.budgetMin),
       };
-    const b = this.benchmark(r.benchmark);
-    const listing = this.listing(b);
-    const info = await this.infoOf(b);
-    if (!this.registrationMatches(b))
+    const b = this.library.benchmark(r.benchmark);
+    const info = await this.library.currentInfo(b);
+    if (!info)
       throw new UserError(
         `${b.name}: registration changed while listing tasks. Retry calibration.`,
       );
-    this.remember(b, info, listing);
     const oracle = r.oracle && info.capabilities?.calibration?.oracle !== "none";
     const tasks = r.tasks.length ? r.tasks : sampleTasks(info.tasks, r.sample, r.suite, oracle);
     if (!tasks.length) throw new UserError(`${r.benchmark} has no supported tasks to calibrate`);
@@ -713,10 +561,10 @@ export class BenchService {
   }
 
   private catalogEvidence(refresh: string[] = []) {
-    const benchmarks = this.deps.registry.list();
+    const benchmarks = this.library.registry.list();
     const jobs = this.withSummaries(this.deps.store.benchmarkJobs(benchmarks.map((b) => b.name)));
     const entries = benchmarks.map((b) => {
-      this.refreshListing(b, refresh.includes(b.name));
+      this.library.refreshListing(b, refresh.includes(b.name));
       const own = jobs.filter((j) => j.spec.benchmark === b.name);
       const matching = own.filter((job) => jobMatchesRegistration(job, b));
       const selected = [
@@ -728,7 +576,7 @@ export class BenchService {
       const calibrations = selected
         .map((j) => this.calibrations.report(j, this.deps.store.trials(j.id)))
         .filter((r) => r !== null);
-      return catalogEntry(b, this.listing(b), own, calibrations);
+      return catalogEntry(b, this.library.listing(b), own, calibrations);
     });
     return { catalog: { entries, supported: supportedBenchmarks(entries) }, jobs };
   }
@@ -764,7 +612,7 @@ export class BenchService {
   }
 
   async benchmarkCompatibility(name: string): Promise<BenchCompatibility> {
-    const info = await this.infoOf(this.benchmark(name));
+    const info = await this.library.infoOf(this.library.benchmark(name));
     const defs = this.agents.list();
     const profiles = this.deps.auth?.list() ?? [];
     return {
@@ -797,68 +645,6 @@ export class BenchService {
         metric,
       ),
     };
-  }
-
-  /** Set discovery labels and taxonomy defaults without changing execution. */
-  label(name: string, labels: BenchLabels): Benchmark {
-    const b = this.benchmark(name);
-    const next = { ...b, labels: BenchLabels.parse(labels) };
-    return this.deps.registry.put(next);
-  }
-
-  private listing(b: Benchmark): CachedListing {
-    const registrationKey = listingKey(b);
-    let listing = this.listings.get(b.name);
-    if (listing?.registrationKey !== registrationKey) {
-      listing = { registrationKey, at: null, data: null, error: null, refreshing: false };
-      this.listings.set(b.name, listing);
-    }
-    return listing;
-  }
-
-  private registrationMatches(b: Benchmark): boolean {
-    const current = this.deps.registry.get(b.name);
-    return current !== null && listingKey(current) === listingKey(b);
-  }
-
-  private listingCurrent(b: Benchmark, listing: CachedListing): boolean {
-    return this.listings.get(b.name) === listing && this.registrationMatches(b);
-  }
-
-  private remember(b: Benchmark, data: AdapterTasksResponse, listing: CachedListing): void {
-    if (!this.listingCurrent(b, listing)) return;
-    this.listings.set(b.name, {
-      registrationKey: listing.registrationKey,
-      at: nowIso(),
-      data,
-      error: null,
-      refreshing: false,
-    });
-  }
-
-  /** List a benchmark's tasks again in the background when the cached listing is old or forced. */
-  private refreshListing(b: Benchmark, force: boolean): void {
-    const l = this.listing(b);
-    const attemptedAt = l.attemptedAt ?? l.at;
-    const age = attemptedAt ? Date.now() - Date.parse(attemptedAt) : Number.POSITIVE_INFINITY;
-    if (l.refreshing || (!force && age < LISTING_TTL_MS && (l.data || l.error))) return;
-    const pending = { ...l, refreshing: true };
-    this.listings.set(b.name, pending);
-    // One listing at a time: adapters may start containers to list tasks.
-    this.listingQueue = this.listingQueue.then(async () => {
-      try {
-        if (!this.listingCurrent(b, pending)) return;
-        this.remember(b, await this.infoOf(b), pending);
-      } catch (e) {
-        if (this.listings.get(b.name) !== pending) return;
-        this.listings.set(b.name, {
-          ...pending,
-          attemptedAt: nowIso(),
-          error: (e as Error).message,
-          refreshing: false,
-        });
-      }
-    });
   }
 
   private withSummaries(jobs: BenchJob[]) {
@@ -1034,7 +820,7 @@ export class BenchService {
       for (const { job } of donors) {
         if (sameMethodSetup(target.job, job)) continue;
         for (const name of [target.job.spec.benchmark, job.spec.benchmark]) {
-          const b = this.deps.registry.get(name);
+          const b = this.library.registry.get(name);
           if (b) benchmarks.set(name, b);
         }
         for (const [i, method] of target.job.spec.methods.entries()) {

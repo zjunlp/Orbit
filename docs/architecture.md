@@ -186,7 +186,7 @@ CLI、Web、MCP、SDK 可按受众提供不同操作子集，语义由 daemon �
 普通独立评测不要求修改权限。框架提交 H₁ 时保留父版本和改动来源。依赖可用且授权允许时，用户能独立复测 H₁，另一个兼容框架也能直接引用它作为 H₀。改进器自身使用的模型与被测配置分开记录。
 
 **当前差距。** [Method](../packages/orbit/src/contracts/bench.ts) 将 CLI 与 `external + candidate` 分开。现有 [HarnessGrad 接入](../packages/orbit/assets/python/orbit_evals/adapters/harnessgrad.py) 冻结候选并传递有效配置。
-[候选组装](../packages/orbit/src/bench/protocol.ts) 要求 Docker、独立验证和明确的公开输入，不支持通过此路径注入 Agent 工具。
+[候选组装](../packages/orbit/src/bench/run-spec.ts) 要求 Docker、独立验证和明确的公开输入，不支持通过此路径注入 Agent 工具。
 [SWE-bench](../examples/bench-adapters/swebench/adapter.py) 声明 `orbit.candidate/1`，当前[通用 Harbor 适配器](../packages/orbit/src/bench/adapters/harbor/index.ts) 只声明 oracle、empty、CLI。引入官方 Trial 并不会自动使它支持 RSI 候选。
 
 ### 4.2 怎样证明实际执行的是指定版本
@@ -280,7 +280,7 @@ Orbit 校验并补齐认证、资源、命名等受控字段，[TrialMachine](..
 
 | 变更 | 最小联动范围 | 上层应观察到的结果 |
 | --- | --- | --- |
-| 调整验证优先级、装箱、启动限流 | L3 策略。先将 [verify 的固定优先级](../packages/orbit/src/bench/protocol.ts) 转为阶段提示，保留显式用户约束 | 可解释的队列变化，任务、配额、验证规则及分母不变 |
+| 调整验证优先级、装箱、启动限流 | L3 策略。先将 [verify 的固定优先级](../packages/orbit/src/bench/run-spec.ts) 转为阶段提示，保留显式用户约束 | 可解释的队列变化，任务、配额、验证规则及分母不变 |
 | 新增主体或任务，复用既有交互协议 | L2 对应接入模块及其声明和校准 | 新登记项可与兼容的另一端组合，调度策略无品牌分支 |
 | 验证环境提前准备 | L2 声明验证模式和可提前准备条件，L3 预留资源，L4 创建干净环境 | 仅对明确可拆的验证生效，未使用的环境也能回收。不能擅拆上游 Trial |
 | 从本机扩展到 worker | L2 改用可校验的产物引用，L3 检查放置资格，L4 传递依赖与证据 | 同一报告能定位实际执行节点，失联不能冒充清理成功 |

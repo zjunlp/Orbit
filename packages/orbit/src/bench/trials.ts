@@ -37,8 +37,9 @@ import { DatasetRegistry } from "../workspace/datasets.ts";
 import { type CalibrationLifecycle, ownedRuns, policyDeadline } from "./calibration.ts";
 import { classify, cleanupOf, shouldCheckAgentFailure, solveVerdict } from "./classify.ts";
 import { benchGroup } from "./consolidate.ts";
-import { type AdapterClient, AdapterError, type TrialInput, toRunSpec } from "./protocol.ts";
-import { applyOverride } from "./resources.ts";
+import { type AdapterClient, AdapterError, type TrialInput } from "./library/adapter-client.ts";
+import { applyOverride } from "./library/resources.ts";
+import { toRunSpec } from "./run-spec.ts";
 
 export interface TrialMachineDeps {
   store: Store;

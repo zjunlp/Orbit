@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { callAdapter } from "../src/bench/protocol.ts";
+import { callAdapter } from "../src/bench/library/adapter-client.ts";
 
 it("rejects on timeout and kills a grandchild that ignores TERM while holding stdout", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orbit-adapter-timeout-"));

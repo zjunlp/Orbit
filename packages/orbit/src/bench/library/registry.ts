@@ -2,13 +2,55 @@
 // and non-secret settings; `passEnv` names variables read from the daemon environment at launch.
 import { readFileSync, statSync } from "node:fs";
 import {
+  type BenchCapabilities,
+  type BenchJob,
   Benchmark,
   BenchmarkInput,
   type BenchmarkInput as BenchmarkInputT,
   type BenchTaxonomy,
 } from "../../contracts/index.ts";
+import { contentDigest } from "../../lib/content-digest.ts";
 import { nowIso } from "../../lib/ids.ts";
 import { writePrivateJson } from "../../lib/private-json.ts";
+
+/** What a registration runs: the settings that make jobs of two registrations comparable. */
+export function benchmarkExecutionSettings(b: Benchmark) {
+  return {
+    adapter: b.adapter,
+    path: b.path,
+    config: b.config,
+    env: b.env,
+    passEnv: b.passEnv,
+    resources: b.resources ?? null,
+  };
+}
+
+export function benchmarkExecutionDigest(b: Benchmark): string {
+  return contentDigest(benchmarkExecutionSettings(b));
+}
+
+/** Registration settings only; changing checkout contents still requires fresh evidence. */
+export function jobMatchesRegistration(job: BenchJob, benchmark: Benchmark): boolean {
+  return (
+    job.spec.benchmark === benchmark.name &&
+    job.benchmarkSnapshot !== undefined &&
+    benchmarkExecutionDigest(job.benchmarkSnapshot) === benchmarkExecutionDigest(benchmark)
+  );
+}
+
+export function benchmarkReviewDigest(b: Benchmark, resources: BenchJob["resources"]): string {
+  return resources
+    ? contentDigest({ registration: benchmarkExecutionSettings(b), resources })
+    : benchmarkExecutionDigest(b);
+}
+
+/** Discovery labels never change comparability or retry compatibility. */
+export function executionCapabilities(capabilities: BenchCapabilities | null | undefined) {
+  if (!capabilities) return capabilities;
+  const value = { ...capabilities };
+  delete value.taxonomy;
+  return value;
+}
 
 /** Old free-form domain words with an exact taxonomy domain; other words carry no taxonomy. */
 const LEGACY_DOMAINS: Record<string, NonNullable<BenchTaxonomy["domains"]>[number]> = {

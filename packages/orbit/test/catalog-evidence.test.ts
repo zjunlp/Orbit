@@ -1,7 +1,8 @@
 // Pure catalog builders with explicit stored-job fixtures; no execution or calibration claims.
 import { expect, it } from "vitest";
-import { catalogEntry, type Listing } from "../src/bench/catalog.ts";
+import { catalogEntry } from "../src/bench/catalog.ts";
 import { compatibility } from "../src/bench/hub.ts";
+import type { Listing } from "../src/bench/library/index.ts";
 import {
   AdapterTasksResponse,
   AuthProfile,

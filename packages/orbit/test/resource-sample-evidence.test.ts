@@ -1,6 +1,6 @@
 // Explicit Run records verify evidence handling; no Docker or GPU execution.
 import { expect, it } from "vitest";
-import { usageRow } from "../src/bench/resources.ts";
+import { usageRow } from "../src/bench/usage.ts";
 import { formatUsageTable, suggestFragment } from "../src/cli/bench.ts";
 import { BenchUsageRow, Run } from "../src/contracts/index.ts";
 

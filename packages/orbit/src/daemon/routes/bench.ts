@@ -39,39 +39,40 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.json<{ benchmarks: Benchmark[] }>({ benchmarks: benchmarks.list() }),
   );
   api.post("/benchmarks/check", async (c) =>
-    c.json(await bench.checkRegistration(await c.req.json())),
+    c.json(await bench.library.checkRegistration(await c.req.json())),
   );
   api.post("/benchmarks", async (c) => {
     const createOnly = c.req.query("createOnly");
     if (createOnly !== undefined && createOnly !== "true" && createOnly !== "false")
       throw new UserError("createOnly must be true or false");
     return c.json(
-      await bench.register(await c.req.json(), { createOnly: createOnly === "true" }),
+      await bench.library.register(await c.req.json(), { createOnly: createOnly === "true" }),
       201,
     );
   });
-  api.get("/bench/resources", (c) => c.json(bench.preparation.catalog()));
+  api.get("/bench/resources", (c) => c.json(bench.library.preparation.catalog()));
   api.get("/bench/resources/:family/guide", (c) =>
-    c.json(bench.preparation.guide(c.req.param("family"))),
+    c.json(bench.library.preparation.guide(c.req.param("family"))),
   );
   api.post("/bench/resources/:family/prepare", async (c) =>
-    c.json(await bench.preparation.submit(c.req.param("family"), await c.req.json()), 201),
+    c.json(await bench.library.preparation.submit(c.req.param("family"), await c.req.json()), 201),
   );
   api.get("/bench/preparations/:id", async (c) =>
-    c.json(await bench.preparation.status(c.req.param("id"))),
+    c.json(await bench.library.preparation.status(c.req.param("id"))),
   );
   api.delete("/benchmarks/:name", (c) => {
-    if (!bench.unregister(c.req.param("name"))) throw new NotFoundError("benchmark not found");
+    if (!bench.library.unregister(c.req.param("name")))
+      throw new NotFoundError("benchmark not found");
     return c.json({ ok: true });
   });
   api.get("/benchmarks/:name/tasks", async (c) =>
-    c.json(await bench.taskList(c.req.param("name"))),
+    c.json(await bench.library.taskList(c.req.param("name"))),
   );
   api.post("/benchmarks/:name/split", async (c) =>
     c.json(await bench.split(c.req.param("name"), await c.req.json())),
   );
   api.patch("/benchmarks/:name/labels", async (c) =>
-    c.json(bench.label(c.req.param("name"), BenchLabels.parse(await c.req.json()))),
+    c.json(bench.library.label(c.req.param("name"), BenchLabels.parse(await c.req.json()))),
   );
   api.get("/bench/compatibility", async (c) => {
     const name = c.req.query("benchmark");

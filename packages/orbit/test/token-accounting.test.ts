@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { usageRow } from "../src/bench/resources.ts";
 import { buildReport, compareJobs } from "../src/bench/summary.ts";
+import { usageRow } from "../src/bench/usage.ts";
 import { formatCompare } from "../src/cli/bench.ts";
 import { formatRun, formatTokens } from "../src/cli/format.ts";
 import { BenchJob, Run, type RunTokens, Trial } from "../src/contracts/index.ts";

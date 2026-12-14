@@ -1,6 +1,6 @@
 // Explicit frozen Job/Run fixtures; no experiment execution or live resource probe.
 import { describe, expect, it } from "vitest";
-import { usageRows } from "../src/bench/resources.ts";
+import { usageRows } from "../src/bench/usage.ts";
 import { suggestFragment } from "../src/cli/bench.ts";
 import { BenchJob, type BenchJobDetail, Run, Trial } from "../src/contracts/index.ts";
 

@@ -7,7 +7,7 @@ import { asiAdapter } from "../src/bench/adapters/asi.ts";
 import { parseCompose } from "../src/bench/adapters/harbor/compose.ts";
 import { harborReview, harborReward } from "../src/bench/adapters/harbor/index.ts";
 import { solveVerdict } from "../src/bench/classify.ts";
-import { toRunSpec } from "../src/bench/protocol.ts";
+import { toRunSpec } from "../src/bench/run-spec.ts";
 import {
   type AuthProfile,
   BenchCapabilities,

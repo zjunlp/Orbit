@@ -1,6 +1,7 @@
 // Explicit metadata doubles isolate declaration/profile admission; no Agent or model is invoked.
 import { expect, it, vi } from "vitest";
 import { agentCompatibility } from "../src/bench/hub.ts";
+import { BenchmarkLibrary } from "../src/bench/library/index.ts";
 import { checkMethod, type PlanningDeps } from "../src/bench/planning.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { type AuthProfile, BenchCapabilities, type Method } from "../src/contracts/index.ts";
@@ -21,9 +22,10 @@ it("targeted admission and submit share MCP, requires, auth-kind and harness rul
       return profile ? { profile } : null;
     },
   };
-  Object.assign(service, { agents, deps: { auth }, planning: { agents, auth } });
-  vi.spyOn(service, "benchmark").mockReturnValue({ name: "fixture" } as ReturnType<
-    BenchService["benchmark"]
+  const library = Object.create(BenchmarkLibrary.prototype) as BenchmarkLibrary;
+  Object.assign(service, { agents, library, deps: { auth }, planning: { agents, auth } });
+  vi.spyOn(library, "benchmark").mockReturnValue({ name: "fixture" } as ReturnType<
+    BenchService["library"]["benchmark"]
   >);
   const caps = BenchCapabilities.parse({
     methods: ["cli"],
@@ -31,7 +33,7 @@ it("targeted admission and submit share MCP, requires, auth-kind and harness rul
     scoreKind: "binary",
     rescore: "score",
   });
-  vi.spyOn(service, "infoOf").mockImplementation(async () => ({
+  vi.spyOn(library, "infoOf").mockImplementation(async () => ({
     tasks: [],
     metrics: [],
     capabilities: caps,

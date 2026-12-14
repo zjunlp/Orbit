@@ -6,7 +6,7 @@ import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
-import { toRunSpec } from "../src/bench/protocol.ts";
+import { toRunSpec } from "../src/bench/run-spec.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { registerBench } from "../src/cli/bench.ts";
 import { OrbitClient } from "../src/client/index.ts";

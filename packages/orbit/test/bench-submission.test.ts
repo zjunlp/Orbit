@@ -678,7 +678,7 @@ it.each(["running", "cancelled"] as const)(
     });
     expect(f.store.getJob(historical.id)?.benchmarkSnapshot).toEqual(scenario);
     expect(f.store.getJob(ordinary.id)?.state).toBe("running");
-    await expect(f.bench.register(scenario)).rejects.toThrow(/adapter/);
+    await expect(f.bench.library.register(scenario)).rejects.toThrow(/adapter/);
     await expect(
       f.client.benchSubmit({ ...f.input, requestId: randomUUID(), benchmark: scenario.name }),
     ).rejects.toThrow(/retired/);

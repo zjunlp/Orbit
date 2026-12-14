@@ -34,8 +34,9 @@ import { contentDigest } from "../lib/content-digest.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
 import { benchIdentity } from "./catalog.ts";
-import { loadResources } from "./resources.ts";
-import { executionCapabilities, stableDigest } from "./revision.ts";
+import { executionCapabilities } from "./library/registry.ts";
+import { loadResources } from "./library/resources.ts";
+import { stableDigest } from "./revision.ts";
 
 export function taskBenchmark(
   b: Benchmark,

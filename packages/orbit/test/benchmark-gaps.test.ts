@@ -9,7 +9,7 @@ import {
   harborSolveSpec,
   harborVerifySpec,
 } from "../src/bench/adapters/harbor/index.ts";
-import { toRunSpec } from "../src/bench/protocol.ts";
+import { toRunSpec } from "../src/bench/run-spec.ts";
 import {
   AdapterSpecResponse,
   AdapterTasksResponse,

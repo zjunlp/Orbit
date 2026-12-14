@@ -26,15 +26,16 @@ import {
   parseArtifacts,
 } from "../src/bench/adapters/harbor/index.ts";
 import { classify, solveVerdict } from "../src/bench/classify.ts";
-import { AdapterClient, callAdapter, toRunSpec } from "../src/bench/protocol.ts";
+import { AdapterClient, callAdapter } from "../src/bench/library/adapter-client.ts";
 import {
   applyOverride,
   loadResources,
   resolveResources,
   taskOverride,
-  usageRow,
-} from "../src/bench/resources.ts";
+} from "../src/bench/library/resources.ts";
+import { toRunSpec } from "../src/bench/run-spec.ts";
 import { compareJobs, summarize } from "../src/bench/service.ts";
+import { usageRow } from "../src/bench/usage.ts";
 import { parseMethod } from "../src/cli/bench.ts";
 import {
   AdapterRunSpec,

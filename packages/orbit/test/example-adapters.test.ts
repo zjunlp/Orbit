@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { catalogEntry } from "../src/bench/catalog.ts";
 import { supportedBenchmarks } from "../src/bench/library/benchmarks/index.ts";
-import { toRunSpec } from "../src/bench/protocol.ts";
+import { toRunSpec } from "../src/bench/run-spec.ts";
 import {
   AdapterSpecResponse,
   AdapterTasksResponse,

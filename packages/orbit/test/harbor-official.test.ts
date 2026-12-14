@@ -14,7 +14,7 @@ import {
 } from "../src/bench/adapters/harbor/official-runtime.ts";
 import { parseHarborTask } from "../src/bench/adapters/harbor/task.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
-import { toRunSpec } from "../src/bench/protocol.ts";
+import { toRunSpec } from "../src/bench/run-spec.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { AdapterRequest, type AdapterRunSpec, Method, Run } from "../src/contracts/index.ts";

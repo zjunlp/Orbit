@@ -409,7 +409,7 @@ it("rolls back a failed migration and keeps an independently readable pre-migrat
 
 it("rolls back the job and all trials when submission fails midway", async () => {
   const f = fixture();
-  vi.spyOn(f.bench, "infoOf").mockResolvedValue({
+  vi.spyOn(f.bench.library, "infoOf").mockResolvedValue({
     tasks: [{ id: "a", title: null, supported: true, reason: null, tags: {} }],
     metrics: [],
   });

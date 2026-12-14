@@ -22,18 +22,9 @@ import {
   type TaxonomyField,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
-import { legacyTaxonomy } from "./library/registry.ts";
-import { jobMatchesRegistration, methodBasis, revisionOf, stableDigest } from "./revision.ts";
-
-export interface Listing {
-  /** Timestamp of the retained successful data. */
-  at: string | null;
-  /** Last completed attempt, including failures; controls refresh backoff. */
-  attemptedAt?: string;
-  data: AdapterTasksResponse | null;
-  error: string | null;
-  refreshing: boolean;
-}
+import type { Listing } from "./library/index.ts";
+import { jobMatchesRegistration, legacyTaxonomy } from "./library/registry.ts";
+import { methodBasis, revisionOf, stableDigest } from "./revision.ts";
 
 /** What makes two methods of different jobs the same method. */
 export function methodKey(m: Method): string {

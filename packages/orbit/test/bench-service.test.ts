@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
 import { jobRevision } from "../src/bench/hub.ts";
+import { AdapterClient, AdapterError } from "../src/bench/library/adapter-client.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
-import { AdapterClient, AdapterError } from "../src/bench/protocol.ts";
 import { BenchService, summarize } from "../src/bench/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
@@ -197,10 +197,10 @@ it.each(["config", "path", "adapter"] as const)(
   "invalidates a cached task list when the registration %s changes",
   async (field) => {
     const f = fixture();
-    const info = vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+    const info = vi.spyOn(f.bench.library, "infoOf").mockResolvedValue(catalogTasks(1));
     await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
     info.mockResolvedValue(catalogTasks(2));
-    const old = f.bench.benchmark("fixture");
+    const old = f.bench.library.benchmark("fixture");
     f.registry.put({ ...old, [field]: field === "config" ? { version: "new" } : "/new-fixture" });
     expect(f.bench.catalog().entries[0]).toMatchObject({
       listing: null,
@@ -215,10 +215,10 @@ it.each(["config", "path", "adapter"] as const)(
 
 it("keeps successful task evidence when only discovery labels change", async () => {
   const f = fixture();
-  const info = vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+  const info = vi.spyOn(f.bench.library, "infoOf").mockResolvedValue(catalogTasks(1));
   await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
   const first = f.bench.catalog().entries[0]?.listing;
-  f.bench.label("fixture", { identity: { id: "renamed", name: "New display title" } });
+  f.bench.library.label("fixture", { identity: { id: "renamed", name: "New display title" } });
   const entry = f.bench.catalog().entries[0];
   expect(entry?.identity.name).toBe("New display title");
   expect(entry?.listing).toEqual(first);
@@ -228,15 +228,15 @@ it("keeps successful task evidence when only discovery labels change", async () 
 
 it("refreshes a committed replacement even when its settings are unchanged, but preserves evidence on rejected writes", async () => {
   const f = fixture();
-  const info = vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+  const info = vi.spyOn(f.bench.library, "infoOf").mockResolvedValue(catalogTasks(1));
   await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
   const first = f.bench.catalog().entries[0]?.listing;
-  const definition = f.bench.benchmark("fixture");
+  const definition = f.bench.library.benchmark("fixture");
   info.mockRejectedValueOnce(new Error("Rejected replacement"));
-  await expect(f.bench.register(definition)).rejects.toThrow("Rejected replacement");
+  await expect(f.bench.library.register(definition)).rejects.toThrow("Rejected replacement");
   expect(f.bench.catalog().entries[0]?.listing).toEqual(first);
   info.mockResolvedValue(catalogTasks(2));
-  await f.bench.register(definition);
+  await f.bench.library.register(definition);
   expect(f.bench.catalog().entries[0]?.listing).toBeNull();
   await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(2);
   expect(info).toHaveBeenCalledTimes(4);
@@ -244,7 +244,7 @@ it("refreshes a committed replacement even when its settings are unchanged, but 
 
 it("removes cached evidence through the API before a name is reused", async () => {
   const f = fixture();
-  const info = vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
+  const info = vi.spyOn(f.bench.library, "infoOf").mockResolvedValue(catalogTasks(1));
   await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
   const app = createApp({
     token: "fixture",
@@ -269,11 +269,13 @@ it("removes cached evidence through the API before a name is reused", async () =
 it("keeps a pending task check valid across discovery-label edits", async () => {
   const f = fixture();
   const result = Promise.withResolvers<AdapterTasksResponse>();
-  const info = vi.spyOn(f.bench, "infoOf").mockImplementation(() => result.promise);
+  const info = vi.spyOn(f.bench.library, "infoOf").mockImplementation(() => result.promise);
   try {
     f.bench.catalog();
     await expect.poll(() => info.mock.calls.length).toBe(1);
-    f.bench.label("fixture", { identity: { id: "renamed", name: "New title during check" } });
+    f.bench.library.label("fixture", {
+      identity: { id: "renamed", name: "New title during check" },
+    });
     result.resolve(catalogTasks(1));
     await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
     expect(f.bench.catalog().entries[0]?.identity.name).toBe("New title during check");
@@ -291,13 +293,13 @@ it.each(["success", "failure"] as const)(
     const old = Promise.withResolvers<AdapterTasksResponse>();
     const current = Promise.withResolvers<AdapterTasksResponse>();
     const info = vi
-      .spyOn(f.bench, "infoOf")
+      .spyOn(f.bench.library, "infoOf")
       .mockImplementationOnce(() => old.promise)
       .mockImplementationOnce(() => current.promise);
     try {
       f.bench.catalog();
       await expect.poll(() => info.mock.calls.length).toBe(1);
-      f.registry.put({ ...f.bench.benchmark("fixture"), config: { version: "new" } });
+      f.registry.put({ ...f.bench.library.benchmark("fixture"), config: { version: "new" } });
       f.bench.catalog();
       if (result === "success") old.resolve(catalogTasks(1));
       else old.reject(new Error("Old configuration failed"));
@@ -326,14 +328,14 @@ it("skips obsolete queued task checks before invoking their adapter", async () =
   f.registry.put({ name: "queued", path: f.source, adapter: "harbor", config: { version: "old" } });
   const first = Promise.withResolvers<AdapterTasksResponse>();
   const info = vi
-    .spyOn(f.bench, "infoOf")
+    .spyOn(f.bench.library, "infoOf")
     .mockImplementation((b) =>
       b.name === "fixture" ? first.promise : Promise.resolve(catalogTasks(2)),
     );
   try {
     f.bench.catalog();
     await expect.poll(() => info.mock.calls.length).toBe(1);
-    f.registry.put({ ...f.bench.benchmark("queued"), config: { version: "new" } });
+    f.registry.put({ ...f.bench.library.benchmark("queued"), config: { version: "new" } });
     f.bench.catalog();
     first.resolve(catalogTasks(1));
     await expect
@@ -356,14 +358,14 @@ it("skips obsolete queued task checks before invoking their adapter", async () =
 it("does not replace current catalog data with a calibration's obsolete discovery result", async () => {
   const f = fixture();
   const first = Promise.withResolvers<AdapterTasksResponse>();
-  vi.spyOn(f.bench, "infoOf")
+  vi.spyOn(f.bench.library, "infoOf")
     .mockImplementationOnce(() => first.promise)
     .mockResolvedValue(catalogTasks(2));
   const submit = vi.spyOn(f.bench, "submit").mockResolvedValue(f.job);
   const calibration = f.bench.calibrate({ benchmark: "fixture", sample: 1 });
   const checked = expect(calibration).rejects.toThrow(/registration changed/i);
   try {
-    f.registry.put({ ...f.bench.benchmark("fixture"), config: { version: "new" } });
+    f.registry.put({ ...f.bench.library.benchmark("fixture"), config: { version: "new" } });
     await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(2);
     first.resolve(catalogTasks(1));
     await checked;
@@ -379,8 +381,8 @@ it.each([7, 10_002])(
   "selects matching calibration evidence from %i jobs before limiting reports",
   async (count) => {
     const f = fixture();
-    vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
-    const current = f.bench.benchmark("fixture");
+    vi.spyOn(f.bench.library, "infoOf").mockResolvedValue(catalogTasks(1));
+    const current = f.bench.library.benchmark("fixture");
     f.store.tx(() => {
       for (let i = 0; i < count; i++) {
         f.store.putJob(
@@ -408,8 +410,8 @@ it.each([7, 10_002])(
 
 it("keeps catalog and compatibility evidence when newer jobs belong to other benchmarks", async () => {
   const f = fixture();
-  vi.spyOn(f.bench, "infoOf").mockResolvedValue(catalogTasks(1));
-  const current = f.bench.benchmark("fixture");
+  vi.spyOn(f.bench.library, "infoOf").mockResolvedValue(catalogTasks(1));
+  const current = f.bench.library.benchmark("fixture");
   const calibration = BenchJob.parse({
     ...f.job,
     id: "older-check",
@@ -1573,7 +1575,7 @@ process.stdin.on("end", () => {
   });
   expect(c.revisions.pol?.revision).not.toBe(rev);
   expect(c.spec.lineage.pol).toMatchObject({ parent: rev, note: "new k", informedBy: [] });
-  f.bench.label("fixture", { identity: { id: "fx", name: "Fixture" } });
+  f.bench.library.label("fixture", { identity: { id: "fx", name: "Fixture" } });
   const entry = f.bench.catalog().entries[0];
   expect(entry).toMatchObject({ identity: { id: "fx" }, identitySource: "label" });
 });

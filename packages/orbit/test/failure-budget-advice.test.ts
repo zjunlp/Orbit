@@ -1,6 +1,6 @@
 // Explicit historical Run evidence; these tests do not allocate or execute workloads.
 import { describe, expect, it } from "vitest";
-import { usageRow } from "../src/bench/resources.ts";
+import { usageRow } from "../src/bench/usage.ts";
 import { suggestFragment } from "../src/cli/bench.ts";
 import { Run } from "../src/contracts/index.ts";
 
