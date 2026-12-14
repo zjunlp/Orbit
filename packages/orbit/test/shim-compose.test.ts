@@ -9,7 +9,7 @@ import {
   createsResources,
   implicitFiles,
   withFiles,
-} from "../src/runs/shim-compose.ts";
+} from "../src/executor/process/compose.ts";
 
 // Shape of `docker compose config --format json` (Compose v5) for a GPU main, a memory-limited
 // sidecar and a `gpus: all` service.

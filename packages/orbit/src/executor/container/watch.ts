@@ -7,12 +7,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { Run } from "../contracts/index.ts";
-import * as docker from "../executor/docker.ts";
-import { safeJoin } from "../records/index.ts";
-import type { RunContext } from "./context.ts";
-import { DOCKER_RETRY_MS, LOG_DRAIN_TIMEOUT_MS, outcome, sleep } from "./execution.ts";
-import { AGENT_INSTALL_FAILED, AGENT_SETUP_FAILED, AGENT_SETUP_TIMEOUT } from "./launch.ts";
+import type { Run } from "../../contracts/index.ts";
+import { safeJoin } from "../../records/index.ts";
+import { DOCKER_RETRY_MS, LOG_DRAIN_TIMEOUT_MS, outcome, sleep } from "../control.ts";
+import * as docker from "../docker.ts";
+import type { ExecutionHost } from "../host.ts";
+import { containerCgroups, startUsage, stopUsage } from "../sampling.ts";
+import { AGENT_INSTALL_FAILED, AGENT_SETUP_FAILED, AGENT_SETUP_TIMEOUT } from "./agent-setup.ts";
 import {
   checkWatching,
   collectAfter,
@@ -20,36 +21,17 @@ import {
   keepsContainer,
   PhaseFailure,
   phaseStateDir,
+  runAfter,
+  runHooks,
   runPhased,
   runRender,
+  skipAfter,
   stopMain,
+  waitMain,
 } from "./phases.ts";
+import { stopServices } from "./services.ts";
 
-type Context = Pick<
-  RunContext,
-  | "save"
-  | "paths"
-  | "setAfter"
-  | "stopped"
-  | "collect"
-  | "captureCheckpoint"
-  | "containerCgroups"
-  | "control"
-  | "dirs"
-  | "disarmTimeout"
-  | "finalize"
-  | "mustGet"
-  | "redactor"
-  | "runAfter"
-  | "runHooks"
-  | "skipAfter"
-  | "startUsage"
-  | "stopServices"
-  | "stopUsage"
-  | "store"
-  | "waitMain"
-  | "waitStopped"
->;
+type Context = ExecutionHost;
 
 export async function watch(
   ctx: Context,
@@ -59,8 +41,8 @@ export async function watch(
 ): Promise<void> {
   const ctl = ctx.control(id);
   const dirs = ctx.dirs(id);
-  ctx.startUsage(id, async () => ({
-    cgroups: await ctx.containerCgroups([
+  startUsage(ctx, id, async () => ({
+    cgroups: await containerCgroups(ctx, [
       containerId,
       ...ctx.mustGet(id).services.flatMap((s) => (s.containerId ? [s.containerId] : [])),
     ]),
@@ -80,8 +62,8 @@ export async function watch(
   let exitCode = run.exitCode;
   if (exitCode === null) {
     exitCode = keepsContainer(spec)
-      ? (await ctx.waitMain(id, containerId)).exitCode
-      : await ctx.waitStopped(containerId);
+      ? (await waitMain(ctx, id, containerId)).exitCode
+      : await waitStopped(ctx, containerId);
     checkWatching(ctx);
     ctx.disarmTimeout(id);
     run = ctx.mustGet(id);
@@ -120,7 +102,7 @@ export async function watch(
           await docker.stopContainer(containerId);
           await ctx.captureCheckpoint(id, containerId, executionMin);
           if (spec.after)
-            ctx.skipAfter(id, "solve interrupted; checkpoint attempted before verification");
+            skipAfter(ctx, id, "solve interrupted; checkpoint attempted before verification");
         }
         return exitCode as number;
       },
@@ -144,15 +126,15 @@ export async function watch(
             errors.push(e as Error);
           }
         };
-        await attempt(() => ctx.runHooks(id, containerId, "main"));
+        await attempt(() => runHooks(ctx, id, containerId, "main"));
         if (!spec.after) await docker.stopContainer(containerId);
-        await attempt(() => ctx.runHooks(id, containerId, "services"));
+        await attempt(() => runHooks(ctx, id, containerId, "services"));
         if (spec.after) {
           if (!existsSync(preCollected)) {
-            await attempt(() => ctx.collect(ctx.mustGet(id), containerId));
+            await attempt(() => collect(ctx, ctx.mustGet(id), containerId));
             writeFileSync(preCollected, "done");
           }
-          await attempt(() => ctx.runAfter(id, containerId, ctl));
+          await attempt(() => runAfter(ctx, id, containerId, ctl));
           const after = ctx.mustGet(id).after;
           if (after && after.state !== "succeeded")
             errors.push(
@@ -196,7 +178,7 @@ export async function watch(
       ),
       resumeMs: 600_000,
       run: async () => {
-        if (!existsSync(preCollected)) await ctx.collect(ctx.mustGet(id), containerId);
+        if (!existsSync(preCollected)) await collect(ctx, ctx.mustGet(id), containerId);
         await collectAfter(ctx, id, containerId);
       },
     },
@@ -207,7 +189,7 @@ export async function watch(
         60_000 + spec.services.reduce((n, s) => n + 60_000 + s.collect.length * 600_000, 0),
       run: async () => {
         await docker.stopContainer(containerId);
-        await ctx.stopServices(id);
+        await stopServices(ctx, id);
         const st = await docker.inspectContainer(containerId);
         if (st?.running) throw new PhaseFailure("main container did not stop");
       },
@@ -232,7 +214,7 @@ export async function watch(
   run = ctx.mustGet(id);
   // Docker flags any OOM kill in the container; only a failed exit means the run itself died of it.
   const oom = Boolean(st?.oomKilled) && exitCode !== 0;
-  await ctx.stopUsage(run, oom);
+  await stopUsage(ctx, run, oom);
   let reason = exitCode === 0 ? null : `exit code ${exitCode}`;
   if (oom) reason = `out of memory (limit ${run.spec.resources.memGB} GB)`;
   const setupFailed = join(dirs.agent, AGENT_SETUP_FAILED);

@@ -10,8 +10,8 @@ import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
 import * as docker from "../src/executor/docker.ts";
+import { UsageSampler } from "../src/executor/usage.ts";
 import { probeNode } from "../src/resources/probe.ts";
-import { UsageSampler } from "../src/runs/usage.ts";
 
 const enabled = process.env.ORBIT_E2E === "1";
 const gpus = process.env.ORBIT_E2E_GPUS === "1" ? 1 : 0;

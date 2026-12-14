@@ -1,14 +1,14 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { type AuthEntry, parseCodexLogin, secretValues } from "../auth/index.ts";
 import type { AgentDefinition, Method } from "../contracts/index.ts";
-import { readRegular, realDirs, writePrivateFile } from "../lib/safe-fs.ts";
-import { preserveCodexMcp } from "./mcp.ts";
-import { AGENT_HOME } from "./paths.ts";
+import { AGENT_HOME } from "../executor/layout.ts";
+import { copyInspectedBundle } from "../lib/bundle.ts";
+import { copyTreeInto, readRegular, realDirs, writePrivateFile } from "../lib/safe-fs.ts";
+import { installAgentTools, preserveCodexMcp } from "./mcp.ts";
 import { AgentError, type HostCli, renderCommand } from "./registry.ts";
 
 export { BUILTIN_SEEDS } from "./definitions.ts";
-export { AGENT_HOME, containerPath } from "./paths.ts";
 export { AgentError, type HostCli } from "./registry.ts";
 
 /** Translate the declared container home into its host directory. */
@@ -325,4 +325,28 @@ function agentErrorCodeKind(code: unknown): string | null {
   const status = (detail as { http_status_code?: unknown } | null)?.http_status_code;
   if (typeof status !== "number" || status >= 500) return "model_unreachable";
   return STATUS_KINDS[String(status)] ?? null;
+}
+
+/**
+ * Copy a method bundle into the Agent home. AGENTS.md and CLAUDE.md stand in for each other, so one
+ * bundle serves every Agent; each home gets both names.
+ */
+export function installBundle(
+  bundle: string,
+  agentDir: string,
+  def: AgentDefinition,
+  expectedDigest?: string,
+) {
+  const home = agentHomeDir(def, agentDir);
+  mkdirSync(agentDir, { recursive: true });
+  realDirs(agentDir, home);
+  if (expectedDigest) copyInspectedBundle(bundle, home, expectedDigest);
+  else copyTreeInto(realpathSync(bundle), home);
+  installAgentTools(def, home);
+  for (const [from, to] of [
+    ["AGENTS.md", "CLAUDE.md"],
+    ["CLAUDE.md", "AGENTS.md"],
+  ] as const)
+    if (!lstatSync(join(home, to), { throwIfNoEntry: false }) && readRegular(join(home, from)))
+      copyFileSync(join(home, from), join(home, to));
 }

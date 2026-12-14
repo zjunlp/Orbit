@@ -30,12 +30,12 @@ import {
 import {
   agentCommand,
   agentHomeDir,
+  installBundle,
   prepareAgent,
   resumeAgentCommand,
 } from "../src/harness/index.ts";
 import { MCP_TOOLS_FILE, renderMcpConfig } from "../src/harness/mcp.ts";
 import { resumeSpec } from "../src/runs/checkpoint.ts";
-import { installBundle } from "../src/runs/launch.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 import { requireAgent } from "../test-support/agents.ts";

@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { AgentDefinition, Method, Run } from "../src/contracts/index.ts";
+import { changedMounts } from "../src/executor/container/launch.ts";
 import { methodIdentity } from "../src/harness/identity.ts";
 import { pathDigest } from "../src/lib/path-digest.ts";
-import { changedMounts } from "../src/runs/launch.ts";
 
 const dirs: string[] = [];
 afterEach(() => {

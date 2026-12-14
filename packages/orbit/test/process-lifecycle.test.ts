@@ -4,11 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { Run } from "../src/contracts/index.ts";
+import * as services from "../src/executor/container/services.ts";
+import { type Control, STOP_GRACE_MS, sleep } from "../src/executor/control.ts";
 import type * as docker from "../src/executor/docker.ts";
-import { type Control, STOP_GRACE_MS, sleep } from "../src/runs/execution.ts";
-import { groupAlive, killGroup, procStart, spawnProcess } from "../src/runs/process.ts";
-import { cleanupProcess, stopProcess, watchProcess } from "../src/runs/process-backend.ts";
+import { cleanupProcess, stopProcess, watchProcess } from "../src/executor/process/backend.ts";
+import { groupAlive, killGroup, procStart, spawnProcess } from "../src/executor/process/group.ts";
 
+// Sampling and service cleanup are other backends' concerns; the process lifecycle is under test.
+vi.mock("../src/executor/sampling.ts", async (original) => ({
+  ...(await original<typeof import("../src/executor/sampling.ts")>()),
+  startUsage: vi.fn(),
+  stopUsage: vi.fn(async () => {}),
+}));
+vi.mock("../src/executor/container/services.ts", async (original) => ({
+  ...(await original<typeof services>()),
+  cleanupServices: vi.fn(async () => true),
+}));
 vi.mock("../src/executor/docker.ts", async (original) => ({
   ...(await original<typeof docker>()),
   containersWithLabel: vi.fn(async () => []),
@@ -67,7 +78,7 @@ function launch(script: string, cancel?: Control["cancel"]) {
     endedAt: null,
   });
   const ctl: Control = cancel ? { cancel } : {};
-  const cleanupServices = vi.fn(async () => true);
+  const cleanupServices = vi.mocked(services.cleanupServices);
   const finalize = vi.fn(async (_run: Run, state: Run["state"], code: number | null) => {
     run.state = state;
     run.exitCode = code;
@@ -76,13 +87,10 @@ function launch(script: string, cancel?: Control["cancel"]) {
   });
   const ctx = {
     control: () => ctl,
-    startUsage: vi.fn(),
-    stopUsage: vi.fn(async () => {}),
     disarmTimeout: vi.fn(),
     mustGet: () => run,
     dirs: () => ({ root: home }),
-    envFile: () => join(home, "env"),
-    cleanupServices,
+    paths: { tmp: home },
     finalize,
     store: { addEvent: vi.fn() },
   } as unknown as Parameters<typeof watchProcess>[0];

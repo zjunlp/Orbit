@@ -17,10 +17,9 @@ import {
   type RunSpecInput,
 } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
-import { agentHomeDir } from "../src/harness/index.ts";
+import { agentHomeDir, installBundle } from "../src/harness/index.ts";
 import { AgentRegistry } from "../src/harness/registry.ts";
 import { inspectBundle } from "../src/lib/bundle.ts";
-import { installBundle } from "../src/runs/launch.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 import { requireAgent } from "../test-support/agents.ts";

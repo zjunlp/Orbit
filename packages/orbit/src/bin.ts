@@ -5,7 +5,7 @@
 const [, , first, ...rest] = process.argv;
 
 if (first === "__docker-shim") {
-  const { shimMain } = await import("./runs/shim.ts");
+  const { shimMain } = await import("./executor/process/shim.ts");
   shimMain(rest[0] ?? "", rest.slice(1));
 } else if (first === "__prepare") {
   const { preparationMain } = await import("./bench/preparation-worker.ts");

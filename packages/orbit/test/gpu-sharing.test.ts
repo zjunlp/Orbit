@@ -16,9 +16,9 @@ import {
   RunSpec,
   roleRequests,
 } from "../src/contracts/index.ts";
+import { serviceGpus } from "../src/executor/container/services.ts";
 import { runArgs } from "../src/executor/docker.ts";
 import { allocateRoles, infeasible } from "../src/resources/allocate.ts";
-import { serviceGpus } from "../src/runs/services.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "orbit-gpu-sharing-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

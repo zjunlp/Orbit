@@ -1,57 +1,36 @@
 import { createHash } from "node:crypto";
-import {
-  appendFileSync,
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import type { RunDirs } from "../config/paths.ts";
-import type { AgentDefinition, Run } from "../contracts/index.ts";
-import * as docker from "../executor/docker.ts";
-import { agentHomeDir, containerPath, type Prepared, prepareAgent } from "../harness/index.ts";
-import { installAgentTools } from "../harness/mcp.ts";
-import { copyInspectedBundle } from "../lib/bundle.ts";
-import { nowIso } from "../lib/ids.ts";
-import { pathDigest } from "../lib/path-digest.ts";
-import { copyTreeInto, readRegular, realDirs } from "../lib/safe-fs.ts";
-import type { RunContext } from "./context.ts";
-import { type Control, containerName, GENERIC_DIRS, usesRunNetworks } from "./execution.ts";
+import type { RunDirs } from "../../config/paths.ts";
+import type { Run } from "../../contracts/index.ts";
+import { nowIso } from "../../lib/ids.ts";
+import { pathDigest } from "../../lib/path-digest.ts";
+import {
+  type Control,
+  containerName,
+  envFile,
+  GENERIC_DIRS,
+  mainGpus,
+  passEnv,
+  usesRunNetworks,
+} from "../control.ts";
+import * as docker from "../docker.ts";
+import type { ExecutionHost } from "../host.ts";
+import { containerPath } from "../layout.ts";
+import {
+  AGENT_SETUP_BUDGET,
+  AGENT_SETUP_DONE,
+  AGENT_SETUP_FAILED,
+  AGENT_SETUP_FILE,
+  agentSetupBudgetSec,
+  withAgentSetup,
+} from "./agent-setup.ts";
 import { keepsContainer, runCommand, stopMain, WatchStopped, writePhaseScript } from "./phases.ts";
-import { volumeName } from "./services.ts";
+import { networkNames, startServices, volumeName } from "./services.ts";
+import { watch } from "./watch.ts";
 
-type Context = Pick<
-  RunContext,
-  | "active"
-  | "armTimeout"
-  | "buildFile"
-  | "bundleTag"
-  | "containerSpec"
-  | "deps"
-  | "dirs"
-  | "ensureImage"
-  | "envFile"
-  | "finalize"
-  | "gpuMode"
-  | "homeLabel"
-  | "launchProcess"
-  | "mustGet"
-  | "networkNames"
-  | "node"
-  | "passEnv"
-  | "paths"
-  | "prepareAuth"
-  | "redactor"
-  | "save"
-  | "startServices"
-  | "store"
-  | "watch"
->;
+type Context = ExecutionHost;
 
 /** Targets of digest-pinned mounts whose source no longer has the pinned content. */
 export function changedMounts(run: Run): string[] {
@@ -72,10 +51,9 @@ export async function launch(ctx: Context, id: string): Promise<void> {
   ctx.active.set(id, ctl);
   let run = ctx.mustGet(id);
   const dirs = ctx.dirs(id);
-  const envFile = ctx.envFile(id);
-  if (run.spec.backend === "process") return ctx.launchProcess(run, dirs, ctl);
+  const secrets = envFile(ctx, id);
   try {
-    const image = await ctx.ensureImage(run, dirs);
+    const image = await ensureImage(ctx, run, dirs);
     const imageId = await docker.imageId(image);
     ctx.store.addEvent(id, "image_ready", "execution image prepared");
     run = ctx.mustGet(id);
@@ -85,7 +63,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     if (changed.length)
       throw new Error(`mounted content changed since submission: ${changed.join(", ")}`);
 
-    const spec = ctx.containerSpec(run, dirs, image);
+    const spec = containerSpec(ctx, run, dirs, image);
     if (run.spec.checkpoint) {
       const volumes = (await docker.imageVolumes(image)).filter(
         (p) => !spec.mounts.some((m) => m.target === p),
@@ -96,7 +74,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     if (keepsContainer(run.spec)) writePhaseScript(join(dirs.orbit, "phases"));
     if (usesRunNetworks(run.spec)) {
       // Before the run's container: a failure here is the environment's, not the method's.
-      await ctx.startServices(id, dirs, ctl);
+      await startServices(ctx, id, dirs, ctl);
       if (ctl.cancel)
         return void (await ctx.finalize(
           ctx.mustGet(id),
@@ -105,14 +83,13 @@ export async function launch(ctx: Context, id: string): Promise<void> {
           "cancelled before start",
         ));
       run = ctx.mustGet(id);
-      spec.networks = ctx
-        .networkNames(run)
+      spec.networks = networkNames(ctx, run)
         .filter((n) => run.spec.runNetworks.includes(n.short))
         .map((n) => ({ name: n.name, aliases: ["main"] }));
     }
-    const secretEnv = ctx.passEnv(run);
+    const secretEnv = passEnv(ctx, run);
     if (run.spec.auth) {
-      const h = await ctx.prepareAuth(run, dirs);
+      const h = await ctx.prepareAgent(run, dirs);
       const imagePath = run.spec.env.PATH ?? (await docker.imagePath(image));
       if (h.cli) h.env.PATH = containerPath(h.cli.pathDirs, imagePath);
       if (h.setup) {
@@ -131,13 +108,13 @@ export async function launch(ctx: Context, id: string): Promise<void> {
       Object.assign(secretEnv, h.secretEnv);
     }
     if (Object.keys(secretEnv).length > 0) {
-      writeFileSync(envFile, docker.envFileText(secretEnv), { mode: 0o600 });
-      spec.envFile = envFile;
+      writeFileSync(secrets, docker.envFileText(secretEnv), { mode: 0o600 });
+      spec.envFile = secrets;
     }
     ctx.store.addEvent(id, "container_start", "creating and starting the Docker container");
     const containerId = await docker
       .startContainer(spec)
-      .finally(() => rmSync(envFile, { force: true }));
+      .finally(() => rmSync(secrets, { force: true }));
     run = ctx.mustGet(id);
     run.image = image;
     run.imageId = imageId;
@@ -159,7 +136,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
       appendFileSync(dirs.log, `[orbit] ${ctl.fail}\n`);
       void docker.stopContainer(containerId);
     } else ctx.armTimeout(run);
-    await ctx.watch(id, containerId, false);
+    await watch(ctx, id, containerId, false);
   } catch (e) {
     if (e instanceof WatchStopped) return;
     const msg = (e as Error).message;
@@ -168,73 +145,6 @@ export async function launch(ctx: Context, id: string): Promise<void> {
   } finally {
     ctx.active.delete(id);
   }
-}
-
-export function envFile(ctx: Context, id: string): string {
-  return join(ctx.paths.tmp, `${id}.env`);
-}
-
-export function passEnv(ctx: Context, run: Run): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const k of run.spec.passEnv) {
-    const v = process.env[k];
-    if (v !== undefined) out[k] = v;
-    else ctx.store.addEvent(run.id, "env", `${k} is not set in the daemon environment`);
-  }
-  return out;
-}
-
-/** The Agent's install script, in the Agent home (mounted at /orbit/agent). */
-export const AGENT_SETUP_FILE = ".orbit-setup.sh";
-/** Written by the wrapper when the install script fails; the run is then an environment failure. */
-export const AGENT_SETUP_FAILED = ".orbit-setup.failed";
-export const AGENT_SETUP_DONE = ".orbit-setup.done";
-/** Daemon-only files under the run root, outside the container mounts. */
-export const AGENT_SETUP_BUDGET = "agent-setup-budget-sec";
-export const AGENT_SETUP_TIMEOUT = "agent-setup-timeout";
-/** Reason prefix of a run whose Agent could not be installed. */
-export const AGENT_INSTALL_FAILED = "Agent install failed";
-
-function agentSetupBudgetSec(): number {
-  const seconds = Number(process.env.ORBIT_AGENT_SETUP_TIMEOUT_SEC ?? 900);
-  return Number.isInteger(seconds) && seconds > 0 && seconds <= 2_147_483 ? seconds : 900;
-}
-
-/**
- * Run the Agent install script, then the command. npm and uv install into the Agent home and the
- * user's ~/.local, which are put first on PATH so the CLI is found without root.
- */
-export function withAgentSetup(command: string[]): string[] {
-  const script = [
-    "a=/orbit/agent",
-    `export PATH="\${NPM_CONFIG_PREFIX:+$NPM_CONFIG_PREFIX/bin:}\${HOME:-/tmp}/.local/bin:$PATH"`,
-    `sh "$a/${AGENT_SETUP_FILE}" > "$a/setup.log" 2>&1; c=$?`,
-    `if [ "$c" -ne 0 ]; then echo "$c" > "$a/${AGENT_SETUP_FAILED}"; echo "[orbit] ${AGENT_INSTALL_FAILED} (exit $c):" >&2; tail -n 40 "$a/setup.log" >&2; exit 125; fi`,
-    `: > "$a/${AGENT_SETUP_DONE}" || exit 125`,
-    'exec "$@"',
-  ].join("\n");
-  return ["/bin/sh", "-c", script, "sh", ...command];
-}
-
-export async function prepareAuth(ctx: Context, run: Run, dirs: RunDirs): Promise<Prepared> {
-  const name = run.spec.auth as string;
-  const entry = ctx.deps.auth?.get(name);
-  if (!entry) throw new Error(`auth profile not found: ${name}`);
-  const agents = ctx.deps.agents;
-  if (!agents) throw new Error("no Agent registry; restart the daemon");
-  const def = agents.get(entry.profile.harness);
-  if (!def) throw new Error(`unknown Agent: ${entry.profile.harness}`);
-  const h = await prepareAgent(def, entry, dirs.agent, { hostCli: (d) => agents.host(d) });
-  if (run.spec.agentBundle) {
-    installBundle(run.spec.agentBundle, dirs.agent, def, run.spec.agentBundleDigest);
-    ctx.store.addEvent(run.id, "bundle", `method bundle ${run.spec.agentBundle}`);
-  }
-  ctx.store.addEvent(
-    run.id,
-    "harness",
-    `${h.cli?.version ?? def.name} · auth ${name} (${entry.profile.kind})${run.spec.hostNetwork ? " · host network" : ""}`,
-  );
-  return h;
 }
 
 export async function ensureImage(ctx: Context, run: Run, dirs: RunDirs): Promise<string> {
@@ -251,7 +161,7 @@ export async function ensureImage(ctx: Context, run: Run, dirs: RunDirs): Promis
     if (code !== 0) throw new Error(`docker pull ${image} failed with exit code ${code}`);
     return image;
   }
-  const df = ctx.buildFile(run, dirs);
+  const df = buildFile(ctx, run, dirs);
   if (df !== run.spec.dockerfile)
     ctx.store.addEvent(
       run.id,
@@ -264,7 +174,7 @@ export async function ensureImage(ctx: Context, run: Run, dirs: RunDirs): Promis
     : GENERIC_DIRS.has(dir)
       ? `${basename(dirname(dirname(df)))}-${dir}`
       : dir;
-  const tag = ctx.bundleTag(df, name) ?? docker.dockerfileTag(df, dirname(df), name);
+  const tag = bundleTag(ctx, df, name) ?? docker.dockerfileTag(df, dirname(df), name);
   if (await docker.imageExists(tag)) {
     ctx.store.addEvent(run.id, "image", `reusing ${tag}`);
     return tag;
@@ -327,7 +237,7 @@ export function containerSpec(
     workdir = "/workspace";
   }
   for (const m of s.mounts) {
-    const source = m.source ?? ctx.deps.datasets?.path(m.dataset as string);
+    const source = m.source ?? ctx.datasetPath(m.dataset as string);
     if (!source) throw new Error(`dataset ${m.dataset} is not registered on ${ctx.node}`);
     mounts.push({ source, target: m.target, mode: m.mode });
   }
@@ -375,32 +285,6 @@ export function containerSpec(
   };
 }
 
-/**
- * Copy a method bundle into the Agent home. AGENTS.md and CLAUDE.md stand in for each other, so one
- * bundle serves every Agent; each home gets both names.
- */
-export function installBundle(
-  bundle: string,
-  agentDir: string,
-  def: AgentDefinition,
-  expectedDigest?: string,
-) {
-  const home = agentHomeDir(def, agentDir);
-  mkdirSync(agentDir, { recursive: true });
-  realDirs(agentDir, home);
-  if (expectedDigest) copyInspectedBundle(bundle, home, expectedDigest);
-  else copyTreeInto(realpathSync(bundle), home);
-  installAgentTools(def, home);
-  const names = ["AGENTS.md", "CLAUDE.md"];
-  for (const [from, to] of [
-    ["AGENTS.md", "CLAUDE.md"],
-    ["CLAUDE.md", "AGENTS.md"],
-  ] as const)
-    if (!lstatSync(join(home, to), { throwIfNoEntry: false }) && readRegular(join(home, from)))
-      copyFileSync(join(home, from), join(home, to));
-  void names;
-}
-
 export const realOr = (p: string) => {
   try {
     return realpathSync(p);
@@ -408,13 +292,3 @@ export const realOr = (p: string) => {
     return p;
   }
 };
-
-/**
- * GPUs of the run's own container: its `main` role on leases written by role, else the whole lease
- * (a single-container run, or a lease from before roles existed).
- */
-export function mainGpus(run: Run): string[] {
-  const roles = run.lease?.roles ?? [];
-  const main = roles.find((x) => x.role === "main");
-  return main ? main.gpuIds : (run.lease?.gpuIds ?? []);
-}

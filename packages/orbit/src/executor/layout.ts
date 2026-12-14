@@ -1,4 +1,11 @@
-// Container paths of the Agent CLI. Kept dependency-free for the per-run docker shim.
+// Orbit's conventions inside and around the containers it runs (design §4.1): the labels that
+// mark its resources and where the Agent lives. Kept dependency-free: the per-run docker shim
+// loads it on every docker call of a process run.
+export const LABEL_RUN = "orbit.run";
+export const LABEL_HOME = "orbit.home";
+/** Containers started by a process run (through the docker shim). */
+export const LABEL_PARENT = "orbit.parent";
+
 /** Where the Agent home lives inside the container (under the `/orbit` mount). */
 export const AGENT_HOME = "/orbit/agent";
 

@@ -1,4 +1,8 @@
+// Helpers shared by the execution backends: names, stop intents, how a run ended, the run's
+// secrets on the host and the GPUs of its own container.
+import { join } from "node:path";
 import type { Run, RunSpec, RunState } from "../contracts/index.ts";
+import type { ExecutionHost } from "./host.ts";
 
 export const containerName = (runId: string) => `orbit-${runId}`;
 
@@ -49,3 +53,31 @@ export const GENERIC_DIRS = new Set([
   "verifier",
   "solution",
 ]);
+
+/** Private env file of a run's secrets, removed once its container or process started. */
+export function envFile(ctx: Pick<ExecutionHost, "paths" | "store">, id: string): string {
+  return join(ctx.paths.tmp, `${id}.env`);
+}
+
+export function passEnv(
+  ctx: Pick<ExecutionHost, "paths" | "store">,
+  run: Run,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of run.spec.passEnv) {
+    const v = process.env[k];
+    if (v !== undefined) out[k] = v;
+    else ctx.store.addEvent(run.id, "env", `${k} is not set in the daemon environment`);
+  }
+  return out;
+}
+
+/**
+ * GPUs of the run's own container: its `main` role on leases written by role, else the whole lease
+ * (a single-container run, or a lease from before roles existed).
+ */
+export function mainGpus(run: Run): string[] {
+  const roles = run.lease?.roles ?? [];
+  const main = roles.find((x) => x.role === "main");
+  return main ? main.gpuIds : (run.lease?.gpuIds ?? []);
+}

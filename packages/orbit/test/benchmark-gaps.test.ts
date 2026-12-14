@@ -12,7 +12,7 @@ import {
   RunSpec,
   ScoreResult,
 } from "../src/contracts/index.ts";
-import { runCommand } from "../src/runs/phases.ts";
+import { runCommand } from "../src/executor/container/phases.ts";
 
 const root = mkdtempSync(join(tmpdir(), "orbit-gap-fixtures-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

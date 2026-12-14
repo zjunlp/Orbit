@@ -14,7 +14,6 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { ensureHome, orbitPaths, runDirs } from "../src/config/paths.ts";
 import { Run, RunPhase } from "../src/contracts/index.ts";
-import * as docker from "../src/executor/docker.ts";
 import {
   copyCollected,
   durableCommand,
@@ -22,7 +21,8 @@ import {
   phaseStateDir,
   runPhased,
   WatchStopped,
-} from "../src/runs/phases.ts";
+} from "../src/executor/container/phases.ts";
+import * as docker from "../src/executor/docker.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 

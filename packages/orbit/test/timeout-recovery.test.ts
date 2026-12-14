@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { Run } from "../src/contracts/index.ts";
+import { AGENT_SETUP_TIMEOUT } from "../src/executor/container/agent-setup.ts";
 import * as docker from "../src/executor/docker.ts";
-import { AGENT_SETUP_TIMEOUT } from "../src/runs/launch.ts";
+import { UsageSampler } from "../src/executor/usage.ts";
 import { RunService } from "../src/runs/service.ts";
-import { UsageSampler } from "../src/runs/usage.ts";
 import { Store } from "../src/store/index.ts";
 
 vi.mock("../src/executor/docker.ts", async (original) => ({
@@ -23,8 +23,8 @@ vi.mock("../src/executor/docker.ts", async (original) => ({
   volumesWithLabel: vi.fn(async () => []),
   imagesWithLabel: vi.fn(async () => []),
 }));
-vi.mock("../src/runs/process.ts", async (original) => ({
-  ...(await original<typeof import("../src/runs/process.ts")>()),
+vi.mock("../src/executor/process/group.ts", async (original) => ({
+  ...(await original<typeof import("../src/executor/process/group.ts")>()),
   procAlive: () => false,
   groupAlive: () => false,
 }));

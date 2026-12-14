@@ -5,7 +5,8 @@ import { Readable } from "node:stream";
 import { afterAll, describe, expect, it } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
 import type { Run } from "../src/contracts/index.ts";
-import { codexConfig, containerPath, finishHarness, prepareAgent } from "../src/harness/index.ts";
+import { containerPath } from "../src/executor/layout.ts";
+import { codexConfig, finishHarness, prepareAgent } from "../src/harness/index.ts";
 import { maskSecret, REDACTED, Redactor } from "../src/lib/redact.ts";
 import {
   groupMessage,

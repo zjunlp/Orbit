@@ -5,8 +5,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LABEL_HOME, LABEL_PARENT } from "../executor/labels.ts";
-import { AGENT_HOME, containerPath } from "../harness/paths.ts";
+import { AGENT_HOME, containerPath, LABEL_HOME, LABEL_PARENT } from "../layout.ts";
 import {
   type ComposeCall,
   composeCall,
@@ -15,7 +14,7 @@ import {
   implicitFiles,
   type ServiceUse,
   withFiles,
-} from "./shim-compose.ts";
+} from "./compose.ts";
 
 export interface ShimConfig {
   realDocker: string;

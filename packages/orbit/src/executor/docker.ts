@@ -17,7 +17,7 @@ import type { DoctorCheck } from "../contracts/index.ts";
 import { exec } from "../lib/exec.ts";
 import type { Redactor } from "../lib/redact.ts";
 
-import { LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "./labels.ts";
+import { LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "./layout.ts";
 
 export { LABEL_HOME, LABEL_PARENT, LABEL_RUN };
 

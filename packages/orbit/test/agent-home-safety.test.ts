@@ -12,10 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { AuthProfile } from "../src/contracts/index.ts";
-import { prepareAgent } from "../src/harness/index.ts";
+import { installBundle, prepareAgent } from "../src/harness/index.ts";
 import { AgentRegistry } from "../src/harness/registry.ts";
 import { inspectBundle } from "../src/lib/bundle.ts";
-import { installBundle } from "../src/runs/launch.ts";
 import { parseClaude } from "../src/sessions/index.ts";
 import { requireAgent } from "../test-support/agents.ts";
 

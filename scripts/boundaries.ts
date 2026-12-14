@@ -1,12 +1,20 @@
-// Enforces the module dependency table in docs/design.md §3.
+// Enforces the module dependency table in docs/design.md §3: Orbit's four layers (L1 API, L2 BENCH,
+// L3 RUNS, L4 EXEC) and the evidence column. A module never imports a higher layer.
 // Usage: node scripts/boundaries.ts [srcDir [webSrcDir]]
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
+/** Shared data shapes and generic helpers. */
 const BASE = ["contracts", "lib"];
+/** Configuration and the single local store. */
 const CORE = [...BASE, "config", "store"];
-const DOMAIN = ["resources", "auth", "images", "workspace", "executor", "records", "notify"];
-const DOMAIN_ALL = [...DOMAIN, "harness", "sessions"];
+/**
+ * Below the Run service: raw evidence (records), L4 infrastructure (executor, workspace), the
+ * ledger's algorithms (resources) and the credentials and Agent definitions that L3 prepares for a
+ * Run and L2 evaluates (auth, harness, sessions).
+ */
+const FOUNDATION = ["records", "workspace", "executor", "resources", "auth", "notify"];
+const AGENTS = ["harness", "sessions"];
 
 /** module -> modules it may import (itself is always allowed). */
 export const RULES: Record<string, string[]> = {
@@ -14,14 +22,23 @@ export const RULES: Record<string, string[]> = {
   lib: [],
   config: BASE,
   store: BASE,
-  ...Object.fromEntries(DOMAIN.map((m) => [m, CORE])),
-  harness: [...CORE, "auth"],
+  records: CORE,
+  workspace: CORE,
+  resources: CORE,
+  auth: CORE,
+  notify: CORE,
+  // L4: execution backends write raw evidence into the Run's records.
+  executor: [...CORE, "records"],
+  harness: [...CORE, "auth", "executor"],
   sessions: [...CORE, "records", "harness"],
-  runs: [...CORE, ...DOMAIN_ALL],
-  bench: [...CORE, ...DOMAIN_ALL, "runs"],
+  // L3: Run lifecycle, admission, leases, placement.
+  runs: [...CORE, ...FOUNDATION, ...AGENTS],
   cluster: [...CORE, "resources", "workspace", "records", "runs"],
+  // L2: evaluation; reaches execution only through runs.
+  bench: [...CORE, ...FOUNDATION, ...AGENTS, "runs"],
+  // L1: the daemon composes everything; clients talk HTTP only.
   feishu: [...CORE, "notify"],
-  daemon: [...CORE, ...DOMAIN_ALL, "runs", "bench", "cluster", "feishu"],
+  daemon: [...CORE, ...FOUNDATION, ...AGENTS, "runs", "bench", "cluster", "feishu"],
   client: [...BASE, "config"],
   cli: [...BASE, "config", "client"],
   mcp: [...BASE, "config", "client"],

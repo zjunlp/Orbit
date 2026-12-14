@@ -4,9 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { Run } from "../src/contracts/index.ts";
+import * as services from "../src/executor/container/services.ts";
 import * as docker from "../src/executor/docker.ts";
-import { cleanupProcess } from "../src/runs/process-backend.ts";
+import { cleanupProcess } from "../src/executor/process/backend.ts";
 
+vi.mock("../src/executor/container/services.ts", async (original) => ({
+  ...(await original<typeof services>()),
+  cleanupServices: vi.fn(async () => true),
+}));
 vi.mock("../src/executor/docker.ts", async (original) => ({
   ...(await original<typeof docker>()),
   imagesWithLabel: vi.fn(),
@@ -39,11 +44,11 @@ function fixture() {
     startedAt: null,
     endedAt: null,
   });
-  const cleanupServices = vi.fn(async () => true);
+  const cleanupServices = vi.mocked(services.cleanupServices);
+  cleanupServices.mockResolvedValue(true);
   const addEvent = vi.fn();
   const ctx = {
-    envFile: () => join(home, "env"),
-    cleanupServices,
+    paths: { tmp: home },
     store: { addEvent },
   } as unknown as Parameters<typeof cleanupProcess>[0];
   return { run, ctx, cleanupServices, addEvent };

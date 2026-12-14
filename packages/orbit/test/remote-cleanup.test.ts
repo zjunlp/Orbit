@@ -1,4 +1,5 @@
 // Real RunService, cluster removal and SQLite; worker replies and dispatch are explicit doubles.
+
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,8 +9,9 @@ import { NodeRegistry } from "../src/cluster/registry.ts";
 import { ClusterService } from "../src/cluster/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { Lease, NodeResources, Run } from "../src/contracts/index.ts";
+import type { RunContext } from "../src/runs/context.ts";
 import { nodeLeases } from "../src/runs/placement.ts";
-import { mirrors } from "../src/runs/remote.ts";
+import { dispatchRemote, mirrors } from "../src/runs/remote.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 import { DatasetRegistry } from "../src/workspace/datasets.ts";
@@ -243,9 +245,7 @@ it("retains cleanup after a removed worker acknowledges an in-flight dispatch", 
     return { ok: true as const };
   });
   f.runs.setRemote({ nodes: () => [], dispatch, cancel: async () => {} });
-  const sending = (
-    f.runs as unknown as { dispatchRemote(id: string): Promise<void> }
-  ).dispatchRemote(f.run.id);
+  const sending = dispatchRemote((f.runs as unknown as { context: RunContext }).context, f.run.id);
   f.store.putSync({ ...sync, confirmed: false, done: true });
   accepted();
   await sending;

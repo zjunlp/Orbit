@@ -5,13 +5,25 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { Lease, Run, RunUsage } from "../src/contracts/index.ts";
+import type * as services from "../src/executor/container/services.ts";
 import * as docker from "../src/executor/docker.ts";
+import * as processBackend from "../src/executor/process/backend.ts";
 import { cleanup, finalize } from "../src/runs/cleanup.ts";
 import { Store } from "../src/store/index.ts";
 
 vi.mock("../src/executor/docker.ts", async (original) => ({
   ...(await original<typeof docker>()),
   removeContainer: vi.fn(async () => true),
+}));
+// The backends' own cleanup is checked in their tests; here it only decides whether to release.
+vi.mock("../src/executor/process/backend.ts", async (original) => ({
+  ...(await original<typeof processBackend>()),
+  cleanupProcess: vi.fn(async () => true),
+  redactLog: vi.fn(async () => {}),
+}));
+vi.mock("../src/executor/container/services.ts", async (original) => ({
+  ...(await original<typeof services>()),
+  cleanupServices: vi.fn(async () => true),
 }));
 
 const homes: string[] = [];
@@ -71,9 +83,8 @@ function fixture(backend: "docker" | "process" = "docker") {
       store.putRun(r);
       if (text) events.push(text);
     },
-    cleanupProcess: vi.fn(async () => true),
-    cleanupServices: vi.fn(async () => true),
-    measure: vi.fn(async () => {}),
+    // A missing run directory: measuring finds nothing to record.
+    dirs: () => ({ root: join(home, "absent") }),
     trajectory: vi.fn(async () => null),
   } as unknown as Parameters<typeof cleanup>[0];
   return { store, run, ctx, events };
@@ -104,7 +115,7 @@ it("keeps the lease while container removal fails and releases it once removal s
 
 it("keeps a process run's lease until its process and child containers are gone", async () => {
   const f = fixture("process");
-  vi.mocked(f.ctx.cleanupProcess).mockResolvedValueOnce(false);
+  vi.mocked(processBackend.cleanupProcess).mockResolvedValueOnce(false);
   await cleanup(f.ctx, f.run);
   expect(docker.removeContainer).not.toHaveBeenCalled();
   expect(f.store.getRun("r")?.cleanup).toBe("failed");
@@ -192,16 +203,17 @@ it.each(["docker", "process"] as const)(
       disarmTimeout: vi.fn(),
       redactor: () => ({ apply: (text: string) => text }),
       finishAuth: vi.fn(),
-      redactLog: vi.fn(async () => {
+      tick: vi.fn(async () => {}),
+    } as unknown as Parameters<typeof finalize>[0];
+    // Only process runs redact their log file after the fact.
+    if (backend === "process")
+      vi.mocked(processBackend.redactLog).mockImplementationOnce(async () => {
         f.store.putRun({
           ...f.ctx.mustGet("r"),
           note: "Edited while logs were collected",
           folder: "second",
         });
-      }),
-      cleanup: (run: Run) => cleanup(f.ctx, run),
-      tick: vi.fn(async () => {}),
-    } as unknown as Parameters<typeof finalize>[0];
+      });
     running.usage = RunUsage.parse({
       samples: 2,
       peakMemGB: 0.4,

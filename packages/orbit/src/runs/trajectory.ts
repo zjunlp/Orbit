@@ -10,7 +10,7 @@ import {
 } from "../sessions/trajectory.ts";
 import type { RunContext } from "./context.ts";
 
-type Context = Pick<RunContext, "dirs" | "mustGet" | "redactor" | "store" | "save">;
+type Context = Pick<RunContext, "dirs" | "mustGet" | "redactor" | "save" | "store">;
 
 export async function runTrajectory(
   ctx: Context,

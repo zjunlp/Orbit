@@ -19,14 +19,14 @@ import {
   Run,
   RunSpec,
 } from "../src/contracts/index.ts";
-import { runArgs } from "../src/executor/docker.ts";
-import { AgentRegistry } from "../src/harness/registry.ts";
 import {
   AGENT_SETUP_DONE,
   AGENT_SETUP_FAILED,
   AGENT_SETUP_FILE,
   withAgentSetup,
-} from "../src/runs/launch.ts";
+} from "../src/executor/container/agent-setup.ts";
+import { runArgs } from "../src/executor/docker.ts";
+import { AgentRegistry } from "../src/harness/registry.ts";
 import { localBlocker } from "../src/runs/preflight.ts";
 import { requireAgent } from "../test-support/agents.ts";
 

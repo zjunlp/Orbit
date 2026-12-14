@@ -17,7 +17,7 @@ import { dirBytes } from "../records/index.ts";
 import { runAgentSession } from "../sessions/index.ts";
 import type { RunContext } from "./context.ts";
 
-type Context = Pick<RunContext, "dirs" | "homeLabel" | "mustGet" | "save" | "redactor">;
+type Context = Pick<RunContext, "dirs" | "homeLabel" | "mustGet" | "redactor" | "save">;
 
 export const checkpointTag = (id: string) => `orbit-checkpoint/${id}:saved`;
 export const checkpointDir = (ctx: Pick<Context, "dirs">, id: string) =>

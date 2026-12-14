@@ -1,10 +1,10 @@
 import { isTerminal, type Run } from "../contracts/index.ts";
 import { resourceReadings } from "../contracts/metrics.ts";
-import * as docker from "../executor/docker.ts";
-import type { RunContext } from "./context.ts";
+import * as docker from "./docker.ts";
+import type { ExecutionHost } from "./host.ts";
 import { cgroupOf, type Targets, UsageSampler } from "./usage.ts";
 
-type Context = Pick<RunContext, "cgroupDirs" | "deps" | "samplers" | "store">;
+type Context = ExecutionHost;
 
 export async function containerCgroups(ctx: Context, ids: string[]): Promise<string[]> {
   const out: string[] = [];
@@ -34,7 +34,7 @@ export function startUsage(ctx: Context, id: string, targets: () => Promise<Targ
       r.usage = { ...usage };
       ctx.store.putRun(r);
     },
-    ctx.deps.usageMs ?? 5000,
+    ctx.usageMs ?? 5000,
   );
   ctx.samplers.set(id, sampler);
 }

@@ -10,13 +10,23 @@ import {
 } from "node:fs";
 import { delimiter, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { RunDirs } from "../config/paths.ts";
-import type { Run } from "../contracts/index.ts";
-import * as docker from "../executor/docker.ts";
-import { AGENT_HOME } from "../harness/paths.ts";
-import { nowIso } from "../lib/ids.ts";
-import type { RunContext } from "./context.ts";
-import { type Control, outcome, PROC_POLL_MS, STOP_GRACE_MS, sleep } from "./execution.ts";
+import type { RunDirs } from "../../config/paths.ts";
+import type { Run } from "../../contracts/index.ts";
+import { nowIso } from "../../lib/ids.ts";
+import { cleanupServices } from "../container/services.ts";
+import {
+  type Control,
+  envFile,
+  outcome,
+  PROC_POLL_MS,
+  passEnv,
+  STOP_GRACE_MS,
+  sleep,
+} from "../control.ts";
+import * as docker from "../docker.ts";
+import type { ExecutionHost } from "../host.ts";
+import { AGENT_HOME } from "../layout.ts";
+import { containerCgroups, startUsage, stopUsage } from "../sampling.ts";
 import {
   dockerConfigDir,
   groupAlive,
@@ -27,34 +37,10 @@ import {
   readExitFile,
   spawnProcess,
   writeShim,
-} from "./process.ts";
+} from "./group.ts";
 import type { ShimConfig } from "./shim.ts";
 
-type Context = Pick<
-  RunContext,
-  | "active"
-  | "armTimeout"
-  | "containerCgroups"
-  | "cleanupServices"
-  | "control"
-  | "deps"
-  | "dirs"
-  | "disarmTimeout"
-  | "envFile"
-  | "finalize"
-  | "gpuMode"
-  | "homeLabel"
-  | "mustGet"
-  | "passEnv"
-  | "prepareAuth"
-  | "redactor"
-  | "save"
-  | "startUsage"
-  | "stopProcess"
-  | "stopUsage"
-  | "store"
-  | "watchProcess"
->;
+type Context = ExecutionHost;
 
 /** `$ORBIT_AGENT_HANDOFF` of a process run with an Agent (design §4.4). */
 export interface AgentHandoff {
@@ -79,7 +65,7 @@ export async function launchProcess(
   ctl: Control,
 ): Promise<void> {
   const id = run.id;
-  const envFile = ctx.envFile(id);
+  const secrets = envFile(ctx, id);
   try {
     const binDir = join(dirs.root, "bin");
     const home = join(dirs.root, "home");
@@ -103,18 +89,18 @@ export async function launchProcess(
       },
     };
     if (run.spec.auth) {
-      const h = await ctx.prepareAuth(run, dirs);
+      const h = await ctx.prepareAgent(run, dirs);
       if (h.setup)
         throw new Error(
           "this Agent installs inside a container; process runs need an Agent mounted from the host",
         );
       if (Object.keys(h.secretEnv).length > 0)
-        writeFileSync(envFile, docker.envFileText(h.secretEnv), { mode: 0o600 });
+        writeFileSync(secrets, docker.envFileText(h.secretEnv), { mode: 0o600 });
       cfg.auth = {
         mounts: h.mounts,
         agentDir: dirs.agent,
         env: h.env,
-        envFile: Object.keys(h.secretEnv).length > 0 ? envFile : null,
+        envFile: Object.keys(h.secretEnv).length > 0 ? secrets : null,
         pathDirs: h.cli?.pathDirs ?? [],
       };
       // A runner that starts the Agent itself (e.g. inside an upstream environment) reads what the
@@ -127,7 +113,7 @@ export async function launchProcess(
       };
       writeFileSync(handoffFile(dirs), `${JSON.stringify(handoff, null, 2)}\n`, { mode: 0o600 });
     }
-    writeShim(binDir, join(dirs.root, "shim.json"), ctx.deps.shim as string[], cfg);
+    writeShim(binDir, join(dirs.root, "shim.json"), ctx.shim as string[], cfg);
     const cwd =
       run.spec.cwd ??
       (run.code ? join(dirs.workspace, run.code.subdir) : (run.spec.project ?? dirs.root));
@@ -137,7 +123,7 @@ export async function launchProcess(
       exitFile: join(dirs.root, "exit-code"),
       extra: {
         ...run.spec.env,
-        ...ctx.passEnv(run),
+        ...passEnv(ctx, run),
         ORBIT_RUN_ID: id,
         ORBIT_OUTPUT: dirs.output,
         ORBIT_METRICS: dirs.metrics,
@@ -174,9 +160,9 @@ export async function launchProcess(
     fresh.state = "running";
     fresh.startedAt = nowIso();
     ctx.save(fresh, "started", pid ? `process ${pid}` : "process failed to start");
-    if (ctl.cancel) void ctx.stopProcess(fresh);
+    if (ctl.cancel) void stopProcess(ctx, fresh);
     ctx.armTimeout(fresh);
-    await ctx.watchProcess(id, exited);
+    await watchProcess(ctx, id, exited);
   } catch (e) {
     const msg = (e as Error).message;
     appendFileSync(dirs.log, `\n[orbit] ${ctx.redactor(run).apply(msg)}\n`);
@@ -192,11 +178,11 @@ export async function watchProcess(
   exited: Promise<number | null> | null,
 ): Promise<void> {
   const ctl = ctx.control(id);
-  ctx.startUsage(id, async () => {
+  startUsage(ctx, id, async () => {
     const r = ctx.mustGet(id);
     const children = (await docker.containersWithLabel(docker.LABEL_PARENT, id)) ?? [];
     return {
-      cgroups: await ctx.containerCgroups(children),
+      cgroups: await containerCgroups(ctx, children),
       group: r.proc ? { pgid: r.proc.pid, since: Number(r.proc.start) } : null,
       gpus: (r.lease?.gpuIds.length ?? 0) > 0,
     };
@@ -212,7 +198,7 @@ export async function watchProcess(
   }
   ctx.disarmTimeout(id);
   const run = ctx.mustGet(id);
-  await ctx.stopUsage(run, false);
+  await stopUsage(ctx, run, false);
   code = readExitFile(join(ctx.dirs(id).root, "exit-code")) ?? code;
   const reason = code === 0 ? null : code === null ? "exit status unknown" : `exit code ${code}`;
   await ctx.finalize(run, ...outcome(run, ctl, code, reason));
@@ -236,9 +222,9 @@ export async function cleanupProcess(ctx: Context, run: Run): Promise<boolean> {
     killGroup(proc.pid, "SIGKILL");
     for (let i = 0; i < 20 && groupAlive(proc); i++) await sleep(250);
   }
-  rmSync(ctx.envFile(run.id), { force: true });
+  rmSync(envFile(ctx, run.id), { force: true });
   if (proc && groupAlive(proc)) return false;
-  if (!(await ctx.cleanupServices(run))) return false;
+  if (!(await cleanupServices(ctx, run))) return false;
   const snapshots = await docker.imagesWithLabel(docker.LABEL_PARENT, run.id);
   if (snapshots === null) return false;
   const removed = await Promise.all(snapshots.map((id) => docker.removeImage(id)));
@@ -260,8 +246,7 @@ export async function recoverProcess(ctx: Context, run: Run): Promise<void> {
   );
   ctx.control(run.id);
   if (alive) ctx.armTimeout(run);
-  void ctx
-    .watchProcess(run.id, null)
+  void watchProcess(ctx, run.id, null)
     .catch((e) => console.error(`orbit: run ${run.id}:`, (e as Error).message))
     .finally(() => ctx.active.delete(run.id));
 }

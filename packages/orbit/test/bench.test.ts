@@ -44,8 +44,8 @@ import {
   type ServiceSpec,
   type Trial,
 } from "../src/contracts/index.ts";
+import { rewriteDockerArgs, type ShimConfig } from "../src/executor/process/shim.ts";
 import { agentCommand, agentErrorKind } from "../src/harness/index.ts";
-import { rewriteDockerArgs, type ShimConfig } from "../src/runs/shim.ts";
 import { requireAgent } from "../test-support/agents.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "orbit-bench-"));

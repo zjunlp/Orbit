@@ -1,29 +1,14 @@
 import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { RunDirs } from "../config/paths.ts";
-import { type Run, type ServiceSpec, serviceOrder } from "../contracts/index.ts";
-import * as docker from "../executor/docker.ts";
-import { safeJoin } from "../records/index.ts";
-import type { RunContext } from "./context.ts";
-import { type Control, containerName, LOG_DRAIN_TIMEOUT_MS, sleep } from "./execution.ts";
-import { mainGpus } from "./launch.ts";
+import type { RunDirs } from "../../config/paths.ts";
+import { type Run, type ServiceSpec, serviceOrder } from "../../contracts/index.ts";
+import { safeJoin } from "../../records/index.ts";
+import { type Control, containerName, LOG_DRAIN_TIMEOUT_MS, mainGpus, sleep } from "../control.ts";
+import * as docker from "../docker.ts";
+import type { ExecutionHost } from "../host.ts";
 import { checkWatching, copyCollected, realDirs } from "./phases.ts";
 
-type Context = Pick<
-  RunContext,
-  | "stopped"
-  | "dirs"
-  | "gpuMode"
-  | "homeLabel"
-  | "mustGet"
-  | "networkNames"
-  | "redactor"
-  | "save"
-  | "serviceContainer"
-  | "serviceImage"
-  | "store"
-  | "waitServices"
->;
+type Context = ExecutionHost;
 
 export function networkNames(
   _ctx: Context,
@@ -49,26 +34,26 @@ export async function startServices(
   const images = new Map<string, string>();
   for (const s of run.spec.services) {
     if (ctl.cancel) return;
-    images.set(s.name, await ctx.serviceImage(run, dirs, s));
+    images.set(s.name, await serviceImage(ctx, run, dirs, s));
   }
   const labels = { [docker.LABEL_PARENT]: id, [docker.LABEL_HOME]: ctx.homeLabel };
   for (const v of run.spec.volumes) {
     const err = await docker.createVolume(volumeName(id, v), labels);
     if (err) throw new Error(`volume ${v}: ${err}`);
   }
-  for (const n of ctx.networkNames(run)) {
+  for (const n of networkNames(ctx, run)) {
     const err = await docker.createNetwork(n.name, n.internal, labels);
     if (err) throw new Error(`network ${n.short}: ${err}`);
   }
   for (const s of serviceOrder(run.spec.services) ?? []) {
     if (ctl.cancel) return;
-    await ctx.waitServices(id, s.dependsOn, ctl);
+    await waitServices(ctx, id, s.dependsOn, ctl);
     if (run.spec.hooks.some((h) => h.service === s.name)) {
       const phaseDir = join(dirs.orbit, "phases", "services", s.name);
       mkdirSync(phaseDir, { recursive: true });
       chmodSync(phaseDir, 0o777);
     }
-    const spec = ctx.serviceContainer(run, s, images.get(s.name) as string);
+    const spec = serviceContainer(ctx, run, s, images.get(s.name) as string);
     let containerId: string;
     try {
       containerId = await docker.startContainer(spec);
@@ -79,7 +64,7 @@ export async function startServices(
     run.services.push({ name: s.name, containerId, failure: null });
     ctx.save(run, "service", `${s.name} started (${containerId.slice(0, 12)})`);
   }
-  await ctx.waitServices(id, run.spec.dependsOn, ctl);
+  await waitServices(ctx, id, run.spec.dependsOn, ctl);
 }
 
 export async function waitServices(
@@ -152,7 +137,7 @@ export function serviceContainer(
   s: ServiceSpec,
   image: string,
 ): docker.ContainerSpec {
-  const nets = ctx.networkNames(run);
+  const nets = networkNames(ctx, run);
   return {
     name: `${containerName(run.id)}-${s.name}`,
     image,

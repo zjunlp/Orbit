@@ -8,7 +8,6 @@ import {
   roleRequests,
 } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
-
 import {
   allocateRoles,
   gpuCapabilityWarnings,
@@ -24,20 +23,9 @@ import {
   remoteBlocker,
   remoteStartBlocker,
 } from "./placement.ts";
+import { mirrors, remoteNodes } from "./remote.ts";
 
-type Context = Pick<
-  RunContext,
-  | "deps"
-  | "localBlocker"
-  | "mirrors"
-  | "node"
-  | "paths"
-  | "remoteNodes"
-  | "resources"
-  | "specError"
-  | "startCheck"
-  | "store"
->;
+type Context = RunContext;
 
 /** Why host networking cannot be enabled on `spec`, or null. */
 export function hostNetworkError(spec: Pick<RunSpec, "network" | "services">): string | null {
@@ -92,14 +80,14 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
   const checks: DoctorCheck[] = [];
   const add = (name: string, ok: boolean, detail: string, warn = false) =>
     checks.push({ name, ok, warn, detail });
-  const invalid = ctx.specError(spec);
+  const invalid = specError(ctx, spec);
   if (invalid) {
     add("spec", false, invalid);
     return checks;
   }
   for (const warning of gpuCapabilityWarnings(roleRequests(spec)))
     add("GPU capabilities", true, warning, true);
-  const nodes = ctx.remoteNodes();
+  const nodes = remoteNodes(ctx);
   if (full) {
     if (spec.project)
       add("project", true, `${spec.project} (${spec.snapshot ? "snapshot" : "read-only mount"})`);
@@ -151,7 +139,7 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
     return !why;
   });
   if (local && candidates.length === 0) add("placement", false, joinReasons(reasons));
-  else if (full) checks.push(await ctx.startCheck(spec, local === null, candidates));
+  else if (full) checks.push(await startCheck(ctx, spec, local === null, candidates));
   if (full && spec.backend === "docker" && local === null) {
     const { permissions } = await docker.dockerHostInfo();
     checks.push({ ...permissions, name: `docker permissions (${ctx.node})` });
@@ -183,15 +171,15 @@ export async function startCheck(
       };
     waits.push([ctx.node, a.reason]);
   }
-  const mirrors = candidates.length ? ctx.mirrors() : [];
+  const pending = candidates.length ? mirrors(ctx) : [];
   for (const n of candidates) {
-    const blocked = remoteStartBlocker(n, mirrors);
+    const blocked = remoteStartBlocker(n, pending);
     if (blocked) {
       waits.push([n.name, blocked]);
       continue;
     }
     const r = n.resources as NodeResources;
-    const a = allocateRoles(roleRequests(spec), r, nodeLeases(n, mirrors));
+    const a = allocateRoles(roleRequests(spec), r, nodeLeases(n, pending));
     if (!a.ok) {
       waits.push([n.name, a.reason]);
       continue;

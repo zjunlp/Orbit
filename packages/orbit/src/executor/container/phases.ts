@@ -9,21 +9,18 @@ import {
 } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import type { AfterPhase, AfterStatus, RunPhase, RunSpec } from "../contracts/index.ts";
-import * as docker from "../executor/docker.ts";
-import { nowIso } from "../lib/ids.ts";
-import { writePrivateJson } from "../lib/private-json.ts";
-import { realDirs } from "../lib/safe-fs.ts";
-import { safeJoin } from "../records/index.ts";
-import type { RunContext } from "./context.ts";
-import { type Control, sleep } from "./execution.ts";
+import type { AfterPhase, AfterStatus, RunPhase, RunSpec } from "../../contracts/index.ts";
+import { nowIso } from "../../lib/ids.ts";
+import { writePrivateJson } from "../../lib/private-json.ts";
+import { realDirs } from "../../lib/safe-fs.ts";
+import { safeJoin } from "../../records/index.ts";
+import { type Control, sleep } from "../control.ts";
+import * as docker from "../docker.ts";
+import type { ExecutionHost } from "../host.ts";
 
 export { realDirs };
 
-type Context = Pick<
-  RunContext,
-  "dirs" | "mustGet" | "paths" | "save" | "setAfter" | "skipAfter" | "store" | "stopped" | "control"
->;
+type Context = ExecutionHost;
 
 export class PhaseFailure extends Error {
   state: "failed" | "timeout" | "skipped";
@@ -40,7 +37,7 @@ export class PhaseFailure extends Error {
 }
 
 export class WatchStopped extends Error {}
-export function checkWatching(ctx: Pick<RunContext, "stopped">): void {
+export function checkWatching(ctx: Pick<ExecutionHost, "stopped">): void {
   if (ctx.stopped) throw new WatchStopped("daemon stopped; phase remains resumable");
 }
 
@@ -375,7 +372,8 @@ export function setAfter(ctx: Context, id: string, status: AfterStatus, message:
 }
 
 export function skipAfter(ctx: Context, id: string, why: string): void {
-  ctx.setAfter(
+  setAfter(
+    ctx,
     id,
     { state: "skipped", exitCode: null, reason: why, startedAt: null, endedAt: nowIso() },
     `after phase skipped: ${why}`,
@@ -418,7 +416,8 @@ export async function runAfter(
       }
       writeFileSync(durableMarker, "1");
       startedAt = nowIso();
-      ctx.setAfter(
+      setAfter(
+        ctx,
         id,
         { state: "running", exitCode: null, reason: null, startedAt, endedAt: null },
         "after phase started",
@@ -475,7 +474,8 @@ export async function runAfter(
     rmSync(envFile, { force: true });
   }
   checkWatching(ctx);
-  ctx.setAfter(
+  setAfter(
+    ctx,
     id,
     status,
     `after phase ${status.state}${status.reason ? `: ${status.reason}` : ""}`,

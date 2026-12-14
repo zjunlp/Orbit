@@ -15,8 +15,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
+import { AGENT_SETUP_DONE, AGENT_SETUP_FAILED } from "../src/executor/container/agent-setup.ts";
 import * as docker from "../src/executor/docker.ts";
-import { AGENT_SETUP_DONE, AGENT_SETUP_FAILED } from "../src/runs/launch.ts";
 
 const home = mkdtempSync(join(tmpdir(), "orbit-checkpoint-real-"));
 const paths = orbitPaths({ ORBIT_HOME: home });
