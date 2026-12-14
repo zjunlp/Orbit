@@ -203,6 +203,18 @@ export class BenchmarkLibrary {
 
   private async validate(value: unknown): Promise<Omit<BenchRegistrationCheck, "existing">> {
     const input = BenchmarkInput.parse(value);
+    if (input.adapter === "harbor" && input.config.runtime === undefined) {
+      const previous = this.registry.get(input.name);
+      if (input.config.harborPython) input.config.runtime = "official";
+      else if (
+        previous?.adapter !== "harbor" ||
+        previous.path !== input.path ||
+        previous.config.runtime !== undefined
+      )
+        throw new UserError(
+          "Supply -c harborPython=/absolute/path/to/python for an official Harbor Trial. Use -c runtime=orbit only for legacy comparisons.",
+        );
+    }
     if (!existsSync(input.path)) throw new UserError(`benchmark path not found: ${input.path}`);
     if (input.adapter.startsWith("/")) {
       try {

@@ -74,7 +74,7 @@ describe("preparation recipes and input boundaries", () => {
     }
   });
 
-  it("exposes official Trial preparation only for direct Harbor integrations", () => {
+  it("requires official Trial preparation for direct Harbor and bridge integrations", () => {
     const routes = supportedBenchmarks([]).flatMap((row) =>
       row.integrations.map((i) => ({ family: row.id, execution: i.execution })),
     );
@@ -99,9 +99,9 @@ describe("preparation recipes and input boundaries", () => {
       const direct = paths("harbor").includes(recipe.id);
       expect(preparationDefinition(recipe.id).adapter === "harbor", recipe.id).toBe(direct);
       expect(
-        recipe.fields.some((f) => f.id === "harborPython"),
+        recipe.fields.some((f) => f.id === "harborPython" && f.required),
         recipe.id,
-      ).toBe(direct);
+      ).toBe(direct || paths("harbor-bridge").includes(recipe.id));
     }
   });
 
@@ -131,7 +131,10 @@ echo 0.27.0
 `,
       { mode: 0o700 },
     );
-    expect((await prepare({})).definitions[0]?.config).toEqual({});
+    expect(await prepare({})).toMatchObject({
+      definitions: [],
+      pending: [expect.stringContaining("harborPython")],
+    });
     expect((await prepare({ harborPython: fake })).definitions[0]?.config).toEqual({
       runtime: "official",
       harborPython: fake,
@@ -140,6 +143,39 @@ echo 0.27.0
     await expect(prepare({ harborPython: "/bin/false" })).rejects.toThrow(/official Harbor Trial/);
     await expect(prepare({ harborPython: "" })).rejects.toThrow(/harborPython/);
     await expect(prepare({ harborPython: fake }, fake)).rejects.toThrow(/generated registration/);
+  });
+
+  it.each([
+    ["frontierswe-v2", { suite: "frontierswe" }],
+    ["wandr", { suite: "wandr" }],
+    ["rle-bench", {}],
+    ["embodied-first-exam", {}],
+  ] as const)("passes the pinned runtime through %s preparation", async (family, config) => {
+    const fake = join(root, "fixture-python");
+    writeFileSync(fake, "#!/bin/sh\necho 0.27.0\n", { mode: 0o700 });
+    const extra =
+      family === "wandr"
+        ? { image: `sha256:${"b".repeat(64)}` }
+        : family === "rle-bench"
+          ? { prepared: root, orbit: fake }
+          : family === "embodied-first-exam"
+            ? { hostNamespaces: "allow" }
+            : {};
+    const result = await prepareResources(
+      {
+        family,
+        directory: root,
+        input: PreparationInput.parse({ values: { harborPython: fake, ...extra } }),
+      },
+      { ...preparationDefinition(family), resources: [], path: "{directory}" },
+    );
+    expect(result.definitions[0]?.config).toEqual({
+      runtime: "official",
+      harborPython: fake,
+      harborVersion: "0.27.0",
+      ...config,
+      ...(family === "rle-bench" ? { orbit: fake } : extra),
+    });
   });
 
   it("does not accept relative paths or credentials embedded in proxy settings", () => {
@@ -226,6 +262,8 @@ echo 0.27.0
   });
 
   it("refuses altered existing source without changing it", async () => {
+    const fake = join(root, "git-source-python");
+    writeFileSync(fake, "#!/bin/sh\necho 0.27.0\n", { mode: 0o700 });
     const path = join(root, "source");
     mkdirSync(path);
     const git = (...args: string[]) =>
@@ -251,7 +289,10 @@ echo 0.27.0
         {
           family,
           directory: join(root, "pinned"),
-          input: PreparationInput.parse({ reuse: { source: path } }),
+          input: PreparationInput.parse({
+            reuse: { source: path },
+            values: { harborPython: fake },
+          }),
         },
         { ...preparationDefinition(family), resources: [resource] },
       );

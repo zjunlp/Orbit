@@ -250,6 +250,23 @@ export async function prepareResources(
   const importFile = input.registrationFile ?? input.values.registration;
   if (input.values.harborPython !== undefined && (importFile || !input.values.harborPython.trim()))
     throw new Error("Use harborPython with an absolute path and a generated registration only.");
+  const runtimeField = definition.fields?.find((f) => f.id === "harborPython");
+  if (!importFile && runtimeField && !input.values.harborPython) {
+    return PreparedResources.parse({
+      resources: {},
+      definitions: [],
+      datasets: [],
+      pending: [`harborPython: ${runtimeField.help}`],
+    });
+  }
+  const namespaces = input.values.hostNamespaces;
+  if (
+    namespaces !== undefined &&
+    (importFile || family !== "embodied-first-exam" || namespaces !== "allow")
+  )
+    throw new Error(
+      "hostNamespaces requires allow on a generated Embodied First Exam registration",
+    );
   const resources: Record<string, string> = {};
   const pending: string[] = [];
   const variables: Record<string, string> = {
@@ -275,7 +292,7 @@ export async function prepareResources(
       }
     }
   const harbor =
-    !importFile && definition.adapter === "harbor" && input.values.harborPython
+    !importFile && runtimeField && input.values.harborPython
       ? await officialHarbor(input.values.harborPython)
       : undefined;
   const token = input.tokenEnv ? process.env[input.tokenEnv] : undefined;
@@ -415,6 +432,9 @@ export async function prepareResources(
             ]),
           ),
           ...harbor,
+          ...(family === "wandr" && input.values.image ? { image: input.values.image } : {}),
+          ...(family === "rle-bench" && input.values.orbit ? { orbit: input.values.orbit } : {}),
+          ...(namespaces ? { hostNamespaces: namespaces } : {}),
         },
         passEnv: definition.passEnv ?? [],
         ...(path.includes("/") && existsSync(join(dirname(path), "resources.json"))

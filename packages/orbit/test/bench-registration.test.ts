@@ -30,9 +30,24 @@ function fixture(name: string) {
     ],
     metrics: [],
   });
-  const input = { name, adapter: "harbor", path: root };
+  const input = { name, adapter: "manifest", path: root };
   return { service, registry, listing, input, file };
 }
+it("requires a runtime for new Harbor registrations without reinterpreting saved ones", async () => {
+  const { service, registry, input } = fixture("runtime");
+  const setup = { ...input, adapter: "harbor" };
+  await expect(service.library.register(setup)).rejects.toThrow("harborPython");
+  registry.put(setup);
+  expect((await service.library.checkRegistration(setup)).definition.config).toEqual({});
+  const updated = await service.library.register({
+    ...setup,
+    config: { harborPython: "/fixture/python" },
+  });
+  expect(updated.config.runtime).toBe("official");
+  await expect(service.library.register(setup)).rejects.toThrow("harborPython");
+  expect(service.library.benchmark(setup.name).config.runtime).toBe("official");
+});
+
 it("checks once, returns normalized summary and leaves registration unchanged", async () => {
   const { service, registry, listing, input } = fixture("preview");
   const result = BenchRegistrationCheck.parse(await service.library.checkRegistration(input));

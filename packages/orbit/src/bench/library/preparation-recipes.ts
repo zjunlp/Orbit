@@ -76,13 +76,12 @@ const field = (
   required: true,
   ...(value ? { default: value } : {}),
 });
-const harborPython: PreparationField = {
-  id: "harborPython",
-  label: "Official Harbor Python (optional)",
-  kind: "path",
-  required: false,
-  help: "Use the official Trial by supplying the absolute path of a Python with Harbor installed. Orbit checks and pins its Harbor version. Leave blank for Orbit's TypeScript runtime. Use a new name to compare registrations.",
-};
+const harborPython = field(
+  "harborPython",
+  "Official Harbor Python",
+  "path",
+  "Absolute Python path on the daemon host. Orbit checks the official Trial and pins the Harbor version. Use a new registration name for a migration.",
+);
 const image = field(
   "image",
   "Prepared runtime image",
@@ -292,12 +291,21 @@ const definitions: Record<string, RecipeDefinition> = {
       gitResource("Proximal-Labs/frontier-swe-v2", "da83f84f8fbcec3cbf0f2b17c98ebc811355c2df"),
     ],
     adapter: "examples/bench-adapters/harbor-suites/adapter.ts",
+    fields: [harborPython],
     config: { suite: "frontierswe" },
     guide: "examples/bench-adapters/harbor-suites/README.md",
   },
   wandr: {
     resources: [gitResource("perplexityai/wandr", "9ea23c7f24d0aaabc2c87b26815a513001b2e7ce")],
     adapter: "examples/bench-adapters/harbor-suites/adapter.ts",
+    fields: [
+      harborPython,
+      {
+        ...image,
+        required: false,
+        help: "Optional local sha256 image ID built from the pinned WANDR environment. Otherwise Harbor builds the image.",
+      },
+    ],
     config: { suite: "wandr" },
     passEnv: ["OPENAI_API_KEY", "PERPLEXITY_API_KEY"],
     guide: "examples/bench-adapters/harbor-suites/README.md",
@@ -307,7 +315,16 @@ const definitions: Record<string, RecipeDefinition> = {
       gitResource("mll-lab-nu/embodied-first-exam", "9dfae8611326c4f159ebe2211cb9b71a92139406"),
     ],
     adapter: "harbor",
-    fields: [harborPython],
+    fields: [
+      harborPython,
+      {
+        id: "hostNamespaces",
+        label: "Host namespace access",
+        kind: "text",
+        required: false,
+        help: "Leave blank to exclude tasks sharing host PID or cgroup namespaces. Use allow only for a trusted resource monitor on a suitable host.",
+      },
+    ],
     path: "{source}/tasks",
     guide: "docs/guides/embodied-first-exam.md",
     instructions:
@@ -1016,6 +1033,14 @@ preparationDefinition("embodiedlab").config = {
   exposure: "T0",
 };
 preparationDefinition("rle-bench").fields = [
+  harborPython,
+  {
+    id: "orbit",
+    label: "Orbit CLI",
+    kind: "path",
+    required: false,
+    help: "Path to the matching Orbit CLI if it is not on the daemon's PATH.",
+  },
   field(
     "prepared",
     "Prepared RLE source directory",
