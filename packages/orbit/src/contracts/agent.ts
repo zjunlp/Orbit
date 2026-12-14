@@ -79,15 +79,6 @@ export const AgentAuth = z.object({
 });
 export type AgentAuth = z.infer<typeof AgentAuth>;
 
-/** Placeholders a template may use; unknown placeholders are a definition error. */
-export const TEMPLATE_PLACEHOLDERS = [
-  "{instruction}",
-  "{model}",
-  "{effort}",
-  "{session}",
-  "{home}",
-] as const;
-
 /**
  * argv for one instruction, and its continuation. Orbit starts the CLI directly (no shell), so the
  * template is a list, not a string.
@@ -162,12 +153,3 @@ export const AgentInfo = z.object({
 export type AgentInfo = z.infer<typeof AgentInfo>;
 export const AgentList = z.object({ agents: z.array(AgentInfo) });
 export type AgentList = z.infer<typeof AgentList>;
-
-/** Templates use only the known placeholders; this catches typos before a run starts. */
-export function templateError(template: string[]): string | null {
-  for (const part of template)
-    for (const m of part.matchAll(/\{[a-zA-Z]+\}/g))
-      if (!(TEMPLATE_PLACEHOLDERS as readonly string[]).includes(m[0]))
-        return `unknown placeholder ${m[0]}; use ${TEMPLATE_PLACEHOLDERS.join(" ")}`;
-  return null;
-}

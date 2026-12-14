@@ -11,12 +11,6 @@ import { ContentDigest, PolicyDefinition } from "./embodied.ts";
  */
 export const RESERVED_METHOD_AGENTS = ["external", "oracle", "empty", "policy"] as const;
 
-/** Runnable non-CLI method kinds. */
-export const SPECIAL_METHOD_AGENTS = ["external", "oracle", "empty", "policy"] as const;
-
-/** Kept for older imports: the method kinds Orbit shipped with before the Agent registry. */
-export const METHOD_AGENTS = ["codex", "claude-code", ...SPECIAL_METHOD_AGENTS] as const;
-
 /**
  * A method's `agent`: a special kind, or the name of a registered Agent (checked against the
  * registry when a job is submitted, not here).
