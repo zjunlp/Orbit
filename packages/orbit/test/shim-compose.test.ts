@@ -1,3 +1,8 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
@@ -167,4 +172,69 @@ describe("compose override", () => {
     ]);
     expect(o.services.find((x) => x.name === "main")?.gpuIds).toEqual(["GPU-b"]);
   });
+});
+
+describe("concurrent compose creations of one run", () => {
+  // An explicit docker CLI double: like compose, it shows no containers until `up` has finished
+  // creating them (here: three seconds), which is the window two creations used to share.
+  it("plan one at a time and never bind the same card twice", async () => {
+    const root = mkdtempSync(join(tmpdir(), "orbit-shim-concurrent-"));
+    try {
+      const docker = join(root, "docker");
+      const gpuModel = JSON.stringify({
+        services: {
+          main: {
+            image: "alpine",
+            deploy: {
+              resources: { reservations: { devices: [{ capabilities: ["gpu"], count: 1 }] } },
+            },
+          },
+        },
+      });
+      writeFileSync(
+        docker,
+        `#!/bin/sh\ncase "$*" in\n  *" config --format json"*) echo '${gpuModel}' ;;\n  ps*) ;;\n  *) sleep 3 ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      const compose = join(root, "compose");
+      const config = join(root, "shim.json");
+      writeFileSync(
+        config,
+        JSON.stringify({
+          realDocker: docker,
+          dockerConfig: root,
+          runId: "r1",
+          homeLabel: "h",
+          gpuIds: ["GPU-a", "GPU-b"],
+          gpuMode: "gpus",
+          hostNetwork: false,
+          auth: null,
+          compose: { dir: compose, cpus: 4, memGB: 4, sequential: false },
+        }),
+      );
+      const bin = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
+      const up = (project: string) =>
+        new Promise<number | null>((resolve) =>
+          spawn(
+            process.execPath,
+            [bin, "__docker-shim", config, "compose", "-f", "c.yaml", "-p", project, "up", "-d"],
+            { stdio: "ignore", cwd: root },
+          ).on("exit", resolve),
+        );
+      expect(await Promise.all([up("agent"), up("verifier")])).toEqual([0, 0]);
+      const cards = (project: string) =>
+        parsed(readFileSync(join(compose, `${project}.override.yaml`), "utf8")).services.main.deploy
+          .resources.reservations.devices[0].device_ids;
+      expect([...cards("agent"), ...cards("verifier")].sort()).toEqual(["GPU-a", "GPU-b"]);
+      // A third environment while both still exist has no free card.
+      writeFileSync(
+        docker,
+        `#!/bin/sh\ncase "$*" in\n  *" config --format json"*) echo '${gpuModel}' ;;\n  ps*) printf 'agent\\nverifier\\n' ;;\n  *) ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      expect(await up("third")).toBe(125);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

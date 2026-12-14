@@ -5,6 +5,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { currentProcess, isRunning, type ProcessRef, waitProcessLock } from "../../lib/lock.ts";
 import { AGENT_HOME, containerPath, LABEL_HOME, LABEL_PARENT } from "../layout.ts";
 import {
   type ComposeCall,
@@ -254,34 +255,61 @@ function rewriteCompose(args: string[], call: ComposeCall, cfg: ShimConfig): str
     throw new ShimError(`orbit: docker compose config failed: ${config.stderr.trim().slice(-500)}`);
   const model = JSON.parse(config.stdout) as { name?: string };
   const project = c.project ?? model.name ?? "default";
-  const planFile = join(compose.dir, "projects.json");
-  const plans: Record<string, ServiceUse[]> = existsSync(planFile)
-    ? JSON.parse(readFileSync(planFile, "utf8"))
-    : {};
-  const live = liveProjects(cfg);
-  live.delete(project);
-  if (compose.sequential && live.size)
-    throw new ShimError(
-      `orbit: compose project ${project} cannot start before the run's earlier environment (${[...live].join(", ")}) is removed`,
-    );
-  const held = [...live].flatMap((p) => plans[p] ?? []);
-  const sum = (k: "cpus" | "memGB") => held.reduce((n, s) => n + (s[k] ?? 1), 0);
-  // Environments of one run that exist at once get different cards (the lease sums them).
-  const heldGpus = new Set(held.flatMap((s) => s.gpuIds ?? []));
-  const override = composeOverride(model, {
-    runId: cfg.runId,
-    homeLabel: cfg.homeLabel,
-    gpuIds: cfg.gpuIds.filter((id) => !heldGpus.has(id)),
-    gpuMode: cfg.gpuMode,
-    cpus: compose.cpus - sum("cpus"),
-    memGB: compose.memGB - sum("memGB"),
-  });
   mkdirSync(compose.dir, { recursive: true, mode: 0o700 });
-  plans[project] = override.services;
-  writeFileSync(planFile, `${JSON.stringify(plans, null, 2)}\n`);
-  const file = join(compose.dir, `${project.replace(/[^A-Za-z0-9_.-]/g, "_")}.override.yaml`);
-  writeFileSync(file, override.text);
-  return withFiles(argv, c, [file]);
+  // One creation of the run plans at a time. A project holds its share while its containers exist or
+  // while the shim that creates it still runs (before compose shows its containers, and for the
+  // whole of a foreground `compose run`).
+  const release = waitProcessLock(join(compose.dir, "projects.lock"), PLAN_LOCK_MS);
+  try {
+    const planFile = join(compose.dir, "projects.json");
+    const plans = readPlans(planFile);
+    const live = liveProjects(cfg);
+    for (const [name, plan] of Object.entries(plans))
+      if (plan.creator && isRunning(plan.creator)) live.add(name);
+    live.delete(project);
+    if (compose.sequential && live.size)
+      throw new ShimError(
+        `orbit: compose project ${project} cannot start before the run's earlier environment (${[...live].join(", ")}) is removed`,
+      );
+    const held = [...live].flatMap((p) => plans[p]?.services ?? []);
+    const sum = (k: "cpus" | "memGB") => held.reduce((n, s) => n + (s[k] ?? 1), 0);
+    // Environments of one run that exist at once get different cards (the lease sums them).
+    const heldGpus = new Set(held.flatMap((s) => s.gpuIds ?? []));
+    const override = composeOverride(model, {
+      runId: cfg.runId,
+      homeLabel: cfg.homeLabel,
+      gpuIds: cfg.gpuIds.filter((id) => !heldGpus.has(id)),
+      gpuMode: cfg.gpuMode,
+      cpus: compose.cpus - sum("cpus"),
+      memGB: compose.memGB - sum("memGB"),
+    });
+    const creator = currentProcess();
+    plans[project] = { services: override.services, ...(creator ? { creator } : {}) };
+    writeFileSync(planFile, `${JSON.stringify(plans, null, 2)}\n`);
+    const file = join(compose.dir, `${project.replace(/[^A-Za-z0-9_.-]/g, "_")}.override.yaml`);
+    writeFileSync(file, override.text);
+    return withFiles(argv, c, [file]);
+  } finally {
+    release();
+  }
+}
+
+/** How long a creation waits for another creation of the same run to finish planning. */
+const PLAN_LOCK_MS = 60_000;
+
+interface ProjectPlan {
+  services: ServiceUse[];
+  /** The shim process creating the project. */
+  creator?: ProcessRef;
+}
+
+/** Plans of the run's projects; files written before `creator` existed hold bare service lists. */
+function readPlans(file: string): Record<string, ProjectPlan> {
+  if (!existsSync(file)) return {};
+  const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, ServiceUse[] | ProjectPlan>;
+  return Object.fromEntries(
+    Object.entries(raw).map(([k, v]) => [k, Array.isArray(v) ? { services: v } : v]),
+  );
 }
 
 /** Entry point: `orbit __docker-shim <config.json> <docker args...>`. */
