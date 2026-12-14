@@ -4,6 +4,7 @@ export * from "./atif.ts";
 export * from "./auth.ts";
 export * from "./bench.ts";
 export * from "./bench-init.ts";
+export * from "./benchmark.ts";
 export * from "./calibration.ts";
 export * from "./candidate.ts";
 export * from "./cluster.ts";
@@ -11,6 +12,7 @@ export { API_PREFIX, ApiError, Health, LoginCode, ProfileName } from "./common.t
 export * from "./embodied.ts";
 export * from "./folders.ts";
 export * from "./hub.ts";
+export * from "./method.ts";
 export {
   autoRunName,
   fitRunName,

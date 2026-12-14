@@ -2,18 +2,20 @@
 // what to expect of them, and the judgement of a finished calibration job. Pure functions shared
 // by the daemon (which runs calibration jobs) and the CLI.
 import {
-  type BenchCapabilities,
   type BenchJob,
-  type BenchTask,
-  CALIBRATION_DEFAULTS,
   type CalibrationCheck,
   type CalibrationReport,
-  capabilityAllows,
   type Scoring,
   type Trial,
-  taskSuite,
   trialRunIds,
 } from "./bench.ts";
+import {
+  type BenchCapabilities,
+  type BenchTask,
+  CALIBRATION_DEFAULTS,
+  taskSuite,
+} from "./benchmark.ts";
+import { capabilityAllows } from "./method.ts";
 import { sampleLabel } from "./naming.ts";
 import { isTerminal, type Run } from "./runs.ts";
 

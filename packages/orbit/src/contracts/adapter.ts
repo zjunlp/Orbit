@@ -1,16 +1,12 @@
 import { z } from "zod";
+import { Episode, FailureKind, Review, TrialVerification } from "./bench.ts";
 import {
   BenchCapabilities,
   BenchTask,
-  Episode,
-  FailureKind,
-  Method,
   MetricSpec,
   OfficialRule,
   ResourceOverride,
-  Review,
-  TrialVerification,
-} from "./bench.ts";
+} from "./benchmark.ts";
 import { CandidateInput } from "./candidate.ts";
 import { EnvName } from "./common.ts";
 import {
@@ -21,6 +17,7 @@ import {
   SamplePlan,
   SolveBatch,
 } from "./embodied.ts";
+import { Method } from "./method.ts";
 import { Run } from "./runs.ts";
 
 const MetricSpecs = z

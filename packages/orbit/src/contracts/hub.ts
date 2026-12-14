@@ -2,7 +2,9 @@
 // the evidence for it, which Agent can take which benchmark, and method revisions with their results.
 import { z } from "zod";
 import { AgentDefinition } from "./agent.ts";
-import { MethodBasis, MethodLineage, MethodSummary, MetricSpec, MetricStat } from "./bench.ts";
+import { MethodSummary, MetricStat } from "./bench.ts";
+import { MetricSpec } from "./benchmark.ts";
+import { MethodBasis, MethodLineage } from "./method.ts";
 
 /** A capability as declared, as wired into containers, and as shown by a real run. */
 export const CapabilityState = z.object({
