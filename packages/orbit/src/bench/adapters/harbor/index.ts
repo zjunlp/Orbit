@@ -7,7 +7,8 @@ import { type AdapterRequest, isCliMethod, type ScoreResult } from "../../../con
 import type { AdapterHandlers, ScoreReply } from "../handlers.ts";
 import { HARBOR_EXTENSIONS } from "./extensions.ts";
 import { officialScore, officialSolve } from "./official-runtime.ts";
-import { harborReview, harborReward, harborSolveSpec, harborVerifySpec } from "./orbit-runtime.ts";
+import { harborReview, harborSolveSpec, harborVerifySpec } from "./orbit-runtime.ts";
+import { harborReward } from "./reward.ts";
 import {
   findHarborTasks,
   type HarborTask,
@@ -16,12 +17,8 @@ import {
   toBenchTask,
 } from "./task.ts";
 
-export {
-  harborReview,
-  harborReward,
-  harborSolveSpec,
-  harborVerifySpec,
-} from "./orbit-runtime.ts";
+export { harborReview, harborSolveSpec, harborVerifySpec } from "./orbit-runtime.ts";
+export { harborReward } from "./reward.ts";
 export { findHarborTasks, parseArtifacts, parseHarborTask } from "./task.ts";
 
 /**

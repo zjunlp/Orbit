@@ -15,7 +15,8 @@ import {
 } from "../../../contracts/index.ts";
 import { agentResponded } from "../../../sessions/index.ts";
 import type { RunDescription, ScoreReply, TrialRequest } from "../handlers.ts";
-import { type HarborOptions, type HarborTask, rewardScaleIssue } from "./task.ts";
+import { harborReward, rewardScaleIssue } from "./reward.ts";
+import type { HarborOptions, HarborTask } from "./task.ts";
 
 const RUNNER = "orbit_harbor_trial.py";
 /** Harbor writes trials under `$ORBIT_OUTPUT/<TRIALS_DIR>/<trial name>`. */
@@ -256,6 +257,18 @@ export async function officialScore(
     );
   const scale = rewardScaleIssue(score);
   if (scale) return bad(scale, "scorer_error");
+  // The verifier's own report of a failed infrastructure or grader beside its reward (Embodied First
+  // Exam's `infra_error`, TextArena's unreachable game server) reads as in Orbit's runtime.
+  const verifier = join(dir, "verifier");
+  if (["reward.json", "reward.txt"].some((f) => existsSync(join(verifier, f)))) {
+    const own = harborReward(verifier);
+    if (own.invalid)
+      return bad(
+        own.issues?.[0] ?? "the verifier reported a failure",
+        own.failure ?? "scorer_error",
+      );
+    issues.push(...(own.issues ?? []));
+  }
   const r = review(solve.output, dir);
   r.details = {
     ...r.details,

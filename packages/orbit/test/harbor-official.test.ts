@@ -13,7 +13,7 @@ import {
   officialScore,
   trialResources,
 } from "../src/bench/adapters/harbor/official-runtime.ts";
-import { harborReward } from "../src/bench/adapters/harbor/orbit-runtime.ts";
+import { harborReward } from "../src/bench/adapters/harbor/reward.ts";
 import { parseHarborTask, toBenchTask } from "../src/bench/adapters/harbor/task.ts";
 import { agentBlocker } from "../src/bench/hub.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
@@ -247,6 +247,39 @@ it("refuses rewards outside [0, 1] in both Harbor runtimes", async () => {
   expect(harborReward(verifier)).toMatchObject({ invalid: true, score: null });
   write(join(verifier, "reward.json"), JSON.stringify({ reward: 1 }));
   expect(harborReward(verifier)).toMatchObject({ invalid: false, score: 1 });
+});
+
+it("reads the verifier's own failure reports as Orbit's runtime does", async () => {
+  const r = root();
+  const t = parseHarborTask(task(r, "sep", SEPARATE), "sep");
+  const solve = { run: {} as Run, output: join(r, "out") };
+  const verifier = join(solve.output, "harbor", "t1", "verifier");
+  summary(solve.output, {
+    state: "finished",
+    verifierMode: "separate",
+    rewards: { reward: 0 },
+    exceptions: [],
+  });
+  // Embodied First Exam reports its own infrastructure failure beside a reward of 0.
+  write(join(verifier, "reward.json"), JSON.stringify({ reward: 0, infra_error: 1 }));
+  expect(await officialScore(t, "t1", solve)).toMatchObject({
+    invalid: true,
+    score: null,
+    failure: "infra",
+  });
+  write(join(verifier, "reward.json"), JSON.stringify({ reward: 0, grader_error: 1 }));
+  expect(await officialScore(t, "t1", solve)).toMatchObject({
+    invalid: true,
+    failure: "scorer_error",
+  });
+  // TextArena's verifier writes 0 when the game server is unreachable.
+  rmSync(join(verifier, "reward.json"));
+  write(join(verifier, "reward.txt"), "0\n");
+  write(join(verifier, "test-stdout.txt"), "✗ Could not reach game server: timed out\n");
+  expect(await officialScore(t, "t1", solve)).toMatchObject({ invalid: true, failure: "infra" });
+  // A plain 0 stays a valid 0.
+  rmSync(join(verifier, "test-stdout.txt"));
+  expect(await officialScore(t, "t1", solve)).toMatchObject({ invalid: false, score: 0 });
 });
 
 it("does not score an official Harness that stopped before any model response", async () => {

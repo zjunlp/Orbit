@@ -152,16 +152,6 @@ export const num = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) ? v : null;
 export const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
-/**
- * Harbor rewards are fractions of the full reward. A reward outside [0, 1] has no scale Orbit can
- * report (5 would read as 500%), so it is not a score.
- */
-export function rewardScaleIssue(reward: number): string | null {
-  return reward < 0 || reward > 1
-    ? `the reward ${reward} is outside [0, 1]; the task declares no scale Orbit can report`
-    : null;
-}
-
 /** A whole-value `${VAR:-default}` / `${VAR-default}` template; Orbit uses the default. */
 const DEFAULTED = /^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^}]*)\}$/;
 

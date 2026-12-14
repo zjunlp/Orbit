@@ -487,7 +487,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   runner 报告 Harbor 记录的全部异常（trial 级与各步）及 `reward_valid`，任一异常未被 Harbor 错误策略收录或无有效奖励、或 Harbor 判奖励无效时记 invalid，验证模式须与任务一致。
   经 `orbit` 连接器运行的 Harness 在 Agent 阶段被停止（`AgentTimeoutError`、`NonZeroAgentExitCodeError`，Harbor 仍保留奖励）时，
   其会话须有模型应答，否则记 invalid（`model_unavailable`）；会话不可读时保留 Harbor 判定并注明。各步验证模式按 Harbor 解析（步内模式 >
-  步内环境 > 任务模式），各步模式不一致或步内自带验证环境（租约未覆盖）时不支持，否则 trial 记录各步共同的模式。两种运行时都拒绝 [0, 1] 以外的奖励。
+  步内环境 > 任务模式），各步模式不一致或步内自带验证环境（租约未覆盖）时不支持，否则 trial 记录各步共同的模式。两种运行时都拒绝 [0, 1] 以外的奖励，并用同一套校验器结果解读（`bench/adapters/harbor/reward.ts`：奖励旁报告的 `infra_error` / `grader_error`、校验器日志中的上游故障）。
   官方运行时下带 MCP server 或 skills 的任务只接受 oracle / empty（`methodLimit`，连接器尚未传递），solve 为 process（`solveBackend`），
   解题与验证环境声明不同 `gpu_types` 的任务不支持。委托给内置 Harbor 适配器的适配器须剥离其 `official`，自行声明口径。
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
