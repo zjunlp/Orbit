@@ -5,9 +5,10 @@ import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import {
-  type BenchJob,
   BenchJobFilter,
   BenchSubmissionRequestId,
+  CHECK_EXPECTED_IDENTITIES,
+  type Health,
   SamplePlan,
   trialRunIds,
 } from "../contracts/index.ts";
@@ -44,14 +45,12 @@ export function parseMethod(text: string): Record<string, string> {
   return m;
 }
 
-/** Methods whose job does not carry the exact identity the submission pinned (older daemons drop the pin). */
-export function unappliedIdentities(job: BenchJob, expected: Record<string, string>): string[] {
-  return Object.entries(expected)
-    .filter(([name, digest]) => {
-      const identity = job.revisions?.[name]?.identity;
-      return identity?.digest !== digest || !identity.exact;
-    })
-    .map(([name]) => name);
+/** Refuse a pinned submission to a daemon that would not check the pin (older daemons drop it). */
+export function requireIdentityChecks(health: Health): void {
+  if (!health.checks?.includes(CHECK_EXPECTED_IDENTITIES))
+    throw new Error(
+      `the daemon (orbit ${health.version}) does not check --expect-identity; upgrade it and retry. Nothing was submitted`,
+    );
 }
 
 export function registerBenchJobs(
@@ -206,6 +205,7 @@ export function registerBenchJobs(
             : undefined;
         const api = await client();
         const expectedIdentities = kv(o.expectIdentity, "--expect-identity");
+        if (o.expectIdentity.length) requireIdentityChecks(await api.health());
         const job = await api.benchSubmit(
           {
             ...(o.requestId === undefined
@@ -238,13 +238,6 @@ export function registerBenchJobs(
           },
           o.folder,
         );
-        const unapplied = unappliedIdentities(job, expectedIdentities);
-        if (unapplied.length) {
-          await api.benchCancel(job.id);
-          throw new Error(
-            `the daemon did not check --expect-identity for ${unapplied.join(", ")} (an older daemon?); cancelled job ${job.id}`,
-          );
-        }
         print(o.json, job, () =>
           [
             `${o.requestId === undefined ? `started ${job.id}` : `evaluation ${job.id} (${job.state})`}: ${job.spec.methods.length} methods × ${job.spec.samplePlan ? `${job.spec.samplePlan.items.length} planned samples` : `${job.spec.tasks.length} tasks × ${job.spec.seeds} seeds`}`,

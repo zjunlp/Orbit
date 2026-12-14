@@ -16,8 +16,8 @@ export interface IdentityInputs {
   bundleDigest: string | null;
   /** The model in effect (the method's, else its auth profile's). */
   model: string | null;
-  /** The auth profile's non-secret settings: where the Agent's model calls go. */
-  profile?: Pick<AuthProfile, "baseUrl" | "env" | "hostNetwork"> | null;
+  /** The auth profile's non-secret settings: where the Agent's model calls go, and with what. */
+  profile?: Pick<AuthProfile, "kind" | "baseUrl" | "model" | "env" | "hostNetwork"> | null;
 }
 
 /** Identity parts that a Run's start must reproduce (`RunSpec.agentPin`). */
@@ -62,9 +62,13 @@ export function agentParts(
         ? "the Agent installs itself inside the run"
         : "the Agent comes with the task image",
     );
+  // The profile's default model and credential kind are written into the Agent's configuration at
+  // start, so a profile changed after submission must not start under the submitted identity.
   if (profile)
     parts.endpoint = contentDigest({
+      kind: profile.kind,
       baseUrl: profile.baseUrl ?? null,
+      model: profile.model ?? null,
       env: profile.env,
       hostNetwork: profile.hostNetwork,
     });

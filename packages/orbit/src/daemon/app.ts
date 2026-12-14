@@ -8,7 +8,12 @@ import type { BenchmarkRegistry } from "../bench/library/registry.ts";
 import type { BenchService } from "../bench/service.ts";
 import type { ClusterService } from "../cluster/service.ts";
 import type { OrbitPaths } from "../config/paths.ts";
-import { API_PREFIX, type Health, type LoginCode } from "../contracts/index.ts";
+import {
+  API_PREFIX,
+  CHECK_EXPECTED_IDENTITIES,
+  type Health,
+  type LoginCode,
+} from "../contracts/index.ts";
 import type { FeishuBots } from "../feishu/index.ts";
 import type { AgentRegistry } from "../harness/registry.ts";
 import { sameSecret, tokenMatches } from "../lib/tokens.ts";
@@ -62,7 +67,13 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   api.get("/health", (c) =>
-    c.json<Health>({ ok: true, version: VERSION, pid: process.pid, startedAt: deps.startedAt }),
+    c.json<Health>({
+      ok: true,
+      version: VERSION,
+      pid: process.pid,
+      startedAt: deps.startedAt,
+      checks: [CHECK_EXPECTED_IDENTITIES],
+    }),
   );
   api.post("/login-code", (c) => {
     if (!tokenMatches(c.req.header("authorization"), deps.token))

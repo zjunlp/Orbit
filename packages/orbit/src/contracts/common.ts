@@ -7,7 +7,14 @@ export const Health = z.object({
   version: z.string(),
   pid: z.number().int(),
   startedAt: z.string(),
+  /**
+   * Request checks this daemon applies, so a client can refuse to send a strict request to a daemon
+   * that would ignore it. Absent in older daemons.
+   */
+  checks: z.array(z.string()).optional(),
 });
+/** `BenchJobSubmission.expectedIdentities` is checked (with Agent pins at Run start). */
+export const CHECK_EXPECTED_IDENTITIES = "bench.expectedIdentities";
 export type Health = z.infer<typeof Health>;
 
 export const LoginCode = z.object({

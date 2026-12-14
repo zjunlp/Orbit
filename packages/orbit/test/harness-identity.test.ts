@@ -1,10 +1,18 @@
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { unappliedIdentities } from "../src/cli/bench-jobs.ts";
+import { Command } from "commander";
+import { afterEach, expect, it, vi } from "vitest";
+import { registerBench } from "../src/cli/bench.ts";
+import { OrbitClient } from "../src/client/index.ts";
 import type { RunDirs } from "../src/config/paths.ts";
-import { AgentDefinition, type BenchJob, Method, Run } from "../src/contracts/index.ts";
+import {
+  AgentDefinition,
+  type AuthProfile,
+  CHECK_EXPECTED_IDENTITIES,
+  Method,
+  Run,
+} from "../src/contracts/index.ts";
 import { changedMounts } from "../src/executor/container/launch.ts";
 import { agentParts, methodIdentity } from "../src/harness/identity.ts";
 import { pathDigest } from "../src/lib/path-digest.ts";
@@ -136,7 +144,7 @@ it("includes where model calls go, without secrets", () => {
       authKind: "relay",
       bundleDigest: null,
       model: "m",
-      profile: { baseUrl, env, hostNetwork: false },
+      profile: { kind: "relay", baseUrl, env, hostNetwork: false },
     }).digest;
   expect(at("https://a.example/v1")).toBe(at("https://a.example/v1"));
   expect(at("https://b.example/v1")).not.toBe(at("https://a.example/v1"));
@@ -157,8 +165,8 @@ it("does not start an Agent whose pinned parts changed since submission", async 
   };
   const profile = {
     harness: "rule-agent",
-    kind: "api-key",
-    baseUrl: undefined,
+    kind: "api-key" as AuthProfile["kind"],
+    baseUrl: undefined as string | undefined,
     env: {},
     hostNetwork: false,
   };
@@ -178,13 +186,61 @@ it("does not start an Agent whose pinned parts changed since submission", async 
   await expect(prepareRunAgent(deps, run, dirs)).rejects.toThrow(/submission: cli, endpoint/);
 });
 
-it("refuses a job an older daemon created without the pinned identity", () => {
-  const identity = { digest: "sha256:a", exact: true, parts: {}, inexact: [] };
-  const job = (revisions: Record<string, unknown>) => ({ revisions }) as unknown as BenchJob;
-  expect(unappliedIdentities(job({ m: { identity } }), { m: "sha256:a" })).toEqual([]);
-  expect(unappliedIdentities(job({ m: { revision: "r" } }), { m: "sha256:a" })).toEqual(["m"]);
-  expect(
-    unappliedIdentities(job({ m: { identity: { ...identity, exact: false } } }), { m: "sha256:a" }),
-  ).toEqual(["m"]);
-  expect(unappliedIdentities(job({}), {})).toEqual([]);
+it("does not start when the profile's default model or credential kind changed after submission", async () => {
+  const profile = {
+    harness: "rule-agent",
+    kind: "api-key" as AuthProfile["kind"],
+    model: "model-a",
+    baseUrl: undefined as string | undefined,
+    env: {},
+    hostNetwork: false,
+  };
+  const pin = agentParts(def, null, profile);
+  const deps = {
+    auth: { get: () => ({ profile }) },
+    agents: { get: () => def, host: async () => null },
+    store: { addEvent: () => undefined },
+  } as unknown as Parameters<typeof prepareRunAgent>[0];
+  const run = { id: "r", spec: { auth: "p", agentPin: pin } } as unknown as Run;
+  const dirs = { agent: join(tree().root, "home") } as RunDirs;
+  // Queued with model A; the profile now says B: the Agent would run B under A's identity.
+  profile.model = "model-b";
+  await expect(prepareRunAgent(deps, run, dirs)).rejects.toThrow(
+    /changed since submission: endpoint/,
+  );
+  profile.model = "model-a";
+  profile.kind = "relay";
+  await expect(prepareRunAgent(deps, run, dirs)).rejects.toThrow(
+    /changed since submission: endpoint/,
+  );
+});
+
+it("refuses a pinned submission to a daemon that would not check it, before submitting", async () => {
+  const client = new OrbitClient({ url: "http://unused", token: "fixture", pid: 0 });
+  const health = { ok: true as const, version: "0.2.1", pid: 1, startedAt: "x" };
+  const submit = vi.spyOn(client, "benchSubmit").mockRejectedValue(new Error("submitted"));
+  const program = new Command();
+  registerBench(program, async () => client, vi.fn());
+  const run = () =>
+    program.parseAsync(
+      [
+        "bench",
+        "run",
+        "b",
+        "-m",
+        "r=rule-agent,auth=p",
+        "--expect-identity",
+        `r=sha256:${"a".repeat(64)}`,
+      ],
+      { from: "user" },
+    );
+  vi.spyOn(client, "health").mockResolvedValue(health);
+  await expect(run()).rejects.toThrow(/does not check --expect-identity.*Nothing was submitted/);
+  expect(submit).not.toHaveBeenCalled();
+  vi.spyOn(client, "health").mockResolvedValue({ ...health, checks: [CHECK_EXPECTED_IDENTITIES] });
+  await expect(run()).rejects.toThrow("submitted");
+  expect(submit).toHaveBeenCalledOnce();
+  expect(submit.mock.calls[0]?.[0]).toMatchObject({
+    expectedIdentities: { r: `sha256:${"a".repeat(64)}` },
+  });
 });
