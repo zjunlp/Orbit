@@ -1,3 +1,5 @@
+// Trajectory export packages: the selected Runs' ATIF trajectories, redacted and checked for secrets,
+// with a manifest, license notice and media, written atomically to the destination.
 import { createHash } from "node:crypto";
 import {
   lstat,
@@ -18,18 +20,18 @@ import {
   TrajectoryExportManifest,
   type TrajectoryExportRequest,
   type TrajectoryExportResult,
-} from "../contracts/index.ts";
-import { UserError } from "../lib/errors.ts";
-import type { Redactor } from "../lib/redact.ts";
-import { VERSION } from "../lib/version.ts";
+} from "../../contracts/index.ts";
+import { UserError } from "../../lib/errors.ts";
+import type { Redactor } from "../../lib/redact.ts";
+import { VERSION } from "../../lib/version.ts";
+import { trajectoryTokens } from "../tokens.ts";
 import {
   chatTrajectories,
   prepareTrajectory,
   trajectoryCounts,
   trajectoryMedia,
-} from "../sessions/export/convert.ts";
-import { assertNoSecrets, omitSensitiveText, redactExport } from "../sessions/export/security.ts";
-import { trajectoryTokens } from "../sessions/tokens.ts";
+} from "./convert.ts";
+import { assertNoSecrets, omitSensitiveText, redactExport } from "./security.ts";
 
 export const TRAJECTORY_LICENSE_NOTICE =
   "Trajectories may contain upstream benchmark content and model-generated content. Check applicable licenses before redistribution.";
