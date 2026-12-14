@@ -263,6 +263,44 @@ class RLEAdapterTests(unittest.TestCase):
             with patch.object(adapter, "delegate", return_value={"score": 0, "invalid": True}):
                 return adapter.score(req)
 
+    def test_official_task_pins_both_images_without_mutating_prepared_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / "tasks/task08"
+            src.mkdir(parents=True)
+            names = ["rlebench-task08-agent:dev", "rlebench-task08-verifier:dev"]
+            source = ('[environment]\ndocker_image = "' + names[0] + '"\n[verifier.environment]\n'
+                      'docker_image = "' + names[1] + '"\n')
+            (src / "task.toml").write_text(source)
+            pins = {name: "sha256:" + char * 64 for name, char in zip(names, "ab")}
+            lock = {"revision": adapter.REVISION, "images": pins, "inputs": dict.fromkeys(names, "same")}
+            (root / "orbit-images.json").write_text(json.dumps(lock))
+            req = {"benchmark": {"path": directory}, "trial": {"staging": str(root / "trial")}}
+            pinned = adapter.stage_pinned_task(req, src, {"task08": "same"})
+            for value in pins.values():
+                self.assertIn(value, (pinned / "task.toml").read_text())
+            self.assertEqual((src / "task.toml").read_text(), source)
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                adapter.pinned_config(req, src, {"task08": "altered"})
+
+    def test_official_score_requires_trusted_trial_and_uses_solve_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "harbor/t1/verifier"
+            (path / "media").mkdir(parents=True)
+            (path / "media/frame.png").write_bytes(b"fixture")
+            (path / "reward.json").write_text('{"reward": 0.5}')
+            req = {"benchmark": {"config": {"runtime": "official"}}, "trial": {"task": "task08", "id": "t1"},
+                   "solve": {"output": directory}}
+            rejected = {"invalid": True, "score": None, "failure": "infra"}
+            with patch.object(adapter, "delegate", return_value=rejected):
+                self.assertEqual(adapter.score(req), rejected)
+            with patch.object(adapter, "delegate", return_value={"score": 0.5, "invalid": False}):
+                reply = adapter.score(req)
+                self.assertEqual(reply["review"]["files"][0]["phase"], "solve")
+                self.assertEqual(reply["review"]["files"][0]["path"], "harbor/t1/verifier/media/frame.png")
+                (path / "reward.json").write_text('{"reward": 0.8}')
+                self.assertTrue(adapter.score(req)["invalid"])
+
     def test_unsafe_native_grader_is_rejected_at_all_execution_entries(self):
         req = {"trial": {"task": "task09"}}
         for operation in (adapter.solve, adapter.verify):

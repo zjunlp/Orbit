@@ -16,17 +16,12 @@ It creates no Agent loop, calls no model API, and never launches containers itse
 The pinned upstream contains 51 tasks in nine families. All remain visible after
 running the official generators; unsupported settings are reported on each task.
 
-| Native family | Tasks | Current Orbit route |
-| --- | ---: | --- |
-| task01: kitchen control | 15 | Unsupported: multi-step lifecycle, user/health checks, allowlist and compose bindings |
-| task02: reusable skills | 15 | Unsupported: same lifecycle and simulator requirements |
-| task03: embodied reasoning | 5 | Unsupported: user/health checks, allowlist and explicit GPU bindings |
-| task04: humanoid policy engineering | 5 | Unsupported: explicit GPU binding in compose |
-| task05: VLA training engineering | 4 | Unsupported: private dataset/encoder mounts and verifier compose |
-| task06: perception/estimation | 4 | Unsupported: separate Agent user and environment health checks |
-| task07: bin clearing | 1 | Native separate solve/verifier; requires prepared images |
-| task08: mobile-base design | 1 | Native separate solve/verifier; first CPU validation candidate |
-| task09: teleoperation co-design | 1 | Unsupported: submitted trim.py runs with verifier privileges and can alter trusted code/results |
+The official Trial bridge requires both main and independent verifier images in the
+preparation lock. It checks their recorded inputs during discovery and planning. A private
+copy of the selected task replaces only the two Docker image references. The upstream
+checkout stays unchanged. Tasks needing a different layout or extra services stay visible
+with a reason. The pinned preparation tool targets task07 and task08. Task09 remains
+excluded because its controller runs with verifier privileges.
 
 Unsupported conditions are not deleted or weakened to make tasks appear runnable.
 The complete catalog is required, preventing an unprepared checkout from silently
@@ -35,8 +30,8 @@ registering only the seven task directories committed by upstream.
 ## Prepare
 
 Keep the checkout, generated assets, image map and run outputs outside Orbit's source
-checkout. Python 3.11+ is needed for the native generators; the adapter itself only
-uses Python's standard library and the repository's adapter SDK.
+checkout. Python 3.11+ is needed for the native generators; the adapter needs the repository's
+adapter SDK and `tomllib` (install `tomli` on Python 3.10).
 
 ```bash
 git clone https://github.com/RLE-Bench/RLE-Bench.git /data/rle-bench
@@ -45,6 +40,7 @@ python3.12 /path/to/orbit/examples/bench-adapters/rle-bench/prepare.py \
   /data/rle-bench --catalog --task task08 --build
 orbit bench add rle-bench /data/rle-bench \
   --adapter /path/to/orbit/examples/bench-adapters/rle-bench/adapter.py \
+  -c runtime=official -c harborPython=/opt/harbor-venv/bin/python \
   --resources /path/to/orbit/examples/bench-adapters/rle-bench/resources.json
 orbit bench tasks rle-bench
 ```
@@ -64,7 +60,7 @@ Task09 is blocked even though its Harbor settings parse: its native controller s
 does not separate submission privileges from the trusted verifier. The adapter does not
 silently rewrite that grader or accept its potentially modified rewards.
 Optional registration keys are `orbit=/absolute/path/to/orbit` and
-`imageMap=/absolute/path/to/orbit-images.json`. No other adapter configuration is accepted. Docker build options such as a site proxy
+`imageMap=/absolute/path/to/orbit-images.json`. Pin the Harbor version with `-c harborVersion=0.27.0`. The built-in preparation recipe also accepts `--set prepared=/data/rle-bench` and an optional `--set orbit=/absolute/path/to/orbit`. Docker build options such as a site proxy
 or network mode can be supplied through `ORBIT_RLE_BUILD_ARGS` (shell-style argument
 splitting, never shell evaluation). They affect preparation only and are not injected
 into benchmark runs; keep private proxy settings outside source-controlled files.
@@ -100,6 +96,7 @@ CPU families use 4 CPUs; task07 requests 6 GiB and 240 minutes and task08 4 GiB 
 120 minutes. A timeout override is a changed experimental
 condition, not the official full-budget result.
 
+The official bridge preserves failed Trials and reads rewards and artifacts from the same Run. Official Trials do not support rescore.
 A genuine empty or incorrect submission has its native valid reward, normally zero.
 Missing/malformed rewards or native error markers are invalid, including error markers
 beside a nonzero reward. One narrow task08 exception preserves failure attribution:
@@ -112,7 +109,7 @@ without shelf control), not an arbitrary zero floor or a full-reward claim. Othe
 supported tasks carry `oracle=partial` and skip automatic oracle calibration; their reference
 solutions remain available through an explicit `-m oracle` run.
 
-**Known network difference:** Orbit enables public networking for CLI Agent model
+**Legacy TS network difference:** Orbit enables public networking for CLI Agent model
 authentication. RLE's native runner adds only provider/setup hosts to its allowlist.
 The wrapper records this difference on Agent trials; these runs do not establish
 closed-book network parity. The verifier still runs without network access. Full-suite
