@@ -10,7 +10,6 @@ import * as batches from "../src/bench/batches.ts";
 import { AdapterClient } from "../src/bench/library/adapter-client.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { checkPlanAgainstBenchmark } from "../src/bench/planning.ts";
-import { connectorIssues, PolicyRegistry } from "../src/bench/policies.ts";
 import { checkSamplePlan, resolveBinding } from "../src/bench/samples.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { buildReport, compareJobs, planDigest } from "../src/bench/summary.ts";
@@ -33,6 +32,7 @@ import {
   SemanticProfile,
   Trial,
 } from "../src/contracts/index.ts";
+import { connectorIssues, PolicyRegistry } from "../src/harness/policies.ts";
 import { contentDigest } from "../src/lib/content-digest.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";

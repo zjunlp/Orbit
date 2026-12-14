@@ -24,8 +24,9 @@ import {
   type Trial,
 } from "../contracts/index.ts";
 import { pairedDiff, primaryMetric, resolveMetrics, taskMeans } from "../contracts/metrics.ts";
+import { methodBasis, revisionOf } from "../harness/revision.ts";
+import { stableDigest } from "../lib/content-digest.ts";
 import { executionCapabilities, jobMatchesRegistration } from "./library/registry.ts";
-import { methodBasis, revisionOf, stableDigest } from "./revision.ts";
 import { planDigest } from "./summary.ts";
 
 export type JobWithSummary = BenchJob & { summary: MethodSummary[] };

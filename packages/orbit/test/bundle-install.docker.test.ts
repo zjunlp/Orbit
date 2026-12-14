@@ -11,12 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { bundleDigest } from "../src/bench/revision.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { isTerminal, type Run } from "../src/contracts/index.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
 import * as docker from "../src/executor/docker.ts";
+import { bundleDigest } from "../src/harness/revision.ts";
 
 const image = process.env.ORBIT_BUNDLE_IMAGE ?? "python:3.12-slim";
 const instructions = "Captured instructions for installation validation.\n";

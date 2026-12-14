@@ -75,13 +75,13 @@ import { jobTimeline } from "./timeline.ts";
 export { benchGroup } from "./consolidate.ts";
 export { compareJobs, summarize } from "./summary.ts";
 
+import { PolicyRegistry } from "../harness/policies.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import { assignSolveBatches } from "./batches.ts";
 import { CalibrationLifecycle } from "./calibration.ts";
 import type { BenchmarkRegistry } from "./library/registry.ts";
 import { loadResources, resolveResources } from "./library/resources.ts";
 import { trialSlots } from "./planning.ts";
-import { PolicyRegistry } from "./policies.ts";
 import { buildReport, sameReport, sameResults } from "./summary.ts";
 import {
   readJobTaskFile,

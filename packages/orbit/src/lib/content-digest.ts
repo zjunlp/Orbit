@@ -15,3 +15,20 @@ export function contentDigest(value: unknown): string {
     .update(JSON.stringify(ordered(value)))
     .digest("hex")}`;
 }
+
+/** Stable JSON: object keys sorted, so the same basis always hashes the same. */
+function canonical(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  const o = v as Record<string, unknown>;
+  return `{${Object.keys(o)
+    .sort()
+    .filter((k) => o[k] !== undefined)
+    .map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`)
+    .join(",")}}`;
+}
+
+/** Short (12 hex) digest of stable JSON; persisted in method revisions, so never change it. */
+export function stableDigest(value: unknown): string {
+  return createHash("sha256").update(canonical(value)).digest("hex").slice(0, 12);
+}

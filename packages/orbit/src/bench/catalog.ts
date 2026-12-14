@@ -21,10 +21,10 @@ import {
   TAXONOMY_VALUES,
   type TaxonomyField,
 } from "../contracts/index.ts";
-import { contentDigest } from "../lib/content-digest.ts";
+import { methodBasis, revisionOf } from "../harness/revision.ts";
+import { contentDigest, stableDigest } from "../lib/content-digest.ts";
 import type { Listing } from "./library/index.ts";
 import { jobMatchesRegistration, legacyTaxonomy } from "./library/registry.ts";
-import { methodBasis, revisionOf, stableDigest } from "./revision.ts";
 
 /** What makes two methods of different jobs the same method. */
 export function methodKey(m: Method): string {

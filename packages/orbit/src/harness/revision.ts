@@ -1,29 +1,13 @@
 // Method revisions (design §7.2): what a method is made of, hashed, so results of the same content
 // line up across jobs and a changed bundle, model or CLI is a new revision even under the same name.
-import { createHash } from "node:crypto";
+// The exact content identity of the same configuration is identity.ts.
 import type { Method, MethodBasis, MethodRevision } from "../contracts/index.ts";
 import { inspectBundle } from "../lib/bundle.ts";
-import { contentDigest } from "../lib/content-digest.ts";
+import { contentDigest, stableDigest } from "../lib/content-digest.ts";
 
 /** Digest the files installed into the Agent home, following bundle links like the installer. */
 export function bundleDigest(dir: string): string {
   return inspectBundle(dir).digest;
-}
-
-/** Stable JSON: object keys sorted, so the same basis always hashes the same. */
-function canonical(v: unknown): string {
-  if (v === null || typeof v !== "object") return JSON.stringify(v);
-  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  const o = v as Record<string, unknown>;
-  return `{${Object.keys(o)
-    .sort()
-    .filter((k) => o[k] !== undefined)
-    .map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`)
-    .join(",")}}`;
-}
-
-export function stableDigest(value: unknown): string {
-  return createHash("sha256").update(canonical(value)).digest("hex").slice(0, 12);
 }
 
 export function revisionOf(basis: MethodBasis, approximate = false): MethodRevision {

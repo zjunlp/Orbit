@@ -27,7 +27,13 @@ import {
 } from "../contracts/index.ts";
 import { resolveMetrics } from "../contracts/metrics.ts";
 import { methodIdentity } from "../harness/identity.ts";
+import {
+  connectorIssues,
+  executionPolicySnapshot,
+  type PolicyRegistry,
+} from "../harness/policies.ts";
 import type { AgentRegistry } from "../harness/registry.ts";
+import { bundleDigest, methodBasis, revisionOf } from "../harness/revision.ts";
 import { inspectCandidate } from "../lib/candidate.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import { UserError } from "../lib/errors.ts";
@@ -38,8 +44,6 @@ import { agentBlocker, jobRevision } from "./hub.ts";
 import type { BenchmarkLibrary } from "./library/index.ts";
 import { benchmarkReviewDigest } from "./library/registry.ts";
 import { loadResources, resolveResources } from "./library/resources.ts";
-import { connectorIssues, executionPolicySnapshot, type PolicyRegistry } from "./policies.ts";
-import { bundleDigest, methodBasis, revisionOf } from "./revision.ts";
 import { checkSamplePlan, resolveBinding } from "./samples.ts";
 import { resolveTaskFile, taskBenchmark, taskSetDigest } from "./task-sets.ts";
 

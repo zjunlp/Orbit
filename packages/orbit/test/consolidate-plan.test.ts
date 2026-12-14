@@ -1,7 +1,6 @@
 // Pure completed-record fixtures: no daemon, store, files or executor.
 import { describe, expect, it } from "vitest";
 import { planConsolidation, type Transport } from "../src/bench/consolidate.ts";
-import { methodBasis, revisionOf } from "../src/bench/revision.ts";
 import {
   AuthProfile,
   BenchJob,
@@ -11,6 +10,7 @@ import {
   Run,
   Trial,
 } from "../src/contracts/index.ts";
+import { methodBasis, revisionOf } from "../src/harness/revision.ts";
 import type { AgentFailure } from "../src/sessions/index.ts";
 
 const at = "2026-10-16T00:00:00.000Z";

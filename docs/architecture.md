@@ -197,7 +197,7 @@ CLI、Web、MCP、SDK 可按受众提供不同操作子集，语义由 daemon �
 | 评测条件 | 任务与数据版本、样本计划、运行时与协议、实际输入和工具绑定、隔离、预算、批次、评分器与聚合 | 更换验证方式、样本分组或授权的选择规则要留痕，重新判断可比性 |
 | 执行事实 | 实际节点、物理路径、分配、有效入口、运行时实测版本、阶段与时间 | 同一版本可以有多次执行。单纯排队顺序和等价放置不改变前两项，仍保留实际差异 |
 
-[当前配置摘要](../packages/orbit/src/bench/revision.ts)包含候选源码摘要、命令、环境与挂载声明。[挂载契约](../packages/orbit/src/contracts/candidate.ts)只记录路径与模式，宿主上的内容仍可变化。
+[当前配置摘要](../packages/orbit/src/harness/revision.ts)包含候选源码摘要、命令、环境与挂载声明。[挂载契约](../packages/orbit/src/contracts/candidate.ts)只记录路径与模式，宿主上的内容仍可变化。
 CLI 版本也不能证明[启动模板](../packages/orbit/src/harness/index.ts)未变。普通任务的 [planDigest](../packages/orbit/src/bench/summary.ts)只包含配置名与 Agent 名等计划信息，不能证明两次使用同一 H₀。
 
 目标是在提交时解析并固定有效配置，校验 `expectedRevisions`。依赖使用不可变快照或按内容寻址的只读版本，启动前复核实际绑定，防止排队期间发生替换。凭据只记录必要的非秘密引用。候选不能继承验证器凭据，独立验证器不接收候选源码和认证。
