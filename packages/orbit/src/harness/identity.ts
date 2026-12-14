@@ -1,7 +1,7 @@
 // Exact identity of an evaluated configuration (contracts.MethodIdentity): what decides behaviour,
 // by content. The same Harness gets the same identity from any entry (CLI, SDK) and on any path;
 // a changed command template, CLI binary, bundle or mounted dependency gets a new one.
-import type { AgentDefinition, Method, MethodIdentity } from "../contracts/index.ts";
+import type { AgentDefinition, AuthProfile, Method, MethodIdentity } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import { pathDigest } from "../lib/path-digest.ts";
 import type { HostCli } from "./registry.ts";
@@ -16,7 +16,12 @@ export interface IdentityInputs {
   bundleDigest: string | null;
   /** The model in effect (the method's, else its auth profile's). */
   model: string | null;
+  /** The auth profile's non-secret settings: where the Agent's model calls go. */
+  profile?: Pick<AuthProfile, "baseUrl" | "env" | "hostNetwork"> | null;
 }
+
+/** Identity parts that a Run's start must reproduce (`RunSpec.agentPin`). */
+export const LAUNCH_PARTS = ["definition", "cli", "node", "endpoint"] as const;
 
 /** A definition's behaviour, without display or local bookkeeping fields. */
 export function definitionDigest(def: AgentDefinition): string {
@@ -35,6 +40,37 @@ function described(path: string, inexact: string[], what: string): string | null
   }
 }
 
+/**
+ * The Agent's definition, host CLI (and its Node runtime) and profile endpoint, as identity parts.
+ * Submission and the Run's start compute them the same way.
+ */
+export function agentParts(
+  definition: AgentDefinition,
+  cli: HostCli | null,
+  profile: IdentityInputs["profile"],
+  inexact: string[] = [],
+): Record<string, string | null> {
+  const parts: Record<string, string | null> = { definition: definitionDigest(definition) };
+  const install = definition.install;
+  if (install.kind === "host") {
+    parts.cli = cli ? described(cli.source, inexact, "the host CLI") : null;
+    if (cli?.node) parts.node = described(cli.node, inexact, "the Node runtime of the CLI");
+    if (!cli) inexact.push("the host CLI was not found");
+  } else
+    inexact.push(
+      install.kind === "install"
+        ? "the Agent installs itself inside the run"
+        : "the Agent comes with the task image",
+    );
+  if (profile)
+    parts.endpoint = contentDigest({
+      baseUrl: profile.baseUrl ?? null,
+      env: profile.env,
+      hostNetwork: profile.hostNetwork,
+    });
+  return parts;
+}
+
 export function methodIdentity(i: IdentityInputs): MethodIdentity {
   const m = i.method;
   const inexact: string[] = [];
@@ -45,20 +81,8 @@ export function methodIdentity(i: IdentityInputs): MethodIdentity {
     authKind: i.authKind,
     bundle: i.bundleDigest,
   };
-  if (i.definition) {
-    parts.definition = definitionDigest(i.definition);
-    const install = i.definition.install;
-    if (install.kind === "host") {
-      parts.cli = i.cli ? described(i.cli.source, inexact, "the host CLI") : null;
-      if (i.cli?.node) parts.node = described(i.cli.node, inexact, "the Node runtime of the CLI");
-      if (!i.cli) inexact.push("the host CLI was not found");
-    } else
-      inexact.push(
-        install.kind === "install"
-          ? "the Agent installs itself inside the run"
-          : "the Agent comes with the task image",
-      );
-  }
+  if (i.definition)
+    Object.assign(parts, agentParts(i.definition, i.cli ?? null, i.profile ?? null, inexact));
   if (m.candidate) {
     const c = m.candidate;
     parts.candidate = contentDigest({

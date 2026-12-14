@@ -1,6 +1,7 @@
 // The trial state machine (design §7): each Trial goes pending → solving → verifying → done, driven
 // by changes of its Runs. Job-level operations (submit, cancel, rescore, consolidate) live in
 // BenchService and reach trials only through the public methods here.
+
 import { appendFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { AuthStore } from "../auth/index.ts";
@@ -27,6 +28,7 @@ import {
   trialRunIds,
 } from "../contracts/index.ts";
 import { metricValue, resolveMetrics } from "../contracts/metrics.ts";
+import { LAUNCH_PARTS } from "../harness/identity.ts";
 import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { readRegular } from "../lib/safe-fs.ts";
@@ -475,6 +477,12 @@ export class TrialMachine {
     for (const m of spec.mounts ?? []) {
       const digest = parts[`mount:${m.target}`];
       if (digest && m.source && m.mode === "ro") m.digest = digest;
+    }
+    if (spec.auth) {
+      const pin = Object.fromEntries(
+        LAUNCH_PARTS.flatMap((part) => (parts[part] ? [[part, parts[part] as string]] : [])),
+      );
+      if (Object.keys(pin).length) spec.agentPin = pin;
     }
     if (batch && (spec.after || reply.verification))
       throw new Error("shared solves require independent verification by Orbit");

@@ -373,6 +373,7 @@ async function methodRevisions(
         authKind,
         bundleDigest: digest,
         model: model ?? null,
+        profile,
       }),
     };
   }

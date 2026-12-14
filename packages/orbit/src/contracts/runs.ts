@@ -377,6 +377,13 @@ export const RunSpec = z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .optional(),
+    /**
+     * Identity parts of the Agent fixed at submission (harness/identity.ts LAUNCH_PARTS: definition,
+     * host CLI, Node runtime, profile endpoint); the Run does not start when they differ.
+     */
+    agentPin: z
+      .partialRecord(z.enum(["definition", "cli", "node", "endpoint"]), z.string())
+      .optional(),
     /** Service containers started (healthy) before the run's container and removed with it. */
     services: z.array(ServiceSpec).default([]),
     /**
@@ -469,6 +476,8 @@ export const RunSpec = z
           });
       }
     }
+    if (s.agentPin && !s.auth)
+      ctx.addIssue({ code: "custom", path: ["agentPin"], message: "agentPin requires auth" });
     if (s.agentBundleDigest && (!s.agentBundle || !s.auth))
       ctx.addIssue({
         code: "custom",

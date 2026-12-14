@@ -2,10 +2,13 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { AgentDefinition, Method, Run } from "../src/contracts/index.ts";
+import { unappliedIdentities } from "../src/cli/bench-jobs.ts";
+import type { RunDirs } from "../src/config/paths.ts";
+import { AgentDefinition, type BenchJob, Method, Run } from "../src/contracts/index.ts";
 import { changedMounts } from "../src/executor/container/launch.ts";
-import { methodIdentity } from "../src/harness/identity.ts";
+import { agentParts, methodIdentity } from "../src/harness/identity.ts";
 import { pathDigest } from "../src/lib/path-digest.ts";
+import { prepareRunAgent } from "../src/runs/agent.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -121,4 +124,67 @@ it("pins candidate mounts and refuses a run whose pinned source changed", () => 
   expect(changedMounts(run)).toEqual([]);
   writeFileSync(join(dep, "lib", "a.py"), "print('replaced in place')\n");
   expect(changedMounts(run)).toEqual(["/d"]);
+});
+
+it("includes where model calls go, without secrets", () => {
+  const method = Method.parse({ name: "rule", agent: "rule-agent", auth: "p" });
+  const at = (baseUrl: string, env: Record<string, string> = {}) =>
+    methodIdentity({
+      method,
+      definition: def,
+      cli: null,
+      authKind: "relay",
+      bundleDigest: null,
+      model: "m",
+      profile: { baseUrl, env, hostNetwork: false },
+    }).digest;
+  expect(at("https://a.example/v1")).toBe(at("https://a.example/v1"));
+  expect(at("https://b.example/v1")).not.toBe(at("https://a.example/v1"));
+  expect(at("https://a.example/v1", { HTTPS_PROXY: "http://p:1" })).not.toBe(
+    at("https://a.example/v1"),
+  );
+});
+
+it("does not start an Agent whose pinned parts changed since submission", async () => {
+  const { dep } = tree();
+  const cli = {
+    name: "rule-agent",
+    source: join(dep, "run"),
+    hostBin: join(dep, "run"),
+    target: "/opt/rule-agent/rule-agent",
+    pathDirs: ["/opt/rule-agent"],
+    version: "unknown",
+  };
+  const profile = {
+    harness: "rule-agent",
+    kind: "api-key",
+    baseUrl: undefined,
+    env: {},
+    hostNetwork: false,
+  };
+  const pin = agentParts(def, cli, profile);
+  const deps = {
+    auth: { get: () => ({ profile }) },
+    agents: { get: () => def, host: async () => cli },
+    store: { addEvent: () => undefined },
+  } as unknown as Parameters<typeof prepareRunAgent>[0];
+  const run = { id: "r", spec: { auth: "p", agentPin: pin } } as unknown as Run;
+  const dirs = { agent: join(dep, "home") } as RunDirs;
+  writeFileSync(join(dep, "run"), "#!/bin/sh\necho changed\n");
+  await expect(prepareRunAgent(deps, run, dirs)).rejects.toThrow(
+    "the Agent changed since submission: cli",
+  );
+  profile.baseUrl = "https://elsewhere.example/v1" as never;
+  await expect(prepareRunAgent(deps, run, dirs)).rejects.toThrow(/submission: cli, endpoint/);
+});
+
+it("refuses a job an older daemon created without the pinned identity", () => {
+  const identity = { digest: "sha256:a", exact: true, parts: {}, inexact: [] };
+  const job = (revisions: Record<string, unknown>) => ({ revisions }) as unknown as BenchJob;
+  expect(unappliedIdentities(job({ m: { identity } }), { m: "sha256:a" })).toEqual([]);
+  expect(unappliedIdentities(job({ m: { revision: "r" } }), { m: "sha256:a" })).toEqual(["m"]);
+  expect(
+    unappliedIdentities(job({ m: { identity: { ...identity, exact: false } } }), { m: "sha256:a" }),
+  ).toEqual(["m"]);
+  expect(unappliedIdentities(job({}), {})).toEqual([]);
 });
