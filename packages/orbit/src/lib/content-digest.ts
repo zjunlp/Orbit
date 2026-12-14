@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 
 export function contentDigest(value: unknown): string {
   function ordered(v: unknown): unknown {
@@ -31,4 +32,11 @@ function canonical(v: unknown): string {
 /** Short (12 hex) digest of stable JSON; persisted in method revisions, so never change it. */
 export function stableDigest(value: unknown): string {
   return createHash("sha256").update(canonical(value)).digest("hex").slice(0, 12);
+}
+
+/** Hex SHA-256 of a file's bytes, streamed. */
+export async function fileSha256(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
 }

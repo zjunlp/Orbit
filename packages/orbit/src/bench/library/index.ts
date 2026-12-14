@@ -113,8 +113,6 @@ export class BenchmarkLibrary {
   }
 
   adapter(b: Benchmark): AdapterClient {
-    if (b.adapter === "scenario")
-      throw new UserError("Scenario workflow has been retired; use an external benchmark adapter");
     return new AdapterClient(b, this.self);
   }
 

@@ -2,16 +2,16 @@ import {
   appendFileSync,
   createReadStream,
   createWriteStream,
-  existsSync,
   mkdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { RunDirs } from "../../config/paths.ts";
 import type { Run } from "../../contracts/index.ts";
+import { which } from "../../lib/exec.ts";
 import { nowIso } from "../../lib/ids.ts";
 import { cleanupServices } from "../container/services.ts";
 import {
@@ -262,13 +262,6 @@ export async function redactLog(ctx: Context, run: Run): Promise<void> {
   } catch {
     rmSync(tmp, { force: true });
   }
-}
-
-export function which(cmd: string): string | null {
-  for (const d of (process.env.PATH ?? "").split(delimiter)) {
-    if (d && existsSync(join(d, cmd))) return join(d, cmd);
-  }
-  return null;
 }
 
 export function signalNumber(signal: NodeJS.Signals): number {

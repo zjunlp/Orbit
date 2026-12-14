@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  createReadStream,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -21,6 +20,7 @@ import {
   type PreparationResource,
   PreparedResources,
 } from "../../contracts/index.ts";
+import { fileSha256 } from "../../lib/content-digest.ts";
 import { exec } from "../../lib/exec.ts";
 import { preparationBundle, preparationDefinition } from "./preparation-recipes.ts";
 
@@ -30,12 +30,6 @@ export const PreparationPlan = z.object({
   input: PreparationInput,
 });
 export type PreparationPlan = z.infer<typeof PreparationPlan>;
-
-export async function fileHash(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
-}
 
 async function command(
   argv: string[],
@@ -94,7 +88,7 @@ export async function validateResource(resource: PreparationResource, path: stri
   }
   if (resource.kind === "file" && !st.isFile())
     throw new Error(`${resource.label}: expected a regular file`);
-  if (resource.sha256 && (await fileHash(path)) !== resource.sha256)
+  if (resource.sha256 && (await fileSha256(path)) !== resource.sha256)
     throw new Error(
       `${resource.label}: SHA-256 mismatch; the existing file was left untouched: ${path}`,
     );
@@ -167,7 +161,7 @@ export async function acquireResource(
       ],
       { stdin: token ? `Authorization: Bearer ${token}\n` : undefined },
     );
-    if (resource.sha256 && (await fileHash(partial)) !== resource.sha256) {
+    if (resource.sha256 && (await fileSha256(partial)) !== resource.sha256) {
       rmSync(partial);
       throw new Error(`${resource.label}: downloaded SHA-256 mismatch; no resource was installed.`);
     }
@@ -338,7 +332,7 @@ export async function prepareResources(
     }
     for (const [key, path] of Object.entries(definition.hashes ?? {}))
       if (!missing([path], variables).length && existsSync(expand(path, variables)))
-        variables[key] = await fileHash(expand(path, variables));
+        variables[key] = await fileSha256(expand(path, variables));
   }
   const definitions: PreparedResources["definitions"] = [];
   if (importFile) {

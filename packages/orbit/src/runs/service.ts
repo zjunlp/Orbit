@@ -750,10 +750,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return { ok: checks.every((c) => c.ok), checks };
   }
 
-  private async preflight(spec: RunSpec, full = false): Promise<DoctorCheck[]> {
-    return preflight.preflight(this.context, spec, full);
-  }
-
   private leaseLocal(run: Run, roles: RoleAllocation[]): void {
     const gpuIds = roles.flatMap((x) => x.gpuIds);
     const lease: Lease = {
@@ -779,6 +775,11 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     void this.launch(run.id).catch((e) =>
       console.error(`orbit: run ${run.id}:`, (e as Error).message),
     );
+  }
+
+  /** Submission admission: the checks a spec must pass before it is accepted (`full`: also its start). */
+  private preflight(spec: RunSpec, full = false): Promise<DoctorCheck[]> {
+    return preflight.preflight(this.context, spec, full);
   }
 
   /** L3 -> L4: start a leased run on the execution backend its spec names. */
