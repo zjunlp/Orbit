@@ -72,7 +72,7 @@ flowchart LR
     RS2 --> LED[(资源账本)]
   end
   subgraph L4[基础设施]
-    DK[docker 后端] 
+    DK[docker 后端]
     PB[process 后端 + shim\nrun/compose 标签、GPU 绑定、\n声明资源 ≤ 租约、顺序环境闸门]
   end
   API --> PL
