@@ -30,5 +30,5 @@ Updated 2026-12-14. [Current design](design.md) · [Target architecture](archite
 
 ## Next
 
-1. Final review of phase C.1, then merge as the new main baseline. After that, module-by-module refinement (phase D in [refactoring.md](refactoring.md)): Agent/Harness, Benchmark/adapters, Evaluation Engine, Harbor runtime, evidence, RSI SDK, scheduling. Codex rows of the [eight combinations](architecture.md#migration) need authorization for real model calls and a container network route.
+1. The refactor is merged into main (`605c1297`) as the development baseline. Next, module-by-module refinement (phase D in [refactoring.md](refactoring.md)): Agent/Harness, Benchmark/adapters, Evaluation Engine, Harbor runtime, evidence, RSI SDK, scheduling. Codex rows of the [eight combinations](architecture.md#migration) need authorization for real model calls and a container network route.
 2. Mainline B starts in parallel with P0 timing, profiles and replay. P1 covers startup and admission, progress streaming and batch reads tied to report revisions ([scheduling §9](scheduling.md)).

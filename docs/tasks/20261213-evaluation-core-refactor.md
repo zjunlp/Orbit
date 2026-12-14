@@ -1,5 +1,5 @@
 # Evaluation core refactor: audit, Harbor runtime pilot, framework reshaping and merge gates
-branch: refactor/evaluation-core · status: in_progress · updated: 2026-12-14
+branch: refactor/evaluation-core · status: completed (merged into main as 605c1297) · updated: 2026-12-14
 
 ## Goal
 
@@ -81,7 +81,7 @@ Real checks ran on prompt (Docker 29.8.0, Compose v5.5.1, CDI, 4× RTX 3090) wit
 
 ## Next / open issues
 
-1. Final review of phase C.1 (Codex), then merge as the new main baseline; publishing the incompatible export removal with a version change is a separate decision.
+1. Merged into main as the new baseline (`605c1297`); publishing the incompatible export removal with a version change is a separate decision.
 2. Phase D, module by module: Agent/Harness (connector passes MCP/Skills; streamed Agent output under the connector), Benchmark/adapters, Evaluation Engine (Attempt as an entity), Harbor runtime (GPU tasks; per-family calibration before retiring the TS runtime), evidence (explicit report publishing instead of GET backfill; timeline sidecars and environment-ready time), RSI SDK, scheduling (M1 replay and effective reservations).
 3. Codex rows of the eight-combination matrix with a real model: need authorization for the user's credentials and a container network route.
 4. Deferred after the final review (low probability, not merge gates): a residual compose timing window the review did not show concretely; pinned submissions through JSON/SDK to older daemons (the recorded identity is always the one that ran, via `agentPin`); a Codex CLI that fails before writing any session under the official connector (noted on the result, Harbor's verdict kept); SDK delivery after a manual consolidate that added samples to an SDK job.
