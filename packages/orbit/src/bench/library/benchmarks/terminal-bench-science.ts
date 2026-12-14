@@ -57,7 +57,7 @@ export const terminalBenchScience: Omit<SupportedBenchmark, "registrationNames">
     ),
   ],
   verification: checked(
-    "Oracle and empty on symbolic-regression matched independent Harbor 0.27.0 Trials. All 70 Git task digests match the bundled dataset manifest. Full-suite score parity remains unverified.",
+    "Oracle and empty on symbolic-regression matched independent Harbor 0.27.0 Trials. All 70 Git task digests match both the bundled manifest and Harbor Hub revision 10. Full-suite score parity remains unverified.",
     "docs/tasks/20261214-benchmark-routes.md",
   ),
   suites: ["Science task catalog"],

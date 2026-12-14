@@ -16,7 +16,7 @@ export const terminalBench4: Omit<SupportedBenchmark, "registrationNames"> = {
     ),
   ],
   verification: checked(
-    "Oracle and empty matched independent Harbor 0.27.0 Trials on two Git tasks (single container and Compose). Two of 66 tasks admit only controls on the official path. Source digests differ from the bundled dataset manifest. Hub parity is unverified.",
+    "Oracle and empty matched independent Harbor 0.27.0 Trials on two Git tasks (single container and Compose). Two of 66 tasks admit only controls on the official path. All 66 task names match Harbor Hub revision 4, but none of the Git task digests match the release packages. Keep these results separate.",
     "docs/tasks/20261214-benchmark-routes.md",
   ),
   suites: ["4.0 task catalog (supported subset)"],

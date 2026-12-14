@@ -143,9 +143,10 @@ submissions without discarding samples.
 
 The two Terminal-Bench recipes run **Git source snapshots**. With Harbor 0.27.0, the 4.0
 checkout lists 66 tasks, of which two require MCP or Skills unavailable to the CLI connector.
-Only one local task digest matches its entry in that checkout's `dataset.toml`. All 70 Science
-digests match. Keep these source runs separate from Hub results until the published task packages
-are compared directly. [Scope and comparison procedure](../tasks/20261214-benchmark-routes.md).
+Only one 4.0 task digest matches the bundled `dataset.toml`, and none match Hub revision 4.
+The release workflow pins prebuilt images and regenerates the task manifest. Keep 4.0 Git and
+Hub results separate. All 70 Science task digests match the bundled manifest and Hub revision 10.
+Matching task content alone does not establish full-suite scoring parity. [Scope and comparison procedure](../tasks/20261214-benchmark-routes.md).
 
 TextArena and Embodied First Exam also accept explicit official Trial setups. TextArena's
 conversation recorder still requires the TypeScript path. MetaWorld+ simulator evidence import

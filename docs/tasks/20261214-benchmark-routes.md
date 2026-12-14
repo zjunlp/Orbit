@@ -25,8 +25,10 @@ fixed source tree before changing defaults. Keep the native grading and Policy p
 | --- | --- | --- | --- |
 | Catalog | 63 families | passed | 4 direct Harbor, 3 bridges, 31 native and 27 Policy routes. Two families have two routes. |
 | 4.0 source | `452bf305c6daa62fc59061d22133a7cbc7c1572e` | passed | 66 task names match. TS preflight admits 58. Official preflight admits 66 for controls and 64 for Codex. |
-| 4.0 manifest digests | same checkout | failed | 1 of 66 matches. Use the Git revision and Trial lock for comparisons. Hub equivalence is open. |
+| 4.0 manifest digests | same checkout | failed | 1 of 66 matches. Use the Git revision and Trial lock for comparisons. |
 | Science source | `f81afac4f11048e77a15dfc8fb1dbfb897fea0ce` | passed | 70 names and digests match. Both runtimes admit all 70 at preflight. |
+| 4.0 Git vs Hub task digests | `terminal-bench/terminal-bench@4` | failed | All 66 names match, 0 digests match. The Git tasks and published tasks are different inputs. |
+| Science Git vs Hub task digests | `terminal-bench-science/terminal-bench-science@10` | passed | All 70 names and digests match. No full-suite scoring claim. |
 | Independent vs managed Trials | Harbor 0.27.0 | passed | Oracle and empty on `wal-recovery-ordering`, `heat-pump-warranty` and `symbolic-regression`. Six matching raw rewards, trusted verdicts, separate verifiers and confirmed cleanup. |
 | Repeated controls | same sources | passed | Two seeds per task and method. All 12 managed results matched the six independent rewards and six TS controls. Each report entry selected the expected Run. |
 | Launch and export | Science | passed | Offline scripted CLI with a test transcript. Exact identity matched between TS via CLI and official via Python SDK. Both exported ATIF and Chat JSONL by report revision. A missing executable was invalid on both paths. |
@@ -46,8 +48,26 @@ Run with the same task path, Docker environment and 300-second Agent limit. Comp
 Run in the Orbit report. Map `empty` to Harbor `nop`. An initial independent Compose check
 requested too little CPU and was rejected. The comparison uses the corrected lease.
 
+### Published inputs
+
+Compare Hub entries by `task_name` and `content_hash` with the same local digests. The two numeric
+revisions reproduced the manifests seen at the release tags. The Git tag for Science is
+`v0.1.0`, while Hub lists `0.1.0` and `v0.1` for revision 10.
+
+```bash
+harbor version show terminal-bench/terminal-bench@4 --tasks --json
+harbor version show terminal-bench-science/terminal-bench-science@10 --tasks --json
+```
+
+The 4.0 [release workflow](https://github.com/harbor-framework/terminal-bench/blob/452bf305c6daa62fc59061d22133a7cbc7c1572e/.github/workflows/release-prebuilt.yml)
+regenerates the manifest after switching the release copy to digest-pinned images. The
+[image manifest](https://github.com/harbor-framework/terminal-bench/releases/download/v4.0.0/prebuilt-images.json)
+names the same Git commit for all 66 tasks and records 66 main, 66 verifier and 25 sidecar
+images. This establishes common source provenance. The images were not pulled or compared
+with the source builds. The separate discrepancy with the Git tree's own manifest remains open.
+
 ## Next / open issues
 
-Keep existing registrations and defaults. Reconcile 4.0 with the published package, verify
+Keep existing registrations and defaults. Compare 4.0 source and release scoring on the same controls, verify
 TextArena recording and MetaWorld+ on real environments, then migrate each bridge with its
 original grading semantics. Native SWE-bench Verified, τ² and LIBERO retain their protocols.
