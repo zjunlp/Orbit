@@ -19,6 +19,8 @@ export interface ComposeOptions {
    * every process on the machine, so the benchmark registration must opt in.
    */
   hostNamespaces?: boolean;
+  /** Registration requirements apply even when Harbor interprets Compose itself. */
+  registrationProblems?: string[];
 }
 
 export interface ComposePlan {
@@ -421,6 +423,10 @@ export function parseCompose(
   for (const [name, raw] of Object.entries(services)) {
     const s = isTable(raw) ? raw : {};
     const label = `compose service ${name}`;
+    if (!options.hostNamespaces && (s.pid === "host" || s.cgroup === "host"))
+      (options.registrationProblems ?? problems).push(
+        `${label}: sharing the host PID/cgroup namespace needs -c hostNamespaces=allow`,
+      );
     if (name === "main") {
       for (const k of Object.keys(s))
         if (!MAIN_KEYS.has(k)) problems.push(`${label}: ${k} is not supported`);
@@ -489,11 +495,7 @@ export function parseCompose(
     ] as const) {
       if (s[key] === undefined) continue;
       if (s[key] !== "host") problems.push(`${label}: ${key} ${String(s[key])} is not supported`);
-      else if (!options.hostNamespaces)
-        problems.push(
-          `${label}: ${key}: host needs the registration option -c hostNamespaces=allow (it sees every process on this machine)`,
-        );
-      else svc[field] = true;
+      else if (options.hostNamespaces) svc[field] = true;
     }
     if (s.network_mode !== undefined) {
       if (s.network_mode !== "none")

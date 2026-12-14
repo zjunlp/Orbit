@@ -28,6 +28,8 @@ export interface HarborExtension {
     task: string;
     solve: AdapterRunRef;
     reply: ScoreResult;
+    /** Run-relative directory containing the official Trial's artifact manifest. */
+    officialArtifacts?: string;
     /** The trial's extension from its task source, or null when unknown. */
     extension: () => string | null;
   }): Promise<void>;
@@ -58,13 +60,20 @@ const efe: HarborExtension = {
     taxonomy: { domains: ["robotics"] },
   },
   // MetaWorld+ tasks keep a simulator journal; index it with the Agent session for review.
-  review: async ({ task, solve, reply }) => {
+  review: async ({ task, solve, reply, officialArtifacts }) => {
     if (!task.startsWith("metaworldplus-")) return;
     const { runAgentDir } = await import("../../../config/paths.ts");
     const { loadRunAgentTranscript } = await import("../../../sessions/index.ts");
     const { addEfeTrajectory } = await import("./efe.ts");
     const transcript = await loadRunAgentTranscript(runAgentDir(solve.output)).catch(() => null);
-    await addEfeTrajectory(solve.output, solve.run, reply, transcript?.messages ?? [], task);
+    await addEfeTrajectory(
+      solve.output,
+      solve.run,
+      reply,
+      transcript?.messages ?? [],
+      task,
+      officialArtifacts,
+    );
   },
 };
 

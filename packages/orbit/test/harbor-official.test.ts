@@ -77,6 +77,37 @@ function root() {
   return r;
 }
 
+it("requires registration consent for a host namespace even with official Compose", () => {
+  const dir = task(
+    root(),
+    "monitor",
+    SEPARATE,
+    "services:\n  monitor:\n    image: demo\n    pid: host\n",
+  );
+  const options = { runtime: "official" };
+  expect(parseHarborTask(dir, "monitor", options)).toMatchObject({
+    supported: false,
+    reason: expect.stringContaining("hostNamespaces=allow"),
+  });
+  expect(parseHarborTask(dir, "monitor", { ...options, hostNamespaces: "allow" })).toMatchObject({
+    supported: true,
+    deviations: expect.arrayContaining([expect.stringContaining("PID/cgroup")]),
+  });
+});
+
+it("reports a service-specific GPU role at listing time for official Trials", () => {
+  const dir = task(
+    root(),
+    "gpu",
+    SEPARATE,
+    "services:\n  sim:\n    image: demo\n    x-orbit-role: simulation\n",
+  );
+  expect(parseHarborTask(dir, "gpu", { runtime: "official" })).toMatchObject({
+    supported: false,
+    reason: expect.stringContaining("own GPU role"),
+  });
+});
+
 it("leases the larger of the agent and separate verifier environments plus the runner", () => {
   const r = root();
   const t = parseHarborTask(
@@ -103,7 +134,11 @@ it("plans one process Run that the runner verifies, with the frozen runtime choi
   const benchmark = {
     name: "fixture",
     path: r,
-    config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
+    config: {
+      runtime: "official",
+      harborPython: "/opt/harbor/bin/python",
+      harborVersion: "0.27.0",
+    },
   };
   const req = (op: string, method: unknown, extra = {}) =>
     AdapterRequest.parse({
@@ -144,6 +179,7 @@ it("plans one process Run that the runner verifies, with the frozen runtime choi
   const command = reply.spec.command as string[];
   expect(command.slice(0, 2)).toEqual(["/opt/harbor/bin/python", "-I"]);
   expect(command[2]).toMatch(/orbit_harbor_trial\.py$/);
+  expect(JSON.parse(readFileSync(command[3] as string, "utf8")).harborVersion).toBe("0.27.0");
   // A CLI Agent is Orbit's own Harness behind the runner: Orbit renders its argv, auth and bundle.
   const codex = { name: "c", agent: "codex", auth: "p", model: "gpt-5" };
   const cli = handle(harborAdapter, req("solve", codex)) as { spec: AdapterRunSpec };
@@ -183,7 +219,23 @@ it("imports Harbor results conservatively", async () => {
   expect(await score()).toMatchObject({ invalid: true, failure: "infra" });
   const finished = { state: "finished", verifierMode: "separate", exception: null };
   summary(solve.output, { ...finished, rewards: { reward: 1 } });
-  expect(await score()).toMatchObject({ score: 1, invalid: false, metrics: { resolved: 100 } });
+  const taskDigest = `sha256:${"a".repeat(64)}`;
+  write(
+    join(solve.output, "harbor/t1/lock.json"),
+    JSON.stringify({ task: { digest: taskDigest } }),
+  );
+  write(join(solve.output, "harbor/t1/artifacts/manifest.json"), "[]");
+  expect(await score()).toMatchObject({
+    score: 1,
+    invalid: false,
+    metrics: { resolved: 100 },
+    review: {
+      details: { taskDigest },
+      files: expect.arrayContaining([
+        expect.objectContaining({ path: "harbor/t1/artifacts/manifest.json" }),
+      ]),
+    },
+  });
   summary(solve.output, { ...finished, rewards: { a: 0.5, b: 1 } });
   expect(await score()).toMatchObject({ invalid: true, failure: "scorer_error" });
   summary(solve.output, { ...finished, verifierMode: "shared", rewards: { reward: 1 } });
@@ -556,6 +608,22 @@ it.each([
 // Real Harbor result models (set ORBIT_HARBOR_PYTHON to a Python with Harbor installed); no Trial runs.
 describe.runIf(process.env.ORBIT_HARBOR_PYTHON)("runner summary of real Harbor results", () => {
   const script = fileURLToPath(new URL("../assets/python/orbit_harbor_trial.py", import.meta.url));
+  it("rejects version drift before creating a Trial", () => {
+    const trialsDir = root();
+    const request = join(trialsDir, "request.json");
+    writeFileSync(
+      request,
+      JSON.stringify({ trialsDir, trialName: "fixture", harborVersion: "0.0.0-missing" }),
+    );
+    const result = spawnSync(process.env.ORBIT_HARBOR_PYTHON as string, ["-I", script, request]);
+    expect(result.status).toBe(1);
+    expect(
+      JSON.parse(readFileSync(join(trialsDir, "fixture/orbit-harbor.json"), "utf8")),
+    ).toMatchObject({
+      state: "runner_error",
+      error: expect.stringContaining("Harbor version changed"),
+    });
+  });
   const build = `
 import importlib.util, json, sys
 from datetime import datetime, timezone

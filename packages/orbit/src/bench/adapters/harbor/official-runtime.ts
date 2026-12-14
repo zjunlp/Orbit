@@ -20,7 +20,7 @@ import type { HarborOptions, HarborTask } from "./task.ts";
 
 const RUNNER = "orbit_harbor_trial.py";
 /** Harbor writes trials under `$ORBIT_OUTPUT/<TRIALS_DIR>/<trial name>`. */
-const TRIALS_DIR = "harbor";
+export const TRIALS_DIR = "harbor";
 /** The runner process itself (Python, Harbor, compose clients), next to its environments. */
 const RUNNER_MEM_GB = 1;
 /** Harbor's default environment build and agent setup limits, inside Orbit's outer deadline. */
@@ -95,8 +95,6 @@ const overlapping = (t: HarborTask) => t.steps > 1 && t.verifier.mode === "separ
 
 export function officialSolve(t: HarborTask, req: TrialRequest, opts: HarborOptions) {
   const { trial } = req;
-  if (t.compose?.services.some((s) => s.role))
-    throw new Error("compose services with their own GPU role need the orbit runtime");
   const agent = harborAgent(trial.method);
   mkdirSync(trial.staging, { recursive: true });
   const request = join(trial.staging, "harbor-trial.json");
@@ -106,6 +104,7 @@ export function officialSolve(t: HarborTask, req: TrialRequest, opts: HarborOpti
       {
         taskPath: t.dir,
         trialName: trial.id,
+        harborVersion: opts.harborVersion,
         trialsDir: TRIALS_DIR,
         agent: {
           name: agent,
@@ -300,6 +299,15 @@ function review(output: string, dir: string): NonNullable<ScoreResult["review"]>
   add("Reward", "verifier/reward.json", "json");
   add("Reward", "verifier/reward.txt", "text");
   add("Harbor result", "result.json", "json");
+  add("Artifact manifest", "artifacts/manifest.json", "json");
   add("Harbor trial log", "trial.log", "text");
-  return { files, items: [], details: {} };
+  const details: Record<string, string> = {};
+  try {
+    const digest = JSON.parse(readFileSync(join(dir, "lock.json"), "utf8"))?.task?.digest;
+    if (typeof digest === "string" && /^sha256:[0-9a-f]{64}$/.test(digest))
+      details.taskDigest = digest;
+  } catch {
+    // Older Trials and failed setups may have no lock. The verifier still decides the reward.
+  }
+  return { files, items: [], details };
 }

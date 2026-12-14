@@ -170,6 +170,67 @@ describe("EFE trajectory import", () => {
 });
 
 describe("Harbor scoring of EFE tasks", () => {
+  it("imports only the official Trial's simulator evidence and keeps its verifier score", async () => {
+    const output = await mkdtemp(join(tmpdir(), "orbit-efe-official-"));
+    const dir = join(output, "harbor/t");
+    const artifacts = join(dir, "artifacts");
+    const data = join(artifacts, "data");
+    await mkdir(data, { recursive: true });
+    await writeFile(
+      join(dir, "orbit-harbor.json"),
+      JSON.stringify({
+        state: "finished",
+        verifierMode: "separate",
+        rewards: { reward: 1 },
+      }),
+    );
+    await writeFile(join(data, "episode.jsonl"), journal);
+    await writeFile(join(data, "final.json"), JSON.stringify(final));
+    await writeFile(join(data, "trajectory.npz"), archive());
+    const run = { spec: RunSpec.parse({ backend: "process", command: ["true"] }) };
+    const score = async (service: string) => {
+      const manifest = ["episode.jsonl", "final.json", "trajectory.npz"].map((name) => ({
+        service,
+        status: "ok",
+        type: "file",
+        source: `/data/${name}`,
+        destination: `artifacts/data/${name}`,
+      }));
+      await writeFile(join(artifacts, "manifest.json"), JSON.stringify(manifest));
+      return (await handle(harborAdapter, {
+        protocol: 1,
+        op: "score",
+        benchmark: {
+          name: "efe",
+          path: output,
+          config: { runtime: "official", harborPython: "/fixture/python" },
+        },
+        trial: {
+          id: "t",
+          task: "metaworldplus-reach",
+          method: { name: "e", agent: "empty" },
+          options: {},
+        },
+        solve: { run, output },
+        verify: { run, output },
+      } as never)) as ScoreResult;
+    };
+    const other = await score("main");
+    expect(other).toMatchObject({
+      score: 1,
+      invalid: false,
+      issues: [expect.stringMatching(/simulator journal/)],
+    });
+    expect(other.review?.files.some((f) => f.kind === "episode")).toBe(false);
+    const sim = await score("sim");
+    expect(sim).toMatchObject({
+      score: 1,
+      invalid: false,
+      review: { details: { trajectoryCompleteness: "environment-only" } },
+    });
+    expect(sim.review?.files.at(-1)).toMatchObject({ kind: "episode", phase: "solve" });
+  });
+
   it("imports the trajectory with the Agent session from the solve run, other tasks untouched", async () => {
     const root = await mkdtemp(join(tmpdir(), "orbit-efe-harbor-"));
     const solveOut = join(root, "solve", "orbit", "output");

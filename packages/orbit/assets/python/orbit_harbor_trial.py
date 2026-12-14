@@ -100,7 +100,12 @@ def _connector_class():
                 except Exception as e:  # The score never depends on it; Orbit reports missing sessions.
                     self.logger.warning(f"could not copy the Agent home back: {e}")
             log = Path(self.logs_dir) / "orbit-agent.txt"
-            log.write_text((result.stdout or "") + (result.stderr or ""))
+            output = (result.stdout or "") + (result.stderr or "")
+            log.write_text(output)
+            # A failed shell exec never ran the Harness. Harbor grades ordinary nonzero Agent exits.
+            last = output.rstrip().rsplit("\n", 1)[-1]
+            if result.return_code in (126, 127) and f"exec: {argv[0]}:" in last:
+                raise RuntimeError("Orbit could not start the Harness executable")
             if result.return_code != 0:
                 raise NonZeroAgentExitCodeError(f"the Agent exited with code {result.return_code}")
 
@@ -211,6 +216,12 @@ def main() -> int:
     signal.signal(signal.SIGTERM, stop)
     runtime = _runtime()
     try:
+        expected = request.get("harborVersion")
+        if expected is not None and runtime["harbor"] != expected:
+            raise RuntimeError(
+                f"Harbor version changed from {expected} to {runtime['harbor']}. "
+                "Restore the pinned version or prepare a new registration."
+            )
         outcome = asyncio.run(_run(request, argv))
     except KeyboardInterrupt:
         _summary(request, trial_dir, runtime=runtime, state="cancelled")

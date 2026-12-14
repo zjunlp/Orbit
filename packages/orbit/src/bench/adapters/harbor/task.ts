@@ -98,6 +98,8 @@ export interface HarborOptions {
   runtime?: string;
   /** Absolute path of the Python that has Harbor installed (official runtime). */
   harborPython?: string;
+  /** Installed distribution version captured by the preparation recipe. */
+  harborVersion?: string;
 }
 
 const HARBOR_CONFIG = new Set([
@@ -108,6 +110,7 @@ const HARBOR_CONFIG = new Set([
   "profiles",
   "runtime",
   "harborPython",
+  "harborVersion",
 ]);
 
 export function harborOptions(config: Record<string, string>): HarborOptions {
@@ -126,6 +129,11 @@ export function harborOptions(config: Record<string, string>): HarborOptions {
     );
   if (config.harborPython && config.runtime !== "official")
     throw new Error("harborPython is only used by the official runtime");
+  if (
+    config.harborVersion !== undefined &&
+    (config.runtime !== "official" || !config.harborVersion.trim())
+  )
+    throw new Error("harborVersion requires the official runtime and a non-empty version");
   return config;
 }
 
@@ -426,9 +434,11 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
         },
         // Compose keys Orbit does not translate only limit its own runtime; Harbor runs Compose.
         limits,
-        { hostNamespaces: opts.hostNamespaces === "allow" },
+        { hostNamespaces: opts.hostNamespaces === "allow", registrationProblems: problems },
       )
     : null;
+  if (opts.runtime === "official" && compose?.services.some((s) => s.role))
+    problems.push("compose services with their own GPU role need the orbit runtime");
   if (compose?.services.some((x) => x.hostPid || x.hostCgroup))
     deviations.push(
       "a compose service shares the host PID/cgroup namespace (registration allows it)",

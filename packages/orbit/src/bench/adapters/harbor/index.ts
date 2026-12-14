@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type AdapterRequest, isCliMethod, type ScoreResult } from "../../../contracts/index.ts";
 import type { AdapterHandlers, ScoreReply } from "../handlers.ts";
 import { HARBOR_EXTENSIONS } from "./extensions.ts";
-import { officialScore, officialSolve } from "./official-runtime.ts";
+import { officialScore, officialSolve, TRIALS_DIR } from "./official-runtime.ts";
 import { harborReview, harborSolveSpec, harborVerifySpec } from "./orbit-runtime.ts";
 import { harborReward } from "./reward.ts";
 import {
@@ -63,7 +63,7 @@ export const harborAdapter: AdapterHandlers = {
         conditions: {
           Format: "Harbor task directories; each task's own environment and verifier",
           Runtime: official
-            ? "official Harbor Trial per trial (Harbor verifies inside the Run)"
+            ? `official Harbor Trial per trial (Harbor verifies inside the Run)${opts.harborVersion ? ` · ${opts.harborVersion}` : ""}`
             : "Orbit's Harbor runtime",
           ...(opts.category ? { Category: `${opts.category} (declared at registration)` } : {}),
         },
@@ -131,6 +131,8 @@ export const harborAdapter: AdapterHandlers = {
       task: trial.task,
       solve,
       reply,
+      officialArtifacts:
+        opts.runtime === "official" ? join(TRIALS_DIR, trial.id, "artifacts") : undefined,
       // A missing task source must not invalidate saved rewards.
       extension: () => {
         if (extension === undefined) extension = source()?.extension ?? null;

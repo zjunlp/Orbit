@@ -39,19 +39,46 @@ export async function addEfeTrajectory(
   score: ScoreResult,
   messages: SessionMessage[],
   goal: string,
+  officialArtifacts?: string,
 ): Promise<void> {
-  const service = run.spec.services.find((item) => item.name === "sim");
-  if (!service?.collect.includes("/data/episode.jsonl")) return;
-  const root = "services/sim/data";
+  const service = run.spec.services?.find((item) => item.name === "sim");
+  if (!officialArtifacts && !service?.collect.includes("/data/episode.jsonl")) return;
+  const root = officialArtifacts ? `${officialArtifacts}/data` : "services/sim/data";
   try {
     const directory = await lstat(output);
     if (!directory.isDirectory() || directory.isSymbolicLink())
       throw new Error("trajectory output must be a real directory");
+    // Harbor flattens services into one artifacts directory. Only use the simulator's files.
+    let collected: Set<string> | undefined;
+    if (officialArtifacts) {
+      const manifest = await readArtifact(
+        output,
+        `${officialArtifacts}/manifest.json`,
+        1024 * 1024,
+      );
+      if (!manifest) throw new Error("Harbor artifact manifest is missing");
+      collected = new Set<string>();
+      for (const entry of JSON.parse(manifest.toString("utf8"))) {
+        if (
+          entry.service === "sim" &&
+          entry.status === "ok" &&
+          entry.type === "file" &&
+          entry.destination === `artifacts${entry.source}`
+        )
+          collected.add(entry.source);
+      }
+      if (!collected.has("/data/episode.jsonl") || !collected.has("/data/final.json"))
+        throw new Error("Harbor did not collect the simulator journal and final verdict");
+    }
     const journal = await readArtifact(output, `${root}/episode.jsonl`, 16 * 1024 * 1024);
     const final = await readArtifact(output, `${root}/final.json`, 1024 * 1024);
     if (!journal || !final) throw new Error("EFE journal or final verdict is missing");
-    const archive = await readArtifact(output, `${root}/trajectory.npz`, 64 * 1024 * 1024);
+    const archive =
+      !collected || collected.has("/data/trajectory.npz")
+        ? await readArtifact(output, `${root}/trajectory.npz`, 64 * 1024 * 1024)
+        : null;
     const media = async (name: string) => {
+      if (collected && !collected.has(`/data/${name}`)) return undefined;
       const path = `${root}/${name}`;
       // Validate every parent without loading video bytes.
       let current = output;
