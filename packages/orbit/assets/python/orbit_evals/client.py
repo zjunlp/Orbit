@@ -249,15 +249,7 @@ class EvaluationClient:
         if (any(not isinstance(m, dict) for m in methods) or len(methods) != len(expected_methods)
                 or {m.get("method") for m in methods} != expected_methods):
             raise EvaluationError("benchmark report method coverage differs from the job", job_id=job["id"], detail=detail)
-        # The report must be the one for these results: a newer outcome without its report means the
-        # report is not published yet, and an older report must not stand in for it.
-        entries = {e.get("trial"): e for m in methods for e in (m.get("entries") or []) if isinstance(e, dict)}
-        for trial in trials:
-            entry = entries.get(trial.get("id"))
-            if (not entry or entry.get("solveRunId") != trial.get("solveRunId")
-                    or entry.get("verifyRunId") != trial.get("verifyRunId")):
-                raise EvaluationError("the report for the latest results is not published yet",
-                                      job_id=job["id"], retryable=True)
+        entries = self._report_entries(job, detail, trials, report, methods)
         def finite(value):
             return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
         if any(not isinstance(m, dict) or not isinstance(m.get("official"), dict) or not finite(m["official"].get("value"))
@@ -265,6 +257,53 @@ class EvaluationClient:
                for m in methods):
             raise EvaluationError("benchmark report is incomplete", job_id=job["id"], detail=detail)
         return report, entries
+
+    @staticmethod
+    def _report_entries(job, detail, trials, report, methods):
+        """Report entries matched one to one with the job's trials, each in its method's group.
+
+        A report that names a trial twice, a trial the job does not have, or a trial under another
+        method is not these results. A newer outcome (other adopted Runs or another verdict, as after
+        a consolidation) without its report means the report is not published yet; an older report
+        must not stand in for it."""
+        method_of = {t.get("id"): t.get("method") for t in trials}
+        entries = {}
+        for m in methods:
+            rows = m.get("entries")
+            if not isinstance(rows, list) or any(not isinstance(e, dict) for e in rows):
+                raise EvaluationError("benchmark report entries are malformed", job_id=job["id"], detail=detail)
+            for e in rows:
+                trial = e.get("trial")
+                if trial in entries:
+                    raise EvaluationError(f"benchmark report lists trial {trial} twice", job_id=job["id"], detail=detail)
+                if trial not in method_of or method_of[trial] != m.get("method"):
+                    raise EvaluationError(f"benchmark report lists {trial} outside its method in this job",
+                                          job_id=job["id"], detail=detail)
+                entries[trial] = e
+        metric = report.get("metric")
+
+        def value(outcome):
+            if metric == "score":
+                score, top = outcome.get("score"), outcome.get("maxScore")
+                return None if score is None or not top or top <= 0 else 100 * score / top
+            v = (outcome.get("metrics") or {}).get(metric)
+            return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+        for trial in trials:
+            entry = entries.get(trial.get("id"))
+            outcome = trial.get("outcome") or {}
+            if entry and any(entry.get(k) != trial.get(k) for k in ("task", "seed", "sampleRef") if k in entry):
+                raise EvaluationError(f"benchmark report entry {trial.get('id')} names another sample",
+                                      job_id=job["id"], detail=detail)
+            current = value(outcome)
+            if (not entry or entry.get("solveRunId") != trial.get("solveRunId")
+                    or entry.get("verifyRunId") != trial.get("verifyRunId")
+                    or entry.get("evaluation") != outcome.get("evaluation")
+                    or (entry.get("value") is None) != (current is None)
+                    or (current is not None and abs(entry["value"] - current) > 1e-9)):
+                raise EvaluationError("the report for the latest results is not published yet",
+                                      job_id=job["id"], retryable=True)
+        return entries
 
     def read_artifact(self, run_id, path):
         return self._read("artifact", run_id, path).stdout

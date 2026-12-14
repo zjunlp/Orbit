@@ -73,9 +73,9 @@ class EvaluationTests(unittest.TestCase):
         self.body={'benchmark':'control','tasks':['one'],'seeds':1,'methods':[{'name':'candidate','agent':'external','candidate':{'env':{'MODEL':'A'}}}]}
 
     def ready(self):
-        self.client.detail={'trials':[{'id':'job-1.00001','state':'done','task':'one','solveRunId':'run-s','verifyRunId':'run-v','outcome':{'execution':'succeeded','evaluation':'valid','cleanup':'done','score':0}}]}
-        entries=[{'trial':'job-1.00001','solveRunId':'run-s','verifyRunId':'run-v','evaluation':'valid','value':0}]
-        self.client.report={'jobId':'job-1','revision':1,'official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0,'entries':entries}]}
+        self.client.detail={'trials':[{'id':'job-1.00001','method':'candidate','state':'done','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','outcome':{'execution':'succeeded','evaluation':'valid','cleanup':'done','score':0,'maxScore':1}}]}
+        entries=[{'trial':'job-1.00001','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','evaluation':'valid','value':0}]
+        self.client.report={'jobId':'job-1','revision':1,'metric':'score','official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0,'entries':entries}]}
         return self.client.submit(self.client.prepare(self.body))
 
     def test_rejected_submission_never_recovers_old_result(self):
@@ -193,6 +193,39 @@ class EvaluationTests(unittest.TestCase):
         ticket=self.ready(); self.client.report=False
         with self.assertRaisesRegex(EvaluationError,'no sealed evaluation report yet') as caught: self.client.wait(ticket)
         self.assertTrue(caught.exception.retryable)
+
+    def test_report_entries_must_be_exactly_this_jobs_trials(self):
+        extra={'trial':'job-1.00002','task':'two','seed':1,'solveRunId':'run-x','verifyRunId':'run-y','evaluation':'valid','value':100}
+        cases={
+            'twice': (lambda m: m['entries'].append(dict(m['entries'][0])), 'twice'),
+            'outside': (lambda m: m['entries'].append(extra), 'outside its method'),
+            'another sample': (lambda m: m['entries'][0].update(task='two'), 'another sample'),
+        }
+        for name,(change,message) in cases.items():
+            with self.subTest(name):
+                self.client=FakeCLI(self.root/name)
+                ticket=self.ready(); change(self.client.report['methods'][0])
+                with self.assertRaisesRegex(EvaluationError,message) as caught: self.client.wait(ticket)
+                self.assertFalse(caught.exception.retryable)
+                self.assertFalse(any(c[0]=='artifacts' for c in self.client.calls))
+        with self.subTest('wrong method group'):
+            self.client=FakeCLI(self.root/'group')
+            ticket=self.ready(); self.client.detail['trials'][0]['method']='baseline'
+            with self.assertRaisesRegex(EvaluationError,'outside its method'): self.client.wait(ticket)
+            self.assertFalse(any(c[0]=='artifacts' for c in self.client.calls))
+
+    def test_a_verdict_judged_again_waits_for_its_report(self):
+        stale={
+            'score changed in place': lambda: self.client.detail['trials'][0]['outcome'].update(score=1),
+            'report still invalid': lambda: self.client.report['methods'][0]['entries'][0].update(evaluation='invalid',value=None),
+        }
+        for name,change in stale.items():
+            with self.subTest(name):
+                self.client=FakeCLI(self.root/name)
+                ticket=self.ready(); change()
+                with self.assertRaisesRegex(EvaluationError,'not published yet') as caught: self.client.wait(ticket)
+                self.assertTrue(caught.exception.retryable)
+                self.assertFalse(any(c[0]=='artifacts' for c in self.client.calls))
 
     def test_evidence_follows_the_report(self):
         ticket=self.ready()
