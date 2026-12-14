@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { catalogTaxonomy, resolveTaxonomy } from "../src/bench/catalog.ts";
 import { sameMethodSetup } from "../src/bench/consolidate.ts";
 import { comparisonCondition } from "../src/bench/hub.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { registerBench } from "../src/cli/bench.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import {

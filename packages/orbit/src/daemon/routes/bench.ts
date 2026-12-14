@@ -1,7 +1,6 @@
 import type { Hono } from "hono";
+import { scaffoldBenchmark } from "../../bench/adapters/scaffold.ts";
 import { executionPolicySnapshot } from "../../bench/policies.ts";
-import { contentDigest } from "../../bench/samples.ts";
-import { scaffoldBenchmark } from "../../bench/scaffold.ts";
 import { BenchSubmissionConflict } from "../../bench/service.ts";
 import { BenchInitRequest } from "../../contracts/bench-init.ts";
 import type { BenchReport, PolicyList } from "../../contracts/index.ts";
@@ -11,6 +10,7 @@ import {
   type Benchmark,
   PolicyDefinition,
 } from "../../contracts/index.ts";
+import { contentDigest } from "../../lib/content-digest.ts";
 import { NotFoundError, UserError } from "../../lib/errors.ts";
 import type { AppDeps } from "../app.ts";
 import { num } from "../http.ts";

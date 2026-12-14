@@ -77,7 +77,6 @@ import type { AgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
 import { DatasetRegistry } from "../workspace/datasets.ts";
 import { gitSource } from "../workspace/snapshot.ts";
-import { supportedBenchmarks } from "./benchmarks/index.ts";
 import { catalogEntry, type Listing } from "./catalog.ts";
 import { solveVerdict } from "./classify.ts";
 import {
@@ -87,13 +86,14 @@ import {
   sameMethodSetup,
 } from "./consolidate.ts";
 import { agentCatalog, agentCompatibility, authTests, compatibility, methodLines } from "./hub.ts";
+import { supportedBenchmarks } from "./library/benchmarks/index.ts";
+import { BenchmarkPreparation } from "./library/preparation.ts";
 import {
   checkBundleExpectations,
   checkConfigurations,
   type PlanningDeps,
   resolveRevisions,
 } from "./planning.ts";
-import { BenchmarkPreparation } from "./preparation.ts";
 import {
   benchmarkExecutionDigest,
   benchmarkReviewDigest,
@@ -105,13 +105,13 @@ import { jobTimeline } from "./timeline.ts";
 export { benchGroup } from "./consolidate.ts";
 export { compareJobs, summarize } from "./summary.ts";
 
+import { contentDigest } from "../lib/content-digest.ts";
 import { assignSolveBatches } from "./batches.ts";
 import { CalibrationLifecycle } from "./calibration.ts";
+import type { BenchmarkRegistry } from "./library/registry.ts";
 import { PolicyRegistry } from "./policies.ts";
 import { AdapterClient } from "./protocol.ts";
-import type { BenchmarkRegistry } from "./registry.ts";
 import { loadResources, resolveResources, usageRows } from "./resources.ts";
-import { contentDigest } from "./samples.ts";
 import {
   checkPlanAgainstBenchmark,
   checkTasksExist,

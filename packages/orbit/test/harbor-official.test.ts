@@ -5,16 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import { handle } from "../src/bench/adapter.ts";
-import { harborAdapter } from "../src/bench/harbor/index.ts";
+import { handle } from "../src/bench/adapters/handlers.ts";
+import { harborAdapter } from "../src/bench/adapters/harbor/index.ts";
 import {
   INSTRUCTION_SENTINEL,
   officialScore,
   trialResources,
-} from "../src/bench/harbor/official-runtime.ts";
-import { parseHarborTask } from "../src/bench/harbor/task.ts";
+} from "../src/bench/adapters/harbor/official-runtime.ts";
+import { parseHarborTask } from "../src/bench/adapters/harbor/task.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { toRunSpec } from "../src/bench/protocol.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { AdapterRequest, type AdapterRunSpec, Method, Run } from "../src/contracts/index.ts";

@@ -28,10 +28,10 @@ import {
   resolveMetrics,
   taskMeans,
 } from "../contracts/metrics.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import { tokenUsage } from "../sessions/tokens.ts";
 import { splitBatches } from "./batches.ts";
 import { solveRuns } from "./resources.ts";
-import { contentDigest } from "./samples.ts";
 
 export const isValid = (t: Trial) => t.outcome?.evaluation === "valid";
 

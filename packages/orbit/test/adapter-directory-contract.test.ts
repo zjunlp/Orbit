@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 const adaptersRoot = fileURLToPath(new URL("../../../examples/bench-adapters/", import.meta.url));
-const catalogRoot = fileURLToPath(new URL("../src/bench/benchmarks/", import.meta.url));
+const catalogRoot = fileURLToPath(new URL("../src/bench/library/benchmarks/", import.meta.url));
 
 const adapterDirs = readdirSync(adaptersRoot, { withFileTypes: true })
   .filter((d) => d.isDirectory())

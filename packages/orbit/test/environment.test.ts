@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { importEfeTrajectory } from "../src/bench/harbor/efe-trajectory.ts";
+import { importEfeTrajectory } from "../src/bench/adapters/harbor/efe-trajectory.ts";
 import { registerTrajectory } from "../src/cli/trajectory.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";

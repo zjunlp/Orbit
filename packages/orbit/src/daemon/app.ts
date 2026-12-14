@@ -4,7 +4,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import type { AuthStore } from "../auth/index.ts";
-import type { BenchmarkRegistry } from "../bench/registry.ts";
+import type { BenchmarkRegistry } from "../bench/library/registry.ts";
 import type { BenchService } from "../bench/service.ts";
 import type { ClusterService } from "../cluster/service.ts";
 import type { OrbitPaths } from "../config/paths.ts";

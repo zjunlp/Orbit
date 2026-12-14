@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { asiAdapter } from "../src/bench/asi.ts";
+import { asiAdapter } from "../src/bench/adapters/asi.ts";
+import { parseCompose } from "../src/bench/adapters/harbor/compose.ts";
+import { harborReview, harborReward } from "../src/bench/adapters/harbor/index.ts";
 import { solveVerdict } from "../src/bench/classify.ts";
-import { parseCompose } from "../src/bench/harbor/compose.ts";
-import { harborReview, harborReward } from "../src/bench/harbor/index.ts";
 import { toRunSpec } from "../src/bench/protocol.ts";
 import {
   type AuthProfile,

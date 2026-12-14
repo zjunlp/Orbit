@@ -2,10 +2,10 @@ import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { handle } from "../src/bench/adapter.ts";
-import { addEfeTrajectory } from "../src/bench/harbor/efe.ts";
-import { efeActions, importEfeTrajectory } from "../src/bench/harbor/efe-trajectory.ts";
-import { harborAdapter } from "../src/bench/harbor/index.ts";
+import { handle } from "../src/bench/adapters/handlers.ts";
+import { addEfeTrajectory } from "../src/bench/adapters/harbor/efe.ts";
+import { efeActions, importEfeTrajectory } from "../src/bench/adapters/harbor/efe-trajectory.ts";
+import { harborAdapter } from "../src/bench/adapters/harbor/index.ts";
 import {
   type Run,
   RunSpec,

@@ -16,7 +16,7 @@ const CORE = [...BASE, "config", "store"];
 const FOUNDATION = ["records", "workspace", "executor", "resources", "auth", "notify"];
 const AGENTS = ["harness", "sessions"];
 
-/** module -> modules it may import (itself is always allowed). */
+/** module -> modules it may import (itself is always allowed). A `module/sub` key is its own module. */
 export const RULES: Record<string, string[]> = {
   contracts: [],
   lib: [],
@@ -34,11 +34,26 @@ export const RULES: Record<string, string[]> = {
   // L3: Run lifecycle, admission, leases, placement.
   runs: [...CORE, ...FOUNDATION, ...AGENTS],
   cluster: [...CORE, "resources", "workspace", "records", "runs"],
-  // L2: evaluation; reaches execution only through runs.
-  bench: [...CORE, ...FOUNDATION, ...AGENTS, "runs"],
+  // L2 Benchmark integration and runtime adaptation: the adapter side of the bench protocol, run
+  // as `orbit __adapter`. It describes Runs and reads their results, never the engine's state.
+  "bench/adapters": [...BASE, "config", ...AGENTS],
+  // L2 Benchmark library: registrations, the shipped catalog and dataset preparation.
+  "bench/library": [...CORE, "workspace", "runs"],
+  // L2 Evaluation Engine; reaches execution only through runs.
+  bench: [...CORE, ...FOUNDATION, ...AGENTS, "runs", "bench/library"],
   // L1: the daemon composes everything; clients talk HTTP only.
   feishu: [...CORE, "notify"],
-  daemon: [...CORE, ...FOUNDATION, ...AGENTS, "runs", "bench", "cluster", "feishu"],
+  daemon: [
+    ...CORE,
+    ...FOUNDATION,
+    ...AGENTS,
+    "runs",
+    "bench",
+    "bench/adapters",
+    "bench/library",
+    "cluster",
+    "feishu",
+  ],
   client: [...BASE, "config"],
   cli: [...BASE, "config", "client"],
   mcp: [...BASE, "config", "client"],
@@ -58,7 +73,9 @@ const IMPORT_RE =
 
 function moduleOf(srcDir: string, file: string): string {
   const rel = relative(srcDir, file).split(sep);
-  return rel.length === 1 ? ROOT : (rel[0] ?? ROOT);
+  if (rel.length === 1) return ROOT;
+  const sub = `${rel[0]}/${rel[1]}`;
+  return rel.length > 2 && sub in RULES ? sub : (rel[0] ?? ROOT);
 }
 
 export function checkFile(srcDir: string, file: string, text: string): Violation[] {

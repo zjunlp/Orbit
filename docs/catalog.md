@@ -5,7 +5,7 @@ the current machine has no registrations or evaluation history. A family appears
 integration routes, suites, recipes and validation limits appear in the details. Local registrations
 remain a separate view, and execution history belongs in Evaluations and Runs.
 
-The authoritative product data is [bench/benchmarks/](../packages/orbit/src/bench/benchmarks/),
+The authoritative product data is [bench/benchmarks/](../packages/orbit/src/bench/library/benchmarks/),
 with the shared response shape in [contracts/bench.ts](../packages/orbit/src/contracts/bench.ts).
 This document links the supported routes and explains how to read the catalog. [Six dimensions](guides/benchmark-taxonomy.md)
 · [Catalog contract and behavior](design.md#78-分类产品目录与资源准备)

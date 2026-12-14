@@ -3,12 +3,15 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type AdapterHandlers, handle } from "../../../packages/orbit/src/bench/adapter.ts";
+import {
+  type AdapterHandlers,
+  handle,
+} from "../../../packages/orbit/src/bench/adapters/handlers.ts";
 import {
   harborAdapter,
   harborReview,
   harborReward,
-} from "../../../packages/orbit/src/bench/harbor/index.ts";
+} from "../../../packages/orbit/src/bench/adapters/harbor/index.ts";
 import { AdapterRequest, type BenchTask } from "../../../packages/orbit/src/contracts/index.ts";
 
 const SOURCES = {

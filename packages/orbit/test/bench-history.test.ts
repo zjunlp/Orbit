@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { registerBench } from "../src/cli/bench.ts";
 import { OrbitClient } from "../src/client/index.ts";

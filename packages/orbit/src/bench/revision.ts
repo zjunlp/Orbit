@@ -10,7 +10,7 @@ import type {
   MethodRevision,
 } from "../contracts/index.ts";
 import { inspectBundle } from "../lib/bundle.ts";
-import { contentDigest } from "./samples.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 
 export function benchmarkExecutionSettings(b: Benchmark) {
   return {

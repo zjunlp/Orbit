@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { methodLines } from "../src/bench/hub.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { stableDigest } from "../src/bench/revision.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { fileSha256, resolveTaskFile, splitTasks, taskSetDigest } from "../src/bench/task-sets.ts";

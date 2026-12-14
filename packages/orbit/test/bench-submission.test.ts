@@ -17,7 +17,7 @@ import { type ServerType, serve } from "@hono/node-server";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService, benchGroup } from "../src/bench/service.ts";
 import { TrialMachine } from "../src/bench/trials.ts";
 import { registerBench } from "../src/cli/bench.ts";

@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
 import { jobRevision } from "../src/bench/hub.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { AdapterClient, AdapterError } from "../src/bench/protocol.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
 import { BenchService, summarize } from "../src/bench/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {

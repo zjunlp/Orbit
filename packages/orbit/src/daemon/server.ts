@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ServerType, serve } from "@hono/node-server";
 import { AuthStore } from "../auth/index.ts";
-import { BenchmarkRegistry } from "../bench/registry.ts";
+import { BenchmarkRegistry } from "../bench/library/registry.ts";
 import { BenchService } from "../bench/service.ts";
 import { ClusterService } from "../cluster/service.ts";
 import { removeDaemonInfo, writeDaemonInfo } from "../config/daemon-info.ts";

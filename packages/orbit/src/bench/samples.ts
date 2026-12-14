@@ -2,8 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import { ResolvedBinding, SamplePlan, type SemanticProfile } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 
-export { contentDigest } from "../lib/content-digest.ts";
-
 export function resolveBinding(
   benchmark: SemanticProfile,
   policy: SemanticProfile,

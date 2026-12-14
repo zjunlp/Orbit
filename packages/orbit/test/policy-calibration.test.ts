@@ -6,9 +6,8 @@ import { setImmediate } from "node:timers/promises";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { planConsolidation } from "../src/bench/consolidate.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { AdapterClient } from "../src/bench/protocol.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
-import { contentDigest } from "../src/bench/samples.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { registerBench } from "../src/cli/bench.ts";
 import { calibrate } from "../src/cli/calibrate.ts";
@@ -23,6 +22,7 @@ import {
   formatCalibration,
   Run,
 } from "../src/contracts/index.ts";
+import { contentDigest } from "../src/lib/content-digest.ts";
 import { RunService } from "../src/runs/service.ts";
 import * as sessions from "../src/sessions/index.ts";
 import { Store } from "../src/store/index.ts";

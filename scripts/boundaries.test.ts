@@ -20,6 +20,16 @@ describe("boundaries", () => {
     expect(check("contracts/a.ts", 'export * from "../lib/exec.ts";')).toHaveLength(1);
   });
 
+  it("treats declared sub-modules as modules of their own", () => {
+    expect(check("bench/a.ts", 'import { r } from "./library/registry.ts";')).toEqual([]);
+    expect(
+      check("bench/adapters/h.ts", 'import { s } from "../service.ts";')[0]?.message,
+    ).toContain("bench/adapters must not depend on bench");
+    expect(
+      check("bench/a.ts", 'import { h } from "./adapters/handlers.ts";')[0]?.message,
+    ).toContain("bench must not depend on bench/adapters");
+  });
+
   it("lets composition roots import anything but not be imported", () => {
     expect(check("bin.ts", 'import { a } from "./daemon/main.ts";')).toEqual([]);
     expect(check("cli/a.ts", 'import "../bin.ts";')).toEqual([]); // side-effect imports are not matched

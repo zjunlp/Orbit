@@ -16,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { preparationDefinition } from "../packages/orbit/src/bench/preparation-recipes.ts";
+import { preparationDefinition } from "../packages/orbit/src/bench/library/preparation-recipes.ts";
 import { PreparationGuide } from "../packages/orbit/src/contracts/preparation.ts";
 
 const root = resolve(import.meta.dirname, "..");

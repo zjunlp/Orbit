@@ -187,7 +187,7 @@ CLI、Web、MCP、SDK 可按受众提供不同操作子集，语义由 daemon �
 
 **当前差距。** [Method](../packages/orbit/src/contracts/bench.ts) 将 CLI 与 `external + candidate` 分开。现有 [HarnessGrad 接入](../packages/orbit/assets/python/orbit_evals/adapters/harnessgrad.py) 冻结候选并传递有效配置。
 [候选组装](../packages/orbit/src/bench/protocol.ts) 要求 Docker、独立验证和明确的公开输入，不支持通过此路径注入 Agent 工具。
-[SWE-bench](../examples/bench-adapters/swebench/adapter.py) 声明 `orbit.candidate/1`，当前[通用 Harbor 适配器](../packages/orbit/src/bench/harbor/index.ts) 只声明 oracle、empty、CLI。引入官方 Trial 并不会自动使它支持 RSI 候选。
+[SWE-bench](../examples/bench-adapters/swebench/adapter.py) 声明 `orbit.candidate/1`，当前[通用 Harbor 适配器](../packages/orbit/src/bench/adapters/harbor/index.ts) 只声明 oracle、empty、CLI。引入官方 Trial 并不会自动使它支持 RSI 候选。
 
 ### 4.2 怎样证明实际执行的是指定版本
 
@@ -228,7 +228,7 @@ L2 校验 Harness、任务和运行时能否协作，列出受影响的任务、
 
 ### 4.4 一次评测如何变成 Run
 
-[现有适配器协议](../packages/orbit/src/bench/adapter.ts) 提供 `tasks / solve / verify / score`。adapter 返回描述或解析证据。
+[现有适配器协议](../packages/orbit/src/bench/adapters/handlers.ts) 提供 `tasks / solve / verify / score`。adapter 返回描述或解析证据。
 Orbit 校验并补齐认证、资源、命名等受控字段，[TrialMachine](../packages/orbit/src/bench/trials.ts) 推进同一套阶段。
 **逻辑验证责任固定，物理 Run 数量可变。** 原生批执行还可能由多个 Trial 共享一次 Run，必须保留样本和尝试映射。
 

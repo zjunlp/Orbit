@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { supportedBenchmarks } from "../src/bench/benchmarks/index.ts";
 import { catalogEntry } from "../src/bench/catalog.ts";
+import { supportedBenchmarks } from "../src/bench/library/benchmarks/index.ts";
 import { toRunSpec } from "../src/bench/protocol.ts";
 import {
   AdapterSpecResponse,

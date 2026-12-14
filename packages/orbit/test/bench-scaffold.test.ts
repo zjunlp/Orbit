@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
-import { handle } from "../src/bench/adapter.ts";
-import { loadManifest, manifestAdapter } from "../src/bench/manifest.ts";
-import { scaffoldBenchmark } from "../src/bench/scaffold.ts";
+import { handle } from "../src/bench/adapters/handlers.ts";
+import { loadManifest, manifestAdapter } from "../src/bench/adapters/manifest.ts";
+import { scaffoldBenchmark } from "../src/bench/adapters/scaffold.ts";
 import {
   AdapterSpecResponse,
   AdapterTasksResponse,

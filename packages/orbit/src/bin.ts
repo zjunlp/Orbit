@@ -8,10 +8,10 @@ if (first === "__docker-shim") {
   const { shimMain } = await import("./executor/process/shim.ts");
   shimMain(rest[0] ?? "", rest.slice(1));
 } else if (first === "__prepare") {
-  const { preparationMain } = await import("./bench/preparation-worker.ts");
+  const { preparationMain } = await import("./bench/library/preparation-worker.ts");
   await preparationMain(rest[0] ?? "");
 } else if (first === "__adapter") {
-  const { adapterMain } = await import("./bench/adapter.ts");
+  const { adapterMain } = await import("./bench/adapters/handlers.ts");
   await adapterMain(rest[0] ?? "", rest[1] ?? "");
 } else {
   const { createProgram } = await import("./cli/program.ts");

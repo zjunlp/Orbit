@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
-import { handle } from "../src/bench/adapter.ts";
+import { handle } from "../src/bench/adapters/handlers.ts";
 import {
   loadManifest,
   manifestAdapter,
@@ -12,7 +12,7 @@ import {
   reduce,
   render,
   select,
-} from "../src/bench/manifest.ts";
+} from "../src/bench/adapters/manifest.ts";
 import { AdapterTasksResponse, RunSpec } from "../src/contracts/index.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "orbit-manifest-"));

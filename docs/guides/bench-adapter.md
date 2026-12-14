@@ -18,9 +18,9 @@
 | `test_adapter.py`（或 `*.test.ts`） | 必须。默认在本目录独立跑 `python3 -m unittest discover` |
 | `Dockerfile` / `resources.json` / `profiles/` / `fixtures/` | 可选，按需 |
 
-`packages/orbit/test/adapter-directory-contract.test.ts` 强制以上三条：每个目录都要有入口、README 和测试；每个目录都要被产品目录（`packages/orbit/src/bench/benchmarks/`）引用；产品目录不能指向不存在的目录。
+`packages/orbit/test/adapter-directory-contract.test.ts` 强制以上三条：每个目录都要有入口、README 和测试；每个目录都要被产品目录（`packages/orbit/src/bench/library/benchmarks/`）引用；产品目录不能指向不存在的目录。
 
-产品目录按族拆成 `packages/orbit/src/bench/benchmarks/<family>.ts`，新增 benchmark 时新建一个文件并在 `index.ts` 里加一行 import。不要改动其他族。
+产品目录按族拆成 `packages/orbit/src/bench/library/benchmarks/<family>.ts`，新增 benchmark 时新建一个文件并在 `index.ts` 里加一行 import。不要改动其他族。
 
 `packages/orbit/test/example-adapters.test.ts` 会扫描所有带 `adapter.py` 且自带 `test_*.py` 的目录并逐个运行，新增适配器无需修改测试列表。
 

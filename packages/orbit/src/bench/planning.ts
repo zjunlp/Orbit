@@ -21,12 +21,13 @@ import {
 import { methodIdentity } from "../harness/identity.ts";
 import type { AgentRegistry } from "../harness/registry.ts";
 import { inspectCandidate } from "../lib/candidate.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import { UserError } from "../lib/errors.ts";
 import type { Store } from "../store/index.ts";
 import { agentBlocker, jobRevision } from "./hub.ts";
 import { connectorIssues, executionPolicySnapshot, type PolicyRegistry } from "./policies.ts";
 import { bundleDigest, methodBasis, revisionOf } from "./revision.ts";
-import { contentDigest, resolveBinding } from "./samples.ts";
+import { resolveBinding } from "./samples.ts";
 
 export interface PlanningDeps {
   store: Store;

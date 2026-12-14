@@ -21,8 +21,9 @@ import {
   TAXONOMY_VALUES,
   type TaxonomyField,
 } from "../contracts/index.ts";
+import { contentDigest } from "../lib/content-digest.ts";
+import { legacyTaxonomy } from "./library/registry.ts";
 import { jobMatchesRegistration, methodBasis, revisionOf, stableDigest } from "./revision.ts";
-import { contentDigest } from "./samples.ts";
 
 export interface Listing {
   /** Timestamp of the retained successful data. */
@@ -74,28 +75,6 @@ export function benchIdentity(
     identity: { id: `derived-${stableDigest([b.adapter, path])}`, name: b.name },
     source: "derived",
   };
-}
-
-/** Old free-form domain words with an exact taxonomy domain; other words carry no taxonomy. */
-const LEGACY_DOMAINS: Record<string, NonNullable<BenchTaxonomy["domains"]>[number]> = {
-  software: "software",
-  "machine-learning": "machine-learning",
-  science: "science",
-  embodied: "robotics",
-  games: "games",
-};
-
-/**
- * Taxonomy domains of old domain words (task `domain` tags, labels written before the taxonomy).
- * `explicit`: an empty list is a known empty set rather than nothing said.
- */
-export function legacyTaxonomy(domains: string[] | undefined, explicit = false): BenchTaxonomy {
-  if (!domains) return {};
-  const values = domains.flatMap((d) => {
-    const value = Object.hasOwn(LEGACY_DOMAINS, d) ? LEGACY_DOMAINS[d] : undefined;
-    return value ? [value] : [];
-  });
-  return values.length || (explicit && !domains.length) ? { domains: values } : {};
 }
 
 /** Specific fields replace defaults; null and [] deliberately prevent inheritance. */
