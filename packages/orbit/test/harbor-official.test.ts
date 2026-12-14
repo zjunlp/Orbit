@@ -528,6 +528,27 @@ it("rejects Agents installed in a container when solves are process Runs", () =>
   expect(agentBlocker(codex, undefined, [], "process")).toBeNull();
 });
 
+it("refuses different agent and verifier gpu_types under one official lease", () => {
+  const r = root();
+  const toml = (verifierModel: string) => `[environment]
+cpus = 1
+memory_mb = 1024
+gpus = 1
+gpu_types = ["A100"]
+[verifier]
+environment_mode = "separate"
+[verifier.environment]
+cpus = 1
+memory_mb = 1024
+gpus = 1
+gpu_types = ["${verifierModel}"]
+`;
+  const differ = task(r, "differ", toml("H100"));
+  const same = task(r, "same", toml("A100"));
+  expect(parseHarborTask(differ, "differ", { runtime: "official" }).reason).toMatch(/gpu_types/);
+  expect(parseHarborTask(same, "same", { runtime: "official" }).supported).toBe(true);
+});
+
 it("judges support by the runtime that will run the task", () => {
   const r = root();
   const dir = join(r, "tasks", "steps");

@@ -487,6 +487,18 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     else verifyRes.gpuModels = verifierModels;
   } else if (verifierModels.length && ownVerifierEnv)
     problems.push("[verifier.environment] gpu_types requires a separate verifier");
+  const sameModels = (a: string[], b: string[]) =>
+    a.length === b.length && a.every((m) => b.includes(m));
+  // One official Trial holds one lease for both environments: its card models are their union.
+  if (
+    opts.runtime === "official" &&
+    gpuModels.length &&
+    verifierModels.length &&
+    !sameModels(gpuModels, verifierModels)
+  )
+    problems.push(
+      "different [environment] and [verifier.environment] gpu_types are not supported by the official runtime",
+    );
   const tags: Record<string, string> = {};
   for (const k of ["domain", "field", "subfield"]) {
     const v = str(meta[k]);

@@ -266,10 +266,12 @@ function rewriteCompose(args: string[], call: ComposeCall, cfg: ShimConfig): str
     );
   const held = [...live].flatMap((p) => plans[p] ?? []);
   const sum = (k: "cpus" | "memGB") => held.reduce((n, s) => n + (s[k] ?? 1), 0);
+  // Environments of one run that exist at once get different cards (the lease sums them).
+  const heldGpus = new Set(held.flatMap((s) => s.gpuIds ?? []));
   const override = composeOverride(model, {
     runId: cfg.runId,
     homeLabel: cfg.homeLabel,
-    gpuIds: cfg.gpuIds,
+    gpuIds: cfg.gpuIds.filter((id) => !heldGpus.has(id)),
     gpuMode: cfg.gpuMode,
     cpus: compose.cpus - sum("cpus"),
     memGB: compose.memGB - sum("memGB"),

@@ -105,6 +105,8 @@ export interface ServiceUse {
   cpus: number | null;
   memGB: number | null;
   gpus: number;
+  /** Leased cards bound to the service. */
+  gpuIds?: string[];
 }
 
 export interface ComposeOverride {
@@ -131,6 +133,29 @@ const isGpu = (d: Table) =>
     (c) => c === "gpu" || (typeof c === "string" && c.startsWith("nvidia")),
   );
 
+const GPU_DEVICE = /^(\/dev\/(nvidia|dri)|nvidia\.com\/)/;
+
+/**
+ * Ways to reach GPUs that bypass the reservation Orbit binds to the lease: privileged mode (every
+ * host device), GPU device nodes or CDI names, and the NVIDIA runtime selecting cards by variable.
+ */
+function unmeteredGpus(svc: Table, reserved: boolean): string | null {
+  if (svc.privileged === true) return "is privileged, which exposes every host device";
+  const devices = (Array.isArray(svc.devices) ? svc.devices : []).map((d) =>
+    typeof d === "string" ? d : String(table(d).source ?? ""),
+  );
+  const gpu = devices.find((d) => GPU_DEVICE.test(d));
+  if (gpu) return `maps the GPU device ${gpu}; declare GPUs as a device reservation`;
+  if (reserved) return null;
+  const visible = table(svc.environment).NVIDIA_VISIBLE_DEVICES;
+  if (
+    svc.runtime === "nvidia" ||
+    (typeof visible === "string" && !["void", "none", ""].includes(visible))
+  )
+    return "selects GPUs through the NVIDIA runtime; declare them as a device reservation";
+  return null;
+}
+
 /** GPUs a normalized service asks for: -1 means all, 0 none. */
 function gpuRequest(svc: Table): { count: number; rest: Table[] } {
   const reservations = table(table(table(svc.deploy).resources).reservations);
@@ -150,7 +175,8 @@ function gpuRequest(svc: Table): { count: number; rest: Table[] } {
 
 /**
  * The override for a resolved compose model (`docker compose config --format json`). Refuses GPU
- * requests beyond the lease and declared limits that do not fit the run's lease.
+ * requests beyond the cards given (`lease.gpuIds`: the run's cards not held by its other live
+ * environments), GPU access that bypasses the reservation, and declared limits that do not fit.
  */
 export function composeOverride(model: unknown, lease: ComposeLease): ComposeOverride {
   const labels = { [LABEL_PARENT]: lease.runId, [LABEL_HOME]: lease.homeLabel };
@@ -162,18 +188,21 @@ export function composeOverride(model: unknown, lease: ComposeLease): ComposeOve
     const cpus = nanoCpus(limits.cpus) ?? nanoCpus(svc.cpus);
     const memGB = bytesGB(limits.memory) ?? bytesGB(svc.mem_limit);
     const { count, rest } = gpuRequest(svc);
+    const unmetered = unmeteredGpus(svc, count !== 0);
+    if (unmetered) throw new ComposeRefusal(`orbit: compose service ${name} ${unmetered}`);
     const gpus = count < 0 ? lease.gpuIds.length : count;
     if (count !== 0 && lease.gpuIds.length === 0)
       throw new ComposeRefusal(
-        `orbit: compose service ${name} requests GPUs but this run leased none; request GPUs for the run`,
+        `orbit: compose service ${name} requests GPUs but none of this run's leased GPUs is free (leased GPUs held by its other environments are not shared)`,
       );
     if (gpus > lease.gpuIds.length)
       throw new ComposeRefusal(
-        `orbit: compose service ${name} requests ${gpus} GPU(s); this run leased ${lease.gpuIds.length}`,
+        `orbit: compose service ${name} requests ${gpus} GPU(s); ${lease.gpuIds.length} of this run's leased GPUs are free`,
       );
-    uses.push({ name, cpus, memGB, gpus });
-    const parts = [`"labels": ${JSON.stringify(labels)}`];
+    // Services of one environment share its cards, like compose itself (the lease counts their max).
     const ids = lease.gpuIds.slice(0, gpus);
+    uses.push({ name, cpus, memGB, gpus, ...(ids.length ? { gpuIds: ids } : {}) });
+    const parts = [`"labels": ${JSON.stringify(labels)}`];
     if (count === 0) {
       // Like Orbit's own containers: no lease, no GPU through a default NVIDIA runtime.
       parts.push(`"environment": ${JSON.stringify({ NVIDIA_VISIBLE_DEVICES: "void" })}`);

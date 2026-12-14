@@ -113,7 +113,7 @@ describe("compose override", () => {
     expect(y.services.db.environment).toEqual({ NVIDIA_VISIBLE_DEVICES: "void" });
     expect(o.services).toEqual([
       { name: "db", cpus: null, memGB: 1, gpus: 0 },
-      { name: "main", cpus: 2, memGB: 4, gpus: 1 },
+      { name: "main", cpus: 2, memGB: 4, gpus: 1, gpuIds: ["GPU-a"] },
     ]);
   });
 
@@ -138,5 +138,33 @@ describe("compose override", () => {
     expect(() => composeOverride(model, { ...lease, cpus: 2.5 })).toThrow(/declares 3 CPUs/);
     expect(() => composeOverride(model, { ...lease, memGB: 4.5 })).toThrow(/5 GB/);
     expect(() => composeOverride(model, { ...lease, cpus: 3, memGB: 5 })).not.toThrow();
+  });
+
+  it("refuses GPU access that bypasses the reservation bound to the lease", () => {
+    const with_ = (svc: Record<string, unknown>) => ({
+      services: { side: { image: "alpine", mem_limit: "1073741824", cpus: 1, ...svc } },
+    });
+    for (const [svc, why] of [
+      [{ privileged: true }, /privileged/],
+      [
+        { devices: [{ source: "/dev/nvidia1", target: "/dev/nvidia1", permissions: "rwm" }] },
+        /\/dev\/nvidia1/,
+      ],
+      [{ devices: ["nvidia.com/gpu=all"] }, /nvidia\.com\/gpu=all/],
+      [{ runtime: "nvidia", environment: { NVIDIA_VISIBLE_DEVICES: "all" } }, /NVIDIA runtime/],
+      [{ environment: { NVIDIA_VISIBLE_DEVICES: "0" } }, /NVIDIA runtime/],
+    ] as const)
+      expect(() => composeOverride(with_(svc), lease)).toThrow(why);
+    expect(() =>
+      composeOverride(with_({ devices: [{ source: "/dev/fuse", target: "/dev/fuse" }] }), lease),
+    ).not.toThrow();
+  });
+
+  it("binds only the cards it is given (those not held by the run's other environments)", () => {
+    const o = composeOverride(model, { ...lease, gpuIds: ["GPU-b"] });
+    expect(parsed(o.text).services.main.deploy.resources.reservations.devices).toEqual([
+      { driver: "nvidia", device_ids: ["GPU-b"], capabilities: ["gpu"] },
+    ]);
+    expect(o.services.find((x) => x.name === "main")?.gpuIds).toEqual(["GPU-b"]);
   });
 });
