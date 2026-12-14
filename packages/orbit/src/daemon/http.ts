@@ -1,8 +1,8 @@
 import type { Context } from "hono";
 import { z } from "zod";
 import { AuthError } from "../auth/index.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
 import { NotifyError } from "../notify/index.ts";
-import { NotFoundError, UserError } from "../runs/service.ts";
 
 /** Call the run's node; an unreachable node is a 502 with the reason. */
 export async function remoteRecords<T>(fn: () => Promise<T>): Promise<T> {

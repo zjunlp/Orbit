@@ -1,5 +1,3 @@
-export class UserError extends Error {}
+import { UserError } from "../lib/errors.ts";
 
 export class RunSubmissionConflict extends UserError {}
-
-export class NotFoundError extends Error {}

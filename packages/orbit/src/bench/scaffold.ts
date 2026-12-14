@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, realpath, rename, rm, rmdir, writeFile } from "n
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { OrbitPaths } from "../config/paths.ts";
 import { BenchInitRequest, type BenchInitResult } from "../contracts/bench-init.ts";
-import { UserError } from "../runs/errors.ts";
+import { UserError } from "../lib/errors.ts";
 
 const runtime = `import os
 from pathlib import Path

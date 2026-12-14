@@ -24,7 +24,7 @@ import {
   readLog,
   readMetrics,
 } from "../../records/index.ts";
-import { RunSubmissionConflict } from "../../runs/service.ts";
+import { RunSubmissionConflict } from "../../runs/errors.ts";
 import { alignEnvironment } from "../../sessions/environment.ts";
 import { loadTranscript, projectTranscript } from "../../sessions/index.ts";
 import type { AppDeps } from "../app.ts";

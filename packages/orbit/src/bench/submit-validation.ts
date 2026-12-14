@@ -9,7 +9,7 @@ import {
   type SampleIdentity,
   SeedPartitionKey,
 } from "../contracts/index.ts";
-import { UserError } from "../runs/service.ts";
+import { UserError } from "../lib/errors.ts";
 import { checkSamplePlan } from "./samples.ts";
 
 const LegacySeedCounts = z.record(z.string().regex(/^\d+$/), z.number().int().nonnegative());

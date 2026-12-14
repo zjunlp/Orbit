@@ -16,9 +16,10 @@ import {
   type Run,
   type RunEvent,
 } from "../contracts/index.ts";
+import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import type { DispatchResult, RemoteNode, RemotePlacement } from "../runs/placement.ts";
-import { type RunService, UserError } from "../runs/service.ts";
+import type { RunService } from "../runs/service.ts";
 import type { RemoteSync, Store } from "../store/index.ts";
 import { packBundle, treeHash } from "../workspace/bundle.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";

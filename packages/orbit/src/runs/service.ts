@@ -38,6 +38,7 @@ import * as docker from "../executor/docker.ts";
 import type { Prepared } from "../harness/index.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { contentDigest } from "../lib/content-digest.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
 import {
@@ -57,7 +58,7 @@ import { snapshotProject } from "../workspace/snapshot.ts";
 import * as checkpoint from "./checkpoint.ts";
 import * as cleanup from "./cleanup.ts";
 import type { RunContext } from "./context.ts";
-import { NotFoundError, RunSubmissionConflict, UserError } from "./errors.ts";
+import { RunSubmissionConflict } from "./errors.ts";
 import { type Control, containerName, DOCKER_RETRY_MS } from "./execution.ts";
 import * as launch from "./launch.ts";
 import * as phases from "./phases.ts";
@@ -81,9 +82,6 @@ import { STARTED } from "./shim.ts";
 import { runTrajectory } from "./trajectory.ts";
 import type { Targets, UsageSampler } from "./usage.ts";
 import * as watch from "./watch.ts";
-
-export { NotFoundError, RunSubmissionConflict, UserError } from "./errors.ts";
-export { installBundle } from "./launch.ts";
 
 export interface RunServiceDeps {
   store: Store;

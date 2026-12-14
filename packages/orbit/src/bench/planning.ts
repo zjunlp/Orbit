@@ -21,7 +21,7 @@ import {
 import { methodIdentity } from "../harness/identity.ts";
 import type { AgentRegistry } from "../harness/registry.ts";
 import { inspectCandidate } from "../lib/candidate.ts";
-import { UserError } from "../runs/service.ts";
+import { UserError } from "../lib/errors.ts";
 import type { Store } from "../store/index.ts";
 import { agentBlocker, jobRevision } from "./hub.ts";
 import { connectorIssues, executionPolicySnapshot, type PolicyRegistry } from "./policies.ts";

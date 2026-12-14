@@ -11,11 +11,11 @@ import {
 import * as docker from "../executor/docker.ts";
 import { finishHarness, resumeAgentCommand } from "../harness/index.ts";
 import { builtinRegistry } from "../harness/registry.ts";
+import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { dirBytes } from "../records/index.ts";
 import { runAgentSession } from "../sessions/index.ts";
 import type { RunContext } from "./context.ts";
-import { UserError } from "./errors.ts";
 
 type Context = Pick<RunContext, "dirs" | "homeLabel" | "mustGet" | "save" | "redactor">;
 

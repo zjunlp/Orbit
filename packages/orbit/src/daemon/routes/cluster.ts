@@ -7,7 +7,7 @@ import {
   NodeAddInput,
   type NodeStatus,
 } from "../../contracts/index.ts";
-import { NotFoundError, UserError } from "../../runs/service.ts";
+import { NotFoundError, UserError } from "../../lib/errors.ts";
 import type { AppDeps } from "../app.ts";
 
 export function registerClusterRoutes(api: Hono, deps: AppDeps): void {

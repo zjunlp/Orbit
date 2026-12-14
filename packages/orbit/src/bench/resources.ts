@@ -16,7 +16,7 @@ import {
   type Trial,
 } from "../contracts/index.ts";
 import { resourceReadings } from "../contracts/metrics.ts";
-import { UserError } from "../runs/errors.ts";
+import { UserError } from "../lib/errors.ts";
 import { tokenUsage } from "../sessions/tokens.ts";
 import { timedOut } from "./classify.ts";
 import { benchmarkExecutionSettings } from "./revision.ts";

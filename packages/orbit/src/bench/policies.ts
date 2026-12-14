@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { PolicyDefinition, type PolicyDefinitionInput, PolicyList } from "../contracts/index.ts";
+import { UserError } from "../lib/errors.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
-import { UserError } from "../runs/errors.ts";
 
 const LIGHTNAV_HSSD_ACTION = {
   semantic: "discrete_navigation_action_id",

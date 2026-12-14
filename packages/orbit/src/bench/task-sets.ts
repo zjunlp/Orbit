@@ -30,8 +30,8 @@ import {
   type TaskPartition,
   taskSuite,
 } from "../contracts/index.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
-import { NotFoundError, UserError } from "../runs/errors.ts";
 import { benchIdentity } from "./catalog.ts";
 import { loadResources } from "./resources.ts";
 import { executionCapabilities, stableDigest } from "./revision.ts";

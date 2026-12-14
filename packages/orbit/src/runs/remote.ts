@@ -10,11 +10,11 @@ import {
   type RunEvent,
   RunSpec,
 } from "../contracts/index.ts";
+import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { safeJoin } from "../records/index.ts";
 import { bundleDir, isBundleHash } from "../workspace/bundle.ts";
 import type { RunContext } from "./context.ts";
-import { UserError } from "./errors.ts";
 import { REFUSAL_TTL_MS } from "./execution.ts";
 import type { DispatchResult, RemoteNode } from "./placement.ts";
 import { hostNetworkError } from "./preflight.ts";

@@ -27,9 +27,10 @@ import {
   trialRunIds,
 } from "../contracts/index.ts";
 import { metricValue, resolveMetrics } from "../contracts/metrics.ts";
+import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { readRegular } from "../lib/safe-fs.ts";
-import { type RunService, UserError } from "../runs/service.ts";
+import type { RunService } from "../runs/service.ts";
 import { type AgentFailure, loadRunAgentTranscript, runAgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
 import { DatasetRegistry } from "../workspace/datasets.ts";

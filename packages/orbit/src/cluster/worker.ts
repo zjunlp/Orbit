@@ -15,10 +15,11 @@ import {
   RemoteSubmit,
   type Run,
 } from "../contracts/index.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
 import { tokenMatches } from "../lib/tokens.ts";
 import { VERSION } from "../lib/version.ts";
 import { decodePath, listArtifacts, outputFile } from "../records/index.ts";
-import { NotFoundError, type RunService, UserError } from "../runs/service.ts";
+import type { RunService } from "../runs/service.ts";
 import { bundleDir, isBundleHash, receiveBundle } from "../workspace/bundle.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";
 

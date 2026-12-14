@@ -11,7 +11,7 @@ import {
   type Benchmark,
   PolicyDefinition,
 } from "../../contracts/index.ts";
-import { NotFoundError, UserError } from "../../runs/service.ts";
+import { NotFoundError, UserError } from "../../lib/errors.ts";
 import type { AppDeps } from "../app.ts";
 import { num } from "../http.ts";
 

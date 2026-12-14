@@ -19,6 +19,7 @@ import {
   type TrajectoryExportRequest,
   type TrajectoryExportResult,
 } from "../contracts/index.ts";
+import { UserError } from "../lib/errors.ts";
 import type { Redactor } from "../lib/redact.ts";
 import { VERSION } from "../lib/version.ts";
 import {
@@ -29,7 +30,6 @@ import {
 } from "../sessions/export/convert.ts";
 import { assertNoSecrets, omitSensitiveText, redactExport } from "../sessions/export/security.ts";
 import { trajectoryTokens } from "../sessions/tokens.ts";
-import { UserError } from "./service.ts";
 
 export const TRAJECTORY_LICENSE_NOTICE =
   "Trajectories may contain upstream benchmark content and model-generated content. Check applicable licenses before redistribution.";

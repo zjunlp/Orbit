@@ -14,9 +14,10 @@ import {
   type Run,
   TERMINAL_STATES,
 } from "../contracts/index.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
-import { NotFoundError, type RunService, UserError } from "../runs/service.ts";
+import type { RunService } from "../runs/service.ts";
 import type { Store } from "../store/index.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";
 import {

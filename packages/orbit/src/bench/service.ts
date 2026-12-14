@@ -69,9 +69,10 @@ import {
 } from "../contracts/index.ts";
 import { resolveMetrics } from "../contracts/metrics.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { dirBytes } from "../records/index.ts";
-import { AUTH_TEST_GROUP, NotFoundError, type RunService, UserError } from "../runs/service.ts";
+import { AUTH_TEST_GROUP, type RunService } from "../runs/service.ts";
 import type { AgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
 import { DatasetRegistry } from "../workspace/datasets.ts";

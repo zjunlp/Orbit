@@ -7,7 +7,7 @@ import {
   type TrajectoryExportRequest,
   type Trial,
 } from "../contracts/index.ts";
-import { NotFoundError, UserError } from "../runs/service.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
 import type { Store } from "../store/index.ts";
 
 export interface ExportSelection {
