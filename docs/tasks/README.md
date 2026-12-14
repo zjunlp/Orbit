@@ -194,6 +194,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Harbor and code / research benchmarks
 
+- [20261214](20261214-harbor-migration.md) Official Harbor preparation, direct evidence and native bridges
 - [20261214](20261214-benchmark-routes.md) Execution paths, Harbor source identity and Terminal-Bench comparisons
 
 - [Remaining benchmark integrations](20261116-remaining-benchmarks.md)

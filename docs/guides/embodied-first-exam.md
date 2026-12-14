@@ -4,11 +4,20 @@ Orbit loads Embodied First Exam (EFE) through the Harbor adapter using the upstr
 definitions and their original environment and verifier requirements. Preparation checks the
 task listing; it does not make every simulator, licensed asset or GPU task runnable.
 
+When reusing a checkout, initialize the pinned recursive submodules, including
+`third_party/RoboTwin/XPolicyLab`. Orbit validates the full source and does not update
+a reused checkout. The upstream setup specifies Harbor 0.23.0. Discovery with 0.27.0
+does not establish simulator or scoring parity.
+
+Tasks that share host PID or cgroup namespaces are excluded by default. Only on a suitable
+host with a trusted monitor and explicit approval, add `--set hostNamespaces=allow`. This does
+not supply simulator images, devices, licensed data or a working live controller.
+
 ## Prepare and inspect
 
 ```bash
 orbit bench resources embodied-first-exam
-orbit bench prepare embodied-first-exam
+orbit bench prepare embodied-first-exam --set harborPython=/opt/harbor-venv/bin/python
 orbit logs <preparation-run> -f
 orbit wait <preparation-run>
 orbit bench preparation <preparation-run>
@@ -23,7 +32,7 @@ Task images are prepared when the tasks run, not by completing registration alon
 An existing clean checkout at the recipe's pinned revision can be reused in place:
 
 ```bash
-orbit bench prepare embodied-first-exam --reuse source=/data/embodied-first-exam
+orbit bench prepare embodied-first-exam --set harborPython=/opt/harbor-venv/bin/python --reuse source=/data/embodied-first-exam
 ```
 
 Keep Orbit's preparation directory separate from the checkout and outside the Orbit installation.

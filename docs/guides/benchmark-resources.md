@@ -106,10 +106,12 @@ judge configuration or toolchain installation. Missing setup stays pending.
 
 ## Harbor task registrations
 
-The direct Harbor recipes accept `harborPython`. To compare an official Trial with a current
-setup, choose a new registration name. In Web, fill **Official Harbor Python** with the absolute
-path on the daemon host. A blank field keeps the TypeScript runtime. In the CLI, omit the setting
-for that default. A complete `--registration-file` carries its own settings.
+All four direct recipes and the FrontierSWE v2, WANDR and RLE-Bench bridges require
+`harborPython`. In Web, enter the absolute path on the daemon host under **Official Harbor Python**.
+Use a new name for comparisons. Without the interpreter, preparation stays pending.
+A complete `--registration-file` supplies its own settings. Existing registrations keep their
+runtime. Manual `--adapter harbor` registrations select official Trials with `-c harborPython=...`.
+Use `-c runtime=orbit` only for legacy comparisons.
 
 ```bash
 orbit bench prepare terminal-bench-4 --name tb4-official \
@@ -148,10 +150,19 @@ The release workflow pins prebuilt images and regenerates the task manifest. Kee
 Hub results separate. All 70 Science task digests match the bundled manifest and Hub revision 10.
 Matching task content alone does not establish full-suite scoring parity. [Scope and comparison procedure](../tasks/20261214-benchmark-routes.md).
 
-TextArena and Embodied First Exam also accept explicit official Trial setups. TextArena's
-conversation recorder still requires the TypeScript path. MetaWorld+ simulator evidence import
-has fixture coverage on the official path. Tasks requesting host namespaces require explicit
-registration consent. FrontierSWE v2, WANDR and RLE-Bench keep their own adapter recipes.
+Register downloaded Hub tasks separately from Git sources. For example, use the directory
+containing the extracted task directories and keep the package digests for comparison.
+
+```bash
+orbit bench add tb4-hub-r4 /data/tb4-hub-r4/tasks --adapter harbor \
+  -c harborPython=/opt/harbor-venv/bin/python -c harborVersion=0.27.0
+```
+
+[TextArena](textarena.md) records supported game conversations on the official path.
+[Embodied First Exam](embodied-first-exam.md) excludes tasks requiring host namespaces by default.
+[FrontierSWE v2 and WANDR](../../examples/bench-adapters/harbor-suites/README.md) keep native
+scoring. [RLE-Bench](../../examples/bench-adapters/rle-bench/README.md) requires a prepared
+catalog and pinned image pairs. See [migration checks](../tasks/20261214-harbor-migration.md).
 
 ## Authorization and network access
 

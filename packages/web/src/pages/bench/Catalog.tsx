@@ -920,7 +920,7 @@ function ClassificationDetail({ e }: { e: CatalogEntry }) {
       </div>
       <div className="classification-integration">
         <span>Integration</span>
-        <b>{setupFormat(e)} </b>
+        <b>{setupFormat(e)}</b>
       </div>
     </div>
   );

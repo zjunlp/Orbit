@@ -8,7 +8,7 @@ support for every TextArena environment or arbitrary multiplayer configurations.
 
 ```bash
 orbit bench resources textarena
-orbit bench prepare textarena
+orbit bench prepare textarena --set harborPython=/opt/harbor-venv/bin/python
 orbit logs <preparation-run> -f
 orbit wait <preparation-run>
 orbit bench preparation <preparation-run>
@@ -24,7 +24,7 @@ It does not execute every game, install a model or establish calibration.
 To reuse an existing checkout at the recipe's pinned revision:
 
 ```bash
-orbit bench prepare textarena --reuse source=/data/harbor
+orbit bench prepare textarena --set harborPython=/opt/harbor-venv/bin/python --reuse source=/data/harbor
 ```
 
 The supplied checkout must have no tracked edits. Keep the separate preparation directory
@@ -50,9 +50,11 @@ orbit bench calibrate textarena --task <supported-task-id> --seeds 2
 ```
 
 Calibration starts real control Runs and may build or pull task images. Review the
-reported empty/oracle results, repeatability, cleanup and rescoring before using this setup
+reported empty/oracle results, repeatability and cleanup before using this setup
 for comparisons. A successful sample is evidence for that sample, not all games or live-model
-performance. Recorded conversation evidence is available in the trial review.
+performance. For supported game servers the official Trial adds a Compose overlay only to the
+game service. The trial review includes recorded actions and observations when present.
+This is environment evidence. Inspect the Agent session separately. Official Trials cannot be rescored yet.
 
 In Web, **Benchmarks → Prepare resources → TextArena** offers the same preparation and status
 flow. The guide opens inside the page; its source links require network access. After

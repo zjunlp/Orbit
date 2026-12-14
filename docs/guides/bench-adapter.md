@@ -80,13 +80,13 @@ trial review 显示最新 attempt 的 `completed` / `execution_timeout` / `execu
 ## 2. Harbor 路线
 
 ```bash
-orbit bench add tbs /path/to/terminal-bench-science --adapter harbor
+orbit bench add tbs /path/to/terminal-bench-science/tasks --adapter harbor -c harborPython=/opt/harbor-venv/bin/python
 orbit bench tasks tbs                      # 列出任务；不支持的任务给出原因
 orbit bench run tbs -t <task> -m oracle -m empty -n smoke
 orbit bench show <job>
 ```
 
-Orbit 读取的 `task.toml` 字段：
+新建登记时，`harborPython` 自动选择官方 Trial。既有登记保持原执行方式，旧版对照可显式指定 `-c runtime=orbit`。下面的字段翻译、限制与独立 verify Run 仅适用于旧 TS 路径。
 
 | 字段 | 用途 |
 | --- | --- |
@@ -107,7 +107,7 @@ main 租用，否则由第一个非监控服务租用；监控服务看到同一
 verifier 必须把分数写到 `/logs/verifier/reward.txt`（一个数）或 `reward.json`（`reward` 键或唯一键），满分为 1。
 `environment/docker-compose.yaml` 中的其他服务作为服务容器与 solve Run 一起启动（就绪后才启动 Agent），`service = "<名>"` 的 artifacts 从该服务采集；服务日志在 solve Run 的 `output/services/<名>/log`。shared 模式（默认）的 verifier 在 solve Run 的同一容器里、求解结束后运行（after 阶段），这类 trial 不能 `bench rescore`。
 
-**官方 Harbor 运行时（试点）。** 登记时选择运行时，之后该 benchmark 的所有作业都使用这个运行时，失败时不会切换：
+**官方 Harbor 运行时。** 登记时选择运行时，之后该 benchmark 的所有作业都使用这个运行时，失败时不会切换：
 
 ```bash
 # Harbor 装在独立环境里，例如 python3.13 -m venv /opt/harbor-venv && /opt/harbor-venv/bin/pip install /path/to/harbor-checkout
@@ -124,7 +124,7 @@ orbit bench run tbs-official -t <task> -m oracle -m empty -n smoke
 Harbor 的产物在 solve Run 的 `output/harbor/<trial>/`（`result.json`、`trial.log`、`verifier/`）。Orbit 负责租约、
 给所有 Compose 容器加标签并绑定租约内的 GPU、确认清理，以及导入结果。官方运行时的 trial 暂不支持 `bench rescore`。
 
-试点已验证 oracle、empty 的单步和多步示例，以及通过 Orbit 连接器运行的自定义脚本 Harness。
+已验证 oracle、empty 的单步和多步示例，以及通过 Orbit 连接器运行的自定义脚本 Harness。
 使用 CLI Agent 时，需挂载宿主机已有的实现。需要在容器内安装 Agent、向 Agent 提供任务自带 MCP 或 Skills 的组合会在提交时拒绝。
 各步验证模式必须一致，暂不支持为单步单独声明验证环境。真实模型调用和 GPU 任务仍待验证。
 

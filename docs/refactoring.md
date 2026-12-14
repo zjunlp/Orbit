@@ -206,15 +206,19 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 
 ## 5. Harbor 专项
 
-### 5.1 现有依赖（迁移与淘汰评估的输入）
+### 5.1 当前迁移范围
 
-| 使用者 | 依赖 | 迁移去向 |
+四个直连和三个桥接的生成配方均使用官方 Trial。[迁移记录](tasks/20261214-harbor-migration.md)区分预检、真实对照和未验证的条件。
+
+| 使用者 | 官方路径 | 退役 TS 前的核对项 |
 | --- | --- | --- |
-| Terminal-Bench、Terminal-Bench Science（`bench/benchmarks/terminal-bench-*.ts`） | 内置 `harbor` 适配器 | 官方运行时 + CLI 连接器（阶段 4） |
-| Embodied First Exam | `extensions.ts` 的标签、MetaWorld+ 轨迹（读 `services/sim/data`） | 官方运行时下侧车证据路径不同，需要在扩展里增加官方产物路径的读取 |
-| TextArena | 游戏侧车记录器（改写 Orbit 服务规格） | 官方运行时下不能改写侧车，改为只读导入游戏日志，或保留 TS 运行时 |
-| WANDR、FrontierSWE v2（`examples/bench-adapters/harbor-suites`） | 直接导入 `harborAdapter/harborReview/harborReward` | 保持导出。WANDR 多指标打分可在官方结果的 rewards 上复用 |
-| RLE-Bench | 外部适配器委托内置 `harbor` 适配器，清空转发配置后使用默认 TS 运行时，另行定义指标 | 退役 TS 运行时前验证任务映射、镜像固定与原生评分 |
+| Terminal-Bench 4.0 和 Science | 内置 `harbor` 适配器和 CLI 连接器 | 区分 Git 与 Hub 任务摘要，按方法选择样本 |
+| Embodied First Exam | 从官方产物清单读取 MetaWorld+ 模拟器记录 | 在获准的宿主机验证监控器、设备和真实环境证据 |
+| TextArena | 通过 Compose 覆盖文件只给游戏服务挂载记录器 | 对照已有登记使用的转换器和对局证据 |
+| WANDR、FrontierSWE v2 | 桥接保留原生指标、任务账户和参考解条件 | 核对实际裁判、网络与不同 GPU 型号约束 |
+| RLE-Bench | 转发官方运行时配置，固定解题与验证镜像 | 核对原生校验、证据和可准备的任务范围 |
+
+旧登记和已冻结的作业继续使用原口径。清理时仅删除旧执行与验证实现，保留官方路径仍需的 Compose 解析、资源预检和证据导入。
 
 ### 5.2 可行性验证结果
 

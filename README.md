@@ -92,7 +92,7 @@ The catalog contains **63 benchmark families**. Selected examples are below; see
 Register a prepared Harbor task directory and run an evaluation:
 
 ```bash
-orbit bench add demo /absolute/path/to/tasks --adapter harbor
+orbit bench add demo /absolute/path/to/tasks --adapter harbor -c harborPython=/opt/harbor-venv/bin/python
 orbit bench tasks demo
 orbit auth add codex --harness codex --kind login
 orbit bench run demo -t TASK_ID -m candidate=codex,auth=codex --seeds 1

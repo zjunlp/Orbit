@@ -467,7 +467,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 
 | 方式 | 适用 | 新 benchmark 需要做的事 |
 | --- | --- | --- |
-| `harbor` | 已是 Harbor 格式，或 hub 可导出 Harbor | `orbit bench add --adapter harbor`，核对 TS 适配器覆盖的任务与 Compose 能力 |
+| `harbor` | 已是 Harbor 格式，或 hub 可导出 Harbor | `orbit bench add --adapter harbor -c harborPython=<绝对路径>`，分方法核对任务覆盖 |
 | `manifest` | 有镜像、入口命令、结果文件 | `orbit-bench.yaml`（`bench/adapters/manifest.ts`）：镜像、任务枚举、运行命令、角色资源、结果解析、上游错误 → `FailureKind`、官方聚合 |
 | `sdk` | 需要交互桥或可信 sidecar | 基于 Python SDK `examples/sdk/orbit_bench`（service 框架、证据签名与复核、失败映射、readiness），只写环境启动与读结果 |
 | `native` | 必须保留上游 runner 或原生仿真协议 | 内置包装（ASI）或原生具身 adapter（§7.10） |
@@ -475,11 +475,11 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 接入方式与任务交互要求分开判断。同协议接入优先复用 `agentTask`，按品牌绑定上游脚本的组合须标明限制。所有方式复用 §7.5 和同一条 Run 执行路径。做法见[接入指南](guides/bench-adapter.md)与[发现与接入](guides/benchmark-onboarding.md)。
 
 - **Harbor 适配器**（`bench/adapters/harbor/`：任务解析 `task.ts`、Compose 子集 `compose.ts`、Orbit 运行时 `orbit-runtime.ts`；EFE、TextArena 等组织专有证据只在 `extensions.ts`）：任务目录含 `task.toml`、`instruction.md`、`environment/`、`tests/`、`solution/`。
-  镜像、资源、超时、网络和用户来自 `task.toml`；verifier 模式按 Harbor 规则解析——shared 在 solve 容器的 after 阶段运行 `tests/test.sh`，
+  镜像、资源、超时、网络和用户来自 `task.toml`。旧 TS 运行时按 Harbor 规则解析 verifier 模式，shared 在 solve 容器的 after 阶段运行 `tests/test.sh`，
   separate 起独立 verify Run；`environment/docker-compose.yaml` 翻译成服务容器（无 `x-orbit-role` 的 GPU reservation 按 Compose
   单机语义共享同一组卡）。**未实现的设置一律标为 unsupported 而不是忽略**；用户显式允许的偏差（如 `allowlistNetwork=public`、
   `gpuTypes=any`）写入任务 tag `deviations` 并作为每个 trial 的 issue。主指标 `resolved`（reward ≥ 1 的比例）。
-  **运行时**由注册固定：默认 `orbit`（上述 TS 运行时，作为兼容运行时与对照基线）；`-c runtime=official -c harborPython=<路径>`
+  **运行时**由注册固定。新建内置 Harbor 登记时，`-c harborPython=<绝对路径>` 选择 `runtime=official`，
   让每个 trial 在一个 process Run 中运行一次官方 Harbor `Trial.create()/trial.run()`（`bench/adapters/harbor/official-runtime.ts`，
   `assets/python/orbit_harbor_trial.py`）：租约取解题环境（含 compose 与 Harbor 出口侧车）与独立验证环境的较大者，
   `composeProjects: sequential`（多步任务的独立验证与解题环境并存，取两者之和并用 `concurrent`），runner 在 Run 内验证；
@@ -493,8 +493,9 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
   认证与 bundle，连接器经 `$ORBIT_AGENT_HANDOFF` 把 CLI 与 Agent home 上传到 Harbor 环境、以 Harbor 的指令运行、再取回 home，原生任务与 Harbor 任务因此运行同一 Harness。
   失败不切换运行时；Harbor 的官方口径（mean reward，无奖励计 0）声明为 `official`。
-  直连配方指定 `harborPython` 时探测并固定 `harborVersion`，版本不符时终止。源码任务树登记注明 Git 修订，官方 Trial 的任务摘要取自其锁文件。
-  Orbit 自研的 TS Harbor 运行时保留为默认与对照基线，只做正确性修复，不再扩展新功能；各家族与官方运行时结果对齐后再退役。
+  四个直连与三个桥接配方都要求 `harborPython`，探测并固定 `harborVersion`，版本不符时终止。源码登记注明 Git 修订，官方 Trial 的任务摘要取自其锁文件。
+  桥接只补充上游要求的配置、镜像与判分，保留官方 Trial 的无效判定。自行验证的可信进程 runner 从 `passEnv` 解析判分变量，Agent 使用独立的交接文件。
+  未指定运行时的旧登记继续走 TS。新建 TS 对照须明确 `-c runtime=orbit`。旧登记、复测和验证依赖迁完后删除 TS 执行路径，保留共用的任务解析与结果导入。
 - **ASI 原生包装**（`bench/adapters/asi.ts`）：solve 以 process 后端运行原生 runner，verify 运行原生 scorer；拒绝已知不兼容的上游版本，不 monkey-patch。
 - **外部适配器示例**在 `examples/bench-adapters/<benchmark>/`，每个 README 写明该 benchmark 的协议、条件与已知限制。
 

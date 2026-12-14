@@ -28,8 +28,8 @@ has both a native Policy route and a separate vla-eval route.
 
 | `integrations[].execution` | Routes | What runs |
 | --- | ---: | --- |
-| `harbor` | 4 | Terminal-Bench 4.0, Terminal-Bench Science, TextArena and Embodied First Exam use the built-in Harbor adapter. The local registration selects the runtime. |
-| `harbor-bridge` | 3 | FrontierSWE v2, WANDR and RLE-Bench delegate to the TypeScript Harbor runtime through their own adapters. They retain their original grading conditions. |
+| `harbor` | 4 | Terminal-Bench 4.0, Terminal-Bench Science, TextArena and Embodied First Exam use the built-in Harbor adapter. New recipes require an official Harbor Python. |
+| `harbor-bridge` | 3 | FrontierSWE v2, WANDR and RLE-Bench use the official Trial through adapters that retain native grading and preparation checks. |
 | `native` | 31 | Benchmark runners, SDKs and external adapters, including SWE-bench Verified and the offline τ² controls. |
 | `policy` | 27 | Native embodied Policy integrations with their own simulator and episode protocol. |
 

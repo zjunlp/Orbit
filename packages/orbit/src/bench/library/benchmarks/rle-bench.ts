@@ -22,13 +22,13 @@ export const rleBench: Omit<SupportedBenchmark, "registrationNames"> = {
     route(
       "Native Harbor bridge",
       adapter("rle-bench"),
-      "All 51 workflows remain visible; tasks 07 and 08 use the supported Harbor subset. Task 09 lacks native grader isolation; other unsupported runtime conditions remain explicit.",
+      "All 51 workflows remain visible; the official Trial requires prepared solver and verifier image pins. Preparation covers tasks 07 and 08. Task 09 lacks native grader isolation; other unsupported runtime conditions remain explicit.",
       "harbor-bridge",
     ),
   ],
   verification: checked(
-    "Native empty/reference calibration passed on task08; saved output from a provider-interrupted Agent run was independently graded. Task07 and full-suite equivalence remain unverified.",
-    "docs/tasks/20261110-embodied-harness-benchmarks.md",
+    "Official Trials met the native reference floor and empty expectation on task08 with independent verification. Task07 and full-suite equivalence remain unverified.",
+    "docs/tasks/20261214-harbor-migration.md",
   ),
   suites: ["Robot perception", "Policy learning", "Control", "Robot design"],
 };
