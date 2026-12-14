@@ -17,7 +17,13 @@ import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { toRunSpec } from "../src/bench/run-spec.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
-import { AdapterRequest, type AdapterRunSpec, Method, Run } from "../src/contracts/index.ts";
+import {
+  AdapterRequest,
+  type AdapterRunSpec,
+  Method,
+  Run,
+  type Trial,
+} from "../src/contracts/index.ts";
 import { agentCommand } from "../src/harness/index.ts";
 import { builtinRegistry } from "../src/harness/registry.ts";
 import { RunService } from "../src/runs/service.ts";
@@ -269,6 +275,88 @@ it("scores a runner-verified trial from its solve Run without a verify Run", asy
   expect(submitted).toHaveLength(1);
   expect(() => bench.rescore(job.id)).toThrow(/does not support rescoring/);
   bench.stop();
+});
+
+it("keeps runner verification when a restart adopts an unlinked solve", async () => {
+  const r = root();
+  task(r, "sep", SEPARATE);
+  const paths = orbitPaths({ ORBIT_HOME: root() });
+  ensureHome(paths);
+  const store = new Store(paths.db);
+  stores.push(store);
+  const runs = new RunService({ store, paths, probe: vi.fn() });
+  const submitted: Run[] = [];
+  vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+    const queued = Run.parse({
+      id: `run-${submitted.length + 1}`,
+      spec,
+      state: "queued",
+      reason: null,
+      exitCode: null,
+      node: "fixture",
+      image: null,
+      containerId: null,
+      lease: null,
+      code: null,
+      cleanup: "pending",
+      note: "",
+      createdAt: at,
+      startedAt: null,
+      endedAt: null,
+    });
+    store.putRun(queued);
+    submitted.push(queued);
+    return queued;
+  });
+  const registry = new BenchmarkRegistry(paths.benchmarks);
+  registry.put({
+    name: "fixture",
+    path: r,
+    adapter: "harbor",
+    config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
+  });
+  const self = [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))];
+  const first = new BenchService({ store, paths, runs, registry, self });
+  first.start();
+  const job = await first.submit({
+    benchmark: "fixture",
+    methods: [{ name: "o", agent: "oracle" }],
+  });
+  await expect.poll(() => store.trials(job.id)[0]?.state, { timeout: 15_000 }).toBe("solving");
+  first.stop();
+  // The daemon stopped after submitting the solve Run and before linking it to the trial.
+  const unlinked = store.trials(job.id)[0] as Trial;
+  store.putTrial({ ...unlinked, state: "pending", solveRunId: null, verification: undefined });
+  const solve = submitted[0] as Run;
+  expect(solve.spec.tags.verification).toBe("runner:separate");
+  const restarted = new BenchService({ store, paths, runs, registry, self });
+  await restarted.enforceCalibrationBudgets();
+  restarted.start();
+  await expect
+    .poll(() => store.getTrial(unlinked.id)?.solveRunId, { timeout: 15_000 })
+    .toBe(solve.id);
+  expect(store.getTrial(unlinked.id)?.verification).toEqual({
+    by: "runner",
+    environment: "separate",
+  });
+  write(
+    join(runs.dirs(solve.id).output, "harbor", unlinked.id, "orbit-harbor.json"),
+    JSON.stringify({ state: "finished", verifierMode: "separate", rewards: { reward: 1 } }),
+  );
+  const done = {
+    ...solve,
+    state: "succeeded" as const,
+    exitCode: 0,
+    cleanup: "done" as const,
+    startedAt: at,
+    endedAt: at,
+  };
+  store.putRun(done);
+  runs.emit("change", { run: done });
+  await expect.poll(() => store.getTrial(unlinked.id)?.state, { timeout: 15_000 }).toBe("done");
+  expect(store.getTrial(unlinked.id)?.outcome).toMatchObject({ evaluation: "valid", score: 1 });
+  expect(submitted).toHaveLength(1);
+  restarted.stop();
 });
 
 it("judges support by the runtime that will run the task", () => {

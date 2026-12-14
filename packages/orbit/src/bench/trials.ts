@@ -23,7 +23,7 @@ import {
   sampleIdentity,
   sampleLabel,
   type Trial,
-  type TrialVerification,
+  TrialVerification,
   trialRunIds,
 } from "../contracts/index.ts";
 import { metricValue, resolveMetrics } from "../contracts/metrics.ts";
@@ -65,6 +65,17 @@ function failed(solve: Run, issues: string[], issue: string): Outcome {
     evaluation: "invalid",
     issues: [...c.issues.filter((i) => i !== "verify not run"), issue],
   };
+}
+
+/**
+ * Who verifies a solve, from its Run: the tag written at submission, else (Runs submitted before
+ * the tag existed) what a reply without `verification` means.
+ */
+export function verificationOf(solve: Run): TrialVerification {
+  const [by, environment] = (solve.spec.tags.verification ?? "").split(":");
+  const parsed = TrialVerification.safeParse({ by, environment });
+  if (parsed.success) return parsed.data;
+  return { by: "orbit", environment: solve.spec.after ? "shared" : "separate" };
 }
 
 export class TrialMachine {
@@ -170,7 +181,13 @@ export class TrialMachine {
     return { run, output: this.deps.runs.dirs(run.id).output };
   }
 
-  private async submitRun(job: BenchJob, t: Trial, phase: "solve" | "verify", spec: RunSpecInput) {
+  private async submitRun(
+    job: BenchJob,
+    t: Trial,
+    phase: "solve" | "verify",
+    spec: RunSpecInput,
+    verification?: TrialVerification,
+  ) {
     const fresh = this.deps.store.getJob(job.id) ?? job;
     const deadline = policyDeadline(fresh);
     if (
@@ -203,6 +220,10 @@ export class TrialMachine {
                 batch_attempt: t.batch.plan.attemptId,
                 batch_size: String(t.batch.plan.members.length),
               }
+            : {}),
+          // Who verifies, so a solve adopted after a restart keeps it (see verificationOf).
+          ...(verification
+            ? { verification: `${verification.by}:${verification.environment}` }
             : {}),
           phase,
         },
@@ -376,6 +397,7 @@ export class TrialMachine {
     if (claimed) {
       // Submitted before a restart, linkage not yet written: adopt it instead of solving twice.
       t.solveRunId = claimed.id;
+      t.verification = verificationOf(claimed);
       t.state = "solving";
       this.deps.store.putTrial(t);
       this.again.add(t.id);
@@ -384,7 +406,7 @@ export class TrialMachine {
     try {
       const { spec, issues, verification } = await this.solveSpec(job, t);
       t.issues.push(...issues);
-      const run = await this.submitRun(job, t, "solve", spec);
+      const run = await this.submitRun(job, t, "solve", spec, verification);
       t.solveRunId = run.id;
       t.verification = verification;
       t.state = "solving";
