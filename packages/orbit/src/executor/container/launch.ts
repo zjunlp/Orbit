@@ -17,7 +17,7 @@ import {
 } from "../control.ts";
 import * as docker from "../docker.ts";
 import type { ExecutionHost } from "../host.ts";
-import { containerPath } from "../layout.ts";
+import { containerPath, LABEL_HOME, LABEL_RUN } from "../layout.ts";
 import {
   AGENT_SETUP_BUDGET,
   AGENT_SETUP_DONE,
@@ -268,7 +268,7 @@ export function containerSpec(
     image,
     command: runCommand(s),
     ...(s.entrypoint ? { entrypoint: s.entrypoint } : {}),
-    labels: { [docker.LABEL_RUN]: run.id, [docker.LABEL_HOME]: ctx.homeLabel },
+    labels: { [LABEL_RUN]: run.id, [LABEL_HOME]: ctx.homeLabel },
     gpuIds: mainGpus(run),
     devices: run.lease?.roles.find((r) => r.role === "main")?.devices.flatMap((d) => d.paths) ?? [],
     gpuMode: ctx.gpuMode,

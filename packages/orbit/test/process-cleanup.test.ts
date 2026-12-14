@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Run } from "../src/contracts/index.ts";
 import * as services from "../src/executor/container/services.ts";
 import * as docker from "../src/executor/docker.ts";
+import { LABEL_PARENT } from "../src/executor/layout.ts";
 import { cleanupProcess } from "../src/executor/process/backend.ts";
 
 vi.mock("../src/executor/container/services.ts", async (original) => ({
@@ -71,7 +72,7 @@ it("requires confirmed snapshot removal before reporting native cleanup complete
   expect(await cleanupProcess(f.ctx, f.run)).toBe(false);
   expect(f.addEvent).not.toHaveBeenCalled();
   expect(await cleanupProcess(f.ctx, f.run)).toBe(true);
-  expect(docker.imagesWithLabel).toHaveBeenLastCalledWith(docker.LABEL_PARENT, "native-run");
+  expect(docker.imagesWithLabel).toHaveBeenLastCalledWith(LABEL_PARENT, "native-run");
   expect(docker.removeImage).toHaveBeenLastCalledWith("snapshot");
   expect(f.addEvent).toHaveBeenCalledWith(
     "native-run",

@@ -1,18 +1,3 @@
-import { collect, num } from "./options.ts";
-import {
-  addRunOptions,
-  buildSpec,
-  expandGrid,
-  preflight,
-  type RunOpts,
-  runRequestId,
-  smokeRun,
-  substitute,
-  waitAll,
-} from "./run.ts";
-
-export { expandGrid, substitute } from "./run.ts";
-
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -43,7 +28,19 @@ import {
   formatRuns,
   metricsReadInfo,
 } from "./format.ts";
+import { collect, num } from "./options.ts";
 import { registerPlugin } from "./plugin.ts";
+import {
+  addRunOptions,
+  buildSpec,
+  expandGrid,
+  preflight,
+  type RunOpts,
+  runRequestId,
+  smokeRun,
+  substitute,
+  waitAll,
+} from "./run.ts";
 import { registerSdk } from "./sdk.ts";
 import { registerSubmission } from "./submission.ts";
 import { registerTrajectory } from "./trajectory.ts";

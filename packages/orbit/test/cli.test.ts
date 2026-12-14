@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { detectAgent } from "../src/cli/agent.ts";
-import { expandGrid, substitute } from "../src/cli/program.ts";
+import { expandGrid, substitute } from "../src/cli/run.ts";
 import { RunSpec } from "../src/contracts/index.ts";
 import { envFileText, runArgs, shellJoin } from "../src/executor/docker.ts";
 

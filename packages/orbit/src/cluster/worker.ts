@@ -34,8 +34,6 @@ export interface WorkerDeps {
   token: () => string;
 }
 
-export { tokenMatches };
-
 export async function nodeInfo(deps: Omit<WorkerDeps, "bundles" | "token">): Promise<NodeInfo> {
   const ledger = deps.runs.ledger();
   return {

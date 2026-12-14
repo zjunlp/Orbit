@@ -9,6 +9,7 @@ import {
   type RunSpecInput,
 } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
+import { LABEL_HOME } from "../executor/layout.ts";
 import { finishHarness, resumeAgentCommand } from "../harness/index.ts";
 import { builtinRegistry } from "../harness/registry.ts";
 import { UserError } from "../lib/errors.ts";
@@ -91,7 +92,7 @@ export async function capture(
     ];
     const imageId = await docker.commitCheckpoint(containerId, tag, clearEnv, {
       "orbit.checkpoint": id,
-      [docker.LABEL_HOME]: ctx.homeLabel,
+      [LABEL_HOME]: ctx.homeLabel,
     });
     committed = true;
     checkpoint = {

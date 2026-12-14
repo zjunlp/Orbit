@@ -9,7 +9,6 @@ import { installAgentTools, preserveCodexMcp } from "./mcp.ts";
 import { AgentError, type HostCli, renderCommand } from "./registry.ts";
 
 export { BUILTIN_SEEDS } from "./definitions.ts";
-export { AgentError, type HostCli } from "./registry.ts";
 
 /** Translate the declared container home into its host directory. */
 export function agentHomeDir(def: AgentDefinition, agentDir: string): string {

@@ -19,8 +19,6 @@ import type { Redactor } from "../lib/redact.ts";
 
 import { LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "./layout.ts";
 
-export { LABEL_HOME, LABEL_PARENT, LABEL_RUN };
-
 /** How GPUs are passed to containers: CDI devices (preferred) or the legacy `--gpus` flag. */
 export type GpuMode = "cdi" | "gpus";
 

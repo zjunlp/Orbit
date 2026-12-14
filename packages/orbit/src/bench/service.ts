@@ -72,7 +72,6 @@ import { freezePlan, type PlanningDeps } from "./planning.ts";
 import { compareJobs, summarize } from "./summary.ts";
 import { jobTimeline } from "./timeline.ts";
 
-export { benchGroup } from "./consolidate.ts";
 export { compareJobs, summarize } from "./summary.ts";
 
 import { PolicyRegistry } from "../harness/policies.ts";

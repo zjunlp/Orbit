@@ -25,7 +25,7 @@ import {
 } from "../control.ts";
 import * as docker from "../docker.ts";
 import type { ExecutionHost } from "../host.ts";
-import { AGENT_HOME } from "../layout.ts";
+import { AGENT_HOME, LABEL_PARENT } from "../layout.ts";
 import { containerCgroups, startUsage, stopUsage } from "../sampling.ts";
 import {
   dockerConfigDir,
@@ -180,7 +180,7 @@ export async function watchProcess(
   const ctl = ctx.control(id);
   startUsage(ctx, id, async () => {
     const r = ctx.mustGet(id);
-    const children = (await docker.containersWithLabel(docker.LABEL_PARENT, id)) ?? [];
+    const children = (await docker.containersWithLabel(LABEL_PARENT, id)) ?? [];
     return {
       cgroups: await containerCgroups(ctx, children),
       group: r.proc ? { pgid: r.proc.pid, since: Number(r.proc.start) } : null,
@@ -212,7 +212,7 @@ export async function stopProcess(_ctx: Context, run: Run): Promise<void> {
       if (groupAlive(proc)) killGroup(proc.pid, "SIGKILL");
     }, STOP_GRACE_MS).unref();
   }
-  const children = await docker.containersWithLabel(docker.LABEL_PARENT, run.id);
+  const children = await docker.containersWithLabel(LABEL_PARENT, run.id);
   await Promise.all((children ?? []).map((c) => docker.stopContainer(c)));
 }
 
@@ -225,7 +225,7 @@ export async function cleanupProcess(ctx: Context, run: Run): Promise<boolean> {
   rmSync(envFile(ctx, run.id), { force: true });
   if (proc && groupAlive(proc)) return false;
   if (!(await cleanupServices(ctx, run))) return false;
-  const snapshots = await docker.imagesWithLabel(docker.LABEL_PARENT, run.id);
+  const snapshots = await docker.imagesWithLabel(LABEL_PARENT, run.id);
   if (snapshots === null) return false;
   const removed = await Promise.all(snapshots.map((id) => docker.removeImage(id)));
   if (snapshots.length && removed.every(Boolean))

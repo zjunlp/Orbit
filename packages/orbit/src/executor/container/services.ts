@@ -2,11 +2,13 @@ import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { RunDirs } from "../../config/paths.ts";
 import { type Run, type ServiceSpec, serviceOrder } from "../../contracts/index.ts";
+import { realDirs } from "../../lib/safe-fs.ts";
 import { safeJoin } from "../../records/index.ts";
 import { type Control, containerName, LOG_DRAIN_TIMEOUT_MS, mainGpus, sleep } from "../control.ts";
 import * as docker from "../docker.ts";
 import type { ExecutionHost } from "../host.ts";
-import { checkWatching, copyCollected, realDirs } from "./phases.ts";
+import { LABEL_HOME, LABEL_PARENT } from "../layout.ts";
+import { checkWatching, copyCollected } from "./phases.ts";
 
 type Context = ExecutionHost;
 
@@ -36,7 +38,7 @@ export async function startServices(
     if (ctl.cancel) return;
     images.set(s.name, await serviceImage(ctx, run, dirs, s));
   }
-  const labels = { [docker.LABEL_PARENT]: id, [docker.LABEL_HOME]: ctx.homeLabel };
+  const labels = { [LABEL_PARENT]: id, [LABEL_HOME]: ctx.homeLabel };
   for (const v of run.spec.volumes) {
     const err = await docker.createVolume(volumeName(id, v), labels);
     if (err) throw new Error(`volume ${v}: ${err}`);
@@ -143,7 +145,7 @@ export function serviceContainer(
     image,
     command: s.command ?? [],
     ...(s.entrypoint ? { entrypoint: s.entrypoint } : {}),
-    labels: { [docker.LABEL_PARENT]: run.id, [docker.LABEL_HOME]: ctx.homeLabel },
+    labels: { [LABEL_PARENT]: run.id, [LABEL_HOME]: ctx.homeLabel },
     gpuIds: serviceGpus(run, s),
     devices: s.role
       ? (run.lease?.roles.find((r) => r.role === s.role)?.devices.flatMap((d) => d.paths) ?? [])
@@ -269,15 +271,15 @@ export async function stopServices(ctx: Context, id: string): Promise<void> {
 }
 
 export async function cleanupServices(ctx: Context, run: Run): Promise<boolean> {
-  const children = await docker.containersWithLabel(docker.LABEL_PARENT, run.id);
+  const children = await docker.containersWithLabel(LABEL_PARENT, run.id);
   if (children === null) return false;
   const removed = await Promise.all(children.map((c) => docker.removeContainer(c)));
   if (!removed.every(Boolean)) return false;
-  const nets = await docker.networksWithLabel(docker.LABEL_PARENT, run.id);
+  const nets = await docker.networksWithLabel(LABEL_PARENT, run.id);
   if (nets === null) return false;
   const gone = await Promise.all(nets.map((n) => docker.removeNetwork(n)));
   // Volumes go last: the run's own container (removed before this) may still have used them.
-  const vols = await docker.volumesWithLabel(docker.LABEL_PARENT, run.id);
+  const vols = await docker.volumesWithLabel(LABEL_PARENT, run.id);
   if (vols === null) return false;
   const volsGone = await Promise.all(vols.map((v) => docker.removeVolume(v)));
   if (children.length + nets.length + vols.length > 0)

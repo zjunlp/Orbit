@@ -20,6 +20,7 @@ import {
   type Run,
   type RunDeletion,
   type RunEvent,
+  type RunFilter,
   RunResume,
   type RunResumeInput,
   RunSpec,
@@ -50,7 +51,7 @@ import { gpuCapacity } from "../resources/gpu-capacity.ts";
 import { resolveAgentRef } from "../sessions/index.ts";
 import { trajectoryTokens } from "../sessions/tokens.ts";
 import { redactTrajectory, trajectorySummary } from "../sessions/trajectory.ts";
-import type { RunFilter, Store } from "../store/index.ts";
+import type { Store } from "../store/index.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";
 import { snapshotProject } from "../workspace/snapshot.ts";
 import { prepareRunAgent } from "./agent.ts";

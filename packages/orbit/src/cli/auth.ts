@@ -111,8 +111,6 @@ async function readSecret(o: AddOpts, env: Record<string, string>): Promise<stri
   );
 }
 
-export { kv } from "./options.ts";
-
 function formatProfiles(ps: AuthProfile[]): string {
   if (ps.length === 0) return "no auth profiles; add one with `orbit auth add`";
   const rows = ps.map((p) => [

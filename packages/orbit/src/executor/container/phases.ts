@@ -18,8 +18,6 @@ import { type Control, sleep } from "../control.ts";
 import * as docker from "../docker.ts";
 import type { ExecutionHost } from "../host.ts";
 
-export { realDirs };
-
 type Context = ExecutionHost;
 
 export class PhaseFailure extends Error {
