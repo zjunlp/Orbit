@@ -56,7 +56,6 @@ export const RULES: Record<string, string[]> = {
   ],
   client: [...BASE, "config"],
   cli: [...BASE, "config", "client"],
-  mcp: [...BASE, "config", "client"],
 };
 
 /** Files directly under src/ are composition roots and may import any module. */
