@@ -300,3 +300,5 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | 阶段 C.1：官方 Harbor（无模型应答的 Agent 停止记无效；各步验证模式；奖励尺度） | 完成，真实离线 Codex 复现与验证 | `b8def57c` |
 | 阶段 C.1：同 Run compose 创建互斥 | 完成，真实 CDI 并发验证 | `3b0a5605` |
 | 阶段 C.1：SDK 报告与结果逐一对应 | 完成，pilot 上真实交付 | `742caf8f` |
+| 阶段 C.1：官方运行时读取校验器自报的故障（与 TS 运行时共用 `harbor/reward.ts`） | 完成 | `87186a3b` |
+| 合并到 main，作为新的开发基线 | 完成 | `605c1297` |
