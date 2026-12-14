@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BenchmarkInput } from "./bench.ts";
+import { BenchmarkInput } from "./benchmark.ts";
 import { ProfileName } from "./common.ts";
 
 export const BenchInitRequest = z.strictObject({

@@ -97,6 +97,16 @@ class RLEAdapterTests(unittest.TestCase):
             self.assertEqual(result["task01/case-0"], "task01/case-0")
             self.assertEqual(result["task08"], "task08")
 
+    def test_tasks_do_not_inherit_the_harbor_official_rule(self):
+        harbor = {"tasks": [{"id": "task08", "title": None, "supported": True, "reason": None, "tags": {}}],
+                  "official": {"name": "Harbor mean reward", "metric": "score", "errors": "fail",
+                               "unit": "sample", "failValue": 0}}
+        with patch.object(adapter, "delegate", return_value=harbor), \
+                patch.object(adapter, "catalog", return_value={"task08": "task08"}):
+            reply = adapter.tasks({"benchmark": {"path": "/rle", "config": {}}})
+        self.assertNotIn("official", reply)
+        self.assertEqual(reply["tasks"][0]["id"], "task08")
+
     def test_generated_instruction_change_invalidates_preparation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

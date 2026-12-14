@@ -3,16 +3,20 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { handle } from "../src/bench/adapter.ts";
 import {
   asiScore,
   modelError,
   oracleTemplate,
   parseTaskMeta,
   scorerIssues,
-} from "../src/bench/asi.ts";
-import { classify, solveVerdict } from "../src/bench/classify.ts";
-import { durationSec, interpolate, parseCompose, sizeGB } from "../src/bench/compose.ts";
+} from "../src/bench/adapters/asi.ts";
+import { handle } from "../src/bench/adapters/handlers.ts";
+import {
+  durationSec,
+  interpolate,
+  parseCompose,
+  sizeGB,
+} from "../src/bench/adapters/harbor/compose.ts";
 import {
   findHarborTasks,
   harborAdapter,
@@ -20,17 +24,19 @@ import {
   harborSolveSpec,
   harborVerifySpec,
   parseArtifacts,
-} from "../src/bench/harbor.ts";
-import { AdapterClient, callAdapter, toRunSpec } from "../src/bench/protocol.ts";
+} from "../src/bench/adapters/harbor/index.ts";
+import { classify, solveVerdict } from "../src/bench/classify.ts";
+import { AdapterClient, callAdapter } from "../src/bench/library/adapter-client.ts";
 import {
   applyOverride,
   loadResources,
   resolveResources,
   taskOverride,
-  usageRow,
-} from "../src/bench/resources.ts";
+} from "../src/bench/library/resources.ts";
+import { toRunSpec } from "../src/bench/run-spec.ts";
 import { compareJobs, summarize } from "../src/bench/service.ts";
-import { parseMethod } from "../src/cli/bench.ts";
+import { usageRow } from "../src/bench/usage.ts";
+import { parseMethod } from "../src/cli/bench-jobs.ts";
 import {
   AdapterRunSpec,
   type BenchJob,
@@ -44,8 +50,8 @@ import {
   type ServiceSpec,
   type Trial,
 } from "../src/contracts/index.ts";
+import { rewriteDockerArgs, type ShimConfig } from "../src/executor/process/shim.ts";
 import { agentCommand, agentErrorKind } from "../src/harness/index.ts";
-import { rewriteDockerArgs, type ShimConfig } from "../src/runs/shim.ts";
 import { requireAgent } from "../test-support/agents.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "orbit-bench-"));

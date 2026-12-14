@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BenchIdentity, BenchmarkInput } from "./bench.ts";
+import { BenchIdentity, BenchmarkInput } from "./benchmark.ts";
 import { EnvName, ProfileName } from "./common.ts";
 import { Run } from "./runs.ts";
 

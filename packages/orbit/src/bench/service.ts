@@ -2,24 +2,12 @@
 // solve Run's after phase, for verifiers that need its container) on the same lease model as every
 // other run. BenchService owns job-level operations; the TrialMachine (trials.ts) advances trials
 // when their runs change and recovers open trials from the store after a daemon restart.
-import {
-  accessSync,
-  constants,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { AuthEntry, AuthStore } from "../auth/index.ts";
 import type { OrbitPaths } from "../config/paths.ts";
 import {
-  type AdapterTasksResponse,
-  type AgentCapabilities,
   type AgentCatalog,
   type AgentDefinition,
   type BenchCatalog,
@@ -31,41 +19,28 @@ import {
   type BenchJobDetail,
   type BenchJobFilter,
   type BenchJobList,
-  type BenchJobSpec,
-  BenchJobSubmission,
   type BenchJobSubmissionInput,
-  BenchLabels,
   type Benchmark,
-  BenchmarkInput,
-  type BenchRegistrationCheck,
   type BenchReport,
   BenchRescore,
   type BenchRescoreInput,
   type BenchRescoreResult,
-  type BenchResources,
   BenchSplitRequest,
   type BenchSplitResult,
   BenchSubmissionIdentity,
   type BenchSubmissionLookup,
   BenchSubmissionRequestId,
-  type BenchTask,
-  type BenchTaskList,
+  type BenchTimeline,
   type BenchUsage,
-  benchCoverage,
   CalibrationRequest,
   type CalibrationRequestInput,
   calibrationMethods,
-  capabilityAllows,
   Folder,
   type FolderExportResult,
   type FolderMoveResult,
-  isAgentMethod,
-  isCliMethod,
   type Method,
   type MethodList,
-  type MethodRevision,
   type Outcome,
-  type ResolvedBinding,
   type Run,
   type RunDeletion,
   sampleTasks,
@@ -73,67 +48,49 @@ import {
   type Trial,
   trialRunIds,
 } from "../contracts/index.ts";
-import { resolveMetrics } from "../contracts/metrics.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
-import { inspectCandidate } from "../lib/candidate.ts";
-import { newId, nowIso } from "../lib/ids.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
+import { nowIso } from "../lib/ids.ts";
 import { dirBytes } from "../records/index.ts";
-import { AUTH_TEST_GROUP, NotFoundError, type RunService, UserError } from "../runs/service.ts";
+import { AUTH_TEST_GROUP, type RunService } from "../runs/service.ts";
 import type { AgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
-import { DatasetRegistry } from "../workspace/datasets.ts";
 import { gitSource } from "../workspace/snapshot.ts";
-import { supportedBenchmarks } from "./benchmarks/index.ts";
-import { catalogEntry, type Listing } from "./catalog.ts";
+import { catalogEntry } from "./catalog.ts";
 import { solveVerdict } from "./classify.ts";
-import { consolidateOptions, planConsolidation, sameMethodSetup } from "./consolidate.ts";
 import {
-  agentBlocker,
-  agentCatalog,
-  agentCompatibility,
-  authTests,
-  compatibility,
-  jobRevision,
-  methodLines,
-} from "./hub.ts";
-import { BenchmarkPreparation } from "./preparation.ts";
-import {
-  benchmarkExecutionDigest,
-  benchmarkReviewDigest,
-  bundleDigest,
-  jobMatchesRegistration,
-  methodBasis,
-  revisionOf,
-} from "./revision.ts";
+  benchGroup,
+  consolidateOptions,
+  planConsolidation,
+  sameMethodSetup,
+} from "./consolidate.ts";
+import { agentCatalog, agentCompatibility, authTests, compatibility, methodLines } from "./hub.ts";
+import { supportedBenchmarks } from "./library/benchmarks/index.ts";
+import { BenchmarkLibrary } from "./library/index.ts";
+import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
+import { freezePlan, type PlanningDeps } from "./planning.ts";
 import { compareJobs, summarize } from "./summary.ts";
+import { jobTimeline } from "./timeline.ts";
 
-export { benchGroup } from "./consolidate.ts";
 export { compareJobs, summarize } from "./summary.ts";
 
+import { PolicyRegistry } from "../harness/policies.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import { assignSolveBatches } from "./batches.ts";
 import { CalibrationLifecycle } from "./calibration.ts";
-import { connectorIssues, executionPolicySnapshot, PolicyRegistry } from "./policies.ts";
-import { AdapterClient } from "./protocol.ts";
-import type { BenchmarkRegistry } from "./registry.ts";
-import { loadResources, resolveResources, usageRows } from "./resources.ts";
-import { contentDigest, resolveBinding } from "./samples.ts";
-import {
-  checkPlanAgainstBenchmark,
-  checkTasksExist,
-  resolveTaskSelection,
-  trialSlots,
-} from "./submit-validation.ts";
-import { buildReport, sameReport } from "./summary.ts";
+import type { BenchmarkRegistry } from "./library/registry.ts";
+import { loadResources, resolveResources } from "./library/resources.ts";
+import { trialSlots } from "./planning.ts";
+import { buildReport, sameReport, sameResults } from "./summary.ts";
 import {
   readJobTaskFile,
-  resolveTaskFile,
   saveJobTaskFile,
   splitTasks,
   taskBenchmark,
-  taskSetDigest,
   writeTaskSplit,
 } from "./task-sets.ts";
 import { TrialMachine } from "./trials.ts";
+import { usageRows } from "./usage.ts";
 
 export interface BenchServiceDeps {
   store: Store;
@@ -148,43 +105,36 @@ export interface BenchServiceDeps {
   log?: (msg: string) => void;
 }
 
-/** How long a cached task listing is shown before the catalog lists the tasks again. */
-const LISTING_TTL_MS = 10 * 60_000;
-
-interface CachedListing extends Listing {
-  registrationKey: string;
-}
-
-const listingKey = (b: Benchmark) => `${b.createdAt}:${benchmarkExecutionDigest(b)}`;
-
 export class BenchSubmissionConflict extends UserError {}
 
 export class BenchService {
   readonly policies: PolicyRegistry;
-  readonly preparation: BenchmarkPreparation;
+  /** Registered benchmarks, their adapters and listings, and dataset preparation. */
+  readonly library: BenchmarkLibrary;
   private readonly deps: BenchServiceDeps;
   /** Agent definitions; built-ins when the caller (tests, embedders) did not supply a registry. */
   private readonly agents: AgentRegistry;
+  private readonly planning: PlanningDeps;
   private readonly calibrations: CalibrationLifecycle;
   private readonly trials: TrialMachine;
   private stopped = false;
-  /** Task listings of registered benchmarks for the catalog, refreshed in the background. */
-  private readonly listings = new Map<string, CachedListing>();
-  private listingQueue: Promise<void> = Promise.resolve();
   private readonly submissions = new Map<string, { digest: string; promise: Promise<BenchJob> }>();
+  /** Jobs whose latest report could not be written, with the reason it was due; retried. */
+  private readonly unpublished = new Map<string, BenchReport["reason"]>();
+  private publishTimer: NodeJS.Timeout | null = null;
 
   constructor(deps: BenchServiceDeps) {
     this.deps = deps;
     this.policies = new PolicyRegistry(join(deps.paths.home, "policies.json"));
-    this.preparation = new BenchmarkPreparation({
-      ...deps,
-      self: deps.self ?? [],
-      datasets: new DatasetRegistry(deps.paths.datasets),
-      validate: async (input) => (await this.validateRegistration(input)).definition,
-      commit: (input) => this.putRegistration(input),
-      registrations: () => deps.registry.list(),
-    });
+    this.library = new BenchmarkLibrary(deps);
     this.agents = deps.agents ?? builtinRegistry();
+    this.planning = {
+      store: deps.store,
+      library: this.library,
+      agents: this.agents,
+      auth: deps.auth,
+      policies: this.policies,
+    };
     this.calibrations = new CalibrationLifecycle({
       store: deps.store,
       runs: deps.runs,
@@ -201,8 +151,8 @@ export class BenchService {
       log: deps.log,
       calibrations: this.calibrations,
       stopped: () => this.stopped,
-      benchmark: (name) => this.benchmark(name),
-      adapter: (b) => this.adapter(b),
+      benchmark: (name) => this.library.benchmark(name),
+      adapter: (b) => this.library.adapter(b),
       agentDef: (m) => this.agentDef(m),
       report: (jobId, reason) => {
         this.writeReport(jobId, reason);
@@ -217,13 +167,17 @@ export class BenchService {
    */
   start(): void {
     this.stopped = false;
-    this.preparation.recover();
+    this.library.preparation.recover();
     for (const job of this.deps.store.recoveryJobs()) this.calibrations.arm(job);
     for (const t of this.deps.store.pendingTrialCleanup()) {
       if (this.trials.reconcileCleanup(t))
         this.deps.log?.(`bench trial ${t.id}: repaired outcome cleanup`);
     }
     this.trials.advanceAll(this.deps.store.openTrials().map((t) => t.id));
+    this.publishTimer = setInterval(() => {
+      for (const [jobId, reason] of this.unpublished) this.writeReport(jobId, reason);
+    }, 30_000);
+    this.publishTimer.unref();
     // A calibration job that ended while the daemon was down still gets its rescore step.
     for (const j of this.deps.store.recoveryJobs())
       if (j.spec.calibration && j.state !== "running" && j.rescore?.state !== "done")
@@ -232,7 +186,9 @@ export class BenchService {
 
   stop(): void {
     this.stopped = true;
-    this.preparation.stop();
+    if (this.publishTimer) clearInterval(this.publishTimer);
+    this.publishTimer = null;
+    this.library.preparation.stop();
     this.calibrations.stop();
   }
 
@@ -241,7 +197,8 @@ export class BenchService {
     this.trials.captureLiveSolves();
     for (const stored of this.deps.store.recoveryJobs()) {
       const adapter =
-        stored.benchmarkSnapshot?.adapter ?? this.deps.registry.get(stored.spec.benchmark)?.adapter;
+        stored.benchmarkSnapshot?.adapter ??
+        this.library.registry.get(stored.spec.benchmark)?.adapter;
       if (stored.state === "cancelled" && this.trials.hasLiveSolves(stored.id))
         await this.trials.stopRuns(stored, this.deps.store.trials(stored.id));
       if (adapter === "scenario") {
@@ -254,120 +211,10 @@ export class BenchService {
 
   // ---- benchmarks ----
 
-  async register(value: unknown, options: { createOnly?: boolean } = {}): Promise<Benchmark> {
-    const input = BenchmarkInput.parse(value);
-    const checkName = () => {
-      if (options.createOnly && this.deps.registry.get(input.name))
-        throw new UserError(`benchmark already registered: ${input.name}`);
-    };
-    checkName();
-    const checked = await this.validateRegistration(input);
-    checkName();
-    return this.putRegistration(checked.definition);
-  }
-
-  private putRegistration(input: BenchmarkInput): Benchmark {
-    const b = this.deps.registry.put(input);
-    this.listings.delete(b.name);
-    return b;
-  }
-
-  unregister(name: string): boolean {
-    const removed = this.deps.registry.remove(name);
-    if (removed) this.listings.delete(name);
-    return removed;
-  }
-
-  async checkRegistration(value: unknown): Promise<BenchRegistrationCheck> {
-    const checked = await this.validateRegistration(value);
-    return { ...checked, existing: Boolean(this.deps.registry.get(checked.definition.name)) };
-  }
-
-  private async validateRegistration(
-    value: unknown,
-  ): Promise<Omit<BenchRegistrationCheck, "existing">> {
-    const input = BenchmarkInput.parse(value);
-    if (!existsSync(input.path)) throw new UserError(`benchmark path not found: ${input.path}`);
-    if (input.adapter.startsWith("/")) {
-      try {
-        if (!statSync(input.adapter).isFile()) throw new Error();
-        accessSync(input.adapter, constants.X_OK);
-      } catch {
-        throw new UserError(`adapter is not an executable file: ${input.adapter}`);
-      }
-    }
-    const info = await this.infoOf({ ...input, createdAt: "", updatedAt: "" });
-    const { tasks } = info;
-    let resourceFile: BenchResources | null = null;
-    if (input.resources) {
-      try {
-        const ids = tasks.map((t) => t.id);
-        resourceFile = loadResources(input.resources);
-        resolveResources(resourceFile, ids, ids);
-      } catch (e) {
-        throw new UserError((e as Error).message);
-      }
-    }
-    const labels = input.labels ?? this.deps.registry.get(input.name)?.labels;
-    return {
-      definition: { ...input, ...(labels ? { labels } : {}) },
-      resourceFile,
-      coverage: benchCoverage(tasks),
-      metrics: info.metrics ?? [],
-      ...(info.capabilities ? { capabilities: info.capabilities } : {}),
-    };
-  }
-
-  benchmark(name: string): Benchmark {
-    const b = this.deps.registry.get(name);
-    if (!b) throw new NotFoundError(`benchmark not found: ${name}`);
-    return b;
-  }
-
-  private adapter(b: Benchmark): AdapterClient {
-    if (b.adapter === "scenario")
-      throw new UserError("Scenario workflow has been retired; use an external benchmark adapter");
-    return new AdapterClient(b, this.deps.self);
-  }
-
-  /** Tasks and metrics as the adapter lists them; adapter failures are the user's to fix. */
-  async infoOf(b: Benchmark): Promise<AdapterTasksResponse> {
-    if (!existsSync(b.path)) throw new UserError(`benchmark path not found: ${b.path}`);
-    try {
-      return await this.adapter(b).tasks();
-    } catch (e) {
-      throw new UserError((e as Error).message);
-    }
-  }
-
-  async tasks(name: string): Promise<BenchTask[]> {
-    return (await this.infoOf(this.benchmark(name))).tasks;
-  }
-
-  async taskList(name: string): Promise<BenchTaskList> {
-    const registration = this.benchmark(name);
-    const info = await this.infoOf(registration);
-    const listing = { ...info, registration };
-    const ids = info.tasks.map((task) => task.id);
-    try {
-      const overrides = registration.resources
-        ? resolveResources(loadResources(registration.resources), ids, ids)
-        : null;
-      return {
-        ...listing,
-        ...(overrides ? { resourceOverrides: overrides } : {}),
-        benchmarkDigest: benchmarkReviewDigest(registration, overrides),
-      };
-    } catch (e) {
-      if (!(e instanceof UserError)) throw e;
-      return { ...listing, resourceError: e.message };
-    }
-  }
-
   async split(name: string, input: unknown): Promise<BenchSplitResult> {
     const request = BenchSplitRequest.parse(input);
-    const b = this.benchmark(name);
-    const info = await this.infoOf(b);
+    const b = this.library.benchmark(name);
+    const info = await this.library.infoOf(b);
     const fingerprint = taskBenchmark(b, info, await gitSource(b.path));
     return writeTaskSplit(this.deps.paths, request, splitTasks(info.tasks, request, fingerprint));
   }
@@ -438,201 +285,8 @@ export class BenchService {
     opts: { folder?: string },
     submission?: BenchSubmissionIdentity,
   ): Promise<BenchJob> {
-    const parsed = BenchJobSubmission.safeParse(input);
-    if (!parsed.success) throw new UserError(parsed.error.issues.map((i) => i.message).join("; "));
-    const folder = Folder.safeParse(opts.folder ?? "");
-    if (!folder.success) throw new UserError(folder.error.issues[0]?.message ?? "invalid folder");
-    const {
-      requestId: _requestId,
-      tasksFile,
-      taskSet: expectedTaskSet,
-      expectedRevisions,
-      expectedBundleDigests,
-      expectedPolicyDigests,
-      expectedBenchmarkDigest,
-      ...spec
-    } = parsed.data;
-    for (const name of Object.keys(expectedBundleDigests ?? {})) {
-      const method = spec.methods.find((item) => item.name === name);
-      if (!method) throw new UserError(`${name}: expected bundle digest has no matching method`);
-      if (!isCliMethod(method))
-        throw new UserError(`${name}: expected bundle digest requires a CLI Agent method`);
-      if (!method.bundle)
-        throw new UserError(`${name}: expected bundle digest requires a method bundle`);
-    }
-    const b = this.benchmark(spec.benchmark);
-    const info = await this.infoOf(b);
-    const all = info.tasks;
-    const taskIds = all.map((task) => task.id);
-    const resourceFile = b.resources ? loadResources(b.resources) : null;
-    const overrides = resourceFile ? resolveResources(resourceFile, taskIds, taskIds) : null;
-    if (expectedBenchmarkDigest && benchmarkReviewDigest(b, overrides) !== expectedBenchmarkDigest)
-      throw new UserError(
-        `${b.name}: the environment changed since review. Refresh the environment and review it again.`,
-      );
-    const batch = info.capabilities?.embodied?.batch;
-    if (spec.batchSize && (!batch || spec.batchSize > batch.maxEpisodes)) {
-      if (spec.calibration?.mode === "policy") {
-        if (batch)
-          throw new UserError(
-            `Policy calibration supports at most ${batch.maxEpisodes} episodes for ${b.name}`,
-          );
-        throw new UserError(
-          `${b.name} does not support fixed-batch policy calibration. Run an ordinary evaluation with orbit bench run --sample-plan, then rescore a completed trial with orbit bench rescore.`,
-        );
-      }
-      throw new UserError("batchSize exceeds the benchmark's declared fixed-batch support");
-    }
-    const source = await gitSource(b.path);
-    const file = tasksFile
-      ? resolveTaskFile(tasksFile, spec.tasks, all, taskBenchmark(b, info, source, resourceFile))
-      : undefined;
-    if (file) spec.tasks = file.tasks;
-    const names = new Set<string>();
-    const policyDigests = new Map(Object.entries(expectedPolicyDigests ?? {}));
-    const resolvedBindings: Record<string, ResolvedBinding> = {};
-    const policyWarnings: string[] = [];
-    const plannedTasks = new Set(spec.samplePlan?.items.map((sample) => sample.taskId));
-    for (const m of spec.methods) {
-      if (names.has(m.name)) throw new UserError(`duplicate method name: ${m.name}`);
-      names.add(m.name);
-      if (info.capabilities && !capabilityAllows(info.capabilities.methods, m.agent))
-        throw new UserError(`${b.name} does not support ${m.agent} methods`);
-      if (m.candidate) {
-        if (info.capabilities?.candidateProtocol !== "orbit.candidate/1")
-          throw new UserError(`${b.name} does not support the orbit.candidate/1 protocol`);
-        try {
-          inspectCandidate(m.candidate.source, undefined, m.candidate.digest);
-        } catch (error) {
-          throw new UserError(`${m.name}: ${(error as Error).message}`);
-        }
-      }
-      this.checkMethod(m, info.capabilities?.requires ?? []);
-      if (m.agent === "policy") {
-        if (m.effort) throw new UserError(`${m.name}: effort is a CLI Agent option`);
-        const policy = this.policies.get(m.policyRef ?? "");
-        const expectedDigest = policyDigests.get(m.name);
-        if (!policy)
-          throw new UserError(
-            `${m.name}: unknown policy ${m.policyRef}${expectedDigest ? ". Refresh policies and review again." : ""}`,
-          );
-        const snapshot = structuredClone(executionPolicySnapshot(policy));
-        if (expectedDigest && contentDigest(snapshot) !== expectedDigest)
-          throw new UserError(
-            `${m.name}: registered policy ${policy.name} changed since review. Refresh policies and review again.`,
-          );
-        policyDigests.delete(m.name);
-        const issues = connectorIssues(policy);
-        if (issues.length) throw new UserError(`${m.name}: ${issues.join("; ")}`);
-        if (spec.calibration?.mode === "policy" && policy.kind !== "model")
-          throw new UserError(
-            "policy integration checks require a real model registration, not a calibration fixture",
-          );
-        m.policySnapshot = snapshot;
-        const endpoint = info.capabilities?.embodied;
-        if (!endpoint) throw new UserError("the benchmark has no independent policy contract");
-        // Legacy OpenPI registrations use the native runner's five-step default.
-        const policyReplanSteps = policy.replanSteps ?? 5;
-        if (endpoint.replanSteps !== undefined && endpoint.replanSteps !== policyReplanSteps)
-          throw new UserError(
-            `${m.name}: policy replanSteps ${policyReplanSteps} differs from benchmark replanSteps ${endpoint.replanSteps}`,
-          );
-        try {
-          resolvedBindings[m.name] = resolveBinding(
-            endpoint.semanticProfile,
-            policy.profile,
-            endpoint.observationMap,
-          );
-        } catch (e) {
-          throw new UserError(`${m.name}: ${(e as Error).message}`);
-        }
-        const { recommendedScope } = policy;
-        if (recommendedScope) {
-          if (!recommendedScope.profiles.includes(endpoint.profile))
-            policyWarnings.push(
-              `${m.name}: ${policy.name} recommends ${recommendedScope.profiles.join(", ")}. This plan uses ${endpoint.profile}.`,
-            );
-          const supportedTypes = recommendedScope.taskTypes;
-          if (supportedTypes) {
-            const outside = new Set(
-              all.flatMap((task) => {
-                const type = task.tags.taskType;
-                return plannedTasks.has(task.id) && type && !supportedTypes.includes(type)
-                  ? [type]
-                  : [];
-              }),
-            );
-            if (outside.size)
-              policyWarnings.push(
-                `${m.name}: ${policy.name} recommends ${supportedTypes.join(", ")}. The plan also includes ${[...outside].sort().join(", ")}.`,
-              );
-          }
-        }
-      }
-    }
-    for (const name of policyDigests.keys())
-      throw new UserError(`${name}: expected policy digest has no matching policy method`);
-    resolveTaskSelection(spec, all);
-    checkTasksExist(spec, all, b.name);
-    if (new Set(spec.tasks).size !== spec.tasks.length) throw new UserError("duplicate task IDs");
-    const taskSet = taskSetDigest(spec.tasks);
-    if (expectedTaskSet && expectedTaskSet !== taskSet)
-      throw new UserError(
-        "submitted task-set digest does not match the task file or selected tasks",
-      );
-    checkPlanAgainstBenchmark(spec, all, info.capabilities);
-    try {
-      if (spec.samplePlan && info.validateSamplePlan) {
-        await this.adapter(b).validatePlan(spec.samplePlan);
-      } else if (!spec.samplePlan && info.validateSeedSubmission) {
-        await this.adapter(b).validateSeedSubmission({
-          tasks: spec.tasks,
-          seeds: spec.seeds ?? 1,
-          options: spec.options,
-        });
-      }
-    } catch (e) {
-      throw new UserError((e as Error).message);
-    }
-    this.checkLineage(spec);
-    const revisions = await this.revisions(spec.methods);
-    for (const [name, expected] of Object.entries(expectedBundleDigests ?? {}))
-      if (revisions[name]?.basis.bundleDigest !== expected)
-        throw new UserError(
-          `${name}: expected bundle digest ${expected}, got ${revisions[name]?.basis.bundleDigest ?? "none"}; the method bundle changed since capture or review`,
-        );
-    for (const [name, expected] of Object.entries(expectedRevisions ?? {}))
-      if (revisions[name]?.revision !== expected)
-        throw new UserError(
-          `${name}: expected configuration revision ${expected}, got ${revisions[name]?.revision ?? "none"}; reconcile the method, bundle or CLI before submitting`,
-        );
-    for (const [name, lineage] of Object.entries(spec.lineage))
-      if (lineage.parent && lineage.parent === revisions[name]?.revision)
-        throw new UserError(
-          `${name}: parent revision matches this method; change the method or remove the parent to rerun it`,
-        );
-    const resources =
-      overrides && Object.fromEntries(spec.tasks.map((task) => [task, overrides[task] ?? {}]));
-    const job: BenchJob = {
-      id: newId(),
-      ...(submission ? { submission } : {}),
-      spec,
-      taskSet,
-      ...(file ? { taskFile: file.record } : {}),
-      benchmarkSnapshot: structuredClone(b),
-      ...(spec.samplePlan ? { resolvedBindings } : {}),
-      ...(policyWarnings.length ? { policyWarnings } : {}),
-      ...(info.capabilities ? { capabilities: structuredClone(info.capabilities) } : {}),
-      ...(info.official ? { official: structuredClone(info.official) } : {}),
-      revisions,
-      resources,
-      folder: folder.data,
-      metrics: resolveMetrics(info.metrics),
-      source,
-      state: "running",
-      createdAt: nowIso(),
-      endedAt: null,
-    };
+    const { job, tasksFile } = await freezePlan(this.planning, input, opts, submission);
+    const spec = job.spec;
     let n = 0;
     const ids: string[] = [];
     const created: Trial[] = [];
@@ -684,58 +338,6 @@ export class BenchService {
     return job;
   }
 
-  /** Each method's content revision on this node at submission (design §7.2). */
-  private async revisions(methods: Method[]): Promise<Record<string, MethodRevision>> {
-    const out: Record<string, MethodRevision> = {};
-    for (const m of methods) {
-      if (!isAgentMethod(m)) continue;
-      let cliVersion: string | null = null;
-      if (isCliMethod(m)) {
-        const def = this.agents.get(m.agent);
-        cliVersion = def ? ((await this.agents.info(def)).version ?? null) : null;
-      }
-      let digest: string | null = null;
-      if (m.bundle)
-        try {
-          digest = bundleDigest(m.bundle);
-        } catch (e) {
-          throw new UserError(`${m.name}: method bundle: ${(e as Error).message}`);
-        }
-      const profile = m.auth ? this.deps.auth?.get(m.auth)?.profile : null;
-      const authKind = profile?.kind ?? null;
-      const model = m.model ?? profile?.model;
-      // A policy is identified by its frozen snapshot; CLI Agents by version, model and auth.
-      const approximate =
-        m.agent === "policy"
-          ? !m.policySnapshot
-          : m.agent === "external" || !cliVersion || cliVersion === "unknown" || !model;
-      out[m.name] = revisionOf(
-        methodBasis({ ...m, model }, { authKind, cliVersion, bundleDigest: digest }),
-        approximate,
-      );
-    }
-    return out;
-  }
-
-  /** Lineage names methods of the job, a known parent revision and existing trials. */
-  private checkLineage(spec: BenchJobSpec): void {
-    const names = new Set(spec.methods.map((m) => m.name));
-    let history: BenchJob[] | undefined;
-    const known = (rev: string) => {
-      history ??= this.deps.store.listJobs(-1);
-      return history.some((j) =>
-        j.spec.methods.some((m) => jobRevision(j, m.name)?.revision === rev),
-      );
-    };
-    for (const [name, l] of Object.entries(spec.lineage)) {
-      if (!names.has(name)) throw new UserError(`lineage names no method of this job: ${name}`);
-      if (l.parent && !known(l.parent))
-        throw new UserError(`${name}: parent revision ${l.parent} is not in any job`);
-      for (const t of l.informedBy)
-        if (!this.deps.store.getTrial(t)) throw new UserError(`${name}: trial not found: ${t}`);
-    }
-  }
-
   /** The Agent definition a method names; `external`/`oracle`/`empty` never reach a definition. */
   private agentDef(m: Method): AgentDefinition {
     const def = this.agents.get(m.agent);
@@ -743,28 +345,16 @@ export class BenchService {
     return def;
   }
 
-  private checkMethod(m: Method, requires: readonly (keyof AgentCapabilities)[] = []): void {
-    if (m.agent === "external") return;
-    if (!isCliMethod(m)) {
-      if (m.auth || m.bundle || m.model)
-        throw new UserError(`${m.name}: ${m.agent} takes no auth, model or bundle`);
-      return;
-    }
-    const def = this.agents.get(m.agent);
-    if (!def) throw new UserError(`${m.name}: unknown Agent ${m.agent}; see \`orbit agent ls\``);
-    // The same check the compatibility matrix shows (bench/hub.ts).
-    const why = agentBlocker(def, undefined, requires);
-    if (why) throw new UserError(`${m.name}: ${why}`);
-    const entry = m.auth ? this.deps.auth?.get(m.auth) : null;
-    if (!entry) throw new UserError(`${m.name}: auth profile not found: ${m.auth}`);
-    if (!def.auth.kinds.includes(entry.profile.kind))
-      throw new UserError(
-        `${m.name}: ${m.agent} does not support ${entry.profile.kind} auth profiles`,
-      );
-    if (entry.profile.harness !== m.agent)
-      throw new UserError(
-        `${m.name}: auth profile ${m.auth} is for ${entry.profile.harness}, not ${m.agent}`,
-      );
+  /** Per-Run requests, usage and timestamps of a job, for scheduling analysis and replay. */
+  timeline(id: string): BenchTimeline {
+    const job = this.deps.store.getJob(id);
+    if (!job) throw new NotFoundError(`bench job not found: ${id}`);
+    return jobTimeline(
+      job,
+      this.deps.runs.storeList({ group: benchGroup(job.id), limit: 100_000 }),
+      (runId) => this.deps.runs.events(runId),
+      (runId) => this.deps.store.trialsByRun(runId),
+    );
   }
 
   job(id: string): BenchJobDetail {
@@ -823,14 +413,12 @@ export class BenchService {
         calibration: { mode: "policy", budgetMin: r.budgetMin, rescore: r.rescore },
         timeoutMin: Math.min(r.timeoutMin ?? r.budgetMin, r.budgetMin),
       };
-    const b = this.benchmark(r.benchmark);
-    const listing = this.listing(b);
-    const info = await this.infoOf(b);
-    if (!this.registrationMatches(b))
+    const b = this.library.benchmark(r.benchmark);
+    const info = await this.library.currentInfo(b);
+    if (!info)
       throw new UserError(
         `${b.name}: registration changed while listing tasks. Retry calibration.`,
       );
-    this.remember(b, info, listing);
     const oracle = r.oracle && info.capabilities?.calibration?.oracle !== "none";
     const tasks = r.tasks.length ? r.tasks : sampleTasks(info.tasks, r.sample, r.suite, oracle);
     if (!tasks.length) throw new UserError(`${r.benchmark} has no supported tasks to calibrate`);
@@ -861,10 +449,10 @@ export class BenchService {
   }
 
   private catalogEvidence(refresh: string[] = []) {
-    const benchmarks = this.deps.registry.list();
+    const benchmarks = this.library.registry.list();
     const jobs = this.withSummaries(this.deps.store.benchmarkJobs(benchmarks.map((b) => b.name)));
     const entries = benchmarks.map((b) => {
-      this.refreshListing(b, refresh.includes(b.name));
+      this.library.refreshListing(b, refresh.includes(b.name));
       const own = jobs.filter((j) => j.spec.benchmark === b.name);
       const matching = own.filter((job) => jobMatchesRegistration(job, b));
       const selected = [
@@ -876,7 +464,7 @@ export class BenchService {
       const calibrations = selected
         .map((j) => this.calibrations.report(j, this.deps.store.trials(j.id)))
         .filter((r) => r !== null);
-      return catalogEntry(b, this.listing(b), own, calibrations);
+      return catalogEntry(b, this.library.listing(b), own, calibrations);
     });
     return { catalog: { entries, supported: supportedBenchmarks(entries) }, jobs };
   }
@@ -912,7 +500,7 @@ export class BenchService {
   }
 
   async benchmarkCompatibility(name: string): Promise<BenchCompatibility> {
-    const info = await this.infoOf(this.benchmark(name));
+    const info = await this.library.infoOf(this.library.benchmark(name));
     const defs = this.agents.list();
     const profiles = this.deps.auth?.list() ?? [];
     return {
@@ -945,68 +533,6 @@ export class BenchService {
         metric,
       ),
     };
-  }
-
-  /** Set discovery labels and taxonomy defaults without changing execution. */
-  label(name: string, labels: BenchLabels): Benchmark {
-    const b = this.benchmark(name);
-    const next = { ...b, labels: BenchLabels.parse(labels) };
-    return this.deps.registry.put(next);
-  }
-
-  private listing(b: Benchmark): CachedListing {
-    const registrationKey = listingKey(b);
-    let listing = this.listings.get(b.name);
-    if (listing?.registrationKey !== registrationKey) {
-      listing = { registrationKey, at: null, data: null, error: null, refreshing: false };
-      this.listings.set(b.name, listing);
-    }
-    return listing;
-  }
-
-  private registrationMatches(b: Benchmark): boolean {
-    const current = this.deps.registry.get(b.name);
-    return current !== null && listingKey(current) === listingKey(b);
-  }
-
-  private listingCurrent(b: Benchmark, listing: CachedListing): boolean {
-    return this.listings.get(b.name) === listing && this.registrationMatches(b);
-  }
-
-  private remember(b: Benchmark, data: AdapterTasksResponse, listing: CachedListing): void {
-    if (!this.listingCurrent(b, listing)) return;
-    this.listings.set(b.name, {
-      registrationKey: listing.registrationKey,
-      at: nowIso(),
-      data,
-      error: null,
-      refreshing: false,
-    });
-  }
-
-  /** List a benchmark's tasks again in the background when the cached listing is old or forced. */
-  private refreshListing(b: Benchmark, force: boolean): void {
-    const l = this.listing(b);
-    const attemptedAt = l.attemptedAt ?? l.at;
-    const age = attemptedAt ? Date.now() - Date.parse(attemptedAt) : Number.POSITIVE_INFINITY;
-    if (l.refreshing || (!force && age < LISTING_TTL_MS && (l.data || l.error))) return;
-    const pending = { ...l, refreshing: true };
-    this.listings.set(b.name, pending);
-    // One listing at a time: adapters may start containers to list tasks.
-    this.listingQueue = this.listingQueue.then(async () => {
-      try {
-        if (!this.listingCurrent(b, pending)) return;
-        this.remember(b, await this.infoOf(b), pending);
-      } catch (e) {
-        if (this.listings.get(b.name) !== pending) return;
-        this.listings.set(b.name, {
-          ...pending,
-          attemptedAt: nowIso(),
-          error: (e as Error).message,
-          refreshing: false,
-        });
-      }
-    });
   }
 
   private withSummaries(jobs: BenchJob[]) {
@@ -1182,7 +708,7 @@ export class BenchService {
       for (const { job } of donors) {
         if (sameMethodSetup(target.job, job)) continue;
         for (const name of [target.job.spec.benchmark, job.spec.benchmark]) {
-          const b = this.deps.registry.get(name);
+          const b = this.library.registry.get(name);
           if (b) benchmarks.set(name, b);
         }
         for (const [i, method] of target.job.spec.methods.entries()) {
@@ -1305,6 +831,8 @@ export class BenchService {
     if (!solveVerdict(solve).verify && !this.trials.hasEpisodeEvidence(t, solve))
       return `solve run ${solve.state}; nothing to verify`;
     if (solve.spec.after) return "verified in the solve environment, which is gone";
+    if (t.verification?.by === "runner")
+      return "verified by its upstream runner, which Orbit cannot rerun";
     if (!existsSync(this.deps.runs.dirs(solve.id).output)) return "solve output is gone";
     return null;
   }
@@ -1329,9 +857,14 @@ export class BenchService {
 
   /**
    * Append a report revision when the job's results changed since the last one (design §7.3).
-   * Earlier revisions are never rewritten. Failures only log: a report is derived evidence.
+   * Earlier revisions are never rewritten. A failed write is retried (every 30 s and on read) rather
+   * than leaving an earlier revision to stand for the new results.
    */
-  private writeReport(jobId: string, reason: BenchReport["reason"]): BenchReport | null {
+  private writeReport(
+    jobId: string,
+    reason: BenchReport["reason"],
+    same: (a: BenchReport, b: BenchReport) => boolean = sameReport,
+  ): BenchReport | null {
     try {
       const job = this.deps.store.getJob(jobId);
       if (!job) return null;
@@ -1344,25 +877,29 @@ export class BenchService {
         nowIso(),
         (id) => this.deps.runs.get(id),
       );
-      if (last && sameReport(last, next)) return null;
+      this.unpublished.delete(jobId);
+      if (last && same(last, next)) return null;
       this.deps.store.addReport(next);
       return next;
     } catch (e) {
+      // Never let the previous revision stand for these results: publish it again later.
+      this.unpublished.set(jobId, reason);
       this.deps.log?.(`bench job ${jobId}: report: ${(e as Error).message}`);
       return null;
     }
   }
 
   /**
-   * Report revisions of a job, oldest first. A finished job from before reports existed gets one
-   * (`backfill`) on first read.
+   * Report revisions of a job, oldest first. A finished job from before reports existed, or one whose
+   * last write failed, gets its revision (`backfill`, or the reason it was due) on read.
    */
   reports(id: string): BenchReport[] {
     const job = this.deps.store.getJob(id);
     if (!job) throw new NotFoundError(`bench job not found: ${id}`);
-    const all = this.deps.store.reports(id);
-    if (all.length === 0 && job.state !== "running" && !this.deps.store.hasOpenTrials(id))
-      this.writeReport(id, "backfill");
+    // An ended job whose latest revision does not match its trials (a write failed, also before a
+    // restart) gets the missing revision now; writeReport appends nothing when they match.
+    if (job.state !== "running" && !this.deps.store.hasOpenTrials(id))
+      this.writeReport(id, this.unpublished.get(id) ?? "backfill", sameResults);
     return this.deps.store.reports(id);
   }
 }

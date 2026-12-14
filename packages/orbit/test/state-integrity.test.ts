@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
@@ -409,7 +409,7 @@ it("rolls back a failed migration and keeps an independently readable pre-migrat
 
 it("rolls back the job and all trials when submission fails midway", async () => {
   const f = fixture();
-  vi.spyOn(f.bench, "infoOf").mockResolvedValue({
+  vi.spyOn(f.bench.library, "infoOf").mockResolvedValue({
     tasks: [{ id: "a", title: null, supported: true, reason: null, tags: {} }],
     metrics: [],
   });

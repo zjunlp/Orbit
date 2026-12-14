@@ -17,10 +17,7 @@ import type { DoctorCheck } from "../contracts/index.ts";
 import { exec } from "../lib/exec.ts";
 import type { Redactor } from "../lib/redact.ts";
 
-export const LABEL_RUN = "orbit.run";
-export const LABEL_HOME = "orbit.home";
-/** Containers started by a process run (through the docker shim). */
-export const LABEL_PARENT = "orbit.parent";
+import { LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "./layout.ts";
 
 /** How GPUs are passed to containers: CDI devices (preferred) or the legacy `--gpus` flag. */
 export type GpuMode = "cdi" | "gpus";

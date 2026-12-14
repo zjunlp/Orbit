@@ -7,12 +7,8 @@ import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { isTerminal, type Run } from "../src/contracts/index.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
-import {
-  containersWithLabel,
-  imageExists,
-  inspectContainer,
-  LABEL_PARENT,
-} from "../src/executor/docker.ts";
+import { containersWithLabel, imageExists, inspectContainer } from "../src/executor/docker.ts";
+import { LABEL_PARENT } from "../src/executor/layout.ts";
 
 const image = process.env.ORBIT_GPU_IMAGE ?? "python:3.12-slim";
 const uuid = process.env.ORBIT_GPU_UUID;

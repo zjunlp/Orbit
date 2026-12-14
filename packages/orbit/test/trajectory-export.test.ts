@@ -34,8 +34,8 @@ import {
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import { Redactor } from "../src/lib/redact.ts";
 import { RunService } from "../src/runs/service.ts";
-import { exportTrajectories } from "../src/runs/trajectory-export.ts";
 import { prepareTrajectory } from "../src/sessions/export/convert.ts";
+import { exportTrajectories } from "../src/sessions/export/package.ts";
 import { assertNoSecrets } from "../src/sessions/export/security.ts";
 import { trajectorySummary } from "../src/sessions/trajectory.ts";
 import { Store } from "../src/store/index.ts";

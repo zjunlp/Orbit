@@ -1,4 +1,5 @@
 // Real scheduler/SQLite; synthetic telemetry, lease cleanup and launch are explicit test doubles.
+
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,9 +12,15 @@ import {
   Run,
   type RunSpec,
 } from "../src/contracts/index.ts";
+import * as cleanupModule from "../src/runs/cleanup.ts";
 import type { RemoteNode } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
+
+vi.mock("../src/runs/cleanup.ts", async (original) => {
+  const actual = await original<typeof cleanupModule>();
+  return { ...actual, retryCleanup: vi.fn(actual.retryCleanup) };
+});
 
 const fixtures: { home: string; store: Store; runs: RunService }[] = [];
 afterEach(async () => {
@@ -849,10 +856,8 @@ it("applies a live Docker cap, retains cleanup holders and admits process contro
   );
   const holder = f.store.listRuns().find((r) => r.state === "starting");
   if (!holder) throw new Error("missing fixture holder");
-  vi.spyOn(
-    f.runs as unknown as { cleanup(run: Run): Promise<void> },
-    "cleanup",
-  ).mockResolvedValue();
+  // The holder's failed cleanup is not retried here: it keeps its lease.
+  vi.mocked(cleanupModule.retryCleanup).mockResolvedValue();
   f.store.putRun({ ...holder, state: "failed", cleanup: "failed" });
   await f.runs.tick();
   expect(f.store.queuedRuns()).toHaveLength(21);

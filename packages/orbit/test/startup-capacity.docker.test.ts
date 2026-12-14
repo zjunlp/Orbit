@@ -128,6 +128,7 @@ describe.runIf(process.env.ORBIT_STARTUP_E2E === "1")("real startup protection",
     expect((await client.ledger()).resources.admission).toEqual({
       starting: 0,
       maxStarting: 1,
+      activeDockerRuns: 0,
       reason: null,
     });
     expect((await client.check(base)).checks.find((c) => c.name === "placement")?.detail).toContain(

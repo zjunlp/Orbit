@@ -41,6 +41,8 @@ class Ticket:
 
 
 class EvaluationClient:
+    # A report is published right after its trials end; wait this long for it before giving up.
+    report_attempts, report_delay = 10, 3
     def __init__(self, *, work_root, orbit=("orbit",), folder=""):
         self.work_root = Path(work_root).resolve()
         self.work_root.mkdir(parents=True, exist_ok=True)
@@ -205,9 +207,36 @@ class EvaluationClient:
                                      for t in trials):
             raise EvaluationError("benchmark evaluation did not produce valid completed trials",
                                   job_id=job["id"], detail=detail)
+        for attempt in range(self.report_attempts):
+            try:
+                report, entries = self._published_report(job, detail, trials)
+                break
+            except EvaluationError as exc:
+                if not exc.retryable or attempt == self.report_attempts - 1:
+                    raise
+                time.sleep(self.report_delay)
+        # Evidence follows the report's adopted Runs, so it matches the scores returned with it.
+        artifacts, seen = [], set()
+        for entry in entries.values():
+            for phase in ("solve", "verify"):
+                run_id = entry.get(f"{phase}RunId")
+                if run_id and run_id not in seen:
+                    seen.add(run_id)
+                    files = json.loads(self._read("artifacts", run_id, "--json").stdout)
+                    artifacts.append({"run_id": run_id, "phase": phase, "files": files["files"],
+                                      "truncated": files.get("truncated", False)})
+        return {"schema": "orbit.evaluation-result/1", **detail, "report": report,
+                "artifacts": artifacts, "cleanup": {"complete": True}, "context": data["context"]}
+
+    def _published_report(self, job, detail, trials):
+        """The latest report, only when it covers exactly these results (else retryable)."""
         reports = json.loads(self._read("bench", "report", job["id"], "--json").stdout)
-        if not isinstance(reports, list) or not reports:
-            raise EvaluationError("benchmark has no sealed evaluation report", job_id=job["id"])
+        if not isinstance(reports, list):
+            raise EvaluationError("invalid benchmark report revisions", job_id=job["id"])
+        if not reports:
+            # The first revision is written when the last trial ends; it may not be there yet.
+            raise EvaluationError("benchmark has no sealed evaluation report yet", job_id=job["id"],
+                                  retryable=True)
         if any(not isinstance(r, dict) or not isinstance(r.get("revision"), int) for r in reports):
             raise EvaluationError("invalid benchmark report revisions", job_id=job["id"])
         report = max(reports, key=lambda r: r["revision"])
@@ -220,23 +249,61 @@ class EvaluationClient:
         if (any(not isinstance(m, dict) for m in methods) or len(methods) != len(expected_methods)
                 or {m.get("method") for m in methods} != expected_methods):
             raise EvaluationError("benchmark report method coverage differs from the job", job_id=job["id"], detail=detail)
+        entries = self._report_entries(job, detail, trials, report, methods)
         def finite(value):
             return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
         if any(not isinstance(m, dict) or not isinstance(m.get("official"), dict) or not finite(m["official"].get("value"))
                or m["official"].get("partial") or m.get("missing", 1) or m.get("invalid", 1) or m.get("unknown", 1)
                for m in methods):
             raise EvaluationError("benchmark report is incomplete", job_id=job["id"], detail=detail)
-        artifacts, seen = [], set()
+        return report, entries
+
+    @staticmethod
+    def _report_entries(job, detail, trials, report, methods):
+        """Report entries matched one to one with the job's trials, each in its method's group.
+
+        A report that names a trial twice, a trial the job does not have, or a trial under another
+        method is not these results. A newer outcome (other adopted Runs or another verdict, as after
+        a consolidation) without its report means the report is not published yet; an older report
+        must not stand in for it."""
+        method_of = {t.get("id"): t.get("method") for t in trials}
+        entries = {}
+        for m in methods:
+            rows = m.get("entries")
+            if not isinstance(rows, list) or any(not isinstance(e, dict) for e in rows):
+                raise EvaluationError("benchmark report entries are malformed", job_id=job["id"], detail=detail)
+            for e in rows:
+                trial = e.get("trial")
+                if trial in entries:
+                    raise EvaluationError(f"benchmark report lists trial {trial} twice", job_id=job["id"], detail=detail)
+                if trial not in method_of or method_of[trial] != m.get("method"):
+                    raise EvaluationError(f"benchmark report lists {trial} outside its method in this job",
+                                          job_id=job["id"], detail=detail)
+                entries[trial] = e
+        metric = report.get("metric")
+
+        def value(outcome):
+            if metric == "score":
+                score, top = outcome.get("score"), outcome.get("maxScore")
+                return None if score is None or not top or top <= 0 else 100 * score / top
+            v = (outcome.get("metrics") or {}).get(metric)
+            return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
         for trial in trials:
-            for phase in ("solve", "verify"):
-                run_id = trial.get(f"{phase}RunId")
-                if run_id and run_id not in seen:
-                    seen.add(run_id)
-                    files = json.loads(self._read("artifacts", run_id, "--json").stdout)
-                    artifacts.append({"run_id": run_id, "phase": phase, "files": files["files"],
-                                      "truncated": files.get("truncated", False)})
-        return {"schema": "orbit.evaluation-result/1", **detail, "report": report,
-                "artifacts": artifacts, "cleanup": {"complete": True}, "context": data["context"]}
+            entry = entries.get(trial.get("id"))
+            outcome = trial.get("outcome") or {}
+            if entry and any(entry.get(k) != trial.get(k) for k in ("task", "seed", "sampleRef") if k in entry):
+                raise EvaluationError(f"benchmark report entry {trial.get('id')} names another sample",
+                                      job_id=job["id"], detail=detail)
+            current = value(outcome)
+            if (not entry or entry.get("solveRunId") != trial.get("solveRunId")
+                    or entry.get("verifyRunId") != trial.get("verifyRunId")
+                    or entry.get("evaluation") != outcome.get("evaluation")
+                    or (entry.get("value") is None) != (current is None)
+                    or (current is not None and abs(entry["value"] - current) > 1e-9)):
+                raise EvaluationError("the report for the latest results is not published yet",
+                                      job_id=job["id"], retryable=True)
+        return entries
 
     def read_artifact(self, run_id, path):
         return self._read("artifact", run_id, path).stdout

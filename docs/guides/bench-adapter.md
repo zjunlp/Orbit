@@ -18,9 +18,9 @@
 | `test_adapter.py`（或 `*.test.ts`） | 必须。默认在本目录独立跑 `python3 -m unittest discover` |
 | `Dockerfile` / `resources.json` / `profiles/` / `fixtures/` | 可选，按需 |
 
-`packages/orbit/test/adapter-directory-contract.test.ts` 强制以上三条：每个目录都要有入口、README 和测试；每个目录都要被产品目录（`packages/orbit/src/bench/benchmarks/`）引用；产品目录不能指向不存在的目录。
+`packages/orbit/test/adapter-directory-contract.test.ts` 强制以上三条：每个目录都要有入口、README 和测试；每个目录都要被产品目录（`packages/orbit/src/bench/library/benchmarks/`）引用；产品目录不能指向不存在的目录。
 
-产品目录按族拆成 `packages/orbit/src/bench/benchmarks/<family>.ts`，新增 benchmark 时新建一个文件并在 `index.ts` 里加一行 import。不要改动其他族。
+产品目录按族拆成 `packages/orbit/src/bench/library/benchmarks/<family>.ts`，新增 benchmark 时新建一个文件并在 `index.ts` 里加一行 import。不要改动其他族。
 
 `packages/orbit/test/example-adapters.test.ts` 会扫描所有带 `adapter.py` 且自带 `test_*.py` 的目录并逐个运行，新增适配器无需修改测试列表。
 
@@ -106,6 +106,20 @@ main 租用，否则由第一个非监控服务租用；监控服务看到同一
 
 verifier 必须把分数写到 `/logs/verifier/reward.txt`（一个数）或 `reward.json`（`reward` 键或唯一键），满分为 1。
 `environment/docker-compose.yaml` 中的其他服务作为服务容器与 solve Run 一起启动（就绪后才启动 Agent），`service = "<名>"` 的 artifacts 从该服务采集；服务日志在 solve Run 的 `output/services/<名>/log`。shared 模式（默认）的 verifier 在 solve Run 的同一容器里、求解结束后运行（after 阶段），这类 trial 不能 `bench rescore`。
+
+**官方 Harbor 运行时（试点）。** 登记时选择运行时，之后该 benchmark 的所有作业都使用这个运行时，失败时不会切换：
+
+```bash
+# Harbor 装在独立环境里，例如 python3.13 -m venv /opt/harbor-venv && /opt/harbor-venv/bin/pip install /path/to/harbor-checkout
+orbit bench add tbs-official /path/to/tasks --adapter harbor \
+  -c runtime=official -c harborPython=/opt/harbor-venv/bin/python
+orbit bench run tbs-official -t <task> -m oracle -m empty -n smoke
+```
+
+每个 trial 是一个 process Run，内部调用一次官方 `Trial.create()` / `trial.run()`，由 Harbor 完成环境、Agent 与验证。
+Harbor 的产物在 solve Run 的 `output/harbor/<trial>/`（`result.json`、`trial.log`、`verifier/`）。Orbit 负责租约、
+给所有 compose 容器加标签并绑定租约内的 GPU、确认清理，以及导入结果。目前只支持 oracle 与 empty，这类 trial 不能重评；
+GPU、多步任务和 CLI Agent 尚未在这个运行时上验证。
 
 ## 2a. 声明式清单（manifest）
 

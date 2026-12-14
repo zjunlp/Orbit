@@ -65,7 +65,7 @@ export function classify(
   score: ScoreResult | null,
   issues: string[] = [],
   agent: AgentFailure | null = null,
-  options: { independentEpisode?: boolean } = {},
+  options: { independentEpisode?: boolean; runner?: boolean } = {},
 ): Outcome {
   const independent = options.independentEpisode && verify !== null && score !== null;
   const base = { execution: solve.state as string, maxScore: score?.maxScore ?? 1 };
@@ -129,6 +129,10 @@ export function classify(
     if (a.state === "skipped" || a.state === "error")
       return out("invalid", null, [`verifier did not run: ${a.reason ?? a.state}`], "scorer_error");
     if (a.state === "timeout") return out("invalid", null, ["verify timed out"], "scorer_error");
+  } else if (options.runner && verify.id === solve.id) {
+    // Verified inside the solve Run by its upstream runner: Orbit's deadline stopped the runner.
+    if (timedOut(solve))
+      return out("invalid", null, ["the upstream runner exceeded its Orbit deadline"], "infra");
   } else if (verify.state === "cancelled" || verify.state === "lost")
     return out("unknown", null, [`verify ${verify.state}`]);
   else if (verify.startedAt === null)

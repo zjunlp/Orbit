@@ -186,8 +186,8 @@ CLI、Web、MCP、SDK 可按受众提供不同操作子集，语义由 daemon �
 普通独立评测不要求修改权限。框架提交 H₁ 时保留父版本和改动来源。依赖可用且授权允许时，用户能独立复测 H₁，另一个兼容框架也能直接引用它作为 H₀。改进器自身使用的模型与被测配置分开记录。
 
 **当前差距。** [Method](../packages/orbit/src/contracts/bench.ts) 将 CLI 与 `external + candidate` 分开。现有 [HarnessGrad 接入](../packages/orbit/assets/python/orbit_evals/adapters/harnessgrad.py) 冻结候选并传递有效配置。
-[候选组装](../packages/orbit/src/bench/protocol.ts) 要求 Docker、独立验证和明确的公开输入，不支持通过此路径注入 Agent 工具。
-[SWE-bench](../examples/bench-adapters/swebench/adapter.py) 声明 `orbit.candidate/1`，当前[通用 Harbor 适配器](../packages/orbit/src/bench/harbor.ts) 只声明 oracle、empty、CLI。引入官方 Trial 并不会自动使它支持 RSI 候选。
+[候选组装](../packages/orbit/src/bench/run-spec.ts) 要求 Docker、独立验证和明确的公开输入，不支持通过此路径注入 Agent 工具。
+[SWE-bench](../examples/bench-adapters/swebench/adapter.py) 声明 `orbit.candidate/1`，当前[通用 Harbor 适配器](../packages/orbit/src/bench/adapters/harbor/index.ts) 只声明 oracle、empty、CLI。引入官方 Trial 并不会自动使它支持 RSI 候选。
 
 ### 4.2 怎样证明实际执行的是指定版本
 
@@ -197,7 +197,7 @@ CLI、Web、MCP、SDK 可按受众提供不同操作子集，语义由 daemon �
 | 评测条件 | 任务与数据版本、样本计划、运行时与协议、实际输入和工具绑定、隔离、预算、批次、评分器与聚合 | 更换验证方式、样本分组或授权的选择规则要留痕，重新判断可比性 |
 | 执行事实 | 实际节点、物理路径、分配、有效入口、运行时实测版本、阶段与时间 | 同一版本可以有多次执行。单纯排队顺序和等价放置不改变前两项，仍保留实际差异 |
 
-[当前配置摘要](../packages/orbit/src/bench/revision.ts)包含候选源码摘要、命令、环境与挂载声明。[挂载契约](../packages/orbit/src/contracts/candidate.ts)只记录路径与模式，宿主上的内容仍可变化。
+[当前配置摘要](../packages/orbit/src/harness/revision.ts)包含候选源码摘要、命令、环境与挂载声明。[挂载契约](../packages/orbit/src/contracts/candidate.ts)只记录路径与模式，宿主上的内容仍可变化。
 CLI 版本也不能证明[启动模板](../packages/orbit/src/harness/index.ts)未变。普通任务的 [planDigest](../packages/orbit/src/bench/summary.ts)只包含配置名与 Agent 名等计划信息，不能证明两次使用同一 H₀。
 
 目标是在提交时解析并固定有效配置，校验 `expectedRevisions`。依赖使用不可变快照或按内容寻址的只读版本，启动前复核实际绑定，防止排队期间发生替换。凭据只记录必要的非秘密引用。候选不能继承验证器凭据，独立验证器不接收候选源码和认证。
@@ -228,7 +228,7 @@ L2 校验 Harness、任务和运行时能否协作，列出受影响的任务、
 
 ### 4.4 一次评测如何变成 Run
 
-[现有适配器协议](../packages/orbit/src/bench/adapter.ts) 提供 `tasks / solve / verify / score`。adapter 返回描述或解析证据。
+[现有适配器协议](../packages/orbit/src/bench/adapters/handlers.ts) 提供 `tasks / solve / verify / score`。adapter 返回描述或解析证据。
 Orbit 校验并补齐认证、资源、命名等受控字段，[TrialMachine](../packages/orbit/src/bench/trials.ts) 推进同一套阶段。
 **逻辑验证责任固定，物理 Run 数量可变。** 原生批执行还可能由多个 Trial 共享一次 Run，必须保留样本和尝试映射。
 
@@ -280,7 +280,7 @@ Orbit 校验并补齐认证、资源、命名等受控字段，[TrialMachine](..
 
 | 变更 | 最小联动范围 | 上层应观察到的结果 |
 | --- | --- | --- |
-| 调整验证优先级、装箱、启动限流 | L3 策略。先将 [verify 的固定优先级](../packages/orbit/src/bench/protocol.ts) 转为阶段提示，保留显式用户约束 | 可解释的队列变化，任务、配额、验证规则及分母不变 |
+| 调整验证优先级、装箱、启动限流 | L3 策略。先将 [verify 的固定优先级](../packages/orbit/src/bench/run-spec.ts) 转为阶段提示，保留显式用户约束 | 可解释的队列变化，任务、配额、验证规则及分母不变 |
 | 新增主体或任务，复用既有交互协议 | L2 对应接入模块及其声明和校准 | 新登记项可与兼容的另一端组合，调度策略无品牌分支 |
 | 验证环境提前准备 | L2 声明验证模式和可提前准备条件，L3 预留资源，L4 创建干净环境 | 仅对明确可拆的验证生效，未使用的环境也能回收。不能擅拆上游 Trial |
 | 从本机扩展到 worker | L2 改用可校验的产物引用，L3 检查放置资格，L4 传递依赖与证据 | 同一报告能定位实际执行节点，失联不能冒充清理成功 |

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { toRunSpec } from "../../../packages/orbit/src/bench/protocol.ts";
+import { toRunSpec } from "../../../packages/orbit/src/bench/run-spec.ts";
 import { AgentDefinition, RunSpec } from "../../../packages/orbit/src/contracts/index.ts";
 import { runArgs } from "../../../packages/orbit/src/executor/docker.ts";
 import { BUILTIN_SEEDS } from "../../../packages/orbit/src/harness/definitions.ts";

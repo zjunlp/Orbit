@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ServerType, serve } from "@hono/node-server";
 import { afterEach, expect, it, vi } from "vitest";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { createProgram } from "../src/cli/program.ts";
 import { OrbitClient, RunSubmissionProtocolError } from "../src/client/index.ts";

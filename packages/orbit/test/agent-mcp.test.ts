@@ -13,8 +13,9 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { parse } from "smol-toml";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AdapterClient, toRunSpec } from "../src/bench/protocol.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
+import { AdapterClient } from "../src/bench/library/adapter-client.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
+import { toRunSpec } from "../src/bench/run-spec.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { registerAgent } from "../src/cli/agent.ts";
 import type { OrbitClient } from "../src/client/index.ts";
@@ -30,12 +31,12 @@ import {
 import {
   agentCommand,
   agentHomeDir,
+  installBundle,
   prepareAgent,
   resumeAgentCommand,
 } from "../src/harness/index.ts";
 import { MCP_TOOLS_FILE, renderMcpConfig } from "../src/harness/mcp.ts";
 import { resumeSpec } from "../src/runs/checkpoint.ts";
-import { installBundle } from "../src/runs/launch.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 import { requireAgent } from "../test-support/agents.ts";

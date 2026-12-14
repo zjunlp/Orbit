@@ -14,11 +14,11 @@ import {
   type Trial,
   trialRunIds,
 } from "../contracts/index.ts";
-import { UserError } from "../runs/errors.ts";
+import { UserError } from "../lib/errors.ts";
 import type { AgentFailure } from "../sessions/index.ts";
 import { batchConditions } from "./batches.ts";
 import { agentFailureIssue, agentFailureKind, shouldCheckAgentFailure } from "./classify.ts";
-import { executionCapabilities } from "./revision.ts";
+import { executionCapabilities } from "./library/registry.ts";
 import { executionBudget, isValid } from "./summary.ts";
 import { taskSetDigest } from "./task-sets.ts";
 

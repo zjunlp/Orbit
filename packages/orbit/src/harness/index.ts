@@ -1,16 +1,12 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { type AuthEntry, parseCodexLogin, secretValues } from "../auth/index.ts";
 import type { AgentDefinition, Method } from "../contracts/index.ts";
-import { readRegular, realDirs, writePrivateFile } from "../lib/safe-fs.ts";
-import { preserveCodexMcp } from "./mcp.ts";
+import { AGENT_HOME } from "../executor/layout.ts";
+import { copyInspectedBundle } from "../lib/bundle.ts";
+import { copyTreeInto, readRegular, realDirs, writePrivateFile } from "../lib/safe-fs.ts";
+import { installAgentTools, preserveCodexMcp } from "./mcp.ts";
 import { AgentError, type HostCli, renderCommand } from "./registry.ts";
-
-export { BUILTIN_SEEDS } from "./definitions.ts";
-export { AgentError, type HostCli } from "./registry.ts";
-
-/** Where the Agent home lives inside the container (under the `/orbit` mount). */
-export const AGENT_HOME = "/orbit/agent";
 
 /** Translate the declared container home into its host directory. */
 export function agentHomeDir(def: AgentDefinition, agentDir: string): string {
@@ -19,12 +15,6 @@ export function agentHomeDir(def: AgentDefinition, agentDir: string): string {
     throw new AgentError(`${def.name}: Agent home must be below ${AGENT_HOME}`);
   return join(agentDir, path);
 }
-
-/**
- * Kept for callers that still say "harness"; an Agent is what Orbit drives, and its definition
- * (`contracts/agent.ts`) says how.
- */
-export class HarnessError extends AgentError {}
 
 export interface Prepared {
   mounts: { source: string; target: string; mode: "ro" }[];
@@ -95,13 +85,13 @@ export async function prepareAgent(
 ): Promise<Prepared> {
   const p = entry.profile;
   if (!def.auth.kinds.includes(p.kind))
-    throw new HarnessError(`${def.name} does not support ${p.kind} auth profiles`);
+    throw new AgentError(`${def.name} does not support ${p.kind} auth profiles`);
   // The built-ins' login flows write a credential file instead of setting a variable; every other
   // Agent passes its secret through the variable its definition names.
   const builtinLogin = (def.name === "codex" || def.name === "claude-code") && p.kind === "login";
   const declared = def.auth.secretEnv[p.kind];
   if (!declared && !builtinLogin)
-    throw new HarnessError(`${def.name} has no ${p.kind} secret variable`);
+    throw new AgentError(`${def.name} has no ${p.kind} secret variable`);
 
   const dir = agentHomeDir(def, agentDir);
   mkdirSync(agentDir, { recursive: true });
@@ -143,7 +133,7 @@ export async function prepareAgent(
   if (def.install.kind === "host") {
     cli = await opts.hostCli(def);
     if (!cli)
-      throw new HarnessError(
+      throw new AgentError(
         `${def.name} not found on the daemon's PATH${def.install.pathEnv ? ` (set ${def.install.pathEnv})` : ""}`,
       );
     mounts.push({ source: cli.source, target: cli.target, mode: "ro" });
@@ -204,12 +194,6 @@ export function finishHarness(
   return out;
 }
 
-/** `PATH` for the container: Agent directories first, then the image's own PATH. */
-export function containerPath(pathDirs: string[], imagePath: string | null): string {
-  const base = imagePath || "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-  return [...pathDirs, base].join(":");
-}
-
 /**
  * Headless Agent invocation for a method: argv from the Agent's definition, so a new CLI needs no
  * code here. `home` is where the run's Agent home is mounted inside the container.
@@ -220,7 +204,7 @@ export function agentCommand(
   instruction: string,
   mcp = false,
 ): string[] {
-  if (!def.command.run) throw new HarnessError(`${def.name} cannot run an instruction`);
+  if (!def.command.run) throw new AgentError(`${def.name} cannot run an instruction`);
   return renderCommand(def, "run", {
     instruction,
     mcp,
@@ -238,7 +222,7 @@ export function resumeAgentCommand(
   mcp = false,
 ): string[] {
   if (!def.command.resume)
-    throw new HarnessError(`${def.name} cannot continue a session; provide a command instead`);
+    throw new AgentError(`${def.name} cannot continue a session; provide a command instead`);
   return renderCommand(def, "resume", {
     mcp,
     instruction:
@@ -332,4 +316,28 @@ function agentErrorCodeKind(code: unknown): string | null {
   const status = (detail as { http_status_code?: unknown } | null)?.http_status_code;
   if (typeof status !== "number" || status >= 500) return "model_unreachable";
   return STATUS_KINDS[String(status)] ?? null;
+}
+
+/**
+ * Copy a method bundle into the Agent home. AGENTS.md and CLAUDE.md stand in for each other, so one
+ * bundle serves every Agent; each home gets both names.
+ */
+export function installBundle(
+  bundle: string,
+  agentDir: string,
+  def: AgentDefinition,
+  expectedDigest?: string,
+) {
+  const home = agentHomeDir(def, agentDir);
+  mkdirSync(agentDir, { recursive: true });
+  realDirs(agentDir, home);
+  if (expectedDigest) copyInspectedBundle(bundle, home, expectedDigest);
+  else copyTreeInto(realpathSync(bundle), home);
+  installAgentTools(def, home);
+  for (const [from, to] of [
+    ["AGENTS.md", "CLAUDE.md"],
+    ["CLAUDE.md", "AGENTS.md"],
+  ] as const)
+    if (!lstatSync(join(home, to), { throwIfNoEntry: false }) && readRegular(join(home, from)))
+      copyFileSync(join(home, from), join(home, to));
 }

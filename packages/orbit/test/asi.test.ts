@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import type { TrialRequest } from "../src/bench/adapter.ts";
-import { asiAdapter, asiReview, asiScore, asiSolveSpec } from "../src/bench/asi.ts";
+import { asiAdapter, asiReview, asiScore, asiSolveSpec } from "../src/bench/adapters/asi.ts";
+import type { TrialRequest } from "../src/bench/adapters/handlers.ts";
 import { AdapterRequest, BenchCapabilities, type Run } from "../src/contracts/index.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "orbit-asi-status-"));

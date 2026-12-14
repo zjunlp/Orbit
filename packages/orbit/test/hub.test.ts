@@ -26,7 +26,6 @@ import {
   methodLines,
   wired,
 } from "../src/bench/hub.ts";
-import { bundleDigest, methodBasis, revisionOf } from "../src/bench/revision.ts";
 import { buildReport, summarize } from "../src/bench/summary.ts";
 import {
   type AuthProfile,
@@ -38,6 +37,7 @@ import {
   type Trial,
 } from "../src/contracts/index.ts";
 import { builtinRegistry } from "../src/harness/registry.ts";
+import { bundleDigest, methodBasis, revisionOf } from "../src/harness/revision.ts";
 
 const dirs: string[] = [];
 afterEach(() => {

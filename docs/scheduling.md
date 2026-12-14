@@ -45,7 +45,7 @@
 | 资源账本与租约 | `resources/allocate.ts`、`resources/probe.ts` | CPU／内存／GPU／设备；外部占用感知；确认清理后才释放租约 |
 | GPU 共享预留与按角色分配 | `resources/gpu-capacity.ts`、`Lease.roles` | 显式 `gpuReservationGB`；服务与独立角色分别计费 |
 | 排队容量保护 | `resources/queue.ts`、`ORBIT_QUEUE_GRACE_SEC` | 无抢占；等待超时的请求可保护一个节点上的容量 |
-| 启动保护 | `hostProtection`、`ORBIT_MAX_STARTING`（默认 4） | 数据盘少于 5 GB 或本地 starting 数达到上限时等待 |
+| 启动保护 | `hostProtection`、`ORBIT_MAX_STARTING`（默认 4） | 数据盘少于 5 GB 或本地 starting 数达到上限时等待；有 compose 项目的 process Run（如官方 Harbor Trial）在首个环境启动前也计为 starting |
 | Docker 并发上限 | `maxConcurrentDockerRuns`（`orbit config max-docker-runs`） | 按持有活动租约的本地 Docker Run 计数，含启动与未确认清理；下个调度轮次生效，默认不限 |
 | 阶段事件 | Run 事件 | 已记录排队原因变化、`image_ready`、`container_start`，配合租约、命令、阶段和清理时间戳可归因等待与启动 |
 | 用量采样 | `runs/usage.ts`、`runs/sampling.ts` | cgroup 级 CPU／内存测量；内存准入扣除已测的匿名驻留量 |
@@ -180,7 +180,7 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
   CPU／内存峰值、IO 量与模型请求量的 p50／p95。画像存在一张派生表中，可以从记录全量重建；缺少候选维度时退化到任务维度，
   缺少任务维度时退化到 benchmark 维度。
 - **端点统计**：从 ATIF 和 token 记账中提取每次模型请求的延迟与 token 数，按端点汇总。
-- **轨迹导出**：`GET bench/jobs/:id/timeline` 与 `orbit bench timeline <job> --json`，供回放模拟器和用户分析使用。
+- **轨迹导出**（**已实现**）：`GET bench/jobs/:id/timeline` 与 `orbit bench timeline <job> --json`，供回放模拟器和用户分析使用。
 - **改进器作为 Run**：在 RSI 评测指南中给出改进阶段以普通 Run 执行的示例，用来拆分模型调用、工具操作和候选校验的耗时。
 - 落点：`runs/`（事件）、`records/`、`bench/resources.ts`（画像汇总）；contracts 增加时间线与画像 schema。
 

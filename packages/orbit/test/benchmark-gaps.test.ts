@@ -4,15 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
-import { findHarborTasks, harborSolveSpec, harborVerifySpec } from "../src/bench/harbor.ts";
-import { toRunSpec } from "../src/bench/protocol.ts";
+import {
+  findHarborTasks,
+  harborSolveSpec,
+  harborVerifySpec,
+} from "../src/bench/adapters/harbor/index.ts";
+import { toRunSpec } from "../src/bench/run-spec.ts";
 import {
   AdapterSpecResponse,
   AdapterTasksResponse,
   RunSpec,
   ScoreResult,
 } from "../src/contracts/index.ts";
-import { runCommand } from "../src/runs/phases.ts";
+import { runCommand } from "../src/executor/container/phases.ts";
 
 const root = mkdtempSync(join(tmpdir(), "orbit-gap-fixtures-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

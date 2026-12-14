@@ -6,9 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
-import { toRunSpec } from "../src/bench/protocol.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
-import { methodBasis, revisionOf } from "../src/bench/revision.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
+import { toRunSpec } from "../src/bench/run-spec.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
@@ -19,6 +18,7 @@ import {
   Method,
   RunSpec,
 } from "../src/contracts/index.ts";
+import { methodBasis, revisionOf } from "../src/harness/revision.ts";
 import { inspectCandidate } from "../src/lib/candidate.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";

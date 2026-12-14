@@ -16,6 +16,11 @@ const ExportOptions = z.strictObject({
   format: z.enum(["atif", "chat-jsonl"]).default("atif"),
   reasoning: z.enum(["raw", "summary", "none"]).default("summary"),
   sensitiveText: z.enum(["reject", "redact"]).default("reject"),
+  /**
+   * With exactly one job: export the solves and outcomes that report revision adopted, instead of
+   * the trials' current ones. Missing evidence fails the export instead of being replaced.
+   */
+  reportRevision: z.number().int().min(1).optional(),
   out: z.string().min(1).max(4096),
 });
 export const TrajectoryExportRequest = ExportOptions.refine(
@@ -23,7 +28,9 @@ export const TrajectoryExportRequest = ExportOptions.refine(
   {
     message: "select exactly one of runs, trials or jobs",
   },
-);
+).refine((r) => r.reportRevision === undefined || r.jobs.length === 1, {
+  message: "reportRevision selects one job's report",
+});
 export type TrajectoryExportRequest = z.infer<typeof TrajectoryExportRequest>;
 export type TrajectoryExportInput = z.input<typeof TrajectoryExportRequest>;
 

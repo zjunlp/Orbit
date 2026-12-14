@@ -2,7 +2,7 @@
 
 import { Command } from "commander";
 import { describe, expect, it } from "vitest";
-import { applyOverride, taskOverride } from "../src/bench/resources.ts";
+import { applyOverride, taskOverride } from "../src/bench/library/resources.ts";
 import { executionBudget } from "../src/bench/summary.ts";
 import { formatLedger } from "../src/cli/format.ts";
 import { addRunOptions, buildSpec, type RunOpts } from "../src/cli/run.ts";

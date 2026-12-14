@@ -9,6 +9,36 @@ interface Owner {
 
 export class ProcessLockError extends Error {}
 
+/** A process by PID and start time, so a reused PID is not mistaken for it. */
+export interface ProcessRef {
+  pid: number;
+  start: string;
+}
+
+/** This process, or null when its start time cannot be read. */
+export function currentProcess(): ProcessRef | null {
+  const start = processStart(process.pid);
+  return start ? { pid: process.pid, start } : null;
+}
+
+export function isRunning(p: ProcessRef): boolean {
+  return processStart(p.pid) === p.start;
+}
+
+/** Wait (blocking) for the lock; for short critical sections of light processes such as the docker shim. */
+export function waitProcessLock(file: string, timeoutMs: number): () => void {
+  const deadline = Date.now() + timeoutMs;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      return acquireProcessLock(file);
+    } catch (e) {
+      if (!(e instanceof ProcessLockError) || Date.now() >= deadline) throw e;
+      Atomics.wait(pause, 0, 0, 50);
+    }
+  }
+}
+
 function processStart(pid: number): string | null {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");

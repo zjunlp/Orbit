@@ -2,10 +2,10 @@
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
-import { Run, RunFilter as RunFilterSchema } from "../src/contracts/index.ts";
+import { Run, type RunFilter, RunFilter as RunFilterSchema } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import type { RunService } from "../src/runs/service.ts";
-import { type RunFilter, Store } from "../src/store/index.ts";
+import { Store } from "../src/store/index.ts";
 
 const stores: Store[] = [];
 afterEach(() => {

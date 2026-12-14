@@ -12,7 +12,7 @@ import {
   type ReconcileReport,
 } from "../../contracts/index.ts";
 import { AgentError } from "../../harness/registry.ts";
-import { NotFoundError, UserError } from "../../runs/service.ts";
+import { NotFoundError, UserError } from "../../lib/errors.ts";
 import type { AppDeps } from "../app.ts";
 import { runDoctor } from "../doctor.ts";
 

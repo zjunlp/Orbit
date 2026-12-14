@@ -5,10 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterAll, expect, it, vi } from "vitest";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
-import { scaffoldBenchmark } from "../src/bench/scaffold.ts";
+import { scaffoldBenchmark } from "../src/bench/adapters/scaffold.ts";
+import { BenchmarkLibrary } from "../src/bench/library/index.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
-import { formatRegistrationResources, registerBench } from "../src/cli/bench.ts";
+import { registerBench } from "../src/cli/bench.ts";
+import { formatRegistrationResources } from "../src/cli/bench-format.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import { BenchmarkInput, BenchRegistrationCheck } from "../src/contracts/index.ts";
 
@@ -17,9 +19,11 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 function fixture(name: string) {
   const file = join(root, `${name}.json`);
   const registry = new BenchmarkRegistry(file);
+  const library = Object.create(BenchmarkLibrary.prototype) as BenchmarkLibrary;
+  Object.assign(library, { registry, listings: new Map() });
   const service = Object.create(BenchService.prototype) as BenchService;
-  Object.assign(service, { deps: { registry }, listings: new Map() });
-  const listing = vi.spyOn(service, "infoOf").mockResolvedValue({
+  Object.assign(service, { library });
+  const listing = vi.spyOn(service.library, "infoOf").mockResolvedValue({
     tasks: [
       { id: "suite:a", title: "a", supported: true, reason: null, tags: {} },
       { id: "suite:b", title: "b", supported: false, reason: "missing tool", tags: {} },
@@ -31,7 +35,7 @@ function fixture(name: string) {
 }
 it("checks once, returns normalized summary and leaves registration unchanged", async () => {
   const { service, registry, listing, input } = fixture("preview");
-  const result = BenchRegistrationCheck.parse(await service.checkRegistration(input));
+  const result = BenchRegistrationCheck.parse(await service.library.checkRegistration(input));
   expect(result).toMatchObject({
     definition: { config: {}, env: {}, passEnv: [] },
     existing: false,
@@ -43,22 +47,24 @@ it("checks once, returns normalized summary and leaves registration unchanged", 
   });
   expect(listing).toHaveBeenCalledTimes(1);
   expect(registry.list()).toEqual([]);
-  await service.register(input);
+  await service.library.register(input);
   const before = registry.list();
-  expect((await service.checkRegistration(input)).existing).toBe(true);
+  expect((await service.library.checkRegistration(input)).existing).toBe(true);
   expect(registry.list()).toEqual(before);
   const resources = join(root, "bad-resources.json");
   writeFileSync(resources, JSON.stringify({ version: 1, tasks: { unknown: { cpus: 1 } } }));
-  await expect(service.checkRegistration({ ...input, resources })).rejects.toThrow();
+  await expect(service.library.checkRegistration({ ...input, resources })).rejects.toThrow();
   listing.mockRejectedValueOnce(new Error("adapter failed"));
-  await expect(service.checkRegistration(input)).rejects.toThrow("adapter failed");
+  await expect(service.library.checkRegistration(input)).rejects.toThrow("adapter failed");
   expect(registry.list()).toEqual(before);
 });
 it("create-only rejects existing names before adapter execution and rejects an await race", async () => {
   const { service, registry, listing, input, file } = fixture("race");
   registry.put({ ...input, config: { original: "yes" } });
   const before = readFileSync(file, "utf8");
-  await expect(service.register(input, { createOnly: true })).rejects.toThrow("already registered");
+  await expect(service.library.register(input, { createOnly: true })).rejects.toThrow(
+    "already registered",
+  );
   expect(listing).not.toHaveBeenCalled();
   expect(readFileSync(file, "utf8")).toBe(before);
   registry.remove(input.name);
@@ -67,14 +73,16 @@ it("create-only rejects existing names before adapter execution and rejects an a
     registry.put({ ...input, config: { racer: "wins" } });
     return info;
   });
-  await expect(service.register(input, { createOnly: true })).rejects.toThrow("already registered");
+  await expect(service.library.register(input, { createOnly: true })).rejects.toThrow(
+    "already registered",
+  );
   expect(registry.get(input.name)?.config).toEqual({ racer: "wins" });
-  await service.register({ ...input, config: { replacement: "yes" } });
+  await service.library.register({ ...input, config: { replacement: "yes" } });
   expect(registry.get(input.name)?.config).toEqual({ replacement: "yes" });
 });
 it("CLI --check prints JSON preview and create-only forwards protection without implicit preview", async () => {
   const f = fixture("cli");
-  const result = await f.service.checkRegistration(f.input);
+  const result = await f.service.library.checkRegistration(f.input);
   const file = join(root, "definition.json");
   writeFileSync(file, JSON.stringify(f.input));
   const client = new OrbitClient({ url: "http://unused", token: "test", pid: 0 });
@@ -113,10 +121,10 @@ it.each(["adapter", "manifest"] as const)(
     );
     const client = new OrbitClient({ url: "http://unused", token: "test", pid: 0 });
     vi.spyOn(client, "benchmarkCheck").mockImplementation((input) =>
-      f.service.checkRegistration(input),
+      f.service.library.checkRegistration(input),
     );
     vi.spyOn(client, "benchmarkPut").mockImplementation((input, options) =>
-      f.service.register(input, options),
+      f.service.library.register(input, options),
     );
     const run = async (command: string) => {
       const words = execFileSync("/bin/sh", ["-c", `set -- ${command}\nprintf '%s\\0' "$@"`], {
@@ -174,15 +182,17 @@ it("returns the validated resource file in read-only previews and preserves lega
   };
   writeFileSync(resources, JSON.stringify(resourceFile));
   const input = { ...f.input, resources };
-  const preview = BenchRegistrationCheck.parse(await f.service.checkRegistration(input));
+  const preview = BenchRegistrationCheck.parse(await f.service.library.checkRegistration(input));
   expect(preview.resourceFile).toEqual(resourceFile);
   expect(f.registry.list()).toEqual([]);
   expect(readFileSync(resources, "utf8")).toBe(JSON.stringify(resourceFile));
-  expect((await f.service.checkRegistration(f.input)).resourceFile).toBeNull();
+  expect((await f.service.library.checkRegistration(f.input)).resourceFile).toBeNull();
   const { resourceFile: _file, ...legacy } = preview;
   expect(BenchRegistrationCheck.parse(legacy).resourceFile).toBeUndefined();
   writeFileSync(resources, JSON.stringify({ ...resourceFile, default: { gpus: 1 } }));
-  expect((await f.service.checkRegistration(input)).resourceFile?.default).toEqual({ gpus: 1 });
+  expect((await f.service.library.checkRegistration(input)).resourceFile?.default).toEqual({
+    gpus: 1,
+  });
   expect(preview.resourceFile?.default.gpus).toBe(0);
   expect(f.registry.list()).toEqual([]);
 });

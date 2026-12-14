@@ -14,14 +14,14 @@ import {
   RunSpec,
   roleRequests,
 } from "../src/contracts/index.ts";
+import { containerSpec } from "../src/executor/container/launch.ts";
+import { serviceContainer } from "../src/executor/container/services.ts";
 import { runArgs } from "../src/executor/docker.ts";
 import { allocate, allocateRoles, infeasible } from "../src/resources/allocate.ts";
 import { probeDevices } from "../src/resources/probe.ts";
 import type { RunContext } from "../src/runs/context.ts";
-import { containerSpec } from "../src/runs/launch.ts";
 import { remoteBlocker } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
-import { serviceContainer } from "../src/runs/services.ts";
 import { Store } from "../src/store/index.ts";
 
 const node = (devices: unknown[] = []) =>

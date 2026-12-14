@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BenchJob, Trial } from "../contracts/index.ts";
-import { contentDigest } from "./samples.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import { executionBudget } from "./summary.ts";
 
 type BatchJob = Pick<BenchJob, "spec"> & Partial<Pick<BenchJob, "resources">>;

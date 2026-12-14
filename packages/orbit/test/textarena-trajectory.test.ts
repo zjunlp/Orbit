@@ -3,13 +3,17 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { handle } from "../src/bench/adapter.ts";
-import { harborAdapter, harborSolveSpec, parseHarborTask } from "../src/bench/harbor.ts";
+import { handle } from "../src/bench/adapters/handlers.ts";
+import {
+  harborAdapter,
+  harborSolveSpec,
+  parseHarborTask,
+} from "../src/bench/adapters/harbor/index.ts";
 import {
   addTextarenaConversation,
   importTextarenaConversation,
   textarenaService,
-} from "../src/bench/textarena-trajectory.ts";
+} from "../src/bench/adapters/harbor/textarena.ts";
 import {
   ConversationTrajectory,
   type Run,

@@ -1,6 +1,7 @@
 // The trial state machine (design §7): each Trial goes pending → solving → verifying → done, driven
 // by changes of its Runs. Job-level operations (submit, cancel, rescore, consolidate) live in
 // BenchService and reach trials only through the public methods here.
+
 import { appendFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { AuthStore } from "../auth/index.ts";
@@ -23,20 +24,24 @@ import {
   sampleIdentity,
   sampleLabel,
   type Trial,
+  TrialVerification,
   trialRunIds,
 } from "../contracts/index.ts";
 import { metricValue, resolveMetrics } from "../contracts/metrics.ts";
+import { LAUNCH_PARTS } from "../harness/identity.ts";
+import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { readRegular } from "../lib/safe-fs.ts";
-import { type RunService, UserError } from "../runs/service.ts";
+import type { RunService } from "../runs/service.ts";
 import { type AgentFailure, loadRunAgentTranscript, runAgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
 import { DatasetRegistry } from "../workspace/datasets.ts";
 import { type CalibrationLifecycle, ownedRuns, policyDeadline } from "./calibration.ts";
 import { classify, cleanupOf, shouldCheckAgentFailure, solveVerdict } from "./classify.ts";
 import { benchGroup } from "./consolidate.ts";
-import { type AdapterClient, AdapterError, type TrialInput, toRunSpec } from "./protocol.ts";
-import { applyOverride } from "./resources.ts";
+import { type AdapterClient, AdapterError, type TrialInput } from "./library/adapter-client.ts";
+import { applyOverride } from "./library/resources.ts";
+import { toRunSpec } from "./run-spec.ts";
 
 export interface TrialMachineDeps {
   store: Store;
@@ -62,6 +67,17 @@ function failed(solve: Run, issues: string[], issue: string): Outcome {
     evaluation: "invalid",
     issues: [...c.issues.filter((i) => i !== "verify not run"), issue],
   };
+}
+
+/**
+ * Who verifies a solve, from its Run: the tag written at submission, else (Runs submitted before
+ * the tag existed) what a reply without `verification` means.
+ */
+export function verificationOf(solve: Run): TrialVerification {
+  const [by, environment] = (solve.spec.tags.verification ?? "").split(":");
+  const parsed = TrialVerification.safeParse({ by, environment });
+  if (parsed.success) return parsed.data;
+  return { by: "orbit", environment: solve.spec.after ? "shared" : "separate" };
 }
 
 export class TrialMachine {
@@ -167,7 +183,13 @@ export class TrialMachine {
     return { run, output: this.deps.runs.dirs(run.id).output };
   }
 
-  private async submitRun(job: BenchJob, t: Trial, phase: "solve" | "verify", spec: RunSpecInput) {
+  private async submitRun(
+    job: BenchJob,
+    t: Trial,
+    phase: "solve" | "verify",
+    spec: RunSpecInput,
+    verification?: TrialVerification,
+  ) {
     const fresh = this.deps.store.getJob(job.id) ?? job;
     const deadline = policyDeadline(fresh);
     if (
@@ -200,6 +222,10 @@ export class TrialMachine {
                 batch_attempt: t.batch.plan.attemptId,
                 batch_size: String(t.batch.plan.members.length),
               }
+            : {}),
+          // Who verifies, so a solve adopted after a restart keeps it (see verificationOf).
+          ...(verification
+            ? { verification: `${verification.by}:${verification.environment}` }
             : {}),
           phase,
         },
@@ -373,16 +399,18 @@ export class TrialMachine {
     if (claimed) {
       // Submitted before a restart, linkage not yet written: adopt it instead of solving twice.
       t.solveRunId = claimed.id;
+      t.verification = verificationOf(claimed);
       t.state = "solving";
       this.deps.store.putTrial(t);
       this.again.add(t.id);
       return;
     }
     try {
-      const { spec, issues } = await this.solveSpec(job, t);
+      const { spec, issues, verification } = await this.solveSpec(job, t);
       t.issues.push(...issues);
-      const run = await this.submitRun(job, t, "solve", spec);
+      const run = await this.submitRun(job, t, "solve", spec, verification);
       t.solveRunId = run.id;
+      t.verification = verification;
       t.state = "solving";
       this.deps.store.putTrial(t);
       await this.cancelIfJobCancelled(job.id, t, run.id);
@@ -420,6 +448,10 @@ export class TrialMachine {
       ];
     }
 
+    // A runner applies the time budget (trial.timeoutMin) to its own agent phase and sets the Run's
+    // limit to cover setup and verification too; the budget must not replace that limit.
+    const runnerLimit = reply.verification?.by === "runner";
+    const override = job.resources?.[t.task];
     const spec = applyOverride(
       toRunSpec(
         reply.spec,
@@ -431,18 +463,36 @@ export class TrialMachine {
         job.revisions[trial.method.name]?.basis.bundleDigest,
         trial,
       ),
-      batch && job.resources?.[t.task]?.timeoutMin
-        ? {
-            ...job.resources[t.task],
-            timeoutMin: (job.resources[t.task]?.timeoutMin ?? 0) * batch.trials.length,
-          }
-        : job.resources?.[t.task],
-      job.spec.timeoutMin === undefined
+      runnerLimit
+        ? { ...override, timeoutMin: undefined }
+        : batch && override?.timeoutMin
+          ? { ...override, timeoutMin: override.timeoutMin * batch.trials.length }
+          : override,
+      runnerLimit || job.spec.timeoutMin === undefined
         ? undefined
         : job.spec.timeoutMin * (batch?.trials.length ?? 1),
     );
-    if (batch && spec.after) throw new Error("shared solves require independent verification");
-    return { spec, issues: reply.issues };
+    // Dependencies identified at submission must still be what starts (checked again at launch).
+    const parts = job.revisions[trial.method.name]?.identity?.parts ?? {};
+    for (const m of spec.mounts ?? []) {
+      const digest = parts[`mount:${m.target}`];
+      if (digest && m.source && m.mode === "ro") m.digest = digest;
+    }
+    if (spec.auth) {
+      const pin = Object.fromEntries(
+        LAUNCH_PARTS.flatMap((part) => (parts[part] ? [[part, parts[part] as string]] : [])),
+      );
+      if (Object.keys(pin).length) spec.agentPin = pin;
+    }
+    if (batch && (spec.after || reply.verification))
+      throw new Error("shared solves require independent verification by Orbit");
+    if (reply.verification && spec.after)
+      throw new Error("a solve verified by its runner cannot also define an after phase");
+    const verification: TrialVerification = reply.verification ?? {
+      by: "orbit",
+      environment: spec.after ? "shared" : "separate",
+    };
+    return { spec, issues: reply.issues, verification };
   }
 
   private async stepBatchPending(job: BenchJob, t: Trial): Promise<void> {
@@ -478,6 +528,7 @@ export class TrialMachine {
         for (const member of trials) {
           const fresh = this.deps.store.getTrial(member.id) as Trial;
           fresh.solveRunId = solve.id;
+          fresh.verification = { by: "orbit", environment: "separate" };
           if (fresh.state === "pending") fresh.state = "solving";
           if (fresh.state === "done" && fresh.outcome) fresh.outcome.cleanup = cleanupOf(solve);
           fresh.issues = [...new Set([...fresh.issues, ...issues])];
@@ -550,7 +601,8 @@ export class TrialMachine {
     const sv = solveVerdict(solve);
     // An Agent that could not reach or use its model left nothing worth verifying; an explicit
     // rescore (history kept) verifies anyway, and an after phase has already verified.
-    const agent = t.history.length === 0 ? await this.agentFailure(solve) : null;
+    const runner = t.verification?.by === "runner";
+    const agent = t.history.length === 0 && !runner ? await this.agentFailure(solve) : null;
     if (agent && !solve.spec.after)
       return this.finish(t, classify(solve, null, null, t.issues, agent));
     if ((!sv.verify || this.cancelled(job.id, t)) && !batchEvidence) {
@@ -561,8 +613,9 @@ export class TrialMachine {
       }
       return this.finish(t, outcome);
     }
-    // The verifier ran in the solve container (its after phase): score from the solve run.
-    if (solve.spec.after) return this.score(job, t, solve, solve);
+    // The verifier ran in the solve container (its after phase) or inside the upstream runner:
+    // score from the solve run.
+    if (solve.spec.after || runner) return this.score(job, t, solve, solve);
     let spec: RunSpecInput;
     try {
       const { b, trial } = this.context(job, t);
@@ -598,9 +651,12 @@ export class TrialMachine {
   /** Score a trial whose verification has ended; `verify` is the solve run for an after phase. */
   private async score(job: BenchJob, t: Trial, solve: Run, verify: Run): Promise<void> {
     const inline = verify.id === solve.id;
-    const ran = inline
-      ? solve.after?.state === "succeeded" || solve.after?.state === "failed"
-      : verify.startedAt && verify.state !== "cancelled" && verify.state !== "lost";
+    const runner = inline && t.verification?.by === "runner";
+    const ran = runner
+      ? solve.startedAt !== null && (solve.state === "succeeded" || solve.state === "failed")
+      : inline
+        ? solve.after?.state === "succeeded" || solve.after?.state === "failed"
+        : verify.startedAt && verify.state !== "cancelled" && verify.state !== "lost";
     let score: ScoreResult | null = null;
     if (ran) {
       try {
@@ -638,9 +694,11 @@ export class TrialMachine {
         score.review.details = { ...score.review.details, mcpToolsUsed: mcpTools.join(", ") };
       }
     }
+    // A runner that started an Orbit-prepared Agent returns its home, so the same check applies.
     const agent = await this.agentFailure(solve);
     const outcome = classify(solve, verify, score, t.issues, agent, {
       independentEpisode: Boolean(t.batch),
+      runner,
     });
     this.recordMetrics(job, verify, outcome);
     this.finish(t, outcome);

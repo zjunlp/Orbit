@@ -24,13 +24,9 @@ import {
   type Trial,
 } from "../contracts/index.ts";
 import { pairedDiff, primaryMetric, resolveMetrics, taskMeans } from "../contracts/metrics.ts";
-import {
-  executionCapabilities,
-  jobMatchesRegistration,
-  methodBasis,
-  revisionOf,
-  stableDigest,
-} from "./revision.ts";
+import { methodBasis, revisionOf } from "../harness/revision.ts";
+import { stableDigest } from "../lib/content-digest.ts";
+import { executionCapabilities, jobMatchesRegistration } from "./library/registry.ts";
 import { planDigest } from "./summary.ts";
 
 export type JobWithSummary = BenchJob & { summary: MethodSummary[] };
@@ -41,9 +37,13 @@ export function agentBlocker(
   def: AgentDefinition,
   methods: readonly string[] | undefined,
   requires: readonly Cap[],
+  solveBackend?: BenchCapabilities["solveBackend"],
 ): string | null {
   if (methods && !capabilityAllows(methods, def.name))
     return `the benchmark does not admit ${def.name}`;
+  // Process Runs have no container to install an Agent into (executor/process/backend.ts).
+  if (solveBackend === "process" && def.install.kind !== "host")
+    return `${def.name} is installed inside a container, but this benchmark's solve Runs are process Runs, which need an Agent mounted from the host`;
   if (
     (requires.includes("mcp") || (requires.includes("gui") && def.capabilities.gui)) &&
     def.command.mcp.kind === "none"
@@ -209,7 +209,7 @@ export function agentCompatibility(
   profiles: AuthProfile[],
 ): CompatibilityCell {
   if (!caps) return { state: "unknown", reason: "benchmark capabilities are not available" };
-  const reason = agentBlocker(def, caps.methods, caps.requires);
+  const reason = agentBlocker(def, caps.methods, caps.requires, caps.solveBackend);
   if (reason) return { state: "blocked", reason };
   if (!profiles.some((p) => p.harness === def.name && def.auth.kinds.includes(p.kind)))
     return { state: "needs-auth", reason: `no compatible auth profile for ${def.name}` };

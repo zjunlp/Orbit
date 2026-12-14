@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { expandGrid } from "../src/cli/program.ts";
+import { expandGrid } from "../src/cli/run.ts";
 import { type NodeResources, ResourceRequest, RunSpec } from "../src/contracts/index.ts";
 import { runArgs } from "../src/executor/docker.ts";
 import { decodePath, outputFile } from "../src/records/index.ts";

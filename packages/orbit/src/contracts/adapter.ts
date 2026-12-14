@@ -1,15 +1,12 @@
 import { z } from "zod";
+import { Episode, FailureKind, Review, TrialVerification } from "./bench.ts";
 import {
   BenchCapabilities,
   BenchTask,
-  Episode,
-  FailureKind,
-  Method,
   MetricSpec,
   OfficialRule,
   ResourceOverride,
-  Review,
-} from "./bench.ts";
+} from "./benchmark.ts";
 import { CandidateInput } from "./candidate.ts";
 import { EnvName } from "./common.ts";
 import {
@@ -20,6 +17,7 @@ import {
   SamplePlan,
   SolveBatch,
 } from "./embodied.ts";
+import { Method } from "./method.ts";
 import { Run } from "./runs.ts";
 
 const MetricSpecs = z
@@ -209,6 +207,11 @@ export const AdapterSpecResponse = z.object({
   spec: AdapterRunSpec,
   /** Recorded on the trial (e.g. artifacts the solve run did not produce). */
   issues: z.array(z.string()).default([]),
+  /**
+   * Solve only: the solve Run's upstream runner performs the benchmark's own verification, so Orbit
+   * scores from the solve Run and starts no verify Run.
+   */
+  verification: TrialVerification.extend({ by: z.literal("runner") }).optional(),
 });
 export type AdapterSpecResponse = z.input<typeof AdapterSpecResponse>;
 

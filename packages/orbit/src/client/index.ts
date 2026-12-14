@@ -38,6 +38,7 @@ import {
   BenchSplitResult,
   BenchSubmissionLookup,
   BenchTaskList,
+  BenchTimeline,
   BenchUsage,
   type CalibrationRequestInput,
   CodeDiff,
@@ -420,6 +421,7 @@ export class OrbitClient {
   };
   benchJobs = (limit = 200) => this.benchJobsPage({ limit }).then((r) => r.jobs);
   benchJob = (id: string) => this.call(BenchJobDetail, `/bench/jobs/${enc(id)}`);
+  benchTimeline = (id: string) => this.call(BenchTimeline, `/bench/jobs/${enc(id)}/timeline`);
   benchReports = (id: string) =>
     this.call(z.object({ reports: z.array(BenchReport) }), `/bench/jobs/${enc(id)}/reports`).then(
       (r) => r.reports,

@@ -2,7 +2,10 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { build } from "tsdown";
-import { preparationDefinition, preparationRecipes } from "../src/bench/preparation-recipes.ts";
+import {
+  preparationDefinition,
+  preparationRecipes,
+} from "../src/bench/library/preparation-recipes.ts";
 
 const pkg = join(import.meta.dirname, "..");
 const from = join(pkg, "../web/dist");

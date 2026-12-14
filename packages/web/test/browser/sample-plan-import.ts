@@ -13,7 +13,7 @@ import {
 } from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
-import { contentDigest } from "../../../orbit/src/bench/samples.ts";
+import { contentDigest } from "../../../orbit/src/lib/content-digest.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-sample-plan-import-"));
 const checks: string[] = [],

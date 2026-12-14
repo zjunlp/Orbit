@@ -28,10 +28,10 @@ import {
   resolveMetrics,
   taskMeans,
 } from "../contracts/metrics.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import { tokenUsage } from "../sessions/tokens.ts";
 import { splitBatches } from "./batches.ts";
-import { solveRuns } from "./resources.ts";
-import { contentDigest } from "./samples.ts";
+import { solveRuns } from "./usage.ts";
 
 export const isValid = (t: Trial) => t.outcome?.evaluation === "valid";
 
@@ -351,6 +351,19 @@ export function reportRunCost(run: Run | null) {
 export function sameReport(a: BenchReport, b: BenchReport): boolean {
   const body = (r: BenchReport) =>
     JSON.stringify([r.planDigest, r.aggregator, r.metric, r.official, r.methods]);
+  return body(a) === body(b);
+}
+
+/** Whether two reports adopt the same attempts with the same verdicts (costs may still settle). */
+export function sameResults(a: BenchReport, b: BenchReport): boolean {
+  const body = (r: BenchReport) =>
+    JSON.stringify([
+      r.planDigest,
+      r.official,
+      r.methods.map((m) =>
+        m.entries.map((e) => [e.trial, e.solveRunId, e.verifyRunId, e.evaluation, e.value]),
+      ),
+    ]);
   return body(a) === body(b);
 }
 

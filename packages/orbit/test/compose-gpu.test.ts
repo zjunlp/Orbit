@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { parseCompose } from "../src/bench/compose.ts";
+import { parseCompose } from "../src/bench/adapters/harbor/compose.ts";
 import { RunSpec, roleRequests } from "../src/contracts/index.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "orbit-compose-gpu-"));

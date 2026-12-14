@@ -30,12 +30,12 @@ import {
   type TaskPartition,
   taskSuite,
 } from "../contracts/index.ts";
+import { contentDigest, stableDigest } from "../lib/content-digest.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
-import { NotFoundError, UserError } from "../runs/errors.ts";
 import { benchIdentity } from "./catalog.ts";
-import { loadResources } from "./resources.ts";
-import { executionCapabilities, stableDigest } from "./revision.ts";
-import { contentDigest } from "./samples.ts";
+import { executionCapabilities } from "./library/registry.ts";
+import { loadResources } from "./library/resources.ts";
 
 export function taskBenchmark(
   b: Benchmark,

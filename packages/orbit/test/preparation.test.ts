@@ -15,17 +15,17 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { supportedBenchmarks } from "../src/bench/benchmarks/index.ts";
+import { supportedBenchmarks } from "../src/bench/library/benchmarks/index.ts";
 import {
   preparationBundle,
   preparationDefinition,
   preparationRecipes,
-} from "../src/bench/preparation-recipes.ts";
+} from "../src/bench/library/preparation-recipes.ts";
 import {
   acquireResource,
   prepareResources,
   validateResource,
-} from "../src/bench/preparation-worker.ts";
+} from "../src/bench/library/preparation-worker.ts";
 import { formatRecipe, registerPreparation } from "../src/cli/preparation.ts";
 import { type OrbitClient, tryConnect } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";

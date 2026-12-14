@@ -10,34 +10,16 @@ import {
   type RunEvent,
   RunSpec,
 } from "../contracts/index.ts";
+import { REFUSAL_TTL_MS } from "../executor/control.ts";
+import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { safeJoin } from "../records/index.ts";
 import { bundleDir, isBundleHash } from "../workspace/bundle.ts";
 import type { RunContext } from "./context.ts";
-import { UserError } from "./errors.ts";
-import { REFUSAL_TTL_MS } from "./execution.ts";
 import type { DispatchResult, RemoteNode } from "./placement.ts";
 import { hostNetworkError } from "./preflight.ts";
 
-type Context = Pick<
-  RunContext,
-  | "changed"
-  | "deps"
-  | "dispatchRemote"
-  | "localBlocker"
-  | "loseRemote"
-  | "mustGet"
-  | "node"
-  | "paths"
-  | "receiveRemote"
-  | "receiving"
-  | "refused"
-  | "remote"
-  | "requeueRemote"
-  | "save"
-  | "store"
-  | "tick"
->;
+type Context = RunContext;
 
 export function remoteNodes(ctx: Context): RemoteNode[] {
   return [...(ctx.remote?.nodes() ?? [])].sort((a, b) => a.name.localeCompare(b.name));
@@ -89,7 +71,7 @@ export function placeRemote(ctx: Context, run: Run, node: string, roles: RoleAll
       `node ${node}${roles.length ? `, roles ${roles.map((x) => `${x.role}:${x.gpuIds.length}`).join(" ")}` : ""}`,
     );
   });
-  void ctx.dispatchRemote(run.id);
+  void dispatchRemote(ctx, run.id);
   return run;
 }
 
@@ -216,7 +198,7 @@ export function submitRemote(ctx: Context, input: RemoteSubmit): Promise<Run> {
   // A retried submission while the first is still being received joins it.
   const pending = ctx.receiving.get(input.id);
   if (pending) return pending;
-  const p = ctx.receiveRemote(input).finally(() => ctx.receiving.delete(input.id));
+  const p = receiveRemote(ctx, input).finally(() => ctx.receiving.delete(input.id));
   ctx.receiving.set(input.id, p);
   return p;
 }

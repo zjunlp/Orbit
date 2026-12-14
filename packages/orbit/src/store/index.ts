@@ -161,8 +161,6 @@ export interface RemoteSync {
   done: boolean;
 }
 
-export type { RunFilter } from "../contracts/index.ts";
-
 const FOLDER = "COALESCE(json_extract(doc, '$.folder'), '')";
 /** `folder` or inside it, as SQL on `FOLDER` with two parameters. */
 const IN_FOLDER = `(${FOLDER} = ? OR substr(${FOLDER}, 1, length(?) + 1) = ? || '/')`;

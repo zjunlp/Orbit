@@ -27,6 +27,7 @@ class FakeCLI(EvaluationClient):
         self.reject = self.uncertain = self.bad_recovery = False
         self.detail = None
         self.report = None
+        self.report_delay = 0
 
     def _call(self, *args, payload=None, **kwargs):
         self.calls.append(args)
@@ -53,7 +54,7 @@ class FakeCLI(EvaluationClient):
             result=copy.deepcopy(self.detail)
             result['job']=next(iter(self.jobs.values()))
         elif args[:2] == ('bench','report'):
-            result=[self.report]
+            result=[] if self.report is False else [self.report]
         elif args[0]=='artifacts':
             result={'files':[{'path':'result.json','bytes':12}],'truncated':False}
         elif args[:2] == ('bench','cancel'):
@@ -72,8 +73,9 @@ class EvaluationTests(unittest.TestCase):
         self.body={'benchmark':'control','tasks':['one'],'seeds':1,'methods':[{'name':'candidate','agent':'external','candidate':{'env':{'MODEL':'A'}}}]}
 
     def ready(self):
-        self.client.detail={'trials':[{'state':'done','task':'one','solveRunId':'run-s','verifyRunId':'run-v','outcome':{'execution':'succeeded','evaluation':'valid','cleanup':'done','score':0}}]}
-        self.client.report={'jobId':'job-1','revision':1,'official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0}]}
+        self.client.detail={'trials':[{'id':'job-1.00001','method':'candidate','state':'done','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','outcome':{'execution':'succeeded','evaluation':'valid','cleanup':'done','score':0,'maxScore':1}}]}
+        entries=[{'trial':'job-1.00001','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','evaluation':'valid','value':0}]
+        self.client.report={'jobId':'job-1','revision':1,'metric':'score','official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0,'entries':entries}]}
         return self.client.submit(self.client.prepare(self.body))
 
     def test_rejected_submission_never_recovers_old_result(self):
@@ -178,6 +180,57 @@ class EvaluationTests(unittest.TestCase):
     def test_missing_official_aggregate_is_not_invented(self):
         ticket=self.ready(); self.client.report['official']=None
         with self.assertRaisesRegex(EvaluationError,'official'): self.client.wait(ticket)
+
+    def test_older_report_never_stands_for_newer_results(self):
+        ticket=self.ready()
+        # The trial was rescored (verify-2) but only the report of verify-1 is saved.
+        self.client.report['methods'][0]['entries'][0]['verifyRunId']='run-v-old'
+        with self.assertRaisesRegex(EvaluationError,'not published yet') as caught: self.client.wait(ticket)
+        self.assertTrue(caught.exception.retryable)
+        self.assertNotIn(('artifacts','run-v-old','--json'), self.client.calls)
+
+    def test_first_report_not_written_yet_is_retryable(self):
+        ticket=self.ready(); self.client.report=False
+        with self.assertRaisesRegex(EvaluationError,'no sealed evaluation report yet') as caught: self.client.wait(ticket)
+        self.assertTrue(caught.exception.retryable)
+
+    def test_report_entries_must_be_exactly_this_jobs_trials(self):
+        extra={'trial':'job-1.00002','task':'two','seed':1,'solveRunId':'run-x','verifyRunId':'run-y','evaluation':'valid','value':100}
+        cases={
+            'twice': (lambda m: m['entries'].append(dict(m['entries'][0])), 'twice'),
+            'outside': (lambda m: m['entries'].append(extra), 'outside its method'),
+            'another sample': (lambda m: m['entries'][0].update(task='two'), 'another sample'),
+        }
+        for name,(change,message) in cases.items():
+            with self.subTest(name):
+                self.client=FakeCLI(self.root/name)
+                ticket=self.ready(); change(self.client.report['methods'][0])
+                with self.assertRaisesRegex(EvaluationError,message) as caught: self.client.wait(ticket)
+                self.assertFalse(caught.exception.retryable)
+                self.assertFalse(any(c[0]=='artifacts' for c in self.client.calls))
+        with self.subTest('wrong method group'):
+            self.client=FakeCLI(self.root/'group')
+            ticket=self.ready(); self.client.detail['trials'][0]['method']='baseline'
+            with self.assertRaisesRegex(EvaluationError,'outside its method'): self.client.wait(ticket)
+            self.assertFalse(any(c[0]=='artifacts' for c in self.client.calls))
+
+    def test_a_verdict_judged_again_waits_for_its_report(self):
+        stale={
+            'score changed in place': lambda: self.client.detail['trials'][0]['outcome'].update(score=1),
+            'report still invalid': lambda: self.client.report['methods'][0]['entries'][0].update(evaluation='invalid',value=None),
+        }
+        for name,change in stale.items():
+            with self.subTest(name):
+                self.client=FakeCLI(self.root/name)
+                ticket=self.ready(); change()
+                with self.assertRaisesRegex(EvaluationError,'not published yet') as caught: self.client.wait(ticket)
+                self.assertTrue(caught.exception.retryable)
+                self.assertFalse(any(c[0]=='artifacts' for c in self.client.calls))
+
+    def test_evidence_follows_the_report(self):
+        ticket=self.ready()
+        result=self.client.wait(ticket)
+        self.assertEqual([(a['run_id'],a['phase']) for a in result['artifacts']], [('run-s','solve'),('run-v','verify')])
 
     def test_partial_report_is_not_valid_fitness(self):
         ticket=self.ready(); self.client.report['methods'][0]['official']['partial']=True

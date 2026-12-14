@@ -161,4 +161,4 @@ Docker 或 CLI Agent 推导任务领域、允许接口与评分方法。若包�
 Harbor 等是接入方式，不是分类。
 
 设置登记级默认值：`orbit bench label <name> --taxonomy '<JSON>'` 或 `--taxonomy-file <file>`；adapter 在 `capabilities.taxonomy`
-或单个 task 的 `taxonomy` 中声明。产品目录的分类在 `packages/orbit/src/bench/benchmarks/<family>.ts`。
+或单个 task 的 `taxonomy` 中声明。产品目录的分类在 `packages/orbit/src/bench/library/benchmarks/<family>.ts`。

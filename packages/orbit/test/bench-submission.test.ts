@@ -17,8 +17,9 @@ import { type ServerType, serve } from "@hono/node-server";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
-import { BenchService, benchGroup } from "../src/bench/service.ts";
+import { benchGroup } from "../src/bench/consolidate.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
+import { BenchService } from "../src/bench/service.ts";
 import { TrialMachine } from "../src/bench/trials.ts";
 import { registerBench } from "../src/cli/bench.ts";
 import { OrbitClient } from "../src/client/index.ts";
@@ -678,7 +679,7 @@ it.each(["running", "cancelled"] as const)(
     });
     expect(f.store.getJob(historical.id)?.benchmarkSnapshot).toEqual(scenario);
     expect(f.store.getJob(ordinary.id)?.state).toBe("running");
-    await expect(f.bench.register(scenario)).rejects.toThrow(/adapter/);
+    await expect(f.bench.library.register(scenario)).rejects.toThrow(/adapter/);
     await expect(
       f.client.benchSubmit({ ...f.input, requestId: randomUUID(), benchmark: scenario.name }),
     ).rejects.toThrow(/retired/);

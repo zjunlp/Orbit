@@ -6,14 +6,14 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { assignSolveBatches, batchConditions } from "../src/bench/batches.ts";
 import { planConsolidation } from "../src/bench/consolidate.ts";
-import { connectorIssues } from "../src/bench/policies.ts";
-import { AdapterClient } from "../src/bench/protocol.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
-import { contentDigest } from "../src/bench/samples.ts";
+import { AdapterClient } from "../src/bench/library/adapter-client.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { planDigest } from "../src/bench/summary.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { BenchJob, PolicyDefinition, Run, Trial, trialRunIds } from "../src/contracts/index.ts";
+import { connectorIssues } from "../src/harness/policies.ts";
+import { contentDigest } from "../src/lib/content-digest.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 

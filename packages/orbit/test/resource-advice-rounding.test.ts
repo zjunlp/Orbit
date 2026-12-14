@@ -1,7 +1,7 @@
 // Explicit measurements exercise advice only; no resource allocation or experiment execution.
 import { describe, expect, it } from "vitest";
-import { usageRow } from "../src/bench/resources.ts";
-import { suggestFragment } from "../src/cli/bench.ts";
+import { usageRow } from "../src/bench/usage.ts";
+import { suggestFragment } from "../src/cli/bench-format.ts";
 import { type ResourceOverride, Run } from "../src/contracts/index.ts";
 
 function measured(minutes = 1, peaks: Partial<NonNullable<Run["usage"]>> = {}): Run {

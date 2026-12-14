@@ -7,12 +7,32 @@ import {
   type TrajectoryExportRequest,
   type Trial,
 } from "../contracts/index.ts";
-import { NotFoundError, UserError } from "../runs/service.ts";
+import { metricValue } from "../contracts/metrics.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
 import type { Store } from "../store/index.ts";
 
 export interface ExportSelection {
   run: Run;
   contexts: ExportTrialContext[];
+}
+
+/**
+ * The outcome a report adopted for a trial: the scoring of `verifyRunId` (or, for a solve verified
+ * in place, of the solve itself) in the current attempt, its history or a prior attempt. Undefined
+ * when the trial no longer records that combination.
+ */
+export function adoptedOutcome(
+  trial: Trial,
+  solveRunId: string,
+  verifyRunId: string | null,
+): Outcome | null | undefined {
+  for (const a of [trial, ...(trial.priorAttempts ?? [])]) {
+    if (a.solveRunId !== solveRunId) continue;
+    if (a.verifyRunId === verifyRunId) return a.outcome;
+    const h = a.history.find((x) => x.verifyRunId === verifyRunId);
+    if (h) return h.outcome;
+  }
+  return undefined;
 }
 
 /** Freeze selection and scoring metadata before loading any local or worker evidence. */
@@ -49,14 +69,18 @@ export function selectTrajectories(
     if (selected.size > 1000)
       throw new UserError("export is limited to 1000 Runs; narrow the selection");
   };
-  const context = (trial: Trial, id: string): ExportTrialContext | null => {
+  const context = (
+    trial: Trial,
+    id: string,
+    pinned?: Outcome | null,
+  ): ExportTrialContext | null => {
     const attempt = (trial.priorAttempts ?? []).find(
       (a) =>
         a.solveRunId === id || a.verifyRunId === id || a.history.some((h) => h.verifyRunId === id),
     );
     const source = attempt ?? trial;
     const history = source.history.find((h) => h.verifyRunId === id);
-    const outcome = history?.outcome ?? source.outcome;
+    const outcome = pinned !== undefined ? pinned : (history?.outcome ?? source.outcome);
     if (!matches(trial, outcome)) return null;
     const job = store.getJob(trial.jobId);
     if (!job) throw new NotFoundError(`Job ${trial.jobId} not found`);
@@ -103,10 +127,39 @@ export function selectTrajectories(
     if (!trial) throw new NotFoundError(`Trial ${id} not found`);
     trials.set(id, trial);
   }
-  for (const id of new Set(request.jobs)) {
-    if (!store.getJob(id)) throw new NotFoundError(`Job ${id} not found`);
-    for (const trial of store.trials(id)) trials.set(trial.id, trial);
-  }
+  if (request.reportRevision !== undefined) {
+    const jobId = request.jobs[0] as string;
+    const report = store.reports(jobId).find((r) => r.revision === request.reportRevision);
+    if (!report)
+      throw new NotFoundError(`Job ${jobId} has no report revision ${request.reportRevision}`);
+    for (const entry of report.methods.flatMap((m) => m.entries)) {
+      if (!entry.solveRunId) continue;
+      const trial = store.getTrial(entry.trial);
+      if (!trial)
+        throw new NotFoundError(`Trial ${entry.trial} of report ${report.revision} not found`);
+      const adopted = adoptedOutcome(trial, entry.solveRunId, entry.verifyRunId);
+      if (adopted === undefined)
+        throw new UserError(
+          `report ${report.revision} adopted Runs of trial ${trial.id} that it no longer records; the evidence is gone`,
+        );
+      // The same Runs may have been judged again since (consolidation reclassifies in place); the
+      // export must carry the verdict this revision published, or refuse.
+      if (
+        (adopted?.evaluation ?? "pending") !== entry.evaluation ||
+        (adopted?.failure ?? undefined) !== entry.failure ||
+        (adopted ? metricValue(adopted, report.metric) : null) !== entry.value
+      )
+        throw new UserError(
+          `trial ${trial.id} was judged again after report ${report.revision}; that revision's verdict can no longer be exported`,
+        );
+      const ctx = context(trial, entry.solveRunId, adopted);
+      if (ctx) add(entry.solveRunId, [ctx]);
+    }
+  } else
+    for (const id of new Set(request.jobs)) {
+      if (!store.getJob(id)) throw new NotFoundError(`Job ${id} not found`);
+      for (const trial of store.trials(id)) trials.set(trial.id, trial);
+    }
   for (const trial of trials.values()) {
     if (!trial.solveRunId) {
       if (matches(trial, trial.outcome)) throw new UserError(`Trial ${trial.id} has no solve Run`);

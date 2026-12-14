@@ -198,6 +198,8 @@ def tasks(req):
         task["taxonomy"] = TAXONOMY
         if task["id"] != "task08":
             task["tags"]["oracle"] = "partial"
+    # Harbor's official rule is Harbor's; RLE-Bench declares none of its own.
+    reply.pop("official", None)
     reply["metrics"] = [{"name": "score", "label": "Native reward",
                           "description": "Official verifier reward; 1 is the maximum"}]
     reply["capabilities"] = {

@@ -9,15 +9,16 @@ import {
   type RunSpecInput,
 } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
+import { LABEL_HOME } from "../executor/layout.ts";
 import { finishHarness, resumeAgentCommand } from "../harness/index.ts";
 import { builtinRegistry } from "../harness/registry.ts";
+import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { dirBytes } from "../records/index.ts";
 import { runAgentSession } from "../sessions/index.ts";
 import type { RunContext } from "./context.ts";
-import { UserError } from "./errors.ts";
 
-type Context = Pick<RunContext, "dirs" | "homeLabel" | "mustGet" | "save" | "redactor">;
+type Context = Pick<RunContext, "dirs" | "homeLabel" | "mustGet" | "redactor" | "save">;
 
 export const checkpointTag = (id: string) => `orbit-checkpoint/${id}:saved`;
 export const checkpointDir = (ctx: Pick<Context, "dirs">, id: string) =>
@@ -91,7 +92,7 @@ export async function capture(
     ];
     const imageId = await docker.commitCheckpoint(containerId, tag, clearEnv, {
       "orbit.checkpoint": id,
-      [docker.LABEL_HOME]: ctx.homeLabel,
+      [LABEL_HOME]: ctx.homeLabel,
     });
     committed = true;
     checkpoint = {

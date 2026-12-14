@@ -6,7 +6,7 @@ import * as docker from "../executor/docker.ts";
 import { nowIso } from "../lib/ids.ts";
 import type { RunContext } from "./context.ts";
 
-type Context = Pick<RunContext, "store" | "homeLabel" | "active" | "stopped">;
+type Context = Pick<RunContext, "active" | "homeLabel" | "stopped" | "store">;
 
 /** `removed` / `failed` are `kind:id`; `skipped`: the Docker listing failed and nothing was decided. */
 export type ReconcileResult = ReconcileReport;

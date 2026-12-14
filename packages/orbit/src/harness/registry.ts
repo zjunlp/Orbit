@@ -20,7 +20,7 @@ import {
   RESERVED_METHOD_AGENTS,
   AgentDefinition as schema,
 } from "../contracts/index.ts";
-import { exec } from "../lib/exec.ts";
+import { exec, which } from "../lib/exec.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
 import { BUILTIN_SEEDS, definitionProblem, renderTemplate } from "./definitions.ts";
 
@@ -42,16 +42,10 @@ export interface HostCli {
   version: string;
 }
 
-function which(cmd: string, env: NodeJS.ProcessEnv): string | null {
-  if (cmd.startsWith("/")) return existsSync(cmd) ? cmd : null;
-  for (const d of (env.PATH ?? "").split(delimiter)) {
-    if (!d) continue;
-    const p = join(d, cmd);
-    try {
-      if (statSync(p).isFile()) return realpathSync(p);
-    } catch {}
-  }
-  return null;
+/** The real file of `cmd` on PATH (links resolved), or null. */
+function locate(cmd: string, env: NodeJS.ProcessEnv): string | null {
+  const found = which(cmd, env);
+  return found && realpathSync(found);
 }
 
 type CliLocation = Omit<HostCli, "version">;
@@ -143,7 +137,7 @@ function findCodexVendor(root: string, depth = 6): CliLocation | null {
 
 /** The daemon's Node executable, for CLIs that are Node scripts and for images without Node. */
 export function hostNode(env: NodeJS.ProcessEnv = process.env): string | null {
-  return realpathSync(process.execPath) ?? (which("node", env) as string | null);
+  return realpathSync(process.execPath) ?? (locate("node", env) as string | null);
 }
 
 function discoverCodex(env: NodeJS.ProcessEnv): { cli: CliLocation | null; detail: string | null } {
@@ -212,7 +206,7 @@ export function locateCodex(env: NodeJS.ProcessEnv = process.env): CliLocation |
 export function locateClaude(
   env: NodeJS.ProcessEnv = process.env,
 ): Omit<HostCli, "version"> | null {
-  const bin = env.ORBIT_CLAUDE_BIN ?? which("claude", env);
+  const bin = env.ORBIT_CLAUDE_BIN ?? locate("claude", env);
   if (!bin || !existsSync(bin) || bin.endsWith(".js") || bin.endsWith(".cjs")) return null;
   return {
     name: "claude-code",
@@ -235,7 +229,7 @@ export function locateHost(
   if (def.name === "codex") return locateCodex(env);
   if (def.name === "claude-code") return locateClaude(env);
   const install = def.install;
-  const bin = (install.pathEnv ? env[install.pathEnv] : undefined) ?? which(install.binary, env);
+  const bin = (install.pathEnv ? env[install.pathEnv] : undefined) ?? locate(install.binary, env);
   if (!bin || !existsSync(bin)) return null;
   const node = install.withNode ? hostNode(env) : null;
   return {

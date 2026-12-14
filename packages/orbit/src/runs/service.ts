@@ -4,10 +4,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { AuthStore } from "../auth/index.ts";
-import { type OrbitPaths, type RunDirs, readConfig, runDirs } from "../config/paths.ts";
+import { type OrbitPaths, type RunDirs, runDirs } from "../config/paths.ts";
 import type { AtifSource, AtifTrajectory } from "../contracts/index.ts";
 import {
-  type AfterStatus,
   type AuthTestResult,
   type DoctorCheck,
   type DoctorReport,
@@ -21,68 +20,51 @@ import {
   type Run,
   type RunDeletion,
   type RunEvent,
+  type RunFilter,
   RunResume,
   type RunResumeInput,
   RunSpec,
   type RunSpecInput,
-  type RunState,
   RunSubmissionEnvelope,
   type RunSubmissionIdentity,
   type RunSubmissionInput,
   type RunSubmissionLookup,
   RunSubmissionRequestId,
-  roleRequests,
-  type ServiceSpec,
 } from "../contracts/index.ts";
+import * as agentSetup from "../executor/container/agent-setup.ts";
+import * as launch from "../executor/container/launch.ts";
+import * as phases from "../executor/container/phases.ts";
+import { keepsContainer } from "../executor/container/phases.ts";
+import * as watch from "../executor/container/watch.ts";
+import { type Control, containerName, DOCKER_RETRY_MS } from "../executor/control.ts";
 import * as docker from "../executor/docker.ts";
-import type { Prepared } from "../harness/index.ts";
+import * as processBackend from "../executor/process/backend.ts";
+import { SECRET_NAME } from "../executor/process/group.ts";
+import type { UsageSampler } from "../executor/usage.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { contentDigest } from "../lib/content-digest.ts";
+import { NotFoundError, UserError } from "../lib/errors.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
-import {
-  allocateRoles,
-  cpuCapacity,
-  hostProtection,
-  memoryCapacity,
-} from "../resources/allocate.ts";
+import { cpuCapacity, memoryCapacity } from "../resources/allocate.ts";
 import { gpuCapacity } from "../resources/gpu-capacity.ts";
-import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import { resolveAgentRef } from "../sessions/index.ts";
 import { trajectoryTokens } from "../sessions/tokens.ts";
 import { redactTrajectory, trajectorySummary } from "../sessions/trajectory.ts";
-import type { RunFilter, Store } from "../store/index.ts";
+import type { Store } from "../store/index.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";
 import { snapshotProject } from "../workspace/snapshot.ts";
+import { prepareRunAgent } from "./agent.ts";
 import * as checkpoint from "./checkpoint.ts";
 import * as cleanup from "./cleanup.ts";
 import type { RunContext } from "./context.ts";
-import { NotFoundError, RunSubmissionConflict, UserError } from "./errors.ts";
-import { type Control, containerName, DOCKER_RETRY_MS } from "./execution.ts";
-import * as launch from "./launch.ts";
-import * as phases from "./phases.ts";
-import { keepsContainer } from "./phases.ts";
-import {
-  joinReasons,
-  nodeLeases,
-  type RemoteNode,
-  type RemotePlacement,
-  remoteBlocker,
-  remoteStartBlocker,
-} from "./placement.ts";
+import { RunSubmissionConflict } from "./errors.ts";
+import type { RemoteNode, RemotePlacement } from "./placement.ts";
 import * as preflight from "./preflight.ts";
-import { SECRET_NAME } from "./process.ts";
-import * as processBackend from "./process-backend.ts";
 import { type ReconcileResult, reconcile as reconcileRuns } from "./reconcile.ts";
 import * as remoteRuns from "./remote.ts";
-import * as sampling from "./sampling.ts";
-import * as services from "./services.ts";
+import { Scheduler } from "./scheduler.ts";
 import { runTrajectory } from "./trajectory.ts";
-import type { Targets, UsageSampler } from "./usage.ts";
-import * as watch from "./watch.ts";
-
-export { NotFoundError, RunSubmissionConflict, UserError } from "./errors.ts";
-export { installBundle } from "./launch.ts";
 
 export interface RunServiceDeps {
   store: Store;
@@ -165,107 +147,84 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   private readonly deps: RunServiceDeps;
 
   private readonly context: RunContext;
+  private readonly scheduler: Scheduler;
 
   constructor(deps: RunServiceDeps) {
     super();
     this.setMaxListeners(20);
     const service = this;
     this.context = {
-      get active() {
-        return service.active;
+      get store() {
+        return service.store;
       },
-      armTimeout: (run) => this.armTimeout(run),
-      buildFile: (run, dirs) => this.buildFile(run, dirs),
-      bundleTag: (df, name) => this.bundleTag(df, name),
-      get cgroupDirs() {
-        return service.cgroupDirs;
+      get paths() {
+        return service.paths;
       },
-      changed: (run, event) => this.changed(run, event),
-      cleanup: (run) => this.cleanup(run),
-      trajectory: (id, finalized) => this.trajectory(id, false, finalized),
-      cleanupProcess: (run) => this.cleanupProcess(run),
-      cleanupServices: (run) => this.cleanupServices(run),
-      captureCheckpoint: (id, containerId, executionMin) =>
-        checkpoint.capture(this.context, id, containerId, executionMin),
-      collect: (run, containerId) => this.collect(run, containerId),
-      containerCgroups: (ids) => this.containerCgroups(ids),
-      containerSpec: (run, dirs, image) => this.containerSpec(run, dirs, image),
-      control: (id) => this.control(id),
-      get deps() {
-        return service.deps;
-      },
-      dirs: (id) => this.dirs(id),
-      disarmTimeout: (id) => this.disarmTimeout(id),
-      dispatchRemote: (id) => this.dispatchRemote(id),
-      ensureImage: (run, dirs) => this.ensureImage(run, dirs),
-      envFile: (id) => this.envFile(id),
-      finalize: (run, state, exitCode, reason) => this.finalize(run, state, exitCode, reason),
-      finishAuth: (run) => this.finishAuth(run),
-      get gpuMode() {
-        return service.gpuMode();
+      get node() {
+        return service.node;
       },
       get homeLabel() {
         return service.homeLabel;
       },
-      launchProcess: (run, dirs, ctl) => this.launchProcess(run, dirs, ctl),
-      localBlocker: (spec) => this.localBlocker(spec),
-      loseRemote: (id, why) => this.loseRemote(id, why),
-      measure: (id) => this.measure(id),
-      mirrors: () => this.mirrors(),
-      mustGet: (id) => this.mustGet(id),
-      networkNames: (run) => this.networkNames(run),
-      get node() {
-        return service.node;
+      get gpuMode() {
+        return service.gpuMode();
       },
-      passEnv: (run) => this.passEnv(run),
-      get paths() {
-        return service.paths;
+      get stopped() {
+        return service.stopped;
       },
-      prepareAuth: (run, dirs) => this.prepareAuth(run, dirs),
-      receiveRemote: (input) => this.receiveRemote(input),
-      get receiving() {
-        return service.receiving;
+      get shim() {
+        return service.deps.shim;
       },
-      redactLog: (run) => this.redactLog(run),
-      redactor: (run) => this.redactor(run),
-      get refused() {
-        return service.refused;
+      get usageMs() {
+        return service.deps.usageMs;
+      },
+      get active() {
+        return service.active;
+      },
+      get samplers() {
+        return service.samplers;
+      },
+      get cgroupDirs() {
+        return service.cgroupDirs;
+      },
+      get deps() {
+        return service.deps;
       },
       get remote() {
         return service.remote;
       },
-      remoteNodes: () => this.remoteNodes(),
-      requeueRemote: (id, why) => this.requeueRemote(id, why),
-      resources: (force) => this.resources(force),
-      runAfter: (id, containerId, ctl) => this.runAfter(id, containerId, ctl),
-      runHooks: (id, containerId, which) => this.runHooks(id, containerId, which),
-      get samplers() {
-        return service.samplers;
+      get refused() {
+        return service.refused;
       },
+      get receiving() {
+        return service.receiving;
+      },
+      dirs: (id) => this.dirs(id),
+      mustGet: (id) => this.mustGet(id),
       save: (run, kind, message) => this.save(run, kind, message),
-      serviceContainer: (run, s, image) => this.serviceContainer(run, s, image),
-      serviceImage: (run, dirs, s) => this.serviceImage(run, dirs, s),
-      setAfter: (id, status, message) => this.setAfter(id, status, message),
-      skipAfter: (id, why) => this.skipAfter(id, why),
-      specError: (spec) => this.specError(spec),
-      startCheck: (spec, here, candidates) => this.startCheck(spec, here, candidates),
-      startServices: (id, dirs, ctl) => this.startServices(id, dirs, ctl),
-      startUsage: (id, targets) => this.startUsage(id, targets),
-      stopProcess: (run) => this.stopProcess(run),
-      stopServices: (id) => this.stopServices(id),
-      stopUsage: (run, oomKilled) => this.stopUsage(run, oomKilled),
-      get stopped() {
-        return service.stopped;
-      },
-      get store() {
-        return service.store;
-      },
+      changed: (run, event) => this.changed(run, event),
+      finalize: (run, state, exitCode, reason) =>
+        cleanup.finalize(this.context, run, state, exitCode, reason),
+      control: (id) => this.control(id),
+      armTimeout: (run) => this.armTimeout(run),
+      disarmTimeout: (id) => this.disarmTimeout(id),
+      redactor: (run) => this.redactor(run),
+      datasetPath: (name) => this.deps.datasets?.path(name) ?? null,
+      prepareAgent: (run, dirs) =>
+        prepareRunAgent(
+          { auth: this.deps.auth, agents: this.agents, store: this.store },
+          run,
+          dirs,
+        ),
+      captureCheckpoint: (id, containerId, executionMin) =>
+        checkpoint.capture(this.context, id, containerId, executionMin),
       tick: () => this.tick(),
-      waitMain: (id, containerId) => this.waitMain(id, containerId),
-      waitServices: (id, names, ctl) => this.waitServices(id, names, ctl),
-      waitStopped: (containerId) => this.waitStopped(containerId),
-      watch: (id, containerId, recovered) => this.watch(id, containerId, recovered),
-      watchProcess: (id, exited) => this.watchProcess(id, exited),
+      resources: (force) => this.resources(force),
+      trajectory: (id, finalized) => this.trajectory(id, false, finalized),
+      finishAuth: (run) => this.finishAuth(run),
+      requeueRemote: (id, why) => this.requeueRemote(id, why),
+      loseRemote: (id, why) => this.loseRemote(id, why),
+      localBlocker: (spec) => this.localBlocker(spec),
     };
     this.deps = deps;
     this.store = deps.store;
@@ -277,6 +236,10 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       .update(resolve(deps.paths.home))
       .digest("hex")
       .slice(0, 12);
+    this.scheduler = new Scheduler(this.context, {
+      lease: (run, roles) => this.leaseLocal(run, roles),
+      cancel: (id) => this.cancel(id),
+    });
   }
 
   // ---- public API ----
@@ -292,7 +255,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       await this.cancel(run.id);
     }
     await this.recover();
-    void this.measureMissing();
+    void cleanup.measureMissing(this.context);
     this.timer = setInterval(() => void this.tick(), this.deps.tickMs ?? 3000);
     void this.tick();
     const every = this.deps.reconcileMs ?? 600_000;
@@ -330,10 +293,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   setRemote(remote: RemotePlacement | null): void {
     this.remote = remote;
-  }
-
-  private remoteNodes(): RemoteNode[] {
-    return remoteRuns.remoteNodes(this.context);
   }
 
   async stop(): Promise<void> {
@@ -387,21 +346,9 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       value = await this.resourceProbe;
     }
     const leases = this.store.activeLeases();
-    const starting = this.localStarting;
-    const maxStarting = this.maxStarting;
-    const maxConcurrentDockerRuns = readConfig(this.paths.config).maxConcurrentDockerRuns;
-    const activeDockerRuns = leases.filter(
-      (lease) => this.store.getRun(lease.runId)?.spec.backend === "docker",
-    ).length;
     return {
       ...value,
-      admission: {
-        starting,
-        maxStarting,
-        activeDockerRuns,
-        ...(maxConcurrentDockerRuns === undefined ? {} : { maxConcurrentDockerRuns }),
-        reason: hostProtection(value, starting, maxStarting),
-      },
+      admission: this.scheduler.admission(value, leases),
       cpu: { ...value.cpu, scheduling: cpuCapacity(value.cpu, leases) },
       memory: { ...value.memory, scheduling: memoryCapacity(value.memory, leases) },
       gpus: value.gpus.map((gpu) => ({ ...gpu, scheduling: gpuCapacity(gpu, leases) })),
@@ -465,17 +412,13 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       }
       this.store.deleteRuns(unique);
       const leftovers: string[] = [];
-      for (const r of runs) if (!(await this.removeDir(r))) leftovers.push(this.dirs(r.id).root);
+      for (const r of runs)
+        if (!(await cleanup.removeDir(this.context, r))) leftovers.push(this.dirs(r.id).root);
       this.emit("deleted", unique);
       return { deleted: unique, leftovers };
     } finally {
       for (const id of unique) this.deleting.delete(id);
     }
-  }
-
-  /** Remove a run directory; files a container wrote as root are removed from a container. */
-  private async removeDir(run: Run): Promise<boolean> {
-    return cleanup.removeDir(this.context, run);
   }
 
   storeList(filter: RunFilter): Run[] {
@@ -664,7 +607,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       run.remote && run.state === "lost" && run.cleanup !== "done" && sync?.done === false;
     if (isTerminal(run.state) && !lostRemote) return run;
     if (run.state === "queued") {
-      return this.finalize(run, "cancelled", null, "cancelled while queued");
+      return cleanup.finalize(this.context, run, "cancelled", null, "cancelled while queued");
     }
     if (run.remote) {
       if (!sync?.cancel || run.stopRequested !== "cancel") {
@@ -785,9 +728,9 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       try {
         do {
           this.tickAgain = false;
-          await this.schedule();
+          await this.scheduler.pass();
           if (this.stopped) return;
-          await this.retryCleanup();
+          await cleanup.retryCleanup(this.context);
         } while (this.tickAgain && !this.stopped);
       } catch (e) {
         console.error("orbit scheduler:", e);
@@ -805,167 +748,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   async check(input: RunSpecInput): Promise<DoctorReport> {
     const checks = await this.preflight(RunSpec.parse(input), true);
     return { ok: checks.every((c) => c.ok), checks };
-  }
-
-  /** Why `spec` is invalid on this daemon, or null. Resolves `spec.dockerfile` and host networking. */
-  private specError(spec: RunSpec): string | null {
-    return preflight.specError(this.context, spec);
-  }
-
-  private async preflight(spec: RunSpec, full = false): Promise<DoctorCheck[]> {
-    return preflight.preflight(this.context, spec, full);
-  }
-
-  /** Where the run would start if submitted now (runs already queued may go first). */
-  private async startCheck(
-    spec: RunSpec,
-    here: boolean,
-    candidates: RemoteNode[],
-  ): Promise<DoctorCheck> {
-    return preflight.startCheck(this.context, spec, here, candidates);
-  }
-
-  /** Why `spec` can never run on this node as configured now, or null. */
-  private async localBlocker(spec: RunSpec): Promise<string | null> {
-    return preflight.localBlocker(this.context, spec);
-  }
-
-  /**
-   * Place queued runs: on this node when it can run them now, else on the first worker node (by
-   * name) that can. Runs received from a primary stay here.
-   */
-  private async schedule(): Promise<void> {
-    if (this.stopped) return;
-    const queued = this.store.queuedRuns();
-    if (queued.length === 0) return;
-    await this.resources(true);
-    if (this.stopped) return;
-    const protections = new Map<string, Lease>();
-    for (const q of queued) {
-      if (q.spec.warm !== undefined) {
-        await this.cancel(q.id);
-        continue;
-      }
-      const reasons: [string, string][] = [];
-      let res = await this.resources();
-      if (this.stopped) return;
-      const hostBlocked = hostProtection(res, this.localStarting, this.maxStarting);
-      const blocked = hostBlocked ?? (await this.localBlocker(q.spec));
-      if (!hostBlocked) res = await this.resources();
-      if (this.stopped) return;
-      const nodes = this.remoteNodes();
-      const mirrors = nodes.length ? this.mirrors() : [];
-      // Re-read after the awaits: a cancel may have ended the run meanwhile. No await from here on
-      // until it is leased, placed or its reason saved.
-      const run = this.store.getRun(q.id);
-      if (run?.state !== "queued") continue;
-      const decision: NonNullable<Run["queue"]> = { blockedBy: [] };
-      let candidate: Lease | null = null;
-      const mature = Date.now() - Date.parse(run.createdAt) >= this.queueGraceMs;
-      const allocateHere = (node: string, resources: NodeResources, leases: Lease[]) => {
-        let protection = protections.get(node);
-        if (protection && this.store.getRun(protection.runId)?.state !== "queued") {
-          protections.delete(node);
-          protection = undefined;
-        }
-        const roles = roleRequests(run.spec);
-        const actual = allocateRoles(roles, resources, leases);
-        if (protection) {
-          if (!actual.ok) return actual;
-          const guarded = allocateRoles(roles, resources, [...leases, protection]);
-          if (!guarded.ok) {
-            decision.blockedBy.push({ node, runId: protection.runId });
-            return {
-              ok: false as const,
-              reason: `waiting for queued run ${protection.runId}; its needed capacity is protected`,
-            };
-          }
-          return guarded;
-        }
-        if (!actual.ok && mature && !candidate) {
-          candidate = queueReservation(run.id, roles, resources, leases);
-          if (candidate) candidate.node = node;
-        }
-        return actual;
-      };
-      const localHostNet = Boolean(
-        run.spec.auth && this.deps.auth?.get(run.spec.auth)?.profile.hostNetwork,
-      );
-      const localErr =
-        hostProtection(res, this.localStarting, this.maxStarting) ??
-        (run.spec.backend === "docker" &&
-        res.admission?.maxConcurrentDockerRuns !== undefined &&
-        (res.admission.activeDockerRuns ?? 0) >= res.admission.maxConcurrentDockerRuns
-          ? `waiting for Docker concurrency (${res.admission.activeDockerRuns}/${res.admission.maxConcurrentDockerRuns} active; includes cleanup)`
-          : null) ??
-        blocked ??
-        (localHostNet ? preflight.hostNetworkError(run.spec) : null);
-      if (localErr) reasons.push([this.node, localErr]);
-      else {
-        const a = allocateHere(this.node, res, this.store.activeLeases());
-        if (a.ok) {
-          if (localHostNet) run.spec.hostNetwork = true;
-          this.leaseLocal(run, a.roles);
-          continue;
-        }
-        reasons.push([this.node, a.reason]);
-      }
-      let placed = false;
-      for (const n of run.origin ? [] : nodes) {
-        const why =
-          this.refusal(`${run.id}@${n.name}`) ??
-          remoteBlocker(run.spec, n) ??
-          remoteStartBlocker(n, mirrors);
-        if (why) {
-          reasons.push([n.name, why]);
-          continue;
-        }
-        const a = allocateHere(n.name, n.resources as NodeResources, nodeLeases(n, mirrors));
-        if (!a.ok) {
-          reasons.push([n.name, a.reason]);
-          continue;
-        }
-        delete run.queue;
-        this.placeRemote(run, n.name, a.roles);
-        placed = true;
-        break;
-      }
-      if (placed) continue;
-      let reason = joinReasons(reasons);
-      const claim = candidate as Lease | null;
-      if (claim) {
-        protections.set(claim.node, claim);
-        decision.protectedOn = claim.node;
-        reason += `; capacity protected on ${claim.node} while active leases clear`;
-      }
-      const nextQueue = decision.protectedOn || decision.blockedBy.length ? decision : undefined;
-      if (run.reason !== reason || JSON.stringify(run.queue) !== JSON.stringify(nextQueue)) {
-        run.reason = reason;
-        run.queue = nextQueue;
-        this.save(run, "waiting", reason);
-      }
-    }
-  }
-
-  private get queueGraceMs(): number {
-    if (this.deps.queueGraceMs !== undefined) return Math.max(0, this.deps.queueGraceMs);
-    const raw = process.env.ORBIT_QUEUE_GRACE_SEC;
-    const seconds = raw?.trim() ? Number(raw) : Number.NaN;
-    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : QUEUE_GRACE_MS;
-  }
-
-  private get localStarting(): number {
-    return this.store.listRuns({ states: ["starting"], limit: 10_000 }).filter((r) => !r.remote)
-      .length;
-  }
-
-  private get maxStarting(): number {
-    const env = Number(process.env.ORBIT_MAX_STARTING);
-    return this.deps.maxStarting ?? (Number.isInteger(env) && env > 0 ? env : 4);
-  }
-
-  private refusal(key: string): string | null {
-    return remoteRuns.refusal(this.context, key);
   }
 
   private leaseLocal(run: Run, roles: RoleAllocation[]): void {
@@ -995,24 +777,34 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     );
   }
 
-  // ---- runs on other nodes (primary side) ----
+  /** Submission admission: the checks a spec must pass before it is accepted (`full`: also its start). */
+  private preflight(spec: RunSpec, full = false): Promise<DoctorCheck[]> {
+    return preflight.preflight(this.context, spec, full);
+  }
 
-  /** Remote Runs with active predicted reservations still awaiting synchronization. */
-  private mirrors(): Run[] {
-    return remoteRuns.mirrors(this.context);
+  /** L3 -> L4: start a leased run on the execution backend its spec names. */
+  private launch(id: string): Promise<void> {
+    const run = this.mustGet(id);
+    if (run.spec.backend !== "process") return launch.launch(this.context, id);
+    const ctl: Control = {};
+    this.active.set(id, ctl);
+    return processBackend.launchProcess(this.context, run, this.dirs(id), ctl);
   }
 
   /**
-   * Mark the run as placed on `node` with a predicted lease (kept in the run record only; it counts
-   * against that node until the node reports its own lease) and send it.
+   * Admission's hard constraints for this node (pinning, datasets, Agent and credentials,
+   * resources that can never fit); null when the run may wait for capacity here.
    */
-  private placeRemote(run: Run, node: string, roles: RoleAllocation[]): Run {
-    return remoteRuns.placeRemote(this.context, run, node, roles);
+  private localBlocker(spec: RunSpec): Promise<string | null> {
+    return preflight.localBlocker(this.context, spec);
   }
 
-  private async dispatchRemote(id: string): Promise<void> {
-    return remoteRuns.dispatchRemote(this.context, id);
+  /** The start check of preflight: whether this node or a worker can ever run the spec. */
+  private startCheck(spec: RunSpec, here: boolean, candidates: RemoteNode[]): Promise<DoctorCheck> {
+    return preflight.startCheck(this.context, spec, here, candidates);
   }
+
+  // ---- runs on other nodes (primary side) ----
 
   /** The run never started on its node: queue it here again (or finish a requested cancel). */
   requeueRemote(id: string, why: string): void {
@@ -1058,23 +850,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return remoteRuns.submitRemote(this.context, input);
   }
 
-  private async receiveRemote(input: RemoteSubmit): Promise<Run> {
-    return remoteRuns.receiveRemote(this.context, input);
-  }
-
-  private async launch(id: string): Promise<void> {
-    return launch.launch(this.context, id);
-  }
-
-  private envFile(id: string): string {
-    return launch.envFile(this.context, id);
-  }
-
-  /** `spec.passEnv` values from the daemon environment; missing variables are skipped. */
-  private passEnv(run: Run): Record<string, string> {
-    return launch.passEnv(this.context, run);
-  }
-
   /** Execution and Agent installation deadlines are anchored to container start, including recovery. */
   private armTimeout(run: Run): void {
     const dirs = this.dirs(run.id);
@@ -1087,11 +862,11 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     this.disarmTimeout(run.id);
     const ctl = this.control(run.id);
     const started = run.startedAt ? Date.parse(run.startedAt) : Date.now();
-    const setupBudgetSec = phases.readCode(join(dirs.root, launch.AGENT_SETUP_BUDGET));
-    const setupTimeoutFile = join(dirs.root, launch.AGENT_SETUP_TIMEOUT);
+    const setupBudgetSec = phases.readCode(join(dirs.root, agentSetup.AGENT_SETUP_BUDGET));
+    const setupTimeoutFile = join(dirs.root, agentSetup.AGENT_SETUP_TIMEOUT);
     const installing = () =>
-      !existsSync(join(dirs.agent, launch.AGENT_SETUP_DONE)) &&
-      !existsSync(join(dirs.agent, launch.AGENT_SETUP_FAILED));
+      !existsSync(join(dirs.agent, agentSetup.AGENT_SETUP_DONE)) &&
+      !existsSync(join(dirs.agent, agentSetup.AGENT_SETUP_FAILED));
     if (run.containerId && setupBudgetSec && existsSync(setupTimeoutFile)) {
       void docker.stopContainer(run.containerId);
       return;
@@ -1108,7 +883,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
             !installing()
           )
             return;
-          const reason = `${launch.AGENT_INSTALL_FAILED} (timed out after ${setupBudgetSec}s); see orbit/agent/setup.log`;
+          const reason = `${agentSetup.AGENT_INSTALL_FAILED} (timed out after ${setupBudgetSec}s); see orbit/agent/setup.log`;
           writeFileSync(setupTimeoutFile, reason);
           this.store.addEvent(run.id, "harness", reason);
           this.disarmTimeout(run.id);
@@ -1135,56 +910,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     ctl.setupTimeout = undefined;
   }
 
-  /** A run's networks: `default` (internal when the run has no network) plus declared ones. */
-  private networkNames(run: Run): { short: string; name: string; internal: boolean }[] {
-    return services.networkNames(this.context, run);
-  }
-
-  /**
-   * Build or pull the service images, create the run's networks, then start the services in
-   * dependency order, each once its dependencies are ready, and wait for the run's own dependencies.
-   * Throws on any failure; `cleanup` removes whatever was created.
-   */
-  private async startServices(id: string, dirs: RunDirs, ctl: Control): Promise<void> {
-    return services.startServices(this.context, id, dirs, ctl);
-  }
-
-  /** Wait until each service is healthy (with a health check) or running (without one). */
-  private async waitServices(id: string, names: string[], ctl: Control): Promise<void> {
-    return services.waitServices(this.context, id, names, ctl);
-  }
-
-  private async serviceImage(run: Run, dirs: RunDirs, s: ServiceSpec): Promise<string> {
-    return services.serviceImage(this.context, run, dirs, s);
-  }
-
-  private serviceContainer(run: Run, s: ServiceSpec, image: string): docker.ContainerSpec {
-    return services.serviceContainer(this.context, run, s, image);
-  }
-
-  /**
-   * After the run's container stopped: note services that broke during the run, stop them, then
-   * keep their logs and `collect` paths in `output/services/<name>/`.
-   */
-  private async stopServices(id: string): Promise<void> {
-    return services.stopServices(this.context, id);
-  }
-
-  /** Copy `spec.collect` paths out of the stopped container into `output/collected/`. */
-  private async collect(run: Run, containerId: string): Promise<void> {
-    return watch.collect(this.context, run, containerId);
-  }
-
   // ---- process backend ----
-
-  private async launchProcess(run: Run, dirs: RunDirs, ctl: Control): Promise<void> {
-    return processBackend.launchProcess(this.context, run, dirs, ctl);
-  }
-
-  /** Wait for the process (via its exit event, or by polling after a restart), then finalize. */
-  private async watchProcess(id: string, exited: Promise<number | null> | null): Promise<void> {
-    return processBackend.watchProcess(this.context, id, exited);
-  }
 
   /** The run's control entry, taking over a stop requested before it existed (e.g. at recovery). */
   private control(id: string): Control {
@@ -1193,105 +919,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     this.stopIntent.delete(id);
     this.active.set(id, ctl);
     return ctl;
-  }
-
-  /** SIGTERM the process group and stop its child containers; SIGKILL after a grace period. */
-  private async stopProcess(run: Run): Promise<void> {
-    return processBackend.stopProcess(this.context, run);
-  }
-
-  /** True when no process of the group and no child container is left. */
-  private async cleanupProcess(run: Run): Promise<boolean> {
-    return processBackend.cleanupProcess(this.context, run);
-  }
-
-  /** Remove a run's service containers, then its networks; true once all are gone. */
-  private async cleanupServices(run: Run): Promise<boolean> {
-    return services.cleanupServices(this.context, run);
-  }
-
-  private async recoverProcess(run: Run): Promise<void> {
-    return processBackend.recoverProcess(this.context, run);
-  }
-
-  /** Process output goes straight to the log file; redact known secrets once it is complete. */
-  private async redactLog(run: Run): Promise<void> {
-    return processBackend.redactLog(this.context, run);
-  }
-
-  /** Agent CLI + credentials for `spec.auth`; the secret variables go through a private env file. */
-  private async prepareAuth(run: Run, dirs: RunDirs): Promise<Prepared> {
-    return launch.prepareAuth(this.context, run, dirs);
-  }
-
-  private async ensureImage(run: Run, dirs: RunDirs): Promise<string> {
-    return launch.ensureImage(this.context, run, dirs);
-  }
-
-  /**
-   * The Dockerfile to build: a Dockerfile inside the snapshotted repository is taken from the snapshot,
-   * with the snapshot as its context, so the image matches the code the run was submitted with (as
-   * on a worker). Outside the repository, or not in the snapshot (gitignored), the original is used.
-   */
-  private buildFile(run: Run, dirs: RunDirs): string {
-    return launch.buildFile(this.context, run, dirs);
-  }
-
-  /** A Dockerfile inside a received bundle: the bundle hash already names its whole context. */
-  private bundleTag(df: string, name: string): string | null {
-    return launch.bundleTag(this.context, df, name);
-  }
-
-  private containerSpec(run: Run, dirs: RunDirs, image: string): docker.ContainerSpec {
-    return launch.containerSpec(this.context, run, dirs, image);
-  }
-
-  /** Follow logs and wait for exit, then collect and clean up. */
-  private async watch(id: string, containerId: string, recovered: boolean): Promise<void> {
-    return watch.watch(this.context, id, containerId, recovered);
-  }
-
-  /** Exit code once the container has stopped (`docker wait`, retried while docker is unavailable). */
-  private async waitStopped(containerId: string): Promise<number> {
-    return watch.waitStopped(this.context, containerId);
-  }
-
-  /**
-   * A run with an after phase: wait for the command's exit code (written by the phase script), or
-   * for the container to stop first (killed, out of memory, cancelled).
-   */
-  private async waitMain(
-    id: string,
-    containerId: string,
-  ): Promise<{ exitCode: number; running: boolean }> {
-    return phases.waitMain(this.context, id, containerId);
-  }
-
-  /** Stop the command of a run with an after phase (its whole session), keeping the container. */
-  private async stopMain(containerId: string): Promise<void> {
-    return phases.stopMain(this.context, containerId);
-  }
-
-  /** `spec.hooks`, in order, each in its container with its time limit; failures are noted only. */
-  private async runHooks(id: string, containerId: string, which: "main" | "services") {
-    return phases.runHooks(this.context, id, containerId, which);
-  }
-
-  private setAfter(id: string, status: AfterStatus, message: string): void {
-    phases.setAfter(this.context, id, status, message);
-  }
-
-  private skipAfter(id: string, why: string): void {
-    phases.skipAfter(this.context, id, why);
-  }
-
-  /**
-   * The after phase: copy its files in, switch the network if asked, run it detached (it writes
-   * its output and exit code under /orbit/phases, so it survives a daemon restart), wait up to its
-   * timeout, then keep its `collect` paths in `output/after/` (its output joins the run log later).
-   */
-  private async runAfter(id: string, containerId: string, ctl: Control): Promise<void> {
-    return phases.runAfter(this.context, id, containerId, ctl);
   }
 
   private requestStop(run: Run, why: "cancel" | "timeout"): void {
@@ -1304,19 +931,9 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     this.store.addEvent(run.id, why, why === "cancel" ? "cancel requested" : "timeout reached");
     // At its timeout, a run with an after phase stops only the command; the phase still runs.
     if (run.containerId && keepsContainer(run.spec)) {
-      if (run.exitCode === null) void this.stopMain(run.containerId);
+      if (run.exitCode === null) void phases.stopMain(this.context, run.containerId);
     } else if (run.containerId) void docker.stopContainer(run.containerId);
-    if (run.proc) void this.stopProcess(run);
-  }
-
-  /** Terminal transition: record the outcome, remove the container, release the lease. */
-  private async finalize(
-    run: Run,
-    state: RunState,
-    exitCode: number | null,
-    reason: string | null,
-  ): Promise<Run> {
-    return cleanup.finalize(this.context, run, state, exitCode, reason);
+    if (run.proc) void processBackend.stopProcess(this.context, run);
   }
 
   async trajectory(
@@ -1391,24 +1008,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return new Redactor([...(this.deps.auth?.allSecrets() ?? []), ...extra]);
   }
 
-  private async cleanup(run: Run): Promise<void> {
-    return cleanup.cleanup(this.context, run);
-  }
-
-  /** Record the size of a finished run's directory (outputs no longer change once cleaned up). */
-  private async measure(id: string): Promise<void> {
-    return cleanup.measure(this.context, id);
-  }
-
-  /** Measure finished runs recorded before sizes were (one at a time, in the background). */
-  private async measureMissing(): Promise<void> {
-    return cleanup.measureMissing(this.context);
-  }
-
-  private async retryCleanup(): Promise<void> {
-    return cleanup.retryCleanup(this.context);
-  }
-
   /** Reattach to runs that were active when the daemon last stopped. */
   private async recover(first = true): Promise<void> {
     for (const run of this.store.listRuns({ states: ["starting", "running"], limit: 10_000 })) {
@@ -1417,11 +1016,11 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         if (!first) continue;
         // Mirrored from a worker; the cluster sync resumes it (or re-sends it if never confirmed).
         const sync = this.store.getSync(run.id);
-        if (sync && !sync.confirmed) void this.dispatchRemote(run.id);
+        if (sync && !sync.confirmed) void remoteRuns.dispatchRemote(this.context, run.id);
         continue;
       }
       if (run.spec.backend === "process") {
-        await this.recoverProcess(run);
+        await processBackend.recoverProcess(this.context, run);
         continue;
       }
       let st: docker.ContainerStatus | null;
@@ -1438,7 +1037,13 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       const recordedExit =
         run.exitCode ?? phases.readCode(join(this.dirs(run.id).orbit, "phases", "main.exit"));
       if (!st && recordedExit === null) {
-        await this.finalize(run, "lost", null, "container not found after daemon restart");
+        await cleanup.finalize(
+          this.context,
+          run,
+          "lost",
+          null,
+          "container not found after daemon restart",
+        );
         continue;
       }
       if (st && (!run.containerId || run.state === "starting")) {
@@ -1458,7 +1063,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         else this.armTimeout(run);
       }
       const id = st?.id ?? run.containerId ?? containerName(run.id);
-      void this.watch(run.id, id, true)
+      void watch
+        .watch(this.context, run.id, id, true)
         .catch((e) => {
           if (!(e instanceof phases.WatchStopped))
             console.error(`orbit: run ${run.id}:`, (e as Error).message);
@@ -1471,20 +1077,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   /** cgroup directories of containers by id, cached (a container keeps its cgroup). */
   private readonly cgroupDirs = new Map<string, string>();
-
-  private async containerCgroups(ids: string[]): Promise<string[]> {
-    return sampling.containerCgroups(this.context, ids);
-  }
-
-  /** Sample a run's resource use while it runs; samples are saved without a change event. */
-  private startUsage(id: string, targets: () => Promise<Targets>): void {
-    sampling.startUsage(this.context, id, targets);
-  }
-
-  /** Stop sampling and put the final figures on `run` (saved with its terminal state). */
-  private async stopUsage(run: Run, oomKilled: boolean): Promise<void> {
-    return sampling.stopUsage(this.context, run, oomKilled);
-  }
 
   // ---- persistence ----
 

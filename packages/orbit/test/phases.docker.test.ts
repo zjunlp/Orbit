@@ -8,6 +8,7 @@ import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
 import * as docker from "../src/executor/docker.ts";
+import { LABEL_PARENT } from "../src/executor/layout.ts";
 
 const home = mkdtempSync(join(tmpdir(), "orbit-phases-real-"));
 const paths = orbitPaths({ ORBIT_HOME: home });
@@ -152,7 +153,7 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real durable ending phases", () =
           cleanup: "done",
           lease: { state: "released" },
         });
-        expect(await docker.containersWithLabel(docker.LABEL_PARENT, run.id)).toEqual([]);
+        expect(await docker.containersWithLabel(LABEL_PARENT, run.id)).toEqual([]);
         expect(existsSync(output(run.id, "agent"))).toBe(!stall);
         if (stall) {
           expect(done.reason).toContain("Agent install failed (timed out after 3s)");
@@ -221,8 +222,8 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real durable ending phases", () =
         .filter((e) => e.kind === "service" && e.message.endsWith(": stopped"))
         .map((e) => e.message),
     ).toEqual(["monitor: stopped", "sim: stopped"]);
-    expect(await docker.containersWithLabel(docker.LABEL_PARENT, run.id)).toEqual([]);
-    expect(await docker.networksWithLabel(docker.LABEL_PARENT, run.id)).toEqual([]);
-    expect(await docker.volumesWithLabel(docker.LABEL_PARENT, run.id)).toEqual([]);
+    expect(await docker.containersWithLabel(LABEL_PARENT, run.id)).toEqual([]);
+    expect(await docker.networksWithLabel(LABEL_PARENT, run.id)).toEqual([]);
+    expect(await docker.volumesWithLabel(LABEL_PARENT, run.id)).toEqual([]);
   }, 60000);
 });

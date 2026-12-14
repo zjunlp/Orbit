@@ -1,32 +1,15 @@
 import { rmSync } from "node:fs";
 import { isTerminal, type Run, type RunState } from "../contracts/index.ts";
+import { cleanupServices } from "../executor/container/services.ts";
+import { containerName, usesRunNetworks } from "../executor/control.ts";
 import * as docker from "../executor/docker.ts";
+import { cleanupProcess, redactLog } from "../executor/process/backend.ts";
 import { finishHarness } from "../harness/index.ts";
 import { nowIso } from "../lib/ids.ts";
 import { dirBytes } from "../records/index.ts";
 import type { RunContext } from "./context.ts";
-import { containerName, usesRunNetworks } from "./execution.ts";
 
-type Context = Pick<
-  RunContext,
-  | "active"
-  | "cleanup"
-  | "cleanupProcess"
-  | "cleanupServices"
-  | "deps"
-  | "dirs"
-  | "disarmTimeout"
-  | "finishAuth"
-  | "measure"
-  | "mustGet"
-  | "redactLog"
-  | "redactor"
-  | "save"
-  | "stopped"
-  | "store"
-  | "tick"
-  | "trajectory"
->;
+type Context = RunContext;
 
 export async function removeDir(ctx: Context, run: Run): Promise<boolean> {
   const root = ctx.dirs(run.id).root;
@@ -56,15 +39,15 @@ export async function finalize(
   // Already ended (e.g. a later step of the same watcher threw): only retry its cleanup.
   const now = ctx.mustGet(run.id);
   if (isTerminal(now.state)) {
-    if (now.cleanup !== "done") await ctx.cleanup(now);
+    if (now.cleanup !== "done") await cleanup(ctx, now);
     return ctx.mustGet(run.id);
   }
   const endedAt = nowIso();
   if (run.spec.auth) ctx.finishAuth(run);
-  if (run.spec.backend === "process") await ctx.redactLog(run);
+  if (run.spec.backend === "process") await redactLog(ctx, run);
   const fresh = ctx.mustGet(run.id);
   if (isTerminal(fresh.state)) {
-    if (fresh.cleanup !== "done") await ctx.cleanup(fresh);
+    if (fresh.cleanup !== "done") await cleanup(ctx, fresh);
     return ctx.mustGet(run.id);
   }
   fresh.state = state;
@@ -74,7 +57,7 @@ export async function finalize(
   // The final usage sample belongs to the execution snapshot; other fields may have changed.
   fresh.usage = run.usage ?? fresh.usage;
   ctx.save(fresh, state, fresh.reason ?? (exitCode !== null ? `exit code ${exitCode}` : state));
-  await ctx.cleanup(fresh);
+  await cleanup(ctx, fresh);
   void ctx.tick();
   return ctx.mustGet(run.id);
 }
@@ -94,9 +77,9 @@ export async function cleanup(ctx: Context, run: Run): Promise<void> {
   // By name as well: `docker run` can create the container and still fail before returning its id.
   const removed =
     run.spec.backend === "process"
-      ? await ctx.cleanupProcess(run)
+      ? await cleanupProcess(ctx, run)
       : (await docker.removeContainer(run.containerId ?? containerName(run.id))) &&
-        (!usesRunNetworks(run.spec) || (await ctx.cleanupServices(run)));
+        (!usesRunNetworks(run.spec) || (await cleanupServices(ctx, run)));
   let fresh = ctx.mustGet(run.id);
   if (fresh.cleanup === "done") return;
   if (!removed) {
@@ -129,14 +112,14 @@ export async function cleanup(ctx: Context, run: Run): Promise<void> {
         : "container removed";
     ctx.save(fresh, "cleanup", lease ? `${what}, lease released` : "done");
   });
-  void ctx.measure(fresh.id);
+  void measure(ctx, fresh.id);
 }
 
 export async function measure(ctx: Context, id: string): Promise<void> {
   const bytes = await dirBytes(ctx.dirs(id).root);
-  if (ctx.stopped) return;
+  if (bytes === null || ctx.stopped) return;
   const run = ctx.store.getRun(id);
-  if (bytes === null || !run || run.sizeBytes === bytes) return;
+  if (!run || run.sizeBytes === bytes) return;
   run.sizeBytes = bytes;
   ctx.save(run);
 }
@@ -144,13 +127,13 @@ export async function measure(ctx: Context, id: string): Promise<void> {
 export async function measureMissing(ctx: Context): Promise<void> {
   for (const r of ctx.store.unmeasuredRuns()) {
     if (ctx.stopped) return;
-    await ctx.measure(r.id);
+    await measure(ctx, r.id);
   }
 }
 
 export async function retryCleanup(ctx: Context): Promise<void> {
   for (const run of ctx.store.pendingCleanup()) {
     if (run.remote) continue;
-    if (!ctx.active.has(run.id)) await ctx.cleanup(run);
+    if (!ctx.active.has(run.id)) await cleanup(ctx, run);
   }
 }

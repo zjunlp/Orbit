@@ -294,6 +294,11 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
             <span className="chip warn">execution {o.execution}</span>
           )}
           {o && o.cleanup !== "done" && <span className="chip warn">cleanup {o.cleanup}</span>}
+          {trial.verification && (
+            <span className="chip" title={verificationText(trial.verification)}>
+              verified by {trial.verification.by} · {trial.verification.environment} environment
+            </span>
+          )}
           <TrialMetrics o={o} metrics={job.metrics} />
           <span className="faint">{dateTime(trial.createdAt)}</span>
         </div>
@@ -308,7 +313,14 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
           <div className="trial-timeline">
             <PhaseCard label="Solve" run={solve} id={trial.solveRunId} now={now} />
             <span className="faint">→</span>
-            <PhaseCard label="Verify" run={verify} id={trial.verifyRunId} now={now} />
+            {trial.verification?.by === "runner" ? (
+              <div className="card phase" title={verificationText(trial.verification)}>
+                <b>Verify</b>{" "}
+                <span className="faint">by the upstream runner inside the solve Run</span>
+              </div>
+            ) : (
+              <PhaseCard label="Verify" run={verify} id={trial.verifyRunId} now={now} />
+            )}
           </div>
           {trial.history.length > 0 && <ScoringHistory history={trial.history} />}
         </details>
@@ -464,6 +476,7 @@ function TrialConfiguration({ job, trial }: { job: BenchJob; trial: Trial }) {
   const saved = job.benchmarkSnapshot;
   const sample = job.spec.samplePlan?.items.find((s) => s.sampleId === trial.sampleRef);
   const policy = method?.policySnapshot;
+  const revision = job.revisions[trial.method];
   const sections: [string, [string, unknown][]][] = [
     [
       "Task",
@@ -511,6 +524,18 @@ function TrialConfiguration({ job, trial }: { job: BenchJob; trial: Trial }) {
         ["Candidate execution", method?.candidate],
         ["Reasoning effort", method?.effort],
         ["Configuration settings", method?.config],
+        [
+          "Configuration revision",
+          revision && `${revision.revision}${revision.approximate ? " (approximate)" : ""}`,
+        ],
+        [
+          "Exact identity",
+          revision?.identity &&
+            (revision.identity.exact
+              ? revision.identity.digest
+              : `${revision.identity.digest} (not exact: ${revision.identity.inexact.join("; ")})`),
+        ],
+        ["Verification", trial.verification && verificationText(trial.verification)],
       ],
     ],
     [
@@ -570,6 +595,17 @@ function TrialConfiguration({ job, trial }: { job: BenchJob; trial: Trial }) {
       })}
     </div>
   );
+}
+
+/** Who verified the solve and whether in its own environment (design §7.2). */
+function verificationText(v: NonNullable<Trial["verification"]>): string {
+  if (v.by === "orbit")
+    return v.environment === "separate"
+      ? "Orbit verified in a separate verify Run"
+      : "Orbit verified in the solve container after the Agent (after phase)";
+  return v.environment === "separate"
+    ? "The upstream runner verified inside the solve Run, in a separate environment"
+    : "The upstream runner verified inside the solve Run, in the Agent's environment";
 }
 
 /** Earlier scorings of the same solve run, newest first; each links to its verify run. */

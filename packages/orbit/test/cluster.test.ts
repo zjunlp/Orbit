@@ -22,10 +22,10 @@ import { gzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { parseDataset } from "../src/cli/cluster.ts";
 import { parseListen } from "../src/cluster/registry.ts";
-import { tokenMatches } from "../src/cluster/worker.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { type Lease, type NodeResources, type Run, RunSpec } from "../src/contracts/index.ts";
 import { inspectBundle } from "../src/lib/bundle.ts";
+import { tokenMatches } from "../src/lib/tokens.ts";
 import { allocate } from "../src/resources/allocate.ts";
 import { filterGpus } from "../src/resources/probe.ts";
 import {

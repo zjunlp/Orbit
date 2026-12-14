@@ -15,7 +15,7 @@ Fix three high-priority regressions and boundary gaps found in codebase review:
   - Added `hostNetworkError()` in `packages/orbit/src/runs/preflight.ts`, stopped mutating `spec.hostNetwork` in `specError()`, enforced `hostNetwork` compatibility with `services` and `network: false` in `localBlocker()`, `RunService.schedule()`, and `receiveRemote()`, and rejected `services` on remote arrival in `packages/orbit/src/runs/remote.ts`.
   - Resolved local auth `hostNetwork: true` only when leasing locally in `packages/orbit/src/runs/service.ts` so primary settings do not leak to worker nodes.
 - **Adapter `after.passEnv` & `verify` restriction**:
-  - Rejected `after.passEnv` in `AdapterRunSpec` (`packages/orbit/src/contracts/adapter.ts`) and omitted `passEnv` from `RunDescription["after"]` (`packages/orbit/src/bench/adapter.ts`).
+  - Rejected `after.passEnv` in `AdapterRunSpec` (`packages/orbit/src/contracts/adapter.ts`) and omitted `passEnv` from `RunDescription["after"]` (`packages/orbit/src/bench/adapters/handlers.ts`).
   - Validated `AdapterRunSpec` inside `toRunSpec()` and rejected `after` on `verify` runs in `packages/orbit/src/bench/protocol.ts`.
 - **Tests & docs**:
   - Added/updated regression tests in `daemon.test.ts`, `security-cli.test.ts`, `feishu.test.ts`, `state-integrity.test.ts`, and `bench.test.ts`.

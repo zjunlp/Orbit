@@ -1,7 +1,7 @@
 // Explicit aggregate measurements; no resource allocation, service or Docker execution.
 import { describe, expect, it } from "vitest";
-import { usageRow } from "../src/bench/resources.ts";
-import { formatUsageTable, suggestFragment } from "../src/cli/bench.ts";
+import { usageRow } from "../src/bench/usage.ts";
+import { formatUsageTable, suggestFragment } from "../src/cli/bench-format.ts";
 import { Run } from "../src/contracts/index.ts";
 
 const requested = { gpus: 0, cpus: 0.25, memGB: 0.125, timeoutMin: 10 };

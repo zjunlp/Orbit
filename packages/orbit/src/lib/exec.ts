@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 export interface ExecResult {
   code: number;
@@ -37,4 +39,19 @@ export function exec(
       },
     );
   });
+}
+
+/** The file `cmd` names on PATH (or `cmd` itself when absolute), without resolving links. */
+export function which(cmd: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const file = (p: string) => {
+    try {
+      return statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
+  if (cmd.startsWith("/")) return file(cmd) ? cmd : null;
+  for (const d of (env.PATH ?? "").split(delimiter))
+    if (d && file(join(d, cmd))) return join(d, cmd);
+  return null;
 }

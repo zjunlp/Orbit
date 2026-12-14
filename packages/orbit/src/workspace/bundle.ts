@@ -3,21 +3,16 @@
 // worker keeps each received bundle once under `cache/bundles/<hash>` and reuses it for later runs.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readlink, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough, Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
+import { fileSha256 } from "../lib/content-digest.ts";
 
 export const MAX_BUNDLE_BYTES = 2 * 1024 ** 3;
 export const isBundleHash = (h: string) => /^[0-9a-f]{64}$/.test(h);
-
-async function fileHash(file: string): Promise<string> {
-  const h = createHash("sha256");
-  await pipeline(createReadStream(file), h);
-  return h.digest("hex");
-}
 
 /**
  * Hash of a directory tree: relative paths, entry types, all executable bits, symlink targets and
@@ -41,7 +36,7 @@ export async function treeHash(dir: string, maxBytes = MAX_BUNDLE_BYTES): Promis
         if (bytes > maxBytes)
           throw new Error(`bundle exceeds ${Math.round(maxBytes / 1024 ** 2)} MiB: ${dir}`);
         const x = (st.mode & 0o111).toString(8);
-        lines.push(`f ${JSON.stringify(r)} ${x} ${await fileHash(p)}`);
+        lines.push(`f ${JSON.stringify(r)} ${x} ${await fileSha256(p)}`);
       }
     }
   };

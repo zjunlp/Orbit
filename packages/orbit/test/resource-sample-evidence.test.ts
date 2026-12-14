@@ -1,7 +1,7 @@
 // Explicit Run records verify evidence handling; no Docker or GPU execution.
 import { expect, it } from "vitest";
-import { usageRow } from "../src/bench/resources.ts";
-import { formatUsageTable, suggestFragment } from "../src/cli/bench.ts";
+import { usageRow } from "../src/bench/usage.ts";
+import { formatUsageTable, suggestFragment } from "../src/cli/bench-format.ts";
 import { BenchUsageRow, Run } from "../src/contracts/index.ts";
 
 const requested = { gpus: 1, cpus: 1, memGB: 4, gpuMemGB: 8, gpuReservationGB: 4, timeoutMin: 5 };

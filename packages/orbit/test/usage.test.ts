@@ -13,7 +13,7 @@ import {
   residentMemoryGB,
   UsageMeter,
   UsageSampler,
-} from "../src/runs/usage.ts";
+} from "../src/executor/usage.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "orbit-usage-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));

@@ -5,14 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type AdapterHandlers, handle } from "../src/bench/adapter.ts";
+import { type AdapterHandlers, handle } from "../src/bench/adapters/handlers.ts";
 import * as batches from "../src/bench/batches.ts";
-import { connectorIssues, PolicyRegistry } from "../src/bench/policies.ts";
-import { AdapterClient } from "../src/bench/protocol.ts";
-import { BenchmarkRegistry } from "../src/bench/registry.ts";
-import { checkSamplePlan, contentDigest, resolveBinding } from "../src/bench/samples.ts";
+import { AdapterClient } from "../src/bench/library/adapter-client.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
+import { checkPlanAgainstBenchmark } from "../src/bench/planning.ts";
+import { checkSamplePlan, resolveBinding } from "../src/bench/samples.ts";
 import { BenchService } from "../src/bench/service.ts";
-import { checkPlanAgainstBenchmark } from "../src/bench/submit-validation.ts";
 import { buildReport, compareJobs, planDigest } from "../src/bench/summary.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
@@ -33,6 +32,8 @@ import {
   SemanticProfile,
   Trial,
 } from "../src/contracts/index.ts";
+import { connectorIssues, PolicyRegistry } from "../src/harness/policies.ts";
+import { contentDigest } from "../src/lib/content-digest.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 
