@@ -116,6 +116,23 @@ it("selects the solve and verdict each report revision adopted", () => {
   ).toThrow(/one job/);
 });
 
+it("refuses to export a revision whose verdict was judged again in place", () => {
+  const f = fixture();
+  f.store.addReport(buildReport(f.job, [f.trial], "rescore", 2, at, (id) => f.store.getRun(id)));
+  const pick = (reportRevision: number) =>
+    selectTrajectories(
+      f.store,
+      TrajectoryExportRequest.parse({ jobs: ["job"], reportRevision, out: "/tmp/x" }),
+    )[0]?.contexts[0]?.outcome;
+  expect(pick(2)).toMatchObject({ evaluation: "valid", score: 1 });
+  // Same Runs, new verdict (as a consolidation reclassifying in place would write).
+  f.store.putTrial({ ...f.trial, outcome: outcome("valid", 0) });
+  expect(() => pick(2)).toThrow(/judged again after report 2/);
+  f.store.putTrial({ ...f.trial, outcome: outcome("invalid", null) });
+  expect(() => pick(2)).toThrow(/judged again after report 2/);
+  expect(pick(1)).toMatchObject({ evaluation: "invalid" });
+});
+
 it("publishes a report whose write failed instead of leaving the older revision", () => {
   const f = fixture();
   const runs = new RunService({ store: f.store, paths: f.paths, probe: vi.fn() });

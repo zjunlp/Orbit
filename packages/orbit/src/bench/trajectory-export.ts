@@ -7,6 +7,7 @@ import {
   type TrajectoryExportRequest,
   type Trial,
 } from "../contracts/index.ts";
+import { metricValue } from "../contracts/metrics.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
 import type { Store } from "../store/index.ts";
 
@@ -140,6 +141,16 @@ export function selectTrajectories(
       if (adopted === undefined)
         throw new UserError(
           `report ${report.revision} adopted Runs of trial ${trial.id} that it no longer records; the evidence is gone`,
+        );
+      // The same Runs may have been judged again since (consolidation reclassifies in place); the
+      // export must carry the verdict this revision published, or refuse.
+      if (
+        (adopted?.evaluation ?? "pending") !== entry.evaluation ||
+        (adopted?.failure ?? undefined) !== entry.failure ||
+        (adopted ? metricValue(adopted, report.metric) : null) !== entry.value
+      )
+        throw new UserError(
+          `trial ${trial.id} was judged again after report ${report.revision}; that revision's verdict can no longer be exported`,
         );
       const ctx = context(trial, entry.solveRunId, adopted);
       if (ctx) add(entry.solveRunId, [ctx]);

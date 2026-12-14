@@ -231,8 +231,12 @@ class EvaluationClient:
     def _published_report(self, job, detail, trials):
         """The latest report, only when it covers exactly these results (else retryable)."""
         reports = json.loads(self._read("bench", "report", job["id"], "--json").stdout)
-        if not isinstance(reports, list) or not reports:
-            raise EvaluationError("benchmark has no sealed evaluation report", job_id=job["id"])
+        if not isinstance(reports, list):
+            raise EvaluationError("invalid benchmark report revisions", job_id=job["id"])
+        if not reports:
+            # The first revision is written when the last trial ends; it may not be there yet.
+            raise EvaluationError("benchmark has no sealed evaluation report yet", job_id=job["id"],
+                                  retryable=True)
         if any(not isinstance(r, dict) or not isinstance(r.get("revision"), int) for r in reports):
             raise EvaluationError("invalid benchmark report revisions", job_id=job["id"])
         report = max(reports, key=lambda r: r["revision"])

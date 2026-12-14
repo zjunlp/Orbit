@@ -54,7 +54,7 @@ class FakeCLI(EvaluationClient):
             result=copy.deepcopy(self.detail)
             result['job']=next(iter(self.jobs.values()))
         elif args[:2] == ('bench','report'):
-            result=[self.report]
+            result=[] if self.report is False else [self.report]
         elif args[0]=='artifacts':
             result={'files':[{'path':'result.json','bytes':12}],'truncated':False}
         elif args[:2] == ('bench','cancel'):
@@ -188,6 +188,11 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(EvaluationError,'not published yet') as caught: self.client.wait(ticket)
         self.assertTrue(caught.exception.retryable)
         self.assertNotIn(('artifacts','run-v-old','--json'), self.client.calls)
+
+    def test_first_report_not_written_yet_is_retryable(self):
+        ticket=self.ready(); self.client.report=False
+        with self.assertRaisesRegex(EvaluationError,'no sealed evaluation report yet') as caught: self.client.wait(ticket)
+        self.assertTrue(caught.exception.retryable)
 
     def test_evidence_follows_the_report(self):
         ticket=self.ready()
