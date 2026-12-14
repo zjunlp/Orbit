@@ -446,6 +446,10 @@ export class TrialMachine {
       ];
     }
 
+    // A runner applies the time budget (trial.timeoutMin) to its own agent phase and sets the Run's
+    // limit to cover setup and verification too; the budget must not replace that limit.
+    const runnerLimit = reply.verification?.by === "runner";
+    const override = job.resources?.[t.task];
     const spec = applyOverride(
       toRunSpec(
         reply.spec,
@@ -457,13 +461,12 @@ export class TrialMachine {
         job.revisions[trial.method.name]?.basis.bundleDigest,
         trial,
       ),
-      batch && job.resources?.[t.task]?.timeoutMin
-        ? {
-            ...job.resources[t.task],
-            timeoutMin: (job.resources[t.task]?.timeoutMin ?? 0) * batch.trials.length,
-          }
-        : job.resources?.[t.task],
-      job.spec.timeoutMin === undefined
+      runnerLimit
+        ? { ...override, timeoutMin: undefined }
+        : batch && override?.timeoutMin
+          ? { ...override, timeoutMin: override.timeoutMin * batch.trials.length }
+          : override,
+      runnerLimit || job.spec.timeoutMin === undefined
         ? undefined
         : job.spec.timeoutMin * (batch?.trials.length ?? 1),
     );

@@ -1,6 +1,6 @@
 // The official Harbor runtime's Orbit side: planning, result import and runner-verified trials.
 // Runs and the Harbor runner are explicit doubles here; real Trials are validated separately.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,7 @@ import {
   type AdapterRunSpec,
   Method,
   Run,
+  type RunSpecInput,
   type Trial,
 } from "../src/contracts/index.ts";
 import { agentCommand } from "../src/harness/index.ts";
@@ -358,6 +359,69 @@ it("keeps runner verification when a restart adopts an unlinked solve", async ()
   expect(submitted).toHaveLength(1);
   restarted.stop();
 });
+
+it.each([
+  ["the job timeout", { timeoutMin: 10 }, undefined, 600, 37],
+  ["the resources file", {}, 6, 360, 33],
+])(
+  "gives %s to the official agent phase and keeps the runner's Run limit",
+  async (_, job: { timeoutMin?: number }, fileTimeout, agentSec, runLimit) => {
+    const r = root();
+    task(r, "sep", SEPARATE);
+    const paths = orbitPaths({ ORBIT_HOME: root() });
+    ensureHome(paths);
+    const store = new Store(paths.db);
+    stores.push(store);
+    const runs = new RunService({ store, paths, probe: vi.fn() });
+    const submitted: RunSpecInput[] = [];
+    vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+      submitted.push(spec as RunSpecInput);
+      const queued = Run.parse({
+        id: "run-1",
+        spec,
+        state: "queued",
+        reason: null,
+        exitCode: null,
+        node: "fixture",
+        image: null,
+        containerId: null,
+        lease: null,
+        code: null,
+        cleanup: "pending",
+        note: "",
+        createdAt: at,
+        startedAt: null,
+        endedAt: null,
+      });
+      store.putRun(queued);
+      return queued;
+    });
+    const resources = join(r, "resources.json");
+    write(
+      resources,
+      JSON.stringify({ version: 1, default: { timeoutMin: fileTimeout }, tasks: {} }),
+    );
+    const registry = new BenchmarkRegistry(paths.benchmarks);
+    registry.put({
+      name: "fixture",
+      path: r,
+      adapter: "harbor",
+      config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
+      ...(fileTimeout ? { resources } : {}),
+    });
+    const self = [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))];
+    const bench = new BenchService({ store, paths, runs, registry, self });
+    bench.start();
+    await bench.submit({ benchmark: "fixture", methods: [{ name: "o", agent: "oracle" }], ...job });
+    await expect.poll(() => submitted.length, { timeout: 15_000 }).toBe(1);
+    const spec = submitted[0] as RunSpecInput;
+    // Harbor's agent phase gets the budget; the Run also covers setup (960 s) and verification (60 s).
+    expect(spec.timeoutMin).toBe(runLimit);
+    const request = JSON.parse(readFileSync(spec.command?.[3] ?? "", "utf8"));
+    expect(request.agent.overrideTimeoutSec).toBe(agentSec);
+    bench.stop();
+  },
+);
 
 it("judges support by the runtime that will run the task", () => {
   const r = root();
