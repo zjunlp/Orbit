@@ -13,6 +13,7 @@ import {
   officialScore,
   trialResources,
 } from "../src/bench/adapters/harbor/official-runtime.ts";
+import { harborReward } from "../src/bench/adapters/harbor/orbit-runtime.ts";
 import { parseHarborTask, toBenchTask } from "../src/bench/adapters/harbor/task.ts";
 import { agentBlocker } from "../src/bench/hub.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
@@ -174,33 +175,33 @@ function summary(output: string, value: unknown) {
   write(join(output, "harbor", "t1", "orbit-harbor.json"), JSON.stringify(value));
 }
 
-it("imports Harbor results conservatively", () => {
+it("imports Harbor results conservatively", async () => {
   const r = root();
   const t = parseHarborTask(task(r, "sep", SEPARATE), "sep");
   const solve = { run: {} as Run, output: join(r, "out") };
   const score = () => officialScore(t, "t1", solve);
-  expect(score()).toMatchObject({ invalid: true, failure: "infra" });
+  expect(await score()).toMatchObject({ invalid: true, failure: "infra" });
   const finished = { state: "finished", verifierMode: "separate", exception: null };
   summary(solve.output, { ...finished, rewards: { reward: 1 } });
-  expect(score()).toMatchObject({ score: 1, invalid: false, metrics: { resolved: 100 } });
+  expect(await score()).toMatchObject({ score: 1, invalid: false, metrics: { resolved: 100 } });
   summary(solve.output, { ...finished, rewards: { a: 0.5, b: 1 } });
-  expect(score()).toMatchObject({ invalid: true, failure: "scorer_error" });
+  expect(await score()).toMatchObject({ invalid: true, failure: "scorer_error" });
   summary(solve.output, { ...finished, verifierMode: "shared", rewards: { reward: 1 } });
-  expect(score().issues?.[0]).toMatch(/shared mode; the task declares separate/);
+  expect((await score()).issues?.[0]).toMatch(/shared mode; the task declares separate/);
   const exception = (type: string, known: boolean, hasValidReward: boolean) => ({
     ...finished,
     rewards: { reward: 0 },
     exception: { type, message: "boom", known, policy: { shouldGrade: true, hasValidReward } },
   });
   summary(solve.output, exception("AgentTimeoutError", true, true));
-  expect(score()).toMatchObject({ score: 0, invalid: false });
-  expect(score().issues?.[0]).toMatch(/AgentTimeoutError/);
+  expect(await score()).toMatchObject({ score: 0, invalid: false });
+  expect((await score()).issues?.[0]).toMatch(/AgentTimeoutError/);
   summary(solve.output, exception("AgentAuthenticationError", true, false));
-  expect(score()).toMatchObject({ invalid: true, failure: "model_unavailable" });
+  expect(await score()).toMatchObject({ invalid: true, failure: "model_unavailable" });
   summary(solve.output, exception("EnvironmentStartTimeoutError", true, false));
-  expect(score()).toMatchObject({ invalid: true, failure: "infra" });
+  expect(await score()).toMatchObject({ invalid: true, failure: "infra" });
   summary(solve.output, exception("RuntimeError", false, true));
-  expect(score()).toMatchObject({ invalid: true, failure: "infra" });
+  expect(await score()).toMatchObject({ invalid: true, failure: "infra" });
   // Multi-step: a later step's failure without a valid reward voids the trial's reward.
   const stepFailure = {
     type: "VerifierTimeoutError",
@@ -210,17 +211,91 @@ it("imports Harbor results conservatively", () => {
     step: "b",
   };
   summary(solve.output, { ...finished, rewards: { reward: 1 }, exceptions: [stepFailure] });
-  expect(score()).toMatchObject({ invalid: true, failure: "scorer_error" });
-  expect(score().issues?.[0]).toMatch(/step b: VerifierTimeoutError/);
+  expect(await score()).toMatchObject({ invalid: true, failure: "scorer_error" });
+  expect((await score()).issues?.[0]).toMatch(/step b: VerifierTimeoutError/);
   summary(solve.output, {
     ...finished,
     rewards: { reward: 1 },
     exceptions: [],
     rewardValid: false,
   });
-  expect(score()).toMatchObject({ invalid: true, failure: "scorer_error" });
+  expect(await score()).toMatchObject({ invalid: true, failure: "scorer_error" });
   summary(solve.output, { state: "runner_error", error: "ImportError: harbor" });
-  expect(score().issues?.[0]).toMatch(/did not finish: runner_error/);
+  expect((await score()).issues?.[0]).toMatch(/did not finish: runner_error/);
+});
+
+it("refuses rewards outside [0, 1] in both Harbor runtimes", async () => {
+  const r = root();
+  const t = parseHarborTask(task(r, "sep", SEPARATE), "sep");
+  const solve = { run: {} as Run, output: join(r, "out") };
+  const finished = { state: "finished", verifierMode: "separate", exceptions: [] };
+  summary(solve.output, { ...finished, rewards: { reward: 5 } });
+  // Before: score 5 with maxScore 1, i.e. 500% and resolved.
+  expect(await officialScore(t, "t1", solve)).toMatchObject({
+    invalid: true,
+    score: null,
+    failure: "scorer_error",
+    issues: [expect.stringMatching(/reward 5 is outside \[0, 1\]/)],
+  });
+  summary(solve.output, { ...finished, rewards: { reward: 0.5 } });
+  expect(await officialScore(t, "t1", solve)).toMatchObject({ invalid: false, score: 0.5 });
+  const verifier = join(r, "verifier");
+  write(join(verifier, "reward.txt"), "5\n");
+  expect(harborReward(verifier)).toMatchObject({ invalid: true, score: null });
+  rmSync(join(verifier, "reward.txt"));
+  write(join(verifier, "reward.json"), JSON.stringify({ reward: -1 }));
+  expect(harborReward(verifier)).toMatchObject({ invalid: true, score: null });
+  write(join(verifier, "reward.json"), JSON.stringify({ reward: 1 }));
+  expect(harborReward(verifier)).toMatchObject({ invalid: false, score: 1 });
+});
+
+it("does not score an official Harness that stopped before any model response", async () => {
+  const r = root();
+  const t = parseHarborTask(task(r, "sep", SEPARATE), "sep");
+  const solve = { run: {} as Run, output: join(r, "out") };
+  const stopped = {
+    type: "AgentTimeoutError",
+    message: "Agent execution timed out after 120.0 seconds",
+    known: true,
+    policy: { shouldGrade: true, hasValidReward: true },
+  };
+  summary(solve.output, {
+    state: "finished",
+    verifierMode: "separate",
+    rewards: { reward: 0 },
+    exceptions: [stopped],
+  });
+  // An oracle or empty trial keeps Harbor's verdict.
+  expect(await officialScore(t, "t1", solve)).toMatchObject({ invalid: false, score: 0 });
+  // No readable session (a Harness Orbit has no reader for): Harbor's verdict, with the gap noted.
+  expect(await officialScore(t, "t1", solve, true)).toMatchObject({
+    invalid: false,
+    score: 0,
+    issues: expect.arrayContaining([expect.stringMatching(/no readable Agent session/)]),
+  });
+  // A Codex session holding only the task: the endpoint never answered (the real failure: a
+  // relay on a closed port kept Codex retrying until Harbor's agent limit; it was a valid 0).
+  const sessions = join(r, "agent", "codex", "sessions", "2026", "12", "14");
+  const row = (payload: unknown) => JSON.stringify({ type: "response_item", payload });
+  const user = row({
+    type: "message",
+    role: "user",
+    content: [{ type: "input_text", text: "task" }],
+  });
+  write(join(sessions, "rollout.jsonl"), `${user}\n`);
+  expect(await officialScore(t, "t1", solve, true)).toMatchObject({
+    invalid: true,
+    score: null,
+    failure: "model_unavailable",
+  });
+  // The model answered and the Agent ran out of time: a valid 0.
+  const answer = row({
+    type: "message",
+    role: "assistant",
+    content: [{ type: "output_text", text: "working" }],
+  });
+  write(join(sessions, "rollout.jsonl"), `${user}\n${answer}\n`);
+  expect(await officialScore(t, "t1", solve, true)).toMatchObject({ invalid: false, score: 0 });
 });
 
 it("scores a runner-verified trial from its solve Run without a verify Run", async () => {
@@ -478,16 +553,16 @@ print(json.dumps(runner._outcome(result)))
     return JSON.parse(r.stdout);
   };
 
-  it("voids the reward when a later step's verifier times out", () => {
+  it("voids the reward when a later step's verifier times out", async () => {
     const r = root();
     const solve = { run: {} as Run, output: join(r, "out") };
     const failed = outcome(true);
     expect(failed.rewardValid).toBe(false);
     expect(failed.exceptions).toMatchObject([{ type: "VerifierTimeoutError", step: "b" }]);
     summary(solve.output, { state: "finished", ...failed });
-    expect(officialScore(null, "t1", solve)).toMatchObject({ invalid: true, score: null });
+    expect(await officialScore(null, "t1", solve)).toMatchObject({ invalid: true, score: null });
     summary(solve.output, { state: "finished", ...outcome(false) });
-    expect(officialScore(null, "t1", solve)).toMatchObject({ invalid: false, score: 1 });
+    expect(await officialScore(null, "t1", solve)).toMatchObject({ invalid: false, score: 1 });
   });
 });
 
@@ -547,6 +622,42 @@ gpu_types = ["${verifierModel}"]
   const same = task(r, "same", toml("A100"));
   expect(parseHarborTask(differ, "differ", { runtime: "official" }).reason).toMatch(/gpu_types/);
   expect(parseHarborTask(same, "same", { runtime: "official" }).supported).toBe(true);
+});
+
+it("records one verifier mode per trial and refuses steps that verify differently", () => {
+  const r = root();
+  const steps = (a: string, b: string) => `[environment]
+cpus = 1
+memory_mb = 1024
+[verifier]
+environment_mode = "separate"
+[[steps]]
+name = "a"
+${a}
+[[steps]]
+name = "b"
+${b}
+`;
+  const shared = '[steps.verifier]\nenvironment_mode = "shared"';
+  const separate = '[steps.verifier]\nenvironment_mode = "separate"';
+  const official = { runtime: "official" as const };
+  // Harbor's own example: the first step shares the agent environment, the second is separate.
+  const mixed = parseHarborTask(task(r, "mixed", steps(shared, separate)), "mixed", official);
+  expect(mixed).toMatchObject({
+    supported: false,
+    reason: expect.stringMatching(/different environment modes/),
+  });
+  // Steps that inherit or repeat one mode: that mode is what the trial records.
+  const inherited = parseHarborTask(task(r, "inherit", steps("", "")), "inherit", official);
+  expect(inherited).toMatchObject({ supported: true, verifier: { mode: "separate" } });
+  const allShared = parseHarborTask(task(r, "shared", steps(shared, shared)), "shared", official);
+  expect(allShared).toMatchObject({ supported: true, verifier: { mode: "shared" } });
+  const own = parseHarborTask(
+    task(r, "own", steps("", "[steps.verifier.environment]\ncpus = 8")),
+    "own",
+    official,
+  );
+  expect(own.reason).toMatch(/steps\.verifier\.environment/);
 });
 
 it("judges support by the runtime that will run the task", () => {

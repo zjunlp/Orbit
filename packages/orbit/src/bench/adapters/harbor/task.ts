@@ -152,6 +152,16 @@ export const num = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) ? v : null;
 export const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
+/**
+ * Harbor rewards are fractions of the full reward. A reward outside [0, 1] has no scale Orbit can
+ * report (5 would read as 500%), so it is not a score.
+ */
+export function rewardScaleIssue(reward: number): string | null {
+  return reward < 0 || reward > 1
+    ? `the reward ${reward} is outside [0, 1]; the task declares no scale Orbit can report`
+    : null;
+}
+
 /** A whole-value `${VAR:-default}` / `${VAR-default}` template; Orbit uses the default. */
 const DEFAULTED = /^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^}]*)\}$/;
 
@@ -438,7 +448,25 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     if (a.service && !compose?.services.some((x) => x.name === a.service))
       problems.push(`artifact ${a.source} names unknown service ${a.service}`);
   const hooks = collectHooks(verifier.collect, compose, problems, limits);
-  const mode = verifierMode(verifier);
+  const taskMode = verifierMode(verifier);
+  // Harbor resolves each step's verifier: its own mode, else separate when the step declares an
+  // environment, else the task's mode. A trial records one verifier mode, and the lease covers the
+  // task-level verifier environment.
+  const stepVerifiers = (Array.isArray(toml.steps) ? toml.steps : []).map((x) =>
+    table(table(x).verifier),
+  );
+  const stepModes = new Set(
+    stepVerifiers.map(
+      (v) => str(v.environment_mode) ?? ("environment" in v ? "separate" : taskMode),
+    ),
+  );
+  if (stepModes.size > 1)
+    problems.push("steps verify in different environment modes; a trial records one verifier mode");
+  if (stepVerifiers.some((v) => "environment" in v))
+    problems.push(
+      "[steps.verifier.environment] is not supported (the lease covers the task's verifier)",
+    );
+  const mode = stepModes.size === 1 ? ([...stepModes][0] as string) : taskMode;
   let verify: ReturnType<typeof verifierImage> = { image: null, bundledTests: true };
   if (mode === "separate") {
     verify = verifierImage(dir, table(verifier.environment), image, perTask, limits);

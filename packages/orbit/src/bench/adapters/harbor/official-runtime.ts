@@ -6,14 +6,16 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runAgentDir } from "../../../config/paths.ts";
 import {
   type AdapterRunRef,
   type FailureKind,
   isCliMethod,
   type ScoreResult,
 } from "../../../contracts/index.ts";
+import { agentResponded } from "../../../sessions/index.ts";
 import type { RunDescription, ScoreReply, TrialRequest } from "../handlers.ts";
-import type { HarborOptions, HarborTask } from "./task.ts";
+import { type HarborOptions, type HarborTask, rewardScaleIssue } from "./task.ts";
 
 const RUNNER = "orbit_harbor_trial.py";
 /** Harbor writes trials under `$ORBIT_OUTPUT/<TRIALS_DIR>/<trial name>`. */
@@ -155,6 +157,9 @@ interface Summary {
   rewardValid?: boolean;
 }
 
+/** Harbor exceptions that end the Agent phase but keep the reward. */
+const AGENT_STOPS = new Set(["AgentTimeoutError", "NonZeroAgentExitCodeError"]);
+
 interface HarborException {
   type: string;
   message: string;
@@ -186,11 +191,13 @@ const pickReward = (rewards: Record<string, unknown>): number | null => {
  * classify, or that leaves no valid reward, makes the trial invalid, and a reward needs the verifier
  * mode the task declared.
  */
-export function officialScore(
+export async function officialScore(
   t: HarborTask | null,
   trial: string,
   solve: AdapterRunRef,
-): ScoreReply {
+  /** The trial ran an Orbit Harness through the `orbit` connector. */
+  connector = false,
+): Promise<ScoreReply> {
   const dir = join(solve.output, TRIALS_DIR, trial);
   const bad = (issue: string, failure: FailureKind): ScoreReply => ({
     score: null,
@@ -212,7 +219,22 @@ export function officialScore(
       "infra",
     );
   const issues: string[] = [];
-  for (const e of s.exceptions ?? (s.exception ? [s.exception] : [])) {
+  const exceptions = s.exceptions ?? (s.exception ? [s.exception] : []);
+  // Harbor keeps the reward when the Agent phase stops (timeout, non-zero exit). For an Orbit
+  // Harness that never got a model response (an unreachable or refusing endpoint keeps a CLI
+  // retrying until the limit), that reward does not measure the Agent.
+  const stopped = exceptions.find((e) => AGENT_STOPS.has(e.type));
+  if (connector && stopped) {
+    const responded = await agentResponded(runAgentDir(solve.output)).catch(() => null);
+    if (responded === false)
+      return bad(
+        `Harbor ${stopped.type} before the Agent got any model response; check the model endpoint`,
+        "model_unavailable",
+      );
+    if (responded === null)
+      issues.push("no readable Agent session shows whether the model responded");
+  }
+  for (const e of exceptions) {
     const where = e.step === undefined ? "" : `step ${e.step}: `;
     const what = `Harbor ${where}${e.type}: ${e.message.split("\n")[0]?.slice(0, 300)}`;
     if (!e.known) return bad(`${what} (not classified by Harbor; not trusted)`, "infra");
@@ -232,6 +254,8 @@ export function officialScore(
       `Harbor rewards have no single numeric reward (keys: ${Object.keys(s.rewards).join(", ")})`,
       "scorer_error",
     );
+  const scale = rewardScaleIssue(score);
+  if (scale) return bad(scale, "scorer_error");
   const r = review(solve.output, dir);
   r.details = {
     ...r.details,

@@ -61,6 +61,12 @@ export async function loadRunAgentTranscript(agentDir: string): Promise<SessionT
   return result ? projectTranscript(result.trajectory, result.file) : null;
 }
 
+/** Whether the Agent's session shows a model response; null when no session is readable. */
+export async function agentResponded(agentDir: string): Promise<boolean | null> {
+  const source = await readAgentEvidence(agentDir);
+  return source ? source.status.responded : null;
+}
+
 export interface AgentFailure {
   kind: string;
   message: string;

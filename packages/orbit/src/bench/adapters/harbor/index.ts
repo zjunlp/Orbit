@@ -3,7 +3,7 @@
 // (official-runtime.ts). Never both, never a fallback. Benchmark-specific evidence lives in
 // extensions.ts, never here.
 import { join } from "node:path";
-import type { AdapterRequest, ScoreResult } from "../../../contracts/index.ts";
+import { type AdapterRequest, isCliMethod, type ScoreResult } from "../../../contracts/index.ts";
 import type { AdapterHandlers, ScoreReply } from "../handlers.ts";
 import { HARBOR_EXTENSIONS } from "./extensions.ts";
 import { officialScore, officialSolve } from "./official-runtime.ts";
@@ -114,7 +114,8 @@ export const harborAdapter: AdapterHandlers = {
       }
     };
     let r: ScoreReply;
-    if (opts.runtime === "official") r = officialScore(source(), trial.id, solve);
+    if (opts.runtime === "official")
+      r = await officialScore(source(), trial.id, solve, isCliMethod(trial.method));
     else {
       // Shared mode: the solve run's after phase collected /logs/verifier into output/after/.
       const sub = verify.run.spec.after ? "after" : "collected";

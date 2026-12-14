@@ -19,7 +19,7 @@ import { dirname, join, relative } from "node:path";
 import type { FailureKind, Method } from "../../../contracts/index.ts";
 import type { RunDescription, ScoreReply } from "../handlers.ts";
 import { extensionOf } from "./extensions.ts";
-import { type HarborImage, type HarborTask, num, table } from "./task.ts";
+import { type HarborImage, type HarborTask, num, rewardScaleIssue, table } from "./task.ts";
 
 /**
  * The verifier command. The chmod is best effort: an image that runs as a non-root USER cannot change
@@ -260,6 +260,8 @@ function rawHarborReward(verifierDir: string): ScoreReply {
     const n = Number(raw);
     if (raw === "" || !Number.isFinite(n))
       return bad(`reward.txt is not a number: ${raw.slice(0, 40)}`);
+    const scale = rewardScaleIssue(n);
+    if (scale) return bad(scale);
     return { score: n, maxScore: 1, issues: [], invalid: false };
   };
   if (existsSync(json)) {
@@ -278,7 +280,10 @@ function rawHarborReward(verifierDir: string): ScoreReply {
     if ((num(t.grader_error) ?? 0) > 0) return bad("the benchmark reported a grader error");
     const pick = "reward" in t ? t.reward : keys.length === 1 ? t[keys[0] as string] : undefined;
     const n = num(pick);
-    if (n !== null) return { score: n, maxScore: 1, issues: [], invalid: false };
+    if (n !== null) {
+      const scale = rewardScaleIssue(n);
+      return scale ? bad(scale) : { score: n, maxScore: 1, issues: [], invalid: false };
+    }
     // Several named values and no `reward`: Harbor keeps them all; reward.txt names the reward.
     const txtReward = fromTxt();
     if (txtReward) return txtReward;
