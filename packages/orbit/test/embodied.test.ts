@@ -9,10 +9,10 @@ import { type AdapterHandlers, handle } from "../src/bench/adapters/handlers.ts"
 import * as batches from "../src/bench/batches.ts";
 import { AdapterClient } from "../src/bench/library/adapter-client.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
+import { checkPlanAgainstBenchmark } from "../src/bench/planning.ts";
 import { connectorIssues, PolicyRegistry } from "../src/bench/policies.ts";
 import { checkSamplePlan, resolveBinding } from "../src/bench/samples.ts";
 import { BenchService } from "../src/bench/service.ts";
-import { checkPlanAgainstBenchmark } from "../src/bench/submit-validation.ts";
 import { buildReport, compareJobs, planDigest } from "../src/bench/summary.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {

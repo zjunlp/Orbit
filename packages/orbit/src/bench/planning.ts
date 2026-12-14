@@ -1,36 +1,51 @@
-// Evaluation planning (design §7.1–7.2): resolve and check the configurations of a submission before
-// anything is persisted: method kinds against the benchmark, Agents and their auth, frozen Policy
-// bindings, lineage, revisions and exact identities, and every expectation the caller pinned.
-import type { z } from "zod";
+// Evaluation planning (design §7.1–7.2): freeze a submission into a BenchJob before anything is
+// persisted. It resolves the task selection and sample plan against the benchmark's listing, checks
+// method kinds, Agents and their auth, frozen Policy bindings, lineage, revisions and exact
+// identities, and every expectation the caller pinned; the adapter validates the plan last.
+import { z } from "zod";
 import type { AuthStore } from "../auth/index.ts";
 import {
   type AgentCapabilities,
   type BenchCapabilities,
+  BenchInitialStates,
   type BenchJob,
   type BenchJobSpec,
-  type BenchJobSubmission,
+  BenchJobSubmission,
+  type BenchJobSubmissionInput,
   type Benchmark,
+  type BenchSubmissionIdentity,
   type BenchTask,
   capabilityAllows,
+  Folder,
   isAgentMethod,
   isCliMethod,
   type Method,
   type MethodRevision,
   type ResolvedBinding,
+  type SampleIdentity,
+  SeedPartitionKey,
 } from "../contracts/index.ts";
+import { resolveMetrics } from "../contracts/metrics.ts";
 import { methodIdentity } from "../harness/identity.ts";
 import type { AgentRegistry } from "../harness/registry.ts";
 import { inspectCandidate } from "../lib/candidate.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import { UserError } from "../lib/errors.ts";
+import { newId, nowIso } from "../lib/ids.ts";
 import type { Store } from "../store/index.ts";
+import { gitSource } from "../workspace/snapshot.ts";
 import { agentBlocker, jobRevision } from "./hub.ts";
+import type { BenchmarkLibrary } from "./library/index.ts";
+import { benchmarkReviewDigest } from "./library/registry.ts";
+import { loadResources, resolveResources } from "./library/resources.ts";
 import { connectorIssues, executionPolicySnapshot, type PolicyRegistry } from "./policies.ts";
 import { bundleDigest, methodBasis, revisionOf } from "./revision.ts";
-import { resolveBinding } from "./samples.ts";
+import { checkSamplePlan, resolveBinding } from "./samples.ts";
+import { resolveTaskFile, taskBenchmark, taskSetDigest } from "./task-sets.ts";
 
 export interface PlanningDeps {
   store: Store;
+  library: BenchmarkLibrary;
   agents: AgentRegistry;
   auth?: AuthStore;
   policies: PolicyRegistry;
@@ -42,6 +57,121 @@ type Expectations = Partial<
     "expectedRevisions" | "expectedIdentities" | "expectedBundleDigests" | "expectedPolicyDigests"
   >
 >;
+
+/** A submission frozen into the BenchJob to persist; its Trials are created from `job.spec`. */
+export interface FrozenPlan {
+  job: BenchJob;
+  /** The submitted task file, saved next to the job once it is persisted. */
+  tasksFile?: z.output<typeof BenchJobSubmission>["tasksFile"];
+}
+
+/** Check a submission against the benchmark and this node and freeze it; nothing is persisted. */
+export async function freezePlan(
+  deps: PlanningDeps,
+  input: BenchJobSubmissionInput,
+  opts: { folder?: string },
+  submission?: BenchSubmissionIdentity,
+): Promise<FrozenPlan> {
+  const parsed = BenchJobSubmission.safeParse(input);
+  if (!parsed.success) throw new UserError(parsed.error.issues.map((i) => i.message).join("; "));
+  const folder = Folder.safeParse(opts.folder ?? "");
+  if (!folder.success) throw new UserError(folder.error.issues[0]?.message ?? "invalid folder");
+  const {
+    requestId: _requestId,
+    tasksFile,
+    taskSet: expectedTaskSet,
+    expectedRevisions,
+    expectedIdentities,
+    expectedBundleDigests,
+    expectedPolicyDigests,
+    expectedBenchmarkDigest,
+    ...spec
+  } = parsed.data;
+  checkBundleExpectations(spec, { expectedBundleDigests });
+  const b = deps.library.benchmark(spec.benchmark);
+  const info = await deps.library.infoOf(b);
+  const all = info.tasks;
+  const taskIds = all.map((task) => task.id);
+  const resourceFile = b.resources ? loadResources(b.resources) : null;
+  const overrides = resourceFile ? resolveResources(resourceFile, taskIds, taskIds) : null;
+  if (expectedBenchmarkDigest && benchmarkReviewDigest(b, overrides) !== expectedBenchmarkDigest)
+    throw new UserError(
+      `${b.name}: the environment changed since review. Refresh the environment and review it again.`,
+    );
+  const batch = info.capabilities?.embodied?.batch;
+  if (spec.batchSize && (!batch || spec.batchSize > batch.maxEpisodes)) {
+    if (spec.calibration?.mode === "policy") {
+      if (batch)
+        throw new UserError(
+          `Policy calibration supports at most ${batch.maxEpisodes} episodes for ${b.name}`,
+        );
+      throw new UserError(
+        `${b.name} does not support fixed-batch policy calibration. Run an ordinary evaluation with orbit bench run --sample-plan, then rescore a completed trial with orbit bench rescore.`,
+      );
+    }
+    throw new UserError("batchSize exceeds the benchmark's declared fixed-batch support");
+  }
+  const source = await gitSource(b.path);
+  const file = tasksFile
+    ? resolveTaskFile(tasksFile, spec.tasks, all, taskBenchmark(b, info, source, resourceFile))
+    : undefined;
+  if (file) spec.tasks = file.tasks;
+  const { resolvedBindings, policyWarnings } = checkConfigurations(deps, {
+    spec,
+    benchmark: b,
+    capabilities: info.capabilities,
+    tasks: all,
+    expectedPolicyDigests,
+  });
+  resolveTaskSelection(spec, all);
+  checkTasksExist(spec, all, b.name);
+  if (new Set(spec.tasks).size !== spec.tasks.length) throw new UserError("duplicate task IDs");
+  const taskSet = taskSetDigest(spec.tasks);
+  if (expectedTaskSet && expectedTaskSet !== taskSet)
+    throw new UserError("submitted task-set digest does not match the task file or selected tasks");
+  checkPlanAgainstBenchmark(spec, all, info.capabilities);
+  try {
+    if (spec.samplePlan && info.validateSamplePlan) {
+      await deps.library.adapter(b).validatePlan(spec.samplePlan);
+    } else if (!spec.samplePlan && info.validateSeedSubmission) {
+      await deps.library.adapter(b).validateSeedSubmission({
+        tasks: spec.tasks,
+        seeds: spec.seeds ?? 1,
+        options: spec.options,
+      });
+    }
+  } catch (e) {
+    throw new UserError((e as Error).message);
+  }
+  const revisions = await resolveRevisions(deps, spec, {
+    expectedRevisions,
+    expectedIdentities,
+    expectedBundleDigests,
+  });
+  const resources =
+    overrides && Object.fromEntries(spec.tasks.map((task) => [task, overrides[task] ?? {}]));
+  const job: BenchJob = {
+    id: newId(),
+    ...(submission ? { submission } : {}),
+    spec,
+    taskSet,
+    ...(file ? { taskFile: file.record } : {}),
+    benchmarkSnapshot: structuredClone(b),
+    ...(spec.samplePlan ? { resolvedBindings } : {}),
+    ...(policyWarnings.length ? { policyWarnings } : {}),
+    ...(info.capabilities ? { capabilities: structuredClone(info.capabilities) } : {}),
+    ...(info.official ? { official: structuredClone(info.official) } : {}),
+    revisions,
+    resources,
+    folder: folder.data,
+    metrics: resolveMetrics(info.metrics),
+    source,
+    state: "running",
+    createdAt: nowIso(),
+    endedAt: null,
+  };
+  return { job, ...(tasksFile ? { tasksFile } : {}) };
+}
 
 /** Pinned bundle digests name CLI methods that have bundles (checked before anything else). */
 export function checkBundleExpectations(spec: BenchJobSpec, expected: Expectations): void {
@@ -290,4 +420,135 @@ export function checkMethod(
     throw new UserError(
       `${m.name}: auth profile ${m.auth} is for ${entry.profile.harness}, not ${m.agent}`,
     );
+}
+
+// ---- task selection and sample plans ----
+
+const LegacySeedCounts = z.record(z.string().regex(/^\d+$/), z.number().int().nonnegative());
+
+export function initialStates(task: BenchTask): BenchTask["initialStates"] {
+  if (task.initialStates) return task.initialStates;
+  // Older native adapters reported these numbers in free-form task tags.
+  const { initialStateCounts, initialStateCount } = task.tags;
+  const total =
+    initialStateCount !== undefined && /^\d+$/.test(initialStateCount)
+      ? BenchInitialStates.safeParse({ count: Number(initialStateCount) })
+      : undefined;
+  if (initialStateCounts !== undefined) {
+    try {
+      const result = LegacySeedCounts.safeParse(JSON.parse(initialStateCounts));
+      if (result.success) {
+        const entries = Object.entries(result.data);
+        const valid = entries.filter(([key]) => SeedPartitionKey.safeParse(key).success);
+        if (valid.length || !entries.length || !total?.success)
+          return { countsBySeed: Object.fromEntries(valid) };
+      }
+    } catch {
+      // Treat free text as a tag.
+    }
+  }
+  return total?.success ? total.data : undefined;
+}
+
+/** The selected tasks: explicit, else the sample plan's, else every supported task. */
+export function resolveTaskSelection(spec: BenchJobSpec, tasks: BenchTask[]): { tasks: string[] } {
+  if (spec.tasks.length === 0)
+    spec.tasks = spec.samplePlan
+      ? [...new Set(spec.samplePlan.items.map((sample) => sample.taskId))]
+      : tasks.filter((t) => t.supported).map((t) => t.id);
+  return { tasks: spec.tasks };
+}
+
+/** Every selected task exists and is supported by the benchmark. */
+export function checkTasksExist(
+  spec: BenchJobSpec,
+  tasks: BenchTask[],
+  benchmarkName: string,
+): void {
+  for (const id of spec.tasks) {
+    const t = tasks.find((x) => x.id === id);
+    if (!t) throw new UserError(`task not found in ${benchmarkName}: ${id}`);
+    if (!t.supported) throw new UserError(`task ${id} is not supported: ${t.reason}`);
+  }
+  if (spec.tasks.length === 0) throw new UserError(`${benchmarkName} has no supported tasks`);
+}
+
+/** A frozen sample plan must agree with the benchmark's profile, tasks and declared initial states. */
+export function checkPlanAgainstBenchmark(
+  spec: BenchJobSpec,
+  tasks: BenchTask[],
+  capabilities: BenchCapabilities | undefined,
+): void {
+  if (!spec.samplePlan) {
+    if (spec.methods.some((m) => m.agent === "policy"))
+      throw new UserError(
+        "policy methods require a frozen samplePlan; legacy seeds cannot identify their samples",
+      );
+    return;
+  }
+  try {
+    checkSamplePlan(spec.samplePlan);
+  } catch (e) {
+    throw new UserError((e as Error).message);
+  }
+  if (spec.methods.some((m) => m.agent !== "policy"))
+    throw new UserError("planned C6 jobs currently require independent policy methods");
+  const selected = new Set(spec.tasks);
+  const byId = new Map(
+    tasks.map((task) => [task.id, { tags: task.tags, states: initialStates(task) }]),
+  );
+  const planned = new Set<string>();
+  for (const sample of spec.samplePlan.items) {
+    const { taskId, initialStateId, environmentSeed } = sample;
+    if (sample.benchmarkProfile !== capabilities?.embodied?.profile)
+      throw new UserError("sample evaluation profile does not match the benchmark");
+    if (!selected.has(taskId)) throw new UserError(`sample task is not selected: ${taskId}`);
+    if (initialStateId.length > 1 && initialStateId.startsWith("0"))
+      throw new UserError(
+        `initial-state index ${initialStateId} for ${taskId} must use digits without leading zeros`,
+      );
+    planned.add(taskId);
+    const { tags, states } = byId.get(taskId) ?? {};
+    if (tags?.initialStateDigest && tags.initialStateDigest !== sample.initialStateDigest)
+      throw new UserError(`initial-state asset differs from the benchmark: ${taskId}`);
+
+    let count: number | undefined;
+    if (states && "countsBySeed" in states) {
+      count = states.countsBySeed[String(environmentSeed)];
+      if (count === undefined)
+        throw new UserError(
+          `environment seed ${environmentSeed} has no declared initial states for ${taskId}`,
+        );
+    } else count = states?.count;
+    if (count !== undefined && Number(initialStateId) >= count)
+      throw new UserError(
+        `initial-state index ${initialStateId} is outside the declared range for ${taskId} (${count} states)`,
+      );
+  }
+  if (spec.tasks.some((task) => !planned.has(task)))
+    throw new UserError("every selected task needs at least one planned sample");
+}
+
+/** The (method, sample) slots a job expands into, in plan order. */
+export function trialSlots(spec: BenchJobSpec): {
+  method: BenchJobSpec["methods"][number];
+  sample: { task: string } & SampleIdentity;
+}[] {
+  if (spec.samplePlan)
+    return spec.samplePlan.items.flatMap((sample) =>
+      spec.methods.map((method) => ({
+        method,
+        sample: { task: sample.taskId, sampleRef: sample.sampleId } as {
+          task: string;
+        } & SampleIdentity,
+      })),
+    );
+  return spec.tasks.flatMap((task) =>
+    spec.methods.flatMap((method) =>
+      Array.from({ length: spec.seeds ?? 1 }, (_, index) => ({
+        method,
+        sample: { task, seed: index + 1 } as { task: string } & SampleIdentity,
+      })),
+    ),
+  );
 }

@@ -19,7 +19,6 @@ import {
   type BenchJobDetail,
   type BenchJobFilter,
   type BenchJobList,
-  BenchJobSubmission,
   type BenchJobSubmissionInput,
   type Benchmark,
   type BenchReport,
@@ -49,10 +48,9 @@ import {
   type Trial,
   trialRunIds,
 } from "../contracts/index.ts";
-import { resolveMetrics } from "../contracts/metrics.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
-import { newId, nowIso } from "../lib/ids.ts";
+import { nowIso } from "../lib/ids.ts";
 import { dirBytes } from "../records/index.ts";
 import { AUTH_TEST_GROUP, type RunService } from "../runs/service.ts";
 import type { AgentFailure } from "../sessions/index.ts";
@@ -70,12 +68,7 @@ import { agentCatalog, agentCompatibility, authTests, compatibility, methodLines
 import { supportedBenchmarks } from "./library/benchmarks/index.ts";
 import { BenchmarkLibrary } from "./library/index.ts";
 import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
-import {
-  checkBundleExpectations,
-  checkConfigurations,
-  type PlanningDeps,
-  resolveRevisions,
-} from "./planning.ts";
+import { freezePlan, type PlanningDeps } from "./planning.ts";
 import { compareJobs, summarize } from "./summary.ts";
 import { jobTimeline } from "./timeline.ts";
 
@@ -87,21 +80,14 @@ import { assignSolveBatches } from "./batches.ts";
 import { CalibrationLifecycle } from "./calibration.ts";
 import type { BenchmarkRegistry } from "./library/registry.ts";
 import { loadResources, resolveResources } from "./library/resources.ts";
+import { trialSlots } from "./planning.ts";
 import { PolicyRegistry } from "./policies.ts";
-import {
-  checkPlanAgainstBenchmark,
-  checkTasksExist,
-  resolveTaskSelection,
-  trialSlots,
-} from "./submit-validation.ts";
 import { buildReport, sameReport, sameResults } from "./summary.ts";
 import {
   readJobTaskFile,
-  resolveTaskFile,
   saveJobTaskFile,
   splitTasks,
   taskBenchmark,
-  taskSetDigest,
   writeTaskSplit,
 } from "./task-sets.ts";
 import { TrialMachine } from "./trials.ts";
@@ -145,6 +131,7 @@ export class BenchService {
     this.agents = deps.agents ?? builtinRegistry();
     this.planning = {
       store: deps.store,
+      library: this.library,
       agents: this.agents,
       auth: deps.auth,
       policies: this.policies,
@@ -299,106 +286,8 @@ export class BenchService {
     opts: { folder?: string },
     submission?: BenchSubmissionIdentity,
   ): Promise<BenchJob> {
-    const parsed = BenchJobSubmission.safeParse(input);
-    if (!parsed.success) throw new UserError(parsed.error.issues.map((i) => i.message).join("; "));
-    const folder = Folder.safeParse(opts.folder ?? "");
-    if (!folder.success) throw new UserError(folder.error.issues[0]?.message ?? "invalid folder");
-    const {
-      requestId: _requestId,
-      tasksFile,
-      taskSet: expectedTaskSet,
-      expectedRevisions,
-      expectedIdentities,
-      expectedBundleDigests,
-      expectedPolicyDigests,
-      expectedBenchmarkDigest,
-      ...spec
-    } = parsed.data;
-    checkBundleExpectations(spec, { expectedBundleDigests });
-    const b = this.library.benchmark(spec.benchmark);
-    const info = await this.library.infoOf(b);
-    const all = info.tasks;
-    const taskIds = all.map((task) => task.id);
-    const resourceFile = b.resources ? loadResources(b.resources) : null;
-    const overrides = resourceFile ? resolveResources(resourceFile, taskIds, taskIds) : null;
-    if (expectedBenchmarkDigest && benchmarkReviewDigest(b, overrides) !== expectedBenchmarkDigest)
-      throw new UserError(
-        `${b.name}: the environment changed since review. Refresh the environment and review it again.`,
-      );
-    const batch = info.capabilities?.embodied?.batch;
-    if (spec.batchSize && (!batch || spec.batchSize > batch.maxEpisodes)) {
-      if (spec.calibration?.mode === "policy") {
-        if (batch)
-          throw new UserError(
-            `Policy calibration supports at most ${batch.maxEpisodes} episodes for ${b.name}`,
-          );
-        throw new UserError(
-          `${b.name} does not support fixed-batch policy calibration. Run an ordinary evaluation with orbit bench run --sample-plan, then rescore a completed trial with orbit bench rescore.`,
-        );
-      }
-      throw new UserError("batchSize exceeds the benchmark's declared fixed-batch support");
-    }
-    const source = await gitSource(b.path);
-    const file = tasksFile
-      ? resolveTaskFile(tasksFile, spec.tasks, all, taskBenchmark(b, info, source, resourceFile))
-      : undefined;
-    if (file) spec.tasks = file.tasks;
-    const { resolvedBindings, policyWarnings } = checkConfigurations(this.planning, {
-      spec,
-      benchmark: b,
-      capabilities: info.capabilities,
-      tasks: all,
-      expectedPolicyDigests,
-    });
-    resolveTaskSelection(spec, all);
-    checkTasksExist(spec, all, b.name);
-    if (new Set(spec.tasks).size !== spec.tasks.length) throw new UserError("duplicate task IDs");
-    const taskSet = taskSetDigest(spec.tasks);
-    if (expectedTaskSet && expectedTaskSet !== taskSet)
-      throw new UserError(
-        "submitted task-set digest does not match the task file or selected tasks",
-      );
-    checkPlanAgainstBenchmark(spec, all, info.capabilities);
-    try {
-      if (spec.samplePlan && info.validateSamplePlan) {
-        await this.library.adapter(b).validatePlan(spec.samplePlan);
-      } else if (!spec.samplePlan && info.validateSeedSubmission) {
-        await this.library.adapter(b).validateSeedSubmission({
-          tasks: spec.tasks,
-          seeds: spec.seeds ?? 1,
-          options: spec.options,
-        });
-      }
-    } catch (e) {
-      throw new UserError((e as Error).message);
-    }
-    const revisions = await resolveRevisions(this.planning, spec, {
-      expectedRevisions,
-      expectedIdentities,
-      expectedBundleDigests,
-    });
-    const resources =
-      overrides && Object.fromEntries(spec.tasks.map((task) => [task, overrides[task] ?? {}]));
-    const job: BenchJob = {
-      id: newId(),
-      ...(submission ? { submission } : {}),
-      spec,
-      taskSet,
-      ...(file ? { taskFile: file.record } : {}),
-      benchmarkSnapshot: structuredClone(b),
-      ...(spec.samplePlan ? { resolvedBindings } : {}),
-      ...(policyWarnings.length ? { policyWarnings } : {}),
-      ...(info.capabilities ? { capabilities: structuredClone(info.capabilities) } : {}),
-      ...(info.official ? { official: structuredClone(info.official) } : {}),
-      revisions,
-      resources,
-      folder: folder.data,
-      metrics: resolveMetrics(info.metrics),
-      source,
-      state: "running",
-      createdAt: nowIso(),
-      endedAt: null,
-    };
+    const { job, tasksFile } = await freezePlan(this.planning, input, opts, submission);
+    const spec = job.spec;
     let n = 0;
     const ids: string[] = [];
     const created: Trial[] = [];
