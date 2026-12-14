@@ -36,7 +36,7 @@ import {
 import { toRunSpec } from "../src/bench/run-spec.ts";
 import { compareJobs, summarize } from "../src/bench/service.ts";
 import { usageRow } from "../src/bench/usage.ts";
-import { parseMethod } from "../src/cli/bench.ts";
+import { parseMethod } from "../src/cli/bench-jobs.ts";
 import {
   AdapterRunSpec,
   type BenchJob,

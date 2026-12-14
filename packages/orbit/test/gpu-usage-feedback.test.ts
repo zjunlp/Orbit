@@ -1,7 +1,7 @@
 // Synthetic Run records; no GPU/Docker/model. Advice consumes production measurement shapes.
 import { describe, expect, it } from "vitest";
 import { usageRow } from "../src/bench/usage.ts";
-import { formatUsageTable, suggestFragment } from "../src/cli/bench.ts";
+import { formatUsageTable, suggestFragment } from "../src/cli/bench-format.ts";
 import { Run, RunUsage } from "../src/contracts/index.ts";
 
 const run = (extra = {}, usage = {}) =>

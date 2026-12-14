@@ -9,7 +9,8 @@ import { scaffoldBenchmark } from "../src/bench/adapters/scaffold.ts";
 import { BenchmarkLibrary } from "../src/bench/library/index.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
-import { formatRegistrationResources, registerBench } from "../src/cli/bench.ts";
+import { registerBench } from "../src/cli/bench.ts";
+import { formatRegistrationResources } from "../src/cli/bench-format.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import { BenchmarkInput, BenchRegistrationCheck } from "../src/contracts/index.ts";
 
