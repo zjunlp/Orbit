@@ -93,7 +93,7 @@ export interface HarborOptions {
   profiles?: string;
   /**
    * `official` runs each trial as one official Harbor Trial in a process Run (official-runtime.ts);
-   * default `orbit` is Orbit's own runtime. Part of the registration, so jobs never mix runtimes.
+   * legacy registrations without a runtime keep `orbit`. Jobs never mix runtimes.
    */
   runtime?: string;
   /** Absolute path of the Python that has Harbor installed (official runtime). */
@@ -121,7 +121,7 @@ export function harborOptions(config: Record<string, string>): HarborOptions {
   if (config.allowlistNetwork && config.allowlistNetwork !== "public")
     throw new Error("allowlistNetwork must be public");
   if (config.gpuTypes && config.gpuTypes !== "any") throw new Error("gpuTypes must be any");
-  if (config.runtime && config.runtime !== "orbit" && config.runtime !== "official")
+  if (config.runtime !== undefined && config.runtime !== "orbit" && config.runtime !== "official")
     throw new Error("runtime must be orbit or official");
   if (config.runtime === "official" && !config.harborPython?.startsWith("/"))
     throw new Error(
@@ -410,7 +410,7 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
   const envRes = resources(environment);
   const problems: string[] = [];
   const limits: string[] = [];
-  const deviations = defaultedTemplates(toml);
+  const deviations = opts.runtime === "official" ? [] : defaultedTemplates(toml);
   const image = solveImage(dir, environment, problems, limits);
   // A multi-step task keeps instructions and tests per step; Harbor checks those itself.
   const steps = Array.isArray(toml.steps) ? toml.steps.length : 0;

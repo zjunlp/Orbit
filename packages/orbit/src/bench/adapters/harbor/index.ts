@@ -1,10 +1,10 @@
 // The built-in `harbor` adapter: lists Harbor task directories and runs them with the runtime the
-// registration chose: Orbit's own (orbit-runtime.ts, default) or the official Harbor Trial
+// registration chose: legacy Orbit (orbit-runtime.ts) or the official Harbor Trial
 // (official-runtime.ts). Never both, never a fallback. Benchmark-specific evidence lives in
 // extensions.ts, never here.
 import { join } from "node:path";
 import { type AdapterRequest, isCliMethod, type ScoreResult } from "../../../contracts/index.ts";
-import type { AdapterHandlers, ScoreReply } from "../handlers.ts";
+import type { AdapterHandlers, ScoreReply, TrialRequest } from "../handlers.ts";
 import { HARBOR_EXTENSIONS } from "./extensions.ts";
 import { officialScore, officialSolve, TRIALS_DIR } from "./official-runtime.ts";
 import { harborReview, harborSolveSpec, harborVerifySpec } from "./orbit-runtime.ts";
@@ -47,6 +47,17 @@ function listing(req: AdapterRequest): HarborTask[] {
   return found;
 }
 
+export function harborSolve(req: TrialRequest, environmentEnv?: Record<string, string>) {
+  const { benchmark, trial } = req;
+  const opts = harborOptions(benchmark.config);
+  const t = harborTask(benchmark.path, trial.task, opts);
+  if (opts.runtime === "official") return officialSolve(t, req, opts, environmentEnv);
+  return {
+    spec: harborSolveSpec(t, trial.method, trial.staging, trial.timeoutMin),
+    issues: t.deviations.map((d) => `deviation: ${d}`),
+  };
+}
+
 export const harborAdapter: AdapterHandlers = {
   metrics: HARBOR_METRICS,
   tasks: (req) => listing(req).map(toBenchTask),
@@ -83,16 +94,7 @@ export const harborAdapter: AdapterHandlers = {
       },
     };
   },
-  solve: (req) => {
-    const { benchmark, trial } = req;
-    const opts = harborOptions(benchmark.config);
-    const t = harborTask(benchmark.path, trial.task, opts);
-    if (opts.runtime === "official") return officialSolve(t, req, opts);
-    return {
-      spec: harborSolveSpec(t, trial.method, trial.staging, trial.timeoutMin),
-      issues: t.deviations.map((d) => `deviation: ${d}`),
-    };
-  },
+  solve: harborSolve,
   verify: ({ benchmark, trial, solve }) => {
     const opts = harborOptions(benchmark.config);
     if (opts.runtime === "official") throw new Error("the official Harbor runner verifies itself");

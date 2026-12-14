@@ -1,6 +1,6 @@
 // Benchmark-specific additions to the generic Harbor adapter, keyed by the Harbor organisation in a
 // task's `[task] name` (`<org>/<task>`). An extension may add task tags and capabilities, record
-// optional evidence in Orbit's runtime and enrich the review after scoring. It never changes the
+// optional evidence on either runtime and enrich the review after scoring. It never changes the
 // task, its verifier or its reward; review failures become issues, not scores.
 import { basename } from "node:path";
 import type {
@@ -9,7 +9,7 @@ import type {
   ScoreResult,
   ServiceSpec,
 } from "../../../contracts/index.ts";
-import { textarenaService } from "./textarena.ts";
+import { textarenaRecorder, textarenaService } from "./textarena.ts";
 
 type Table = Record<string, unknown>;
 
@@ -20,6 +20,10 @@ export interface HarborExtension {
   capabilities?: Pick<BenchCapabilities, "identity" | "taxonomy">;
   /** Orbit runtime only: a solve service rewrite that keeps the service's API. */
   service?(service: ServiceSpec, staging: string): ServiceSpec;
+  recorder?(
+    services: ServiceSpec[],
+    staging: string,
+  ): { service: string; source: string; target: string } | undefined;
   /**
    * Called for every scored trial; the extension decides from the trial and its solve Run whether
    * the trial is its own (legacy runs may lack a task source).
@@ -61,7 +65,7 @@ const efe: HarborExtension = {
   },
   // MetaWorld+ tasks keep a simulator journal; index it with the Agent session for review.
   review: async ({ task, solve, reply, officialArtifacts }) => {
-    if (!task.startsWith("metaworldplus-")) return;
+    if (!task.startsWith("metaworldplus-") || task.endsWith("-privileged")) return;
     const { runAgentDir } = await import("../../../config/paths.ts");
     const { loadRunAgentTranscript } = await import("../../../sessions/index.ts");
     const { addEfeTrajectory } = await import("./efe.ts");
@@ -80,7 +84,15 @@ const efe: HarborExtension = {
 const textarena: HarborExtension = {
   org: "textarena",
   service: textarenaService,
-  review: async ({ solve, reply, extension }) => {
+  recorder: textarenaRecorder,
+  review: async ({ solve, reply, extension, officialArtifacts }) => {
+    if (officialArtifacts) {
+      if (extension() === "textarena") {
+        const { addTextarenaConversation } = await import("./textarena.ts");
+        await addTextarenaConversation(solve.output, reply);
+      }
+      return;
+    }
     const game = solve.run.spec.services?.find((service) => service.name === "game");
     if (!game) return;
     const recorded = game.binds?.some(

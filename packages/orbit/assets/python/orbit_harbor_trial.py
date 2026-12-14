@@ -137,6 +137,25 @@ def _runtime() -> dict:
     return info
 
 
+def _recorder_overlay(request: dict) -> list[Path]:
+    """Only the recorded service can write the event file. Its host directory stays private."""
+    recorder = request.get("recorder")
+    if not recorder:
+        return []
+    name = recorder["service"]
+    directory = Path(os.environ["ORBIT_OUTPUT"]) / "services" / name
+    directory.mkdir(parents=True, exist_ok=True)
+    log = directory / "log"
+    log.touch(mode=0o600, exist_ok=False)
+    binds = [
+        {"type": "bind", "source": recorder["source"], "target": recorder["target"], "read_only": True},
+        {"type": "bind", "source": str(log), "target": "/orbit-events"},
+    ]
+    overlay = Path(sys.argv[1]).with_name("recorder.compose.json")
+    overlay.write_text(json.dumps({"services": {name: {"volumes": binds}}}))
+    return [overlay]
+
+
 async def _run(request: dict, argv: list[str]) -> dict:
     from harbor.models.trial.config import (
         AgentConfig,
@@ -163,7 +182,11 @@ async def _run(request: dict, argv: list[str]) -> dict:
         agent=AgentConfig(**selected, override_timeout_sec=agent.get("overrideTimeoutSec")),
         # Orbit removes the run's containers, networks and volumes by label once the Run ends; Harbor's
         # delete=True would also remove the images it built and rebuild them for every trial.
-        environment=EnvironmentConfig(type="docker", delete=request.get("deleteImages", False)),
+        environment=EnvironmentConfig(
+            type="docker", delete=request.get("deleteImages", False),
+            extra_docker_compose=_recorder_overlay(request),
+            env=request.get("environmentEnv", {}),
+        ),
     )
     trial = await Trial.create(config)
     return _outcome(await trial.run())

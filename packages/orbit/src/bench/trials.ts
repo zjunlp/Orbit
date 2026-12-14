@@ -456,7 +456,7 @@ export class TrialMachine {
 
     // A runner applies the time budget (trial.timeoutMin) to its own agent phase and sets the Run's
     // limit to cover setup and verification too; the budget must not replace that limit.
-    const runnerLimit = reply.verification?.by === "runner";
+    const runnerVerified = reply.verification?.by === "runner";
     const override = job.resources?.[t.task];
     const spec = applyOverride(
       toRunSpec(
@@ -469,15 +469,24 @@ export class TrialMachine {
         job.revisions[trial.method.name]?.basis.bundleDigest,
         trial,
       ),
-      runnerLimit
+      runnerVerified
         ? { ...override, timeoutMin: undefined }
         : batch && override?.timeoutMin
           ? { ...override, timeoutMin: override.timeoutMin * batch.trials.length }
           : override,
-      runnerLimit || job.spec.timeoutMin === undefined
+      runnerVerified || job.spec.timeoutMin === undefined
         ? undefined
         : job.spec.timeoutMin * (batch?.trials.length ?? 1),
     );
+    // A trusted process runner resolves verifier templates itself. Its Agent gets a separate handoff.
+    if (runnerVerified && spec.backend === "process" && b.passEnv.length) {
+      if (
+        trial.method.agent === "external" ||
+        (reply.spec.agentTask && !reply.spec.agentTask.wrapper?.length)
+      )
+        throw new Error("a verifier environment needs a process runner separate from the Agent");
+      spec.passEnv = b.passEnv;
+    }
     // Dependencies identified at submission must still be what starts (checked again at launch).
     const parts = job.revisions[trial.method.name]?.identity?.parts ?? {};
     for (const m of spec.mounts ?? []) {

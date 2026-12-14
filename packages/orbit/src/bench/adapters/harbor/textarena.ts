@@ -13,11 +13,12 @@ const PREVIEW_LIMIT = 2 * 1024 * 1024;
 const LOG_LIMIT = 16 * 1024 * 1024;
 
 // Installed only in the protected game sidecar, before the upstream server's unchanged main block.
-const RECORDER = `
+const recorderCode = (official: boolean) => `
 def _orbit_install_recorder():
     _step = _env.step
     _json = Handler._json
     _bytes = 0
+    _event_file = ${official ? '"/orbit-events"' : "None"}
     _stopped = False
 
     def record(event, **data):
@@ -31,7 +32,11 @@ def _orbit_install_recorder():
                 _stopped = True
                 line = '{"version":1,"event":"truncated"}'
             _bytes += size
-            print("orbit-textarena: " + line, flush=True)
+            if _event_file:
+                with open(_event_file, "a") as log:
+                    print("orbit-textarena: " + line, file=log)
+            else:
+                print("orbit-textarena: " + line, flush=True)
         except Exception:
             _stopped = True
 
@@ -60,9 +65,9 @@ except Exception:
 `;
 
 /** Keep unknown server variants untouched; recording is optional and never changes the game API. */
-export function textarenaService(service: ServiceSpec, staging: string): ServiceSpec {
+function recorder(service: ServiceSpec, staging: string, official: boolean) {
   if (service.name !== "game" || !service.dockerfile || service.command || service.entrypoint)
-    return service;
+    return undefined;
   try {
     const dockerfile = readFileSync(service.dockerfile, "utf8");
     if (
@@ -70,7 +75,7 @@ export function textarenaService(service: ServiceSpec, staging: string): Service
       !/^CMD\s+\["python3",\s*"\/app\/game_server\.py"\]\s*$/m.test(dockerfile) ||
       service.binds.some((bind) => "/app/game_server.py".startsWith(bind.target))
     )
-      return service;
+      return undefined;
     const source = readFileSync(
       join(service.context ?? dirname(service.dockerfile), "game_server.py"),
       "utf8",
@@ -82,17 +87,26 @@ export function textarenaService(service: ServiceSpec, staging: string): Service
       !source.includes("def _json(self, code, data):") ||
       !source.includes("_player_id, _observation = _env.get_observation()")
     )
-      return service;
+      return undefined;
     mkdirSync(staging, { recursive: true });
     const target = join(staging, "textarena-game-server.py");
-    writeFileSync(target, source.replace(main, `${RECORDER}${main}`), { mode: 0o600 });
-    return {
-      ...service,
-      binds: [...service.binds, { source: target, target: "/app/game_server.py", mode: "ro" }],
-    };
+    const code = recorderCode(official);
+    writeFileSync(target, source.replace(main, `${code}${main}`), { mode: 0o600 });
+    return { source: target, target: "/app/game_server.py", mode: "ro" as const };
   } catch {
-    return service;
+    return undefined;
   }
+}
+
+export function textarenaService(service: ServiceSpec, staging: string): ServiceSpec {
+  const bind = recorder(service, staging, false);
+  return bind ? { ...service, binds: [...service.binds, bind] } : service;
+}
+
+export function textarenaRecorder(services: ServiceSpec[], staging: string) {
+  const game = services.find((s) => s.name === "game");
+  const bind = game && recorder(game, staging, true);
+  return bind && { service: "game", source: bind.source, target: bind.target };
 }
 
 function observation(value: unknown): string {

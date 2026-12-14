@@ -420,6 +420,7 @@ it("scores a runner-verified trial from its solve Run without a verify Run", asy
     name: "fixture",
     path: r,
     adapter: "harbor",
+    passEnv: ["FIXTURE_JUDGE_SETTING"],
     config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
   });
   const bench = new BenchService({
@@ -438,6 +439,9 @@ it("scores a runner-verified trial from its solve Run without a verify Run", asy
   const trial = store.trials(job.id)[0];
   expect(trial?.verification).toEqual({ by: "runner", environment: "separate" });
   const solve = submitted[0] as Run;
+  expect(solve.spec.passEnv).toEqual(["FIXTURE_JUDGE_SETTING"]);
+  expect(solve.spec.env).not.toHaveProperty("FIXTURE_JUDGE_SETTING");
+  expect(solve.spec.command).not.toContain("FIXTURE_JUDGE_SETTING");
   write(
     join(runs.dirs(solve.id).output, "harbor", trial?.id ?? "", "orbit-harbor.json"),
     JSON.stringify({ state: "finished", verifierMode: "separate", rewards: { reward: 1 } }),

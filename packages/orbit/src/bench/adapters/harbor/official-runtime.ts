@@ -15,6 +15,7 @@ import {
 } from "../../../contracts/index.ts";
 import { agentResponded } from "../../../sessions/index.ts";
 import type { RunDescription, ScoreReply, TrialRequest } from "../handlers.ts";
+import { extensionOf } from "./extensions.ts";
 import { harborReward, rewardScaleIssue } from "./reward.ts";
 import type { HarborOptions, HarborTask } from "./task.ts";
 
@@ -93,7 +94,12 @@ export function trialResources(t: HarborTask) {
 /** Whether a separate verifier environment can run next to the agent environment. */
 const overlapping = (t: HarborTask) => t.steps > 1 && t.verifier.mode === "separate";
 
-export function officialSolve(t: HarborTask, req: TrialRequest, opts: HarborOptions) {
+export function officialSolve(
+  t: HarborTask,
+  req: TrialRequest,
+  opts: HarborOptions,
+  environmentEnv?: Record<string, string>,
+) {
   const { trial } = req;
   const agent = harborAgent(trial.method);
   mkdirSync(trial.staging, { recursive: true });
@@ -103,6 +109,8 @@ export function officialSolve(t: HarborTask, req: TrialRequest, opts: HarborOpti
     `${JSON.stringify(
       {
         taskPath: t.dir,
+        environmentEnv,
+        recorder: extensionOf(t.extension)?.recorder?.(t.compose?.services ?? [], trial.staging),
         trialName: trial.id,
         harborVersion: opts.harborVersion,
         trialsDir: TRIALS_DIR,

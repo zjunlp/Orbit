@@ -12,6 +12,7 @@ import {
 import {
   addTextarenaConversation,
   importTextarenaConversation,
+  textarenaRecorder,
   textarenaService,
 } from "../src/bench/adapters/harbor/textarena.ts";
 import {
@@ -173,6 +174,28 @@ describe("TextArena conversation evidence", () => {
       harborSolveSpec(other, { name: "empty", agent: "empty" }, join(root, "other-staging"))
         .services?.[0]?.binds,
     ).toEqual([]);
+  });
+
+  it("stages a working official recorder with a dedicated game log", () => {
+    const fixture = task("official");
+    const game = fixture.compose?.services ?? [];
+    const recorder = textarenaRecorder(game, join(root, "official-staging"));
+    expect(recorder).toMatchObject({ service: "game", target: "/app/game_server.py" });
+    const file = join(root, "fixture-events");
+    const code = readFileSync(recorder?.source as string, "utf8").replace(
+      '"/orbit-events"',
+      JSON.stringify(file),
+    );
+    const result = spawnSync("python3", ["-I", "-c", code], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    const events = readFileSync(file, "utf8");
+    expect(events).not.toContain("private-test-token");
+    expect(result.stdout).not.toContain("orbit-textarena:");
+    expect(importTextarenaConversation(events, score()).turns[0]?.events[1]).toMatchObject({
+      actor: "agent",
+      text: "[4]",
+    });
+    expect(textarenaRecorder([], root)).toBeUndefined();
   });
 
   it("generates a conversation from saved shared-mode evidence and keeps legacy logs as raw evidence", async () => {
