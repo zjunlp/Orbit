@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type AdapterHandlers,
   handle,
+  type ScoreReply,
 } from "../../../packages/orbit/src/bench/adapters/handlers.ts";
 import {
   harborAdapter,
-  harborReview,
-  harborReward,
+  harborSolve,
 } from "../../../packages/orbit/src/bench/adapters/harbor/index.ts";
 import { AdapterRequest, type BenchTask } from "../../../packages/orbit/src/contracts/index.ts";
 
@@ -36,13 +36,14 @@ const REWARDS = [
 ].flatMap((metric) => ["full", "retrieval"].map((lineage) => `${metric}_${lineage}`));
 
 function source(req: AdapterRequest) {
-  const { suite, ...config } = req.benchmark.config;
+  const { suite, image, ...config } = req.benchmark.config;
+  if (
+    image !== undefined &&
+    (suite !== "wandr" || config.runtime !== "official" || !/^sha256:[a-f0-9]{64}$/.test(image))
+  )
+    throw new Error("image requires an immutable local image ID for official WANDR Trials");
   if (suite !== "wandr" && suite !== "frontierswe")
     throw new Error("suite must be wandr or frontierswe");
-  // Scores read the verify Run's collected evidence and oracle runs set task environment variables;
-  // the official runtime has neither (Harbor verifies inside the solve Run).
-  if (config.runtime !== undefined && config.runtime !== "orbit")
-    throw new Error("harbor-suites runs Orbit's Harbor runtime; runtime=official is not supported");
   const upstream = SOURCES[suite];
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", req.benchmark.path, ...args], {
@@ -61,28 +62,55 @@ function source(req: AdapterRequest) {
     for (const file of git("ls-tree", "-r", "--name-only", `HEAD:${upstream.path}`).split("\n"))
       if (file && !existsSync(join(path, file))) incomplete.add(file.split("/")[0] as string);
   }
-  return { suite, upstream, ids, config, path, incomplete };
+  return { suite, upstream, ids, config, image, path, incomplete };
 }
 
-function translated<T extends AdapterRequest>(req: T): T {
-  const s = source(req);
+function translated<T extends AdapterRequest>(req: T, s: ReturnType<typeof source>): T {
   return { ...req, benchmark: { ...req.benchmark, path: s.path, config: s.config } };
 }
 
-export function wandrScore(output: string, sub: string) {
-  const dir = join(output, sub, "logs", "verifier");
-  const bad = (issue: string) => ({
+// The pinned release has the same environment tree across all 501 tasks.
+export function stageWandrTask(source: string, staging: string, task: string, image: string) {
+  const path = join(staging, "prepared");
+  const dir = join(path, task);
+  cpSync(join(source, task), dir, { recursive: true, errorOnExist: true, force: false });
+  const file = join(dir, "task.toml");
+  const raw = readFileSync(file, "utf8");
+  if (!/^\[environment\]$/m.test(raw) || /^\s*docker_image\s*=/m.test(raw))
+    throw new Error("Unexpected WANDR environment");
+  writeFileSync(
+    file,
+    raw.replace(/^\[environment\]$/m, `[environment]\ndocker_image = ${JSON.stringify(image)}`),
+  );
+  return path;
+}
+
+export function suiteScore(suite: string, dir: string, base: ScoreReply): ScoreReply {
+  if (base.invalid || base.score === null) return base;
+  const bad = (issue: string): ScoreReply => ({
+    ...base,
     score: null,
-    maxScore: 1,
+    metrics: undefined,
     invalid: true,
-    failure: "scorer_error" as const,
-    issues: [issue],
-    review: harborReview(output, sub),
+    failure: "scorer_error",
+    issues: [...(base.issues ?? []), issue],
   });
+  if (suite === "frontierswe") {
+    const file = join(dir, "reward.json");
+    if (!existsSync(file)) return base;
+    try {
+      const values = JSON.parse(readFileSync(file, "utf8"));
+      if (values.valid === 0 || values.valid === false)
+        return bad("Native FrontierSWE verifier marked the evidence invalid");
+      if (values.reward !== undefined && values.reward !== base.score)
+        return bad("Native FrontierSWE reward disagrees with Harbor");
+      return base;
+    } catch {
+      return bad("Unreadable FrontierSWE verifier evidence");
+    }
+  }
   if (existsSync(join(dir, "error.json")))
     return bad("Native WANDR verifier reported an error; no valid score");
-  const base = harborReward(dir);
-  if (base.invalid) return { ...base, review: harborReview(output, sub) };
   try {
     const values = JSON.parse(readFileSync(join(dir, "reward.json"), "utf8")) as Record<
       string,
@@ -95,9 +123,9 @@ export function wandrScore(output: string, sub: string) {
         return bad(`Invalid or missing native WANDR reward: ${key}`);
       metrics[key] = value * 100;
     }
-    if (base.score !== values.soft_recall_full)
+    if (base.score !== values.soft_recall_full || base.score !== values.reward)
       return bad("Primary WANDR reward disagrees with soft_recall_full");
-    return { ...base, metrics, review: harborReview(output, sub) };
+    return { ...base, metrics };
   } catch (error) {
     return bad(String(error));
   }
@@ -106,7 +134,7 @@ export function wandrScore(output: string, sub: string) {
 export const suiteAdapter: AdapterHandlers = {
   tasks(req) {
     const s = source(req);
-    const found = new Map(harborAdapter.tasks(translated(req)).map((t) => [t.id, t]));
+    const found = new Map(harborAdapter.tasks(translated(req, s)).map((t) => [t.id, t]));
     return s.ids.map((id): BenchTask => {
       const task = found.get(id);
       if (!task || s.incomplete.has(id))
@@ -123,7 +151,7 @@ export const suiteAdapter: AdapterHandlers = {
   },
   info(req, tasks) {
     const s = source(req);
-    const base = harborAdapter.info?.(translated(req), tasks);
+    const base = harborAdapter.info?.(translated(req, s), tasks);
     return {
       ...base,
       capabilities: {
@@ -135,9 +163,10 @@ export const suiteAdapter: AdapterHandlers = {
         },
         methods: s.suite === "wandr" ? ["empty", "cli"] : ["empty", "oracle", "cli"],
         scoreKind: "scalar",
-        rescore: "evidence",
+        rescore: s.config.runtime === "official" ? "none" : "evidence",
         calibration: undefined,
         conditions: {
+          ...base?.capabilities?.conditions,
           Source: s.upstream.revision,
           Protocol: "Original task environments and verifiers through Orbit's Harbor adapter",
           ...(s.suite === "wandr"
@@ -146,11 +175,14 @@ export const suiteAdapter: AdapterHandlers = {
                 Judge:
                   "Original WANDR judge and page-fetch services required for nonempty submissions",
                 Oracle: "No upstream reference solutions",
+                ...(s.image ? { "Prepared image": s.image } : {}),
               }
             : {
                 User: "Original agent account; root initializes the container and runs the independent verifier",
                 Network:
-                  "Allowlist egress requires explicit allowlistNetwork=public; recorded deviation, not official network parity",
+                  s.config.runtime === "official"
+                    ? "Harbor enforces the task network policy"
+                    : "Allowlist egress requires explicit allowlistNetwork=public; recorded deviation, not official network parity",
               }),
         },
       },
@@ -181,8 +213,14 @@ export const suiteAdapter: AdapterHandlers = {
       throw new Error("WANDR publishes no oracle; use empty and real agent checks");
     if (s.incomplete.has(req.trial.task))
       throw new Error("Pinned task files are absent; complete the source checkout");
-    const result = harborAdapter.solve(translated(req));
-    if (s.suite === "frontierswe" && req.trial.method.agent === "oracle") {
+    if (!s.ids.includes(req.trial.task)) throw new Error("Task outside pinned suite");
+    const oracle = s.suite === "frontierswe" && req.trial.method.agent === "oracle";
+    const plan = translated(req, s);
+    if (s.image)
+      plan.benchmark.path = stageWandrTask(s.path, req.trial.staging, req.trial.task, s.image);
+    const result = harborSolve(plan, oracle ? { HARBOR_ORACLE_FLAG: "1" } : undefined);
+    if (s.image) result.issues.push(`WANDR prepared environment: ${s.image}`);
+    if (oracle && s.config.runtime !== "official") {
       result.spec.env = { ...result.spec.env, HARBOR_ORACLE_FLAG: "1" };
       if (result.spec.after)
         result.spec.after.env = { ...result.spec.after.env, HARBOR_ORACLE_FLAG: "1" };
@@ -190,34 +228,25 @@ export const suiteAdapter: AdapterHandlers = {
     return result;
   },
   verify(req) {
-    const result = harborAdapter.verify(translated(req));
-    if (source(req).suite === "frontierswe" && req.trial.method.agent === "oracle")
+    const s = source(req);
+    const result = harborAdapter.verify(translated(req, s));
+    if (s.suite === "frontierswe" && req.trial.method.agent === "oracle")
       result.spec.env = { ...result.spec.env, HARBOR_ORACLE_FLAG: "1" };
     return result;
   },
-  score(req) {
-    const sub = req.verify.run.spec.after ? "after" : "collected";
-    if (source(req).suite === "frontierswe") {
-      const file = join(req.verify.output, sub, "logs", "verifier", "reward.json");
-      if (existsSync(file)) {
-        try {
-          const values = JSON.parse(readFileSync(file, "utf8"));
-          if (values.valid === 0 || values.valid === false)
-            return {
-              score: null,
-              invalid: true,
-              failure: "scorer_error",
-              issues: ["Native FrontierSWE verifier marked the evidence invalid"],
-              review: harborReview(req.verify.output, sub),
-            };
-        } catch {
-          /* The original reward reader reports malformed JSON. */
-        }
-      }
-    }
-    return source(req).suite === "wandr"
-      ? wandrScore(req.verify.output, req.verify.run.spec.after ? "after" : "collected")
-      : harborAdapter.score(translated(req));
+  async score(req) {
+    const s = source(req);
+    const base = await harborAdapter.score(translated(req, s));
+    const dir =
+      s.config.runtime === "official"
+        ? join(req.solve.output, "harbor", req.trial.id, "verifier")
+        : join(
+            req.verify.output,
+            req.verify.run.spec.after ? "after" : "collected",
+            "logs",
+            "verifier",
+          );
+    return suiteScore(s.suite, dir, base);
   },
 };
 
