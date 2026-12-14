@@ -33,11 +33,6 @@ TAXONOMY = {
     "scoringEvidence": ["artifact", "trajectory"],
     "scoringMethods": ["execution-test", "rule-check"],
 }
-NETWORK_NOTE = (
-    "Orbit gives CLI Agents public network access for model authentication; "
-    "the native RLE runner allows only configured provider/setup hosts. "
-    "This run does not claim native closed-book network parity."
-)
 
 
 def checked_root(req):
@@ -154,10 +149,6 @@ def check_prepared(root):
     return families
 
 
-def official(req):
-    return req.get("benchmark", {}).get("config", {}).get("runtime") == "official"
-
-
 def pinned_config(req, source, family_digests):
     if sys.version_info >= (3, 11):
         import tomllib
@@ -169,16 +160,15 @@ def pinned_config(req, source, family_digests):
     phases = [task["environment"], task["verifier"].get("environment", {})]
     if any((source / "environment" / f).exists() for f in ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")):
         raise ValueError("RLE-Bench requires pinned main and verifier images without sidecars")
-    images = [{"image": phase.get("docker_image")} for phase in phases]
-    if not all(item["image"] for item in images):
+    images = [phase.get("docker_image") for phase in phases]
+    if not all(images):
         raise ValueError("RLE-Bench requires both prepared images")
-    pin_images(req, images, family_digests)
-    replacements = {phase["docker_image"]: pin["image"] for phase, pin in zip(phases, images)}
+    replacements = pin_images(req, images, family_digests)
     updated = re.sub(r'(?m)^(\s*docker_image\s*=\s*)"([^"]+)"',
                      lambda m: m[1] + json.dumps(replacements[m[2]]), raw)
     parsed = tomllib.loads(updated)
-    for phase, pin in zip(phases, images):
-        phase["docker_image"] = pin["image"]
+    for phase in phases:
+        phase["docker_image"] = replacements[phase["docker_image"]]
     if parsed != task:
         raise ValueError("could not pin both Harbor environments")
     return updated
@@ -197,6 +187,8 @@ def delegate(req):
     forwarded = copy.deepcopy(req)
     cfg = forwarded["benchmark"].get("config", {})
     runtime = {k: cfg[k] for k in ("runtime", "harborPython", "harborVersion") if k in cfg}
+    if runtime.get("runtime") != "official" or not Path(runtime.get("harborPython", "")).is_absolute():
+        raise ValueError("Register with runtime=official and an absolute harborPython path")
     unknown = set(cfg) - {"orbit", "imageMap"} - set(runtime)
     if unknown:
         raise ValueError(f"unknown RLE-Bench configuration: {sorted(unknown)}")
@@ -213,7 +205,7 @@ def delegate(req):
             if task not in mapping:
                 raise ValueError(f"unknown RLE-Bench task: {task}")
             forwarded["trial"]["task"] = mapping[task]
-            if req["op"] == "solve" and official(req):
+            if req["op"] == "solve":
                 target = stage_pinned_task(req, root / "tasks" / task, family_digests)
                 forwarded["benchmark"]["path"] = str(target)
                 forwarded["trial"]["task"] = target.name
@@ -224,7 +216,7 @@ def delegate(req):
     if result.returncode:
         raise ValueError(f"Orbit Harbor planning failed: {result.stderr.strip()[:2000]}")
     reply = json.loads(result.stdout)
-    if req["op"] == "tasks" and official(req):
+    if req["op"] == "tasks":
         reverse = {short: path for path, short in mapping.items()}
         for row in reply["tasks"]:
             if row["supported"] and reverse[row["id"]] not in UNSUPPORTED:
@@ -232,8 +224,6 @@ def delegate(req):
                     pinned_config(req, root / "tasks" / reverse[row["id"]], family_digests)
                 except (KeyError, ValueError, OSError) as exc:
                     row.update(supported=False, reason=f"RLE-Bench image preparation: {exc}")
-    if req["op"] in ("solve", "verify") and not official(req):
-        pin_images(req, reply["spec"], family_digests)
     return reply
 
 
@@ -259,7 +249,7 @@ def tasks(req):
         **base,
         "identity": {"id": "rle-bench", "name": "RLE-Bench"},
         "taxonomy": TAXONOMY,
-        "methods": ["cli", "empty", "oracle"], "scoreKind": "scalar", "rescore": base.get("rescore", "evidence"),
+        "methods": ["cli", "empty", "oracle"], "scoreKind": "scalar", "rescore": "none",
         "calibration": {"oracle": {"min": 0.64, "max": 1}},
         "conditions": {
             **base.get("conditions", {}),
@@ -268,44 +258,34 @@ def tasks(req):
             "Catalog": "All 51 native tasks remain visible; unsupported Harbor settings and unsafe native graders fail closed",
             "Scoring": "Original isolated verifier and complete task budgets",
             "Oracle calibration": "task08 >= 0.64 from upstream test_base_design_golden.py; other tasks skip automatic oracle calibration",
-            "Network": "Harbor enforces task network policy" if official(req) else NETWORK_NOTE,
+            "Network": "Harbor enforces task network policy",
         },
     }
     return reply
 
 
-def pin_images(req, spec, family_digests):
+def pin_images(req, names, family_digests):
     cfg = req["benchmark"].get("config", {})
     path = Path(cfg.get("imageMap") or Path(req["benchmark"]["path"]) / "orbit-images.json")
     lock = json.loads(path.read_text())
     if lock.get("revision") != REVISION:
         raise ValueError("image map must belong to the pinned RLE-Bench revision")
     images = lock["images"]
-
-    def visit(value):
-        if isinstance(value, dict):
-            if "image" in value:
-                original = value["image"]
-                match = re.match(r"rlebench-(task0[1-9])-", original)
-                if match:
-                    family = match[1]
-                    expected = lock.get("inputs", {}).get(original)
-                    if not expected:
-                        raise ValueError(f"image map lacks build input digest for {original}")
-                    if expected != family_digests.get(family):
-                        raise ValueError(f"image build inputs changed for {original}; rebuild it")
-                resolved = images.get(original, original)
-                if not pinned(resolved):
-                    raise ValueError(f"missing immutable image for {original}; run prepare.py --build")
-                value["image"] = resolved
-            if "dockerfile" in value:
-                raise ValueError("RLE-Bench must use prepared, pinned images")
-            for child in value.values():
-                visit(child)
-        elif isinstance(value, list):
-            for child in value:
-                visit(child)
-    visit(spec)
+    replacements = {}
+    for original in names:
+        match = re.match(r"rlebench-(task0[1-9])-", original)
+        if match:
+            family = match[1]
+            expected = lock.get("inputs", {}).get(original)
+            if not expected:
+                raise ValueError(f"image map lacks build input digest for {original}")
+            if expected != family_digests.get(family):
+                raise ValueError(f"image build inputs changed for {original}; rebuild it")
+        resolved = images.get(original, original)
+        if not pinned(resolved):
+            raise ValueError(f"missing immutable image for {original}; run prepare.py --build")
+        replacements[original] = resolved
+    return replacements
 
 
 def solve(req):
@@ -313,17 +293,13 @@ def solve(req):
         raise ValueError(UNSUPPORTED[req["trial"]["task"]])
     reply = delegate(req)
     reply["spec"].setdefault("env", {})["PYTHONDONTWRITEBYTECODE"] = "1"
-    if not official(req) and req["trial"]["method"]["agent"] not in ("empty", "oracle"):
-        reply.setdefault("issues", []).append(NETWORK_NOTE)
     return reply
 
 
 def verify(req):
     if req["trial"]["task"] in UNSUPPORTED:
         raise ValueError(UNSUPPORTED[req["trial"]["task"]])
-    reply = delegate(req)
-    reply["spec"].setdefault("env", {})["PYTHONDONTWRITEBYTECODE"] = "1"
-    return reply
+    raise ValueError("Harbor verifies within the solve Run")
 
 
 def rejected_task08_submission(req, reward, verifier_dir):
@@ -340,8 +316,7 @@ def rejected_task08_submission(req, reward, verifier_dir):
     if not re.search(r'File "/tests/score_task.py", line \d+, in _stage_submission', log):
         return None
     root = Path(req["solve"]["output"])
-    artifacts = (root / "harbor" / req["trial"]["id"] / "artifacts/logs/artifacts"
-                 if official(req) else root / "collected/logs/artifacts")
+    artifacts = root / "harbor" / req["trial"]["id"] / "artifacts/logs/artifacts"
     for name, limit in (("robot.xml", 4194304), ("controller.py", 1048576)):
         try:
             info = (artifacts / name).lstat()
@@ -390,15 +365,10 @@ def score(req):
     if req.get("trial", {}).get("task") in UNSUPPORTED:
         return invalid("scorer_error", UNSUPPORTED[req["trial"]["task"]])
     reply = delegate(req)
-    if official(req) and reply.get("invalid"):
+    if reply.get("invalid"):
         return reply
-    phase = "solve" if official(req) else "verify"
-    output = Path(req[phase]["output"])
-    if official(req):
-        reward_file = output / "harbor" / req["trial"]["id"] / "verifier/reward.json"
-    else:
-        sub = "after" if req["verify"]["run"]["spec"].get("after") else "collected"
-        reward_file = output / sub / "logs/verifier/reward.json"
+    output = Path(req["solve"]["output"])
+    reward_file = output / "harbor" / req["trial"]["id"] / "verifier/reward.json"
     try:
         reward = json.loads(reward_file.read_text())
     except (OSError, ValueError):
@@ -406,7 +376,7 @@ def score(req):
                        review=reply.get("review"))
     if not isinstance(reward, dict):
         return invalid("scorer_error", "Native RLE-Bench reward is not an object")
-    if official(req) and reply.get("score") != reward.get("reward"):
+    if reply.get("score") != reward.get("reward"):
         return invalid("scorer_error", "RLE-Bench reward disagrees with Harbor", review=reply.get("review"))
     rejection = rejected_task08_submission(req, reward, reward_file.parent)
     if rejection:
@@ -430,7 +400,7 @@ def score(req):
     media = reward_file.parent / "media"
     for path in sorted(media.rglob("*")) if media.is_dir() else []:
         if path.is_file() and not path.is_symlink() and path.suffix.lower() in (".png", ".jpg", ".jpeg"):
-            review["files"].append({"label": path.name, "phase": phase, "kind": "image",
+            review["files"].append({"label": path.name, "phase": "solve", "kind": "image",
                                      "path": path.relative_to(output).as_posix()})
             if sum(file.get("kind") == "image" for file in review["files"]) >= 6:
                 break

@@ -110,6 +110,45 @@ function fixture(adapter = "harbor") {
   return { home, paths, source, store, runs, registry, bench, run, job, trial, submit, auth, log };
 }
 
+it.each([
+  "harbor",
+  "/old/examples/bench-adapters/harbor-suites/adapter.ts",
+  "/old/examples/bench-adapters/rle-bench/adapter.py",
+])("preserves the historical outcome when rescoring a retired %s snapshot", (adapter) => {
+  const f = fixture();
+  const snapshot = { ...f.bench.library.benchmark("fixture"), adapter };
+  const job = BenchJob.parse({
+    ...f.job,
+    state: "done",
+    endedAt: at,
+    benchmarkSnapshot: snapshot,
+    capabilities: { methods: ["empty"], conditions: {}, scoreKind: "scalar", rescore: "evidence" },
+  });
+  f.store.putJob(job);
+  f.store.putRun(f.run);
+  mkdirSync(f.runs.dirs(f.run.id).output, { recursive: true });
+  const trial = Trial.parse({
+    ...f.trial,
+    state: "done",
+    endedAt: at,
+    solveRunId: f.run.id,
+    outcome: {
+      score: 1,
+      maxScore: 1,
+      execution: "succeeded",
+      evaluation: "valid",
+      cleanup: "done",
+      issues: [],
+    },
+  });
+  f.store.putTrial(trial);
+  f.registry.put({ name: "fixture", path: f.source, adapter: "manifest" });
+  expect(() => f.bench.rescore(job.id)).toThrow("does not support rescoring");
+  expect(f.store.getTrial(trial.id)).toEqual(trial);
+  expect(f.store.getJob(job.id)).toEqual(job);
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
 it("serves the supported benchmark library before any local registration or run", async () => {
   const f = fixture();
   f.registry.remove("fixture");
@@ -227,7 +266,7 @@ it("keeps successful task evidence when only discovery labels change", async () 
 });
 
 it("refreshes a committed replacement even when its settings are unchanged, but preserves evidence on rejected writes", async () => {
-  const f = fixture();
+  const f = fixture("asi");
   const info = vi.spyOn(f.bench.library, "infoOf").mockResolvedValue(catalogTasks(1));
   await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
   const first = f.bench.catalog().entries[0]?.listing;
@@ -1023,7 +1062,15 @@ process.stdin.on("end", () => {
         tasks: { [task]: { timeoutMin: taskTimeout, cpus: 3 } },
       }),
     );
-    f.registry.put({ name: "fixture", path: f.source, adapter: executable, resources });
+    f.registry.put({
+      name: "fixture",
+      path: f.source,
+      adapter: executable,
+      resources,
+      ...(adapter === "harbor"
+        ? { config: { runtime: "official", harborPython: "/fixture/python" } }
+        : {}),
+    });
     const job = await f.bench.submit({
       benchmark: "fixture",
       methods: [{ name: "empty", agent: "empty" }],
@@ -1033,9 +1080,17 @@ process.stdin.on("end", () => {
     const spec = f.submit.mock.calls[0]?.[0];
     if (spec && "requestId" in spec) throw new Error("Internal trial unexpectedly keyed");
     const effective = cli ?? taskTimeout ?? defaults;
-    expect(spec?.timeoutMin).toBe(
-      effective ?? (adapter === "harbor" ? 10 : adapter === "external" ? 17 : undefined),
-    );
+    if (adapter === "harbor") {
+      expect(spec?.backend).toBe("process");
+      // The Run also covers setup, verification and cleanup.
+      expect(spec?.timeoutMin).toBe((effective ?? 10) + 28);
+      const request = JSON.parse(readFileSync(spec?.command?.[3] ?? "", "utf8"));
+      expect(request.agent.overrideTimeoutSec).toBe(
+        effective === undefined ? undefined : effective * 60,
+      );
+      return;
+    }
+    expect(spec?.timeoutMin).toBe(effective ?? (adapter === "external" ? 17 : undefined));
     if (adapter === "asi") {
       if (effective === undefined) expect(spec?.command).not.toContain("--timeout");
       else {

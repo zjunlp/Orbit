@@ -67,6 +67,7 @@ import {
 import { agentCatalog, agentCompatibility, authTests, compatibility, methodLines } from "./hub.ts";
 import { supportedBenchmarks } from "./library/benchmarks/index.ts";
 import { BenchmarkLibrary } from "./library/index.ts";
+import { usesHarbor } from "./library/preparation-recipes.ts";
 import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
 import { freezePlan, type PlanningDeps } from "./planning.ts";
 import { compareJobs, summarize } from "./summary.ts";
@@ -779,7 +780,11 @@ export class BenchService {
       throw new UserError("Scenario workflow has been retired; historical results remain readable");
     if (job.state === "running")
       throw new UserError(`bench job ${id} is running; rescore it once it has ended`);
-    if (job.capabilities?.rescore === "none")
+    // Old Harbor snapshots advertised evidence rescore. Reject before archiving the outcome.
+    if (
+      job.capabilities?.rescore === "none" ||
+      (job.benchmarkSnapshot && usesHarbor(job.benchmarkSnapshot.adapter))
+    )
       throw new UserError(`bench job ${id} does not support rescoring`);
     const f = BenchRescore.parse(input);
     const all = this.deps.store.trials(id);

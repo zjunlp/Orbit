@@ -643,7 +643,7 @@ it.each([false, true, "batch-separate", "batch-shared"])(
     const store = new Store(paths.db);
     stores.push(store);
     const registry = new BenchmarkRegistry(paths.benchmarks);
-    registry.put({ name: "synthetic", adapter: "harbor", path: home });
+    registry.put({ name: "synthetic", adapter: "manifest", path: home });
     const runs = new RunService({ store, paths, probe: vi.fn() });
     const bench = new BenchService({ store, paths, runs, registry, self: [process.execPath] });
     const definition = policy();

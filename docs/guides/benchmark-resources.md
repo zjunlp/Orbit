@@ -109,9 +109,12 @@ judge configuration or toolchain installation. Missing setup stays pending.
 All four direct recipes and the FrontierSWE v2, WANDR and RLE-Bench bridges require
 `harborPython`. In Web, enter the absolute path on the daemon host under **Official Harbor Python**.
 Use a new name for comparisons. Without the interpreter, preparation stays pending.
-A complete `--registration-file` supplies its own settings. Existing registrations keep their
-runtime. Manual `--adapter harbor` registrations select official Trials with `-c harborPython=...`.
-Use `-c runtime=orbit` only for legacy comparisons.
+A complete `--registration-file` supplies its own settings. For the built-in adapter, pass
+`-c harborPython=/absolute/path/to/python`. For a bridge, also pass `-c runtime=official`.
+The TypeScript executor has retired. To migrate an old definition, keep its source, environment
+and benchmark settings, remove `allowlistNetwork` and set the two official fields. Check it with
+`orbit bench add-file setup.json --check` and inspect coverage before running `orbit bench add-file setup.json`.
+Updating an existing name preserves historical reports. Submit a new job to rerun a sample.
 
 ```bash
 orbit bench prepare terminal-bench-4 --name tb4-official \

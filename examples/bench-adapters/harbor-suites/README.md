@@ -1,7 +1,7 @@
 # FrontierSWE v2 and WANDR
 
-Thin suite-specific adapters reuse Orbit's Harbor parser, execution, separate/shared verifier and
-review paths. They add pinned identities, complete task enumeration and native scoring semantics.
+Both adapters delegate execution and verification to an official Harbor Trial. Orbit adds
+pinned identities, complete task enumeration, evidence import and native scoring semantics.
 Use this checkout's Node 24 dependencies (`pnpm install`) and executable `adapter.ts`.
 
 | Suite | Source | Pinned revision |

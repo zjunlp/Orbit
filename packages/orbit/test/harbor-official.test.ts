@@ -84,12 +84,11 @@ it("requires registration consent for a host namespace even with official Compos
     SEPARATE,
     "services:\n  monitor:\n    image: demo\n    pid: host\n",
   );
-  const options = { runtime: "official" };
-  expect(parseHarborTask(dir, "monitor", options)).toMatchObject({
+  expect(parseHarborTask(dir, "monitor")).toMatchObject({
     supported: false,
     reason: expect.stringContaining("hostNamespaces=allow"),
   });
-  expect(parseHarborTask(dir, "monitor", { ...options, hostNamespaces: "allow" })).toMatchObject({
+  expect(parseHarborTask(dir, "monitor", { hostNamespaces: "allow" })).toMatchObject({
     supported: true,
     deviations: expect.arrayContaining([expect.stringContaining("PID/cgroup")]),
   });
@@ -102,7 +101,7 @@ it("reports a service-specific GPU role at listing time for official Trials", ()
     SEPARATE,
     "services:\n  sim:\n    image: demo\n    x-orbit-role: simulation\n",
   );
-  expect(parseHarborTask(dir, "gpu", { runtime: "official" })).toMatchObject({
+  expect(parseHarborTask(dir, "gpu")).toMatchObject({
     supported: false,
     reason: expect.stringContaining("own GPU role"),
   });
@@ -276,7 +275,7 @@ it("imports Harbor results conservatively", async () => {
   expect((await score()).issues?.[0]).toMatch(/did not finish: runner_error/);
 });
 
-it("refuses rewards outside [0, 1] in both Harbor runtimes", async () => {
+it("refuses rewards outside [0, 1] in the Trial and verifier files", async () => {
   const r = root();
   const t = parseHarborTask(task(r, "sep", SEPARATE), "sep");
   const solve = { run: {} as Run, output: join(r, "out") };
@@ -301,7 +300,7 @@ it("refuses rewards outside [0, 1] in both Harbor runtimes", async () => {
   expect(harborReward(verifier)).toMatchObject({ invalid: false, score: 1 });
 });
 
-it("reads the verifier's own failure reports as Orbit's runtime does", async () => {
+it("reads the verifier's own failure reports", async () => {
   const r = root();
   const t = parseHarborTask(task(r, "sep", SEPARATE), "sep");
   const solve = { run: {} as Run, output: join(r, "out") };
@@ -682,12 +681,11 @@ transport = "stdio"
 command = "true"
 `,
   );
-  const official = toBenchTask(parseHarborTask(dir, "tools", { runtime: "official" }));
+  const official = toBenchTask(parseHarborTask(dir, "tools"));
   expect(official).toMatchObject({
     supported: true,
     methodLimit: { methods: ["oracle", "empty"], reason: expect.stringMatching(/mcp_servers/) },
   });
-  expect(toBenchTask(parseHarborTask(dir, "tools")).supported).toBe(false);
   const spec = (agent: string) =>
     ({ tasks: ["tools"], methods: [{ name: "m", agent }] }) as unknown as BenchJobSpec;
   expect(() => checkTaskMethods(spec("oracle"), [official])).not.toThrow();
@@ -725,8 +723,8 @@ gpu_types = ["${verifierModel}"]
 `;
   const differ = task(r, "differ", toml("H100"));
   const same = task(r, "same", toml("A100"));
-  expect(parseHarborTask(differ, "differ", { runtime: "official" }).reason).toMatch(/gpu_types/);
-  expect(parseHarborTask(same, "same", { runtime: "official" }).supported).toBe(true);
+  expect(parseHarborTask(differ, "differ").reason).toMatch(/gpu_types/);
+  expect(parseHarborTask(same, "same").supported).toBe(true);
 });
 
 it("records one verifier mode per trial and refuses steps that verify differently", () => {
@@ -745,27 +743,25 @@ ${b}
 `;
   const shared = '[steps.verifier]\nenvironment_mode = "shared"';
   const separate = '[steps.verifier]\nenvironment_mode = "separate"';
-  const official = { runtime: "official" as const };
   // Harbor's own example: the first step shares the agent environment, the second is separate.
-  const mixed = parseHarborTask(task(r, "mixed", steps(shared, separate)), "mixed", official);
+  const mixed = parseHarborTask(task(r, "mixed", steps(shared, separate)), "mixed");
   expect(mixed).toMatchObject({
     supported: false,
     reason: expect.stringMatching(/different environment modes/),
   });
   // Steps that inherit or repeat one mode: that mode is what the trial records.
-  const inherited = parseHarborTask(task(r, "inherit", steps("", "")), "inherit", official);
+  const inherited = parseHarborTask(task(r, "inherit", steps("", "")), "inherit");
   expect(inherited).toMatchObject({ supported: true, verifier: { mode: "separate" } });
-  const allShared = parseHarborTask(task(r, "shared", steps(shared, shared)), "shared", official);
+  const allShared = parseHarborTask(task(r, "shared", steps(shared, shared)), "shared");
   expect(allShared).toMatchObject({ supported: true, verifier: { mode: "shared" } });
   const own = parseHarborTask(
     task(r, "own", steps("", "[steps.verifier.environment]\ncpus = 8")),
     "own",
-    official,
   );
   expect(own.reason).toMatch(/steps\.verifier\.environment/);
 });
 
-it("judges support by the runtime that will run the task", () => {
+it("accepts multi-step tasks and healthchecks, rejecting unsupported environments", () => {
   const r = root();
   const dir = join(r, "tasks", "steps");
   write(
@@ -789,24 +785,11 @@ name = "b"
   write(join(dir, "steps", "a", "instruction.md"), "a");
   write(join(dir, "steps", "b", "instruction.md"), "b");
   write(join(dir, "tests", "Dockerfile"), "FROM alpine:3.20\n");
-  const orbit = parseHarborTask(dir, "steps");
-  expect(orbit.supported).toBe(false);
-  expect(orbit.reason).toMatch(/healthcheck.*not supported/);
-  expect(orbit.reason).toMatch(/multi-step/);
-  const official = parseHarborTask(dir, "steps", {
-    runtime: "official",
-    harborPython: "/opt/harbor/bin/python",
-  });
+  const official = parseHarborTask(dir, "steps");
   expect(official).toMatchObject({ supported: true, steps: 2 });
   // Earlier steps verify next to the agent environment: their demands add up.
   expect(trialResources(official)).toEqual({ cpus: 3, memGB: 4, gpus: 0 });
-  // A task that is broken for every runtime stays unsupported.
   write(join(r, "tasks", "broken", "task.toml"), '[environment]\nos = "windows"\n');
   write(join(r, "tasks", "broken", "environment", "Dockerfile"), "FROM x\n");
-  expect(
-    parseHarborTask(join(r, "tasks", "broken"), "broken", {
-      runtime: "official",
-      harborPython: "/p",
-    }).supported,
-  ).toBe(false);
+  expect(parseHarborTask(join(r, "tasks", "broken"), "broken").supported).toBe(false);
 });

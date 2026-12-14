@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { handle } from "../src/bench/adapters/handlers.ts";
-import { findHarborTasks, harborAdapter } from "../src/bench/adapters/harbor/index.ts";
+import { harborAdapter } from "../src/bench/adapters/harbor/index.ts";
+import { findHarborTasks } from "../src/bench/adapters/harbor/task.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { type AdapterRequest, Benchmark } from "../src/contracts/index.ts";
 
@@ -44,7 +45,11 @@ const task = (
 const request = (root: string, id: string): AdapterRequest => ({
   protocol: 1,
   op: "solve",
-  benchmark: { name: "fixture", path: root, config: {} },
+  benchmark: {
+    name: "fixture",
+    path: root,
+    config: { runtime: "official", harborPython: "/fixture/python" },
+  },
   trial: {
     id: "trial",
     task: id,
@@ -67,7 +72,7 @@ it.each(["tasks", "."])(
     vi.mocked(readdirSync).mockClear();
     const req = request(root, "wanted");
     expect(handle(harborAdapter, req)).toMatchObject({
-      spec: { image: "fixture", command: ["true"] },
+      spec: { backend: "process" },
     });
     expect(
       vi
@@ -77,17 +82,14 @@ it.each(["tasks", "."])(
     ).toEqual([join(base, "wanted/task.toml")]);
     expect(vi.mocked(readdirSync).mock.calls.map(([file]) => String(file))).not.toContain(base);
     vi.mocked(readFileSync).mockClear();
-    handle(harborAdapter, {
-      ...req,
-      op: "verify",
-      solve: { run: {} as never, output: join(root, "output") },
-    });
-    expect(
-      vi
-        .mocked(readFileSync)
-        .mock.calls.map(([file]) => String(file))
-        .filter((f) => f.endsWith("task.toml")),
-    ).toEqual([join(base, "wanted/task.toml")]);
+    expect(() =>
+      handle(harborAdapter, {
+        ...req,
+        op: "verify",
+        solve: { run: {} as never, output: join(root, "output") },
+      }),
+    ).toThrow("verifies itself");
+    expect(readFileSync).not.toHaveBeenCalled();
   },
 );
 
@@ -110,7 +112,9 @@ it("preserves single-root, nested, duplicate, hidden and depth-limited task ids"
     "unique",
   ]);
   for (const id of ["a/duplicate", "b/duplicate", "flat", "unique"])
-    expect(handle(harborAdapter, request(root, id))).toMatchObject({ spec: { command: ["true"] } });
+    expect(handle(harborAdapter, request(root, id))).toMatchObject({
+      spec: { backend: "process" },
+    });
   for (const id of [
     "duplicate",
     "group/unique",
@@ -124,7 +128,7 @@ it("preserves single-root, nested, duplicate, hidden and depth-limited task ids"
   task(root);
   const id = root.split("/").at(-1) as string;
   expect(findHarborTasks(root).map((t) => t.id)).toEqual([id]);
-  expect(handle(harborAdapter, request(root, id))).toMatchObject({ spec: { command: ["true"] } });
+  expect(handle(harborAdapter, request(root, id))).toMatchObject({ spec: { backend: "process" } });
   expect(() => handle(harborAdapter, request(root, "flat"))).toThrow("task not found: flat");
 });
 

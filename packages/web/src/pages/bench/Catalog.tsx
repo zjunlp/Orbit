@@ -687,7 +687,7 @@ export function CoverageMatrix({
 function setupFormat({ benchmark: { adapter, config } }: CatalogEntry) {
   if (config?.runtime === "official" && config.harborPython)
     return adapter === "harbor" ? "Official Harbor" : "Official Harbor via adapter";
-  if (adapter === "harbor") return "Harbor · Orbit TypeScript";
+  if (adapter === "harbor") return "Harbor · TS runtime retired — re-register with harborPython";
   return adapter === "manifest" ? "Manifest" : "Native adapter";
 }
 

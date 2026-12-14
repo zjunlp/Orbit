@@ -1308,6 +1308,20 @@ export function preparationDefinition(id: string): RecipeDefinition {
   return definition;
 }
 
+/** Match frozen bridge paths even when their original checkout has moved. */
+export function usesHarbor(adapter: string): boolean {
+  return (
+    adapter === "harbor" ||
+    Object.values(definitions).some(
+      (d) =>
+        d.adapter &&
+        d.adapter !== "harbor" &&
+        adapter.endsWith(`/${d.adapter}`) &&
+        d.fields?.some((f) => f.id === harborPython.id),
+    )
+  );
+}
+
 export function preparationRecipes() {
   return supportedBenchmarks([]).map((benchmark) => {
     const d = preparationDefinition(benchmark.id);

@@ -38,7 +38,14 @@ it("requires a runtime for new Harbor registrations without reinterpreting saved
   const setup = { ...input, adapter: "harbor" };
   await expect(service.library.register(setup)).rejects.toThrow("harborPython");
   registry.put(setup);
-  expect((await service.library.checkRegistration(setup)).definition.config).toEqual({});
+  await expect(service.library.checkRegistration(setup)).rejects.toThrow("harborPython");
+  await expect(
+    service.library.register({
+      ...setup,
+      config: { runtime: "orbit", harborPython: "/fixture/python" },
+    }),
+  ).rejects.toThrow("retired");
+  expect(service.library.benchmark(setup.name).config).toEqual({});
   const updated = await service.library.register({
     ...setup,
     config: { harborPython: "/fixture/python" },

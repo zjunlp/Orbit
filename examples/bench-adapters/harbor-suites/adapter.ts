@@ -37,11 +37,10 @@ const REWARDS = [
 
 function source(req: AdapterRequest) {
   const { suite, image, ...config } = req.benchmark.config;
-  if (
-    image !== undefined &&
-    (suite !== "wandr" || config.runtime !== "official" || !/^sha256:[a-f0-9]{64}$/.test(image))
-  )
+  if (image !== undefined && (suite !== "wandr" || !/^sha256:[a-f0-9]{64}$/.test(image)))
     throw new Error("image requires an immutable local image ID for official WANDR Trials");
+  if (config.runtime !== "official" || !config.harborPython?.startsWith("/"))
+    throw new Error("Register with runtime=official and an absolute harborPython path");
   if (suite !== "wandr" && suite !== "frontierswe")
     throw new Error("suite must be wandr or frontierswe");
   const upstream = SOURCES[suite];
@@ -163,7 +162,7 @@ export const suiteAdapter: AdapterHandlers = {
         },
         methods: s.suite === "wandr" ? ["empty", "cli"] : ["empty", "oracle", "cli"],
         scoreKind: "scalar",
-        rescore: s.config.runtime === "official" ? "none" : "evidence",
+        rescore: "none",
         calibration: undefined,
         conditions: {
           ...base?.capabilities?.conditions,
@@ -179,10 +178,7 @@ export const suiteAdapter: AdapterHandlers = {
               }
             : {
                 User: "Original agent account; root initializes the container and runs the independent verifier",
-                Network:
-                  s.config.runtime === "official"
-                    ? "Harbor enforces the task network policy"
-                    : "Allowlist egress requires explicit allowlistNetwork=public; recorded deviation, not official network parity",
+                Network: "Harbor enforces the task network policy",
               }),
         },
       },
@@ -220,32 +216,13 @@ export const suiteAdapter: AdapterHandlers = {
       plan.benchmark.path = stageWandrTask(s.path, req.trial.staging, req.trial.task, s.image);
     const result = harborSolve(plan, oracle ? { HARBOR_ORACLE_FLAG: "1" } : undefined);
     if (s.image) result.issues.push(`WANDR prepared environment: ${s.image}`);
-    if (oracle && s.config.runtime !== "official") {
-      result.spec.env = { ...result.spec.env, HARBOR_ORACLE_FLAG: "1" };
-      if (result.spec.after)
-        result.spec.after.env = { ...result.spec.after.env, HARBOR_ORACLE_FLAG: "1" };
-    }
     return result;
   },
-  verify(req) {
-    const s = source(req);
-    const result = harborAdapter.verify(translated(req, s));
-    if (s.suite === "frontierswe" && req.trial.method.agent === "oracle")
-      result.spec.env = { ...result.spec.env, HARBOR_ORACLE_FLAG: "1" };
-    return result;
-  },
+  verify: harborAdapter.verify,
   async score(req) {
     const s = source(req);
     const base = await harborAdapter.score(translated(req, s));
-    const dir =
-      s.config.runtime === "official"
-        ? join(req.solve.output, "harbor", req.trial.id, "verifier")
-        : join(
-            req.verify.output,
-            req.verify.run.spec.after ? "after" : "collected",
-            "logs",
-            "verifier",
-          );
+    const dir = join(req.solve.output, "harbor", req.trial.id, "verifier");
     return suiteScore(s.suite, dir, base);
   },
 };

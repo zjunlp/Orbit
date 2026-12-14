@@ -120,7 +120,7 @@ describe("benchmark catalog CLI", () => {
     });
     const result = { supported: [{ ...family, registrationNames: ["sample"] }], entries: [local] };
     const text = formatCatalog(result, true);
-    expect(text).toContain("Runtime: Orbit TypeScript");
+    expect(text).toContain("Runtime: TS runtime retired — re-register with harborPython");
     const bridge = {
       ...local,
       benchmark: {

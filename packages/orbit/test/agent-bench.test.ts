@@ -4,8 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { asiAdapter } from "../src/bench/adapters/asi.ts";
-import { parseCompose } from "../src/bench/adapters/harbor/compose.ts";
-import { harborReview, harborReward } from "../src/bench/adapters/harbor/index.ts";
+import { harborReward } from "../src/bench/adapters/harbor/reward.ts";
 import { solveVerdict } from "../src/bench/classify.ts";
 import { toRunSpec } from "../src/bench/run-spec.ts";
 import {
@@ -195,59 +194,7 @@ describe("placement of runs with an installed Agent", () => {
   });
 });
 
-describe("compose volumes, restart and host namespaces (EFE-style sidecars)", () => {
-  const compose = (yaml: string, hostNamespaces = false) => {
-    const env = mkdtempSync(join(tmpdir(), "orbit-compose-"));
-    mkdirSync(join(env, "mon"));
-    writeFileSync(join(env, "mon", "limits.json"), "{}");
-    writeFileSync(join(env, "docker-compose.yaml"), yaml);
-    const problems: string[] = [];
-    const plan = parseCompose(join(env, "docker-compose.yaml"), env, null, null, {}, problems, {
-      hostNamespaces,
-    });
-    rmSync(env, { recursive: true, force: true });
-    return { plan, problems };
-  };
-  const yaml = `
-services:
-  main:
-    pids_limit: 1024
-    volumes: [lim:/run/lim:ro]
-  sim:
-    image: sim
-    restart: on-failure:6
-    volumes: [obs:/run/obs]
-  rcb_monitor:
-    image: mon
-    pid: host
-    cgroup: host
-    network_mode: none
-    volumes: ["./mon/limits.json:/opt/limits.json:ro", lim:/run/lim, obs:/run/obs]
-volumes:
-  lim:
-  obs:
-`;
-
-  it("maps named volumes, binds inside the task, restart and network_mode none", () => {
-    const { plan, problems } = compose(yaml, true);
-    expect(problems).toEqual([]);
-    expect(plan.volumes).toEqual(["lim", "obs"]);
-    expect(plan.mainVolumes).toEqual([{ volume: "lim", target: "/run/lim", mode: "ro" }]);
-    expect(plan.mainPidsLimit).toBe(1024);
-    const sim = plan.services.find((s) => s.name === "sim");
-    expect(sim?.restart).toBe("on-failure:6");
-    const mon = plan.services.find((s) => s.name === "rcb_monitor");
-    expect(mon).toMatchObject({ hostPid: true, hostCgroup: true, noNetwork: true, networks: [] });
-    expect(mon?.binds[0]).toMatchObject({ target: "/opt/limits.json", mode: "ro" });
-    expect(mon?.volumes.map((v) => v.volume)).toEqual(["lim", "obs"]);
-  });
-
-  it("refuses host namespaces unless the registration allows them, and escaping binds", () => {
-    expect(compose(yaml).problems.join("; ")).toMatch(/hostNamespaces=allow/);
-    const out = compose(`services:\n  s:\n    image: x\n    volumes: ["../../etc:/e"]\n`);
-    expect(out.problems.join("; ")).toMatch(/leaves the task environment/);
-  });
-
+describe("Docker run options", () => {
   it("puts run volumes into docker run arguments", () => {
     const args = runArgs({
       name: "n",
@@ -308,25 +255,6 @@ describe("harbor rewards with diagnostic fields (Embodied First Exam)", () => {
     expect(
       harborReward(verifier({ "reward.json": efe({ grader_error: 1 }), "reward.txt": "0" })),
     ).toMatchObject({ invalid: true, failure: "scorer_error" });
-  });
-});
-
-describe("harbor review", () => {
-  it("declares the test report first as tests, names the test output and ends with the reward", () => {
-    const out = mkdtempSync(join(tmpdir(), "orbit-review-"));
-    const verifier = join(out, "collected", "logs", "verifier");
-    mkdirSync(verifier, { recursive: true });
-    for (const n of ["test-stdout.txt", "ctrf.json", "notes.log", "reward.txt"])
-      writeFileSync(join(verifier, n), "x");
-    const at = (n: string) => `collected/logs/verifier/${n}`;
-    expect(harborReview(out)?.files).toEqual([
-      { label: "Tests", phase: "verify", path: at("ctrf.json"), kind: "tests", fallback: "json" },
-      { label: "notes.log", phase: "verify", path: at("notes.log") },
-      { label: "Test output", phase: "verify", path: at("test-stdout.txt") },
-      { label: "Reward", phase: "verify", path: at("reward.txt") },
-    ]);
-    expect(harborReview(join(out, "missing"))?.files).toEqual([]);
-    rmSync(out, { recursive: true, force: true });
   });
 });
 

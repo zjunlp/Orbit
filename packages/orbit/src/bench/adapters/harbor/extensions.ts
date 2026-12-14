@@ -1,15 +1,11 @@
 // Benchmark-specific additions to the generic Harbor adapter, keyed by the Harbor organisation in a
 // task's `[task] name` (`<org>/<task>`). An extension may add task tags and capabilities, record
-// optional evidence on either runtime and enrich the review after scoring. It never changes the
+// optional evidence and enrich the review after scoring. It never changes the
 // task, its verifier or its reward; review failures become issues, not scores.
-import { basename } from "node:path";
-import type {
-  AdapterRunRef,
-  BenchCapabilities,
-  ScoreResult,
-  ServiceSpec,
-} from "../../../contracts/index.ts";
-import { textarenaRecorder, textarenaService } from "./textarena.ts";
+
+import type { AdapterRunRef, BenchCapabilities, ScoreResult } from "../../../contracts/index.ts";
+import type { ComposeService } from "./compose.ts";
+import { textarenaRecorder } from "./textarena.ts";
 
 type Table = Record<string, unknown>;
 
@@ -18,10 +14,8 @@ export interface HarborExtension {
   tags?(id: string, task: Table, meta: Table): Record<string, string>;
   /** Declared when the registration lists any task of this organisation. */
   capabilities?: Pick<BenchCapabilities, "identity" | "taxonomy">;
-  /** Orbit runtime only: a solve service rewrite that keeps the service's API. */
-  service?(service: ServiceSpec, staging: string): ServiceSpec;
   recorder?(
-    services: ServiceSpec[],
+    services: ComposeService[],
     staging: string,
   ): { service: string; source: string; target: string } | undefined;
   /**
@@ -33,9 +27,9 @@ export interface HarborExtension {
     solve: AdapterRunRef;
     reply: ScoreResult;
     /** Run-relative directory containing the official Trial's artifact manifest. */
-    officialArtifacts?: string;
+    officialArtifacts: string;
     /** The trial's extension from its task source, or null when unknown. */
-    extension: () => string | null;
+    extension: string | null;
   }): Promise<void>;
 }
 
@@ -72,7 +66,6 @@ const efe: HarborExtension = {
     const transcript = await loadRunAgentTranscript(runAgentDir(solve.output)).catch(() => null);
     await addEfeTrajectory(
       solve.output,
-      solve.run,
       reply,
       transcript?.messages ?? [],
       task,
@@ -83,25 +76,9 @@ const efe: HarborExtension = {
 
 const textarena: HarborExtension = {
   org: "textarena",
-  service: textarenaService,
   recorder: textarenaRecorder,
-  review: async ({ solve, reply, extension, officialArtifacts }) => {
-    if (officialArtifacts) {
-      if (extension() === "textarena") {
-        const { addTextarenaConversation } = await import("./textarena.ts");
-        await addTextarenaConversation(solve.output, reply);
-      }
-      return;
-    }
-    const game = solve.run.spec.services?.find((service) => service.name === "game");
-    if (!game) return;
-    const recorded = game.binds?.some(
-      (bind) =>
-        bind.target === "/app/game_server.py" &&
-        basename(bind.source) === "textarena-game-server.py",
-    );
-    // Legacy runs have no recorder marker; then the task source decides.
-    if (!recorded && extension() !== "textarena") return;
+  review: async ({ solve, reply, extension }) => {
+    if (extension !== "textarena") return;
     const { addTextarenaConversation } = await import("./textarena.ts");
     await addTextarenaConversation(solve.output, reply);
   },

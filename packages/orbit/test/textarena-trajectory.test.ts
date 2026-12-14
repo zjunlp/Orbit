@@ -4,23 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { handle } from "../src/bench/adapters/handlers.ts";
-import {
-  harborAdapter,
-  harborSolveSpec,
-  parseHarborTask,
-} from "../src/bench/adapters/harbor/index.ts";
+import { harborAdapter } from "../src/bench/adapters/harbor/index.ts";
+import { parseHarborTask } from "../src/bench/adapters/harbor/task.ts";
 import {
   addTextarenaConversation,
   importTextarenaConversation,
   textarenaRecorder,
-  textarenaService,
 } from "../src/bench/adapters/harbor/textarena.ts";
-import {
-  ConversationTrajectory,
-  type Run,
-  RunSpec,
-  type ScoreResult,
-} from "../src/contracts/index.ts";
+import { ConversationTrajectory, RunSpec, type ScoreResult } from "../src/contracts/index.ts";
 
 const root = mkdtempSync(join(tmpdir(), "orbit-textarena-test-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -147,40 +138,12 @@ describe("TextArena conversation evidence", () => {
     ).toThrow(/rerun/);
   });
 
-  it("stages guarded sidecar recording without modifying the benchmark or native API behavior", () => {
-    const fixture = task();
-    const spec = harborSolveSpec(fixture, { name: "empty", agent: "empty" }, join(root, "staging"));
-    const game = spec.services?.find((service) => service.name === "game");
-    const copy = game?.binds?.find((bind) => bind.target === "/app/game_server.py");
-    expect(copy?.mode).toBe("ro");
-    expect(readFileSync(join(fixture.dir, "environment/game_server.py"), "utf8")).toBe(server);
-    const result = spawnSync("python3", ["-I", copy?.source as string], { encoding: "utf8" });
-    expect(result.status, result.stderr).toBe(0);
-    const recorded = result.stdout
-      .split("\n")
-      .filter((line) => line.startsWith("orbit-textarena: "));
-    expect(recorded.join("\n")).not.toContain("private-test-token");
-    expect(
-      recorded.map((line) => JSON.parse(line.slice("orbit-textarena: ".length)).event),
-    ).toEqual(["start", "action", "response", "action", "response", "result", "action"]);
-    const native = fixture.compose?.services[0];
-    expect(native).toBeDefined();
-    expect(textarenaService({ ...native, command: ["custom-server"] } as never, root)).toEqual({
-      ...native,
-      command: ["custom-server"],
-    });
-    const other = task("other", "other/synthetic");
-    expect(
-      harborSolveSpec(other, { name: "empty", agent: "empty" }, join(root, "other-staging"))
-        .services?.[0]?.binds,
-    ).toEqual([]);
-  });
-
   it("stages a working official recorder with a dedicated game log", () => {
     const fixture = task("official");
     const game = fixture.compose?.services ?? [];
     const recorder = textarenaRecorder(game, join(root, "official-staging"));
     expect(recorder).toMatchObject({ service: "game", target: "/app/game_server.py" });
+    expect(readFileSync(join(fixture.dir, "environment/game_server.py"), "utf8")).toBe(server);
     const file = join(root, "fixture-events");
     const code = readFileSync(recorder?.source as string, "utf8").replace(
       '"/orbit-events"',
@@ -189,6 +152,13 @@ describe("TextArena conversation evidence", () => {
     const result = spawnSync("python3", ["-I", "-c", code], { encoding: "utf8" });
     expect(result.status, result.stderr).toBe(0);
     const events = readFileSync(file, "utf8");
+    const recorded = events
+      .trim()
+      .split("\n")
+      .filter((line) => line.startsWith("orbit-textarena: "));
+    expect(
+      recorded.map((line) => JSON.parse(line.slice("orbit-textarena: ".length)).event),
+    ).toEqual(["start", "action", "response", "action", "response", "result", "action"]);
     expect(events).not.toContain("private-test-token");
     expect(result.stdout).not.toContain("orbit-textarena:");
     expect(importTextarenaConversation(events, score()).turns[0]?.events[1]).toMatchObject({
@@ -198,25 +168,25 @@ describe("TextArena conversation evidence", () => {
     expect(textarenaRecorder([], root)).toBeUndefined();
   });
 
-  it("generates a conversation from saved shared-mode evidence and keeps legacy logs as raw evidence", async () => {
+  it("generates a conversation from saved official Trial evidence and keeps legacy logs as raw evidence", async () => {
     const fixture = task("scoring");
     const output = join(root, "output");
     mkdirSync(join(output, "services/game"), { recursive: true });
-    mkdirSync(join(output, "after/logs/verifier"), { recursive: true });
+    mkdirSync(join(output, "harbor/t"), { recursive: true });
+    writeFileSync(
+      join(output, "harbor/t/orbit-harbor.json"),
+      JSON.stringify({ state: "finished", verifierMode: "shared", rewards: { reward: 1 } }),
+    );
     writeFileSync(join(output, "services/game/log"), log);
-    writeFileSync(join(output, "after/logs/verifier/reward.txt"), "1\n");
-    const run = {
-      spec: RunSpec.parse({
-        image: "fixture",
-        command: ["true"],
-        services: [{ name: "game", image: "fixture" }],
-        after: { command: ["true"], timeoutMin: 1 },
-      }),
-    } as Run;
+    const run = { spec: RunSpec.parse({ backend: "process", command: ["true"] }) };
     const request = {
       protocol: 1,
       op: "score",
-      benchmark: { name: "synthetic", path: fixture.dir, config: {} },
+      benchmark: {
+        name: "synthetic",
+        path: fixture.dir,
+        config: { runtime: "official", harborPython: "/fixture/python" },
+      },
       trial: { id: "t", task: "scoring", method: { name: "empty", agent: "empty" }, options: {} },
       solve: { run, output },
       verify: { run, output },
@@ -239,13 +209,6 @@ describe("TextArena conversation evidence", () => {
       score: 1,
       invalid: false,
     });
-    run.spec.services[0]?.binds.push({
-      source: "/old-staging/textarena-game-server.py",
-      target: "/app/game_server.py",
-      mode: "ro",
-    });
-    const frozen = (await handle(harborAdapter, missingSource as never)) as ScoreResult;
-    expect(frozen.review?.files.at(-1)?.kind).toBe("conversation");
     writeFileSync(join(output, "services/game/log"), "game_server: Synthetic-v0 ready on :8080\n");
     const legacy = (await handle(harborAdapter, request as never)) as ScoreResult;
     expect(legacy).toMatchObject({ score: 1, invalid: false });

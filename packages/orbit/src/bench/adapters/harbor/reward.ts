@@ -1,6 +1,4 @@
-// What a Harbor verifier's output means as a score, for both runtimes: the reward (`reward.json`
-// or `reward.txt`), failures of the benchmark's own infrastructure or grader reported beside it,
-// and upstream faults in the verifier log. The official runtime reads the same files from the Trial.
+// Interpret the Trial verifier reward and accompanying infrastructure or grader errors.
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FailureKind } from "../../../contracts/index.ts";

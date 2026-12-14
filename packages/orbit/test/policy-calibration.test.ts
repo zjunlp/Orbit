@@ -60,7 +60,7 @@ function fixture(fixedBatch = true) {
   ensureHome(paths);
   const store = new Store(paths.db);
   const registry = new BenchmarkRegistry(paths.benchmarks);
-  registry.put({ name: "synthetic", path: home, adapter: "harbor" });
+  registry.put({ name: "synthetic", path: home, adapter: "manifest" });
   const runs = new RunService({ store, paths, probe: vi.fn() });
   const deps = { store, paths, runs, registry, self: [process.execPath] };
   const bench = new BenchService(deps);

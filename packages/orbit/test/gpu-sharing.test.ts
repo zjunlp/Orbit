@@ -5,12 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
-import { parseCompose } from "../src/bench/adapters/harbor/compose.ts";
-import {
-  findHarborTasks,
-  harborSolveSpec,
-  harborVerifySpec,
-} from "../src/bench/adapters/harbor/index.ts";
+import { trialResources } from "../src/bench/adapters/harbor/official-runtime.ts";
+import { findHarborTasks } from "../src/bench/adapters/harbor/task.ts";
 import {
   Lease,
   leaseRequest,
@@ -223,38 +219,6 @@ it("checks independent role capacities separately during admission", () => {
   });
 });
 
-it("does not double-count GPU memory already combined by Compose", () => {
-  const task = join(dir, "shared-budget-compose");
-  mkdirSync(task, { recursive: true });
-  const file = join(task, "docker-compose.yaml");
-  const reservation = {
-    deploy: {
-      resources: {
-        reservations: { devices: [{ driver: "nvidia", count: 1, capabilities: ["gpu"] }] },
-      },
-    },
-  };
-  writeFileSync(
-    file,
-    JSON.stringify({
-      services: {
-        main: { ...reservation, "x-gpu-memory-gb": 4 },
-        policy: { image: "synthetic", ...reservation, "x-gpu-memory-gb": 24 },
-      },
-    }),
-  );
-  const problems: string[] = [];
-  const plan = parseCompose(file, task, null, null, {}, problems);
-  expect(problems).toEqual([]);
-  const spec = RunSpec.parse({
-    image: "synthetic",
-    command: ["true"],
-    resources: { gpus: plan.mainGpus, gpuMemGB: plan.mainGpuMemGB },
-    services: plan.services,
-  });
-  expect(roleRequests(spec)[0]).toMatchObject({ gpus: 1, gpuMemGB: 28 });
-});
-
 it("sums multiple shared budgets per card without increasing the GPU count", () => {
   const spec = sharedBudget();
   spec.resources.gpus = 2;
@@ -269,7 +233,7 @@ it("sums multiple shared budgets per card without increasing the GPU count", () 
   });
 });
 
-it("translates an EFE-style task: main GPU, monitor sharing it, gpu_types and shm", () => {
+it("leases shared monitor GPUs only once and respects gpu_types", () => {
   const task = join(dir, "tasks", "suite-a", "t1");
   mkdirSync(join(task, "environment"), { recursive: true });
   mkdirSync(join(task, "tests"), { recursive: true });
@@ -307,14 +271,13 @@ it("translates an EFE-style task: main GPU, monitor sharing it, gpu_types and sh
   );
   const [t] = findHarborTasks(dir);
   expect(t).toMatchObject({ supported: true, tags: { suite: "suite-a" } });
-  const spec = RunSpec.parse(
-    harborSolveSpec(t as never, { name: "o", agent: "oracle" } as never, join(dir, "s")),
-  );
-  expect(spec.resources).toMatchObject({ gpus: 1, gpuModels: ["L40S", "RTX 4090"] });
-  expect(spec.shmGB).toBe(8);
-  expect(spec.services[0]).toMatchObject({ name: "mon", gpusOf: "main" });
+  if (!t) throw new Error("missing fixture");
+  expect(trialResources(t)).toMatchObject({ gpus: 1, gpuModels: ["L40S", "RTX 4090"] });
   const [any] = findHarborTasks(dir, { gpuTypes: "any" });
   expect(any?.deviations.join(" ")).toMatch(/gpu_types L40S \/ RTX 4090 not enforced/);
+});
+
+it("configures Docker shared memory once", () => {
   const args = runArgs({
     name: "n",
     image: "i",
@@ -371,7 +334,7 @@ it("matches GPU models on whole words of the card name", async () => {
   expect(modelMatches("NVIDIA GeForce RTX 3090", ["RTX 4090", "L40S"])).toBe(false);
 });
 
-it("refuses ambiguous GPU layouts and applies gpu_types to every GPU role", () => {
+it("refuses independent sidecar GPU roles outside the Trial lease", () => {
   const reservation = {
     deploy: {
       resources: {
@@ -397,11 +360,8 @@ it("refuses ambiguous GPU layouts and applies gpu_types to every GPU role", () =
   });
   const tasks = findHarborTasks(join(dir, "tasks2"));
   const both = tasks.find((t) => t.id === "both");
-  expect(both?.reason).toContain("[environment] gpus with a compose GPU service is not supported");
-  const roles = tasks.find((t) => t.id === "roles");
-  expect(roles?.supported).toBe(true);
-  expect(roles?.env.gpuModels).toEqual(["L40S"]);
-  expect(roles?.compose?.services.find((s) => s.name === "sim")?.gpuModels).toEqual(["L40S"]);
+  expect(both?.reason).toContain("own GPU role");
+  expect(tasks.find((t) => t.id === "roles")?.reason).toContain("own GPU role");
 });
 
 it("tags Embodied First Exam tasks with their workspace profile by mode", async () => {
@@ -423,7 +383,7 @@ it("tags Embodied First Exam tasks with their workspace profile by mode", async 
   expect(embodiedTags("x-standard", { name: "other/x" }, {})).toEqual({});
 });
 
-it("preserves independent verifier GPU requirements through resource admission", () => {
+it("checks verifier GPU requirements against a single lease", () => {
   const root = join(dir, "verifier-gpu-types");
   const make = (name: string, verifier: string, mode = "separate") => {
     const task = join(root, name);
@@ -451,29 +411,9 @@ ${verifier}
   const tasks = Object.fromEntries(findHarborTasks(root).map((t) => [t.id, t]));
   const task = tasks.independent;
   if (!task) throw new Error("missing fixture");
-  expect(task.supported).toBe(true);
-  expect(task.env.gpuModels).toEqual(["RTX 3090"]);
-  const solve = RunSpec.parse(
-    harborSolveSpec(task, { name: "empty", agent: "empty" }, join(dir, "gpu-solve")),
-  );
-  const verify = RunSpec.parse(
-    harborVerifySpec(task, join(dir, "gpu-output"), join(dir, "gpu-verify")).spec,
-  );
-  expect(allocateRoles(roleRequests(solve), node, [])).toMatchObject({
-    ok: true,
-    gpuIds: ["GPU-0"],
-  });
-  expect(allocateRoles(roleRequests(verify), node, [])).toMatchObject({
-    ok: true,
-    gpuIds: ["GPU-1"],
-  });
-  expect(
-    infeasible(
-      leaseRequest(verify),
-      NodeResources.parse({ ...node, gpus: [node.gpus[0]] }),
-      roleRequests(verify),
-    ),
-  ).toMatch(/L40S/);
+  expect(task.supported).toBe(false);
+  expect(task.reason).toContain("different [environment] and [verifier.environment] gpu_types");
+  expect(task.verifier.gpuModels).toEqual(["L40S"]);
   expect(tasks.inherited?.verifier.gpuModels).toEqual(["RTX 3090"]);
   expect(tasks.shared?.reason).toContain("gpu_types requires a separate verifier");
   expect(tasks.unrestricted?.verifier.gpuModels).toBeUndefined();

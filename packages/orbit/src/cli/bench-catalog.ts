@@ -138,7 +138,7 @@ export function formatCatalog(catalog: BenchCatalog, detail: boolean): string {
               (local.benchmark.config?.runtime === "official" &&
                 local.benchmark.config.harborPython)
                 ? [
-                    `  Runtime: ${local.benchmark.config.runtime === "official" ? "official Harbor" : "Orbit TypeScript"}${local.benchmark.config.harborVersion ? ` ${local.benchmark.config.harborVersion}` : ""}`,
+                    `  Runtime: ${local.benchmark.config.runtime === "official" ? "official Harbor" : "TS runtime retired — re-register with harborPython"}${local.benchmark.config.harborVersion ? ` ${local.benchmark.config.harborVersion}` : ""}`,
                   ]
                 : []),
               ...(local.setupEvidence

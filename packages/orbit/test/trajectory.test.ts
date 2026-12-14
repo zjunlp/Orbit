@@ -6,12 +6,7 @@ import { handle } from "../src/bench/adapters/handlers.ts";
 import { addEfeTrajectory } from "../src/bench/adapters/harbor/efe.ts";
 import { efeActions, importEfeTrajectory } from "../src/bench/adapters/harbor/efe-trajectory.ts";
 import { harborAdapter } from "../src/bench/adapters/harbor/index.ts";
-import {
-  type Run,
-  RunSpec,
-  type ScoreResult,
-  type SessionMessage,
-} from "../src/contracts/index.ts";
+import { RunSpec, type ScoreResult, type SessionMessage } from "../src/contracts/index.ts";
 
 const final = {
   protocol: "eai-standard/2.1",
@@ -134,23 +129,29 @@ describe("EFE trajectory import", () => {
   });
   it("writes a review artifact through the scoring path and isolates import failures from scores", async () => {
     const output = await mkdtemp(join(tmpdir(), "orbit-trajectory-test-"));
-    const data = join(output, "services/sim/data");
+    const artifacts = "harbor/t/artifacts";
+    const data = join(output, artifacts, "data");
     await mkdir(data, { recursive: true });
     await writeFile(join(data, "episode.jsonl"), journal);
     await writeFile(join(data, "final.json"), JSON.stringify(final));
     await writeFile(join(data, "trajectory.npz"), archive());
-    const run = {
-      spec: RunSpec.parse({
-        image: "fixture",
-        command: ["true"],
-        services: [{ name: "sim", image: "fixture", collect: ["/data/episode.jsonl"] }],
-      }),
-    } as Run;
+    await writeFile(
+      join(output, artifacts, "manifest.json"),
+      JSON.stringify(
+        ["episode.jsonl", "final.json", "trajectory.npz"].map((name) => ({
+          service: "sim",
+          status: "ok",
+          type: "file",
+          source: `/data/${name}`,
+          destination: `artifacts/data/${name}`,
+        })),
+      ),
+    );
     const score: ScoreResult = { score: 0, maxScore: 1, invalid: false, issues: [] };
     const target = join(output, "agent-owned");
     await writeFile(target, "unchanged");
     await symlink(target, join(output, "orbit-trajectory.json"));
-    await addEfeTrajectory(output, run, score, messages, "fixture");
+    await addEfeTrajectory(output, score, messages, "fixture", artifacts);
     expect(await readFile(target, "utf8")).toBe("unchanged");
     expect(score.review?.files[0]).toMatchObject({ phase: "solve", kind: "episode" });
     expect(JSON.parse(await readFile(join(output, "orbit-trajectory.json"), "utf8")).kind).toBe(
@@ -159,11 +160,11 @@ describe("EFE trajectory import", () => {
     const link = `${output}-link`;
     await symlink(output, link);
     const linkedScore: ScoreResult = { score: 0, maxScore: 1, invalid: false, issues: [] };
-    await addEfeTrajectory(link, run, linkedScore, messages, "fixture");
+    await addEfeTrajectory(link, linkedScore, messages, "fixture", artifacts);
     expect(linkedScore.issues?.[0]).toContain("real directory");
     expect(linkedScore.review).toBeUndefined();
     await writeFile(join(data, "trajectory.npz"), "broken");
-    await addEfeTrajectory(output, run, score, messages, "fixture");
+    await addEfeTrajectory(output, score, messages, "fixture", artifacts);
     expect(score).toMatchObject({ score: 0, invalid: false });
     expect(score.issues?.at(-1)).toContain("trajectory import:");
   });
@@ -234,7 +235,7 @@ describe("Harbor scoring of EFE tasks", () => {
   it("imports the trajectory with the Agent session from the solve run, other tasks untouched", async () => {
     const root = await mkdtemp(join(tmpdir(), "orbit-efe-harbor-"));
     const solveOut = join(root, "solve", "orbit", "output");
-    const data = join(solveOut, "services/sim/data");
+    const data = join(solveOut, "harbor/t/artifacts/data");
     await mkdir(data, { recursive: true });
     await writeFile(join(data, "episode.jsonl"), journal);
     await writeFile(join(data, "final.json"), JSON.stringify(final));
@@ -249,25 +250,35 @@ describe("Harbor scoring of EFE tasks", () => {
         message: { content: [{ type: "tool_use", id: "t", name: "Bash", input: {} }] },
       })}\n`,
     );
-    const verifyOut = join(root, "verify", "orbit", "output");
-    await mkdir(join(verifyOut, "collected/logs/verifier"), { recursive: true });
-    await writeFile(join(verifyOut, "collected/logs/verifier/reward.txt"), "1\n");
-    const solveRun = {
-      spec: RunSpec.parse({
-        image: "fixture",
-        command: ["true"],
-        services: [{ name: "sim", image: "fixture", collect: ["/data/episode.jsonl"] }],
-      }),
-    } as Run;
-    const verifyRun = { spec: RunSpec.parse({ image: "fixture", command: ["true"] }) } as Run;
+    await writeFile(
+      join(solveOut, "harbor/t/orbit-harbor.json"),
+      JSON.stringify({ state: "finished", verifierMode: "separate", rewards: { reward: 1 } }),
+    );
+    await writeFile(
+      join(data, "../manifest.json"),
+      JSON.stringify(
+        ["episode.jsonl", "final.json", "trajectory.npz"].map((name) => ({
+          service: "sim",
+          status: "ok",
+          type: "file",
+          source: `/data/${name}`,
+          destination: `artifacts/data/${name}`,
+        })),
+      ),
+    );
+    const solveRun = { spec: RunSpec.parse({ backend: "process", command: ["true"] }) };
     const request = (task: string) =>
       ({
         protocol: 1,
         op: "score",
-        benchmark: { name: "efe", path: root, config: {} },
+        benchmark: {
+          name: "efe",
+          path: root,
+          config: { runtime: "official", harborPython: "/fixture/python" },
+        },
         trial: { id: "t", task, method: { name: "e", agent: "empty" }, options: {} },
         solve: { run: solveRun, output: solveOut },
-        verify: { run: verifyRun, output: verifyOut },
+        verify: { run: solveRun, output: solveOut },
       }) as never;
     const efe = (await handle(harborAdapter, request("metaworldplus-reach"))) as ScoreResult;
     expect(efe).toMatchObject({ score: 1, invalid: false });

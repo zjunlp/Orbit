@@ -17,7 +17,7 @@ import { agentResponded } from "../../../sessions/index.ts";
 import type { RunDescription, ScoreReply, TrialRequest } from "../handlers.ts";
 import { extensionOf } from "./extensions.ts";
 import { harborReward, rewardScaleIssue } from "./reward.ts";
-import type { HarborOptions, HarborTask } from "./task.ts";
+import type { HarborRegistration, HarborTask } from "./task.ts";
 
 const RUNNER = "orbit_harbor_trial.py";
 /** Harbor writes trials under `$ORBIT_OUTPUT/<TRIALS_DIR>/<trial name>`. */
@@ -69,7 +69,7 @@ export function trialResources(t: HarborTask) {
   const solve = {
     cpus: t.env.cpus + services.reduce((n, s) => n + (s.cpus ?? 1), 0) + agentEgress,
     memGB: t.env.memGB + services.reduce((n, s) => n + (s.memGB ?? 1), 0) + agentEgress,
-    gpus: Math.max(t.env.gpus, ...services.map((s) => s.gpus ?? 0)),
+    gpus: t.env.gpus,
   };
   const verifyEgress = separate && !t.verifier.network ? 1 : 0;
   const verify = separate
@@ -97,7 +97,7 @@ const overlapping = (t: HarborTask) => t.steps > 1 && t.verifier.mode === "separ
 export function officialSolve(
   t: HarborTask,
   req: TrialRequest,
-  opts: HarborOptions,
+  opts: HarborRegistration,
   environmentEnv?: Record<string, string>,
 ) {
   const { trial } = req;
@@ -129,7 +129,7 @@ export function officialSolve(
   const phases = Math.max(1, t.steps);
   const agentSec = phases * (trial.timeoutMin ? trial.timeoutMin * 60 : (t.agentTimeoutSec ?? 600));
   const verifierSec = phases * (t.verifierTimeoutSec ?? 600);
-  const runner = [opts.harborPython as string, "-I", runnerScript(), request];
+  const runner = [opts.harborPython, "-I", runnerScript(), request];
   const spec: RunDescription = {
     backend: "process",
     // Orbit appends the Harness argv (with its auth, bundle and network) after the runner's own.

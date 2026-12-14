@@ -122,7 +122,7 @@ export function classify(
   if (!verify && agent)
     return out("invalid", null, [...setup, "verify skipped"], agentFailureKind(agent));
   if (!verify) return out("unknown", null, ["verify not run"]);
-  // Verified in the solve run's container (its after phase), as Harbor's shared verifier mode.
+  // Verified in the solve run's container (its after phase).
   if (verify.id === solve.id && solve.spec.after) {
     const a = solve.after;
     if (!a || a.state === "running") return out("unknown", null, ["verify did not finish"]);

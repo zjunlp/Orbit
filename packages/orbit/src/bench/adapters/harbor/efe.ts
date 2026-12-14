@@ -1,7 +1,7 @@
 // Embodied First Exam evidence: the MetaWorld+ simulator journal indexed with the Agent session.
 import { lstat, open, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Run, ScoreResult, SessionMessage } from "../../../contracts/index.ts";
+import type { ScoreResult, SessionMessage } from "../../../contracts/index.ts";
 import { efeActions, importEfeTrajectory } from "./efe-trajectory.ts";
 
 async function readArtifact(root: string, relative: string, limit: number): Promise<Buffer | null> {
@@ -35,50 +35,39 @@ async function readArtifact(root: string, relative: string, limit: number): Prom
 /** Called by the daemon after scoring; review failures never change evaluation or reward. */
 export async function addEfeTrajectory(
   output: string,
-  run: Run,
   score: ScoreResult,
   messages: SessionMessage[],
   goal: string,
-  officialArtifacts?: string,
+  officialArtifacts: string,
 ): Promise<void> {
-  const service = run.spec.services?.find((item) => item.name === "sim");
-  if (!officialArtifacts && !service?.collect.includes("/data/episode.jsonl")) return;
-  const root = officialArtifacts ? `${officialArtifacts}/data` : "services/sim/data";
+  const root = `${officialArtifacts}/data`;
   try {
     const directory = await lstat(output);
     if (!directory.isDirectory() || directory.isSymbolicLink())
       throw new Error("trajectory output must be a real directory");
     // Harbor flattens services into one artifacts directory. Only use the simulator's files.
-    let collected: Set<string> | undefined;
-    if (officialArtifacts) {
-      const manifest = await readArtifact(
-        output,
-        `${officialArtifacts}/manifest.json`,
-        1024 * 1024,
-      );
-      if (!manifest) throw new Error("Harbor artifact manifest is missing");
-      collected = new Set<string>();
-      for (const entry of JSON.parse(manifest.toString("utf8"))) {
-        if (
-          entry.service === "sim" &&
-          entry.status === "ok" &&
-          entry.type === "file" &&
-          entry.destination === `artifacts${entry.source}`
-        )
-          collected.add(entry.source);
-      }
-      if (!collected.has("/data/episode.jsonl") || !collected.has("/data/final.json"))
-        throw new Error("Harbor did not collect the simulator journal and final verdict");
+    const collected = new Set<string>();
+    const manifest = await readArtifact(output, `${officialArtifacts}/manifest.json`, 1024 * 1024);
+    if (!manifest) throw new Error("Harbor artifact manifest is missing");
+    for (const entry of JSON.parse(manifest.toString("utf8"))) {
+      if (
+        entry.service === "sim" &&
+        entry.status === "ok" &&
+        entry.type === "file" &&
+        entry.destination === `artifacts${entry.source}`
+      )
+        collected.add(entry.source);
     }
+    if (!collected.has("/data/episode.jsonl") || !collected.has("/data/final.json"))
+      throw new Error("Harbor did not collect the simulator journal and final verdict");
     const journal = await readArtifact(output, `${root}/episode.jsonl`, 16 * 1024 * 1024);
     const final = await readArtifact(output, `${root}/final.json`, 1024 * 1024);
     if (!journal || !final) throw new Error("EFE journal or final verdict is missing");
-    const archive =
-      !collected || collected.has("/data/trajectory.npz")
-        ? await readArtifact(output, `${root}/trajectory.npz`, 64 * 1024 * 1024)
-        : null;
+    const archive = collected.has("/data/trajectory.npz")
+      ? await readArtifact(output, `${root}/trajectory.npz`, 64 * 1024 * 1024)
+      : null;
     const media = async (name: string) => {
-      if (collected && !collected.has(`/data/${name}`)) return undefined;
+      if (!collected.has(`/data/${name}`)) return undefined;
       const path = `${root}/${name}`;
       // Validate every parent without loading video bytes.
       let current = output;

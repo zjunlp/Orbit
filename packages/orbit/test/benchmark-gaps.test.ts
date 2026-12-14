@@ -1,14 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
-import {
-  findHarborTasks,
-  harborSolveSpec,
-  harborVerifySpec,
-} from "../src/bench/adapters/harbor/index.ts";
+import { officialSolve } from "../src/bench/adapters/harbor/official-runtime.ts";
+import { findHarborTasks } from "../src/bench/adapters/harbor/task.ts";
 import { toRunSpec } from "../src/bench/run-spec.ts";
 import {
   AdapterSpecResponse,
@@ -57,7 +54,7 @@ finally:
   expect(ScoreResult.parse(reply.score).invalid).toBe(false);
 });
 
-it("preserves task users and excludes artifact caches before independent verification", () => {
+it("leaves command users and artifact filters in the task passed to Harbor", () => {
   const tasks = join(root, "harbor");
   write(
     join(tasks, "one/task.toml"),
@@ -79,22 +76,18 @@ docker_image = "example:verifier-fixture"
   const task = findHarborTasks(tasks)[0];
   if (!task) throw new Error("missing fixture");
   expect(task.supported).toBe(true);
-  const solve = harborSolveSpec(task, { name: "empty", agent: "empty" }, join(root, "staging"));
-  expect(solve).toMatchObject({ root: true, commandUser: "agent" });
-  const output = join(root, "solve");
-  write(join(output, "collected/app/src/file.c"), "source");
-  write(join(output, "collected/app/src/file.o"), "binary");
-  write(join(output, "collected/app/.git/config"), "private config");
-  write(join(output, "collected/app/tests/test.c"), "excluded original tests");
-  write(join(output, "collected/app/src/cache/deep.tmp"), "excluded cache");
-  const staging = join(root, "verify");
-  const verify = harborVerifySpec(task, output, staging);
-  expect(readFileSync(join(staging, "artifacts/app/src/file.c"), "utf8")).toBe("source");
-  expect(existsSync(join(staging, "artifacts/app/src/file.o"))).toBe(false);
-  expect(existsSync(join(staging, "artifacts/app/.git/config"))).toBe(false);
-  expect(existsSync(join(staging, "artifacts/app/tests"))).toBe(false);
-  expect(existsSync(join(staging, "artifacts/app/src/cache"))).toBe(false);
-  expect(verify.spec.commandUser).toBeUndefined();
+  const staging = join(root, "staging");
+  const { spec } = officialSolve(
+    task,
+    { trial: { id: "test", method: { agent: "empty" }, staging } } as never,
+    { harborPython: "/fixture/python" },
+  );
+  expect(spec.backend).toBe("process");
+  expect(spec.commandUser).toBeUndefined();
+  expect(spec.after).toBeUndefined();
+  expect(JSON.parse(readFileSync(join(staging, "harbor-trial.json"), "utf8")).taskPath).toBe(
+    join(tasks, "one"),
+  );
 });
 
 it("limits command users to supported Docker runs and keeps the later phase outside the user switch", () => {

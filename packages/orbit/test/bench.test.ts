@@ -1,5 +1,4 @@
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -11,20 +10,9 @@ import {
   scorerIssues,
 } from "../src/bench/adapters/asi.ts";
 import { handle } from "../src/bench/adapters/handlers.ts";
-import {
-  durationSec,
-  interpolate,
-  parseCompose,
-  sizeGB,
-} from "../src/bench/adapters/harbor/compose.ts";
-import {
-  findHarborTasks,
-  harborAdapter,
-  harborReward,
-  harborSolveSpec,
-  harborVerifySpec,
-  parseArtifacts,
-} from "../src/bench/adapters/harbor/index.ts";
+import { harborAdapter } from "../src/bench/adapters/harbor/index.ts";
+import { harborReward } from "../src/bench/adapters/harbor/reward.ts";
+import { findHarborTasks } from "../src/bench/adapters/harbor/task.ts";
 import { classify, solveVerdict } from "../src/bench/classify.ts";
 import { AdapterClient, callAdapter } from "../src/bench/library/adapter-client.ts";
 import {
@@ -43,11 +31,9 @@ import {
   type Benchmark,
   isAgentMethod,
   isCliMethod,
-  leaseRequest,
   Method,
   type Run,
   RunSpec,
-  type ServiceSpec,
   type Trial,
 } from "../src/contracts/index.ts";
 import { rewriteDockerArgs, type ShimConfig } from "../src/executor/process/shim.ts";
@@ -235,7 +221,7 @@ SEED = 1
       "environment",
       "docker-compose.yaml",
     ),
-    "services:\n  db:\n    image: postgres:16\n    volumes: [data:/var/lib/postgresql]\n",
+    "services:\n  db:\n    image: postgres:16\n    volumes: [data:/var/lib/postgresql]\nvolumes:\n  data: {}\n",
   );
   // A simulator next to the Agent, as in TB-Science (a harbor-canary compose, trimmed).
   const sidecar = task(
@@ -327,21 +313,6 @@ command = "true"
     `mcp_servers = []\n[environment]\nmcp_servers = []\n[verifier.environment]\n`,
   );
 
-  it("parses artifacts: strings, tables, and skips placeholders and other services", () => {
-    const r = parseArtifacts([
-      "/a/",
-      { source: "/b", destination: "/c" },
-      { source: "/d", exclude: ["*"] },
-      { source: "/e", service: "db" },
-    ]);
-    expect(r.artifacts).toEqual([
-      { source: "/a", destination: "/a" },
-      { source: "/b", destination: "/c" },
-      { source: "/e", destination: "/e", service: "db" },
-    ]);
-    expect(r.skipped).toEqual(["/d"]);
-  });
-
   it("lists tasks and explains the unsupported ones", () => {
     const ts = findHarborTasks(root);
     const by = Object.fromEntries(ts.map((t) => [t.id, t]));
@@ -361,301 +332,92 @@ command = "true"
     expect(by.sr?.env).toMatchObject({ cpus: 4, memGB: 8, network: false });
     expect(by.sr?.tags).toEqual({ domain: "physics" });
     expect(by.shared?.reason).toBeNull();
-    expect(by.compose?.reason).toMatch(
-      /compose service db: volume data is not declared at the top level/,
-    );
+    expect(by.compose?.supported).toBe(true);
+    expect(by.sidecar?.compose?.services).toMatchObject([{ name: "sim", cpus: 2, memGB: 3 }]);
+    expect(by.conditions?.reason).toContain("template without a default");
+    expect(by.conditions?.reason).toContain("gpu_types without a GPU reservation");
+    expect(by.conditions?.env.network).toBe(false);
+    expect(by["implicit-shared"]?.verifier.mode).toBe("shared");
+    expect(by["implicit-shared"]?.reason).toContain("tests/test.sh missing");
+    expect(by["implicit-separate"]?.verifier.mode).toBe("separate");
+    expect(by.fallback).toMatchObject({
+      supported: true,
+      verifier: { mode: "separate", network: false },
+    });
     expect(by.broken?.reason).toMatch(/^task.toml:/);
     const req = { protocol: 1 as const, op: "tasks" as const };
     const reply = handle(harborAdapter, {
       ...req,
-      benchmark: { name: "t", path: root, config: {} },
+      benchmark: {
+        name: "t",
+        path: root,
+        config: { runtime: "official", harborPython: "/fixture/python" },
+      },
     });
     expect((reply as { tasks: { id: string }[] }).tasks.map((t) => t.id)).toContain("sr");
     expect(() =>
       handle(harborAdapter, {
         ...req,
         op: "solve",
-        benchmark: { name: "t", path: root, config: {} },
+        benchmark: {
+          name: "t",
+          path: root,
+          config: { runtime: "official", harborPython: "/fixture/python" },
+        },
       }),
     ).toThrow(/solve request without trial/);
   });
 
-  it("verifies shared-mode tasks in the solve container, after the method", async () => {
-    const t = findHarborTasks(root).find((x) => x.id === "shared");
-    if (!t) throw new Error("task missing");
-    const staging = join(tmp, "shared-solve");
-    const spec = harborSolveSpec(t, { name: "e", agent: "empty" }, staging);
-    expect(spec.after).toEqual({
-      command: [
-        "sh",
-        "-c",
-        "mkdir -p /logs/verifier /logs/agent && chmod +x /tests/test.sh 2>/dev/null; (/tests/test.sh) > /logs/verifier/test-stdout.txt 2>&1",
-      ],
-      timeoutMin: 1.5,
-      env: { G: "1" },
-      // tests/ reaches the container only once the method is done.
-      copy: [{ source: join(staging, "tests"), target: "/tests" }],
-      network: false,
-      collect: ["/logs/verifier"],
-    });
-    expect(spec.mounts).toEqual([]);
-    expect(spec.mkdirs).toEqual(["/logs/agent", "/logs/verifier", "/logs/artifacts"]);
-    const b = { name: "x", adapter: "harbor", path: root, config: {}, env: {}, passEnv: ["K"] };
-    const rs = toRunSpec(
-      spec,
-      { name: "e", agent: "empty" },
-      b as unknown as Benchmark,
-      "solve",
-      () => requireAgent("codex"),
-    );
-    expect(rs.after?.passEnv).toEqual(["K"]);
-    expect(rs.passEnv ?? []).toEqual([]);
-    expect(RunSpec.safeParse(rs).success).toBe(true);
-
-    // The reward comes from the solve run's output/after/.
-    const out = join(tmp, "shared-out");
-    write(join(out, "after", "logs", "verifier", "reward.txt"), "1\n");
-    const solveRun = { spec: { after: spec.after } } as unknown as Run;
-    const reply = (await handle(harborAdapter, {
-      protocol: 1,
-      op: "score",
-      benchmark: { name: "t", path: root, config: {} },
-      trial: { id: "t1", task: "shared", method: { name: "e", agent: "empty" }, seed: 1, staging },
-      solve: { run: solveRun, output: out },
-      verify: { run: solveRun, output: out },
-    } as never)) as { score: number };
-    expect(reply.score).toBe(1);
+  it("refuses execution of old snapshots instead of switching the frozen runtime", () => {
+    const snapshots: Record<string, string>[] = [
+      {},
+      { runtime: "orbit" },
+      { runtime: "orbit", harborPython: "/fixture/python" },
+    ];
+    for (const config of snapshots) {
+      expect(() =>
+        handle(harborAdapter, {
+          protocol: 1,
+          op: "tasks",
+          benchmark: { name: "t", path: root, config },
+        }),
+      ).toThrow(/retired/);
+    }
   });
-
-  it("turns a docker-compose environment into services next to the run", () => {
-    const t = findHarborTasks(root).find((x) => x.id === "sidecar");
-    if (!t) throw new Error("task missing");
-    expect(t.reason).toBeNull();
-    const env = join(root, "tasks", "sidecar", "environment");
-    const spec = harborSolveSpec(t, { name: "e", agent: "empty" }, join(tmp, "sc-solve"));
-    expect(spec).toMatchObject({
-      env: { SIM_URL: "http://sim:8788" },
-      workdir: "/app",
-      collect: ["/app/out.json", "/logs/artifacts"],
-      networks: [{ name: "task", internal: true }],
-      runNetworks: ["default", "task"],
-      dependsOn: ["sim"],
-    });
-    // `main`'s compose command is Harbor's keep-alive; Orbit runs the method instead.
-    expect(spec.command).toEqual(["true"]);
-    const [sim] = spec.services as ServiceSpec[];
-    expect(sim).toMatchObject({
-      name: "sim",
-      dockerfile: join(env, "sim", "Dockerfile"),
-      context: env,
-      command: ["python3", "/srv/sim.py"],
-      cpus: 2,
-      memGB: 3,
-      readOnly: true,
-      capDrop: ["ALL"],
-      networks: ["task"],
-      collect: ["/state/usage.json"],
-      healthcheck: {
-        command: ["python3", "-c", "print('ok')"],
-        intervalSec: 2,
-        timeoutSec: 1.5,
-        startPeriodSec: 60,
-        retries: 5,
-      },
-    });
-    const parsed = RunSpec.parse(spec);
-    expect(leaseRequest(parsed)).toMatchObject({ cpus: 4, memGB: 7 });
-
-    // Service artifacts come from output/services/<name>/ into the verifier.
-    const out = join(tmp, "sc-out");
-    write(join(out, "collected", "app", "out.json"), "{}");
-    write(join(out, "services", "sim", "state", "usage.json"), "{}");
-    const v = harborVerifySpec(t, out, join(tmp, "sc-verify"));
-    expect(v.missing).toEqual([]);
-    expect(v.spec.mounts?.map((m) => m.target)).toEqual([
-      "/app/out.json",
-      "/state/usage.json",
-      "/logs/artifacts",
-    ]);
+  it("reads rewards from reward.txt or reward.json", () => {
+    const d = (n: string) => join(tmp, "reward", n);
+    write(join(d("txt"), "reward.txt"), "0.75\n");
+    write(join(d("json"), "reward.json"), '{"reward": 1}');
+    write(join(d("single"), "reward.json"), '{"accuracy": 0.5}');
+    write(join(d("bad"), "reward.txt"), "n/a");
+    mkdirSync(d("none"), { recursive: true });
+    expect(harborReward(d("txt"))).toMatchObject({ score: 0.75, maxScore: 1, invalid: false });
+    expect(harborReward(d("json")).score).toBe(1);
+    expect(harborReward(d("single")).score).toBe(0.5);
+    expect(harborReward(d("bad")).invalid).toBe(true);
+    expect(harborReward(d("none"))).toMatchObject({ score: null, invalid: true });
   });
+});
 
-  it("runs [[verifier.collect]] hooks before artifacts are collected", () => {
-    const d = task(
-      "hooks",
-      `artifacts = ["/tmp/agent.patch"]
-[verifier]
-environment_mode = "separate"
-[[verifier.collect]]
-command = "cd /app && git diff > /tmp/agent.patch"
-[[verifier.collect]]
-service = "db"
-command = "pg_dump > /tmp/db.sql"
-timeout_sec = 120
-`,
-    );
-    write(
-      join(d, "environment", "docker-compose.yaml"),
-      "services:\n  db:\n    image: postgres:16\n",
-    );
-    const t = findHarborTasks(root).find((x) => x.id === "hooks");
-    expect(t?.reason).toBeNull();
-    const spec = harborSolveSpec(t as never, { name: "e", agent: "empty" }, join(tmp, "hk"));
-    expect(spec.hooks).toEqual([
-      { command: "cd /app && git diff > /tmp/agent.patch", timeoutSec: 60 },
-      { service: "db", command: "pg_dump > /tmp/db.sql", timeoutSec: 120 },
-    ]);
-    expect(RunSpec.safeParse(spec).success).toBe(true);
-    expect(RunSpec.safeParse({ ...spec, services: [] }).success).toBe(false);
-  });
-
-  it("reads the Compose subset: interpolation, durations, sizes, conditions", () => {
-    const p: string[] = [];
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: compose interpolation fixtures
-    expect(interpolate("${A}-${B:-x}-${C-y}-$$-$A", { A: "1", B: "" }, p)).toBe("1-x-y-$-1");
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: compose interpolation fixtures
-    expect(interpolate("${MISSING}", {}, p)).toBe("");
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: asserts the compose interpolation message
-    expect(p).toEqual(["compose variable ${MISSING} is not set"]);
-    expect([durationSec("1m30s"), durationSec("500ms"), durationSec(7), durationSec("x")]).toEqual([
-      90,
-      0.5,
-      7,
-      null,
-    ]);
-    expect([sizeGB("12g"), sizeGB("4096M"), sizeGB("512mb"), sizeGB("lots")]).toEqual([
-      12,
-      4,
-      0.5,
-      null,
-    ]);
-    const d = join(tmp, "compose-cond");
-    write(
-      join(d, "docker-compose.yaml"),
-      `services:
-  a:
-    image: x
-    depends_on:
-      b: { condition: service_completed_successfully }
-  b:
-    image: y
-  c:
-    image: z
-    depends_on: { b: { condition: service_healthy } }
-    ports: ["80:80"]
-`,
-    );
-    const problems: string[] = [];
-    parseCompose(join(d, "docker-compose.yaml"), d, null, null, {}, problems);
-    expect(problems).toEqual([
-      "compose service a: depends_on b condition service_completed_successfully is not supported",
-      "compose service c: ports is not supported",
-      "compose service c: depends on b being healthy, but it has no healthcheck",
-    ]);
-  });
-
-  it("resolves verifier modes, images and networks like Harbor", () => {
-    const by = Object.fromEntries(findHarborTasks(root).map((t) => [t.id, t]));
-    expect(by["implicit-shared"]?.verifier.mode).toBe("shared");
-    expect(by["implicit-shared"]?.reason).toMatch(/tests\/test.sh missing/);
-    const sep = by["implicit-separate"];
-    expect(sep?.supported).toBe(true);
-    expect(sep?.verifier).toMatchObject({ mode: "separate", network: true, bundledTests: true });
-    expect(sep?.verifier.image).toEqual({
-      dockerfile: join(root, "tasks", "implicit-separate", "tests", "Dockerfile"),
-    });
-    expect(by["empty-lists"]?.supported).toBe(true);
-
-    const fb = by.fallback;
-    if (!fb) throw new Error("task missing");
-    expect(fb.supported).toBe(true);
-    expect(fb.env).toMatchObject({ image: { image: "ghcr.io/x/env:1" }, workdir: "/repo" });
-    // The copied environment keeps its network policy and variables; [verifier.env] adds to them.
-    expect(fb.verifier).toMatchObject({
-      image: { image: "ghcr.io/x/env:1" },
-      bundledTests: false,
-      network: false,
-      vars: { A: "1", B: "2" },
-      workdir: "/repo",
-    });
-    const solve = harborSolveSpec(fb, { name: "e", agent: "empty" }, join(tmp, "fb-solve"));
-    expect(solve).toMatchObject({ image: "ghcr.io/x/env:1", workdir: "/repo" });
-    expect(solve.dockerfile).toBeUndefined();
-    const { spec } = harborVerifySpec(fb, join(tmp, "fb-out"), join(tmp, "fb-verify"));
-    expect(spec.image).toBe("ghcr.io/x/env:1");
-    expect(spec.mounts).toContainEqual({
-      source: join(tmp, "fb-verify", "tests"),
-      target: "/tests",
-      mode: "rw",
-    });
-
-    const reason = by.conditions?.reason ?? "";
-    for (const m of [
-      /agent-phase network_mode "allowlist"/,
-      /\[environment\] gpu_types/,
-      /\[environment\] mcp_servers/,
-      /\[environment\.env\] \$\{VAR\} template/,
-    ])
-      expect(reason).toMatch(m);
-  });
-
-  it("builds oracle, empty and agent solve runs, and a verify run with copied artifacts", () => {
-    const t = findHarborTasks(root).find((x) => x.id === "sr");
-    if (!t) throw new Error("task missing");
-    const staging = join(tmp, "staging");
-    const oracle = harborSolveSpec(t, { name: "oracle", agent: "oracle" }, staging);
-    expect(oracle.command).toEqual(["bash", "/solution/solve.sh"]);
-    expect(oracle.env).toMatchObject({ SEED: "1" });
-    // Harbor's /logs/artifacts convention directory travels without a declaration.
-    expect(oracle.collect).toEqual(["/app/out", "/logs/artifacts"]);
-    expect(oracle.network).toBe(false);
-    expect(oracle.timeoutMin).toBe(10);
-    const empty = harborSolveSpec(t, { name: "empty", agent: "empty" }, staging);
-    expect(empty.command).toEqual(["true"]);
-    const agent = harborSolveSpec(
-      t,
-      { name: "c", agent: "codex", auth: "p", model: "m", effort: "high" },
-      staging,
-      5,
-    );
-    // The adapter only gives the instruction; Orbit turns it into the Agent CLI command.
-    expect(agent.command).toBeUndefined();
-    expect(agent.agentTask).toEqual({ instruction: "x\n" });
-    expect(agent.timeoutMin).toBe(5);
-
-    const solveOut = join(tmp, "solve-out");
-    const plan0 = harborVerifySpec(t, solveOut, staging);
-    expect(plan0.missing).toEqual(["/app/out"]);
-    write(join(solveOut, "collected", "app", "out", "result.txt"), "42\n");
-    const plan = harborVerifySpec(t, solveOut, staging);
-    expect(plan.missing).toEqual([]);
-    expect(plan.spec.timeoutMin).toBe(2);
-    expect(plan.spec.collect).toEqual(["/logs/verifier"]);
-    expect(JSON.stringify(plan.spec.mounts)).toContain("/app/out");
-    // Not written by the solve run: still mounted (empty), and not reported as missing.
-    expect(plan.spec.mounts).toContainEqual({
-      source: join(staging, "artifacts", "logs", "artifacts"),
-      target: "/logs/artifacts",
-      mode: "rw",
-    });
-  });
-
+describe("adapter Run planning", () => {
   it("lets Orbit add the Agent command, auth, env and grader secrets", () => {
-    const t = findHarborTasks(root).find((x) => x.id === "sr");
-    if (!t) throw new Error("task missing");
     const b = {
       name: "tbs",
-      adapter: "harbor",
-      path: root,
+      adapter: "manifest",
+      path: tmp,
       config: {},
       env: { B: "1" },
       passEnv: ["GRADER_KEY"],
     } as unknown as Benchmark;
-    const staging = join(tmp, "staging-pe");
     const codex = { name: "c", agent: "codex" as const, auth: "p", bundle: "/m", model: "m" };
     const oracle = { name: "oracle", agent: "oracle" as const };
 
-    const agent = toRunSpec(harborSolveSpec(t, codex, staging), codex, b, "solve", () =>
-      requireAgent("codex"),
+    const agent = toRunSpec(
+      { image: "x", network: false, agentTask: { instruction: "x\n" } },
+      codex,
+      b,
+      "solve",
+      () => requireAgent("codex"),
     );
     expect(agent.command?.slice(0, 2)).toEqual(["codex", "exec"]);
     expect(agent.command?.at(-1)).toBe("x\n");
@@ -663,17 +425,17 @@ timeout_sec = 120
     expect(agent.env).toEqual({ B: "1" });
     expect(agent.passEnv ?? []).toEqual([]);
 
-    const solve = toRunSpec(harborSolveSpec(t, oracle, staging), oracle, b, "solve", () =>
-      requireAgent("codex"),
+    const solve = toRunSpec(
+      { image: "x", command: ["true"], env: { SEED: "1" } },
+      oracle,
+      b,
+      "solve",
+      () => requireAgent("codex"),
     );
     expect(solve.auth).toBeUndefined();
     expect(solve.env).toEqual({ B: "1", SEED: "1" });
-    const verify = toRunSpec(
-      harborVerifySpec(t, join(tmp, "solve-out"), staging).spec,
-      oracle,
-      b,
-      "verify",
-      () => requireAgent("codex"),
+    const verify = toRunSpec({ image: "x", command: ["true"] }, oracle, b, "verify", () =>
+      requireAgent("codex"),
     );
     expect(verify).toMatchObject({ passEnv: ["GRADER_KEY"], priority: 1 });
 
@@ -714,57 +476,6 @@ timeout_sec = 120
         () => requireAgent("codex"),
       ),
     ).toThrow(/after phase/);
-  });
-
-  it("uses the same executable verifier and stdout capture in separate and shared modes", () => {
-    const separate = findHarborTasks(root).find((t) => t.id === "sr");
-    const shared = findHarborTasks(root).find((t) => t.id === "shared");
-    if (!separate || !shared) throw new Error("task missing");
-    const staging = join(tmp, "verifier-command");
-    const { spec } = harborVerifySpec(separate, join(tmp, "command-output"), staging);
-    const solve = harborSolveSpec(shared, { name: "e", agent: "empty" }, join(staging, "shared"));
-    expect(spec.command).toEqual(solve.after?.command);
-    const tests = join(staging, "local-tests");
-    const logs = join(staging, "local-logs");
-    const script = join(tests, "test.sh");
-    write(
-      script,
-      `#!/usr/bin/env python3
-import os, sys
-print("verifier stdout")
-print("verifier stderr", file=sys.stderr)
-with open(os.environ["REWARD"], "w") as f:
-    f.write("0.5")
-sys.exit(7)
-`,
-    );
-    chmodSync(script, 0o644);
-    const result = spawnSync(
-      "sh",
-      ["-c", (spec.command?.[2] ?? "").replaceAll("/tests", tests).replaceAll("/logs", logs)],
-      { encoding: "utf8", env: { ...process.env, REWARD: join(logs, "verifier/reward.txt") } },
-    );
-    expect(result.status).toBe(7);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toBe("");
-    const output = readFileSync(join(logs, "verifier/test-stdout.txt"), "utf8");
-    expect(output).toContain("verifier stdout");
-    expect(output).toContain("verifier stderr");
-    expect(harborReward(join(logs, "verifier"))).toMatchObject({ score: 0.5, invalid: false });
-  });
-
-  it("reads rewards from reward.txt or reward.json", () => {
-    const d = (n: string) => join(tmp, "reward", n);
-    write(join(d("txt"), "reward.txt"), "0.75\n");
-    write(join(d("json"), "reward.json"), '{"reward": 1}');
-    write(join(d("single"), "reward.json"), '{"accuracy": 0.5}');
-    write(join(d("bad"), "reward.txt"), "n/a");
-    mkdirSync(d("none"), { recursive: true });
-    expect(harborReward(d("txt"))).toMatchObject({ score: 0.75, maxScore: 1, invalid: false });
-    expect(harborReward(d("json")).score).toBe(1);
-    expect(harborReward(d("single")).score).toBe(0.5);
-    expect(harborReward(d("bad")).invalid).toBe(true);
-    expect(harborReward(d("none"))).toMatchObject({ score: null, invalid: true });
   });
 });
 

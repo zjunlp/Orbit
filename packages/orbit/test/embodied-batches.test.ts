@@ -33,7 +33,7 @@ function fixture() {
   const store = new Store(paths.db);
   fixtures.push({ store, home });
   const registry = new BenchmarkRegistry(paths.benchmarks);
-  registry.put({ name: "synthetic", adapter: "harbor", path: home });
+  registry.put({ name: "synthetic", adapter: "manifest", path: home });
   const runs = new RunService({ store, paths, probe: vi.fn() });
   const bench = new BenchService({ store, paths, runs, registry, self: [process.execPath] });
   const at = new Date().toISOString();

@@ -396,7 +396,7 @@ export const RunSpec = z
     dependsOn: z.array(ServiceName).default([]),
     /** A phase run in the same container after `command` (docker runs). */
     after: AfterPhase.optional(),
-    /** Absolute directories created in the container before `command` (e.g. Harbor's /logs/*). */
+    /** Absolute directories created in the container before `command`. */
     mkdirs: z.array(z.string()).default([]),
     /** Named volumes created for the run (with services) and removed with it. */
     volumes: z.array(VolumeName).default([]),
@@ -410,7 +410,7 @@ export const RunSpec = z
     entrypoint: z.string().min(1).optional(),
     /**
      * Shell commands run once `command` has exited, in the run's container (kept for them) or in a
-     * service, before anything is collected (e.g. Harbor's `[[verifier.collect]]` snapshots).
+     * service, before anything is collected.
      */
     hooks: z.array(Hook).default([]),
   })

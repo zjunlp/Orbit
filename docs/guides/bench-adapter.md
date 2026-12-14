@@ -86,38 +86,12 @@ orbit bench run tbs -t <task> -m oracle -m empty -n smoke
 orbit bench show <job>
 ```
 
-新建登记时，`harborPython` 自动选择官方 Trial。既有登记保持原执行方式，旧版对照可显式指定 `-c runtime=orbit`。下面的字段翻译、限制与独立 verify Run 仅适用于旧 TS 路径。
-
-| 字段 | 用途 |
-| --- | --- |
-| 顶层 `artifacts` | solve 结束时采集，复制挂载进 verifier 的同一路径（表形式可写 `destination`） |
-| `[environment] docker_image / cpus / memory_mb / gpus / network_mode / env / workdir` | solve Run 的镜像（缺省 `environment/Dockerfile`）、资源、网络、环境变量与工作目录 |
-| `[agent] timeout_sec / network_mode` | solve 超时（`orbit bench run --timeout` 覆盖）与网络 |
-| `[verifier] environment_mode / timeout_sec / env / network_mode`，`[verifier.environment]` | verify Run；模式、镜像与网络的缺省规则同 Harbor（见 design §7），没有 `tests/Dockerfile` 时复用任务环境并把 `tests/` 挂到 /tests |
-| `[solution.env]` | oracle 运行 `solution/solve.sh` 时的环境变量 |
-| `[metadata] domain / field / subfield` | 任务标签 |
-
-`orbit bench tasks` 会列出不支持的设置（如 compose 中未实现的键、`allowlist` 网络、`mcp_servers`、`${VAR}` 模板），
-这些任务不会运行，以免在不同条件下打分。`orbit bench coverage <名>` 按 suite 汇总能运行的任务数和各原因的任务数。
-
-GPU：compose 中没有 `x-orbit-role` 的 NVIDIA reservation 按 Compose 单机语义共享一组卡（`main` 有 reservation 时由
-main 租用，否则由第一个非监控服务租用；监控服务看到同一组卡）；带 `x-orbit-role` 的服务独占自己的卡。
-`[environment] gpu_types` 限定可用型号；本机没有这些型号时可登记 `-c gpuTypes=any`（记为偏差）。
-
-verifier 必须把分数写到 `/logs/verifier/reward.txt`（一个数）或 `reward.json`（`reward` 键或唯一键），满分为 1。
-`environment/docker-compose.yaml` 中的其他服务作为服务容器与 solve Run 一起启动（就绪后才启动 Agent），`service = "<名>"` 的 artifacts 从该服务采集；服务日志在 solve Run 的 `output/services/<名>/log`。shared 模式（默认）的 verifier 在 solve Run 的同一容器里、求解结束后运行（after 阶段），这类 trial 不能 `bench rescore`。
-
-**官方 Harbor 运行时。** 登记时选择运行时，之后该 benchmark 的所有作业都使用这个运行时，失败时不会切换：
-
-```bash
-# Harbor 装在独立环境里，例如 python3.13 -m venv /opt/harbor-venv && /opt/harbor-venv/bin/pip install /path/to/harbor-checkout
-orbit bench add tbs-official /path/to/tasks --adapter harbor \
-  -c runtime=official -c harborPython=/opt/harbor-venv/bin/python
-orbit bench run tbs-official -t <task> -m oracle -m empty -n smoke
-```
+内置适配器只运行官方 Trial。`harborPython` 指向安装了 Harbor 的 Python 解释器，登记时自动写入 `runtime=official`。
+使用外部桥接适配器时须同时指定两个字段。旧登记需要按[迁移说明](benchmark-resources.md#harbor-task-registrations)更新。
+旧作业可查阅报告和产物，复测请提交新作业。网络策略由 Harbor 执行，`allowlistNetwork=public` 已移除。
 
 用[固定源码配方](benchmark-resources.md#harbor-task-registrations)准备时，`--set harborPython=...` 会同时记录 Harbor 版本。
-手动登记可附加 `-c harborVersion=0.27.0` 来固定版本。`orbit bench coverage tbs-official --method codex --all` 按该方法检查任务限制。
+手动登记可附加 `-c harborVersion=0.27.0` 来固定版本。`orbit bench coverage tbs --method codex --all` 按该方法检查任务限制。
 官方 Trial 的评审详情会从 `lock.json` 读取实际任务的 `taskDigest`，并在存在时列出产物清单。
 
 每个 trial 是一个 process Run，内部调用一次官方 `Trial.create()` / `trial.run()`，由 Harbor 完成环境、Agent 与验证。

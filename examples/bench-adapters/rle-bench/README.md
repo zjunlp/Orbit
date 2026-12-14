@@ -109,11 +109,8 @@ without shelf control), not an arbitrary zero floor or a full-reward claim. Othe
 supported tasks carry `oracle=partial` and skip automatic oracle calibration; their reference
 solutions remain available through an explicit `-m oracle` run.
 
-**Legacy TS network difference:** Orbit enables public networking for CLI Agent model
-authentication. RLE's native runner adds only provider/setup hosts to its allowlist.
-The wrapper records this difference on Agent trials; these runs do not establish
-closed-book network parity. The verifier still runs without network access. Full-suite
-parity is not claimed for the unsupported families or untested prepared environments.
+Harbor enforces the task's network policy. Model access and equivalence with the native
+runner's closed-book policy still require separate validation.
 
 Synthetic contract checks (not native simulation checks):
 

@@ -222,12 +222,12 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 - **容器**：GPU 优先用 CDI（`--device nvidia.com/gpu=<UUID>`），否则 `--gpus device=<UUID>`，启动后核对映射与租约一致；
   没有 GPU 租约的容器设 `NVIDIA_VISIBLE_DEVICES=void`。默认以宿主 `uid:gid` 运行（`--root` 例外），`commandUser` 可只把主命令
   切到镜像内已有账户。Run 记录目录挂载为 `/orbit`。镜像本地不存在时先 pull，失败为环境失败；记录镜像内容 ID。
-- **服务容器**（`RunSpec.services`，Harbor compose 环境用）：Run 容器旁的附属容器，是同一 Run 的一部分。租约 = Run 资源 + 各服务资源；
+- **服务容器**（`RunSpec.services`）：Run 容器旁的附属容器，是同一 Run 的一部分。租约 = Run 资源 + 各服务资源；
   有服务的 Run 只在提交节点用 docker 后端运行。按依赖顺序启动（healthcheck 时等到 healthy），per-run 网络，
   标签 `orbit.parent=<run>`；运行中坏掉的服务记入 `Run.services[].failure`（bench 记为 invalid）。
-- **after 阶段**（Harbor shared verifier 用）：主命令结束后在**同一容器**内运行，先采集命令留下的状态，再复制 `tests/` 等输入
+- **after 阶段**：主命令结束后在**同一容器**内运行，先采集命令留下的状态，再复制 `tests/` 等输入
   并按需切换网络。主命令以阶段脚本包装，退出码落文件，daemon 重启后接着等。Run 的 state/exitCode 只反映主命令。
-- **hooks / mkdirs**：主命令结束后、采集前在主容器和服务容器执行的命令（Harbor `[[verifier.collect]]`），失败只记事件。
+- **hooks / mkdirs**：主命令结束后、采集前在主容器和服务容器执行的命令，失败只记事件。
 - **结束阶段持久化**：`Run.phases` 按 quiesce → finalize → render → collect 记录进度与绝对 deadline；重启后继续、不重复已完成步骤；
   取消仍执行 finalize 与采集，只跳过 render。服务按逆拓扑顺序停止。租约直到主容器、服务、网络和卷确认删除才释放。
 
@@ -474,20 +474,16 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 
 接入方式与任务交互要求分开判断。同协议接入优先复用 `agentTask`，按品牌绑定上游脚本的组合须标明限制。所有方式复用 §7.5 和同一条 Run 执行路径。做法见[接入指南](guides/bench-adapter.md)与[发现与接入](guides/benchmark-onboarding.md)。
 
-- **Harbor 适配器**（`bench/adapters/harbor/`：任务解析 `task.ts`、Compose 子集 `compose.ts`、Orbit 运行时 `orbit-runtime.ts`；EFE、TextArena 等组织专有证据只在 `extensions.ts`）：任务目录含 `task.toml`、`instruction.md`、`environment/`、`tests/`、`solution/`。
-  镜像、资源、超时、网络和用户来自 `task.toml`。旧 TS 运行时按 Harbor 规则解析 verifier 模式，shared 在 solve 容器的 after 阶段运行 `tests/test.sh`，
-  separate 起独立 verify Run；`environment/docker-compose.yaml` 翻译成服务容器（无 `x-orbit-role` 的 GPU reservation 按 Compose
-  单机语义共享同一组卡）。**未实现的设置一律标为 unsupported 而不是忽略**；用户显式允许的偏差（如 `allowlistNetwork=public`、
-  `gpuTypes=any`）写入任务 tag `deviations` 并作为每个 trial 的 issue。主指标 `resolved`（reward ≥ 1 的比例）。
-  **运行时**由注册固定。新建内置 Harbor 登记时，`-c harborPython=<绝对路径>` 选择 `runtime=official`，
-  让每个 trial 在一个 process Run 中运行一次官方 Harbor `Trial.create()/trial.run()`（`bench/adapters/harbor/official-runtime.ts`，
+- **Harbor 适配器**（`bench/adapters/harbor/`）只运行官方 Trial。`task.ts` 和 `compose.ts` 读取元数据，检查方法、验证模式和资源需求。Harbor 执行原始任务，管理 Compose、网络策略、产物传递和验证。`extensions.ts` 处理 EFE、TextArena 的补充证据。
+  主指标 `resolved` 是满分任务的比例。登记允许的偏差（如 `gpuTypes=any`）写入任务标签 `deviations` 和 trial 的 issues。
+  内置登记要求 `-c harborPython=<绝对路径>`，保存 `runtime=official`。桥接登记须显式指定这两项。
+  每次尝试在一个 process Run 中调用一次官方 Harbor `Trial.create()/trial.run()`（`bench/adapters/harbor/official-runtime.ts`，
   `assets/python/orbit_harbor_trial.py`）：租约取解题环境（含 compose 与 Harbor 出口侧车）与独立验证环境的较大者，
   `composeProjects: sequential`（多步任务的独立验证与解题环境并存，取两者之和并用 `concurrent`），runner 在 Run 内验证；
-  任务是否支持按将要运行它的运行时判断：多步、healthcheck、MCP、skills、用户、allowlist 网络与 compose verifier 只限制 Orbit 运行时；
   runner 报告 Harbor 记录的全部异常（trial 级与各步）及 `reward_valid`，任一异常未被 Harbor 错误策略收录或无有效奖励、或 Harbor 判奖励无效时记 invalid，验证模式须与任务一致。
   经 `orbit` 连接器运行的 Harness 在 Agent 阶段被停止（`AgentTimeoutError`、`NonZeroAgentExitCodeError`，Harbor 仍保留奖励）时，
   其会话须有模型应答，否则记 invalid（`model_unavailable`）；会话不可读时保留 Harbor 判定并注明。各步验证模式按 Harbor 解析（步内模式 >
-  步内环境 > 任务模式），各步模式不一致或步内自带验证环境（租约未覆盖）时不支持，否则 trial 记录各步共同的模式。两种运行时都拒绝 [0, 1] 以外的奖励。`bench/adapters/harbor/reward.ts` 统一识别奖励中的 `infra_error` / `grader_error` 和校验器日志中的上游故障。官方运行时仅在 Trial 顶层 `verifier/` 有奖励文件时执行这项补充检查。
+  步内环境 > 任务模式），各步模式不一致或步内自带验证环境（租约未覆盖）时不支持，否则 trial 记录各步共同的模式。Orbit 拒绝 [0, 1] 以外的奖励。`bench/adapters/harbor/reward.ts` 统一识别奖励中的 `infra_error` / `grader_error` 和校验器日志中的上游故障。官方运行时仅在 Trial 顶层 `verifier/` 有奖励文件时执行这项补充检查。
   官方运行时下带 MCP server 或 skills 的任务只接受 oracle / empty（`methodLimit`，连接器尚未传递），solve 为 process（`solveBackend`），
   解题与验证环境声明不同 `gpu_types` 的任务不支持。委托给内置 Harbor 适配器的适配器须剥离其 `official`，自行声明口径。
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
@@ -495,7 +491,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   失败不切换运行时；Harbor 的官方口径（mean reward，无奖励计 0）声明为 `official`。
   四个直连与三个桥接配方都要求 `harborPython`，探测并固定 `harborVersion`，版本不符时终止。源码登记注明 Git 修订，官方 Trial 的任务摘要取自其锁文件。
   桥接只补充上游要求的配置、镜像与判分，保留官方 Trial 的无效判定。自行验证的可信进程 runner 从 `passEnv` 解析判分变量，Agent 使用独立的交接文件。
-  未指定运行时的旧登记继续走 TS。新建 TS 对照须明确 `-c runtime=orbit`。旧登记、复测和验证依赖迁完后删除 TS 执行路径，保留共用的任务解析与结果导入。
+  旧登记须重新登记后再提交。旧作业沿用冻结快照，报告与产物可读。内置 Harbor 与随包桥接均不支持 `rescore`，在修改已有裁决前拒绝请求。
 - **ASI 原生包装**（`bench/adapters/asi.ts`）：solve 以 process 后端运行原生 runner，verify 运行原生 scorer；拒绝已知不兼容的上游版本，不 monkey-patch。
 - **外部适配器示例**在 `examples/bench-adapters/<benchmark>/`，每个 README 写明该 benchmark 的协议、条件与已知限制。
 

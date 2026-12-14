@@ -73,7 +73,12 @@ it("accepts only pinned WANDR images and leaves the source task unchanged", () =
   for (const config of [
     { suite: "wandr", runtime: "official", image: "latest" },
     { suite: "frontierswe", runtime: "official", image },
-    { suite: "wandr", runtime: "orbit", image },
   ])
     expect(() => suiteAdapter.tasks({ benchmark: { config } } as never)).toThrow(/immutable local/);
+  for (const runtime of ["orbit", undefined]) {
+    const config = { suite: "wandr", runtime, image, harborPython: "/fixture/python" };
+    expect(() => suiteAdapter.tasks({ benchmark: { config } } as never)).toThrow(
+      /runtime=official/,
+    );
+  }
 });
