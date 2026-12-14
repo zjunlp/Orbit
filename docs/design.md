@@ -239,7 +239,8 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 由 shim 追加一个覆盖文件（`executor/process/compose.ts`）：所有服务、自有网络和卷加同样的标签，GPU 请求绑定到租约的 UUID，
 无 GPU 的服务设 `NVIDIA_VISIBLE_DEVICES=void`；GPU 超出租约或存活项目声明的限额之和超过租约（无限额服务按 1 CPU / 1 GB）时拒绝。
 绕过预留的 GPU 访问（`privileged`、`devices` 中的 GPU 设备或 CDI 名、无预留却用 NVIDIA runtime / `NVIDIA_VISIBLE_DEVICES` 选卡）一律拒绝。
-同一项目的服务共用其卡；同时存在的多个项目只分到其他存活项目未占用的卡。
+同一项目的服务共用其卡；同时存在的多个项目只分到其他项目未占用的卡。同一 Run 的 compose 创建在 Run 级锁内依次规划，
+项目在其容器存在或创建它的 shim 进程仍在运行时都算占用（覆盖容器出现前的窗口与前台 `compose run`）。
 `composeProjects: sequential` 在前一项目的资源全部消失前拒绝启动下一项目，用于按阶段峰值预约。有 compose 项目的 process Run 计入
 `maxConcurrentDockerRuns`。有 `auth` 的 process Run 还得到 `$ORBIT_AGENT_HANDOFF`（`executor/process/backend.ts` 的 `AgentHandoff`）：
 CLI 挂载、Agent home、非密钥环境、私有密钥文件与 PATH 目录，供自行启动 Agent 的 runner 使用（如官方 Harbor 运行时）；文件本身不含密钥。
@@ -383,9 +384,10 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   凭据类型、CLI 版本、bundle 摘要、Policy 快照、external 入口或候选摘要）。凭据值不进入摘要。
   external（含候选）、缺少可用版本或模型的 CLI、缺少必要信息的旧记录标 `approximate`。现行修订未固定 CLI 启动模板或候选挂载内容。
   **精确身份**（`MethodRevision.identity`，`harness/identity.ts`）与 `revision` 并存：`revision` 是历史与可比分组键，`identity` 按内容证明同一性，
-  覆盖 Agent 定义（不含展示字段）、宿主 CLI 与其 Node 运行时的字节、凭据 profile 的端点（`baseUrl`、非密钥变量、host 网络）、bundle、模型、effort、凭据类型，候选的源码、命令、变量名与每个运行时挂载的内容
+  覆盖 Agent 定义（不含展示字段）、宿主 CLI 与其 Node 运行时的字节、凭据 profile 的端点（凭据类型、`baseUrl`、默认模型、非密钥变量、host 网络）、bundle、模型、effort、凭据类型，候选的源码、命令、变量名与每个运行时挂载的内容
   （`lib/path-digest.ts`：相对路径、可执行位、字节与链接目标，与宿主位置无关）。安装型/镜像型 Agent、external 入口、超限或不可读的目录使其 `exact: false` 并给出原因。
-  `expectedIdentities`（`--expect-identity`）不一致或不精确时拒绝提交；CLI 还核对新建 job 确实带有该身份，否则取消（旧 daemon 会静默丢弃该字段）。
+  `expectedIdentities`（`--expect-identity`）不一致或不精确时拒绝提交。daemon 在 `/health` 的 `checks` 中报告它执行的请求检查；
+  daemon 未报告身份检查（旧版本会静默丢弃该字段）时，CLI 在提交前拒绝，不先提交再取消。
   候选挂载在 solve RunSpec 中以 `Mount.digest` 固定，Agent 定义、宿主 CLI、Node 与端点以 `RunSpec.agentPin` 固定，启动前再核对，不一致则不启动（判为 infra 无效）。
   可选 `lineage[method] = { parent?, note?, informedBy[] }` 由用户显式填写，只记录来源，不定义方法谱系。`expectedRevisions` /
   `--expect-revision` 在创建 job 前校验。见[配置历史](guides/configuration-history.md)与[评测历史](guides/evaluation-history.md)。
@@ -483,11 +485,15 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   `composeProjects: sequential`（多步任务的独立验证与解题环境并存，取两者之和并用 `concurrent`），runner 在 Run 内验证；
   任务是否支持按将要运行它的运行时判断：多步、healthcheck、MCP、skills、用户、allowlist 网络与 compose verifier 只限制 Orbit 运行时；
   runner 报告 Harbor 记录的全部异常（trial 级与各步）及 `reward_valid`，任一异常未被 Harbor 错误策略收录或无有效奖励、或 Harbor 判奖励无效时记 invalid，验证模式须与任务一致。
+  经 `orbit` 连接器运行的 Harness 在 Agent 阶段被停止（`AgentTimeoutError`、`NonZeroAgentExitCodeError`，Harbor 仍保留奖励）时，
+  其会话须有模型应答，否则记 invalid（`model_unavailable`）；会话不可读时保留 Harbor 判定并注明。各步验证模式按 Harbor 解析（步内模式 >
+  步内环境 > 任务模式），各步模式不一致或步内自带验证环境（租约未覆盖）时不支持，否则 trial 记录各步共同的模式。两种运行时都拒绝 [0, 1] 以外的奖励。
   官方运行时下带 MCP server 或 skills 的任务只接受 oracle / empty（`methodLimit`，连接器尚未传递），solve 为 process（`solveBackend`），
   解题与验证环境声明不同 `gpu_types` 的任务不支持。委托给内置 Harbor 适配器的适配器须剥离其 `official`，自行声明口径。
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
   认证与 bundle，连接器经 `$ORBIT_AGENT_HANDOFF` 把 CLI 与 Agent home 上传到 Harbor 环境、以 Harbor 的指令运行、再取回 home，原生任务与 Harbor 任务因此运行同一 Harness。
   失败不切换运行时；Harbor 的官方口径（mean reward，无奖励计 0）声明为 `official`。
+  Orbit 自研的 TS Harbor 运行时保留为默认与对照基线，只做正确性修复，不再扩展新功能；各家族与官方运行时结果对齐后再退役。
 - **ASI 原生包装**（`bench/adapters/asi.ts`）：solve 以 process 后端运行原生 runner，verify 运行原生 scorer；拒绝已知不兼容的上游版本，不 monkey-patch。
 - **外部适配器示例**在 `examples/bench-adapters/<benchmark>/`，每个 README 写明该 benchmark 的协议、条件与已知限制。
 
@@ -576,7 +582,9 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **SDK**（`assets/python/orbit_evals`）：`EvaluationClient` 的 `prepare / submit / wait / evaluate` 使用 `bench submit --plan`、submission 查询、
   wait、report 与普通 artifact API。Ticket 属于调用方（request ID、body、digest、上下文）；只在提交响应不确定时按 ID 恢复。
   传输超时与 408/429/5xx 有限重试，只读恢复不重新提交。SDK 不写 daemon 状态。
-  `wait` 只接受覆盖当前全部 Trial 所采用 Run 的最高修订（否则为可重试的“尚未发布”），文件按该修订条目中的 Run 枚举。
+  `wait` 只接受与当前结果逐一对应的最高修订：每个 Trial 恰好一条、位于其方法组、样本相同，采用的 Run、判定与指标值一致。
+  重复、多余、错组或样本不符的条目拒收；结果比最新修订新（如原地重判）为可重试的“尚未发布”；首份修订尚未写出同样可重试。
+  核对通过前不读取任何产物，文件按该修订条目中的 Run 枚举。
 - **一次候选评测就是一个 BenchJob**：框架给出任务 ID、seed 与配置；Orbit 运行 solve、独立 verify、score 与报告，返回前等待全部关联 Run
   清理完成、租约释放。无效或不完整评测不变为算法的零分。
 - **候选**：`Method.candidate` 仅用于 external 配置，保存源码目录及 SHA-256、argv、非密钥 env、passEnv 引用与只读运行时挂载；

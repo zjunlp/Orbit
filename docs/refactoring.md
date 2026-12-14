@@ -25,7 +25,7 @@
 | 6 | 证据未按报告修订锁定 | 报告条目已记录 `solveRunId/verifyRunId`，但轨迹导出和 SDK 文件列表取当前 Trial，`writeReport` 失败只记日志 | 旧报告可能与新文件拼接，报告写入失败时 SDK 可能读到旧修订 | **已实现**：导出 `--report`、SDK 一致性校验、待发布重试（§4.4） |
 | 7 | 提交路径职责过于集中 | `BenchService.createSubmission` 约 250 行，混合方法检查、Policy 绑定、计划校验、版本解析和持久化 | 新增被测对象类型或校验规则时容易互相影响 | **已实现**：`bench/planning.ts` |
 | 8 | 调度循环混合策略和准入 | `RunService.schedule` 同时负责排序、主机保护、容量保护、远端放置和租约事务 | 主线 B 无法局部替换策略 | 主线 B P0/P1：抽出纯函数策略，RunService 只保留事务（§5.3） |
-| 9 | 少量历史残留 | `contracts/metrics.ts` 中属于已退役 Gate 的 `alphaAt / nonInferior / mcnemarExact`；`contracts/bench.ts` 中 `METHOD_AGENTS`、`SPECIAL_METHOD_AGENTS`（硬编码 codex/claude-code，重复）；`contracts/agent.ts` 的 `templateError`（与 `harness/definitions.ts` 的校验重复）；Warm 迁移代码 | 都是公开包导出，没有内部使用者 | 列入待确认清单（§3.2） |
+| 9 | 少量历史残留 | `contracts/metrics.ts` 中属于已退役 Gate 的 `alphaAt / nonInferior / mcnemarExact`；`contracts/bench.ts` 中 `METHOD_AGENTS`、`SPECIAL_METHOD_AGENTS`（硬编码 codex/claude-code，重复）；`contracts/agent.ts` 的 `templateError`（与 `harness/definitions.ts` 的校验重复）；Warm 迁移代码 | 都是公开包导出，没有内部使用者 | **已删除**（阶段 C.1，见 §3.2 迁移说明）；Warm 迁移保留 |
 
 **不需要改的地方。** 资源账本与 GPU/CPU/内存准入算法、Run 收尾阶段、ATIF 转换、跨节点镜像同步、报告修订、
 提交幂等等都有测试覆盖，并且做过真实验证。这些模块只在新需求出现时扩展。
@@ -145,8 +145,9 @@ Attempt 作为独立实体（目前是 Trial 的 `priorAttempts` 与 `history`�
 | 已完成（阶段 B） | `bench/` → 引擎根目录 + `bench/adapters/` + `bench/library/`；`protocol.ts`、`resources.ts`、`submit-validation.ts` 拆入对应职责；`runs/trajectory-export.ts` → `sessions/export/package.ts` | `git mv` 保留历史 |
 | 已完成（阶段 B） | `contracts/bench.ts` → `benchmark.ts` / `method.ts` / `bench.ts`；`cli/bench.ts` → `bench.ts` / `bench-jobs.ts` / `bench-format.ts` | 声明原样搬移，包导出不变 |
 | 已完成（阶段 B） | 删除内部再导出转发（`docker.ts` 标签、`phases.realDirs`、`worker.tokenMatches`、`service.benchGroup`、`harness/index` 的 `AgentError`、CLI 的 `kv/expandGrid`、`store` 的 `RunFilter`、`samples.contentDigest`）及过期边界规则 `images`、`mcp` | 引用改为定义模块 |
-| **待确认（破坏公开导出）** | `contracts/metrics.ts`: `alphaAt`、`nonInferior`、`mcnemarExact`；`contracts/bench.ts`: `METHOD_AGENTS`、`SPECIAL_METHOD_AGENTS`；`contracts/agent.ts`: `templateError` | 仓内无引用，属于已退役 Gate 和重复常量。它们是 npm 包 `@zjunlp/orbit/{metrics,contracts}` 的导出，外部使用者理论上可能受影响 |
-| 待确认（移除兼容路径） | `store/index.ts` 的 `legacyWarmRuns`、`runs/service.ts` 调度中取消遗留 Warm Run 的分支 | 只在从 Warm 时代升级时有用。删除前需确认没有仍在运行的旧库 |
+| 已完成（C.1，**不兼容**） | `@zjunlp/orbit/metrics`：`alphaAt`、`lowerBound`、`upperBound`、`nonInferior`、`mcnemarExact` 及只供它们使用的 log-gamma / 不完全 beta / Student-t 实现；`@zjunlp/orbit/contracts`：`METHOD_AGENTS`、`SPECIAL_METHOD_AGENTS`、`templateError`、`TEMPLATE_PLACEHOLDERS` | 仓内（源码、测试、Web、示例、脚本）零引用。迁移：用 `RESERVED_METHOD_AGENTS`；Agent 定义检查用 `orbit agent add`（`harness/definitions.ts` 的 `definitionProblem`）；退役的 Gate 统计无替代。是否随下个版本号发布另议 |
+| 已完成（C.1） | `HarnessError` 别名、`harness/index.ts` 无人使用的 `BUILTIN_SEEDS` 再导出；两份 `which`（`lib/exec.ts` 统一）、两份流式文件哈希（`lib/content-digest.ts` 的 `fileSha256`）；`scenario` 重复拒绝 | 内部清理，行为不变 |
+| 保留 | `store/index.ts` 的 `legacyWarmRuns`、调度中取消遗留 Warm Run 的分支，及历史记录读取 | 有真实升级测试（`run-submission.docker.test.ts`）；从 Warm 时代升级的库仍需要 |
 | 计划（第二轮） | Harbor TS 运行时（`orbit-runtime.ts`、`compose.ts` 及其在 `phases.ts`/`services.ts` 中只服务 Harbor 的部分） | 官方运行时覆盖已接入的全部 Harbor 家族并通过校准之后，才能评估。依赖清单见 §5.1 |
 
 ## 4. 关键技术决策
@@ -294,3 +295,8 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | 阶段 A/B：L3/L4 分离（`executor/`、`ExecutionHost`） | 完成，真实 Docker e2e/checkpoint 通过 | `97cbdebb` |
 | 阶段 B：bench 三分、Benchmark 库、冻结计划、harness 归位、调度器、证据打包、契约与 CLI 拆分、转发清理 | 完成 | `40df0084`…`f560d0cf` |
 | 阶段 C：OSB 合并门禁（B1 认领、时限覆盖、多步异常、官方组合预拒、RLE 口径、身份固定、报告冻结裁决、GPU 绕过与分卡） | 完成，真实验证见任务记录 | `69858cf3`…`4eb506d8` |
+| 阶段 C.1：清洗（不兼容公开导出删除、内部重复与别名） | 完成 | `cb39b790`、`4ffbdd3f` |
+| 阶段 C.1：身份（profile 模型与凭据类型固定；daemon 报告检查，未检查时提交前拒绝） | 完成 | `411425ec` |
+| 阶段 C.1：官方 Harbor（无模型应答的 Agent 停止记无效；各步验证模式；奖励尺度） | 完成，真实离线 Codex 复现与验证 | `b8def57c` |
+| 阶段 C.1：同 Run compose 创建互斥 | 完成，真实 CDI 并发验证 | `3b0a5605` |
+| 阶段 C.1：SDK 报告与结果逐一对应 | 完成，pilot 上真实交付 | `742caf8f` |

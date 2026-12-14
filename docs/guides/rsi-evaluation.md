@@ -190,6 +190,11 @@ with EvaluationClient(work_root="/srv/experiments/evaluations") as client:
 other submission settings require a new request. Explicit conflicts are never recovered as old
 successes. Framework automatic checkpoint-to-Ticket association is not implemented.
 
+`wait` returns a report only when it is exactly the job's current results: one entry per trial, in
+its method's group, with the same sample, adopted Runs, verdict and metric value. Otherwise it
+raises without reading any artifact; a report older than the results (not yet published) is
+retryable, a malformed one is not.
+
 The SDK retries transient catalog, submission-lookup, report and artifact reads up to three times.
 It does not retry definite authorization, missing-resource or conflict rejections, and does not
 resubmit evaluation work to recover a read failure. If retries are exhausted, retain the Ticket
