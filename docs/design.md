@@ -49,21 +49,18 @@ Orbit 记录来源与血缘，不维护进化状态机。改进计算可单独�
 评测层按交互协议组合 Harness、Benchmark 和运行时，分别核验验证执行者与环境隔离。进度通知不授予反馈权限。具体支持范围见 §7。
 
 ```
-Agent (Codex / Claude Code, on host)
-  │  plugin: skills            CLI: orbit ... --json      HTTP API
+Agent / user / RSI framework (CLI orbit ... --json, Python SDK, Web)
+  │  HTTP API (client/)
   ▼
 orbit daemon (one per node; single writer of local state)
-  ├─ resources   ledger of GPUs/CPU/memory/devices, probes, leases, queue
-  ├─ runs        Run lifecycle, scheduling loop, sweeps, rerun
-  ├─ executor    docker backend (process backend for native benchmark runners)
-  ├─ workspace   code snapshot (commit + diff), mounts, named datasets/weights
-  ├─ images      base images, project Dockerfile build cache
-  ├─ auth        credential profiles per Agent (login / API key / relay base URL)
-  ├─ harness     Agent registry: definitions, install, credentials, argv, transcripts
-  ├─ records     logs, metrics, artifacts, events, notes
-  ├─ sessions    native Agent evidence, ATIF conversion, storage and transcript projection
-  ├─ bench       adapters, configurations, trials, outcomes, reports
-  └─ cluster     node join, heartbeat, code bundles, remote placement and mirroring
+  L1 API       daemon/routes: generic Run API, evaluation API, query and export
+  L2 BENCH     harness/ (Agent/Harness, configuration identity)  bench/adapters/ (Benchmark integration,
+               runtime adaptation)  bench/library/ (registrations, catalog, preparation)
+               bench/ (Evaluation Engine: plan → BenchJob → Trial → attempt → outcome → report)
+  L3 RUNS      runs/ (RunService lifecycle, scheduler, admission, leases, cleanup, placement)
+               resources/ (ledger algorithms)  cluster/ (remote nodes)
+  L4 EXEC      executor/ (container and process backends, docker shim, sampling)  workspace/
+  evidence     records/ (raw), sessions/ (Agent sessions, ATIF, export packages), report revisions
   ▼
 Web (local SPA served by the daemon): runs, evaluations, benchmarks, agents, resources
 ```
@@ -78,53 +75,67 @@ Web (local SPA served by the daemon): runs, evaluations, benchmarks, agents, res
 
 ## 3. 代码布局与依赖方向
 
+层次是逻辑上的，不要求每层一个目录。目录按职责组织，`scripts/boundaries.ts` 按下表强制依赖方向（声明的
+`模块/子目录` 视为独立模块）。目标层次见 [architecture.md](architecture.md)，图→代码映射见 [refactoring.md §2.3](refactoring.md)。
+
 ```
 packages/orbit/src/
-  contracts/   zod schemas + types shared by daemon, CLI, MCP and Web (no runtime deps on modules)
-  lib/         small generic helpers (process exec, ids, time, fs)
-  config/      paths (~/.orbit), config file, daemon endpoint/token
-  store/       sqlite access and migrations
-  resources/ auth/ images/ workspace/ executor/ harness/ records/ notify/ sessions/   domain modules
-  feishu/      Feishu app bots (long connection, pairing, read-only commands); uses notify
-  runs/        orchestrates domain modules into a Run
-  bench/       builds trials on top of runs
-  cluster/     multi-node
-  daemon/      HTTP API + scheduler loop wiring (composition root)
-  client/      typed HTTP client for the daemon API
-  cli/         commander commands; talks to daemon through client only
-  mcp/         MCP tools; talks to daemon through client only
-  bin.ts       composition root of the `orbit` executable; nothing imports it
-  dsh.ts       optional host plugin entry
-packages/orbit/assets/python/  evaluation SDK and framework plugins; uses the CLI/HTTP API
+  contracts/   zod schemas + types (benchmark.ts what a benchmark offers, method.ts what is evaluated,
+               bench.ts evaluation, runs.ts, resources.ts …); no runtime deps on modules
+  lib/         generic helpers (exec, ids, errors, content digests, safe fs)
+  config/ store/            paths and config; sqlite access and migrations
+  records/ workspace/ resources/ auth/ notify/   foundation (raw evidence, snapshots/datasets,
+               ledger algorithms, credential profiles, notifications)
+  executor/    L4: ExecutionHost (host.ts); container/ (launch, watch, phases, services);
+               process/ (backend, docker shim, compose override); sampling, docker CLI, run layout
+  harness/     L2 Agent/Harness: definitions, registry, argv and credentials, bundles, MCP wiring,
+               method revisions (revision.ts), exact identity (identity.ts), Policies
+  sessions/    Agent sessions, ATIF, transcripts; export/ packages trajectories
+  runs/        L3: RunService (lifecycle, submission, cancel, recovery), scheduler.ts, preflight
+               (admission hard constraints), cleanup, placement/remote, checkpoints, agent.ts
+  bench/       L2 Evaluation Engine: service (jobs), planning (frozen plan), trials (TrialMachine),
+               run-spec (adapter description → RunSpec), classify, calibration, consolidate,
+               summary (reports), usage, timeline, views (hub, catalog), trajectory selection
+  bench/adapters/  adapter side of the protocol, run as `orbit __adapter`: handlers, harbor/
+               (task model, compose, Orbit and official runtimes, extensions), asi, manifest, scaffold
+  bench/library/   BenchmarkLibrary: registry, adapter client, listings, resources file,
+               shipped catalog (benchmarks/), dataset preparation
+  cluster/     L3 multi-node; feishu/ notifications bot
+  daemon/      L1: HTTP routes and composition of all modules
+  client/ cli/ HTTP client; commander commands (client only)
+  bin.ts dsh.ts  composition roots; nothing imports them
+packages/orbit/assets/python/  evaluation SDK, framework plugins, official Harbor runner script
 packages/python/  thin Python distribution launcher; no daemon state
 packages/web/  React SPA (Vite, uPlot); built into packages/orbit/dist/web and served by the daemon
 plugin/        canonical orbit and orbit-bench skills
 examples/      external bench adapters, manifests, SDKs and tools (not part of the core)
 ```
 
-依赖规则由 `pnpm check:boundaries`（`scripts/boundaries.ts`）强制：
-
 | 模块 | 可以依赖 |
 | --- | --- |
 | contracts, lib | 无（contracts 仅依赖 zod） |
 | config, store | contracts, lib |
-| resources, auth, images, workspace, executor, records, notify | contracts, lib, config, store |
-| harness | 上一行 + auth |
-| sessions | contracts, lib, config, store, records, harness |
-| runs | 以上所有 domain 模块 |
-| bench | runs 及其可依赖的模块 |
-| cluster | runs, resources, workspace, records 及基础模块；runs 不依赖 cluster（经 `runs/placement.ts` 的 `RemotePlacement` 注入） |
-| feishu | contracts, lib, config, store, notify（经注入的函数调用 daemon 自己的 API） |
-| daemon | 除 cli/mcp/client 外全部 |
+| records, workspace, resources, auth, notify | contracts, lib, config, store |
+| executor (L4) | 上一行基础 + records；不依赖 runs，经 `ExecutionHost` 回到 L3 |
+| harness | 基础 + auth, executor（运行布局） |
+| sessions | 基础 + records, harness |
+| runs (L3) | 基础 + records, workspace, executor, resources, auth, notify, harness, sessions |
+| cluster | 基础 + resources, workspace, records, runs；runs 不依赖 cluster（`RemotePlacement` 注入） |
+| bench/adapters | contracts, lib, config, harness, sessions；不依赖引擎与 library |
+| bench/library | 基础 + workspace, runs |
+| bench (Evaluation Engine) | runs 可依赖的全部 + runs, bench/library；不依赖 bench/adapters |
+| feishu | 基础 + notify（经注入的函数调用 daemon 自己的 API） |
+| daemon | 除 client/cli 外全部 |
 | client | contracts, lib, config |
-| cli, mcp | client, contracts, lib, config |
+| cli | client, contracts, lib, config |
 | web | 自身文件；只能 `import type` 自 `@zjunlp/orbit/contracts`，运行时只可用无依赖的 `naming`、`metrics`、`taxonomy` 子路径 |
 
-模块内按职责拆分，依赖方向不变：`RunService` 保留公共 API、调度与共享状态，启动、服务、阶段、process 后端、
-清理、采样由 `runs/` 内函数接收依赖；trial 状态机在 `bench/trials.ts` 的 `TrialMachine`，`BenchService` 只做 job 级操作；
-benchmark 专有行为放在它的 adapter 内，service 只依据 adapter 声明的 `capabilities` 判定，不按 adapter 名分支。
-Web 的地址、侧栏与快捷键只在 `packages/web/src/routes.ts` 定义一次。`src/` 根目录的文件是组合根，不被模块引用；
-Docker、sqlite 句柄不出现在 contracts 中。
+模块内按职责拆分，依赖方向不变。`RunService` 保留公共 API、生命周期与共享状态，并经三个接缝进入其他部分：
+`launch`（L3→L4，按 `spec.backend` 选后端）、`localBlocker`（准入硬约束）、`startCheck`（预检）；调度策略在
+`runs/scheduler.ts`，只请求 RunService 持租、放置、取消或记录原因。`BenchService` 只做 job 级操作，冻结计划在
+`bench/planning.ts`，trial 状态机在 `bench/trials.ts`，Benchmark 库在 `bench/library/index.ts`。benchmark 专有行为
+放在它的 adapter 内，引擎只依据 adapter 声明（`capabilities`、任务的 `methodLimit`）判定，不按 adapter 名分支。
+Web 的地址、侧栏与快捷键只在 `packages/web/src/routes.ts` 定义一次。Docker、sqlite 句柄不出现在 contracts 中。
 
 **本机状态**
 
@@ -223,12 +234,14 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 ### 4.4 process 后端
 
 `backend: "process"` 让原生 runner 直接在宿主以独立进程组运行（cwd 为快照、project 或 Run 目录，HOME 为 Run 私有目录，
-`CUDA_VISIBLE_DEVICES` 为租约 GPU）。PATH 最前面是 Run 私有的 docker shim（`runs/shim.ts`）：给 runner 创建的容器、网络、卷
+`CUDA_VISIBLE_DEVICES` 为租约 GPU）。PATH 最前面是 Run 私有的 docker shim（`executor/process/shim.ts`）：给 runner 创建的容器、网络、卷
 和 commit 镜像加 `orbit.parent` 标签，把 `--gpus` 换成租约中的 GPU，有 auth 时注入 Agent CLI 与凭据挂载。`docker compose up/create/run`
-由 shim 追加一个覆盖文件（`runs/shim-compose.ts`）：所有服务、自有网络和卷加同样的标签，GPU 请求绑定到租约的 UUID，
+由 shim 追加一个覆盖文件（`executor/process/compose.ts`）：所有服务、自有网络和卷加同样的标签，GPU 请求绑定到租约的 UUID，
 无 GPU 的服务设 `NVIDIA_VISIBLE_DEVICES=void`；GPU 超出租约或存活项目声明的限额之和超过租约（无限额服务按 1 CPU / 1 GB）时拒绝。
+绕过预留的 GPU 访问（`privileged`、`devices` 中的 GPU 设备或 CDI 名、无预留却用 NVIDIA runtime / `NVIDIA_VISIBLE_DEVICES` 选卡）一律拒绝。
+同一项目的服务共用其卡；同时存在的多个项目只分到其他存活项目未占用的卡。
 `composeProjects: sequential` 在前一项目的资源全部消失前拒绝启动下一项目，用于按阶段峰值预约。有 compose 项目的 process Run 计入
-`maxConcurrentDockerRuns`。有 `auth` 的 process Run 还得到 `$ORBIT_AGENT_HANDOFF`（`runs/process-backend.ts` 的 `AgentHandoff`）：
+`maxConcurrentDockerRuns`。有 `auth` 的 process Run 还得到 `$ORBIT_AGENT_HANDOFF`（`executor/process/backend.ts` 的 `AgentHandoff`）：
 CLI 挂载、Agent home、非密钥环境、私有密钥文件与 PATH 目录，供自行启动 Agent 的 runner 使用（如官方 Harbor 运行时）；文件本身不含密钥。
 取消/超时先 SIGTERM，10 秒后 SIGKILL；进程组与带标签的资源都确认消失才释放租约。
 daemon 重启后按 pid + 启动时间重新接管。process Run 只在提交节点运行。
@@ -358,22 +371,25 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   共享环境通过 solve Run 的 `after` 验证。具身合批可让多个 Trial 共享 solve（§7.10）。Run 数不能用来推断样本数。
   每个新 Trial 记录 `verification: { by: orbit | runner, environment: shared | separate }`：适配器在 solve 回复中声明
   `verification.by = runner` 时，可信上游 runner 在 solve Run 内验证，Orbit 直接从 solve Run 评分，不提交 verify Run，也不允许重评。
+  solve Run 的 `verification` 标签保存该声明，重启后认领未关联的 solve 时据此恢复。runner 验证的 solve 保留适配器给出的 Run 时限
+  （runner 已把时间预算用于自身的 Agent 阶段，并为准备与验证留出时间）。
   `BenchService` 监听 Run 变化推进，daemon 重启后从库中恢复。adapter 调用在后台依次进行，不阻塞 API。
   取消先保存 cancelled job 并取消关联 Run，再在后台推进 trial。
 - **提交身份**：`BenchJobSubmission.requestId` 与 Run 创建身份同一语义（§4.1）；`GET /bench/submissions/:requestId` 精确查询。
   见[提交恢复](guides/evaluation-recovery.md)。
 - **任务集冻结**：`orbit bench split` 按 SHA-256(seed, suite, task) 确定性生成 evolve/gate/final 任务文件与 `split.json` 清单；
   `bench run --tasks-file` 提交时 daemon 校验原始字节哈希、清单与重算的划分摘要，job 保存 `taskSet` 与已验证原文。见[任务集](guides/task-sets.md)。
-- **配置版本与来源**（`MethodRevision`，`bench/revision.ts`）：提交时保存每个配置的 `revision` 与 `basis`（Agent、模型、effort、
+- **配置版本与来源**（`MethodRevision`，`harness/revision.ts`）：提交时保存每个配置的 `revision` 与 `basis`（Agent、模型、effort、
   凭据类型、CLI 版本、bundle 摘要、Policy 快照、external 入口或候选摘要）。凭据值不进入摘要。
   external（含候选）、缺少可用版本或模型的 CLI、缺少必要信息的旧记录标 `approximate`。现行修订未固定 CLI 启动模板或候选挂载内容。
   **精确身份**（`MethodRevision.identity`，`harness/identity.ts`）与 `revision` 并存：`revision` 是历史与可比分组键，`identity` 按内容证明同一性，
-  覆盖 Agent 定义（不含展示字段）、宿主 CLI 与其 Node 运行时的字节、bundle、模型、effort、凭据类型，候选的源码、命令、变量名与每个运行时挂载的内容
+  覆盖 Agent 定义（不含展示字段）、宿主 CLI 与其 Node 运行时的字节、凭据 profile 的端点（`baseUrl`、非密钥变量、host 网络）、bundle、模型、effort、凭据类型，候选的源码、命令、变量名与每个运行时挂载的内容
   （`lib/path-digest.ts`：相对路径、可执行位、字节与链接目标，与宿主位置无关）。安装型/镜像型 Agent、external 入口、超限或不可读的目录使其 `exact: false` 并给出原因。
-  `expectedIdentities`（`--expect-identity`）不一致或不精确时拒绝提交；候选挂载在 solve RunSpec 中以 `Mount.digest` 固定，容器启动前再核对。
+  `expectedIdentities`（`--expect-identity`）不一致或不精确时拒绝提交；CLI 还核对新建 job 确实带有该身份，否则取消（旧 daemon 会静默丢弃该字段）。
+  候选挂载在 solve RunSpec 中以 `Mount.digest` 固定，Agent 定义、宿主 CLI、Node 与端点以 `RunSpec.agentPin` 固定，启动前再核对，不一致则不启动（判为 infra 无效）。
   可选 `lineage[method] = { parent?, note?, informedBy[] }` 由用户显式填写，只记录来源，不定义方法谱系。`expectedRevisions` /
   `--expect-revision` 在创建 job 前校验。见[配置历史](guides/configuration-history.md)与[评测历史](guides/evaluation-history.md)。
-- **任务资源文件**（`bench/resources.ts`）：`orbit bench add --resources <file>` 登记 `{ version: 1, default, tasks: { <task>: {...} } }`，
+- **任务资源文件**（`bench/library/resources.ts`）：`orbit bench add --resources <file>` 登记 `{ version: 1, default, tasks: { <task>: {...} } }`，
   只覆盖 solve Run（任务条目 > default > 适配器；CLI `--timeout` 最优先），提交时解析后的值冻结进 `BenchJob.resources`。Orbit 从不写这个文件。
 
 ### 7.3 结果判定与聚合
@@ -421,7 +437,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 
 ### 7.5 适配器协议（protocol 1）
 
-内置与外部适配器只有这一种机制（`bench/protocol.ts` 调用方，`bench/adapter.ts` 内置一侧，契约 `contracts.Adapter*`）：
+内置与外部适配器只有这一种机制（`bench/library/adapter-client.ts` 调用方、`bench/run-spec.ts` 组装 RunSpec，`bench/adapters/handlers.ts` 内置一侧，契约 `contracts.Adapter*`）：
 
 - **调用**：daemon 执行 `<adapter> <op>`（内置为 `orbit __adapter <name> <op>`），cwd 为 benchmark 目录，stdin 一个 JSON 请求，
   stdout 一个 JSON 回复，退出码非 0 即失败。环境只含基本变量与 `ORBIT_ADAPTER_PROTOCOL=1`，daemon 的密钥不传给适配器；
@@ -435,8 +451,9 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   二选一。CLI solve 可用 `agentTask`，由 Orbit 渲染命令并设置 auth、bundle 与网络。`tools` 最多 8 个 stdio MCP server。
   external 候选必须用 `agentTask.input`（§7.11）。oracle、empty 与无候选的 external 只用 `command`。verify 不能请求 Agent。显式 `network: false` 不被覆盖。
 - **capabilities**：身份（`identity`）、六维分类（`taxonomy`）、支持的配置（`methods`；`cli` 表示所有 Agent CLI）、`requires`
-  （`oneShot | multiTurn | mcp | gui`）、固定条件、二元/标量成绩、重查语义、`calibration` 期望、`parity` 证据、`candidateProtocol`、`embodied` 语义等。
-  daemon 在提交时据此检查，Web 不按 benchmark 名称猜能力。
+  （`oneShot | multiTurn | mcp | gui`）、固定条件、二元/标量成绩、重查语义、`calibration` 期望、`parity` 证据、`candidateProtocol`、`embodied` 语义、
+  `solveBackend`（solve 固定用 process 时，容器内安装的 Agent 在提交时被拒）等。任务可用 `methodLimit` 声明比 benchmark 更少的配置种类及原因，
+  提交时逐任务 × 配置检查。daemon 在提交时据此检查，Web 不按 benchmark 名称猜能力。
 - **review**：告诉 trial 页展示什么——`files[{ label, phase, path, kind?, fallback? }]`、`items`（逐条 rubric）、`details`。
   `kind` 是封闭集合：`markdown | image | video | text | json | table` 与专用视图 `trajectory | episode | conversation | tests`（CTRF）。
   样式由 Web 决定，adapter 不能传 HTML / CSS。专用视图的数据形状在 `contracts/trajectory.ts`（`GuiTrajectory`、`EpisodeTrajectory`、`ConversationTrajectory`）。
@@ -449,26 +466,29 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 | 方式 | 适用 | 新 benchmark 需要做的事 |
 | --- | --- | --- |
 | `harbor` | 已是 Harbor 格式，或 hub 可导出 Harbor | `orbit bench add --adapter harbor`，核对 TS 适配器覆盖的任务与 Compose 能力 |
-| `manifest` | 有镜像、入口命令、结果文件 | `orbit-bench.yaml`（`bench/manifest.ts`）：镜像、任务枚举、运行命令、角色资源、结果解析、上游错误 → `FailureKind`、官方聚合 |
+| `manifest` | 有镜像、入口命令、结果文件 | `orbit-bench.yaml`（`bench/adapters/manifest.ts`）：镜像、任务枚举、运行命令、角色资源、结果解析、上游错误 → `FailureKind`、官方聚合 |
 | `sdk` | 需要交互桥或可信 sidecar | 基于 Python SDK `examples/sdk/orbit_bench`（service 框架、证据签名与复核、失败映射、readiness），只写环境启动与读结果 |
 | `native` | 必须保留上游 runner 或原生仿真协议 | 内置包装（ASI）或原生具身 adapter（§7.10） |
 
 接入方式与任务交互要求分开判断。同协议接入优先复用 `agentTask`，按品牌绑定上游脚本的组合须标明限制。所有方式复用 §7.5 和同一条 Run 执行路径。做法见[接入指南](guides/bench-adapter.md)与[发现与接入](guides/benchmark-onboarding.md)。
 
-- **Harbor 适配器**（`bench/harbor/`：任务解析 `task.ts`、Compose 子集 `compose.ts`、Orbit 运行时 `orbit-runtime.ts`；EFE、TextArena 等组织专有证据只在 `extensions.ts`）：任务目录含 `task.toml`、`instruction.md`、`environment/`、`tests/`、`solution/`。
+- **Harbor 适配器**（`bench/adapters/harbor/`：任务解析 `task.ts`、Compose 子集 `compose.ts`、Orbit 运行时 `orbit-runtime.ts`；EFE、TextArena 等组织专有证据只在 `extensions.ts`）：任务目录含 `task.toml`、`instruction.md`、`environment/`、`tests/`、`solution/`。
   镜像、资源、超时、网络和用户来自 `task.toml`；verifier 模式按 Harbor 规则解析——shared 在 solve 容器的 after 阶段运行 `tests/test.sh`，
   separate 起独立 verify Run；`environment/docker-compose.yaml` 翻译成服务容器（无 `x-orbit-role` 的 GPU reservation 按 Compose
   单机语义共享同一组卡）。**未实现的设置一律标为 unsupported 而不是忽略**；用户显式允许的偏差（如 `allowlistNetwork=public`、
   `gpuTypes=any`）写入任务 tag `deviations` 并作为每个 trial 的 issue。主指标 `resolved`（reward ≥ 1 的比例）。
   **运行时**由注册固定：默认 `orbit`（上述 TS 运行时，作为兼容运行时与对照基线）；`-c runtime=official -c harborPython=<路径>`
-  让每个 trial 在一个 process Run 中运行一次官方 Harbor `Trial.create()/trial.run()`（`bench/harbor/official-runtime.ts`，
+  让每个 trial 在一个 process Run 中运行一次官方 Harbor `Trial.create()/trial.run()`（`bench/adapters/harbor/official-runtime.ts`，
   `assets/python/orbit_harbor_trial.py`）：租约取解题环境（含 compose 与 Harbor 出口侧车）与独立验证环境的较大者，
   `composeProjects: sequential`（多步任务的独立验证与解题环境并存，取两者之和并用 `concurrent`），runner 在 Run 内验证；
-  任务是否支持按将要运行它的运行时判断：多步、healthcheck、MCP、skills、用户、allowlist 网络与 compose verifier 只限制 Orbit 运行时；未被 Harbor 错误策略收录或无有效奖励的异常记 invalid，验证模式须与任务一致。
+  任务是否支持按将要运行它的运行时判断：多步、healthcheck、MCP、skills、用户、allowlist 网络与 compose verifier 只限制 Orbit 运行时；
+  runner 报告 Harbor 记录的全部异常（trial 级与各步）及 `reward_valid`，任一异常未被 Harbor 错误策略收录或无有效奖励、或 Harbor 判奖励无效时记 invalid，验证模式须与任务一致。
+  官方运行时下带 MCP server 或 skills 的任务只接受 oracle / empty（`methodLimit`，连接器尚未传递），solve 为 process（`solveBackend`），
+  解题与验证环境声明不同 `gpu_types` 的任务不支持。委托给内置 Harbor 适配器的适配器须剥离其 `official`，自行声明口径。
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
   认证与 bundle，连接器经 `$ORBIT_AGENT_HANDOFF` 把 CLI 与 Agent home 上传到 Harbor 环境、以 Harbor 的指令运行、再取回 home，原生任务与 Harbor 任务因此运行同一 Harness。
   失败不切换运行时；Harbor 的官方口径（mean reward，无奖励计 0）声明为 `official`。
-- **ASI 原生包装**（`bench/asi.ts`）：solve 以 process 后端运行原生 runner，verify 运行原生 scorer；拒绝已知不兼容的上游版本，不 monkey-patch。
+- **ASI 原生包装**（`bench/adapters/asi.ts`）：solve 以 process 后端运行原生 runner，verify 运行原生 scorer；拒绝已知不兼容的上游版本，不 monkey-patch。
 - **外部适配器示例**在 `examples/bench-adapters/<benchmark>/`，每个 README 写明该 benchmark 的协议、条件与已知限制。
 
 ### 7.7 描述与验证一个 benchmark
@@ -505,10 +525,10 @@ calibration  empty / oracle / 重复的期望，及其依据
   分类不改变准入、评分或可比性，也不从标签推导能力。完整词表与标注规则见[分类指南](guides/benchmark-taxonomy.md)。
 - **身份**：`capabilities.identity`（`id`、`name`、`version?`、`variant?`）声明 benchmark 身份；无声明时按 adapter 与数据路径派生。
   标签（`orbit bench label`）只改展示，不改执行。
-- **产品目录**（`bench/benchmarks/<family>.ts` 汇总于 `index.ts`，`GET /bench/catalog` 的 `supported[]`）：随源码发布的已适配 benchmark 家族，
+- **产品目录**（`bench/library/benchmarks/<family>.ts` 汇总于 `index.ts`，`GET /bench/catalog` 的 `supported[]`）：随源码发布的已适配 benchmark 家族，
   本机没有登记时也能浏览；一个家族一条记录，接入路径、suite、recipe 与验证事实放在详情。`entries[]` 是本地登记及其证据
   （最近校准、真实运行），两者分开呈现，本机证据不推广到整个家族。目录不是运行注册表或成绩库。见 [catalog](catalog.md)。
-- **资源准备**（`bench/preparation-recipes.ts`，`contracts/preparation.ts`）：每个家族有准备配方（官方来源、版本/校验和、许可入口、步骤）。
+- **资源准备**（`bench/library/preparation-recipes.ts`，`contracts/preparation.ts`）：每个家族有准备配方（官方来源、版本/校验和、许可入口、步骤）。
   `orbit bench prepare <family>` 创建普通 process Run 执行下载与准备，成功且清理完成后由 daemon 校验并写登记；不托管或再分发上游数据，
   需要人工申请或许可时明确提示。指南随包分发（`bench resources <family> --guide`）。见[资源准备](guides/benchmark-resources.md)。
 

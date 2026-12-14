@@ -81,8 +81,31 @@ flowchart LR
   HO -.官方 Trial 在 process Run 内.-> PB
 ```
 
-依赖方向不变：`bench → runs → 基础模块`，`harness` 不依赖 `bench`，`cluster` 经 `RemotePlacement` 注入。
-目录层面只在 `bench/` 内新增子目录（`bench/harbor/`），没有新增顶层模块，因此边界规则无需修改。
+依赖方向不变：`bench → runs → executor/基础模块`，`harness` 不依赖 `bench`，`cluster` 经 `RemotePlacement` 注入。
+四层是逻辑层次；边界规则（`scripts/boundaries.ts`）按层书写，并把 `bench/adapters`、`bench/library` 作为独立模块双向约束。
+
+### 2.3 目标架构图 → 代码（阶段 B 后）
+
+| 图中部分 | 目录与核心文件 | 主要接口 | 依赖 |
+| --- | --- | --- | --- |
+| L1 通用 Run API | `daemon/routes/runs.ts` → `RunService.submit/cancel/...` | HTTP `/runs*`，`client/` | 直接进入 L3 |
+| L1 评测 API（BenchJobSubmission） | `daemon/routes/bench.ts` → `BenchService.submit`、`bench.library.*` | HTTP `/bench/*` | L2 |
+| L1 查询与统一导出 | `daemon/routes/{bench,trajectory-export}.ts`；`bench/{summary,timeline,hub,catalog,trajectory-export}.ts` | 报告修订、时间线、目录、轨迹导出 | L2 读，L3 记录 |
+| L2 Agent/Harness | `harness/`（`definitions`、`registry`、`index` argv/凭据/bundle、`identity`、`revision`、`policies`、`mcp`） | `AgentDefinition`、`MethodRevision`、`methodIdentity`、`agentParts` | auth、executor 布局 |
+| L2 Benchmark | `bench/library/`（`index.ts` BenchmarkLibrary、`registry`、`adapter-client`、`resources`、`benchmarks/`、`preparation*`） | 注册、任务列表缓存、适配器调用、资源文件 | runs（数据准备 Run） |
+| L2 运行时适配 | `bench/adapters/`（`handlers` 协议、`harbor/{task,compose,orbit-runtime,official-runtime,extensions}`、`asi`、`manifest`） | `AdapterHandlers`，`orbit __adapter` | 仅 contracts/lib/config/harness/sessions |
+| L2 Evaluation Engine | `bench/`：`planning.ts` 冻结计划 → `service.ts` BenchJob → `trials.ts` Trial/尝试 → `classify.ts` Outcome → `summary.ts` 报告；`run-spec.ts`、`calibration`、`consolidate`、`usage` | `freezePlan`、`TrialMachine`、`TrialVerification` | runs、library |
+| L3 RunService | `runs/service.ts`（排队→持租→启动与监控→确认清理→释放）、`cleanup`、`preflight`、`reconcile`、`checkpoint`、`agent.ts` | `RunService`、`RunContext` | executor、resources |
+| L3 调度策略 | `runs/scheduler.ts`（`Scheduler.pass/admission`）、`runs/placement.ts` | `SchedulerHost` | resources |
+| L3 资源准入与账本 | `resources/{allocate,queue,gpu-capacity}.ts`、`store` 租约表 | `allocateRoles`、`hostProtection`、`queueReservation` | 纯函数 |
+| L4 官方 Harbor 路径 | `bench/adapters/harbor/official-runtime.ts` 规划 → process Run → `assets/python/orbit_harbor_trial.py`；`executor/process/{shim,compose}.ts` | 1 Trial → 1 process Run → 1 官方 Trial | L3 统一生命周期 |
+| L4 原生任务路径 | `executor/container/{launch,watch,phases,services}.ts`、`executor/process/backend.ts` | `ExecutionHost` | records |
+| L4 共用基础设施 | `executor/{docker,control,sampling,usage,layout}.ts`、`workspace/` | — | — |
+| 证据列 | 原始证据 `records/`；跨层证据 `sessions/`（ATIF、`export/package.ts`）；报告修订 `bench/summary.ts` + store；授权交付 `assets/python/orbit_evals`；查询导出见 L1 | — | — |
+
+**未实现部分**（按模块深入阶段处理）：RSI 反馈授权（进度通知与反馈权限分离仅在文档层）；统一导出的五类证据只覆盖轨迹与报告；
+Attempt 作为独立实体（目前是 Trial 的 `priorAttempts` 与 `history`）；调度策略可替换与回放（M1）；官方运行时下 Harness 接收 MCP/Skills；
+报告显式发布（GET 仍会补写修订）。
 
 ## 3. 模块处置清单
 
@@ -94,17 +117,17 @@ flowchart LR
 | `store/` | KEEP | 迁移、备份、SAVEPOINT 已验证 | — |
 | `resources/` | KEEP（主线 B 扩展） | 准入算法是纯函数，适合回放 | — |
 | `executor/docker.ts` | KEEP | — | — |
-| `runs/service.ts` | REFACTOR（主线 B） | 把排序、启动闸门、容量保护抽成 `runs/scheduling.ts` 纯函数，事务留在 RunService | 调度回归：`scheduler-fairness.test.ts` 是门禁 |
-| `runs/shim.ts`、`runs/shim-compose.ts` | KEEP + 已扩展 | 通用于所有进程 Run，不只服务 Harbor | 改写 compose 参数的兼容性：只在创建类子命令插入覆盖文件 |
-| `runs/phases.ts` after/hooks、`runs/services.ts` | KEEP（过渡），DEFER 淘汰评估 | 当前 Harbor TS 运行时、具身与 GUI 侧车仍依赖它们 | 等第二轮清洗再决定 |
+| `runs/service.ts` | REFACTOR 已完成（阶段 B） | 41 个转发方法删除；调度抽到 `runs/scheduler.ts`；执行后端移到 `executor/` | 调度回归：`scheduler-fairness.test.ts` 与真实 Docker 测试是门禁 |
+| `executor/process/{shim,compose}.ts`（原 `runs/shim*.ts`） | KEEP + 已扩展 | 通用于所有进程 Run；GPU 只能经预留进入，并存环境分卡 | 只在创建类子命令插入覆盖文件 |
+| `executor/container/{phases,services}.ts`（原 `runs/`） | KEEP（过渡），DEFER 淘汰评估 | 当前 Harbor TS 运行时、具身与 GUI 侧车仍依赖它们 | 等第二轮清洗再决定 |
 | `bench/harbor/`（原 `harbor.ts`、`compose.ts`、轨迹文件） | REFACTOR 已完成 + REPLACE 进行中 | 拆为 task/compose/orbit-runtime/official-runtime/extensions | harbor-suites 适配器依赖 `index.ts` 导出（已保留） |
 | `bench/trials.ts` | REFACTOR（已加 runner 验证分支） | 下一步：尝试（Attempt）与验证资源统一表达，见阶段 3 | 批次与 Policy 校准分支复杂，需逐项回归 |
-| `bench/service.ts` | REFACTOR | 抽出 `planning.ts`（方法、Policy、版本、计划校验） | 提交幂等与冲突语义必须不变 |
-| `bench/protocol.ts` | KEEP，局部重构 | `toRunSpec` 同时处理 CLI、候选、Policy。阶段 4 改为由 Harness 连接器提供被测侧 RunSpec 片段 | 候选隔离规则（无 after、无 tools）不能放宽 |
-| `bench/revision.ts` | EXTRACT → `harness/` | 身份属于被测对象，不属于评测层 | 旧 revision 必须保持可读、可比 |
+| `bench/service.ts` | REFACTOR 已完成（1231 → ~900 行） | 冻结计划 `freezePlan` 在 `planning.ts`；Benchmark 库为 `bench/library/index.ts` | 提交幂等与冲突语义不变 |
+| `bench/protocol.ts` | 已拆分 | 客户端 → `bench/library/adapter-client.ts`；`toRunSpec` → `bench/run-spec.ts`。阶段 4 改为由 Harness 连接器提供被测侧片段 | 候选隔离规则不能放宽 |
+| `bench/revision.ts`、`bench/policies.ts` | 已移到 `harness/` | 被测对象的修订与身份；`stableDigest` 原样移到 `lib/content-digest.ts`，已存修订值不变 | — |
 | `bench/summary.ts`、`consolidate.ts`、`classify.ts` | KEEP | 报告与有效性规则已成熟 | — |
-| `bench/preparation-recipes.ts`（1308 行）、`bench/benchmarks/*` | KEEP（数据），DEFER | 产品目录数据，按家族组织 | 体积大但不承担执行语义 |
-| `bench/asi.ts`、`bench/manifest.ts` | KEEP | 原生/清单接入 | — |
+| `bench/library/preparation-recipes.ts`（1308 行）、`bench/library/benchmarks/*` | KEEP（数据），DEFER | 产品目录数据，按家族组织 | 体积大但不承担执行语义 |
+| `bench/adapters/{asi,manifest}.ts` | KEEP | 原生/清单接入 | — |
 | `harness/` | REFACTOR（阶段 4） | 增加运行时连接器声明（如 Harbor agent 名）和定义内容摘要 | 内置定义名不能变 |
 | `sessions/`、`records/` | KEEP | ATIF 转换与证据读取 | — |
 | `cluster/` | KEEP | 两台真机验收仍是缺口 | — |
@@ -118,6 +141,10 @@ flowchart LR
 | --- | --- | --- |
 | 已完成 | `bench/harbor.ts` → `bench/harbor/{task,orbit-runtime,index}.ts`；`bench/compose.ts`、`textarena-trajectory.ts`、`trajectory.ts`、`trajectory-artifacts.ts` → `bench/harbor/` | `git mv` 保留历史；测试与 harbor-suites 导入已更新 |
 | 已完成 | 删除 `harbor.ts` 中的 EFE/TextArena 分支，改为 `extensions.ts` | 行为不变；EFE 身份改为按任务组织判断 |
+| 已完成（阶段 B） | `runs/{launch,watch,phases,services,process-backend,process,shim,shim-compose,sampling,usage,execution}.ts` → `executor/`；`executor/labels.ts` + `harness/paths.ts` → `executor/layout.ts` | L4 只经 `ExecutionHost` 回到 L3；无运行时循环依赖 |
+| 已完成（阶段 B） | `bench/` → 引擎根目录 + `bench/adapters/` + `bench/library/`；`protocol.ts`、`resources.ts`、`submit-validation.ts` 拆入对应职责；`runs/trajectory-export.ts` → `sessions/export/package.ts` | `git mv` 保留历史 |
+| 已完成（阶段 B） | `contracts/bench.ts` → `benchmark.ts` / `method.ts` / `bench.ts`；`cli/bench.ts` → `bench.ts` / `bench-jobs.ts` / `bench-format.ts` | 声明原样搬移，包导出不变 |
+| 已完成（阶段 B） | 删除内部再导出转发（`docker.ts` 标签、`phases.realDirs`、`worker.tokenMatches`、`service.benchGroup`、`harness/index` 的 `AgentError`、CLI 的 `kv/expandGrid`、`store` 的 `RunFilter`、`samples.contentDigest`）及过期边界规则 `images`、`mcp` | 引用改为定义模块 |
 | **待确认（破坏公开导出）** | `contracts/metrics.ts`: `alphaAt`、`nonInferior`、`mcnemarExact`；`contracts/bench.ts`: `METHOD_AGENTS`、`SPECIAL_METHOD_AGENTS`；`contracts/agent.ts`: `templateError` | 仓内无引用，属于已退役 Gate 和重复常量。它们是 npm 包 `@zjunlp/orbit/{metrics,contracts}` 的导出，外部使用者理论上可能受影响 |
 | 待确认（移除兼容路径） | `store/index.ts` 的 `legacyWarmRuns`、`runs/service.ts` 调度中取消遗留 Warm Run 的分支 | 只在从 Warm 时代升级时有用。删除前需确认没有仍在运行的旧库 |
 | 计划（第二轮） | Harbor TS 运行时（`orbit-runtime.ts`、`compose.ts` 及其在 `phases.ts`/`services.ts` 中只服务 Harbor 的部分） | 官方运行时覆盖已接入的全部 Harbor 家族并通过校准之后，才能评估。依赖清单见 §5.1 |
@@ -244,7 +271,7 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | 6 统一导出 | 五类证据按报告交付 | — | — |
 | 7 官方运行时正式化 | 扩大覆盖（多步、healthcheck、MCP）；校准；对比报告 | Oracle/Empty 校准、与官方结果一致 | 注册层面切回 orbit 运行时 |
 | 8–10 | RSI SDK、迁移已接入家族、第二轮清洗 | 见 architecture.md 第 8 节 | — |
-| B（并行） | P0 计时与回放、P1 启动与准入（含 `runs/scheduling.ts` 抽取） | scheduling.md 第 9 节 | 开关默认关闭 |
+| B（并行） | P0 计时与回放、P1 启动与准入（调度已抽到 `runs/scheduler.ts`） | scheduling.md 第 9 节 | 开关默认关闭 |
 
 ## 8. 进度
 
@@ -264,3 +291,6 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | 评测计划解析抽出为 `bench/planning.ts` | 完成（检查顺序与消息不变） | `7dd035bb` |
 | 主线 B M0：作业时间线导出 | 完成，真实数据 | `b74c0fc2` |
 | 后续 | 见任务记录 Next | — |
+| 阶段 A/B：L3/L4 分离（`executor/`、`ExecutionHost`） | 完成，真实 Docker e2e/checkpoint 通过 | `97cbdebb` |
+| 阶段 B：bench 三分、Benchmark 库、冻结计划、harness 归位、调度器、证据打包、契约与 CLI 拆分、转发清理 | 完成 | `40df0084`…`f560d0cf` |
+| 阶段 C：OSB 合并门禁（B1 认领、时限覆盖、多步异常、官方组合预拒、RLE 口径、身份固定、报告冻结裁决、GPU 绕过与分卡） | 完成，真实验证见任务记录 | `69858cf3`…`4eb506d8` |
