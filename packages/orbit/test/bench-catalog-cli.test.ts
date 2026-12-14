@@ -121,6 +121,17 @@ describe("benchmark catalog CLI", () => {
     const result = { supported: [{ ...family, registrationNames: ["sample"] }], entries: [local] };
     const text = formatCatalog(result, true);
     expect(text).toContain("Runtime: Orbit TypeScript");
+    const bridge = {
+      ...local,
+      benchmark: {
+        ...local.benchmark,
+        adapter: "/fixture/adapter.ts",
+        config: { runtime: "official", harborPython: "/fixture/python", harborVersion: "0.27.0" },
+      },
+    };
+    expect(formatCatalog({ ...result, entries: [bridge] }, true)).toContain(
+      "Runtime: official Harbor 0.27.0",
+    );
     expect(text).toContain("0 recorded calibration(s) with matching registered settings");
     expect(text).toContain("1 matching settings; 2 other settings; 1 without a saved setup");
     expect(text).toContain("orbit bench jobs");

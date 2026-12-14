@@ -56,6 +56,26 @@ const entry = (calibrations: CalibrationReport[]) =>
     methods: [],
   }) as unknown as CatalogEntry;
 
+it("distinguishes an official Harbor bridge from a native adapter", () => {
+  const setup = entry([]);
+  state.entries = [
+    {
+      ...setup,
+      benchmark: {
+        ...setup.benchmark,
+        adapter: "/fixture/adapter.ts",
+        config: { runtime: "official", harborPython: "/fixture/python" },
+      },
+      identity: { id: "wandr", name: "WANDR" },
+    } as CatalogEntry,
+  ];
+  try {
+    expect(renderToStaticMarkup(<BenchCatalogView />)).toContain("Official Harbor via adapter");
+  } finally {
+    state.entries = [];
+  }
+});
+
 it("tells passed, failed, running and missing calibrations apart", () => {
   expect(calState(entry([]))).toBe("none");
   expect(calState(entry([report()]))).toBe("passed");

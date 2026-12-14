@@ -684,6 +684,13 @@ export function CoverageMatrix({
   );
 }
 
+function setupFormat({ benchmark: { adapter, config } }: CatalogEntry) {
+  if (config?.runtime === "official" && config.harborPython)
+    return adapter === "harbor" ? "Official Harbor" : "Official Harbor via adapter";
+  if (adapter === "harbor") return "Harbor · Orbit TypeScript";
+  return adapter === "manifest" ? "Manifest" : "Native adapter";
+}
+
 function BenchmarkCard({
   e,
   registrations,
@@ -717,12 +724,6 @@ function BenchmarkCard({
         : domains.includes("machine-learning")
           ? IconBrain
           : IconLayers;
-  const format =
-    e.benchmark.adapter === "harbor"
-      ? "Harbor format"
-      : e.benchmark.adapter === "manifest"
-        ? "Manifest"
-        : "Native adapter";
   return (
     <article
       ref={cardRef}
@@ -820,7 +821,7 @@ function BenchmarkCard({
           {e.setupEvidence ? `${e.setupEvidence.matchingJobs} matching` : e.jobs} evaluation
           {(e.setupEvidence?.matchingJobs ?? e.jobs) === 1 ? "" : "s"}
         </span>
-        <span className="benchmark-format">{format}</span>
+        <span className="benchmark-format">{setupFormat(e)}</span>
       </div>
       <SetupEvidence e={e} />
       {open && (
@@ -919,13 +920,7 @@ function ClassificationDetail({ e }: { e: CatalogEntry }) {
       </div>
       <div className="classification-integration">
         <span>Integration</span>
-        <b>
-          {e.benchmark.adapter === "harbor"
-            ? "Harbor task format"
-            : e.benchmark.adapter === "manifest"
-              ? "Manifest adapter"
-              : "Native adapter"}
-        </b>
+        <b>{setupFormat(e)} </b>
       </div>
     </div>
   );

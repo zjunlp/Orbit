@@ -121,7 +121,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     )
     .option(
       "-c, --config <KEY=VALUE>",
-      "adapter setting, e.g. python=/venv/bin/python for asi",
+      "adapter setting, e.g. harborPython=/opt/harbor-venv/bin/python for harbor",
       (v, p: string[]) => [...p, v],
       [],
     )

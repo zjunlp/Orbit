@@ -134,7 +134,9 @@ export function formatCatalog(catalog: BenchCatalog, detail: boolean): string {
           .map((local) =>
             [
               `${local.benchmark.name}: listing ${local.listing ? `${local.listing.coverage.supported}/${local.listing.coverage.total} supported tasks` : "not available"}; ${local.calibrations.length} recorded calibration(s)${local.setupEvidence ? " with matching registered settings" : ""}${local.listingError ? `; listing error: ${local.listingError}` : ""}`,
-              ...(local.benchmark.adapter === "harbor"
+              ...(local.benchmark.adapter === "harbor" ||
+              (local.benchmark.config?.runtime === "official" &&
+                local.benchmark.config.harborPython)
                 ? [
                     `  Runtime: ${local.benchmark.config.runtime === "official" ? "official Harbor" : "Orbit TypeScript"}${local.benchmark.config.harborVersion ? ` ${local.benchmark.config.harborVersion}` : ""}`,
                   ]
