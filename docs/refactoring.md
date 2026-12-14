@@ -6,7 +6,7 @@
 每个阶段的过程与验证记录在 [任务记录](tasks/20261213-evaluation-core-refactor.md)。
 
 **新对话如何继续**：先读本文 §8 的进度表和任务记录的 Next 一节，再用 `git log 3905c4ff..` 和 `git status` 核对实际代码。
-远端工作树为 prompt 服务器的 `/disk/disk_20T/wangxuehai/infra-wt-refactor`。
+重构已合并至 `main`（`605c1297`），后续开发以最新 `main` 为基线。
 
 ## 1. 审计结论
 
@@ -214,7 +214,7 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | Embodied First Exam | `extensions.ts` 的标签、MetaWorld+ 轨迹（读 `services/sim/data`） | 官方运行时下侧车证据路径不同，需要在扩展里增加官方产物路径的读取 |
 | TextArena | 游戏侧车记录器（改写 Orbit 服务规格） | 官方运行时下不能改写侧车，改为只读导入游戏日志，或保留 TS 运行时 |
 | WANDR、FrontierSWE v2（`examples/bench-adapters/harbor-suites`） | 直接导入 `harborAdapter/harborReview/harborReward` | 保持导出。WANDR 多指标打分可在官方结果的 rewards 上复用 |
-| RLE-Bench 等 external `agentTask` 适配器 | 不依赖 Harbor 代码 | 不受影响 |
+| RLE-Bench | 外部适配器委托内置 `harbor` 适配器，清空转发配置后使用默认 TS 运行时，另行定义指标 | 退役 TS 运行时前验证任务映射、镜像固定与原生评分 |
 
 ### 5.2 可行性验证结果
 
@@ -230,7 +230,7 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 | daemon 重启 | passed | 重启后重新接管进程，trial 有效，清理已确认 |
 | 前一环境未释放时阻止下一环境 | passed | 注入残留容器后 verifier 环境被拒绝，trial 记为 invalid/infra，残留被清理 |
 | 验证器需要外网的任务 | failed（环境原因） | hello-alpine 的 test.sh 在容器内下载 uv，本机容器无外网，结果为 VerifierTimeoutError，记为 invalid，不记 0 分 |
-| GPU 真实 Trial | not_run | 4 张卡都被 Orbit 之外的进程占用 |
+| GPU 真实 Trial | not_run | 验证时无空闲 GPU |
 | CLI Agent 连接器（自定义脚本 Harness，无模型） | passed | 官方与 Orbit 运行时均得 1，会话记录一致，凭据送达，运行目录中没有密钥 |
 | Codex 等真实模型 Agent | not_run | 需要用户凭据和模型调用，本机容器无外网（需授权与网络方案） |
 | 吞吐与冷启动对比 | 部分 | 同一 trivial 任务：TS 运行时 solve 约 4 s + verify 约 2 s；官方运行时单个约 62 s（保留镜像、轻量 shim 后，原为 110 s），6 个并发约 137 s/个。开销主要在 Harbor 的环境启停（出口侧车、主容器 10 s 停止宽限）。峰值内存约 0.24 GB，申请 4 GB |

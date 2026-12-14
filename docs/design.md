@@ -387,7 +387,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   覆盖 Agent 定义（不含展示字段）、宿主 CLI 与其 Node 运行时的字节、凭据 profile 的端点（凭据类型、`baseUrl`、默认模型、非密钥变量、host 网络）、bundle、模型、effort、凭据类型，候选的源码、命令、变量名与每个运行时挂载的内容
   （`lib/path-digest.ts`：相对路径、可执行位、字节与链接目标，与宿主位置无关）。安装型/镜像型 Agent、external 入口、超限或不可读的目录使其 `exact: false` 并给出原因。
   `expectedIdentities`（`--expect-identity`）不一致或不精确时拒绝提交。daemon 在 `/health` 的 `checks` 中报告它执行的请求检查；
-  daemon 未报告身份检查（旧版本会静默丢弃该字段）时，CLI 在提交前拒绝，不先提交再取消。
+  daemon 未报告身份检查时，`bench run --expect-identity` 在提交前拒绝。通过 `bench submit` 或 Python SDK 固定身份前，须确认 daemon 报告 `bench.expectedIdentities`，旧版本会忽略该字段。
   候选挂载在 solve RunSpec 中以 `Mount.digest` 固定，Agent 定义、宿主 CLI、Node 与端点以 `RunSpec.agentPin` 固定，启动前再核对，不一致则不启动（判为 infra 无效）。
   可选 `lineage[method] = { parent?, note?, informedBy[] }` 由用户显式填写，只记录来源，不定义方法谱系。`expectedRevisions` /
   `--expect-revision` 在创建 job 前校验。见[配置历史](guides/configuration-history.md)与[评测历史](guides/evaluation-history.md)。
@@ -487,7 +487,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   runner 报告 Harbor 记录的全部异常（trial 级与各步）及 `reward_valid`，任一异常未被 Harbor 错误策略收录或无有效奖励、或 Harbor 判奖励无效时记 invalid，验证模式须与任务一致。
   经 `orbit` 连接器运行的 Harness 在 Agent 阶段被停止（`AgentTimeoutError`、`NonZeroAgentExitCodeError`，Harbor 仍保留奖励）时，
   其会话须有模型应答，否则记 invalid（`model_unavailable`）；会话不可读时保留 Harbor 判定并注明。各步验证模式按 Harbor 解析（步内模式 >
-  步内环境 > 任务模式），各步模式不一致或步内自带验证环境（租约未覆盖）时不支持，否则 trial 记录各步共同的模式。两种运行时都拒绝 [0, 1] 以外的奖励，并用同一套校验器结果解读（`bench/adapters/harbor/reward.ts`：奖励旁报告的 `infra_error` / `grader_error`、校验器日志中的上游故障）。
+  步内环境 > 任务模式），各步模式不一致或步内自带验证环境（租约未覆盖）时不支持，否则 trial 记录各步共同的模式。两种运行时都拒绝 [0, 1] 以外的奖励。`bench/adapters/harbor/reward.ts` 统一识别奖励中的 `infra_error` / `grader_error` 和校验器日志中的上游故障。官方运行时仅在 Trial 顶层 `verifier/` 有奖励文件时执行这项补充检查。
   官方运行时下带 MCP server 或 skills 的任务只接受 oracle / empty（`methodLimit`，连接器尚未传递），solve 为 process（`solveBackend`），
   解题与验证环境声明不同 `gpu_types` 的任务不支持。委托给内置 Harbor 适配器的适配器须剥离其 `official`，自行声明口径。
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、

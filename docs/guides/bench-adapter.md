@@ -118,8 +118,11 @@ orbit bench run tbs-official -t <task> -m oracle -m empty -n smoke
 
 每个 trial 是一个 process Run，内部调用一次官方 `Trial.create()` / `trial.run()`，由 Harbor 完成环境、Agent 与验证。
 Harbor 的产物在 solve Run 的 `output/harbor/<trial>/`（`result.json`、`trial.log`、`verifier/`）。Orbit 负责租约、
-给所有 compose 容器加标签并绑定租约内的 GPU、确认清理，以及导入结果。目前只支持 oracle 与 empty，这类 trial 不能重评；
-GPU、多步任务和 CLI Agent 尚未在这个运行时上验证。
+给所有 Compose 容器加标签并绑定租约内的 GPU、确认清理，以及导入结果。官方运行时的 trial 暂不支持 `bench rescore`。
+
+试点已验证 oracle、empty 的单步和多步示例，以及通过 Orbit 连接器运行的自定义脚本 Harness。
+使用 CLI Agent 时，需挂载宿主机已有的实现。需要在容器内安装 Agent、向 Agent 提供任务自带 MCP 或 Skills 的组合会在提交时拒绝。
+各步验证模式必须一致，暂不支持为单步单独声明验证环境。真实模型调用和 GPU 任务仍待验证。
 
 ## 2a. 声明式清单（manifest）
 
