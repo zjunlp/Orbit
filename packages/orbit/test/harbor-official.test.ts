@@ -1,10 +1,11 @@
 // The official Harbor runtime's Orbit side: planning, result import and runner-verified trials.
 // Runs and the Harbor runner are explicit doubles here; real Trials are validated separately.
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { handle } from "../src/bench/adapters/handlers.ts";
 import { harborAdapter } from "../src/bench/adapters/harbor/index.ts";
 import {
@@ -197,6 +198,24 @@ it("imports Harbor results conservatively", () => {
   expect(score()).toMatchObject({ invalid: true, failure: "infra" });
   summary(solve.output, exception("RuntimeError", false, true));
   expect(score()).toMatchObject({ invalid: true, failure: "infra" });
+  // Multi-step: a later step's failure without a valid reward voids the trial's reward.
+  const stepFailure = {
+    type: "VerifierTimeoutError",
+    message: "step b verifier timed out",
+    known: true,
+    policy: { shouldGrade: true, hasValidReward: false },
+    step: "b",
+  };
+  summary(solve.output, { ...finished, rewards: { reward: 1 }, exceptions: [stepFailure] });
+  expect(score()).toMatchObject({ invalid: true, failure: "scorer_error" });
+  expect(score().issues?.[0]).toMatch(/step b: VerifierTimeoutError/);
+  summary(solve.output, {
+    ...finished,
+    rewards: { reward: 1 },
+    exceptions: [],
+    rewardValid: false,
+  });
+  expect(score()).toMatchObject({ invalid: true, failure: "scorer_error" });
   summary(solve.output, { state: "runner_error", error: "ImportError: harbor" });
   expect(score().issues?.[0]).toMatch(/did not finish: runner_error/);
 });
@@ -422,6 +441,52 @@ it.each([
     bench.stop();
   },
 );
+
+// Real Harbor result models (set ORBIT_HARBOR_PYTHON to a Python with Harbor installed); no Trial runs.
+describe.runIf(process.env.ORBIT_HARBOR_PYTHON)("runner summary of real Harbor results", () => {
+  const script = fileURLToPath(new URL("../assets/python/orbit_harbor_trial.py", import.meta.url));
+  const build = `
+import importlib.util, json, sys
+from datetime import datetime, timezone
+from harbor.models.trial.result import ExceptionInfo, StepResult, TrialResult
+from harbor.models.verifier.result import VerifierResult
+spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+failed = sys.argv[2] == "1"
+now = datetime.now(timezone.utc)
+error = ExceptionInfo(exception_type="VerifierTimeoutError", exception_message="timed out",
+                      exception_traceback="", occurred_at=now)
+steps = [StepResult(step_name="a", verifier_result=VerifierResult(rewards={"reward": 1})),
+         StepResult(step_name="b", exception_info=error if failed else None,
+                    verifier_result=None if failed else VerifierResult(rewards={"reward": 1}))]
+result = TrialResult.model_construct(verifier_result=VerifierResult(rewards={"reward": 1}),
+                                     verifier_environment_mode=None, exception_info=None,
+                                     step_results=steps)
+print(json.dumps(runner._outcome(result)))
+`;
+  const outcome = (failed: boolean) => {
+    const r = spawnSync(
+      process.env.ORBIT_HARBOR_PYTHON as string,
+      ["-I", "-c", build, script, failed ? "1" : "0"],
+      { encoding: "utf8" },
+    );
+    if (r.status !== 0) throw new Error(r.stderr);
+    return JSON.parse(r.stdout);
+  };
+
+  it("voids the reward when a later step's verifier times out", () => {
+    const r = root();
+    const solve = { run: {} as Run, output: join(r, "out") };
+    const failed = outcome(true);
+    expect(failed.rewardValid).toBe(false);
+    expect(failed.exceptions).toMatchObject([{ type: "VerifierTimeoutError", step: "b" }]);
+    summary(solve.output, { state: "finished", ...failed });
+    expect(officialScore(null, "t1", solve)).toMatchObject({ invalid: true, score: null });
+    summary(solve.output, { state: "finished", ...outcome(false) });
+    expect(officialScore(null, "t1", solve)).toMatchObject({ invalid: false, score: 1 });
+  });
+});
 
 it("judges support by the runtime that will run the task", () => {
   const r = root();

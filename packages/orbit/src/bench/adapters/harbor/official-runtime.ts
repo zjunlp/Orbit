@@ -147,12 +147,21 @@ interface Summary {
   runtime?: Record<string, string | null>;
   verifierMode?: string | null;
   rewards?: Record<string, unknown> | null;
-  exception?: {
-    type: string;
-    message: string;
-    known: boolean;
-    policy: { shouldGrade: boolean; hasValidReward: boolean };
-  } | null;
+  /** Every recorded exception: trial-level first, then steps in order. */
+  exceptions?: HarborException[];
+  /** Summaries written before `exceptions`: the trial-level exception only. */
+  exception?: HarborException | null;
+  /** Harbor's own judgement (`TrialResult.reward_valid`). */
+  rewardValid?: boolean;
+}
+
+interface HarborException {
+  type: string;
+  message: string;
+  known: boolean;
+  policy: { shouldGrade: boolean; hasValidReward: boolean };
+  /** The step that recorded it (multi-step trials). */
+  step?: string;
 }
 
 /** Failure kinds for Harbor's exception types without a valid reward (the type name decides). */
@@ -173,8 +182,9 @@ const pickReward = (rewards: Record<string, unknown>): number | null => {
 
 /**
  * Harbor's result as an Orbit score. Orbit's own facts (cancel, loss, deadline, OOM) are classified
- * before this runs; here an exception Harbor does not classify, or one without a valid reward, makes
- * the trial invalid, and a reward needs the verifier mode the task declared.
+ * before this runs; here any recorded exception (of the trial or of a step) that Harbor does not
+ * classify, or that leaves no valid reward, makes the trial invalid, and a reward needs the verifier
+ * mode the task declared.
  */
 export function officialScore(
   t: HarborTask | null,
@@ -202,9 +212,9 @@ export function officialScore(
       "infra",
     );
   const issues: string[] = [];
-  const e = s.exception;
-  if (e) {
-    const what = `Harbor ${e.type}: ${e.message.split("\n")[0]?.slice(0, 300)}`;
+  for (const e of s.exceptions ?? (s.exception ? [s.exception] : [])) {
+    const where = e.step === undefined ? "" : `step ${e.step}: `;
+    const what = `Harbor ${where}${e.type}: ${e.message.split("\n")[0]?.slice(0, 300)}`;
     if (!e.known) return bad(`${what} (not classified by Harbor; not trusted)`, "infra");
     if (!e.policy.hasValidReward) return bad(what, failureOf(e.type));
     issues.push(what);
@@ -215,6 +225,7 @@ export function officialScore(
       "scorer_error",
     );
   if (!s.rewards) return bad("the Harbor verifier produced no reward", "scorer_error");
+  if (s.rewardValid === false) return bad("Harbor marks the reward invalid", "scorer_error");
   const score = pickReward(s.rewards);
   if (score === null)
     return bad(

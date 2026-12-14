@@ -139,7 +139,6 @@ async def _run(request: dict, argv: list[str]) -> dict:
         TaskConfig,
         TrialConfig,
     )
-    from harbor.models.trial.error_policy import ERROR_POLICIES
     from harbor.trial.trial import Trial
 
     agent = request["agent"]
@@ -162,28 +161,40 @@ async def _run(request: dict, argv: list[str]) -> dict:
         environment=EnvironmentConfig(type="docker", delete=request.get("deleteImages", False)),
     )
     trial = await Trial.create(config)
-    result = await trial.run()
-    exc = result.exception_info
+    return _outcome(await trial.run())
+
+
+def _outcome(result) -> dict:
+    """The summary of a Harbor TrialResult. Multi-step trials record handled failures on their steps,
+    so every recorded exception is reported (trial-level first, then steps in order) with Harbor's
+    own reward validity."""
+    from harbor.models.trial.error_policy import ERROR_POLICIES
+
+    def described(exc, step=None) -> dict:
+        return {
+            "type": exc.exception_type,
+            "message": exc.exception_message[-2000:],
+            # Orbit treats exception types Harbor does not classify as untrusted.
+            "known": exc.exception_type in ERROR_POLICIES,
+            "policy": {
+                "shouldGrade": exc.policy.should_grade,
+                "hasValidReward": exc.policy.has_valid_reward,
+            },
+            **({"step": step} if step is not None else {}),
+        }
+
+    exceptions = [described(result.exception_info)] if result.exception_info else []
+    for step in result.step_results or []:
+        if step.exception_info is not None:
+            exceptions.append(described(step.exception_info, step.step_name))
     rewards = result.verifier_result.rewards if result.verifier_result else None
     return {
         "verifierMode": (
             result.verifier_environment_mode.value if result.verifier_environment_mode else None
         ),
         "rewards": rewards,
-        "exception": (
-            {
-                "type": exc.exception_type,
-                "message": exc.exception_message[-2000:],
-                # Orbit treats exception types Harbor does not classify as untrusted.
-                "known": exc.exception_type in ERROR_POLICIES,
-                "policy": {
-                    "shouldGrade": exc.policy.should_grade,
-                    "hasValidReward": exc.policy.has_valid_reward,
-                },
-            }
-            if exc
-            else None
-        ),
+        "exceptions": exceptions,
+        "rewardValid": bool(result.reward_valid),
         "steps": len(result.step_results or []),
     }
 
