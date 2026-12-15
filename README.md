@@ -22,11 +22,15 @@
 
 **Evaluate agents on your own machines and trace each score back to the run that produced it.**
 
-Compare agents on the same tasks or test one agent across compatible benchmarks. Orbit schedules
-CPU, memory and GPUs, runs the tasks and collects the grader's results. For recursive self-improvement
-(RSI), your framework uses that feedback to choose the next candidate.
+Choose an agent and a benchmark. Orbit checks that they work together, schedules CPU, memory and GPUs,
+and runs the tasks through official Harbor Trials or a native runner. Each report links scores to
+the attempts and evidence behind them.
 
-![Researchers and RSI frameworks submit an agent and a benchmark. Orbit schedules Harbor or native tasks and returns reports and evidence.](docs/assets/orbit-overview.svg)
+![An agent and a benchmark enter Orbit's evaluation engine. Orbit schedules runs and returns a versioned report and evidence. RSI frameworks use the feedback to refine the agent.](docs/assets/orbit-overview.svg)
+
+Use the CLI or Web UI to compare agents on the same tasks. For recursive self-improvement (RSI),
+your framework can use the [Python SDK](#external-frameworks) to collect feedback, update the agent
+and submit the next evaluation.
 
 [Architecture](docs/architecture.md) · [Evaluation engine](docs/evaluation-engine.md) · [Resource scheduling](#resource-optimization-and-scheduling)
 
@@ -40,19 +44,19 @@ CPU, memory and GPUs, runs the tasks and collects the grader's results. For recu
 
 Use Linux with Git and Docker available to your user without `sudo`. Choose one installer.
 
+> [!NOTE]
+> **Upgrading from 0.2.x?** Let active jobs finish and run `orbit daemon --stop` before upgrading.
+> [Migrate existing Harbor registrations](docs/guides/benchmark-resources.md#harbor-task-registrations)
+> before submitting new tasks. Historical reports remain readable.
+
 | Installer | Command | Runtime requirement |
 | --- | --- | --- |
 | npm | `npm install -g @zjunlp/orbit` | Node.js 24.18+ (24.x) |
 | pip | `python -m pip install zjunlp-orbit` | Python 3.10+ |
 | uv | `uv tool install zjunlp-orbit` | uv and Python 3.10+ |
 
-All three packages include the CLI, daemon and local Web UI. The [pip and uv installers](packages/python/README.md)
+Both npm and PyPI packages include the CLI, daemon, local Web UI and Python SDK source. The [pip and uv installers](packages/python/README.md)
 supply Node automatically. Use a virtual environment for pip.
-
-> [!NOTE]
-> This README describes `main`. The published `0.2.1` release predates the official Harbor runtime,
-> evidence queries, the RSI evaluation SDK and `orbit bench timeline`.
-> [Build from source](#build-from-source) for the full walkthrough.
 
 <a id="usage"></a>
 
@@ -209,7 +213,7 @@ repetitions. The benchmark defines grading and aggregation. Orbit returns the re
 evidence after cleanup. You can also save a candidate from one framework and reuse it as another
 framework's starting harness.
 
-Install the SDK from a [source build](#build-from-source) in a **Python 3.11+** environment.
+Once `orbit` is on your PATH, install the bundled SDK in your framework's **Python 3.11+** environment.
 
 ```bash
 python -m pip install "$(orbit sdk-path)"
@@ -269,5 +273,5 @@ then run `pnpm verify`.
 
 ## Project links
 
-[Design](docs/design.md) · [Status](docs/status.md) · [Contributing](AGENTS.md) ·
+[Build from source](#build-from-source) · [Design](docs/design.md) · [Status](docs/status.md) · [Contributing](AGENTS.md) ·
 [Issues](https://github.com/zjunlp/Orbit/issues) · [MIT license](LICENSE) © 2026 ZJUNLP · [Third-party notices](THIRD_PARTY_NOTICES.md)

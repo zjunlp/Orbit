@@ -22,10 +22,13 @@
 
 **在自己的机器上评测 Agent，从每个分数追溯到对应的运行记录。**
 
-你可以用同一组任务比较多个 Agent，也可以在不同的兼容基准上测试同一个 Agent。
-Orbit 调度 CPU、内存和 GPU，执行任务并收集评分结果。在递归自我改进（RSI）实验中，框架根据这些反馈选择下一轮候选。
+选好 Agent 和评测基准，Orbit 会检查两者是否兼容，调度 CPU、内存和 GPU，再通过官方 Harbor Trial
+或原生执行器运行任务。打开报告，就能查看每个分数对应的尝试和证据。
 
-![研究者或 RSI 框架选择 Agent 和基准，Orbit 调度官方 Harbor 或原生任务，返回报告和证据。](docs/assets/orbit-overview.zh-CN.svg)
+![Agent 和评测基准交给 Orbit 的评测引擎。Orbit 调度任务并交付带版本的报告和证据，RSI 框架根据反馈改进 Agent。](docs/assets/orbit-overview.zh-CN.svg)
+
+你可以用 CLI 或 Web 界面在同一组任务上比较多个 Agent。做递归自我改进（RSI）实验时，
+框架可以通过 [Python SDK](#external-frameworks) 获取反馈，改进 Agent 后再提交下一轮评测。
 
 [整体架构](docs/architecture.md) · [评测引擎](docs/evaluation-engine.md) · [资源调度](#resource-optimization-and-scheduling)
 
@@ -39,18 +42,18 @@ Orbit 调度 CPU、内存和 GPU，执行任务并收集评分结果。在递归
 
 准备一台 Linux 机器，安装 Git，确认当前用户无需 `sudo` 即可使用 Docker。任选一种方式安装。
 
+> [!NOTE]
+> **从 0.2.x 升级**时，请先等现有任务完成，再运行 `orbit daemon --stop` 并升级。
+> 运行新的 Harbor 任务前，请先[迁移旧登记](docs/guides/benchmark-resources.md#harbor-task-registrations)。历史报告仍可读取。
+
 | 安装方式 | 命令 | 运行时要求 |
 | --- | --- | --- |
 | npm | `npm install -g @zjunlp/orbit` | Node.js 24.18+（24.x） |
 | pip | `python -m pip install zjunlp-orbit` | Python 3.10+ |
 | uv | `uv tool install zjunlp-orbit` | uv 和 Python 3.10+ |
 
-三种安装包都包含 CLI、后台服务（daemon）和本地 Web 界面。
+npm 和 PyPI 安装包都包含 CLI、后台服务（daemon）、本地 Web 界面和 Python SDK 源码。
 [通过 pip 或 uv 安装](packages/python/README.md)会自动提供 Node 运行时。使用 pip 时建议创建虚拟环境。
-
-> [!NOTE]
-> 本文介绍 `main` 分支。已发布的 `0.2.1` 尚未包含官方 Harbor 运行时、证据查询、RSI 评测 SDK 和
-> `orbit bench timeline` 命令。要完整体验下方示例，请先[从源码构建](#build-from-source)。
 
 <a id="usage"></a>
 
@@ -197,7 +200,7 @@ orbit wait -g sweep
 任何框架都可以直接调用评测 SDK。框架选择候选、划分数据并指定重复次数，基准定义评分和汇总规则，
 Orbit 在资源清理完成后交付报告与证据。你也可以保存一个框架改进后的候选，作为另一个框架的初始 Harness。
 
-先[从源码构建](#build-from-source)，再在 **Python 3.11+** 环境中安装评测 SDK。
+安装 Orbit 后，在框架使用的 **Python 3.11+** 环境中运行以下命令，安装随包提供的评测 SDK。
 
 ```bash
 python -m pip install "$(orbit sdk-path)"
@@ -253,5 +256,5 @@ orbit sdk-path
 
 ## 项目链接
 
-[设计](docs/design.md) · [当前状态](docs/status.md) · [开发约定](AGENTS.md) ·
+[从源码构建](#build-from-source) · [设计](docs/design.md) · [当前状态](docs/status.md) · [开发约定](AGENTS.md) ·
 [问题反馈](https://github.com/zjunlp/Orbit/issues) · [MIT 许可](LICENSE) © 2026 ZJUNLP · [第三方声明](THIRD_PARTY_NOTICES.md)

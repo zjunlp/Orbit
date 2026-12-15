@@ -7,7 +7,7 @@ name = "orbit-rsi-integrations"
 version = "0.1.0"
 description = "Optional HarnessGrad and FlashRSI integrations for the Orbit SDK"
 requires-python = ">=3.11"
-dependencies = ["orbit-evaluation-sdk"]
+dependencies = ["orbit-evaluation-sdk>=0.3.0"]
 
 [tool.setuptools.packages.find]
 include = ["orbit_rsi*"]

@@ -1,91 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 514" width="1000" height="514" role="img" aria-labelledby="title desc" lang="en">
-  <title id="title">How Orbit runs an evaluation</title>
-  <desc id="desc">Researchers and RSI frameworks choose an agent and a benchmark. Orbit checks compatibility, schedules each run, and returns a versioned report with the supporting evidence.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 420" width="1040" height="420" role="img" aria-labelledby="title desc" lang="en">
+  <title id="title">How Orbit evaluates an agent</title>
+  <desc id="desc">An agent and benchmark feed the evaluation engine. Orbit schedules Harbor or native runs. The report and evidence let researchers inspect each score and RSI frameworks improve the next candidate.</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #192536; }
-    .title { font-size: 23px; font-weight: 700; }
-    .detail { fill: #47586d; font-size: 19px; }
-    .label { font-size: 17px; font-weight: 600; }
-    .panel { fill: white; stroke: #cfd9e4; stroke-width: 1.4; }
-    .line { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-    .blue { fill: #2456b1; }
-    .teal { fill: #007261; }
-    .orange { fill: #a6400b; }
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #202427; }
+    .heading { font-size: 25px; font-weight: 600; }
+    .detail { font-size: 20px; fill: #51585c; }
+    .label { font-size: 18px; font-weight: 600; letter-spacing: 1.5px; fill: #62696c; }
+    .loop { font-size: 20px; font-weight: 550; fill: #b83a08; }
   </style>
-  <rect x="1" y="1" width="998" height="512" rx="21" fill="#f5f7fa" stroke="#dbe2eb" stroke-width="2"/>
+  <rect width="1040" height="420" fill="#faf9f6"/>
 
-  <!-- Both callers use the same evaluation engine. -->
-  <rect class="panel" x="22" y="20" width="956" height="68" rx="13"/>
-  <path d="M425 37v34" stroke="#d2dce7" stroke-width="1.5"/>
-  <g class="line" stroke="#324760">
-    <circle cx="62" cy="47" r="7"/>
-    <path d="M49 68v-3a13 9 0 0 1 26 0v3"/>
-    <path d="M462 54a14 14 0 0 1 26-7l2 4m0-10v10h-10m10 5a14 14 0 0 1-26 7l-2-4m0 10V59h10"/>
-  </g>
-  <text class="title" x="91" y="62">Researchers</text>
-  <text class="detail" x="268" y="62">CLI or Web UI</text>
-  <text class="title" x="507" y="62">RSI frameworks</text>
-  <text class="detail" x="704" y="62">Python SDK · optional plugins</text>
+  <!-- Feedback changes the candidate, not the benchmark. -->
+  <path d="M895 86V57q0-14-14-14H712 M328 43H159q-14 0-14 14v29" fill="none" stroke="#e54c10" stroke-width="2"/>
+  <path d="M139 77l6 10 6-10" fill="none" stroke="#e54c10" stroke-width="2"/>
+  <text class="loop" x="520" y="50" text-anchor="middle">RSI framework improves the agent</text>
 
-  <!-- Inputs, evaluation and published results. -->
-  <path class="line" stroke="#3468c4" d="M97 89v49m-7-8 7 8 7-8M311 251h44m-9-7 9 7-9 7"/>
-  <text class="label blue" x="111" y="120">Submit evaluation</text>
-  <path class="line" stroke="#028370" d="M640 251h44m-9-7 9 7-9 7M903 144V94m-7 8 7-8 7 8"/>
-  <text class="label teal" x="889" y="120" text-anchor="end">Review results or refine the agent</text>
-
-  <rect class="panel" x="22" y="145" width="288" height="212" rx="15"/>
-  <path d="M44 251h244" stroke="#dbe2eb" stroke-width="1.5"/>
-  <g class="line" stroke="#3468c4">
-    <rect x="46" y="172" width="30" height="24" rx="4"/>
-    <path d="m53 179 5 5-5 5m9 0h7"/>
-    <rect x="49" y="275" width="23" height="29" rx="3"/>
-    <path d="m54 284 2 2 4-5m3 4h4m-13 9 2 2 4-5m3 4h4"/>
-  </g>
-  <text class="title" x="90" y="192">Agent / Harness</text>
-  <text class="detail" x="46" y="225">CLI, bundle or source</text>
-  <text class="title" x="90" y="298">Benchmark</text>
-  <text class="detail" x="46" y="331">Tasks and grading rules</text>
-
-  <rect x="362" y="145" width="276" height="212" rx="15" fill="#192536"/>
-  <g fill="none" stroke="#ff854b" transform="translate(457 185) rotate(-29)">
-    <circle r="14" stroke-width="2.4"/>
-    <ellipse rx="24" ry="7" stroke-width="2"/>
-    <circle cx="18" cy="-5" r="3" fill="#ff854b"/>
-  </g>
-  <text x="489" y="195" style="font-size:30px;font-weight:700;fill:white">Orbit</text>
-  <path d="M386 217h228" stroke="#44546a" stroke-width="1.5"/>
-  <g text-anchor="middle">
-    <text class="title" x="500" y="252" style="fill:white">Evaluation engine</text>
-    <text x="500" y="286" style="font-size:19px;fill:#e2eaf4">Match agents to tasks</text>
-    <text x="500" y="317" style="font-size:19px;fill:#e2eaf4">Plan trials and check scores</text>
+  <path stroke="#33393a" stroke-width="2" d="M38 99h230 M772 99h230"/>
+  <path stroke="#c9cbc7" d="M38 255h230 M772 255h230"/>
+  <g transform="translate(38)">
+    <text class="label" y="132">INPUTS</text>
+    <text class="heading" y="184">Agent / Harness</text>
+    <text class="detail" y="216">CLI, bundle or source</text>
+    <text class="heading" y="310">Benchmark</text>
+    <text class="detail" y="342">Tasks and grading rules</text>
   </g>
 
-  <rect class="panel" x="690" y="145" width="288" height="212" rx="15"/>
-  <path d="M712 251h244" stroke="#dbe2eb" stroke-width="1.5"/>
-  <g class="line" stroke="#028370">
-    <path d="M718 170h16l7 7v21h-23zM734 170v8h7m-17 14v-5m5 5v-10m5 10v-7"/>
-    <path d="M726 281h11a5 5 0 0 1 0 10h-15a5 5 0 0 0 0 10h11"/>
-    <circle cx="722" cy="281" r="4"/>
-    <circle cx="737" cy="301" r="4"/>
+  <g fill="none" stroke="#454b4c" stroke-width="2">
+    <path d="M249 191h31q14 0 14 14v92q0 14-14 14h-31 M294 251h42m-9-6 9 6-9 6"/>
+    <path d="M696 251h42 M758 191h-6q-14 0-14 14v92q0 14 14 14h6 M749 185l9 6-9 6m0 108 9 6-9 6"/>
   </g>
-  <text class="title" x="757" y="192">Report revisions</text>
-  <text class="detail" x="714" y="225">Scores and validity</text>
-  <text class="title" x="757" y="298">Evidence</text>
-  <text class="detail" x="714" y="331">Trajectories and artifacts</text>
 
-  <!-- The scheduler and executors return facts to the evaluation engine. -->
-  <path class="line" stroke="#cf5619" d="M468 358v50m-7-8 7 8 7-8"/>
-  <text class="label orange" x="451" y="391" text-anchor="end">Run requests</text>
-  <path class="line" stroke="#028370" d="M532 413v-50m-7 8 7-8 7 8"/>
-  <text class="label teal" x="549" y="391">Events and outputs</text>
-  <rect x="22" y="414" width="956" height="81" rx="13" fill="#fff6ed" stroke="#f1c8a9" stroke-width="1.5"/>
-  <path class="line" stroke="#cf5619" d="M302 455h39m-8-7 8 7-8 7m322-7h39m-8-7 8 7-8 7"/>
-  <g text-anchor="middle">
-    <text class="title" x="166" y="449">Schedule resources</text>
-    <text class="detail" x="166" y="478">CPU · Memory · GPU</text>
-    <text class="title" x="500" y="449">Execute</text>
-    <text class="detail" x="500" y="478">Harbor Trial or native runner</text>
-    <text class="title" x="834" y="449">Confirm cleanup</text>
-    <text class="detail" x="834" y="478">Release resources</text>
+  <rect x="344" y="99" width="352" height="278" fill="#fff" stroke="#c6c9c7" stroke-width="1.5"/>
+  <path d="M344 99h352" stroke="#e54c10" stroke-width="4"/>
+  <g transform="translate(484 130) rotate(-28)" fill="none" stroke="#e54c10" stroke-width="2">
+    <circle r="13"/><ellipse rx="22" ry="6"/><circle cx="17" cy="-4" r="2" fill="#e54c10"/>
+  </g>
+  <text x="513" y="139" font-size="28" font-weight="700">Orbit</text>
+  <path d="M368 159h304" stroke="#dededb"/>
+  <g text-anchor="middle" transform="translate(520)">
+    <text class="heading" y="198">Evaluation engine</text>
+    <text class="detail" y="231">Match tasks and plan trials</text>
+    <path d="M0 247v25m-6-9 6 9 6-9" fill="none" stroke="#454b4c" stroke-width="2"/>
+    <text class="heading" y="307">Scheduling &amp; execution</text>
+    <text class="detail" y="340">Harbor Trial or native runner</text>
+  </g>
+
+  <g transform="translate(772)">
+    <text class="label" y="132">OUTPUTS</text>
+    <text class="heading" y="184">Report revisions</text>
+    <text class="detail" y="216">Scores and validity</text>
+    <text class="heading" y="310">Evidence</text>
+    <text class="detail" y="342">Trajectories and artifacts</text>
   </g>
 </svg>

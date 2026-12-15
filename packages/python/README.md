@@ -38,8 +38,20 @@ locked production dependencies. The separately maintained
 [`nodejs-wheel-binaries`](https://github.com/njzjz/nodejs-wheel) dependency supplies Node 24.
 No system Node/npm installation or runtime npm download is required. Node wheel platform
 availability still applies; the launcher does not download or build a runtime on its own.
-Python only launches the existing CLI; all state remains managed by the same Orbit daemon.
+The Python launcher starts the same CLI and daemon used by the npm package.
 Agent CLIs and Docker remain separate prerequisites for the features that use them.
+
+To use the [evaluation SDK](https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-evaluation.md)
+from Python, install it in your study's Python 3.11+ environment after installing Orbit.
+The SDK can reopen an evaluation by checkpoint and read scores and trajectories from a specific
+report revision. The bundle also includes optional integrations for HarnessGrad and FlashRSI.
+
+```bash
+python -m pip install "$(orbit sdk-path)"
+```
+
+If you registered Harbor tasks on 0.2, [update those registrations](https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md#harbor-task-registrations)
+before starting new evaluations on 0.3.
 
 Upgrade with `uv tool upgrade zjunlp-orbit` or `python -m pip install --upgrade zjunlp-orbit`.
 Run `orbit daemon --stop` before upgrading, then `orbit doctor` afterwards to start the new daemon.

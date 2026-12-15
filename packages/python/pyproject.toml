@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "zjunlp-orbit"
 dynamic = ["version"]
-description = "Run, isolate and record experiments for coding agents"
+description = "Evaluate AI agents across benchmarks and schedule resources for experiments"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
