@@ -319,6 +319,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Web, catalog and taxonomy
 
+- [20261215](20261215-web-ui-polish.md) Desktop benchmark actions, setup picker, evaluation and Run selection
 - [20261215](20261215-web-workspace.md) Evaluation workspace, report review, trajectory export and resource queues
 
 - [20261202](20261202-agent-discovery-ui.md) Responsive Agent discovery with searchable capability cards and recoverable catalog/compatibility reads

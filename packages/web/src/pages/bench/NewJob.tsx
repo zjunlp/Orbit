@@ -432,6 +432,14 @@ function NewJobForm({
   const visibleTasks = needle
     ? tasks.filter((t) => `${t.id} ${t.title ?? ""}`.toLowerCase().includes(needle))
     : tasks;
+  const matchesToAdd = needle
+    ? visibleTasks.filter((t) => t.supported && !selectedTaskIds.has(t.id))
+    : [];
+  const setupTypes = [
+    ...new Set(
+      drafts.map((draft) => (planned ? draft.policyRef : typeLabel(draft.agent)) || "Not selected"),
+    ),
+  ];
   const page = Math.min(taskPage, Math.max(0, Math.ceil(visibleTasks.length / TASK_PAGE) - 1));
   const changed =
     source && reviewedRegistration ? registrationChanged(source, reviewedRegistration) : false;
@@ -923,46 +931,53 @@ function NewJobForm({
                               placeholder="Task ID or title"
                             />
                           </label>
-                          {needle && (
-                            <button
-                              type="button"
-                              className="btn sm"
-                              disabled={
-                                taskSelection.required || !visibleTasks.some((t) => t.supported)
-                              }
-                              onClick={() =>
-                                setChosen([
-                                  ...new Set([
-                                    ...selected,
-                                    ...visibleTasks.filter((t) => t.supported).map((t) => t.id),
-                                  ]),
-                                ])
-                              }
-                            >
-                              Add matches
-                            </button>
-                          )}
                           <button
-                            className="btn sm"
                             type="button"
-                            disabled={taskSelection.required}
+                            className="btn"
+                            title="Add unselected supported matches across all pages"
+                            disabled={taskSelection.required || !matchesToAdd.length}
+                            onClick={() =>
+                              setChosen([
+                                ...new Set([...selected, ...matchesToAdd.map((t) => t.id)]),
+                              ])
+                            }
+                          >
+                            Add matches
+                          </button>
+                          <button
+                            className="btn"
+                            type="button"
+                            title="Select all supported tasks, including those outside the search"
+                            disabled={
+                              taskSelection.required ||
+                              (selectedTaskIds.size === supported.length &&
+                                supported.every((t) => selectedTaskIds.has(t.id)))
+                            }
                             onClick={() => setChosen(supported.map((t) => t.id))}
                           >
                             Select all supported
                           </button>
                           <button
-                            className="btn sm ghost"
+                            className="btn ghost"
                             type="button"
-                            disabled={taskSelection.required}
+                            title="Clear the entire selection across all pages"
+                            disabled={taskSelection.required || !selected.length}
                             onClick={() => setChosen([])}
                           >
-                            Clear
+                            Clear all
                           </button>
                         </div>
-                        <p className="muted" role="status">
-                          {selected.length} selected · {supported.length} supported / {tasks.length}{" "}
-                          listed
-                          {needle ? ` · ${visibleTasks.length} matching` : ""}
+                        <p className="bench-task-counts" role="status">
+                          <strong>{selected.length} selected</strong>
+                          <span>
+                            {supported.length} supported / {tasks.length} listed
+                          </span>
+                          {needle && (
+                            <span className="bench-task-match-count">
+                              {visibleTasks.length} matching
+                              {!taskSelection.required && ` · ${matchesToAdd.length} to add`}
+                            </span>
+                          )}
                         </p>
                         <div className="bench-task-picker" key={`${needle}:${page}`}>
                           {visibleTasks.slice(page * TASK_PAGE, (page + 1) * TASK_PAGE).map((t) => (
@@ -1617,12 +1632,17 @@ function NewJobForm({
             <dl className="kv">
               <dt>Environment</dt>
               <dd>{benchmark || "Not selected"}</dd>
-              <dt>Tasks</dt>
-              <dd>{selected.length}</dd>
-              <dt>{planned ? "Policies" : "Setups"}</dt>
-              <dd>{drafts.length}</dd>
-              <dt>{planned ? "Samples" : "Repetitions"}</dt>
-              <dd>{planned ? sampleCount : seeds || "—"}</dd>
+              {planned && (
+                <>
+                  <dt>Tasks</dt>
+                  <dd>{selected.length}</dd>
+                </>
+              )}
+              <dt>{planned ? "Policies" : "Methods"}</dt>
+              <dd>
+                {setupTypes.slice(0, 3).join(", ") || "Not selected"}
+                {setupTypes.length > 3 && ` +${setupTypes.length - 3} more`}
+              </dd>
               <dt>Timeout</dt>
               <dd>
                 {timeoutMin === null

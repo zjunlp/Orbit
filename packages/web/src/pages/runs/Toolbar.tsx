@@ -36,6 +36,38 @@ export function RunsToolbar({
     <>
       <div className="runs-heading">
         <PageHeader title="Runs">
+          <fieldset className="seg" aria-label="Run type">
+            {KINDS.map((k) => (
+              <button
+                type="button"
+                key={k}
+                aria-pressed={kind === k}
+                className={kind === k ? "on" : ""}
+                onClick={() => setQuery({ kind: k === "all" ? null : k })}
+              >
+                {k === "bench" && <IconFlask size={12} />} {KIND_LABEL[k]}
+              </button>
+            ))}
+          </fieldset>
+          <fieldset className="seg" aria-label="Grouping">
+            <button
+              type="button"
+              aria-pressed={!flat}
+              className={flat ? "" : "on"}
+              onClick={() => setQuery({ flat: null })}
+            >
+              Grouped
+            </button>
+            <button
+              type="button"
+              aria-pressed={flat}
+              className={flat ? "on" : ""}
+              onClick={() => setQuery({ flat: "1" })}
+            >
+              Flat
+            </button>
+          </fieldset>
+
           <div className="search">
             <IconSearch size={14} />
             <input
@@ -47,6 +79,7 @@ export function RunsToolbar({
               value={q}
               onChange={(e) => setQuery({ q: e.target.value })}
               onKeyDown={(e) => {
+                if (e.key === "Escape") e.stopPropagation();
                 if (e.key === "Escape" || e.key === "Enter") e.currentTarget.blur();
               }}
             />
@@ -95,7 +128,7 @@ export function RunsToolbar({
           >
             All <span className="n">{Object.values(counts).reduce((a, b) => a + b, 0)}</span>
           </button>
-          {STATES.filter((s) => counts[s]).map((s) => {
+          {STATES.filter((s) => counts[s] || stateFilter.includes(s)).map((s) => {
             const on = stateFilter.includes(s);
             return (
               <button
@@ -117,43 +150,20 @@ export function RunsToolbar({
                 title="Click to filter; shift-click to combine"
               >
                 <span className="dot" style={{ "--c": stateColor(s) } as React.CSSProperties} />
-                {STATE_LABEL[s]} <span className="n">{counts[s]}</span>
+                {STATE_LABEL[s]} <span className="n">{counts[s] ?? 0}</span>
               </button>
             );
           })}
         </div>
-        <div className="spacer" />
-        <div className="seg" title="Kind of runs">
-          {KINDS.map((k) => (
-            <button
-              type="button"
-              key={k}
-              aria-pressed={kind === k}
-              className={kind === k ? "on" : ""}
-              onClick={() => setQuery({ kind: k === "all" ? null : k })}
-            >
-              {k === "bench" && <IconFlask size={12} />} {KIND_LABEL[k]}
-            </button>
-          ))}
-        </div>
-        <div className="seg">
+        {(q || stateFilter.length > 0 || folder || kind !== "all") && (
           <button
             type="button"
-            aria-pressed={!flat}
-            className={flat ? "" : "on"}
-            onClick={() => setQuery({ flat: null })}
+            className="btn sm ghost"
+            onClick={() => setQuery({ q: null, state: null, folder: null, kind: null })}
           >
-            Grouped
+            Reset filters
           </button>
-          <button
-            type="button"
-            aria-pressed={flat}
-            className={flat ? "on" : ""}
-            onClick={() => setQuery({ flat: "1" })}
-          >
-            Flat
-          </button>
-        </div>
+        )}
       </div>
     </>
   );

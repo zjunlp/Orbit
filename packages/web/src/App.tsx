@@ -141,6 +141,9 @@ function useTheme(): [string, () => void] {
   return [theme, toggle];
 }
 
+const jumpShortcut =
+  typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K";
+
 export function App() {
   const loc = useLocation();
   const unauthorized = useUnauthorized();
@@ -331,10 +334,10 @@ export function App() {
           aria-label="Quick jump"
         >
           <IconSearch size={14} />
-          <span className="label">Quick jump…</span>
-          <Kbd>⌘K</Kbd>
+          <span className="label">Quick jump</span>
+          <Kbd>{jumpShortcut}</Kbd>
           <span className="tip">
-            Quick jump <span className="faint">⌘K</span>
+            Quick jump <span className="faint">{jumpShortcut}</span>
           </span>
         </button>
         <div className="rail-group">Evaluate</div>

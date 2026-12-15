@@ -11,6 +11,7 @@ export function GroupRow(props: {
   expanded: boolean;
   cursor: boolean;
   selected: boolean;
+  partial: boolean;
   onToggle: () => void;
   onSelect: () => void;
   onHover: () => void;
@@ -42,6 +43,10 @@ export function GroupRow(props: {
         <input
           type="checkbox"
           className="check"
+          aria-label={`Select group ${props.name}`}
+          ref={(input) => {
+            if (input) input.indeterminate = props.partial && !props.selected;
+          }}
           checked={props.selected}
           onChange={props.onSelect}
         />
@@ -86,6 +91,20 @@ export function GroupRow(props: {
                 {n} {STATE_LABEL[s].toLowerCase()}
               </span>
             ))}
+          <Link
+            href={`/compare?group=${encodeURIComponent(props.name)}`}
+            className="btn sm"
+            title="Compare this group"
+            aria-label={`Compare group ${props.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onLinkClick(e);
+            }}
+            style={{ marginLeft: "auto", flex: "none" }}
+          >
+            <IconCompare size={12} />
+            <span className="compare-label"> Compare</span>
+          </Link>
         </div>
       </td>
       <td>
@@ -106,22 +125,7 @@ export function GroupRow(props: {
       <td>{newest && <AgentCell run={newest} />}</td>
       <td>{newest && <CodeCell run={newest} />}</td>
       <td className="muted">{ago(newest?.createdAt, props.now)}</td>
-      <td className="r num muted">
-        <Link
-          href={`/compare?group=${encodeURIComponent(props.name)}`}
-          className="btn sm"
-          title="Compare this group"
-          onClick={(e) => {
-            e.stopPropagation();
-            onLinkClick(e);
-          }}
-          style={{ marginRight: 8 }}
-        >
-          <IconCompare size={12} />
-          <span className="compare-label"> Compare</span>
-        </Link>
-        {duration(span)}
-      </td>
+      <td className="r num muted">{duration(span)}</td>
     </tr>
   );
 }

@@ -93,6 +93,10 @@ try {
     await page.locator(".supported-local-setups").innerText(),
     /Registration alone does not establish readiness or calibration/,
   );
+  assert.equal(new URL(page.url()).searchParams.get("panel"), "setups");
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(await choose.evaluate((el) => el === document.activeElement), true);
   await page.getByRole("button", { name: "Domain", exact: true }).focus();
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: /Software engineering/ }).click();
@@ -134,6 +138,7 @@ try {
   );
   definition.registrationNames = ["synthetic-a"];
   await page.reload();
+  await page.getByRole("button", { name: "Close benchmark details" }).click();
   await page.getByRole("link", { name: "View setup", exact: true }).first().waitFor();
   await page.locator(".benchmark-card-footer").scrollIntoViewIfNeeded();
   await page.screenshot({ path: resolve(output, "narrow-single-setup.png"), fullPage: true });
@@ -141,9 +146,76 @@ try {
     await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
     false,
   );
+  const families = [0, 1, 2, 22].map((count) => ({
+    ...definition,
+    id: `family-${count}`,
+    name: `Family ${count}`,
+    registrationNames: Array.from({ length: count }, (_, i) => `setup-${count}-${i + 1}`),
+  }));
+  await page.route("**/api/v1/bench/catalog**", (route) =>
+    route.fulfill({ json: { entries: [], supported: families } }),
+  );
+  await page.goto(`${base}/benchmarks`);
+  await page.getByRole("heading", { name: "Family 0" }).waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [1040, 1200, 1280, 1440, 1680]) {
+    await page.setViewportSize({ width, height: 960 });
+    const rows = await page
+      .locator(".supported-benchmark .benchmark-card-footer")
+      .evaluateAll((footers) =>
+        footers.map((footer) => {
+          const box = footer.getBoundingClientRect();
+          const controls = Array.from(footer.children);
+          return {
+            actions: controls.map((el) => el.textContent.trim()),
+            positions: controls.map((el) => Math.round(el.getBoundingClientRect().left - box.left)),
+            aligned: controls.every(
+              (el) =>
+                el.getBoundingClientRect().top === controls[0]?.getBoundingClientRect().top &&
+                el.getBoundingClientRect().right <= box.right + 1,
+            ),
+          };
+        }),
+      );
+    assert.equal(rows.length, 4);
+    for (const row of rows) {
+      assert.deepEqual(row.actions, ["Evaluate", "Prepare resources", "Compare", "Details"]);
+      assert.equal(row.aligned, true, `Unaligned footer at ${width}px`);
+      assert.deepEqual(row.positions, rows[0]?.positions);
+    }
+  }
+  const family = (n: number) =>
+    page
+      .locator(".supported-benchmark")
+      .filter({ has: page.getByRole("heading", { name: `Family ${n}`, exact: true }) });
+  assert.equal(await family(0).getByRole("button", { name: "Evaluate" }).isDisabled(), true);
+  assert.equal(
+    await family(1).getByRole("link", { name: "Evaluate" }).getAttribute("href"),
+    "/bench/new?benchmark=setup-1-1",
+  );
+  const chooseMany = family(22).getByRole("button", { name: "Evaluate" });
+  const before = await chooseMany.boundingBox();
+  await family(2).getByRole("button", { name: "Compare Family 2" }).click();
+  assert.deepEqual(await chooseMany.boundingBox(), before);
+  await chooseMany.click();
+  await page.reload();
+  const localSearch = page.getByRole("searchbox", { name: "Search local setups" });
+  await localSearch.fill("SETUP-22-21");
+  const target = page.getByRole("dialog").getByRole("link", { name: "Evaluate" });
+  assert.equal(await target.count(), 1);
+  assert.equal(await target.getAttribute("href"), "/bench/new?benchmark=setup-22-21");
+  await localSearch.fill("missing");
+  await page.getByRole("button", { name: "Clear search" }).click();
+  assert.equal(await target.count(), 22);
+  await page.getByRole("button", { name: "Close benchmark details" }).click();
+  await page.keyboard.press("/");
+  await page.keyboard.type("Family 22");
+  assert.equal(await page.locator(".supported-benchmark").count(), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator(".supported-benchmark").count(), 4);
   assert.deepEqual(errors, []);
   console.log(
-    "passed: synthetic HTTP benchmark filters, keyboard setup selection, same-profile matching, profile URL reload, history back, empty states, setup clear, desktop and narrow layout",
+    "passed: synthetic HTTP benchmark filters, keyboard setup selection, same-profile matching, profile URL reload, history back, empty states, setup clear, desktop action alignment and setup search",
   );
 } finally {
   await browser.close();

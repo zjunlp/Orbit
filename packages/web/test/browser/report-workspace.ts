@@ -140,6 +140,15 @@ try {
   await score.getByText("66.7%").waitFor();
   await page.evaluate(() => document.fonts.ready.then(() => {}));
   await page.screenshot({ path: join(output, "report.png") });
+  await exact("Show all 3 invalid trials").click();
+  assert.equal(await page.locator(".inspection-list tbody tr").count(), 3);
+  await page.getByRole("searchbox", { name: "Search tasks" }).fill("django");
+  await page.getByRole("link", { name: "Reuse 1 task", exact: true }).waitFor();
+  await page.screenshot({ path: join(output, "filtered.png") });
+  await exact("Clear filters").click();
+  assert.equal(await page.locator(".inspection-list tbody tr").count(), 12);
+  assert.equal(new URL(page.url()).searchParams.get("report"), "1");
+  assert.equal(await page.getByRole("searchbox", { name: "Search tasks" }).inputValue(), "");
   await page.getByRole("combobox", { name: "Result", exact: true }).selectOption("invalid");
   assert.equal(await page.locator(".inspection-list tbody tr").count(), 3);
   const pin = "report=1&result=invalid&job=demo&trial=";
@@ -173,8 +182,17 @@ try {
   await page.getByText("Report r77 was not found.", { exact: false }).waitFor();
   assert.equal(await page.locator(".inspection-list").count(), 0);
   assert.equal(await exact("Export").count(), 0);
+  job.spec.name = "A particularly long evaluation title ".repeat(3).trim();
   await page.goto(`${base}?report=1`);
   await score.getByText("66.7%").waitFor();
+  for (const width of [1024, 1280, 1680]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.equal(await page.locator(".inspection-head h1").getAttribute("title"), job.spec.name);
+    assert(
+      await page.locator(".inspection-head").evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    );
+    assert(await exact("Export").isVisible());
+  }
   for (const theme of ["light", "dark"]) {
     await page.setViewportSize({ width: 320, height: 890 });
     await page.evaluate((theme) => {

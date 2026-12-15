@@ -15,6 +15,7 @@ export function JobRow(props: {
   expanded: boolean;
   cursor: boolean;
   selected: boolean;
+  partial: boolean;
   onToggle: () => void;
   onSelect: () => void;
   onHover: () => void;
@@ -40,6 +41,10 @@ export function JobRow(props: {
           <input
             type="checkbox"
             className="check"
+            aria-label={`Select evaluation ${job.spec.name ?? job.id}`}
+            ref={(input) => {
+              if (input) input.indeterminate = props.partial && !props.selected;
+            }}
             checked={props.selected}
             onChange={props.onSelect}
           />

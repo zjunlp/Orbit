@@ -73,7 +73,8 @@ export function TaxonomyFacets({
                 className={`dimension-button${activeDimension === group.id ? " expanded" : ""}${n ? " selected" : ""}`}
                 aria-expanded={activeDimension === group.id}
                 id={`${id}-${group.id}`}
-                aria-labelledby={`${id}-${group.id}-name`}
+                title={group.label}
+                aria-label={group.label}
                 aria-describedby={`${id}-${group.id}-summary ${id}-${group.id}-status`}
                 aria-controls={activeDimension === group.id ? `${id}-options` : undefined}
                 onClick={() => setActiveDimension(activeDimension === group.id ? null : group.id)}
@@ -81,8 +82,14 @@ export function TaxonomyFacets({
                 <span className="dimension-icon">
                   <Icon size={24} />
                 </span>
-                <span className="dimension-name" id={`${id}-${group.id}-name`}>
-                  {group.label}
+                <span className="dimension-name">
+                  {group.id === "interface"
+                    ? "Interface"
+                    : group.id === "environment"
+                      ? "Environment"
+                      : group.id === "target"
+                        ? "Target"
+                        : group.label}
                 </span>
                 <span className="dimension-summary" id={`${id}-${group.id}-summary`}>
                   {group.question}
@@ -91,6 +98,7 @@ export function TaxonomyFacets({
                   <span className="dimension-status" id={`${id}-${group.id}-status`}>
                     {n ? `${n} selected` : "Choose filters"}
                   </span>
+                  {n > 0 && <b aria-hidden="true">{n}</b>}
                   <IconChevronDown size={17} />
                 </span>
               </button>

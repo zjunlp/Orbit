@@ -199,7 +199,9 @@ export function BenchJobDetail({ id }: { id: string }) {
         <div className="page-pad evaluation-detail">
           <header className="inspection-head">
             <div>
-              <h1 className="page-title">{jobLabel(job)}</h1>
+              <h1 className="page-title" title={jobLabel(job)}>
+                {jobLabel(job)}
+              </h1>
               <div className="inspection-meta">
                 {live ? (
                   <>

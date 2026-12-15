@@ -287,6 +287,23 @@ try {
   await page.goto(`${base}/bench?sel=archive-000`);
   await page.getByRole("link", { name: "Archive evaluation 204", exact: true }).waitFor();
   assert.equal(await page.locator("tbody tr").count(), 50);
+  await page.getByText("1 outside this page", { exact: false }).waitFor();
+  await page.getByRole("link", { name: "Archive evaluation 181", exact: true }).focus();
+  const selectionBar = page.locator(".ev-actions");
+  assert(
+    await selectionBar.evaluate(
+      (el) =>
+        el.getBoundingClientRect().top > 0 && el.getBoundingClientRect().bottom <= innerHeight,
+    ),
+    "Selection actions stay reachable when scrolled into a long page",
+  );
+  assert(
+    await page
+      .locator("thead th")
+      .first()
+      .evaluate((el) => el.getBoundingClientRect().top >= 0),
+    "Column headers remain visible while scrolling",
+  );
   await page.getByRole("searchbox", { name: "Search evaluations" }).fill("Older évaluation");
   await page.getByRole("link", { name: "Older Évaluation 50%_", exact: true }).waitFor();
   assert.equal(await page.locator("tbody tr").count(), 1);
@@ -442,11 +459,25 @@ try {
       .evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight),
   );
   await page.screenshot({ path: join(output, "evaluations.png") });
+  const firstRow = page.locator("tbody tr").first();
+  const firstTop = await firstRow.evaluate((el) => el.getBoundingClientRect().top);
   await page.keyboard.press("j");
   await page.keyboard.press("x");
+  assert.equal(
+    await firstRow.evaluate((el) => el.getBoundingClientRect().top),
+    firstTop,
+    "Selecting a row keeps it under the pointer",
+  );
   await page.keyboard.press("j");
   await page.keyboard.press("x");
   await page.getByRole("button", { name: "Compare (2)" }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("sel"), "synthetic-job-0,synthetic-job-1");
+  await page.screenshot({ path: join(output, "evaluations-selected.png") });
+  await page.keyboard.press("/");
+  await page.keyboard.type("Patch");
+  await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 2);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 7);
   assert.equal(new URL(page.url()).searchParams.get("sel"), "synthetic-job-0,synthetic-job-1");
   await page.getByRole("button", { name: "Clear selection" }).click();
   for (const theme of ["light", "dark"]) {
@@ -462,6 +493,27 @@ try {
   }
   checks.push(
     "Home links to affected trials and resource queue, keeps valid zero scores neutral, fits six rows at 1440px, and exposes Compare only on selection",
+  );
+  const sample = history[0];
+  assert(sample);
+  sample.spec.name = "Long evaluation name ".repeat(5).trim();
+  await page.getByRole("button", { name: "Refresh evaluations", exact: true }).click();
+  await page.getByRole("link", { name: sample.spec.name, exact: true }).waitFor();
+  for (const width of [1024, 1280, 1680]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert(
+      await firstRow
+        .locator(".ev-name")
+        .evaluate(
+          (el) =>
+            el.scrollWidth > el.clientWidth &&
+            el.getAttribute("title")?.includes(el.textContent ?? ""),
+        ),
+    );
+    assert(await page.locator(".ev-table").evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  }
+  checks.push(
+    "Long names remain available on hover while evaluation columns stay aligned at 1024–1680px",
   );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);

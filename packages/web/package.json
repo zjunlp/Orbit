@@ -22,6 +22,7 @@
     "test:browser:log-memory": "node test/browser/log-memory.ts",
     "test:browser:run-notes": "node test/browser/run-notes.ts",
     "test:browser:run-reads": "node test/browser/run-reads.ts",
+    "test:browser:runs-workspace": "node test/browser/runs-workspace.ts",
     "test:browser:metrics": "node test/browser/metrics.ts",
     "test:browser:launch-export": "node test/browser/launch-export.ts",
     "test:browser:page-loading": "node test/browser/page-loading.ts",

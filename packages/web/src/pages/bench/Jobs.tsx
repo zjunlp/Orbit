@@ -111,6 +111,7 @@ export function BenchJobs() {
   const compare = () => {
     if (canCompare) navigate(`/bench/compare?jobs=${selected.map(encodeURIComponent).join(",")}`);
   };
+  const clearSelection = () => setQuery({ sel: null });
   const filter = (value: string) =>
     setQuery({ state: value === "all" ? null : value, before: null });
   // Older daemons return a recent unfiltered list.
@@ -121,6 +122,9 @@ export function BenchJobs() {
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
+  const hidden = jobs.data
+    ? selected.filter((id) => !filtered.some((job) => job.id === id)).length
+    : 0;
   const focusRow = (delta: number) => {
     const rows = list.current?.rows;
     if (!rows?.length) return;
@@ -149,6 +153,13 @@ export function BenchJobs() {
     },
     c: () => {
       if (!overlayOpen()) compare();
+    },
+    Escape: (event) => {
+      if (overlayOpen()) return;
+      if (event.target === search.current) {
+        if (query) setQuery({ q: null, before: null });
+        else search.current?.blur();
+      } else if (selected.length && !(event.target instanceof HTMLSelectElement)) clearSelection();
     },
   });
   const invalid = filtered.find((j) => j.summary.some((s) => s.invalid));
@@ -205,36 +216,21 @@ export function BenchJobs() {
                 </option>
               ))}
             </select>
-            <div className="ev-search">
+            <div className="search ev-search">
               <IconSearch size={15} />
               <input
                 ref={search}
                 className="input"
                 type="search"
                 aria-label="Search evaluations"
+                aria-keyshortcuts="/"
                 placeholder="Search evaluations"
                 value={query}
                 maxLength={500}
                 onChange={(e) => setQuery({ q: e.target.value || null, before: null })}
               />
+              {!query && <kbd>/</kbd>}
             </div>
-          </div>
-        )}
-        {selected.length > 0 && (
-          <div className="ev-actions">
-            <b>{selected.length} selected</b>
-            <button type="button" className="btn ghost sm" onClick={() => setQuery({ sel: null })}>
-              Clear selection
-            </button>
-            {!canCompare && <span role="alert">Choose up to {MAX_COMPARE_JOBS} evaluations.</span>}
-            <button
-              type="button"
-              className="btn sm primary"
-              disabled={!canCompare}
-              onClick={compare}
-            >
-              <IconCompare size={14} /> Compare ({selected.length})
-            </button>
           </div>
         )}
         {jobs.data && jobs.data.next === undefined && (
@@ -278,7 +274,7 @@ export function BenchJobs() {
             </button>
           </Empty>
         ) : (
-          <section className="ev-table" aria-label="Evaluation results">
+          <section className="ev-table num" aria-label="Evaluation results">
             <table>
               <thead>
                 <tr>
@@ -334,6 +330,32 @@ export function BenchJobs() {
             </div>
           </nav>
         )}
+        {selected.length > 0 && (
+          <div className="ev-actions">
+            <div role="status">
+              <b>{selected.length} selected</b>
+              {hidden > 0 && <span className="muted"> · {hidden} outside this page</span>}
+            </div>
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={clearSelection}
+              title="Clear selection (Esc)"
+            >
+              Clear selection
+            </button>
+            {!canCompare && <span role="alert">Choose up to {MAX_COMPARE_JOBS} evaluations.</span>}
+            <button
+              type="button"
+              className="btn sm primary"
+              disabled={!canCompare}
+              onClick={compare}
+              aria-keyshortcuts="c"
+            >
+              <IconCompare size={14} /> Compare ({selected.length})
+            </button>
+          </div>
+        )}
         <footer className="ev-footer">
           <Link href="/benchmarks?mode=local">
             Benchmarks{registered !== undefined ? ` (${registered} registered)` : ""}
@@ -357,7 +379,7 @@ function Signals({ invalid }: { invalid?: Job }) {
       {invalid && (
         <Link href={`${jobPath(invalid.id)}?result=invalid`}>
           <IconAlert size={15} />
-          <span>
+          <span title={jobLabel(invalid)}>
             {count} invalid {count === 1 ? "trial" : "trials"} in {jobLabel(invalid)}
           </span>
           <IconChevron size={13} />
@@ -393,6 +415,13 @@ function JobRow({
   const path = jobPath(job.id);
   const name = jobLabel(job);
   const configs = job.spec.methods;
+  const description = [
+    job.spec.benchmark,
+    configs.length === 1 ? configs[0]?.name : `${configs.length} setups`,
+    job.folder && `${job.folder}/`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <tr
       className={selected ? "ev-picked" : undefined}
@@ -412,19 +441,23 @@ function JobRow({
         </label>
       </td>
       <td>
-        <Link href={path} className="ev-name" title={job.id}>
+        <Link
+          href={path}
+          className="ev-name"
+          title={name === job.id ? name : `${name} · ${job.id}`}
+        >
           {name}
         </Link>
-        <div className="ev-detail">
-          {job.spec.benchmark} ·{" "}
-          {configs.length === 1 ? configs[0]?.name : `${configs.length} setups`}
-          {job.folder ? ` · ${job.folder}/` : ""}
+        <div className="ev-detail" title={description}>
+          {description}
         </div>
       </td>
       <td className="ev-stage">
         <span>
-          {live ? (
-            <IconLoader size={14} />
+          {state === "running" ? (
+            <IconLoader size={14} className="spin" />
+          ) : state === "verifying" ? (
+            <IconClock size={14} />
           ) : state === "cancelled" ? (
             <IconX size={14} />
           ) : (
@@ -470,12 +503,13 @@ function JobRow({
               const ci = fmtCi(stat, metric);
               return (
                 <div
+                  className="ev-score"
                   key={s.method}
                   title={`${s.method} · ${metric.label} · ${summaryTitle(s)} ${ci}`}
                 >
-                  {job.summary.length > 1 && <span>{s.method} </span>}
+                  {job.summary.length > 1 && <span className="ellipsis">{s.method}</span>}
                   <b>{fmtMetric(stat?.mean, metric)}</b>
-                  {ci && <span> {ci}</span>}
+                  {ci && <span>{ci}</span>}
                 </div>
               );
             })}

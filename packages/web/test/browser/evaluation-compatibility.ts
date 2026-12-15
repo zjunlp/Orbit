@@ -40,7 +40,7 @@ const source = {
   id: "synthetic-source",
   spec: {
     benchmark: "alpha",
-    tasks: ["one"],
+    tasks: ["one", "retired"],
     methods: [{ name: "copied", agent: "custom", auth: "wrong-kind" }],
     seeds: 1,
     options: {},
@@ -317,6 +317,11 @@ try {
   marker = true;
   state = "allowed";
   await page.goto(`${base}/bench/new?from=synthetic-source`);
+  const allSupported = page.getByRole("button", { name: "Select all supported" });
+  await page.getByText("2 selected", { exact: true }).waitFor();
+  await allSupported.click();
+  await page.getByText("1 selected", { exact: true }).waitFor();
+  assert(await allSupported.isDisabled());
   await continueButton().click();
   await feedback()
     .getByText(/does not accept login/)
@@ -418,9 +423,18 @@ try {
   assert.equal(await continueButton().isDisabled(), true);
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await finalTask.uncheck();
-  await page.getByRole("button", { name: "Clear", exact: true }).click();
-  await page.getByRole("searchbox", { name: "Find tasks" }).fill("task-99");
-  await page.getByRole("button", { name: "Add matches" }).click();
+  await page.getByRole("button", { name: "Clear all", exact: true }).click();
+  const addMatches = page.getByRole("button", { name: "Add matches" });
+  assert(await addMatches.isDisabled());
+  const searchTasks = page.getByRole("searchbox", { name: "Find tasks" });
+  const originalWidth = (await searchTasks.boundingBox())?.width;
+  await searchTasks.fill("task-99");
+  assert.equal((await searchTasks.boundingBox())?.width, originalWidth);
+  await page.getByText("1 matching · 1 to add", { exact: true }).waitFor();
+  await page.screenshot({ path: resolve(output, "desktop-task-search.png"), fullPage: true });
+  await addMatches.click();
+  assert(await addMatches.isDisabled());
+  await page.getByText("1 matching · 0 to add", { exact: true }).waitFor();
   await continueButton().click();
   await page.getByRole("button", { name: "Add another setup" }).click();
   await types.nth(1).selectOption("oracle");
@@ -430,6 +444,7 @@ try {
     await page.locator(".bench-trial-count").innerText(),
     /1 task × 2 setups × 1 repetition/,
   );
+  assert.match(await page.locator(".bench-launch-summary").innerText(), /custom, Oracle baseline/);
   assert.equal(posts, 1);
   assert.deepEqual(errors, []);
   console.log(
