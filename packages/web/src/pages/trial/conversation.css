@@ -159,12 +159,6 @@
 .conv-turn-link.st-failed {
   border-left-color: var(--st-failed);
 }
-.conv-turn-link.st-passed {
-  border-left-color: var(--st-succeeded);
-}
-.conv-turn-link.st-unchecked {
-  border-left-color: var(--border-strong);
-}
 .conv-turn-n {
   display: inline-flex;
   align-items: center;
@@ -337,9 +331,6 @@
 }
 .conv-call.st-rejected {
   border-left-color: var(--st-cancelled);
-}
-.conv-call.st-ok {
-  border-left-color: var(--st-succeeded);
 }
 .conv-call-h {
   display: flex;

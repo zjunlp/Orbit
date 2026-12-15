@@ -214,12 +214,22 @@ textarea {
   text-decoration: none;
 }
 .rail a.active {
-  color: var(--leaf-ink);
-  background: var(--leaf);
+  color: var(--text);
+  background: var(--surface-3);
   font-weight: 590;
 }
+.rail a.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--leaf);
+}
 .rail a.active .rail-badge {
-  background: rgb(0 0 0 / 8%);
+  background: var(--bg);
   color: inherit;
 }
 .rail-badge {
@@ -700,8 +710,8 @@ details.card > summary:hover::after {
   width: var(--ctrl-sm);
 }
 .btn.on {
-  background: var(--leaf-soft);
-  border-color: var(--leaf);
+  background: var(--surface-3);
+  border-color: var(--border-strong);
   color: var(--text);
 }
 .seg {
@@ -709,7 +719,7 @@ details.card > summary:hover::after {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   overflow: hidden;
-  background: var(--bg-sunken);
+  background: var(--surface);
 }
 .seg button {
   display: inline-flex;
@@ -735,9 +745,9 @@ details.card > summary:hover::after {
   border-right: 0;
 }
 .seg button.on {
-  background: var(--surface);
+  background: var(--surface-3);
   color: var(--text);
-  font-weight: 550;
+  font-weight: 600;
 }
 .input {
   height: var(--ctrl-md);
@@ -1380,8 +1390,8 @@ textarea.input {
   color: var(--text);
 }
 .fchip.on {
-  background: var(--leaf-soft);
-  border-color: var(--leaf);
+  background: var(--surface-3);
+  border-color: var(--border-strong);
   color: var(--text);
   font-weight: 600;
 }
@@ -3587,8 +3597,9 @@ a.card.phase:hover {
   font-weight: 500;
 }
 .mobile-menu a.active {
-  background: var(--leaf);
-  color: var(--leaf-ink);
+  background: var(--surface-3);
+  color: var(--text);
+  font-weight: 600;
 }
 .mobile-menu .rail-footer {
   margin-top: auto;
