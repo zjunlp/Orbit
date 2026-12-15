@@ -2,7 +2,9 @@
 from .client import EvaluationClient, EvaluationError, EvaluationRejected, EvaluationConflict, Ticket
 from .evaluation import evaluation_request, evaluation_samples
 from .portable import load_harness, save_harness
+from .results import EVIDENCE_KINDS, EvaluationResult
 from .protocol import source_digest, snapshot
 
 __all__ = ["EvaluationClient", "EvaluationError", "EvaluationRejected", "EvaluationConflict", "Ticket",
-           "evaluation_request", "evaluation_samples", "source_digest", "snapshot", "load_harness", "save_harness"]
+           "evaluation_request", "evaluation_samples", "source_digest", "snapshot", "load_harness", "save_harness",
+           "EvaluationResult", "EVIDENCE_KINDS"]

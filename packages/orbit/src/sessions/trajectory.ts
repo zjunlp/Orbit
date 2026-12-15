@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,8 @@ import {
 } from "node:fs";
 import { readdir, realpath } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { AtifSource, AtifTrajectory, type Run } from "../contracts/index.ts";
+import { AtifSource, AtifTrajectory, type Run, TRAJECTORY_MEDIA_PATH } from "../contracts/index.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import type { TrajectoryConversion } from "./atif.ts";
 import { type ClaudeSubagentInput, convertClaudeTrajectory } from "./claude.ts";
 import { convertCodexTrajectory } from "./codex.ts";
@@ -149,6 +151,39 @@ export async function readTrajectory(dir: string): Promise<AtifTrajectory | null
   }
 }
 
+/** Content digest of a saved trajectory (independent of file formatting and transport). */
+export const trajectoryDigest = (trajectory: AtifTrajectory): string => contentDigest(trajectory);
+
+/** Where a replaced trajectory with this digest is retained, relative to the trajectory directory. */
+export function versionPath(digest: string): string {
+  const hex = /^sha256:([a-f0-9]{64})$/.exec(digest)?.[1];
+  if (!hex) throw new Error("invalid trajectory digest");
+  return `versions/${hex}.json`;
+}
+
+/**
+ * The saved trajectory with this digest: its retained version, else the current document if it is
+ * still that version. Null when neither has those contents; never a different version.
+ */
+export async function readTrajectoryVersion(
+  dir: string,
+  digest: string,
+): Promise<AtifTrajectory | null> {
+  for (const rel of [versionPath(digest), "trajectory.json"]) {
+    let trajectory: AtifTrajectory;
+    try {
+      trajectory = AtifTrajectory.parse(
+        JSON.parse(await readSessionInput(join(dir, rel), dirname(dirname(dir)))),
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (trajectoryDigest(trajectory) === digest) return trajectory;
+  }
+  return null;
+}
+
 export function trajectorySummary(trajectory: AtifTrajectory): NonNullable<Run["trajectory"]> {
   const orbit = trajectory.extra?.orbit;
   if (!orbit) throw new Error("trajectory is missing Orbit provenance");
@@ -160,6 +195,7 @@ export function trajectorySummary(trajectory: AtifTrajectory): NonNullable<Run["
     steps: trajectory.steps.length,
     completeness: orbit.completeness,
     importer: orbit.importer,
+    digest: trajectoryDigest(trajectory),
   };
 }
 
@@ -190,12 +226,7 @@ export async function saveTrajectory(
   privateDirectory(root, dir);
   privateDirectory(root, join(dir, "media"));
   for (const asset of result.media) {
-    if (
-      !/^media\/[a-f0-9]{64}\.(png|jpg|gif|webp|wav|mp3|m4a|aac|ogg|flac|weba|aiff)$/.test(
-        asset.path,
-      )
-    )
-      throw new Error("unsafe trajectory media path");
+    if (!TRAJECTORY_MEDIA_PATH.test(asset.path)) throw new Error("unsafe trajectory media path");
     const target = join(dir, asset.path);
     if (existsSync(target)) {
       if (!lstatSync(target).isFile() || lstatSync(target).isSymbolicLink())
@@ -224,23 +255,22 @@ export async function saveTrajectory(
     writeFileSync(target, data, { mode: 0o600, flag: "wx" });
   }
   const trajectory = redactTrajectory(result.trajectory, redact);
-  if (previous) {
-    const importer = previous.extra?.orbit?.importer;
-    if (importer) {
-      const name = importer.name.replace(/[^a-z0-9-]/gi, "_");
-      const backup = join(dir, `trajectory.${name}-v${importer.version}.json`);
-      if (!existsSync(backup))
-        writeFileSync(backup, `${JSON.stringify(redactTrajectory(previous, redact), null, 2)}\n`, {
-          mode: 0o600,
-          flag: "wx",
-        });
+  const current = join(dir, "trajectory.json");
+  // A report revision may have pinned the replaced document: keep its bytes under its digest. The
+  // link only lasts until the rename below, so no file stays shared.
+  if (previous && existsSync(current)) {
+    const digest = trajectoryDigest(previous);
+    if (digest !== trajectoryDigest(trajectory)) {
+      privateDirectory(root, join(dir, "versions"));
+      const kept = join(dir, versionPath(digest));
+      if (!existsSync(kept)) linkSync(current, kept);
     }
   }
   const temp = mkdtempSync(join(dir, ".write-"));
   try {
     const file = join(temp, "trajectory.json");
     writeFileSync(file, `${JSON.stringify(trajectory, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-    renameSync(file, join(dir, "trajectory.json"));
+    renameSync(file, current);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

@@ -183,6 +183,15 @@ function adoptedCleanup(t: Trial, getRun: (id: string) => Run | null): ReportEnt
   return status;
 }
 
+/**
+ * The adopted solve's saved trajectory version when the revision is written: null without one,
+ * absent for a Run summarized before digests existed. Not part of result equality.
+ */
+function solveTrajectory(run: Run | null): Pick<ReportEntry, "trajectory"> {
+  if (!run?.trajectory) return { trajectory: null };
+  return run.trajectory.digest ? { trajectory: run.trajectory.digest } : {};
+}
+
 /** One trial as a report entry; `value` is the given metric. */
 function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): ReportEntry {
   return {
@@ -211,6 +220,7 @@ function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): R
     ...(getRun && {
       cleanup: adoptedCleanup(t, getRun),
       tokens: structuredClone(t.solveRunId ? (getRun(t.solveRunId)?.tokens ?? null) : null),
+      ...solveTrajectory(t.solveRunId ? getRun(t.solveRunId) : null),
     }),
   };
 }

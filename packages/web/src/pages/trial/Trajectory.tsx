@@ -1,7 +1,7 @@
 import type { GuiTrace, SessionMessage } from "@zjunlp/orbit/contracts";
 import { useMemo, useState } from "react";
 import { copy, Empty, Link, Loading } from "../../components/ui.tsx";
-import { api, fileUrl, type ReviewFile, type Run } from "../../lib/api.ts";
+import { api, fileUrl, type ReviewFile, type Run, type TrialRef } from "../../lib/api.ts";
 import type { ReplayControl } from "../../lib/atif.ts";
 import { bytes } from "../../lib/format.ts";
 import { actionOverlay, stepMessages } from "../../lib/gui-action.ts";
@@ -18,11 +18,13 @@ const MAX_BYTES = 2 * 1024 * 1024;
 export function TrajectoryFile({
   run,
   file,
+  trialContext,
   fallback,
   note,
 }: {
   run: Run;
   file: ReviewFile;
+  trialContext?: TrialRef;
   fallback?: string;
   note?: string | null;
 }) {
@@ -30,12 +32,17 @@ export function TrajectoryFile({
     what: "the trajectory",
     maxBytes: MAX_BYTES,
     parse: parseTrajectory,
-    load: (signal) => api.environment(run.id, file.path, "gui", run.id, signal),
+    load: (signal) => api.environment(run.id, file.path, "gui", run.id, signal, trialContext),
   });
   const a = source.listing;
-  const session = useAsync((signal) => api.session(run.id, signal), [run.id, run.state], {
-    resetKey: run.id,
-  });
+  const session = useAsync(
+    (signal) =>
+      trialContext?.report === undefined ? api.session(run.id, signal) : Promise.resolve(null),
+    [run.id, run.state],
+    {
+      resetKey: run.id,
+    },
+  );
   const files = useMemo(() => new Set(a.data?.files.map((f) => f.path) ?? []), [a.data]);
   const problem =
     (source.missing

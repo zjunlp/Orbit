@@ -1,5 +1,5 @@
 import type { BenchReport, ReportEntry } from "@zjunlp/orbit/contracts";
-import { metricValue, SCORE } from "@zjunlp/orbit/metrics";
+import { adoptedScoring, frozenCleanup, metricValue, SCORE } from "@zjunlp/orbit/metrics";
 import { planRank, sampleOrder } from "@zjunlp/orbit/naming";
 import type { BenchJob, MethodSummary, Trial } from "../../lib/api.ts";
 import { jobPath, runPath, trialPath } from "../../lib/format.ts";
@@ -15,6 +15,10 @@ export interface ReviewRow {
   evaluation: ReportEntry["evaluation"];
   value: number | null;
   reportedScore?: number | null;
+  /** The scoring a report revision published (absent for current rows and older revisions). */
+  verdict?: ReportEntry["verdict"];
+  /** A row of a published revision: its class never comes from the current trial. */
+  published?: boolean;
   failure?: string;
   trial?: Trial;
   unavailable?: string;
@@ -32,24 +36,19 @@ function evidence(t: Trial | undefined, e: ReportEntry, method: string, metric: 
     t.sampleRef !== e.sampleRef
   )
     return { unavailable: "The original sample is no longer recorded." };
-  if (!e.solveRunId) return { unavailable: "This report did not record a solve run." };
-  const attempts = [t, ...(t.priorAttempts ?? [])].filter((a) => a.solveRunId === e.solveRunId);
-  if (!attempts.length) return { unavailable: "The adopted solve attempt is no longer recorded." };
-  const attempt = attempts.find(
-    (a) =>
-      a.verifyRunId === e.verifyRunId || a.history.some((h) => h.verifyRunId === e.verifyRunId),
-  );
-  if (!attempt) return { unavailable: "The adopted verification is no longer recorded." };
-  const scoring =
-    attempt.verifyRunId === e.verifyRunId
-      ? attempt
-      : attempt.history.find((h) => h.verifyRunId === e.verifyRunId);
-  if (!scoring) return { unavailable: "The adopted verification is no longer recorded." };
-  const outcome = scoring.outcome;
+  if (!e.solveRunId && e.attempt === undefined)
+    return { unavailable: "This report did not record a solve run." };
+  const scoring = adoptedScoring(t, e);
+  if (!scoring) return { unavailable: "The adopted attempt or scoring is no longer recorded." };
+  const { outcome, batch } = scoring;
   if (
     (outcome?.evaluation ?? "pending") !== e.evaluation ||
     outcome?.failure !== e.failure ||
-    metricValue(outcome, metric) !== e.value
+    metricValue(outcome, metric) !== e.value ||
+    (e.verdict &&
+      (outcome?.execution !== e.verdict.execution ||
+        outcome.score !== e.verdict.score ||
+        outcome.maxScore !== e.verdict.maxScore))
   )
     return {
       unavailable:
@@ -57,9 +56,9 @@ function evidence(t: Trial | undefined, e: ReportEntry, method: string, metric: 
     };
   if (
     e.batch &&
-    (attempt.batch?.plan.digest !== e.batch.planDigest ||
-      attempt.batch.plan.attemptId !== e.batch.attemptId ||
-      attempt.batch.index !== e.batch.index)
+    (batch?.plan.digest !== e.batch.planDigest ||
+      batch.plan.attemptId !== e.batch.attemptId ||
+      batch.index !== e.batch.index)
   )
     return { unavailable: "The retained batch differs from this report." };
   return {
@@ -67,14 +66,21 @@ function evidence(t: Trial | undefined, e: ReportEntry, method: string, metric: 
       ...t,
       solveRunId: e.solveRunId,
       verifyRunId: e.verifyRunId,
-      outcome,
+      outcome: outcome && {
+        ...outcome,
+        // A legacy non-score revision has no raw score to display in the Trial detail.
+        score: e.verdict || metric === SCORE ? outcome.score : null,
+        cleanup: frozenCleanup(e) ?? outcome.cleanup,
+        metrics: e.verdict ? e.verdict.metrics : outcome.metrics,
+      },
       state: outcome ? "done" : "pending",
       issues: outcome?.issues ?? [],
       history: [],
       priorAttempts: undefined,
-      batch: attempt.batch,
-      verification: attempt === t ? t.verification : undefined,
-      endedAt: "endedAt" in scoring ? scoring.endedAt : null,
+      batch,
+      verification: scoring.verification,
+      source: scoring.source,
+      endedAt: scoring.endedAt,
     },
   };
 }
@@ -134,6 +140,7 @@ export function reviewRows(
         return {
           ...entry,
           reportedScore: report.metric === SCORE ? entry.value : undefined,
+          published: true,
           id,
           method: m.method,
           ...evidence(byId.get(id), e, m.method, report.metric),
@@ -146,7 +153,13 @@ export function reviewRows(
 
 export function binaryResult(row: ReviewRow, job: BenchJob): boolean | null {
   if (job.capabilities?.scoreKind !== "binary" || row.evaluation !== "valid") return null;
+  if (row.verdict)
+    return row.verdict.score === null || row.verdict.maxScore <= 0
+      ? null
+      : row.verdict.score === row.verdict.maxScore;
   if (row.reportedScore === 0 || row.reportedScore === 100) return row.reportedScore === 100;
+  // An older revision without a verdict, on another primary metric, does not say.
+  if (row.published) return null;
   const o = row.trial?.outcome;
   if (o?.evaluation !== "valid" || o.score === null || o.maxScore <= 0) return null;
   return o.score === o.maxScore;

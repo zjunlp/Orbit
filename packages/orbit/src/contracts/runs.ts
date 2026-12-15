@@ -810,6 +810,8 @@ export const RunTrajectory = z.object({
   steps: z.number().int().nonnegative(),
   completeness: z.enum(["complete", "truncated", "agent-only", "environment-only"]),
   importer: z.object({ name: z.string(), version: z.number().int().positive() }),
+  /** Content digest of the saved document; replaced versions stay readable under it. */
+  digest: z.string().optional(),
 });
 export type RunTrajectory = z.infer<typeof RunTrajectory>;
 

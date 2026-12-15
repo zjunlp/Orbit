@@ -4,10 +4,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { selectTrajectories } from "../src/bench/evidence/trajectories.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { buildReport } from "../src/bench/summary.ts";
-import { adoptedOutcome, selectTrajectories } from "../src/bench/trajectory-export.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   BenchJob,
@@ -16,6 +16,7 @@ import {
   TrajectoryExportRequest,
   Trial,
 } from "../src/contracts/index.ts";
+import { adoptedScoring } from "../src/contracts/metrics.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 
@@ -100,9 +101,11 @@ function fixture() {
 it("selects the solve and verdict each report revision adopted", () => {
   const f = fixture();
   f.store.addReport(buildReport(f.job, [f.trial], "rescore", 2, at, (id) => f.store.getRun(id)));
-  expect(adoptedOutcome(f.trial, "solve", "verify-1")?.evaluation).toBe("invalid");
-  expect(adoptedOutcome(f.trial, "solve", "verify-2")?.evaluation).toBe("valid");
-  expect(adoptedOutcome(f.trial, "solve", "gone")).toBeUndefined();
+  const adopted = (verifyRunId: string) =>
+    adoptedScoring(f.trial, { solveRunId: "solve", verifyRunId })?.outcome;
+  expect(adopted("verify-1")?.evaluation).toBe("invalid");
+  expect(adopted("verify-2")?.evaluation).toBe("valid");
+  expect(adopted("gone")).toBeUndefined();
   const pick = (reportRevision: number) =>
     selectTrajectories(
       f.store,
@@ -116,7 +119,7 @@ it("selects the solve and verdict each report revision adopted", () => {
   ).toThrow(/one job/);
 });
 
-it("refuses to export a revision whose verdict was judged again in place", () => {
+it("keeps the verdict a revision published after the same Runs are judged again in place", () => {
   const f = fixture();
   f.store.addReport(buildReport(f.job, [f.trial], "rescore", 2, at, (id) => f.store.getRun(id)));
   const pick = (reportRevision: number) =>
@@ -127,10 +130,46 @@ it("refuses to export a revision whose verdict was judged again in place", () =>
   expect(pick(2)).toMatchObject({ evaluation: "valid", score: 1 });
   // Same Runs, new verdict (as a consolidation reclassifying in place would write).
   f.store.putTrial({ ...f.trial, outcome: outcome("valid", 0) });
+  expect(pick(2)).toMatchObject({ evaluation: "valid", score: 1, maxScore: 1 });
+  expect(pick(1)).toMatchObject({ evaluation: "invalid", score: null });
+});
+
+it("refuses an older revision without a frozen verdict once it was judged again in place", () => {
+  const f = fixture();
+  const legacy = buildReport(f.job, [f.trial], "rescore", 2, at, (id) => f.store.getRun(id));
+  for (const m of legacy.methods) for (const e of m.entries) delete e.verdict;
+  f.store.addReport(legacy);
+  const pick = (reportRevision: number) =>
+    selectTrajectories(
+      f.store,
+      TrajectoryExportRequest.parse({ jobs: ["job"], reportRevision, out: "/tmp/x" }),
+    )[0]?.contexts[0]?.outcome;
+  expect(pick(2)).toMatchObject({ evaluation: "valid", score: 1 });
+  f.store.putTrial({ ...f.trial, outcome: outcome("valid", 0) });
   expect(() => pick(2)).toThrow(/judged again after report 2/);
   f.store.putTrial({ ...f.trial, outcome: outcome("invalid", null) });
   expect(() => pick(2)).toThrow(/judged again after report 2/);
-  expect(pick(1)).toMatchObject({ evaluation: "invalid" });
+});
+
+it("omits the outcome when a legacy report pinned latency but not the score", () => {
+  const f = fixture();
+  f.job.metrics = [{ name: "latency", label: "Latency", primary: true, higherIsBetter: false }];
+  f.trial.outcome.metrics = { latency: 7 };
+  f.store.putTrial(f.trial);
+  const legacy = buildReport(f.job, [f.trial], "rescore", 2, at, (id) => f.store.getRun(id));
+  for (const m of legacy.methods) for (const e of m.entries) delete e.verdict;
+  f.store.addReport(legacy);
+  const request = TrajectoryExportRequest.parse({
+    jobs: ["job"],
+    reportRevision: 2,
+    out: "/tmp/x",
+  });
+  const pick = () => selectTrajectories(f.store, request)[0]?.contexts[0]?.outcome;
+  expect(pick()).toBeNull();
+  f.store.putTrial({ ...f.trial, outcome: { ...f.trial.outcome, score: 0 } });
+  expect(pick()).toBeNull();
+  f.store.putTrial({ ...f.trial, outcome: { ...f.trial.outcome, metrics: { latency: 9 } } });
+  expect(() => pick()).toThrow(/judged again after report 2/);
 });
 
 function service(f: ReturnType<typeof fixture>, store = f.store) {

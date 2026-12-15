@@ -480,6 +480,7 @@ function TabBody(props: {
   evidenceFile: number | null;
 }) {
   const { tab, trial, job, review, solve, verify } = props;
+  const trialContext = { job: job.id, trial: trial.id, report: props.report };
   const notStarted = (phase: string) => (
     <Empty title={`No ${phase} run`}>
       {trial.state === "done" ? `This trial has no ${phase} run.` : `Waiting for the ${phase} run.`}
@@ -493,13 +494,21 @@ function TabBody(props: {
     if (!run) return notStarted(f.phase);
     const View = FILE_VIEWS[resolveKind(f).kind];
     return (
-      <View key={`${tab}/${run.id}/${f.path}`} run={run} file={f} review={review} solve={solve} />
+      <View
+        key={`${tab}/${run.id}/${f.path}`}
+        run={run}
+        file={f}
+        review={review}
+        solve={solve}
+        trialContext={trialContext}
+      />
     );
   }
   if (tab === "rubric" && review) return <RubricView items={review.items} />;
   if (tab === "evidence" && review)
     return (
       <EvidenceView
+        trialContext={trialContext}
         review={review}
         indexes={props.evidence}
         selected={props.evidenceFile}
@@ -516,7 +525,7 @@ function TabBody(props: {
       <TrajectoryTab
         key={`${trial.id}/${solve.id}`}
         run={solve}
-        trialContext={{ job: job.id, trial: trial.id, adopted: trial, report: props.report }}
+        trialContext={{ ...trialContext, adopted: trial }}
       />
     ) : (
       notStarted("solve")

@@ -156,3 +156,83 @@ it("can fetch one saved report revision without loading the full history", async
     expect.anything(),
   );
 });
+
+it("reads the ATIF pinned by each report for the same solve and never falls back to the live Run", async () => {
+  const ref = { job: "job", trial: "trial", report: 1 };
+  const page = (reportRevision: number, pinned = true) =>
+    Response.json({
+      job: ref.job,
+      reportRevision,
+      samples: [
+        {
+          trial: ref.trial,
+          evidence: {
+            agent_trajectory: {
+              run: "solve",
+              pinned,
+              status: "available",
+              content: { session_id: `version-${reportRevision}` },
+            },
+          },
+        },
+      ],
+    });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(page(1))
+    .mockResolvedValueOnce(page(2))
+    .mockResolvedValueOnce(page(1, false))
+    .mockResolvedValueOnce(page(2));
+  vi.stubGlobal("fetch", fetch);
+  for (const report of [1, 2]) {
+    const trace = await api.trajectory("solve", undefined, { ...ref, report });
+    expect(trace?.session_id).toBe(`version-${report}`);
+    expect(JSON.parse(fetch.mock.calls[report - 1]?.[1].body)).toMatchObject({
+      job: ref.job,
+      reportRevision: report,
+      trials: [ref.trial],
+      include: ["agent_trajectory"],
+      content: true,
+    });
+  }
+  await expect(api.trajectory("solve", undefined, ref)).rejects.toThrow("did not pin");
+  await expect(api.trajectory("solve", undefined, ref)).rejects.toThrow(
+    "report sample is unavailable",
+  );
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(Array(4).fill("/api/v1/evidence/query"));
+});
+
+it("picks the report recording by Run, path and kind when phases share a filename", async () => {
+  const ref = { job: "job", trial: "trial", report: 1 };
+  const fetch = vi.fn().mockResolvedValueOnce(
+    Response.json({
+      job: ref.job,
+      reportRevision: ref.report,
+      samples: [
+        {
+          trial: ref.trial,
+          evidence: {
+            environment_trajectory: {
+              files: ["solve", "verify"].map((run) => ({
+                run,
+                path: "trace.json",
+                kind: "gui",
+                status: "available",
+                content: { steps: [run] },
+              })),
+            },
+          },
+        },
+      ],
+    }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const trace = await api.environment("verify", "trace.json", "gui", "solve", undefined, ref);
+  expect(trace.steps).toEqual(["verify"]);
+  expect(JSON.parse(fetch.mock.calls[0]?.[1].body)).toMatchObject({
+    reportRevision: 1,
+    trials: ["trial"],
+    include: ["environment_trajectory"],
+    content: true,
+  });
+});

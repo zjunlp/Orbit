@@ -112,7 +112,7 @@ function ReportRun({ run, query }: { run: Run; query: URLSearchParams }) {
       }
       const [{ job, trials }, reports] = await Promise.all([
         api.benchJob(jobId, signal),
-        api.benchReports(jobId, signal),
+        api.benchReports(jobId, signal, requested),
       ]);
       const report = reports.find((r) => r.jobId === jobId && String(r.revision) === requested);
       if (job.id !== jobId || !report) throw new Error(`Report r${requested} is unavailable.`);
@@ -531,7 +531,7 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
         {tab === "code" && <DiffTab run={run} />}
         {tab === "session" && (
           <TrajectoryTab
-            key={run.id}
+            key={JSON.stringify([run.id, pinned?.trial.id, pinned?.revision])}
             run={run}
             trialContext={
               pinned && {

@@ -179,7 +179,8 @@ describe("native ATIF import", () => {
     const first = readFileSync(f.saved, "utf8");
     await f.c.rebuildTrajectory(run.id);
     expect(readFileSync(f.saved, "utf8")).toBe(first);
-    expect(existsSync(join(f.dirs.orbit, "trajectory/trajectory.atif-import-v1.json"))).toBe(true);
+    // Rebuilding the same contents keeps no second version.
+    expect(existsSync(join(f.dirs.orbit, "trajectory/versions"))).toBe(false);
     writeFileSync(f.file, "broken");
     await expect(f.c.rebuildTrajectory(run.id)).rejects.toThrow();
     expect(readFileSync(f.saved, "utf8")).toBe(first);

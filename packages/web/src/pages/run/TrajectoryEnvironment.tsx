@@ -1,7 +1,7 @@
 import type { EnvironmentByKind, ReviewFile, Run, Trial } from "@zjunlp/orbit/contracts";
 import { useMemo, useState } from "react";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
-import { api } from "../../lib/api.ts";
+import { api, type TrialRef } from "../../lib/api.ts";
 import { linkedRecords } from "../../lib/atif.ts";
 import { trialPath } from "../../lib/format.ts";
 import { fileHref, resolveKind } from "../../lib/review.ts";
@@ -12,11 +12,8 @@ import { ConversationViewer } from "../trial/Conversation.tsx";
 import { EpisodeViewer } from "../trial/Episode.tsx";
 import { TrajectoryViewer } from "../trial/Trajectory.tsx";
 
-export interface TrajectoryTrial {
-  job: string;
-  trial: string;
+export interface TrajectoryTrial extends TrialRef {
   adopted?: Trial;
-  report?: number;
 }
 
 export function TrajectoryEnvironment({
@@ -134,6 +131,7 @@ export function TrajectoryEnvironment({
               run={evidence.data}
               solve={run}
               file={chosen.file}
+              trialContext={trialContext}
               step={step}
             />
           )}
@@ -148,7 +146,9 @@ function AlignedEnvironment({
   solve,
   file,
   step,
+  trialContext,
 }: {
+  trialContext?: TrialRef;
   run: Run;
   solve: Run;
   file: ReviewFile;
@@ -164,7 +164,7 @@ function AlignedEnvironment({
     what: "environment evidence",
     maxBytes: (kind === "conversation" ? 16 : 2) * 1024 * 1024,
     parse: JSON.parse,
-    load: (signal) => api.environment(run.id, file.path, kind, solve.id, signal),
+    load: (signal) => api.environment(run.id, file.path, kind, solve.id, signal, trialContext),
     loadKey: solve.id,
   });
   const trace = source.data;

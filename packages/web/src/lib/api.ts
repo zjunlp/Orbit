@@ -38,6 +38,8 @@ import type {
   DoctorReport,
   EnvironmentByKind,
   EnvironmentKind,
+  EvidencePage,
+  EvidenceQueryInput,
   FolderMoveResult,
   FolderStat,
   Ledger,
@@ -148,6 +150,35 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export interface TrialRef {
+  job: string;
+  trial: string;
+  report?: number;
+}
+
+async function reportEvidence(
+  ref: TrialRef,
+  kind: "agent_trajectory" | "environment_trajectory",
+  signal?: AbortSignal,
+) {
+  const page = await req<EvidencePage>("/evidence/query", {
+    method: "POST",
+    body: JSON.stringify({
+      job: ref.job,
+      reportRevision: ref.report,
+      trials: [ref.trial],
+      include: [kind],
+      content: true,
+      sensitiveText: "redact",
+    } satisfies EvidenceQueryInput),
+    signal,
+  });
+  const sample = page.samples[0];
+  if (page.job !== ref.job || page.reportRevision !== ref.report || sample?.trial !== ref.trial)
+    throw new Error("The requested report sample is unavailable.");
+  return sample.evidence;
+}
+
 const enc = encodeURIComponent;
 
 export const api = {
@@ -193,24 +224,48 @@ export const api = {
   artifacts: (id: string, signal?: AbortSignal, path?: string) =>
     req<Artifacts>(`/runs/${enc(id)}/artifacts${path ? `?path=${enc(path)}` : ""}`, { signal }),
   diff: (id: string) => req<{ patch: string; truncated: boolean }>(`/runs/${enc(id)}/diff`),
-  environment: <K extends EnvironmentKind>(
+  environment: async <K extends EnvironmentKind>(
     id: string,
     path: string,
     kind: K,
     session = id,
     signal?: AbortSignal,
-  ) =>
-    req<EnvironmentByKind[K]>(
+    ref?: TrialRef,
+  ): Promise<EnvironmentByKind[K]> => {
+    if (ref?.report !== undefined) {
+      const { environment_trajectory: trace } = await reportEvidence(
+        ref,
+        "environment_trajectory",
+        signal,
+      );
+      const file = trace?.files.find((f) => f.run === id && f.path === path && f.kind === kind);
+      if (!file?.content)
+        throw new Error(
+          file?.reason ?? trace?.reason ?? "This report has no matching environment recording.",
+        );
+      return file.content as EnvironmentByKind[K];
+    }
+    return req<EnvironmentByKind[K]>(
       `/runs/${enc(id)}/environment?${new URLSearchParams({ path, kind, session })}`,
       { signal },
-    ),
+    );
+  },
   exportTrajectories: (input: TrajectoryExportInput) =>
     req<TrajectoryExportResult>("/trajectory/export", {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  trajectory: (id: string, signal?: AbortSignal) =>
-    req<AtifTrajectory | null>(`/runs/${enc(id)}/trajectory`, { signal }),
+  trajectory: async (id: string, signal?: AbortSignal, ref?: TrialRef) => {
+    if (ref?.report !== undefined) {
+      const { agent_trajectory: trace } = await reportEvidence(ref, "agent_trajectory", signal);
+      if (!trace?.pinned || trace.run !== id)
+        throw new Error("This report did not pin an Agent trajectory for this Run.");
+      if (!trace.content || Array.isArray(trace.content))
+        throw new Error(trace.reason ?? "The saved Agent trajectory is unavailable.");
+      return trace.content;
+    }
+    return req<AtifTrajectory | null>(`/runs/${enc(id)}/trajectory`, { signal });
+  },
   rebuildTrajectory: (id: string, source?: AtifSource) =>
     req<AtifTrajectory | null>(`/runs/${enc(id)}/trajectory/rebuild`, {
       method: "POST",

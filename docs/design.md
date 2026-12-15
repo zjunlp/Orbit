@@ -612,13 +612,21 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **转换**：`sessions/codex.ts`、`sessions/claude.ts` 是纯函数（原生 JSONL → `{ trajectory, media }`）；损坏或未知记录标 `truncated` 并保留诊断，
   不静默跳过；加密思考只标 opaque。Harbor / Cua 原生 ATIF 直通导入（`sessions/import.ts`，`RunSpec.trajectory`）。
 - **持久化**：Run 清理完成前生成 `<run>/orbit/trajectory/trajectory.json` 与 `media/`，摘要写回 `Run.trajectory`；读取有总量上限，
-  文本经脱敏。转换失败记 `trajectory_error`，不改变执行结果、分数或资源释放。`orbit trajectory show|rebuild|import`。
+  文本经脱敏。摘要含内容摘要 `digest`（按键排序 JSON 的 sha256，与文件格式和传输无关）；重建或导入替换文档时，旧文档移入 `versions/<sha256>.json`，不覆盖、不共享文件。
+  D3 发布报告时，条目同时记录采用的 solve Run 的 `trajectory` 摘要：`null` 表示发布时明确没有轨迹，缺省表示旧版未记录。该字段不参与报告判等，重建轨迹或成本更新都不产生新修订。按修订读取只取该版本，版本缺失时报告不可交付，不以当前文档替代；`null` 的修订也不用之后生成的 ATIF 对齐环境轨迹。转换失败记 `trajectory_error`，不改变执行结果、分数或资源释放。`orbit trajectory show|rebuild|import`。
 - **Token 记账**（`sessions/tokens.ts`）：从 ATIF 生成 `Run.tokens`；未记录的字段为 null，不把缺失计作 0；费用只采纳 CLI 自报值，不估价。
   只供查看，不参与分数或有效性。
 - **环境关联**：GUI step、episode sample 与 conversation turn 通过显式 `sessionStepIds` / 动作 ID 关联到 ATIF 步骤，不按时钟或文本猜测；
   完整度区分 `agent-only`、`environment-only`、`complete`、`truncated`。
 - **导出**（`POST /trajectory/export`，`orbit trajectory export`）：按 Run / trial / job 与有效性筛选，导出 ATIF 或 Chat JSONL 与 manifest；
-  trial / job 取当前选中的 solve；`--report <revision>`（单个 job）按该报告修订采用的 solve 与判定导出，修订引用而 Trial 已不再记录的证据使导出失败。筛选掉共享 Run 内任一样本时拒绝导出，不按任务 ID 拆会话。默认扫描密钥，命中即失败（可显式脱敏），整体成功或整体失败。见[轨迹](guides/trajectories.md)与[导出](guides/trajectory-export.md)。
+  trial / job 取当前选中的 solve；`--report <revision>`（单个 job）按该报告修订采用的 solve 与判定导出，修订引用而 Trial 已不再记录的证据使导出失败。
+  样本选择与 pass/fail 只在 `bench/evidence/selection.ts` 按报告条目判定：当前结果也先组成未发布的报告。有冻结裁决的修订按其原始分判定；更早的修订只在主指标为 `score` 时由数值推出，其余标为不可验证，不进入任何一类。筛选掉共享 Run 内任一样本时拒绝导出，不按任务 ID 拆会话。默认扫描密钥，命中即失败（可显式脱敏），整体成功或整体失败。见[轨迹](guides/trajectories.md)与[导出](guides/trajectory-export.md)。
+- **证据查询**（`POST /evidence/query`，`orbit evidence query`，SDK `EvaluationResult`）：绑定一个已发布修订，按报告顺序分页返回样本、冻结裁决、`attempt`/`scoring`/`cleanup`、pass/fail 与所选证据（Agent 轨迹、环境轨迹、产物、验证、用量），统计整个选择的计划、命中与排除原因。
+  不指定修订时读取 D3 的当前报告，运行、重判或待发布期间拒绝，不退回旧版；指定修订总可读取。按 D3 的一基序号在 `priorAttempts` 与 `history` 中定位采用项，旧报告缺序号时才按 Run 引用匹配；验证方式与归并来源取自该尝试，清理状态取冻结值。
+  SDK `client.result(job, report_revision)` 用 `--latest`/`--revision` 读单一修订，其 `trials` 由该修订的查询行组成，`scores`、`evaluation_samples` 与导出看到同一组样本、尝试、裁决与清理状态。
+  游标绑定 job、修订和选择摘要，改条件或修订即拒绝。列出只读记录；`content` 才内联轨迹，按页限 100 个样本或约 32 MiB。每件证据单独给出状态（可交付、截断、缺失、无法转换、不可读、已替换、越界、不支持、被扣留），与评测有效性分开，不以当前版本补洞。
+  Web 历史报告和导出共用 `contracts/metrics.ts` 的尝试与评分定位逻辑。报告中的 Agent 和环境轨迹通过同一查询接口读取，缺失的 Agent 版本不以当前 Run 替代。
+  导出 `include` 可加 `scores` 等类型，写成与同一选择查询结果相同的 `samples.jsonl`，仅含分数时不要求 Agent 轨迹。共享 Run 只在其全部样本都在选择内时交付。交付内容复用导出的推理策略、脱敏与密钥扫描（`sessions/export/deliver.ts`）。本地与 worker 的读取统一在 `daemon/evidence-sources.ts`。
 
 ## 8. 多节点
 

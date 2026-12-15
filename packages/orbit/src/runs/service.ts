@@ -50,7 +50,11 @@ import { cpuCapacity, memoryCapacity } from "../resources/allocate.ts";
 import { gpuCapacity } from "../resources/gpu-capacity.ts";
 import { resolveAgentRef } from "../sessions/index.ts";
 import { trajectoryTokens } from "../sessions/tokens.ts";
-import { redactTrajectory, trajectorySummary } from "../sessions/trajectory.ts";
+import {
+  readTrajectoryVersion,
+  redactTrajectory,
+  trajectorySummary,
+} from "../sessions/trajectory.ts";
 import type { Store } from "../store/index.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";
 import { snapshotProject } from "../workspace/snapshot.ts";
@@ -994,6 +998,13 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     run.trajectory = summary;
     run.tokens = tokens;
     this.save(run);
+  }
+
+  /** A local Run's saved trajectory with exactly this digest; null when that version is gone. */
+  trajectoryVersion(id: string, digest: string): Promise<AtifTrajectory | null> {
+    const run = this.mustGet(id);
+    if (run.remote) throw new UserError("trajectory belongs to the executing node");
+    return readTrajectoryVersion(join(this.dirs(id).orbit, "trajectory"), digest);
   }
 
   /** Remove credential files from the Agent home; keep a refreshed Codex login. */

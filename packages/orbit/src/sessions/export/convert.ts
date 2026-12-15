@@ -2,13 +2,12 @@ import {
   type AtifContentPart,
   AtifTrajectory,
   ChatTrajectory,
+  TRAJECTORY_MEDIA_PATH,
   type TrajectoryExportRequest,
 } from "../../contracts/index.ts";
 
 import { TrajectoryExportError } from "./security.ts";
 
-export const EXPORT_MEDIA_PATH =
-  /^media\/[a-f0-9]{64}\.(png|jpg|gif|webp|wav|mp3|m4a|aac|ogg|flac|weba|aiff)$/;
 const PRIVATE_REASONING =
   /(?:encrypted|signature|opaque|redacted_thinking)|^(?:reasoning|reasoning_content|raw_reasoning|thinking|analysis)$/i;
 
@@ -79,7 +78,7 @@ export function trajectoryMedia(t: AtifTrajectory): string[] {
     if (!Array.isArray(value)) return;
     for (const part of value) {
       if (part.type === "text") continue;
-      if (!EXPORT_MEDIA_PATH.test(part.source.path))
+      if (!TRAJECTORY_MEDIA_PATH.test(part.source.path))
         throw new TrajectoryExportError("unsafe or unavailable trajectory media path");
       paths.add(part.source.path);
     }
@@ -105,7 +104,8 @@ export function chatTrajectories(
     if (typeof value === "string") return value;
     return value.map((part) => {
       const copy = structuredClone(part);
-      if (copy.type !== "text") copy.source.path = `${mediaPrefix}/${copy.source.path}`;
+      if (copy.type !== "text" && mediaPrefix)
+        copy.source.path = `${mediaPrefix}/${copy.source.path}`;
       return copy;
     });
   };

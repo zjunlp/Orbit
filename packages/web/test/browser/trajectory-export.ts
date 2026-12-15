@@ -4,7 +4,7 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TrajectoryExportRequest } from "@zjunlp/orbit/contracts";
+import { EvidencePage, EvidenceQuery, TrajectoryExportRequest } from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { conversationJob, conversationRun } from "../fixtures/conversation.ts";
@@ -40,12 +40,68 @@ const runs = [
 ];
 const release = Promise.withResolvers<void>();
 const requests: TrajectoryExportRequest[] = [];
+const liveReads: string[] = [];
+const evidenceReads: string[] = [];
+const agentMissing = "No Agent recording at publication of r1.";
+const environmentMissing = "Conversation unavailable for r1.";
+const entry = report.methods[0]?.entries[0];
+assert(entry);
+const sample = { ...entry, position: 0, method: "empty", verdict: null, outcome: "fail" };
+entry.trajectory = null;
+function reportPage(kind: "agent_trajectory" | "environment_trajectory") {
+  const agent = kind === "agent_trajectory";
+  const evidence = agent
+    ? {
+        status: "missing",
+        reason: agentMissing,
+        run: sample.solveRunId,
+        pinned: true,
+        shared: false,
+      }
+    : {
+        status: "unavailable",
+        files: [
+          {
+            status: "unavailable",
+            reason: environmentMissing,
+            label: "Synthetic conversation",
+            phase: "verify",
+            path: "conversation.json",
+            kind: "conversation",
+            run: sample.verifyRunId,
+          },
+        ],
+      };
+  return EvidencePage.parse({
+    job: report.jobId,
+    reportRevision: report.revision,
+    metric: report.metric,
+    counts: { planned: 2, matched: 1, excluded: { trial: 1 } },
+    samples: [{ ...sample, evidence: { [kind]: evidence } }],
+    nextCursor: null,
+  });
+}
 let checked = false,
   rebuilt = false;
 await page.route("**/api/v1/**", async (route) => {
   const req = route.request();
   const path = new URL(req.url()).pathname.slice("/api/v1".length);
   if (req.method() === "POST") {
+    if (path === "/evidence/query") {
+      const request = req.postDataJSON();
+      const [kind] = EvidenceQuery.parse(request).include;
+      assert(kind === "agent_trajectory" || kind === "environment_trajectory");
+      assert.deepEqual(request, {
+        job: report.jobId,
+        reportRevision: 1,
+        trials: ["many-turns"],
+        include: [kind],
+        content: true,
+        sensitiveText: "redact",
+      });
+      evidenceReads.push(kind);
+      return route.fulfill({ json: reportPage(kind) });
+    }
     if (path === "/trajectory/export") {
       const selection = TrajectoryExportRequest.parse(req.postDataJSON());
       requests.push(selection);
@@ -80,6 +136,7 @@ await page.route("**/api/v1/**", async (route) => {
     }
   }
   if (req.method() === "GET") {
+    if (path.endsWith("/trajectory") || path.endsWith("/environment")) liveReads.push(path);
     if (path === "/stream")
       return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
     if (path === "/health") return route.fulfill({ json: { ok: true } });
@@ -90,6 +147,16 @@ await page.route("**/api/v1/**", async (route) => {
     if (path === `/bench/jobs/${report.jobId}/reports`)
       return route.fulfill({
         json: { reports: [report, { ...report, revision: 2, reason: "rescore" }] },
+      });
+    if (
+      path === "/runs/verify-many-turns/artifacts" &&
+      new URL(page.url()).searchParams.has("report")
+    )
+      return route.fulfill({
+        json: {
+          files: [{ path: "conversation.json", bytes: 1024, mtime: report.createdAt }],
+          truncated: false,
+        },
       });
     if (path.endsWith("/artifacts"))
       return route.fulfill({ json: { files: [], truncated: false } });
@@ -201,7 +268,19 @@ try {
 
   const trial = `${origin}/bench/${report.jobId}/trials/many-turns?tab=session&method=empty`;
   const replay = page.getByRole("link", { name: /Open full environment replay/ });
+  const checkPinned = async () => {
+    await page.getByText(agentMissing).waitFor();
+    await page.getByText(environmentMissing).waitFor();
+    assert.deepEqual(
+      new Set(evidenceReads.splice(0)),
+      new Set(["agent_trajectory", "environment_trajectory"]),
+    );
+    assert.equal(liveReads.length, 0);
+  };
+  assert(liveReads.includes(`/runs/${run.id}/trajectory`));
+  liveReads.length = 0;
   await page.goto(`${trial}&report=1`);
+  await checkPinned();
   await replay.waitFor();
   const query = new URL((await replay.getAttribute("href")) ?? "", origin).searchParams;
   assert.equal(query.get("report"), "1");
@@ -228,6 +307,7 @@ try {
   assert.equal(pinned.searchParams.get("job"), report.jobId);
   pinned.searchParams.set("tab", "session");
   await page.goto(pinned.href);
+  await checkPinned();
   await replay.waitFor();
   const returnTo = new URL((await replay.getAttribute("href")) ?? "", origin);
   assert.equal(returnTo.searchParams.get("report"), "1");
@@ -244,9 +324,13 @@ try {
   await page.goto(pinned.href);
   await page.getByText("Report evidence unavailable").waitFor();
   assert.equal(await replay.count(), 0);
+  assert.deepEqual(evidenceReads, []);
+  assert.equal(liveReads.length, 0);
   await page.goto(trial);
   await page.getByText(/Waiting for the new verification/).waitFor();
   assert.equal(await replay.count(), 0);
+  assert(liveReads.includes("/runs/solve-many-turns/trajectory"));
+  assert.deepEqual(evidenceReads, []);
   Object.assign(selected, archived, { state: "done", history: [] });
   console.log(
     "passed: pinned Run evidence survives rescore and live views do not borrow previous verification",

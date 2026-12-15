@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packages/orbit/assets/python'))
 from orbit_evals import EvaluationClient, EvaluationConflict, EvaluationError, EvaluationRejected, source_digest, snapshot
-from orbit_evals import evaluation_request, evaluation_samples
+from orbit_evals import EvaluationResult, evaluation_request, evaluation_samples
 from orbit_evals.protocol import encode
 import orbit_evals.protocol as protocol
 
@@ -28,7 +28,10 @@ class FakeCLI(EvaluationClient):
         self.reject = self.uncertain = self.bad_recovery = False
         self.detail = None
         self.report = None
+        self.reports = None
         self.report_delay = 0
+        self.evidence_unsupported = False
+        self.trajectory_status = 'available'
 
     def _call(self, *args, payload=None, **kwargs):
         self.calls.append(args)
@@ -55,17 +58,62 @@ class FakeCLI(EvaluationClient):
             result=copy.deepcopy(self.detail)
             result['job']=next(iter(self.jobs.values()))
         elif args[:2] == ('bench','report'):
+            reports=[] if self.report is False else (self.reports or [self.report])
             if "--latest" in args:
-                result=None if self.report is False else self.report
+                result=reports[-1] if reports else None
+            elif "--revision" in args:
+                wanted=int(args[args.index("--revision")+1])
+                result=next((r for r in reports if r['revision']==wanted),None)
             else:
-                result=[] if self.report is False else [self.report]
+                result=reports
         elif args[0]=='artifacts':
             result={'files':[{'path':'result.json','bytes':12}],'truncated':False}
+        elif args[:2] == ('evidence','query'):
+            result=self.evidence_page(json.loads(payload))
+        elif args[:2] == ('bench','show'):
+            result=copy.deepcopy(self.detail)
+            result['job']=next(iter(self.jobs.values()))
+        elif args[:2] == ('trajectory','export'):
+            result={'out':args[args.index('--out')+1],'manifest':'manifest.json','runs':1,'files':2}
         elif args[:2] == ('bench','cancel'):
             result={}
         else:
             raise AssertionError(args)
         return subprocess.CompletedProcess(args,0,json.dumps(result),'')
+
+
+    def evidence_page(self, body):
+        """The daemon's page over the stored report: samples in report order, offset cursors."""
+        if self.evidence_unsupported:
+            raise EvaluationRejected('not found')
+        reports=self.reports or [self.report]
+        report=next(r for r in reports if r['revision']==body.get('reportRevision',reports[-1]['revision']))
+        rows=[(m['method'],e) for m in report['methods'] for e in m['entries']]
+        selected=[(i,m,e) for i,(m,e) in enumerate(rows) if not body.get('tasks') or e['task'] in body['tasks']]
+        start=int(body.get('cursor') or 0); limit=body.get('limit',100)
+        page=selected[start:start+limit]
+        samples=[]
+        for i,m,e in page:
+            evidence={}
+            if 'artifacts' in body.get('include',[]):
+                evidence['artifacts']={'status':'available','runs':[
+                    {'run':run,'phase':phase,'files':[{'path':'result.json','bytes':12}],'truncated':False}
+                    for run,phase in ((e.get('solveRunId'),'solve'),(e.get('verifyRunId'),'verify')) if run]}
+            if 'agent_trajectory' in body.get('include',[]):
+                evidence['agent_trajectory']={'status':self.trajectory_status,'run':e.get('solveRunId'),
+                    'pinned':True,'shared':False,
+                    **({'content':{'steps':[{'step_id':1}]}} if body.get('content') and self.trajectory_status=='available' else {})}
+            if 'verification' in body.get('include',[]):
+                evidence['verification']={'status':'available','verdict':e.get('verdict'),'by':'orbit','environment':'separate'}
+            samples.append({'position':i,'method':m,'trial':e['trial'],'task':e['task'],'sample':e.get('sample',''),
+                            **{k:e[k] for k in ('seed','sampleRef','attempt','scoring','cleanup','failure') if k in e},
+                            'evaluation':e['evaluation'],'value':e['value'],'verdict':e.get('verdict'),
+                            'outcome':'fail','solveRunId':e.get('solveRunId'),
+                            'verifyRunId':e.get('verifyRunId'),'evidence':evidence})
+        more=start+limit<len(selected)
+        return {'job':report['jobId'],'reportRevision':report['revision'],'metric':report['metric'],
+                'counts':{'planned':len(rows),'matched':len(selected),'excluded':{}},
+                'samples':samples,'nextCursor':str(start+limit) if more else None}
 
 
 class EvaluationTests(unittest.TestCase):
@@ -342,6 +390,91 @@ class EvaluationTests(unittest.TestCase):
         ticket=self.ready()
         result=self.client.wait(ticket)
         self.assertEqual([(a['run_id'],a['phase']) for a in result['artifacts']], [('run-s','solve'),('run-v','verify')])
+
+    def test_artifacts_come_from_one_report_query_and_results_stay_dicts(self):
+        result=self.client.wait(self.ready())
+        self.assertIsInstance(result,dict); self.assertIsInstance(result,EvaluationResult)
+        self.assertEqual([(a['run_id'],a['phase']) for a in result['artifacts']], [('run-s','solve'),('run-v','verify')])
+        self.assertFalse(any(c[0]=='artifacts' for c in self.client.calls))
+        self.assertEqual(sum(c[:2]==('evidence','query') for c in self.client.calls),1)
+        self.assertEqual(json.loads(json.dumps(result))['report'],self.client.report)
+
+    def test_an_older_daemon_still_lists_artifacts_per_run(self):
+        self.client.evidence_unsupported=True
+        result=self.client.wait(self.ready())
+        self.assertEqual([(a['run_id'],a['phase']) for a in result['artifacts']], [('run-s','solve'),('run-v','verify')])
+        self.assertIn(('artifacts','run-s','--json'),self.client.calls)
+
+    def test_result_views_read_one_revision_page_by_page(self):
+        result=self.client.wait(self.ready())
+        entry=self.client.report['methods'][0]['entries'][0]
+        self.client.report['methods'][0]['entries']=[dict(entry,trial=f'job-1.0000{i}',task=t) for i,t in enumerate(['one','two','three'],1)]
+        sent=[]; query=self.client.query_evidence
+        with patch.object(self.client,'query_evidence',side_effect=lambda body: sent.append(body) or query(body)):
+            self.assertEqual([s['task'] for s in result.samples(page_size=1)],['one','two','three'])
+            self.assertEqual([b.get('cursor') for b in sent],[None,'1','2'])
+            self.assertTrue(all(b['reportRevision']==1 and b['job']=='job-1' for b in sent))
+            rows=list(result.trajectories(outcome='fail',tasks=['two']))
+            self.assertEqual([r['trajectory'] for r in rows],[{'steps':[{'step_id':1}]}])
+            self.assertEqual((sent[-1]['outcome'],sent[-1]['content'],sent[-1]['include']),('fail',True,['agent_trajectory']))
+            self.client.trajectory_status='missing'
+            self.assertIsNone(next(result.trajectories())['trajectory'])
+            with self.assertRaisesRegex(EvaluationError,'missing'): next(result.trajectories(strict=True))
+        with self.assertRaises(ValueError): list(result.samples(include=['nonsense']))
+        with self.assertRaises(ValueError): list(result.samples(tasks='one'))
+        with patch.object(self.client,'query_evidence',return_value={'job':'job-1','reportRevision':2,'samples':[]}):
+            with self.assertRaisesRegex(EvaluationError,'another report'): list(result.samples())
+
+    def test_historical_results_read_the_requested_revision(self):
+        self.ready()
+        first=copy.deepcopy(self.client.report); second=dict(copy.deepcopy(first),revision=2)
+        self.client.reports=[first,second]
+        self.assertEqual(self.client.result('job-1').report_revision,2)
+        old=self.client.result('job-1',report_revision=1)
+        self.assertEqual((old.job_id,old.report_revision),('job-1',1))
+        self.assertEqual(len(old['artifacts']),2)
+        self.assertTrue(old['cleanup']['complete'])
+        with self.assertRaisesRegex(EvaluationError,'no report revision 3'): self.client.result('job-1',report_revision=3)
+
+    def test_a_historical_result_never_mixes_in_the_current_trial(self):
+        self.ready()
+        first=copy.deepcopy(self.client.report)
+        first['methods'][0]['entries'][0].update(value=100,attempt=1,scoring=1,cleanup='done',
+            verdict={'execution':'succeeded','score':1,'maxScore':1})
+        second=copy.deepcopy(first); second['revision']=2
+        second['methods'][0]['entries'][0].update(value=0,scoring=2,
+            verdict={'execution':'succeeded','score':0,'maxScore':1})
+        self.client.reports=[first,second]
+        # The current trial was judged again to 0; revision 1 said 1.
+        old=self.client.result('job-1',report_revision=1)
+        self.assertEqual([s['verdict']['score'] for s in old.scores],[1])
+        self.assertEqual([t['outcome']['score'] for t in old['trials']],[1])
+        self.assertEqual(old['trials'][0]['verification'],{'by':'orbit','environment':'separate'})
+        row,=evaluation_samples(old)
+        self.assertEqual((row['value'],row['outcome']['score'],row['reportRevision'],row['attempt'],row['scoring']),
+                         (100,1,1,1,1))
+        self.assertNotIn('summary',old)
+        current=self.client.result('job-1')
+        self.assertEqual(current.report_revision,2)
+        self.assertEqual(evaluation_samples(current)[0]['outcome']['score'],0)
+        reads=[c for c in self.client.calls if c[:2]==('bench','report')]
+        self.assertTrue(all('--latest' in c or '--revision' in c for c in reads))
+
+    def test_export_keeps_the_revision_and_selection(self):
+        result=self.client.wait(self.ready())
+        receipt=result.export(self.root/'out',outcome='pass',tasks=['one'],methods=['candidate'])
+        self.assertEqual(receipt['runs'],1)
+        call=next(c for c in self.client.calls if c[:2]==('trajectory','export'))
+        self.assertEqual(call[call.index('--report')+1],'1')
+        self.assertEqual(call[call.index('--outcome')+1],'pass')
+        self.assertEqual(call[call.index('--method')+1],'candidate')
+        self.assertIn('--tasks-file',call)
+        self.assertEqual([call[i+1] for i,a in enumerate(call) if a=='--include'],['agent_trajectory'])
+        result.export(self.root/'scores',include=['scores','verification'])
+        call=[c for c in self.client.calls if c[:2]==('trajectory','export')][-1]
+        self.assertEqual([call[i+1] for i,a in enumerate(call) if a=='--include'],['scores','verification'])
+        with self.assertRaises(ValueError): result.export(self.root/'other',trials=['job-1.00001'])
+        with self.assertRaises(ValueError): result.export(self.root/'other',include=['nonsense'])
 
     def test_partial_report_is_not_valid_fitness(self):
         ticket=self.ready(); self.client.report['methods'][0]['official']['partial']=True

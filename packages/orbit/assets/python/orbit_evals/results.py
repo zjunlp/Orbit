@@ -1,0 +1,155 @@
+"""Scores and evidence of one published report revision, read from Orbit on demand."""
+import json
+from pathlib import Path
+import tempfile
+
+from .client import EvaluationError
+
+EVIDENCE_KINDS = ("agent_trajectory", "environment_trajectory", "artifacts", "verification", "usage")
+_SOURCES = {"agent": "agent_trajectory", "environment": "environment_trajectory"}
+_DELIVERED = ("available", "truncated")
+
+
+class EvaluationResult(dict):
+    """The ``orbit.evaluation-result/1`` dictionary, with queries bound to its job and revision.
+
+    Every query reads the same published revision in report order, so retries, rescoring and later
+    revisions never mix in. Selections combine ``tasks``, ``methods``, ``trials``, ``samples``,
+    ``valid_only`` and ``outcome`` ("pass": valid full score; "fail": valid, below full score;
+    invalid or unscored samples are in neither). Missing evidence is reported, never replaced.
+    """
+
+    def __init__(self, data, client):
+        super().__init__(data)
+        self._client = client
+
+    @property
+    def job_id(self):
+        return self["job"]["id"]
+
+    @property
+    def report_revision(self):
+        return self["report"]["revision"]
+
+    @property
+    def scores(self):
+        """Every sample of the revision: score, verdict, validity and pass/fail, without evidence."""
+        return list(self.samples())
+
+    def samples(self, *, include=(), content=False, format="atif", reasoning="summary",
+                sensitive_text="reject", page_size=None, **selection):
+        """Iterate selected samples page by page, each with the requested evidence kinds."""
+        unknown = set(include) - set(EVIDENCE_KINDS)
+        if unknown:
+            raise ValueError(f"unknown evidence kinds: {sorted(unknown)}")
+        body = {**self._selection(**selection), "include": list(include), "content": content,
+                "format": format, "reasoning": reasoning, "sensitiveText": sensitive_text}
+        if page_size is not None:
+            body["limit"] = page_size
+        cursor = None
+        while True:
+            page = self._client.query_evidence({**body, **({"cursor": cursor} if cursor else {})})
+            if page.get("job") != self.job_id or page.get("reportRevision") != self.report_revision:
+                raise EvaluationError("evidence page belongs to another report", job_id=self.job_id)
+            yield from page["samples"]
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return
+
+    def trajectories(self, *, source="agent", format="atif", reasoning="summary",
+                     sensitive_text="reject", strict=False, **selection):
+        """Iterate selected samples with their Agent or environment trajectories inline.
+
+        Each item is the sample with ``status`` and ``trajectory`` (Agent: an ATIF document or Chat
+        rows; environment: a list of traces). With ``strict``, an undeliverable one raises.
+        """
+        kind = _SOURCES.get(source)
+        if kind is None:
+            raise ValueError("source must be 'agent' or 'environment'")
+        for sample in self.samples(include=[kind], content=True, format=format, reasoning=reasoning,
+                                   sensitive_text=sensitive_text, **selection):
+            item = sample["evidence"][kind]
+            if strict and item["status"] not in _DELIVERED:
+                raise EvaluationError(
+                    f"{source} trajectory of {sample['trial']} is {item['status']}: {item.get('reason', '')}",
+                    job_id=self.job_id)
+            trajectory = item.get("content") if source == "agent" else [
+                f for f in item["files"] if "content" in f]
+            yield {**sample, "status": item["status"], "trajectory": trajectory}
+
+    def evidence(self, *, include=EVIDENCE_KINDS, content=False, **selection):
+        """The selected samples with evidence references (and inline trajectories with content)."""
+        return list(self.samples(include=include, content=content, **selection))
+
+    def export(self, output, *, include=("agent_trajectory",), format="atif", reasoning="summary",
+               sensitive_text="reject", **selection):
+        """Write the selected samples as a package on the daemon host (``output``: a new directory).
+
+        ``include`` takes ``agent_trajectory`` (ATIF files or Chat JSONL), ``scores`` and the other
+        evidence kinds (``samples.jsonl`` rows). Returns the export receipt."""
+        s = self._selection(**selection)
+        if s["trials"] or s["samples"]:
+            raise ValueError("exports select by tasks, methods, valid_only and outcome")
+        unknown = set(include) - {"scores", *EVIDENCE_KINDS}
+        if not include or unknown:
+            raise ValueError(f"unknown or empty export contents: {sorted(unknown)}")
+        args = ["trajectory", "export", "--job", self.job_id, "--report", str(self.report_revision),
+                "--format", format, "--reasoning", reasoning, "--sensitive-text", sensitive_text,
+                "--out", str(output), "--json"]
+        for kind in include:
+            args += ["--include", kind]
+        for method in s["methods"]:
+            args += ["--method", method]
+        if s["validOnly"]:
+            args.append("--valid-only")
+        if s.get("outcome"):
+            args += ["--outcome", s["outcome"]]
+        if not s["tasks"]:
+            return json.loads(self._client._call(*args).stdout)
+        with tempfile.TemporaryDirectory(dir=self._client.work_root) as directory:
+            tasks = Path(directory) / "tasks.txt"
+            tasks.write_text("".join(f"{task}\n" for task in s["tasks"]))
+            return json.loads(self._client._call(*args, "--tasks-file", str(tasks)).stdout)
+
+    def _selection(self, *, tasks=None, methods=None, trials=None, samples=None, valid_only=False,
+                   outcome=None):
+        for name, value in (("tasks", tasks), ("methods", methods), ("trials", trials),
+                            ("samples", samples)):
+            if isinstance(value, str):
+                raise ValueError(f"{name} must be a sequence of IDs")
+        if outcome not in (None, "pass", "fail"):
+            raise ValueError("outcome must be 'pass', 'fail' or None")
+        body = {"job": self.job_id, "reportRevision": self.report_revision,
+                "tasks": list(tasks or ()), "methods": list(methods or ()),
+                "trials": list(trials or ()), "samples": list(samples or ()),
+                "validOnly": bool(valid_only)}
+        if outcome:
+            body["outcome"] = outcome
+        return body
+
+
+def revision_trials(samples, job_id):
+    """Trial views of one report revision from its query rows: the adopted attempt and scoring.
+
+    Revisions written before verdicts were frozen did not record raw scores; those stay None."""
+    trials = []
+    for s in samples:
+        verdict = s.get("verdict") or {}
+        verification = s["evidence"].get("verification") or {}
+        cleanup = {"missing": "failed"}.get(s.get("cleanup"), s.get("cleanup", "done"))
+        outcome = None if s["evaluation"] == "pending" else {
+            "execution": verdict.get("execution"), "evaluation": s["evaluation"],
+            "score": verdict.get("score"), "maxScore": verdict.get("maxScore"),
+            "metrics": dict(verdict.get("metrics") or {}), "cleanup": cleanup, "issues": [],
+            "review": verification.get("review"),
+            **({"failure": s["failure"]} if s.get("failure") else {})}
+        identity = {"sampleRef": s["sampleRef"]} if "sampleRef" in s else {"seed": s.get("seed")}
+        trials.append({
+            "id": s["trial"], "jobId": job_id, "task": s["task"], "method": s["method"], **identity,
+            "state": "pending" if outcome is None else "done",
+            "solveRunId": s["solveRunId"], "verifyRunId": s["verifyRunId"],
+            **{k: s[k] for k in ("attempt", "scoring") if k in s},
+            "verification": ({"by": verification["by"], "environment": verification["environment"]}
+                             if "by" in verification else None),
+            "outcome": outcome})
+    return trials

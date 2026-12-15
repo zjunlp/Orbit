@@ -14,7 +14,8 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
-  AtifTrajectory,
+  type AtifTrajectory,
+  type EvidenceSample,
   type ExportTrialContext,
   type Run,
   TrajectoryExportManifest,
@@ -25,24 +26,24 @@ import { UserError } from "../../lib/errors.ts";
 import type { Redactor } from "../../lib/redact.ts";
 import { VERSION } from "../../lib/version.ts";
 import { trajectoryTokens } from "../tokens.ts";
-import {
-  chatTrajectories,
-  prepareTrajectory,
-  trajectoryCounts,
-  trajectoryMedia,
-} from "./convert.ts";
-import { assertNoSecrets, omitSensitiveText, redactExport } from "./security.ts";
+import { trajectoryDigest } from "../trajectory.ts";
+import { chatTrajectories, trajectoryCounts, trajectoryMedia } from "./convert.ts";
+import { deliverTrajectory } from "./deliver.ts";
+import { assertNoSecrets, redactExport } from "./security.ts";
 
 export const TRAJECTORY_LICENSE_NOTICE =
   "Trajectories may contain upstream benchmark content and model-generated content. Check applicable licenses before redistribution.";
 const MAX_EXPORT_BYTES = 1024 * 1024 * 1024;
 const MAX_MEDIA_BYTES = 32 * 1024 * 1024;
 interface ExportDeps {
-  selected: { run: Run; contexts: ExportTrialContext[] }[];
+  /** `trajectory`: the digest a report pinned (null: none was saved), absent for the current one. */
+  selected: { run: Run; contexts: ExportTrialContext[]; trajectory?: string | null }[];
   protectedRoots: string[];
-  trajectory: (run: Run) => Promise<AtifTrajectory | null>;
+  trajectory: (run: Run, digest?: string) => Promise<AtifTrajectory | null>;
   media: (run: Run, path: string) => Promise<ReadableStream<Uint8Array> | null>;
   redactor: (run?: Run) => Redactor;
+  /** `samples.jsonl` rows in report order, when scores or other evidence kinds were included. */
+  samples?: EvidenceSample[];
   signal?: AbortSignal;
 }
 
@@ -99,20 +100,29 @@ export async function exportTrajectories(
   const datasetHash = createHash("sha256");
   let datasetBytes = 0;
   try {
-    if (request.format === "chat-jsonl")
+    if (!deps.selected.length && !deps.samples?.length)
+      throw new UserError("no samples match the selection");
+    if (request.format === "chat-jsonl" && deps.selected.length)
       dataset = await open(join(stage, "dataset.jsonl"), "wx", 0o600);
-    for (const [index, { run, contexts }] of deps.selected.entries()) {
+    for (const [index, { run, contexts, trajectory: pin }] of deps.selected.entries()) {
       deps.signal?.throwIfAborted();
       const redactor = deps.redactor(run);
-      const source = await deps.trajectory(run);
-      if (!source) throw new UserError(`Run ${run.id} has no Agent trajectory`);
-      const prepared = redactExport(prepareTrajectory(source, request.reasoning), redactor);
-      const trajectory = AtifTrajectory.parse(
-        request.sensitiveText === "redact"
-          ? omitSensitiveText(prepared, `entries[${index}].trajectory`, redactions)
-          : prepared,
+      if (pin === null)
+        throw new UserError(`Run ${run.id} had no Agent trajectory when the report was published`);
+      const source = await deps.trajectory(run, pin);
+      if (!source)
+        throw new UserError(
+          pin
+            ? `Run ${run.id} no longer has the trajectory version its report pinned`
+            : `Run ${run.id} has no Agent trajectory`,
+        );
+      const trajectory = deliverTrajectory(
+        source,
+        request,
+        redactor,
+        `entries[${index}].trajectory`,
+        redactions,
       );
-      assertNoSecrets(trajectory, `entries[${index}].trajectory`);
       const directory = `runs/${index + 1}`;
       for (const path of trajectoryMedia(trajectory)) {
         const body = await deps.media(run, path);
@@ -163,6 +173,8 @@ export async function exportTrajectories(
         contexts,
         tokens: run.spec.warm ? null : trajectoryTokens(source),
         completeness: source.extra?.orbit?.completeness ?? null,
+        digest: pin ?? trajectoryDigest(source),
+        pinned: pin !== undefined,
         ...trajectoryCounts(trajectory),
       };
       entries.push(redactExport(entry, redactor) as typeof entry);
@@ -170,6 +182,12 @@ export async function exportTrajectories(
     if (dataset) {
       await dataset.close();
       files.push({ path: "dataset.jsonl", bytes: datasetBytes, sha256: datasetHash.digest("hex") });
+    }
+    if (deps.samples) {
+      const lines = deps.samples.map((row, i) =>
+        Buffer.from(json(row, `samples[${i}]`, deps.redactor())),
+      );
+      await save("samples.jsonl", Buffer.concat(lines));
     }
     const manifest = TrajectoryExportManifest.parse(
       redactExport(
@@ -182,6 +200,9 @@ export async function exportTrajectories(
           filters,
           licenseNotice: TRAJECTORY_LICENSE_NOTICE,
           ...(request.sensitiveText === "redact" ? { redactions } : {}),
+          ...(deps.samples
+            ? { samples: { path: "samples.jsonl", count: deps.samples.length } }
+            : {}),
           entries,
           files,
         },
@@ -198,6 +219,7 @@ export async function exportTrajectories(
       out,
       manifest: join(out, "manifest.json"),
       runs: entries.length,
+      ...(deps.samples ? { samples: deps.samples.length } : {}),
       files: files.length,
       ...(request.sensitiveText === "redact" ? { redactions: redactions.length } : {}),
     };

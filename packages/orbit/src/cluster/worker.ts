@@ -14,6 +14,8 @@ import {
   type NodeProfile,
   RemoteSubmit,
   type Run,
+  TRAJECTORY_MEDIA_PATH,
+  TRAJECTORY_VERSION_PATH,
 } from "../contracts/index.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
 import { tokenMatches } from "../lib/tokens.ts";
@@ -138,7 +140,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
   api.get("/runs/:id/trajectory/files/*", async (c) => {
     const run = own(c);
     const rel = decodePath(c.req.path, "/files/");
-    if (!/^media\/[a-f0-9]{64}\.(png|jpg|gif|webp|wav|mp3|m4a|aac|ogg|flac|weba|aiff)$/.test(rel))
+    if (!TRAJECTORY_MEDIA_PATH.test(rel) && !TRAJECTORY_VERSION_PATH.test(rel))
       return c.json({ error: "not found" }, 404);
     const f = await outputFile(
       runs.dirs(run.id).root,

@@ -21,11 +21,12 @@ import { NodeClient } from "../src/cluster/client.ts";
 import type { ClusterService } from "../src/cluster/service.ts";
 import { createWorkerApp } from "../src/cluster/worker.ts";
 import { orbitPaths } from "../src/config/paths.ts";
-import { type AtifSource, Run } from "../src/contracts/index.ts";
+import { type AtifSource, AtifTrajectory, Run } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import { RunService } from "../src/runs/service.ts";
 import { projectTranscript, runAgentFailure } from "../src/sessions/index.ts";
 import { trajectoryTokens } from "../src/sessions/tokens.ts";
+import { trajectoryDigest, versionPath } from "../src/sessions/trajectory.ts";
 import { Store } from "../src/store/index.ts";
 
 const homes: string[] = [];
@@ -183,7 +184,7 @@ describe("Run trajectories", () => {
     expect(f.runs.get(f.run.id)?.tokens).toBeNull();
     await expect(c.rebuildTrajectory(f.run.id)).rejects.toThrow(/finished run/);
   });
-  it("serializes backfill and rebuild, preserves one old importer revision, and retains the original on failure", async () => {
+  it("serializes backfill and rebuild, keeps the replaced version under its digest, and retains the original on failure", async () => {
     const f = fixture();
     const file = f.source();
     const { c } = client(f);
@@ -196,9 +197,10 @@ describe("Run trajectories", () => {
     const backup = join(
       f.runs.dirs(f.run.id).orbit,
       "trajectory",
-      "trajectory.codex-rollout-v91.json",
+      versionPath(trajectoryDigest(AtifTrajectory.parse(old))),
     );
     expect(JSON.parse(readFileSync(backup, "utf8"))).toEqual(old);
+    expect(statSync(backup).nlink).toBe(1);
     const current = readFileSync(f.path, "utf8");
     writeFileSync(file, " ");
     await expect(c.rebuildTrajectory(f.run.id)).rejects.toThrow(/missing or empty/);

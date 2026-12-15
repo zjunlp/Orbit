@@ -18,7 +18,9 @@ Files live under `<run>/orbit/trajectory/`:
 
 - `trajectory.json`: the current ATIF document (v1.7 output).
 - `media/`: extracted images referenced by relative path.
-- `trajectory.<importer>-v<version>.json`: the first saved document for that prior importer version.
+- `versions/<sha256>.json`: every replaced document, kept under its content digest. Report revisions
+  record the digest they adopted, so a rebuild or import never changes what an older revision
+  exports. Older Runs may also hold `trajectory.<importer>-v<version>.json` backups.
 
 Native sessions under `orbit/agent/` remain the source of truth. Rebuilding reads those files again
 and retains the current document if conversion fails. Missing/empty native evidence cannot replace
@@ -26,7 +28,7 @@ an existing trajectory. Source hashes and paths relative to Agent home are recor
 Codex chooses the latest root rollout; Claude includes subagent files attached to the chosen session.
 
 API clients use `GET /api/v1/runs/:id/trajectory`, `POST /api/v1/runs/:id/trajectory/rebuild`, and
-`GET /api/v1/runs/:id/trajectory/files/media/<file>`. The existing `/session` endpoint projects
+`GET /api/v1/runs/:id/trajectory/files/media/<file>` (or `versions/<file>`). The existing `/session` endpoint projects
 `SessionTranscript` from ATIF; `agentError` distinguishes unavailable evidence from no Agent session.
 Remote trajectories stay on the worker and are read or rebuilt through the primary's same endpoints.
 

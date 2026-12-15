@@ -18,6 +18,7 @@ export {
   ProfileName,
 } from "./common.ts";
 export * from "./embodied.ts";
+export * from "./evidence.ts";
 export * from "./folders.ts";
 export * from "./hub.ts";
 export * from "./method.ts";

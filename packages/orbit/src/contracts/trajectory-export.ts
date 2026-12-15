@@ -5,6 +5,18 @@ import { SampleIdentity } from "./embodied.ts";
 import { RunState, RunTokens } from "./runs.ts";
 
 const Names = z.array(z.string().min(1).max(1000)).max(10_000).default([]);
+/**
+ * What an export writes: `agent_trajectory` as trajectory files; `scores` and the other evidence
+ * kinds as `samples.jsonl`, one row per selected sample in report order.
+ */
+export const EXPORT_CONTENTS = [
+  "agent_trajectory",
+  "scores",
+  "environment_trajectory",
+  "artifacts",
+  "verification",
+  "usage",
+] as const;
 const ExportOptions = z.strictObject({
   runs: Names,
   trials: Names,
@@ -21,6 +33,11 @@ const ExportOptions = z.strictObject({
    * the trials' current ones. Missing evidence fails the export instead of being replaced.
    */
   reportRevision: z.number().int().min(1).optional(),
+  include: z
+    .array(z.enum(EXPORT_CONTENTS))
+    .min(1)
+    .max(EXPORT_CONTENTS.length)
+    .default(["agent_trajectory"]),
   out: z.string().min(1).max(4096),
 });
 export const TrajectoryExportRequest = ExportOptions.refine(
@@ -28,9 +45,13 @@ export const TrajectoryExportRequest = ExportOptions.refine(
   {
     message: "select exactly one of runs, trials or jobs",
   },
-).refine((r) => r.reportRevision === undefined || r.jobs.length === 1, {
-  message: "reportRevision selects one job's report",
-});
+)
+  .refine((r) => r.reportRevision === undefined || r.jobs.length === 1, {
+    message: "reportRevision selects one job's report",
+  })
+  .refine((r) => !r.runs.length || r.include.every((kind) => kind === "agent_trajectory"), {
+    message: "scores and other evidence select samples of a job or trials, not Runs",
+  });
 export type TrajectoryExportRequest = z.infer<typeof TrajectoryExportRequest>;
 export type TrajectoryExportInput = z.input<typeof TrajectoryExportRequest>;
 
@@ -64,6 +85,10 @@ export const TrajectoryExportManifest = z.strictObject({
   filters: ExportOptions.omit({ out: true }),
   licenseNotice: z.string(),
   redactions: z.array(z.string()).optional(),
+  /** `samples.jsonl`, when scores or other evidence kinds were included. */
+  samples: z
+    .strictObject({ path: z.literal("samples.jsonl"), count: z.number().int().nonnegative() })
+    .optional(),
   entries: z.array(
     z.strictObject({
       run: z.string(),
@@ -74,6 +99,10 @@ export const TrajectoryExportManifest = z.strictObject({
       contexts: z.array(ExportTrialContext),
       tokens: RunTokens.nullable(),
       completeness: AtifOrbit.shape.completeness.nullable(),
+      /** Content digest of the saved trajectory that was exported. */
+      digest: z.string().optional(),
+      /** Whether a report revision pinned that version (otherwise the Run's current one). */
+      pinned: z.boolean().optional(),
       steps: z.number().int().nonnegative(),
       trajectories: z.number().int().positive(),
     }),
@@ -90,7 +119,8 @@ export type TrajectoryExportManifest = z.infer<typeof TrajectoryExportManifest>;
 export const TrajectoryExportResult = z.strictObject({
   out: z.string(),
   manifest: z.string(),
-  runs: z.number().int().positive(),
+  runs: z.number().int().nonnegative(),
+  samples: z.number().int().nonnegative().optional(),
   files: z.number().int().positive(),
   redactions: z.number().int().nonnegative().optional(),
 });

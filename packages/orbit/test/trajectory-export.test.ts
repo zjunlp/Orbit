@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { selectTrajectories } from "../src/bench/trajectory-export.ts";
+import { selectTrajectories } from "../src/bench/evidence/trajectories.ts";
 import { registerTrajectory } from "../src/cli/trajectory.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import type { ClusterService } from "../src/cluster/service.ts";
