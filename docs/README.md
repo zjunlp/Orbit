@@ -1,5 +1,9 @@
 # Orbit documentation map
 
+The [project homepage](index.html) runs directly in a browser. To preview it over HTTP, run
+`python3 -m http.server 8179 --bind 127.0.0.1 --directory docs` from the repository root and open
+[localhost](http://127.0.0.1:8179/). Use [the English view](http://127.0.0.1:8179/?lang=en) or switch languages in the header.
+
 Orbit has two mainlines: **(A) onboard benchmarks and evaluate agents**, Harbor-style, and
 **(B) schedule resources to speed up agent evaluation and large-scale RSI experiments**.
 Rules for keeping documents are in [AGENTS.md §5](../AGENTS.md).
