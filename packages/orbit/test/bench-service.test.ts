@@ -33,6 +33,7 @@ const at = "2026-10-16T00:00:00.000Z";
 const task = "math.example";
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const store of stores.splice(0)) store.close();
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
 });
@@ -1347,6 +1348,11 @@ it.each([
   "checks external agentTask transcripts for %s (%s), without inferring from missing actions",
   async (agent, response) => {
     const f = fixture();
+    // Only the version probe runs here. The test supplies the transcript below.
+    const cli = join(f.home, agent);
+    write(cli, '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho fixture-cli 1.0.0\n');
+    chmodSync(cli, 0o755);
+    vi.stubEnv(agent === "codex" ? "ORBIT_CODEX_DIR" : "ORBIT_CLAUDE_BIN", cli);
     const executable = join(f.home, "agent-adapter.cjs");
     write(
       executable,
