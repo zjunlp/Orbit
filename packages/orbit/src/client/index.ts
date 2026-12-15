@@ -50,6 +50,8 @@ import {
   type EnvironmentByKind,
   type EnvironmentKind,
   EnvironmentTrajectory,
+  EvidencePage,
+  type EvidenceQueryInput,
   ExposeStatus,
   Folder,
   FolderExportResult,
@@ -256,6 +258,8 @@ export class OrbitClient {
   diff = (id: string) => this.call(CodeDiff, `/runs/${enc(id)}/diff`);
   deleteRuns = (ids: string[]) =>
     this.call(RunDeletion, "/runs/delete", { method: "POST", body: { ids }, timeoutMs: 600_000 });
+  queryEvidence = (input: EvidenceQueryInput) =>
+    this.call(EvidencePage, "/evidence/query", { method: "POST", body: input, timeoutMs: 600_000 });
   exportTrajectories = (input: TrajectoryExportInput) =>
     this.call(TrajectoryExportResult, "/trajectory/export", {
       method: "POST",

@@ -1,17 +1,33 @@
 import type { Hono } from "hono";
+import { queryEvidence, queryReport } from "../../bench/evidence/query.ts";
 import { selectTrajectories } from "../../bench/evidence/trajectories.ts";
-import { TrajectoryExportRequest } from "../../contracts/index.ts";
+import { EvidenceQuery, TrajectoryExportRequest } from "../../contracts/index.ts";
 import { UserError } from "../../lib/errors.ts";
 import { exportTrajectories } from "../../sessions/export/package.ts";
 import { TrajectoryExportError } from "../../sessions/export/security.ts";
 import type { AppDeps } from "../app.ts";
 import { evidenceSources } from "../evidence-sources.ts";
 
-export function registerTrajectoryExportRoutes(api: Hono, deps: AppDeps): void {
+/** Report-pinned evidence: paged queries and portable trajectory exports over one selection rule. */
+export function registerEvidenceRoutes(api: Hono, deps: AppDeps): void {
   const sources = evidenceSources(deps);
+  const { runs, paths } = deps;
+  api.post("/evidence/query", async (c) => {
+    const query = EvidenceQuery.parse(await c.req.json());
+    const report = queryReport(deps.bench.reports(query.job), query);
+    c.header("cache-control", "no-store");
+    return c.json(
+      await queryEvidence(
+        deps.store,
+        report,
+        query,
+        { ...sources, redactor: (run) => runs.redactor(run) },
+        c.req.raw.signal,
+      ),
+    );
+  });
   api.post("/trajectory/export", async (c) => {
     const request = TrajectoryExportRequest.parse(await c.req.json());
-    const { runs, paths } = deps;
     try {
       const selected = selectTrajectories(deps.store, request);
       const result = await exportTrajectories(request, {

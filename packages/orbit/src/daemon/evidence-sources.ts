@@ -1,23 +1,51 @@
-// Readers of saved Run evidence shared by trajectory export and evidence queries. Local Runs read
-// their own directory; worker Runs go through the existing cluster record APIs.
+// Readers of saved Run evidence shared by Run routes, trajectory export and evidence queries. Local
+// Runs read their own directory; worker Runs go through the existing cluster record APIs.
 import { join } from "node:path";
-import { AtifTrajectory, type Run } from "../contracts/index.ts";
+import {
+  type Artifacts,
+  AtifTrajectory,
+  type EnvironmentByKind,
+  type EnvironmentKind,
+  type Run,
+} from "../contracts/index.ts";
 import { UserError } from "../lib/errors.ts";
-import { outputFile } from "../records/index.ts";
+import { listArtifacts, outputFile } from "../records/index.ts";
+import { alignEnvironment } from "../sessions/environment.ts";
 import { MAX_SESSION_BYTES } from "../sessions/files.ts";
 import { trajectoryDigest, versionPath } from "../sessions/trajectory.ts";
 import type { AppDeps } from "./app.ts";
-import { remoteRecords } from "./http.ts";
+import { must, remoteRecords } from "./http.ts";
+
+/** An environment file that cannot be read, with the HTTP status the Run route answers. */
+export class EvidenceFileError extends Error {
+  readonly status: 400 | 404 | 413 | 422 | 502;
+  constructor(status: EvidenceFileError["status"], message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 
 export interface EvidenceSources {
   /** The current trajectory or, with a digest, exactly that saved version (null once it is gone). */
   trajectory(run: Run, digest?: string): Promise<AtifTrajectory | null>;
   media(run: Run, path: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | null>;
+  artifacts(run: Run): Promise<Artifacts>;
+  /**
+   * An environment trace from a Run's output, aligned to the session Run's trajectory (`digest`: the
+   * pinned version). A missing trajectory leaves the trace unaligned and marks it truncated.
+   */
+  environment<K extends EnvironmentKind>(
+    run: Run,
+    path: string,
+    kind: K,
+    session: Run,
+    options?: { digest?: string; signal?: AbortSignal },
+  ): Promise<EnvironmentByKind[K]>;
 }
 
 export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): EvidenceSources {
   const { runs, cluster } = deps;
-  return {
+  const sources: EvidenceSources = {
     async trajectory(run, digest) {
       if (!run.remote)
         return digest ? runs.trajectoryVersion(run.id, digest) : runs.trajectory(run.id);
@@ -54,5 +82,66 @@ export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): Eviden
           ?.body ?? null
       );
     },
+    async artifacts(run) {
+      if (run.remote) return must(await remoteRecords(() => cluster.artifacts(run)));
+      return listArtifacts(runs.dirs(run.id).output);
+    },
+    async environment(run, path, kind, session, options = {}) {
+      const limit = (kind === "conversation" ? 16 : 2) * 1024 * 1024;
+      let body: ReadableStream<Uint8Array> | null;
+      let size: number;
+      if (run.remote) {
+        const response = await remoteRecords(() => cluster.file(run, path));
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new EvidenceFileError(
+            response.status === 404 ? 404 : 502,
+            "environment file unavailable",
+          );
+        }
+        size = Number(response.headers.get("content-length") ?? 0);
+        body = response.body;
+      } else {
+        const file = await outputFile(runs.dirs(run.id).output, path, options.signal);
+        if (!file) throw new EvidenceFileError(404, "not found");
+        size = file.size;
+        body = file.body;
+      }
+      if (!body) throw new EvidenceFileError(422, "empty environment file");
+      if (size > limit) {
+        await body.cancel();
+        throw new EvidenceFileError(413, "environment preview exceeds limit");
+      }
+      const reader = body.getReader();
+      const chunks: Uint8Array[] = [];
+      let bytes = 0;
+      try {
+        while (true) {
+          const part = await reader.read();
+          if (part.done) break;
+          bytes += part.value.byteLength;
+          if (bytes > limit) throw new EvidenceFileError(413, "environment preview exceeds limit");
+          chunks.push(part.value);
+        }
+      } finally {
+        await reader.cancel();
+        reader.releaseLock();
+      }
+      let evidence: unknown;
+      try {
+        evidence = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        throw new EvidenceFileError(400, "invalid environment JSON");
+      }
+      let failed = false;
+      const atif = await sources.trajectory(session, options.digest).catch(() => {
+        failed = true;
+        return null;
+      });
+      const result = alignEnvironment(kind, evidence, atif, session.id);
+      if (failed || (options.digest && !atif)) result.completeness = "truncated";
+      return result;
+    },
   };
+  return sources;
 }

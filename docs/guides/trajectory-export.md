@@ -1,7 +1,8 @@
 # Export Agent trajectories
 
 Export saved Agent evidence as portable ATIF packages or Chat JSONL. The daemon writes the files;
-`--out` is a directory on its host, including when the CLI connects from another machine.
+`--out` is a directory on its host, including when the CLI connects from another machine. To read
+samples and evidence without writing files, use [evidence queries](evidence.md).
 
 ## In the Web UI
 
@@ -76,8 +77,10 @@ Tool definitions are preserved only when the source recorded them.
 
 The versioned manifest records selection/filter settings, exporter version, Run execution and cleanup,
 trial task/method/configuration revision/sample, independent evaluation validity and score, full-session
-token totals, trajectory completeness and each payload file's SHA-256 and byte length. It does not
-hash itself. Unknown token fields stay unknown; reasoning policy does not change reported usage. Numbered directories avoid
+token totals, trajectory completeness and each payload file's SHA-256 and byte length. Each entry
+names the content `digest` of the saved trajectory it used and whether a report revision `pinned`
+it. With `--report`, the export uses the version that revision recorded even after a rebuild, and
+fails if that version is gone. It does not hash itself. Unknown token fields stay unknown; reasoning policy does not change reported usage. Numbered directories avoid
 using untrusted IDs as file paths. The license notice reminds consumers to check upstream benchmark
 and model-content licenses before redistribution.
 

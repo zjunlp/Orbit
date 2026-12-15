@@ -104,7 +104,8 @@ export function chatTrajectories(
     if (typeof value === "string") return value;
     return value.map((part) => {
       const copy = structuredClone(part);
-      if (copy.type !== "text") copy.source.path = `${mediaPrefix}/${copy.source.path}`;
+      if (copy.type !== "text" && mediaPrefix)
+        copy.source.path = `${mediaPrefix}/${copy.source.path}`;
       return copy;
     });
   };

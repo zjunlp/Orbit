@@ -18,6 +18,7 @@ import { registerAuth, registerNotify } from "./auth.ts";
 import { registerBench } from "./bench.ts";
 import { registerCluster } from "./cluster.ts";
 import { confirmTyped } from "./confirm.ts";
+import { registerEvidence } from "./evidence.ts";
 import { registerFeishu } from "./feishu.ts";
 import {
   fmtBytes,
@@ -108,6 +109,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .enablePositionalOptions();
   const client = () => connect(paths);
   registerTrajectory(program, client);
+  registerEvidence(program, client);
   registerSubmission(program, client);
   registerSdk(program);
   const print = (json: boolean | undefined, value: unknown, text: () => string) =>

@@ -137,8 +137,9 @@ with EvaluationClient(work_root="./study") as client:
 - `evaluate_async` accepts the same body. Use `prepare`, `submit` and `wait` for recoverable
   work. `evaluation_samples(result, method=...)` selects one method in report order, with the
   task, seed or sampleRef, metric value, verdict, identity and adopted Run and artifact references.
-  Use the task and sample identifiers to restore framework order. Use `client.read_trajectory(run_id)`
-  for the Run's current ATIF, which can be absent. An adopted Run ID does not freeze its ATIF bytes.
+  Use the task and sample identifiers to restore framework order. The returned result also reads
+  [scores and evidence](evidence.md) of its report revision, such as `result.trajectories(outcome="fail")`,
+  with the ATIF version that revision pinned. `client.read_trajectory(run_id)` reads a Run's current ATIF.
 - For a derived version, pass `parent={"job": result["job"]["id"], "method": "h0", "identity": identity["digest"]}`
   to `evaluation_request`. The parent job must be available to this daemon. Use a plain pinned
   rerun when the Harness is unchanged.

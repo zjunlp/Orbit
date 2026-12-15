@@ -1,0 +1,79 @@
+# Read scores and evidence
+
+Query a published report revision for its samples, their scores and the evidence their adopted
+Runs recorded. Every page, export and SDK view reads one `(job, revision)`. A retry, rescore or
+newer revision never mixes in, and missing evidence is reported rather than replaced.
+
+## Select samples
+
+A selection combines `methods`, `tasks`, `trials`, `samples` (report sample keys), `validOnly` and
+`outcome`. Without `reportRevision`, the latest published revision is used.
+
+- `pass`: a valid result with a recorded score equal to its maximum.
+- `fail`: a valid result below the maximum, including partial and zero scores.
+- Invalid, unknown and pending samples, and valid ones without a score, are in neither class.
+  `unclassified` says why (`not_valid`, `unscored`). Revisions written before verdicts were frozen
+  are classified only when their primary metric is `score`; other samples are `unverifiable`.
+
+`counts` covers the whole selection: planned samples, matched samples and why the rest were left out.
+
+## Evidence kinds and statuses
+
+`include` adds per-sample evidence. Listing reads records only. With `content: true`, Agent and
+environment trajectories are also returned inline (at most 100 samples or about 32 MiB per page).
+
+| Kind | What a sample carries |
+| --- | --- |
+| `agent_trajectory` | Solve Run, the pinned digest, steps, completeness; with content ATIF or Chat JSONL rows |
+| `environment_trajectory` | Review files of kind trajectory (GUI), episode or conversation, aligned to the pinned ATIF |
+| `artifacts` | File listings of the adopted solve and verify Runs |
+| `verification` | The frozen verdict, the verifier's placement and the adapter's public review |
+| `usage` | The solve Run's wall time and tokens frozen with the revision, and the tasks sharing that Run |
+
+| Status | Meaning |
+| --- | --- |
+| `available` / `truncated` | Deliverable; `truncated` means the source itself is incomplete |
+| `missing` | Never recorded |
+| `unconvertible` | Recorded, but conversion failed (see the Run's `trajectory_error` event) |
+| `unavailable` | No longer readable, for example deleted files or an unreachable worker |
+| `changed` | The version or review the revision pinned was replaced and is gone |
+| `out_of_scope` | A shared Run also holds samples outside the selection; select them all |
+| `unsupported` | The benchmark does not produce this kind |
+| `withheld` | Delivery checks found a secret pattern; retry with `sensitiveText: "redact"` |
+
+Delivered content uses the same reasoning policy, redaction and secret scan as
+[trajectory export](trajectory-export.md). Reference answers, hidden tests and credentials are not
+part of any kind. Review items and details are whatever the adapter publishes on the trial page.
+
+## From the CLI
+
+```sh
+orbit evidence query <job> --outcome fail --include agent_trajectory --json
+orbit evidence query <job> --report 2 --tasks-file tasks.txt --include verification --include usage
+orbit evidence query --input query.json --json      # or --input - for stdin
+```
+
+Pass `--cursor <value>` from `nextCursor` to continue. A cursor only continues the revision and
+selection it came from; changing a filter or the revision is rejected. The HTTP interface is
+`POST /api/v1/evidence/query` with the same JSON body.
+
+## From Python
+
+`EvaluationClient.wait` and `evaluate` return an `EvaluationResult`, which is still the
+`orbit.evaluation-result/1` dictionary. `client.result(job_id, report_revision=None)` opens a
+finished job's revision, including jobs with invalid samples.
+
+```python
+result = client.evaluate(body)
+for row in result.scores:
+    print(row["task"], row["outcome"], row["verdict"])
+for item in result.trajectories(outcome="fail", source="agent", format="chat-jsonl"):
+    print(item["task"], item["status"], item["trajectory"])
+result.trajectories(tasks=["task-7"], source="environment")
+result.evidence(tasks=["task-7"], include=["artifacts", "verification", "usage"])
+result.export("/data/exports/fails", outcome="fail", format="atif")
+old = client.result("job-id", report_revision=2)
+```
+
+`trajectories(..., strict=True)` raises instead of yielding an undeliverable sample. `export`
+writes a [trajectory export](trajectory-export.md) package on the daemon host for that revision.

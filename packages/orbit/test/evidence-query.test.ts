@@ -1,0 +1,434 @@
+// Report-pinned evidence queries through the daemon API. Real store, BenchService report reads,
+// RunService, files and HTTP handlers; no worker or model.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Command } from "commander";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { queryEvidence } from "../src/bench/evidence/query.ts";
+import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
+import { BenchService } from "../src/bench/service.ts";
+import { buildReport } from "../src/bench/summary.ts";
+import { registerEvidence } from "../src/cli/evidence.ts";
+import { OrbitClient } from "../src/client/index.ts";
+import { ensureHome, orbitPaths } from "../src/config/paths.ts";
+import {
+  AtifTrajectory,
+  BenchJob,
+  EvidenceQuery,
+  type EvidenceQueryInput,
+  type Outcome,
+  Run,
+  TrajectoryExportManifest,
+  Trial,
+} from "../src/contracts/index.ts";
+import { type AppDeps, createApp } from "../src/daemon/app.ts";
+import { RunService } from "../src/runs/service.ts";
+import {
+  readTrajectory,
+  saveTrajectory,
+  trajectorySummary,
+  versionPath,
+} from "../src/sessions/trajectory.ts";
+import { Store } from "../src/store/index.ts";
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  for (const c of cleanups.splice(0).reverse()) c();
+});
+const at = "2026-12-15T00:00:00.000Z";
+const atif = (message: string, completeness = "complete") =>
+  AtifTrajectory.parse({
+    schema_version: "ATIF-v1.7",
+    extra: {
+      orbit: {
+        version: 1,
+        importer: { name: "fixture", version: 1 },
+        sources: [],
+        completeness,
+      },
+    },
+    agent: { name: "fixture", version: "1" },
+    steps: [
+      { step_id: 1, source: "user", message: "solve the task" },
+      { step_id: 2, source: "agent", message },
+    ],
+  });
+const outcome = (
+  evaluation: Outcome["evaluation"],
+  score: number | null,
+  fields: Partial<Outcome> = {},
+): Outcome => ({
+  execution: "succeeded",
+  evaluation,
+  score,
+  maxScore: 4,
+  issues: [],
+  cleanup: "done",
+  review: null,
+  ...fields,
+});
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "orbit-evidence-query-"));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const paths = orbitPaths({ ORBIT_HOME: join(root, "home") });
+  ensureHome(paths);
+  const store = new Store(paths.db);
+  cleanups.push(() => store.close());
+  const runs = new RunService({ store, paths, probe: vi.fn() });
+  const bench = new BenchService({
+    store,
+    paths,
+    runs,
+    registry: new BenchmarkRegistry(paths.benchmarks),
+  });
+  const putRun = (id: string) => {
+    mkdirSync(runs.dirs(id).output, { recursive: true });
+    store.putRun(
+      Run.parse({
+        id,
+        spec: { backend: "process", command: ["true"] },
+        state: "succeeded",
+        reason: null,
+        exitCode: 0,
+        node: "local",
+        image: null,
+        containerId: null,
+        lease: null,
+        code: null,
+        cleanup: "done",
+        note: "",
+        createdAt: at,
+        startedAt: at,
+        endedAt: "2026-12-15T00:01:40.000Z",
+      }),
+    );
+  };
+  const save = async (id: string, trajectory: AtifTrajectory) => {
+    const dir = join(runs.dirs(id).orbit, "trajectory");
+    const saved = await saveTrajectory(
+      runs.dirs(id).root,
+      { trajectory, media: [], file: join(runs.dirs(id).root, "session.jsonl") },
+      await readTrajectory(dir),
+      (text) => text,
+    );
+    store.putRun({ ...(store.getRun(id) as Run), trajectory: trajectorySummary(saved) });
+  };
+  const job = BenchJob.parse({
+    id: "job",
+    spec: { benchmark: "b", tasks: [], methods: [{ name: "m", agent: "empty" }] },
+    state: "done",
+    createdAt: at,
+    endedAt: at,
+  });
+  store.putJob(job);
+  /** A trial with its own solve Run and saved trajectory, unless the fields say otherwise. */
+  const trial = async (task: string, o: Outcome | null, fields: Partial<Trial> = {}) => {
+    const run = fields.solveRunId ?? `solve-${task}`;
+    if (!store.getRun(run)) {
+      putRun(run);
+      await save(run, atif(`answer for ${task}`));
+    }
+    const t = Trial.parse({
+      id: `job.${task}`,
+      jobId: "job",
+      task,
+      method: "m",
+      seed: 1,
+      state: "done",
+      solveRunId: run,
+      verifyRunId: null,
+      outcome: o,
+      createdAt: at,
+      endedAt: at,
+      ...fields,
+    });
+    store.putTrial(t);
+    return t;
+  };
+  const publish = (revision: number) =>
+    store.addReport(
+      buildReport(job, store.trials("job"), "finished", revision, at, (id) => store.getRun(id)),
+    );
+  const app = createApp({ runs, store, paths, bench, token: "fixture", webDir: null } as AppDeps);
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => app.request(url, init));
+  const client = new OrbitClient({ url: "http://orbit.test", token: "fixture", pid: 0 });
+  const query = (input: Omit<EvidenceQueryInput, "job"> = {}) =>
+    client.queryEvidence({ job: "job", ...input });
+  return { root, store, runs, putRun, save, trial, publish, client, query };
+}
+const tasks = (page: { samples: { task: string }[] }) => page.samples.map((s) => s.task);
+async function four(f: ReturnType<typeof fixture>) {
+  await f.trial("full", outcome("valid", 4));
+  await f.trial("partial", outcome("valid", 1));
+  await f.trial("zero", outcome("valid", 0));
+  await f.trial("infra", outcome("invalid", null, { failure: "infra" }));
+}
+
+describe("evidence queries", () => {
+  it("answers scores without reading sessions or files and agrees with the export", async () => {
+    const f = fixture();
+    await four(f);
+    f.publish(1);
+    const trajectory = vi.spyOn(f.runs, "trajectory");
+    const version = vi.spyOn(f.runs, "trajectoryVersion");
+    const fail = await f.query({ outcome: "fail" });
+    expect(tasks(fail)).toEqual(["partial", "zero"]);
+    expect(fail.counts).toEqual({ planned: 4, matched: 2, excluded: { outcome: 1, not_valid: 1 } });
+    expect(fail.samples[0]).toMatchObject({
+      outcome: "fail",
+      verdict: { score: 1, maxScore: 4 },
+      evidence: {},
+    });
+    const all = await f.query({ include: ["agent_trajectory", "usage", "verification"] });
+    expect(all.samples.find((s) => s.task === "infra")).toMatchObject({
+      outcome: null,
+      unclassified: "not_valid",
+      failure: "infra",
+      evidence: { agent_trajectory: { status: "available", pinned: true } },
+    });
+    expect(trajectory).not.toHaveBeenCalled();
+    expect(version).not.toHaveBeenCalled();
+    // The same selection exported: the same samples, in the same report.
+    const out = join(f.root, "fail-export");
+    const result = await f.client.exportTrajectories({
+      jobs: ["job"],
+      reportRevision: 1,
+      outcome: "fail",
+      out,
+    });
+    const manifest = TrajectoryExportManifest.parse(
+      JSON.parse(readFileSync(result.manifest, "utf8")),
+    );
+    expect(manifest.entries.flatMap((e) => e.contexts.map((c) => c.task)).sort()).toEqual(
+      tasks(fail),
+    );
+    // A direct query with include [] never touches the reader at all.
+    const reader = {
+      trajectory: vi.fn(),
+      artifacts: vi.fn(),
+      environment: vi.fn(),
+      redactor: vi.fn(),
+    };
+    const report = f.store.reports("job")[0];
+    if (!report) throw new Error("missing report");
+    await queryEvidence(f.store, report, EvidenceQuery.parse({ job: "job" }), reader);
+    for (const fn of Object.values(reader)) expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("pages one revision without gaps or repeats and refuses a cursor for another selection", async () => {
+    const f = fixture();
+    for (const task of ["a", "b", "c", "d", "e"]) await f.trial(task, outcome("valid", 4));
+    f.publish(1);
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const page = await f.query({ reportRevision: 1, limit: 2, cursor });
+      seen.push(...tasks(page));
+      cursor = page.nextCursor ?? undefined;
+      pages++;
+    } while (cursor);
+    expect(seen).toEqual(["a", "b", "c", "d", "e"]);
+    expect(pages).toBe(3);
+    const first = await f.query({ limit: 2 });
+    expect(first.reportRevision).toBe(1);
+    const next = first.nextCursor ?? "";
+    await expect(f.query({ limit: 2, cursor: next, outcome: "pass" })).rejects.toThrow(
+      /another report revision or selection/,
+    );
+    // A newer revision appears between pages: the cursor stays with revision 1.
+    await f.trial("c", outcome("valid", 0));
+    f.publish(2);
+    await expect(f.query({ limit: 2, cursor: next })).rejects.toThrow(/another report revision/);
+    const rest = await f.query({ reportRevision: 1, limit: 10, cursor: next });
+    expect(tasks(rest)).toEqual(["c", "d", "e"]);
+    expect(rest.samples[0]?.outcome).toBe("pass");
+    expect((await f.query({ reportRevision: 2, tasks: ["c"] })).samples[0]?.outcome).toBe("fail");
+    await expect(f.query({ cursor: "not-a-cursor" })).rejects.toThrow(/invalid evidence cursor/);
+  });
+
+  it("delivers each revision's Agent trajectory and states why one cannot be", async () => {
+    const f = fixture();
+    await f.trial("t", outcome("valid", 4));
+    f.publish(1);
+    await f.save("solve-t", atif("rebuilt answer"));
+    f.publish(2);
+    const agent = async (input: Omit<EvidenceQueryInput, "job">) =>
+      (await f.query({ include: ["agent_trajectory"], content: true, ...input })).samples[0]
+        ?.evidence.agent_trajectory;
+    const first = await agent({ reportRevision: 1 });
+    expect(first).toMatchObject({ status: "available", pinned: true, shared: false, steps: 2 });
+    const message = (item: { content?: unknown } | undefined) =>
+      (item?.content as AtifTrajectory | undefined)?.steps[1]?.message;
+    expect(message(first)).toBe("answer for t");
+    expect(message(await agent({ reportRevision: 2 }))).toBe("rebuilt answer");
+    const chat = await agent({ reportRevision: 2, format: "chat-jsonl" });
+    expect(chat?.content).toMatchObject([{ messages: [{ role: "user" }, { role: "assistant" }] }]);
+    // The version revision 1 pinned is gone: never the current document instead.
+    const pinned = (await agent({ reportRevision: 1 }))?.digest ?? "";
+    rmSync(join(f.runs.dirs("solve-t").orbit, "trajectory", versionPath(pinned)));
+    expect(await agent({ reportRevision: 1 })).toMatchObject({ status: "changed" });
+    expect(await agent({ reportRevision: 1, content: false })).toMatchObject({ status: "changed" });
+    expect(await agent({ reportRevision: 2 })).toMatchObject({ status: "available" });
+  });
+
+  it("separates missing, unconvertible, truncated and withheld trajectories", async () => {
+    const f = fixture();
+    f.putRun("none");
+    f.putRun("broken");
+    f.store.addEvent("broken", "trajectory_error", "native session is not valid JSONL");
+    f.putRun("cut");
+    await f.save("cut", atif("partial", "truncated"));
+    f.putRun("secret");
+    await f.save("secret", atif(`token sk-proj-${"x".repeat(40)}`));
+    await f.trial("none", outcome("valid", 4), { solveRunId: "none" });
+    await f.trial("broken", outcome("valid", 4), { solveRunId: "broken" });
+    await f.trial("cut", outcome("valid", 4), { solveRunId: "cut" });
+    await f.trial("secret", outcome("valid", 4), { solveRunId: "secret" });
+    await f.trial("pending", null, { state: "pending", solveRunId: null });
+    f.publish(1);
+    const page = await f.query({ include: ["agent_trajectory"], content: true });
+    const status = Object.fromEntries(
+      page.samples.map((s) => [s.task, s.evidence.agent_trajectory?.status]),
+    );
+    expect(status).toEqual({
+      broken: "unconvertible",
+      cut: "truncated",
+      none: "missing",
+      pending: "missing",
+      secret: "withheld",
+    });
+    expect(JSON.stringify(page)).not.toContain("sk-proj-");
+    const redacted = await f.query({
+      tasks: ["secret"],
+      include: ["agent_trajectory"],
+      content: true,
+      sensitiveText: "redact",
+    });
+    expect(redacted.samples[0]?.evidence.agent_trajectory).toMatchObject({
+      status: "available",
+      redactions: 1,
+    });
+    expect(JSON.stringify(redacted)).not.toContain("sk-proj-");
+  });
+
+  it("delivers a shared session only when every sample in it is selected", async () => {
+    const f = fixture();
+    f.putRun("batch");
+    await f.save("batch", atif("two tasks in one session"));
+    await f.trial("one", outcome("valid", 4), { solveRunId: "batch" });
+    await f.trial("two", outcome("valid", 0), { solveRunId: "batch" });
+    f.publish(1);
+    const include = ["agent_trajectory", "artifacts"] as const;
+    const alone = await f.query({ tasks: ["one"], include: [...include], content: true });
+    expect(alone.samples[0]?.evidence).toMatchObject({
+      agent_trajectory: { status: "out_of_scope", shared: true },
+      artifacts: { status: "out_of_scope", runs: [] },
+    });
+    expect(alone.samples[0]?.evidence.agent_trajectory?.content).toBeUndefined();
+    const pass = await f.query({ outcome: "pass", include: [...include], content: true });
+    expect(pass.samples[0]?.evidence.agent_trajectory?.status).toBe("out_of_scope");
+    const both = await f.query({ include: [...include], content: true });
+    expect(both.samples.map((s) => s.evidence.agent_trajectory?.status)).toEqual([
+      "available",
+      "available",
+    ]);
+  });
+
+  it("returns the verification, environment, artifacts and usage the revision adopted", async () => {
+    const f = fixture();
+    const review = {
+      files: [
+        { label: "Dialogue", phase: "solve" as const, path: "dialogue.json", kind: "conversation" },
+        { label: "Log", phase: "solve" as const, path: "log.txt", kind: "text" },
+      ],
+      items: [{ criterion: "hidden tests", score: 1, maxScore: 1 }],
+      details: { scorer: "unit tests" },
+    };
+    await f.trial("t", outcome("valid", 4, { review }));
+    await f.trial("plain", outcome("valid", 4));
+    writeFileSync(
+      join(f.runs.dirs("solve-t").output, "dialogue.json"),
+      JSON.stringify({
+        version: 1,
+        kind: "conversation",
+        participants: [{ id: "agent", role: "agent", label: "Agent" }],
+        turns: [{ index: 0, events: [{ type: "message", actor: "agent", text: "answer for t" }] }],
+        verdict: { passed: true },
+      }),
+    );
+    f.publish(1);
+    const page = await f.query({
+      include: ["verification", "environment_trajectory", "artifacts", "usage"],
+      content: true,
+    });
+    const t = page.samples.find((s) => s.task === "t")?.evidence;
+    expect(t?.verification).toMatchObject({
+      status: "available",
+      verdict: { score: 4, maxScore: 4 },
+      review: { items: [{ criterion: "hidden tests" }], details: { scorer: "unit tests" } },
+    });
+    expect(t?.environment_trajectory?.files).toHaveLength(1);
+    expect(t?.environment_trajectory?.files[0]).toMatchObject({
+      status: "available",
+      kind: "conversation",
+      run: "solve-t",
+      content: { turns: [{ sessionStepIds: [2] }] },
+    });
+    expect(t?.artifacts?.runs[0]?.files.map((file) => file.path)).toContain("dialogue.json");
+    expect(t?.usage).toMatchObject({
+      status: "available",
+      run: "solve-t",
+      wallSeconds: 100,
+      tasks: ["t"],
+      complete: true,
+    });
+    expect(
+      page.samples.find((s) => s.task === "plain")?.evidence.environment_trajectory,
+    ).toMatchObject({ status: "unsupported", files: [] });
+    // Reviewed again in place: the frozen verdict stays, the new review is not attributed to r1.
+    await f.trial("t", outcome("valid", 4, { review: { ...review, details: { scorer: "v2" } } }));
+    const again = await f.query({
+      reportRevision: 1,
+      tasks: ["t"],
+      include: ["verification", "environment_trajectory"],
+    });
+    expect(again.samples[0]?.evidence).toMatchObject({
+      verification: { status: "changed", verdict: { score: 4 } },
+      environment_trajectory: { status: "changed", files: [] },
+    });
+    expect(again.samples[0]?.evidence.verification?.review).toBeUndefined();
+  });
+
+  it("serves the same pages through the CLI, from flags or a JSON query on stdin", async () => {
+    const f = fixture();
+    await four(f);
+    f.publish(1);
+    const print = vi.spyOn(console, "log").mockImplementation(() => {});
+    const run = async (args: string[], stdin?: string) => {
+      const program = new Command().exitOverride();
+      registerEvidence(program, async () => f.client);
+      const input = (async function* () {
+        if (stdin) yield Buffer.from(stdin);
+      })();
+      vi.spyOn(process, "stdin", "get").mockReturnValue(input as never);
+      await program.parseAsync(["evidence", "query", ...args], { from: "user" });
+      return String(print.mock.calls.at(-1)?.[0]);
+    };
+    const flags = JSON.parse(await run(["job", "--outcome", "fail", "--json"]));
+    expect(tasks(flags)).toEqual(["partial", "zero"]);
+    const stdin = JSON.parse(
+      await run(["--input", "-", "--json"], JSON.stringify({ job: "job", outcome: "fail" })),
+    );
+    expect(stdin).toEqual(flags);
+    const text = await run(["job", "--include", "agent_trajectory", "--limit", "1"]);
+    expect(text).toMatch(/Next page: --cursor /);
+    expect(print.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(
+      /Job job · report r1 · score · 4\/4 samples/,
+    );
+  });
+});

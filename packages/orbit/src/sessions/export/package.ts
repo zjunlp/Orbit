@@ -14,7 +14,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
-  AtifTrajectory,
+  type AtifTrajectory,
   type ExportTrialContext,
   type Run,
   TrajectoryExportManifest,
@@ -26,13 +26,9 @@ import type { Redactor } from "../../lib/redact.ts";
 import { VERSION } from "../../lib/version.ts";
 import { trajectoryTokens } from "../tokens.ts";
 import { trajectoryDigest } from "../trajectory.ts";
-import {
-  chatTrajectories,
-  prepareTrajectory,
-  trajectoryCounts,
-  trajectoryMedia,
-} from "./convert.ts";
-import { assertNoSecrets, omitSensitiveText, redactExport } from "./security.ts";
+import { chatTrajectories, trajectoryCounts, trajectoryMedia } from "./convert.ts";
+import { deliverTrajectory } from "./deliver.ts";
+import { assertNoSecrets, redactExport } from "./security.ts";
 
 export const TRAJECTORY_LICENSE_NOTICE =
   "Trajectories may contain upstream benchmark content and model-generated content. Check applicable licenses before redistribution.";
@@ -115,13 +111,13 @@ export async function exportTrajectories(
             ? `Run ${run.id} no longer has the trajectory version its report pinned`
             : `Run ${run.id} has no Agent trajectory`,
         );
-      const prepared = redactExport(prepareTrajectory(source, request.reasoning), redactor);
-      const trajectory = AtifTrajectory.parse(
-        request.sensitiveText === "redact"
-          ? omitSensitiveText(prepared, `entries[${index}].trajectory`, redactions)
-          : prepared,
+      const trajectory = deliverTrajectory(
+        source,
+        request,
+        redactor,
+        `entries[${index}].trajectory`,
+        redactions,
       );
-      assertNoSecrets(trajectory, `entries[${index}].trajectory`);
       const directory = `runs/${index + 1}`;
       for (const path of trajectoryMedia(trajectory)) {
         const body = await deps.media(run, path);
