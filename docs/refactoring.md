@@ -5,8 +5,8 @@
 长期目标见 [architecture.md](architecture.md)，资源调度专项见 [scheduling.md](scheduling.md)。
 每个阶段的过程与验证记录在 [任务记录](tasks/20261213-evaluation-core-refactor.md)。
 
-**新对话如何继续**：先读本文 §8 的进度表和任务记录的 Next 一节，再用 `git log 3905c4ff..` 和 `git status` 核对实际代码。
-重构已合并至 `main`（`605c1297`），后续开发以最新 `main` 为基线。
+**新对话如何继续。** 从[阶段 D](#phase-d) 和[当前能力](status.md)选择下一个未验证项，用 Git 和对应任务记录核对基线。
+重构已合并至 `main`（`605c1297`），TS Harbor 运行时已退役（`6792101f`）。§8 保留重构时的进度。
 
 ## 1. 审计结论
 
@@ -100,11 +100,9 @@ flowchart LR
 | L4 官方 Harbor 路径 | `bench/adapters/harbor/official-runtime.ts` 规划 → process Run → `assets/python/orbit_harbor_trial.py`；`executor/process/{shim,compose}.ts` | 1 Trial → 1 process Run → 1 官方 Trial | L3 统一生命周期 |
 | L4 原生任务路径 | `executor/container/{launch,watch,phases,services}.ts`、`executor/process/backend.ts` | `ExecutionHost` | records |
 | L4 共用基础设施 | `executor/{docker,control,sampling,usage,layout}.ts`、`workspace/` | — | — |
-| 证据列 | 原始证据 `records/`；跨层证据 `sessions/`（ATIF、`export/package.ts`）；报告修订 `bench/summary.ts` + store；授权交付 `assets/python/orbit_evals`；查询导出见 L1 | — | — |
+| 证据列 | 原始证据 `records/`、跨层证据 `sessions/`（ATIF、`export/package.ts`）、报告修订 `bench/summary.ts` + store、SDK 交付 `assets/python/orbit_evals`，查询导出见 L1 | — | — |
 
-**未实现部分**（按模块深入阶段处理）：RSI 反馈授权（进度通知与反馈权限分离仅在文档层）；统一导出的五类证据只覆盖轨迹与报告；
-Attempt 作为独立实体（目前是 Trial 的 `priorAttempts` 与 `history`）；调度策略可替换与回放（M1）；官方运行时下 Harness 接收 MCP/Skills；
-报告显式发布（GET 仍会补写修订）。
+待补齐的能力与验收条件统一列在[阶段 D](#phase-d)。
 
 ## 3. 模块处置清单
 
@@ -197,9 +195,8 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 
 ### 4.4 证据按报告修订交付（阶段 3 设计）
 
-`(jobId, revision)` → `ReportEntry`（已含 `solveRunId/verifyRunId/batch`）→ Run → 文件。轨迹导出与 SDK 增加 `revision` 参数，
-默认取最高修订。如果该修订的条目与当前 Trial 不一致，说明报告还没写入成功，此时返回明确错误，不拼接。
-`writeReport` 失败改为可重试的待发布状态，不能拿旧报告顶替。
+`(jobId, revision)` → `ReportEntry`（含 `solveRunId/verifyRunId/batch`）→ Run → 文件。轨迹导出可指定单个 Job 的报告修订。
+SDK 的 `wait` 只接受与本轮 Trial 逐条匹配的最高修订，`writeReport` 失败可重试。按需查询历史修订见[目标接口](architecture.md#evidence-api)。
 
 ## 5. Harbor 专项
 
@@ -236,6 +233,7 @@ TS 执行与验证路径已删除。旧登记更新后可提交新作业，历�
 | Codex 等真实模型 Agent | not_run | 需要用户凭据和模型调用，本机容器无外网（需授权与网络方案） |
 | 吞吐与冷启动对比 | 部分 | 同一 trivial 任务：TS 运行时 solve 约 4 s + verify 约 2 s；官方运行时单个约 62 s（保留镜像、轻量 shim 后，原为 110 s），6 个并发约 137 s/个。开销主要在 Harbor 的环境启停（出口侧车、主容器 10 s 停止宽限）。峰值内存约 0.24 GB，申请 4 GB |
 
+<a id="d1-matrix"></a>
 ### 5.3 八组合验收进度
 
 | 入口与实现 | 原生 Workspace（`bench init` 合成夹具） | Harbor Workspace（官方运行时） |
@@ -270,10 +268,36 @@ TS 执行与验证路径已删除。旧登记更新后可提交新作业，历�
 | 3 评测引擎与证据 | 按报告修订导出与 SDK 读取；报告发布失败的重试状态；runner 验证的 regrade 设计 | R1/R2 证据不串用；写入失败不冒充 | 保留按 Run 读取 |
 | 4 Harness 统一与连接器 | Agent 定义声明运行时连接器（Harbor agent 名、凭据映射）；官方运行时支持 CLI Agent；自定义 Harness 走同一路径 | 八组验收中的 Harbor 列 | 未声明连接器的 Agent 明确拒绝 |
 | 5 Benchmark 协议解耦 | 工作区协议在原生（SWE-bench）与 Harbor 两侧共用 | 新增同协议一端不改另一端 | 限定组合继续声明 |
-| 6 统一导出 | 五类证据按报告交付 | — | — |
-| 7 官方运行时正式化 | 扩大覆盖（多步、healthcheck、MCP）；校准；对比报告 | Oracle/Empty 校准、与官方结果一致 | 注册层面切回 orbit 运行时 |
+| 6 统一导出 | [轨迹与证据按需交付](architecture.md#evidence-api) | 见阶段 D | 保留按 Run 读取 |
+| 7 官方运行时正式化 | 已统一官方 Trial，按组合扩展能力 | Oracle/Empty 校准、与官方结果一致 | 不支持的组合提前拒绝 |
 | 8–10 | RSI SDK、迁移已接入家族、第二轮清洗 | 见 architecture.md 第 8 节 | — |
 | B（并行） | P0 计时与回放、P1 启动与准入（调度已抽到 `runs/scheduler.ts`） | scheduling.md 第 9 节 | 开关默认关闭 |
+
+<a id="phase-d"></a>
+### 阶段 D · 以可重复的大规模 RSI 实验为目标
+
+**目标是让任意协议兼容的 Agent / Harness 与 Benchmark 独立组合，普通用户和 RSI 框架共用同一套评测。** 框架指定 H₀、样本和改进方式，Orbit 评测并交付证据，框架产生 H₁，用户能用 CLI 独立复测。
+
+从 D1 开始，用 HarnessGrad 和 SWE-bench Verified 的[既有接入](tasks/20261207-swebench-verified-rsi.md)持续验证多轮评测、恢复和并发，再用另一框架与官方 Harbor 任务分别验证复用边界。优先解决影响这条路径的问题，63 个家族的逐项校准并行推进。
+
+| 模块 | 下一步 | 验收依据 |
+| --- | --- | --- |
+| D1 Agent / Harness | 对齐 CLI 和 SDK 对同一 H₀ 的能力检查、身份与启动参数。区分 Harness 自带 bundle 和 [Harbor 任务声明的 MCP / Skills](../packages/orbit/src/bench/adapters/harbor/task.ts)，后者当前仅开放 oracle / empty | [八组合](#d1-matrix)逐项记录。支持的组合核对实际工具与权限，缺能力时在启动前指出原因。H₁ 可固定身份复测 |
+| D2 Benchmark 与运行时 | 先校准实验要用的原生、官方 Harbor 各一个工作区任务，再按需求扩展家族 | 逐任务记录可用方法、公开输入、空解与参考解、验证隔离、评分和清理。仅登记或发现任务不算通过 |
+| D3 Evaluation Engine | 明确 Trial 各次尝试及采用关系，显式发布报告，消除查询补写 | 注入重试、重判、报告写入失败和重启，旧修订不变，补发不重复执行，基础设施故障不计有效零分 |
+| D4 轨迹与证据 | 实现[统一查询和导出接口](architecture.md#evidence-api)，先交付分数和 Agent 轨迹，再覆盖环境、产物、验证摘要与用量 | 按下方清单验收 SDK、API 和导出，保留原有结果字典兼容性 |
+| D5 RSI SDK 与框架插件 | 把框架检查点关联到 Ticket，恢复同一个请求。让插件复用 D4 的选择与读取逻辑 | 中断提交、等待或反馈读取后恢复，核对原任务、重复次数和报告修订。无重复提交或漏读，H₁ 可被兼容框架选作新 H₀ |
+| 主线 B 并行 | 用已有时间线做[画像与回放](scheduling.md)，按实测瓶颈优化启动与预约 | 固定同一负载，比较每轮耗时、有效 Trial/小时、排队和资源峰值。改变调度顺序后，同步反馈的样本、顺序与评分口径不变 |
+
+**放大实验。** 先在框架现有插件上用小批量演练中断恢复，再逐级增加候选数、样本数和并发。每级核对计划与实际交付的样本、采用的尝试、失效原因、清理与租约。出现重复执行、错配或资源未回收时先定位原因。只对实测的组合和并发范围声明可用。
+
+**D4 实现清单**（[接口与示例](architecture.md#evidence-api)）
+
+- [ ] 仅取分数不加载会话或媒体。批量读取按报告修订续读，切换页或重连不漏项、不重复。
+- [ ] 用满分、部分分、有效零分和基础设施故障四个样本，验证 `pass` 只取第一个，`fail` 只取中间两个。叠加任务和方法筛选，查询与导出命中同一批样本。
+- [ ] 按[两版报告算例](architecture.md#walkthrough)核对同一 solve 的不同验证结论。重试、更换采用的 Run 或删除历史文件后不混用其他版本。
+- [ ] 分别读取 Agent ATIF、Chat JSONL、原生环境轨迹和其余证据。标明缺失、截断与无法转换。共享会话跨出选择范围时拒绝交付，验证私有内容与凭据不进入反馈。
+- [ ] 用原生与官方 Harbor 任务对照 SDK 和导出的来源。框架无需拼接运行目录或自建反馈审批流程。
 
 ## 8. 进度
 

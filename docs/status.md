@@ -1,6 +1,6 @@
 # Orbit status
 
-Updated 2026-12-14. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
+Updated 2026-12-15. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
 
 **Positioning.** Two mainlines: **(A)** onboard benchmarks and agents and evaluate them Harbor-style; **(B)** schedule resources to speed up agent evaluation and large-scale RSI experiments. Other implemented features are maintained, not expanded.
 
@@ -11,7 +11,7 @@ Updated 2026-12-14. [Current design](design.md) · [Target architecture](archite
 - **Harbor.** [Official Trials](tasks/20261214-retire-ts-harbor.md) are the sole execution path for all seven integrations. One process Run owns each attempt. Old TS registrations must be updated before use. Historical reports remain readable. No Harbor rescore. Real model, GPU and full-suite equivalence remain unverified.
 - **Agents.** Twelve built-in definitions plus custom definitions and auth. Real runs cover Codex, Claude Code and dsh; the other nine are unverified. Codex/Claude Code have native ATIF conversion.
 - **RSI frameworks.** [Evaluation SDK and framework plugins](guides/rsi-evaluation.md) submit candidate/task selections to Bench jobs; Orbit runs preparation, solve and independent verification and returns official reports after cleanup. SWE-bench workspace candidates receive public issue/base metadata and benchmark-owned Git patch collection; transient completion and artifact reads are retried without resubmission. Frameworks keep splits, selection and methods.
-- **Evidence.** Logs, metrics, artifacts, ATIF adoption/conversion/export, token accounting, search and local Web review of Runs, evaluations and resources.
+- **Evidence.** Logs, metrics, artifacts, ATIF adoption/conversion, token accounting and local Web review. Single-job trajectory exports can pin a report revision. The SDK lists artifacts from the adopted Runs. [On-demand trajectory and evidence queries](architecture.md#evidence-api) are planned for D4.
 
 ## Mainline B: resources and efficiency
 
@@ -22,7 +22,7 @@ Updated 2026-12-14. [Current design](design.md) · [Target architecture](archite
 ## Validation and gaps
 
 - **Prior validation.** [SWE-bench Verified](tasks/20261207-swebench-verified-rsi.md) records a passing `pnpm verify`, sampled calibration and native parity, a real HarnessGrad improvement and held-out loop, audits and confirmed cleanup. This covers the integration only.
-- **Architecture.** The code follows the four logical layers (API, BENCH, RUNS, EXEC) with boundary rules per layer; the mapping and remaining gaps are in [refactoring.md](refactoring.md) §2.3. Exact identity, including the profile model and credential kind, is pinned at Run start, and `bench run --expect-identity` refuses daemons that do not check pins. For JSON or SDK submissions with `expectedIdentities`, first confirm the daemon advertises `bench.expectedIdentities`. Report-revision exports and the SDK accept only reports that match the results one to one. Compose creations of one Run plan one at a time. Still open: Attempts as entities, explicit report publishing, feedback authorization for RSI, and replayable scheduling policies.
+- **Architecture.** Four layers with [dependency checks](refactoring.md) cover API, BENCH, RUNS and EXEC. Exact identity, including the profile model and credential kind, is pinned at Run start. `bench run --expect-identity` refuses daemons that do not check pins. For JSON or SDK submissions with `expectedIdentities`, first confirm the daemon advertises `bench.expectedIdentities`. Compose creations of one Run plan one at a time. Attempt tracking, explicit report publishing and replayable scheduling policies remain open.
 - **RSI limits.** Candidate execution is same-host Docker with prepared dependencies. FlashRSI supports text input with public prompts and mean scoring. Live budgets, automatic checkpoint/Ticket association and SICA statistical selection are unsupported or unverified.
 - **Real validation gaps.** Two-machine placement; several GUI/KVM/GPU integrations; full-suite parity for every adapter.
 - **Known issues.** Docker userns-remap/rootless output-permission adaptation is missing; independent users' daemons can lease the same free GPU.
@@ -30,5 +30,5 @@ Updated 2026-12-14. [Current design](design.md) · [Target architecture](archite
 
 ## Next
 
-1. The refactor is merged into main (`605c1297`) as the development baseline. Next, module-by-module refinement (phase D in [refactoring.md](refactoring.md)): Agent/Harness, Benchmark/adapters, Evaluation Engine, Harbor runtime, evidence, RSI SDK, scheduling. Codex rows of the [eight combinations](architecture.md#migration) need authorization for real model calls and a container network route.
+1. [Phase D](refactoring.md#phase-d) starts with Agent/Harness compatibility across CLI and SDK. Exercise a multi-round RSI run, recovery and independent H₁ evaluation before scaling concurrency. The Codex rows of the [eight combinations](refactoring.md#d1-matrix) need authorization for real model calls and a container network route.
 2. Mainline B starts in parallel with P0 timing, profiles and replay. P1 covers startup and admission, progress streaming and batch reads tied to report revisions ([scheduling §9](scheduling.md)).
