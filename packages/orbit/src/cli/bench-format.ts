@@ -108,6 +108,7 @@ export function formatReport(r: BenchReport): string {
   const v = (x: number | null | undefined) => (x === null || x === undefined ? "-" : x.toFixed(2));
   const lines = [
     `${r.jobId} revision ${r.revision} (${r.reason}, ${r.createdAt})`,
+    ...(r.deliverable === false ? ["cleanup unconfirmed · SDK delivery blocked"] : []),
     `plan ${r.planDigest} · ${r.aggregator} · metric ${r.metric}`,
     r.official
       ? `official rule ${r.official.name}${r.official.version ? ` ${r.official.version}` : ""}: errors ${r.official.errors}, unit ${r.official.unit}`
@@ -145,7 +146,18 @@ export function formatReport(r: BenchReport): string {
     ]),
     "",
     table([
-      ["METHOD", "SAMPLE", "EVAL", "VALUE", "TRIAL", "SOLVE", "TOKENS"],
+      [
+        "METHOD",
+        "SAMPLE",
+        "EVAL",
+        "VALUE",
+        "TRIAL",
+        "ATTEMPT",
+        "SCORING",
+        "CLEANUP",
+        "SOLVE",
+        "TOKENS",
+      ],
       ...r.methods.flatMap((m) =>
         m.entries.map((e) => [
           m.method,
@@ -153,6 +165,9 @@ export function formatReport(r: BenchReport): string {
           e.evaluation + (e.failure ? ` (${e.failure})` : ""),
           v(e.value),
           e.trial,
+          String(e.attempt ?? "-"),
+          String(e.scoring ?? "-"),
+          e.cleanup ?? "-",
           e.solveRunId ?? "-",
           formatTokens(e.tokens, true),
         ]),

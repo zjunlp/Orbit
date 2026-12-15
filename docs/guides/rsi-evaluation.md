@@ -322,10 +322,17 @@ with EvaluationClient(work_root="/srv/experiments/evaluations") as client:
 other submission settings require a new request. Explicit conflicts are never recovered as old
 successes. Framework automatic checkpoint-to-Ticket association is not implemented.
 
-`wait` returns a report only when it is exactly the job's current results: one entry per trial, in
-its method's group, with the same sample, adopted Runs, verdict and metric value. Otherwise it
-raises without reading any artifact; a report older than the results (not yet published) is
-retryable, a malformed one is not.
+`wait` checks that each Trial appears once under its own method with the same sample, adopted Runs,
+attempt number, scoring number, verdict and metric value. If publication or rescoring is still in
+progress it rechecks the same job. A malformed or undeliverable report stops delivery before any
+artifacts are read. Use matching CLI, SDK and daemon versions for all checks. Older reports can
+only be checked against fields they contain.
+
+`bench wait` checks Run completion and cleanup. To check publication separately, use
+`bench report JOB_ID --latest --json`. It returns `null` while the current result is pending.
+A report with `deliverable: false` indicates failed cleanup or a missing Run at publication.
+Use `--revision N` to inspect a saved revision. The full history remains available without a
+selector. A new rescore or consolidation can proceed once the preceding result is published.
 
 The SDK retries transient catalog, submission-lookup, report and artifact reads up to three times.
 It does not retry definite authorization, missing-resource or conflict rejections, and does not
@@ -340,6 +347,8 @@ orbit bench submit evaluation.json --check --json
 orbit bench submit evaluation.json --request-id UUID --wait --json
 orbit bench submission UUID --json
 orbit bench wait JOB_ID --json
+orbit bench report JOB_ID --latest --json
+orbit bench report JOB_ID --revision 1 --json
 orbit bench report JOB_ID --json
 orbit artifacts RUN_ID --json
 orbit artifact RUN_ID result.json

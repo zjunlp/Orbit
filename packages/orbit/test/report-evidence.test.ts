@@ -133,20 +133,161 @@ it("refuses to export a revision whose verdict was judged again in place", () =>
   expect(pick(1)).toMatchObject({ evaluation: "invalid" });
 });
 
-it("publishes a report whose write failed instead of leaving the older revision", () => {
-  const f = fixture();
-  const runs = new RunService({ store: f.store, paths: f.paths, probe: vi.fn() });
+function service(f: ReturnType<typeof fixture>, store = f.store) {
+  const runs = new RunService({ store, paths: f.paths, probe: vi.fn() });
   const bench = new BenchService({
-    store: f.store,
+    store,
     paths: f.paths,
     runs,
     registry: new BenchmarkRegistry(f.paths.benchmarks),
   });
-  // Revision 1 describes verify-1; the trials now say verify-2.
-  expect(f.store.reports("job").map((r) => r.revision)).toEqual([1]);
-  const reports = bench.reports("job");
-  expect(reports.map((r) => r.revision)).toEqual([1, 2]);
-  expect(reports[1]?.methods[0]?.entries[0]?.verifyRunId).toBe("verify-2");
-  // Reading again appends nothing: the latest revision matches the trials.
-  expect(bench.reports("job")).toHaveLength(2);
+  cleanups.push(() => bench.stop());
+  return { bench, runs };
+}
+
+const original = (s: Store) =>
+  s.db.prepare("SELECT doc FROM bench_reports WHERE job_id = 'job' AND revision = 1").get()?.doc;
+
+it("rolls back R2, keeps GET read-only and recovers once without a reader or a new Run", () => {
+  const f = fixture();
+  const { store } = f;
+  const bytes = original(store);
+  store.putJob({ ...f.job, reportDue: { reason: "rescore" } });
+  const { bench } = service(f);
+  const insert = store.addReport.bind(store);
+  const write = vi.spyOn(store, "addReport").mockImplementation((r) => {
+    insert(r);
+    throw new Error("interrupted before clearing the publication marker");
+  });
+  bench.start();
+  expect(write).toHaveBeenCalledOnce();
+  const changes = () => store.db.prepare("SELECT total_changes() AS n").get()?.n;
+  const before = changes();
+  expect(bench.report("job")).toBeNull();
+  expect(bench.report("job", 1)?.revision).toBe(1);
+  expect(bench.reports("job").map((r) => r.revision)).toEqual([1]);
+  expect(changes()).toBe(before);
+  expect(write).toHaveBeenCalledOnce();
+  expect(() => bench.rescore("job", {})).toThrow(/publication pending/);
+  expect(store.getTrial(f.trial.id)?.history).toHaveLength(1);
+  expect(store.getJob("job")?.reportDue?.reason).toBe("rescore");
+  bench.stop();
+
+  const reopened = new Store(f.paths.db);
+  cleanups.push(() => reopened.close());
+  const recovered = service(f, reopened);
+  const submit = vi.spyOn(recovered.runs, "submit");
+  const publish = vi.spyOn(reopened, "addReport");
+  recovered.bench.start();
+  recovered.bench.start();
+  expect(publish).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+  expect(reopened.dueReportIds("", 16)).toEqual([]);
+  expect(reopened.latestReport("job")).toMatchObject({
+    revision: 2,
+    reason: "rescore",
+    deliverable: true,
+    methods: [{ entries: [{ attempt: 1, scoring: 2, verifyRunId: "verify-2" }] }],
+  });
+  expect(original(reopened)).toBe(bytes);
+});
+
+it.each(["missing", "failed"] as const)(
+  "publishes a single non-deliverable revision for %s cleanup",
+  (cleanup) => {
+    const f = fixture();
+    const { store } = f;
+    const bytes = original(store);
+    if (cleanup === "missing") store.db.prepare("DELETE FROM runs WHERE id = ?").run("solve");
+    else store.putRun({ ...run("solve"), cleanup });
+    store.putJob({ ...f.job, reportDue: { reason: "rescore" } });
+    const { bench } = service(f);
+    bench.start();
+    bench.start();
+    expect(bench.report("job")).toMatchObject({
+      revision: 2,
+      deliverable: false,
+      methods: [{ entries: [{ cleanup, evaluation: "valid", verdict: { score: 1 } }] }],
+    });
+    expect(original(store)).toBe(bytes);
+    expect(store.dueReportIds("", 16)).toEqual([]);
+  },
+);
+
+it("retries pending cleanup without GET, does not starve later jobs and ignores duplicate notifications", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    const { store } = f;
+    store.putRun({ ...run("verify-2"), cleanup: "pending" });
+    store.putJob({ ...f.job, reportDue: { reason: "rescore" } });
+    for (let i = 0; i < 18; i++) {
+      const id = `later-${i}`;
+      store.putJob({ ...f.job, id, reportDue: { reason: "finished" } });
+      store.putTrial({
+        ...f.trial,
+        id: `${id}.1`,
+        jobId: id,
+        verifyRunId: null,
+        solveRunId: null,
+        history: [],
+        outcome: outcome("invalid", null),
+      });
+    }
+    const { bench } = service(f);
+    bench.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.dueReportIds("", 20)).toEqual(["job"]);
+    expect(bench.report("job")).toBeNull();
+    store.putRun(run("verify-2"));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(store.latestReport("job")?.revision).toBe(2);
+    store.putJob({ ...f.job, reportDue: { reason: "backfill" } });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(store.dueReportIds("", 16)).toEqual([]);
+    expect(store.reports("job")).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("repairs a legacy unfinished Job once and preserves its published revision byte for byte", () => {
+  const f = fixture();
+  const store = f.store;
+  // Model the pre-migration gap after the final trial and an old report without D3 fields.
+  store.putJob({ ...f.job, state: "running", endedAt: null });
+  store.db.exec(`UPDATE bench_reports SET doc = json_remove(doc,'$.deliverable',
+    '$.methods[0].entries[0].verdict','$.methods[0].entries[0].attempt',
+    '$.methods[0].entries[0].scoring','$.methods[0].entries[0].cleanup')`);
+  const bytes = original(store);
+  const version = Number(store.db.prepare("PRAGMA user_version").get()?.user_version);
+  store.db.exec(`PRAGMA user_version = ${version - 1}`);
+  const reopened = new Store(f.paths.db);
+  cleanups.push(() => reopened.close());
+  expect(reopened.getJob("job")).toMatchObject({
+    state: "done",
+    endedAt: at,
+    reportDue: { reason: "backfill" },
+  });
+  const { bench } = service(f, reopened);
+  bench.start();
+  expect(bench.report("job")).toMatchObject({ revision: 2, reason: "backfill" });
+  expect(original(reopened)).toBe(bytes);
+});
+
+it("does not rebuild reports at startup for 10000 already published jobs", () => {
+  const f = fixture();
+  const { store } = f;
+  store.db.exec(`WITH RECURSIVE jobs(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM jobs WHERE i<10000)
+    INSERT INTO bench_jobs SELECT 'done-'||i,state,created_at,json_set(doc,'$.id','done-'||i)
+      FROM jobs JOIN bench_jobs WHERE id='job';
+    INSERT INTO bench_reports SELECT id,1,json_set(bench_reports.doc,'$.jobId',id)
+      FROM bench_jobs JOIN bench_reports WHERE job_id='job' AND id LIKE 'done-%'`);
+  const { bench } = service(f);
+  const trials = vi.spyOn(store, "trials");
+  const last = vi.spyOn(store, "latestReport");
+  bench.start();
+  expect(trials).not.toHaveBeenCalled();
+  expect(last).not.toHaveBeenCalled();
+  expect(store.dueReportIds("", 16)).toEqual([]);
 });

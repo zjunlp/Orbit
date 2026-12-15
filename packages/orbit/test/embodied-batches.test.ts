@@ -11,7 +11,15 @@ import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { planDigest } from "../src/bench/summary.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
-import { BenchJob, PolicyDefinition, Run, Trial, trialRunIds } from "../src/contracts/index.ts";
+import {
+  BenchJob,
+  type DoctorCheck,
+  PolicyDefinition,
+  Run,
+  type RunSpec,
+  Trial,
+  trialRunIds,
+} from "../src/contracts/index.ts";
 import { connectorIssues } from "../src/harness/policies.ts";
 import { contentDigest } from "../src/lib/content-digest.ts";
 import { RunService } from "../src/runs/service.ts";
@@ -145,9 +153,10 @@ function fixture() {
     endedAt: null,
   });
   let sequence = 0;
-  const submit = vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+  const submit = vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
     const run = Run.parse({ ...solve, id: `verify-${++sequence}`, spec });
     store.putRun(run);
+    options?.onAccepted?.(run);
     mkdirSync(runs.dirs(run.id).output, { recursive: true });
     return run;
   });
@@ -218,7 +227,11 @@ it.each(["cancelled", "failed"] as const)(
       f.store.putTrial({ ...trial, solveRunId: solve.id, state: "solving" });
     f.bench.start();
     await expect.poll(() => f.store.getTrial(first.id)?.state).toBe("verifying");
-    f.finishVerify(f.store.getTrial(first.id)?.verifyRunId ?? null);
+    const pending = f.store.getTrial(first.id)?.verifyRunId;
+    if (!pending) throw new Error("missing episode verifier");
+    await f.bench.enforceCalibrationBudgets();
+    expect(f.store.getRun(pending)?.state).toBe("queued");
+    f.finishVerify(pending);
     await expect
       .poll(() => f.store.trials(f.job.id).every((trial) => trial.state === "done"))
       .toBe(true);
@@ -354,7 +367,7 @@ it("stops an unlinked batch Run of a job cancelled before a restart", async () =
   expect(f.submit).not.toHaveBeenCalled();
 });
 
-it("keeps shared cleanup pending when cancellation races with Run submission", async () => {
+function pendingBatch() {
   const f = fixture();
   const method = f.job.spec.methods[0];
   const profile = f.job.resolvedBindings?.p?.policyProfile;
@@ -379,11 +392,61 @@ it("keeps shared cleanup pending when cancellation races with Run submission", a
     spec: { image: "synthetic", command: ["true"] },
     issues: [],
   });
-  f.submit.mockImplementation(async (spec) => {
+  return f;
+}
+
+it.each([false, true])(
+  "commits the shared Run and all batch members together (interrupt: %s)",
+  async (interrupt) => {
+    const f = pendingBatch();
+    f.submit.mockRestore();
+    await f.runs.stop();
+    vi.spyOn(
+      f.runs as unknown as { preflight(spec: RunSpec): Promise<DoctorCheck[]> },
+      "preflight",
+    ).mockResolvedValue([]);
+    const linked: string[][] = [];
+    f.runs.on("change", ({ run, event }) => {
+      if (event?.kind === "submitted")
+        linked.push(
+          f.store
+            .trialsByRun(run.id)
+            .map((trial) => trial.id)
+            .sort(),
+        );
+    });
+    if (interrupt) {
+      const put = f.store.putTrial.bind(f.store);
+      vi.spyOn(f.store, "putTrial").mockImplementation((row) => {
+        put(row);
+        if (row.solveRunId && row.batch?.index === 1) throw new Error("interrupted second link");
+      });
+    }
+    f.bench.start();
+    await expect
+      .poll(() =>
+        f.store.trials(f.job.id).every((trial) => trial.state === (interrupt ? "done" : "solving")),
+      )
+      .toBe(true);
+    const runs = f.runs.storeList({});
+    expect(runs).toHaveLength(interrupt ? 0 : 1);
+    expect(linked).toEqual(interrupt ? [] : [f.trials.map((trial) => trial.id)]);
+    for (const trial of f.store.trials(f.job.id)) {
+      expect(trial.solveRunId).toBe(runs[0]?.id ?? null);
+      if (interrupt) expect(trial.outcome?.issues.join(" ")).toContain("interrupted second link");
+    }
+    f.bench.stop();
+  },
+);
+
+it("keeps shared cleanup pending when cancellation races with Run submission", async () => {
+  const f = pendingBatch();
+  f.submit.mockImplementation(async (spec, options) => {
     const run = Run.parse({ ...f.solve, spec });
     f.store.putRun(run);
+    options?.onAccepted?.(run);
     await f.bench.cancel(f.job.id);
-    // Let pending peers finish before the in-flight submission publishes their shared Run link.
+    // All peers already see the shared Run while the submitter awaits its reply.
     await setImmediate();
     return run;
   });
@@ -396,13 +459,13 @@ it("keeps shared cleanup pending when cancellation races with Run submission", a
   });
   f.bench.start();
   await expect.poll(() => cancel.mock.calls.length).toBe(1);
-  // The in-flight submission links the shared Run, so peers wait for its cleanup.
+  // The committed members wait for their shared Run to stop.
   await expect
     .poll(() =>
       f.store
         .trials(f.job.id)
         .slice(1)
-        .every((trial) => trial.state === "done" && trial.outcome?.cleanup === "pending"),
+        .every((trial) => trial.state === "solving" && trial.solveRunId === f.solve.id),
     )
     .toBe(true);
   const stopped = { ...f.solve, state: "cancelled" as const, cleanup: "done" as const };

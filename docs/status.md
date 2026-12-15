@@ -23,7 +23,7 @@ Updated 2026-12-15. [Current design](design.md) · [Target architecture](archite
 ## Validation and gaps
 
 - **Prior validation.** [SWE-bench Verified](tasks/20261207-swebench-verified-rsi.md) records a passing `pnpm verify`, sampled calibration and native parity, a real HarnessGrad improvement and held-out loop, audits and confirmed cleanup. This covers the integration only.
-- **Architecture.** Four layers with [dependency checks](refactoring.md) cover API, BENCH, RUNS and EXEC. Exact identity, including the profile model and credential kind, is pinned at Run start. `bench run --expect-identity` refuses daemons that do not check pins. For JSON or SDK submissions with `expectedIdentities`, first confirm the daemon advertises `bench.expectedIdentities`. Compose creations of one Run plan one at a time. Attempt tracking, explicit report publishing and replayable scheduling policies remain open.
+- **Architecture.** Four layers with [dependency checks](refactoring.md) cover API, BENCH, RUNS and EXEC. Exact identity, including the profile model and credential kind, is pinned at Run start. `bench run --expect-identity` refuses daemons that do not check pins. For JSON or SDK submissions with `expectedIdentities`, first confirm the daemon advertises `bench.expectedIdentities`. Compose creations of one Run plan one at a time. [D3](evaluation-engine.md) links accepted Runs to Trials atomically, retains attempts and publishes report revisions on cleanup. Pending publication survives restart. Scheduling replay is still open.
 - **RSI limits.** Candidate execution is same-host Docker with prepared dependencies. FlashRSI supports text input with public prompts and mean scoring. Live budgets, automatic checkpoint/Ticket association and SICA statistical selection are unsupported or unverified.
 - **Real validation gaps.** Two-machine placement; several GUI/KVM/GPU integrations; full-suite parity for every adapter.
 - **Known issues.** Docker userns-remap/rootless output-permission adaptation is missing; independent users' daemons can lease the same free GPU.
@@ -31,5 +31,5 @@ Updated 2026-12-15. [Current design](design.md) · [Target architecture](archite
 
 ## Next
 
-1. [Next](refactoring.md#phase-d) expand the verified workspace subset to a second SWE repository, repeat native comparisons and measure throughput. Live Codex rows require model authorization and a container network route. D3 covers attempts and publication.
+1. [Next](refactoring.md#phase-d) expand the verified workspace subset to a second SWE repository, repeat native comparisons and measure throughput. Live Codex rows require model authorization and a container network route. Integrate D4 evidence views against D3 revisions.
 2. Mainline B starts in parallel with P0 timing, profiles and replay. P1 covers startup and admission, progress streaming and batch reads tied to report revisions ([scheduling §9](scheduling.md)).
