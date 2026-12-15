@@ -1,0 +1,176 @@
+.export-drawer {
+  --export-pad: clamp(16px, 4vw, 24px);
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(430px, 100%);
+  height: 100dvh;
+  max-height: none;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.export-drawer[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.export-drawer::backdrop {
+  background: rgb(12 13 16 / 32%);
+}
+
+.export-drawer header,
+.export-actions,
+.export-result strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.export-drawer header {
+  justify-content: space-between;
+  padding: 16px var(--export-pad);
+}
+
+.export-drawer h2 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.025em;
+}
+
+.export-body {
+  min-height: 130px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+  padding: 0 var(--export-pad) 20px;
+}
+
+.export-source,
+.export-result code {
+  display: grid;
+  gap: 3px;
+  background: var(--surface-2);
+  padding: 12px;
+  border-radius: var(--radius-sm);
+}
+
+.export-source {
+  margin-bottom: 18px;
+}
+
+.export-source textarea {
+  width: 100%;
+  resize: vertical;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  line-height: 1.6;
+}
+
+.export-source .mono,
+.export-drawer p {
+  color: var(--text-2);
+  font-size: 12px;
+  margin: 0;
+}
+
+.export-drawer .export-invalid {
+  color: var(--st-failed);
+}
+
+.export-modes {
+  display: flex;
+  gap: 20px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.export-modes button {
+  background: none;
+  padding: 0 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.export-modes button[aria-pressed="true"] {
+  border-color: var(--leaf);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.export-drawer fieldset,
+.export-drawer label {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  margin: 0;
+}
+
+.export-drawer label {
+  gap: 6px;
+  font-weight: 520;
+}
+
+.export-drawer .input {
+  width: 100%;
+  font-weight: 420;
+}
+
+.export-drawer label + p {
+  margin-top: -10px;
+}
+
+.export-drawer summary {
+  color: var(--text-2);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.export-drawer details label {
+  margin: 12px 0 16px;
+}
+
+.export-result {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+.export-result strong {
+  font-size: 16px;
+}
+
+.export-result .btn {
+  align-self: flex-start;
+}
+
+.export-drawer footer {
+  display: grid;
+  gap: 14px;
+  padding: 16px var(--export-pad);
+  border-top: 1px solid var(--border);
+}
+
+.export-drawer .errbox {
+  max-height: 25dvh;
+  overflow: auto;
+}
+
+.export-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}

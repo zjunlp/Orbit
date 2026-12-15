@@ -1,5 +1,6 @@
-// Product integrations are the default; local setup and evidence stay in a separate view.
-import { TopBar } from "../components/TopBar.tsx";
+// Product integrations are the default. Local setup and evidence stay in a separate view.
+import { IconPlus } from "../components/icons.tsx";
+import { PageHeader } from "../components/PageHeader.tsx";
 import { Link } from "../components/ui.tsx";
 import { useLocation } from "../lib/router.ts";
 import { BenchmarkLibrary } from "./bench/BenchmarkLibrary.tsx";
@@ -9,19 +10,20 @@ import { PreparationView } from "./bench/Preparation.tsx";
 
 export function BenchmarksPage() {
   const { query } = useLocation();
-  const local = query.get("mode") === "local" || query.has("ev");
   const adding = query.get("mode") === "add";
   const preparing = query.get("mode") === "resources";
+  const local = !adding && !preparing && (query.get("mode") === "local" || query.has("ev"));
   const library = !local && !adding && !preparing;
+  const launch = (
+    <Link className="btn primary" href="/bench/new">
+      <IconPlus size={16} /> New evaluation
+    </Link>
+  );
   return (
-    <>
-      <TopBar crumbs={[{ label: "Benchmarks" }]}>
-        <Link className="btn primary sm" href="/bench/new">
-          New evaluation
-        </Link>
-      </TopBar>
-      <div className="page">
-        <div className="page-pad library-page">
+    <div className="page">
+      <div className="page-pad col library-page">
+        {library && <PageHeader title="Benchmarks">{launch}</PageHeader>}
+        <div className="library-navigation">
           <nav className="subtabs library-subtabs" aria-label="Benchmark views">
             <Link href="/benchmarks" aria-current={library ? "page" : undefined}>
               All benchmarks
@@ -36,17 +38,18 @@ export function BenchmarksPage() {
               Add your own benchmark
             </Link>
           </nav>
-          {adding ? (
-            <OnboardingView />
-          ) : preparing ? (
-            <PreparationView />
-          ) : local ? (
-            <BenchCatalogView />
-          ) : (
-            <BenchmarkLibrary />
-          )}
+          {local && launch}
         </div>
+        {adding ? (
+          <OnboardingView />
+        ) : preparing ? (
+          <PreparationView />
+        ) : local ? (
+          <BenchCatalogView />
+        ) : (
+          <BenchmarkLibrary />
+        )}
       </div>
-    </>
+    </div>
   );
 }

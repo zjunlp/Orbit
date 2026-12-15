@@ -169,7 +169,18 @@ export function Chart({ series, smoothing, logY, syncKey, height = 220, onHover 
               ],
             },
       ),
-      scales: { x: { time: false }, y: logY ? { distr: 3 } : {} },
+      scales: {
+        x: {
+          time: false,
+          // Faceted mode leaves a single observed step with a zero-width tick range.
+          range: (_u, min, max) => {
+            if (min == null || min !== max) return [min, max];
+            const pad = Math.max(1, Math.abs(min) * 0.01);
+            return [min - pad, max + pad];
+          },
+        },
+        y: logY ? { distr: 3 } : {},
+      },
       axes: [
         { ...axis },
         {

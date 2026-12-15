@@ -158,6 +158,12 @@ try {
   await page.getByRole("button", { name: "Retry Agents", exact: true }).click();
   await page.locator(".agent-card").first().waitFor();
   assert.equal(await page.locator(".agent-card").count(), 3);
+  const row = page.getByRole("article", { name: "codex", exact: true });
+  await row.getByText("Found on host", { exact: true }).waitFor();
+  await row.getByText("Last test failed", { exact: true }).waitFor();
+  await row.getByText("1 valid", { exact: true }).waitFor();
+  assert.equal(await row.getByText("Ready", { exact: true }).count(), 0);
+  checks.push("A working harness and past valid trial stay distinct from a failed credential test");
   const search = page.getByRole("searchbox", { name: "Find an Agent", exact: true });
   const show = page.getByRole("combobox", { name: "Show", exact: true });
   await search.fill(" FIXTURE-RESEARCH-PROFILE ");
@@ -180,6 +186,10 @@ try {
   await page.getByRole("button", { name: "Expand codex", exact: true }).focus();
   await page.keyboard.press("Enter");
   await page.getByText("Shown by a valid trial", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("link", { name: "Evaluate with codex" }).getAttribute("href"),
+    "/bench/new?agent=codex",
+  );
   await page.reload();
   await page.getByRole("button", { name: "Collapse codex", exact: true }).waitFor();
   assert.equal(await search.inputValue(), "codex");
@@ -261,6 +271,11 @@ try {
     .locator(".compat-detail")
     .getByText("allowed: Fixture configuration is compatible", { exact: true })
     .waitFor();
+  assert.equal(
+    await page.getByRole("link", { name: "Set up evaluation" }).getAttribute("href"),
+    "/bench/new?benchmark=fixture-benchmark&agent=codex",
+  );
+  assert.equal(new URL(page.url()).searchParams.get("selected"), "codex");
   failCompatibility = true;
   await page.getByRole("button", { name: "Refresh compatibility", exact: true }).click();
   const failedMatrix = page
@@ -279,6 +294,7 @@ try {
     .locator(".compat-detail")
     .getByText("blocked: Updated fixture requirement", { exact: true })
     .waitFor();
+  assert.equal(await page.getByRole("link", { name: "Set up evaluation" }).count(), 0);
   await page.setViewportSize({ width: 320, height: 900 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.locator(".compat-detail").scrollIntoViewIfNeeded();

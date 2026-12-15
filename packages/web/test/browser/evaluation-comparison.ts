@@ -22,7 +22,7 @@ for (const id of ["older", "recent", ...Array.from({ length: 12 }, (_, i) => `le
     spec: {
       name: `${id} evaluation with a long descriptive name for mobile review`,
       benchmark: "fixture",
-      methods: [{ name: "reference", agent: "empty" }],
+      methods: [{ name: "reference", agent: "empty", model: id === "older" ? "first" : "second" }],
       tasks: ["one"],
     },
     state: "done",
@@ -139,6 +139,10 @@ try {
   await page.getByRole("button", { name: "Retry comparison", exact: true }).click();
   await page.getByRole("link", { name: saved.get("older")?.job.spec.name, exact: true }).waitFor();
   await page.getByText("Evaluation conditions", { exact: false }).first().waitFor();
+  await page.getByText("Setup differences (1) · Model").click();
+  await page.getByText("first → second").waitFor();
+  await page.getByText("1 of 1 tasks shared by all setups").waitFor();
+  await page.getByText("1 paired · CI unavailable").waitFor();
   assert.deepEqual(requested.at(-1), ["older", "recent"]);
   assert.equal(detailReads, 0);
   assert.equal(recentReads, 0);
@@ -214,6 +218,16 @@ try {
   checks.push(
     "A deleted selected evaluation remains removable and the remaining comparison recovers without returning to the list",
   );
+  const recent = saved.get("recent");
+  assert(recent?.trials[0]);
+  recent.trials[0].outcome = null;
+  await page.goto(`${base}/bench/compare?jobs=older,recent`);
+  await page
+    .getByText("No task has a valid value for this metric in both selected setups.")
+    .waitFor();
+  await page.getByText("0 of 1 tasks shared by all setups").waitFor();
+  assert.equal(await page.locator(".delta").count(), 0);
+  checks.push("Setup differences, per-pair counts and missing shared results are explicit");
   const prior = comparisons;
   await page.goto(
     `${base}/bench/compare?jobs=${Array.from({ length: 41 }, (_, i) => `too-many-${i}`).join(",")}`,

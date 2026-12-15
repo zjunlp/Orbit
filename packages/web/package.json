@@ -31,6 +31,8 @@
     "test:browser:catalog-recovery": "node test/browser/catalog-recovery.ts",
     "test:browser:catalog-live": "node test/browser/catalog-live.ts",
     "test:browser:catalog-evidence-live": "node test/browser/catalog-evidence-live.ts",
+    "test:browser:trajectory-export": "node test/browser/trajectory-export.ts",
+    "test:browser:report-workspace": "node test/browser/report-workspace.ts",
     "test:browser:evaluation-list": "node test/browser/evaluation-list.ts",
     "test:browser:evaluation-comparison": "node test/browser/evaluation-comparison.ts",
     "test:browser:configurations": "node test/browser/configurations.ts",

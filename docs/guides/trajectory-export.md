@@ -3,6 +3,31 @@
 Export saved Agent evidence as portable ATIF packages or Chat JSONL. The daemon writes the files;
 `--out` is a directory on its host, including when the CLI connects from another machine.
 
+## In the Web UI
+
+Open **Export** on an evaluation, a current Trial or a finished Run with confirmed cleanup.
+On the evaluation, choose a saved **Report rN** first to pin the adopted solves and verdicts.
+Current results use the solves selected when the server receives the request. The Web UI defaults
+to valid trials for an evaluation. To include every selected solve, change **Scope**. Select a
+method if needed. Historical exports keep the report revision and never substitute a current Trial.
+
+For multiple executions, select rows on **Runs** and choose **Export** in the selection bar.
+Review the count and exact Run IDs, including any hidden by your current filters. You can select
+up to 1,000 finished Runs with confirmed cleanup. Every Run needs a saved Agent trajectory.
+If one is unavailable, the export fails without skipping any Runs.
+
+Choose **ATIF package** or **Chat JSONL**, enter an absolute path to a new folder on the Orbit
+server and select **Export trajectories**. Keep the page open. The receipt shows the actual
+Run and file counts and the manifest path. If the connection breaks, the server may have already
+published the export. Use a terminal on the server to check the original folder's
+`manifest.json`, including its filters and Run entries, before retrying. The folder alone does
+not prove success. Orbit does not overwrite existing folders.
+
+To save just the selected report to your browser, choose **Report JSON** in the same panel.
+This downloads the full saved revision, including all methods, independently of trajectory filters.
+
+## From the CLI
+
 ```sh
 orbit trajectory export --job <job> --tasks-file evolve.txt --method baseline --valid-only --format atif --out /path/new-export
 orbit trajectory export --trial <trial> --format chat-jsonl --out /path/new-chat
@@ -78,8 +103,8 @@ credential fails rather than being corrupted by text substitution. Image pixels 
 OCR/transcribed or semantically redacted; inspect content before sharing. Pattern checks cannot
 identify every possible secret or confidential benchmark passage.
 
-API: `POST /api/v1/trajectory/export`, using the shared `TrajectoryExportRequest` contract. Typed
-CLI and Web clients expose the same operation; this package adds no export screen or training service.
+API: `POST /api/v1/trajectory/export`, using the shared `TrajectoryExportRequest` contract.
+The CLI and Web clients use the same operation.
 The existing `orbit export <folder> <destination>` continues to copy whole record directories.
 
 ### Explicit text omission

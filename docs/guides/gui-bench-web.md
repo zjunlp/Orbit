@@ -5,25 +5,25 @@ BrowserGym 适配器覆盖固定版本注册的 125 个 MiniWoB++ 任务；详�
 
 ## Create an evaluation
 
-选择 **New evaluation**，或在已有评测中选择 **Copy and create**：
+选择 **New evaluation**，或在已有评测中选择 **Reuse setup**：
 
 1. **Environment & tasks**：选择已登记的环境和支持的任务。观察方式、动作空间、步数上限等预设条件只读。
-2. **Configurations**：设置运行器、模型、思考强度和可选提示词 / skills 包，选择策略，复制已有评测配置，或导入配置 JSON。BrowserGym 声明支持 external、empty 和已注册 CLI Agent；密钥应由 daemon 环境提供，这里只填写变量名。
-3. **Review & start**：检查任务 × 配置 × 重复次数、名称和超时。点击 **Start evaluation** 后进入详情。
+2. **Agents & models**：设置运行器、模型、思考强度和可选提示词 / skills 包，选择策略，复制已有评测配置，或导入配置 JSON。BrowserGym 声明支持 external、empty 和已注册 CLI Agent；密钥应由 daemon 环境提供，这里只填写变量名。
+3. **Review**：检查任务 × 配置 × 重复次数、名称和超时。点击 **Start evaluation** 后进入详情。
 
 登记成功不表示浏览器或模型连接已经检查。复制使用当前登记，页面提示其与来源配置的差异；新 job 固定登记配置，但不会冻结路径下的策略代码或远端模型。
-**New evaluation from these tasks** 复制筛选后的任务，以及原评测的全部配置和重复次数；不是只重跑特定 seed。
+**Reuse N tasks** 复制筛选后的任务，以及原评测的全部配置和重复次数；不是只重跑特定 seed。
 
 ## Reuse evaluation configurations
 
-侧栏 **Configurations** 打开 **Evaluation configurations**，查看已运行过的配置、内容版本和相同条件下的结果。
+从 **Evaluations** 选择 **Setup history** 打开 **Evaluation configurations**，查看已运行过的配置、内容版本和相同条件下的结果。
 页面从历史评测按配置名称聚合；改变模型、思考强度或配置包会产生新配置版本，不表示方法进化。
 Trial 的 **Adjust configuration** 复制当前配置和任务选择，供调整后发起新评测。
 独立 Method 概念尚未设计；导入文件与 CLI 继续使用现有 `methods` / `--method` 名称。
 
 ## Review results
 
-详情提供 **List / Matrix**、任务搜索、配置和 seed 筛选。对于声明二元成绩的适配器，**Task not completed** 表示有效零分；**Evaluation issues** 表示无效、未知或包含问题的评测。标量 benchmark 保留原分数，不推断成功阈值。
+详情提供 **List / Matrix**、任务搜索、配置和 seed 筛选。对于声明二元成绩的适配器，**Unsolved** 表示有效零分；**Evaluation issues** 表示无效、未知或包含问题的评测。标量 benchmark 保留原分数，不推断成功阈值。
 每个配置的均值先对任务内的有效重复实验平均，再对任务等权平均；无效、未知和未完成 trial 不当作零分。
 
 进入 Trial 的 **Trajectory**：左侧选择步骤，中间查看 **Before / After**，右侧显示动作和反馈。

@@ -16,6 +16,7 @@ import {
   compatibilityCells,
   configurationBlocker,
   copiedMethods,
+  draftModel,
   type EvaluationFields,
   evaluationSpec,
   evaluationTasks,
@@ -26,6 +27,7 @@ import {
   profileAllowed,
   registrationChanged,
   reviewValues,
+  runParameters,
   samplePlanTasks,
   taskResourceReview,
   taskSubset,
@@ -45,6 +47,27 @@ const tasks: BenchTask[] = [
   { id: "unsupported", title: null, supported: false, reason: "Not implemented", tags: {} },
 ];
 const empty: Method = { name: "empty", agent: "empty" };
+it("reviews the matching profile's model and only active run parameters", () => {
+  const profile = { name: "work", harness: "codex", model: "fixture-model" } as AuthProfile;
+  const draft = methodDraft({
+    name: "example",
+    agent: "codex",
+    auth: "work",
+    bundle: "/fixture",
+    effort: "high",
+  });
+  expect(draftModel(draft, [profile])).toBe("fixture-model (profile default)");
+  expect(draftModel({ ...draft, model: "chosen" }, [profile])).toBe("chosen");
+  expect(draftModel({ ...draft, agent: "other" }, [profile])).toBe("Agent default");
+  expect(runParameters(draft)).toEqual(["high effort", "Custom bundle"]);
+  expect(runParameters({ ...draft, agent: "external", passEnv: "MODEL_TOKEN" })).toEqual([
+    "high effort",
+    "Pass-through variables",
+  ]);
+  expect(runParameters({ ...draft, agent: "oracle" })).toEqual([]);
+  expect(draftModel({ ...draft, agent: "oracle" }, [profile])).toBeNull();
+  expect(configurationBlocker({ ...draft, agent: "" })).toMatch(/Select an Agent/);
+});
 const fields: EvaluationFields = {
   benchmark: "miniwob",
   tasks: ["click"],

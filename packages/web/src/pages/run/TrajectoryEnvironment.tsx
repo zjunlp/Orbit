@@ -1,4 +1,4 @@
-import type { EnvironmentByKind, ReviewFile, Run } from "@zjunlp/orbit/contracts";
+import type { EnvironmentByKind, ReviewFile, Run, Trial } from "@zjunlp/orbit/contracts";
 import { useMemo, useState } from "react";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
@@ -7,9 +7,17 @@ import { trialPath } from "../../lib/format.ts";
 import { fileHref, resolveKind } from "../../lib/review.ts";
 import { useRunFile } from "../../lib/run-file.ts";
 import { useAsync } from "../../lib/use.ts";
+import { evidenceHref, reviewQuery } from "../bench/inspection.ts";
 import { ConversationViewer } from "../trial/Conversation.tsx";
 import { EpisodeViewer } from "../trial/Episode.tsx";
 import { TrajectoryViewer } from "../trial/Trajectory.tsx";
+
+export interface TrajectoryTrial {
+  job: string;
+  trial: string;
+  adopted?: Trial;
+  report?: number;
+}
 
 export function TrajectoryEnvironment({
   run,
@@ -20,38 +28,75 @@ export function TrajectoryEnvironment({
   run: Run;
   step: number | null;
   subagent?: boolean;
-  trialContext?: { job: string; trial: string };
+  trialContext?: TrajectoryTrial;
 }) {
   const jobId = trialContext?.job ?? run.spec.tags.job;
   const trialId = trialContext?.trial ?? run.spec.tags.trial;
+  const { adopted, report } = trialContext ?? {};
+  const pinned = report !== undefined || adopted !== undefined;
   const source = useAsync(
-    (signal) => (jobId && trialId ? api.benchJob(jobId, signal) : Promise.resolve(null)),
-    [jobId, trialId, run.state],
-    { poll: !!jobId && !!trialId, pollMs: 15000, resetKey: JSON.stringify([jobId, trialId]) },
+    (signal) => (!pinned && jobId && trialId ? api.benchJob(jobId, signal) : Promise.resolve(null)),
+    [jobId, trialId, run.state, pinned],
+    {
+      poll: !pinned && !!jobId && !!trialId,
+      pollMs: 15000,
+      resetKey: JSON.stringify([jobId, trialId, pinned]),
+    },
   );
-  const trial = source.data?.trials.find((t) => t.id === trialId);
-  const review = trial?.outcome?.review ?? trial?.history.at(-1)?.outcome.review;
+  const trial = pinned
+    ? adopted && adopted.id === trialId && adopted.jobId === jobId && adopted.solveRunId === run.id
+      ? adopted
+      : undefined
+    : source.data?.trials.find((t) => t.id === trialId);
+  const sameSolve = trial?.solveRunId === run.id;
+  const review = sameSolve ? trial?.outcome?.review : undefined;
   const files = (review?.files ?? []).flatMap((file, i) =>
     ["trajectory", "episode", "conversation"].includes(resolveKind(file).kind) ? [{ file, i }] : [],
   );
   const [selected, setSelected] = useState(0);
   const chosen = files[selected] ?? files[0];
-  const evidenceId = chosen?.file.phase === "verify" ? trial?.verifyRunId : trial?.solveRunId;
+  const evidenceId = !chosen
+    ? null
+    : chosen.file.phase === "verify"
+      ? trial?.verifyRunId
+      : trial?.solveRunId;
   const evidence = useAsync(
-    (signal) => (evidenceId ? api.run(evidenceId, signal) : Promise.resolve(null)),
+    (signal) =>
+      evidenceId === run.id
+        ? Promise.resolve(run)
+        : evidenceId
+          ? api.run(evidenceId, signal)
+          : Promise.resolve(null),
     [evidenceId],
     { resetKey: evidenceId },
   );
-  const sameSolve = trial?.solveRunId === run.id;
+  const query = reviewQuery(new URLSearchParams(trialContext ? globalThis.location?.search : ""));
+  if (report !== undefined) query.set("report", String(report));
+  else query.delete("report");
   return (
     <section className="atif-env">
       <h3>Environment evidence</h3>
       {source.error ? (
         <p className="atif-warning">{source.error}</p>
-      ) : source.data === undefined ? (
+      ) : !pinned && source.data === undefined ? (
         <Loading />
+      ) : report !== undefined && adopted?.verifyRunId === run.id ? (
+        <p>
+          This is the verification Run.{" "}
+          <Link href={trialPath(adopted.jobId, adopted.id) + evidenceHref(query, "?tab=session")}>
+            Review the solve and environment in report r{report} →
+          </Link>
+        </p>
+      ) : pinned && !trial ? (
+        <p className="atif-warning">Environment evidence for this solve is unavailable.</p>
+      ) : trial && !sameSolve ? (
+        <p>The selected solve differs from this Run. Environment evidence cannot be paired.</p>
+      ) : trial && !trial.outcome && trial.history.length ? (
+        <p>Waiting for the new verification. Earlier evidence is available in saved reports.</p>
       ) : !chosen ? (
         <p className="faint">No environment replay was declared for this Run.</p>
+      ) : !evidenceId ? (
+        <p className="atif-warning">The Run for this recording is unavailable.</p>
       ) : (
         <>
           <select
@@ -67,7 +112,10 @@ export function TrajectoryEnvironment({
             ))}
           </select>
           <Link
-            href={`${trialPath(jobId ?? "", trialId ?? "")}${fileHref(review?.files ?? [], chosen.i)}`}
+            href={
+              trialPath(jobId ?? "", trialId ?? "") +
+              evidenceHref(query, fileHref(review?.files ?? [], chosen.i))
+            }
           >
             Open full environment replay →
           </Link>
@@ -75,11 +123,6 @@ export function TrajectoryEnvironment({
             <p>
               Environment links refer to root Agent steps. Select the root trajectory to
               synchronize.
-            </p>
-          ) : !sameSolve ? (
-            <p>
-              The trial now refers to a different solve attempt. Its current environment is not
-              paired with this historical trajectory.
             </p>
           ) : evidence.error ? (
             <p>{evidence.error}</p>

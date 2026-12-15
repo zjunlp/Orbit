@@ -3,9 +3,9 @@
 // (lib/review.ts) and `FILE_VIEWS` below, which the type checker keeps complete.
 import { Fragment, useMemo } from "react";
 import { joinPath, Markdown } from "../../components/Markdown.tsx";
-import { Empty, Link, Loading } from "../../components/ui.tsx";
+import { Empty, Loading } from "../../components/ui.tsx";
 import { fileUrl, type Review, type ReviewFile, type Run } from "../../lib/api.ts";
-import { bytes, runPath } from "../../lib/format.ts";
+import { bytes } from "../../lib/format.ts";
 import {
   extraFields,
   fileHref,
@@ -17,7 +17,9 @@ import {
 } from "../../lib/review.ts";
 import { setQuery } from "../../lib/router.ts";
 import { useRunFile } from "../../lib/run-file.ts";
+import { evidenceHref } from "../bench/inspection.ts";
 import { Csv } from "../run/Artifacts.tsx";
+import { RunTabLink } from "../run/ReportLink.tsx";
 import { ConversationFile } from "./Conversation.tsx";
 import { EpisodeFile, VideoPreview } from "./Episode.tsx";
 import { FileBar, Value } from "./parts.tsx";
@@ -51,7 +53,14 @@ export const FILE_VIEWS: Record<Kind, (p: FileViewProps) => React.ReactNode> = {
         run={run}
         file={file}
         note={resolveKind(file).note}
-        fallback={fallback >= 0 ? fileHref(review.files, fallback) : undefined}
+        fallback={
+          fallback >= 0
+            ? evidenceHref(
+                new URLSearchParams(globalThis.location?.search),
+                fileHref(review.files, fallback),
+              )
+            : undefined
+        }
       />
     );
   },
@@ -82,7 +91,9 @@ function ReviewFileView({ run, f }: { run: Run; f: ReviewFile }) {
     body = (
       <Empty title="File not found">
         The {f.phase} run has no <code>{f.path}</code>.{" "}
-        <Link href={`${runPath(run.id)}?tab=artifacts`}>Outputs →</Link>
+        <RunTabLink run={run.id} tab="artifacts">
+          Outputs →
+        </RunTabLink>
       </Empty>
     );
   else if (kind === "image")
@@ -150,7 +161,10 @@ export function EvidenceView(props: {
           return (
             <a
               key={i}
-              href={`?tab=evidence&file=${i}`}
+              href={evidenceHref(
+                new URLSearchParams(globalThis.location?.search),
+                `?tab=evidence&file=${i}`,
+              )}
               className={i === index ? "on" : ""}
               onClick={(e) => {
                 if (e.metaKey || e.ctrlKey) return;

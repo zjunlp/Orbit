@@ -90,6 +90,11 @@ export const IconHelp = (p: P) => (
     <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01" />
   </I>
 );
+export const IconRefresh = (p: P) => (
+  <I {...p}>
+    <path d="M21 3v6h-6M21 9a9 9 0 1 0 0 6" />
+  </I>
+);
 export const IconLoader = (p: P) => (
   <I {...p}>
     <path d="M21 12a9 9 0 1 1-6.2-8.6" />
@@ -299,5 +304,10 @@ export const IconSidebar = (p: P) => (
   <I {...p}>
     <rect x="3" y="4" width="18" height="16" rx="2" />
     <path d="M9 4v16" />
+  </I>
+);
+export const IconPlus = (p: P) => (
+  <I {...p}>
+    <path d="M12 5v14M5 12h14" />
   </I>
 );

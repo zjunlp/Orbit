@@ -2,7 +2,6 @@ import type { DoctorCheck, DoctorReport } from "@zjunlp/orbit/contracts";
 import { Fragment, useState } from "react";
 import { IconBell, IconBot, IconKey, IconLoader } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
-import { TopBar } from "../components/TopBar.tsx";
 import { CopyButton, Link, toast } from "../components/ui.tsx";
 import { type AuthProfile, api, type NotifyTarget } from "../lib/api.ts";
 import { browserNotify } from "../lib/browser-notify.ts";
@@ -49,94 +48,89 @@ export function Settings() {
   );
 
   return (
-    <>
-      <TopBar crumbs={[{ label: "Settings" }]}>
-        <Link className="btn sm" href="/agents">
-          <IconBot size={13} /> Agents
-        </Link>
-      </TopBar>
-      <div className="page">
-        <div className="page-pad col" style={{ gap: 16 }}>
-          <PageHeader
-            title="Settings"
-            description="System checks, storage, credential profiles and notifications of this daemon. Secrets are added from the CLI and never shown here."
-          />
-          <SystemChecks state={doctor} />
+    <div className="page">
+      <div className="page-pad col" style={{ gap: 16 }}>
+        <PageHeader
+          title="Settings"
+          description="System checks, credentials and notifications. Add secrets using the CLI."
+        >
+          <Link className="btn" href="/agents">
+            <IconBot size={15} /> Agents
+          </Link>
+        </PageHeader>
+        <SystemChecks state={doctor} />
 
-          {storage && storage.length > 0 && (
-            <section className="card settings-storage">
-              <div className="card-h">
-                Storage{" "}
-                <span className="sub">
-                  run data and Docker images; keep them off the system disk
-                </span>
-              </div>
-              <div className="card-b">
-                <dl className="kv">
-                  {storage.map((c) => (
-                    <Fragment key={c.name}>
-                      <dt>{c.name}</dt>
-                      <dd className="mono" style={{ fontSize: 12 }}>
-                        {(!c.ok || c.warn) && (
-                          <span className={`chip ${c.ok ? "warn" : "bad"}`}>
-                            {c.ok ? "Warning" : "Failed"}
-                          </span>
-                        )}{" "}
-                        {c.detail}
-                      </dd>
-                    </Fragment>
-                  ))}
-                </dl>
-              </div>
-            </section>
-          )}
-
-          <section className="card" aria-label="Auth profiles">
-            <div className="card-h settings-section-heading">
-              <span className="row" style={{ gap: 8 }}>
-                <IconKey size={14} /> Auth profiles
-                <span className="sub">{profiles.data?.items.length ?? ""}</span>
-              </span>
-              <ListRefresh state={profiles} label="auth profiles" />
-            </div>
-            <ListStatus state={profiles} label="auth profiles" />
-            {profiles.data && profiles.data.items.length > 0 && (
-              <ul className="settings-config-list">
-                {profiles.data.items.map((p) => (
-                  <ProfileCard key={p.name} p={p} onChange={profiles.reload} />
-                ))}
-              </ul>
-            )}
-            <Hint text={ADD_PROFILE} />
-          </section>
-
-          <section className="card" aria-label="Notifications">
-            <div className="card-h settings-section-heading">
-              <span className="row" style={{ gap: 8 }}>
-                <IconBell size={14} /> Notifications
-                <span className="sub">{targets.data?.items.length ?? ""}</span>
-              </span>
-              <ListRefresh state={targets} label="notification targets" />
+        {storage && storage.length > 0 && (
+          <section className="card settings-storage">
+            <div className="card-h">
+              Storage{" "}
+              <span className="sub">run data and Docker images; keep them off the system disk</span>
             </div>
             <div className="card-b">
-              <BrowserToggle />
-              <p className="muted settings-list-description">
-                Targets receive single runs by result and groups once their last run ends.
-              </p>
-            </div>
-            <ListStatus state={targets} label="notification targets" />
-            {targets.data && targets.data.items.length > 0 && (
-              <ul className="settings-config-list">
-                {targets.data.items.map((t) => (
-                  <TargetCard key={t.name} t={t} onChange={targets.reload} />
+              <dl className="kv">
+                {storage.map((c) => (
+                  <Fragment key={c.name}>
+                    <dt>{c.name}</dt>
+                    <dd className="mono" style={{ fontSize: 12 }}>
+                      {(!c.ok || c.warn) && (
+                        <span className={`chip ${c.ok ? "warn" : "bad"}`}>
+                          {c.ok ? "Warning" : "Failed"}
+                        </span>
+                      )}{" "}
+                      {c.detail}
+                    </dd>
+                  </Fragment>
                 ))}
-              </ul>
-            )}
-            <Hint text={ADD_TARGET} />
+              </dl>
+            </div>
           </section>
-        </div>
+        )}
+
+        <section className="card" aria-label="Auth profiles">
+          <div className="card-h settings-section-heading">
+            <span className="row" style={{ gap: 8 }}>
+              <IconKey size={14} /> Auth profiles
+              <span className="sub">{profiles.data?.items.length ?? ""}</span>
+            </span>
+            <ListRefresh state={profiles} label="auth profiles" />
+          </div>
+          <ListStatus state={profiles} label="auth profiles" />
+          {profiles.data && profiles.data.items.length > 0 && (
+            <ul className="settings-config-list">
+              {profiles.data.items.map((p) => (
+                <ProfileCard key={p.name} p={p} onChange={profiles.reload} />
+              ))}
+            </ul>
+          )}
+          <Hint text={ADD_PROFILE} />
+        </section>
+
+        <section className="card" aria-label="Notifications">
+          <div className="card-h settings-section-heading">
+            <span className="row" style={{ gap: 8 }}>
+              <IconBell size={14} /> Notifications
+              <span className="sub">{targets.data?.items.length ?? ""}</span>
+            </span>
+            <ListRefresh state={targets} label="notification targets" />
+          </div>
+          <div className="card-b">
+            <BrowserToggle />
+            <p className="muted settings-list-description">
+              Targets receive single runs by result and groups once their last run ends.
+            </p>
+          </div>
+          <ListStatus state={targets} label="notification targets" />
+          {targets.data && targets.data.items.length > 0 && (
+            <ul className="settings-config-list">
+              {targets.data.items.map((t) => (
+                <TargetCard key={t.name} t={t} onChange={targets.reload} />
+              ))}
+            </ul>
+          )}
+          <Hint text={ADD_TARGET} />
+        </section>
       </div>
-    </>
+    </div>
   );
 }
 

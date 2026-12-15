@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ExportMenu } from "../components/ExportMenu.tsx";
 import {
   IconBot,
   IconBox,
@@ -21,7 +22,7 @@ import {
   toast,
   useNow,
 } from "../components/ui.tsx";
-import { api, HttpError, type Run } from "../lib/api.ts";
+import { api, HttpError, type Run, type Trial } from "../lib/api.ts";
 import {
   bytes,
   duration,
@@ -36,6 +37,7 @@ import { useHotkeys } from "../lib/hotkeys.ts";
 import { navigate, setQuery, useLocation } from "../lib/router.ts";
 import { loadRun, upsertRun, useRun, useRunsState } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
+import { reviewHref, reviewQuery, reviewRows, reviewRunQuery } from "./bench/inspection.ts";
 import { ArtifactsTab } from "./run/Artifacts.tsx";
 import { DiffTab } from "./run/Diff.tsx";
 import { EventsTab } from "./run/Events.tsx";
@@ -43,7 +45,9 @@ import { LaunchExport } from "./run/LaunchExport.tsx";
 import { LogsTab } from "./run/Logs.tsx";
 import { MetricsTab } from "./run/Metrics.tsx";
 import { Overview } from "./run/Overview.tsx";
+import { RunReportQuery } from "./run/ReportLink.tsx";
 import { TrajectoryTab } from "./run/Trajectory.tsx";
+import "./run/detail.css";
 
 const TABS = ["overview", "logs", "metrics", "artifacts", "code", "session", "events"] as const;
 type Tab = (typeof TABS)[number];
@@ -58,6 +62,7 @@ const TAB_LABEL: Record<Tab, string> = {
 };
 
 export function RunDetail({ id }: { id: string }) {
+  const { query } = useLocation();
   const run = useRun(id);
   const lookup = useAsync(
     async (signal) => {
@@ -93,10 +98,57 @@ export function RunDetail({ id }: { id: string }) {
         )}
       </>
     );
-  return <RunView run={run} />;
+  return query.has("report") ? <ReportRun run={run} query={query} /> : <RunView run={run} />;
 }
 
-function RunView({ run }: { run: Run }) {
+function ReportRun({ run, query }: { run: Run; query: URLSearchParams }) {
+  const jobId = query.get("job"),
+    trialId = query.get("trial"),
+    requested = query.get("report");
+  const saved = useAsync(
+    async (signal) => {
+      if (!jobId || !trialId || !requested || !/^[1-9]\d*$/.test(requested)) {
+        throw new Error("This link is missing the evaluation, trial or report revision.");
+      }
+      const [{ job, trials }, reports] = await Promise.all([
+        api.benchJob(jobId, signal),
+        api.benchReports(jobId, signal),
+      ]);
+      const report = reports.find((r) => r.jobId === jobId && String(r.revision) === requested);
+      if (job.id !== jobId || !report) throw new Error(`Report r${requested} is unavailable.`);
+      const row = reviewRows(job, trials, report.metric, report).find((r) => r.id === trialId);
+      if (!row?.trial || (row.solveRunId !== run.id && row.verifyRunId !== run.id)) {
+        throw new Error(
+          row?.unavailable ?? "The selected report does not link this Run to that trial.",
+        );
+      }
+      return { trial: row.trial, revision: report.revision };
+    },
+    [run.id, jobId, trialId, requested],
+    { resetKey: JSON.stringify([run.id, jobId, trialId, requested]) },
+  );
+  if (saved.data) return <RunView run={run} pinned={saved.data} />;
+  return (
+    <>
+      <TopBar crumbs={[{ label: "Evaluations", href: "/bench" }, { label: run.id }]} />
+      {saved.error ? (
+        <Empty title="Report evidence unavailable">
+          <div className="col">
+            <span role="alert">{saved.error}</span>
+            <button className="btn sm" type="button" onClick={saved.reload}>
+              Retry
+            </button>
+            {jobId && <Link href={reviewHref(jobId, query)}>Back to the report</Link>}
+          </div>
+        </Empty>
+      ) : (
+        <Loading what="Checking report evidence" />
+      )}
+    </>
+  );
+}
+
+function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision: number } }) {
   const { connected } = useRunsState();
   const loc = useLocation();
   const [deleting, setDeleting] = useState(false);
@@ -154,8 +206,14 @@ function RunView({ run }: { run: Run }) {
   const agent = run.spec.agent;
   // Solve and verify runs of a bench trial carry its job, trial and phase as tags.
   const t = run.spec.tags;
-  const bench =
-    t.job && t.trial && t.phase
+  const bench = pinned
+    ? {
+        job: pinned.trial.jobId,
+        trial: pinned.trial.id,
+        phase: pinned.trial.solveRunId === run.id ? "solve" : "verify",
+        title: `${pinned.trial.task} · ${pinned.trial.method}`,
+      }
+    : t.job && t.trial && t.phase
       ? {
           job: t.job,
           trial: t.trial,
@@ -164,6 +222,9 @@ function RunView({ run }: { run: Run }) {
             [run.spec.params.task, run.spec.params.method].filter(Boolean).join(" · ") || t.trial,
         }
       : null;
+  const trialHref = bench
+    ? trialPath(bench.job, bench.trial) + (pinned ? `?${reviewQuery(loc.query)}` : "")
+    : null;
   const res = run.spec.resources;
   const gpuIds = run.lease?.gpuIds ?? [];
 
@@ -174,25 +235,32 @@ function RunView({ run }: { run: Run }) {
           bench
             ? [
                 { label: "Evaluations", href: "/bench" },
-                { label: bench.job, href: jobPath(bench.job) },
-                { label: bench.title, href: trialPath(bench.job, bench.trial) },
+                {
+                  label: pinned ? `Report r${pinned.revision}` : bench.job,
+                  href: pinned ? reviewHref(bench.job, loc.query) : jobPath(bench.job),
+                },
+                { label: bench.title, href: trialHref ?? undefined },
                 { label: bench.phase },
               ]
             : [
                 { label: "Runs", href: "/runs" },
                 ...(run.spec.group
-                  ? [{ label: run.spec.group, href: `/?q=${encodeURIComponent(run.spec.group)}` }]
+                  ? [
+                      {
+                        label: run.spec.group,
+                        href: `/runs?q=${encodeURIComponent(run.spec.group)}`,
+                      },
+                    ]
                   : []),
                 { label: <span className="mono">{run.id}</span> },
               ]
         }
       >
-        {bench && (
-          <Link className="btn sm" href={trialPath(bench.job, bench.trial)}>
-            ← Trial
+        {trialHref && (
+          <Link className="btn sm" href={trialHref}>
+            ← Trial{pinned && ` · Report r${pinned.revision}`}
           </Link>
         )}
-        <LaunchExport key={run.id} run={run} />
         {run.spec.group && (
           <Link
             className="btn sm"
@@ -201,7 +269,7 @@ function RunView({ run }: { run: Run }) {
             <IconLayers size={13} /> Compare group
           </Link>
         )}
-        {(active || lostRemote) && (
+        {!pinned && (active || lostRemote) && (
           <button
             type="button"
             className="btn danger sm"
@@ -237,11 +305,15 @@ function RunView({ run }: { run: Run }) {
                   : "Cancel run"}
           </button>
         )}
-        {!active && !recordsPending && run.cleanup === "done" && !run.spec.tags.bench && (
-          <button type="button" className="btn danger sm" onClick={() => setDeleting(true)}>
-            Delete run
-          </button>
-        )}
+        {!pinned &&
+          !active &&
+          !recordsPending &&
+          run.cleanup === "done" &&
+          !run.spec.tags.bench && (
+            <button type="button" className="btn danger sm" onClick={() => setDeleting(true)}>
+              Delete run
+            </button>
+          )}
       </TopBar>
       {deleting && (
         <ConfirmDialog
@@ -262,15 +334,35 @@ function RunView({ run }: { run: Run }) {
         </ConfirmDialog>
       )}
       <div className="run-head">
-        <div className="row" style={{ gap: 12 }}>
-          <StateBadge state={run.state} large />
-          <h1 className="ellipsis">{runTitle(run)}</h1>
-          <CopyButton text={run.id} title="Copy run id" />
-          <div className="spacer" />
-          <span className="row muted num" style={{ gap: 6 }} title="Run time (queue time excluded)">
-            <IconClock size={14} />
-            {duration(runDuration(run, now))}
-          </span>
+        <div className="run-heading">
+          <div className="row">
+            <StateBadge state={run.state} large />
+            <h1 className="ellipsis">{runTitle(run)}</h1>
+            <CopyButton text={run.id} title="Copy run id" />
+          </div>
+          <div className="row run-controls">
+            <span
+              className="row muted num"
+              style={{ gap: 6 }}
+              title="Run time (queue time excluded)"
+            >
+              <IconClock size={14} />
+              {duration(runDuration(run, now))}
+            </span>
+            <LaunchExport key={run.id} run={run} />
+            {!pinned && (
+              <ExportMenu
+                key={`export-${run.id}`}
+                source={{ kind: "run", id: run.id }}
+                disabled={active || run.cleanup !== "done"}
+                reason={
+                  active || run.cleanup !== "done"
+                    ? "Trajectory export requires a finished Run with confirmed cleanup."
+                    : "Export this Run’s trajectory"
+                }
+              />
+            )}
+          </div>
         </div>
         <div className="meta">
           {run.exitCode !== null && (
@@ -292,56 +384,79 @@ function RunView({ run }: { run: Run }) {
             <IconChip size={12} />
             {res.gpus ? <b>{res.gpus}× GPU</b> : "no GPU"} · {res.cpus} CPU · {res.memGB} GB
           </span>
-          <span
-            className="chip mono"
-            title={[run.image ?? run.spec.image ?? run.spec.dockerfile, run.imageId]
-              .filter(Boolean)
-              .join("\n")}
-          >
-            <IconBox size={12} />
-            {(run.image ?? run.spec.image ?? run.spec.dockerfile ?? "").replace(
-              /^orbit-local\//,
-              "",
-            )}
-          </span>
-          {run.spec.commandUser && <span className="chip mono">User: {run.spec.commandUser}</span>}
-          {c && (
-            <span
-              className="chip link mono"
-              onClick={() => go("code")}
-              title={`${c.repo}\n${c.commit}`}
-            >
-              <IconGit size={12} />
-              {c.branch ?? "detached"}@{c.commit?.slice(0, 7) ?? "none"}
-              {c.dirty && (
-                <b style={{ color: "var(--st-cancelled)" }}>+{c.changedFiles.length} uncommitted</b>
-              )}
-            </span>
-          )}
           {agent && (
-            <span className="chip link" onClick={() => go("session")} title={agent.sessionId}>
+            <button
+              type="button"
+              className="chip link"
+              onClick={() => go("session")}
+              title={agent.sessionId}
+            >
               <IconBot size={12} />
               {harnessLabel(agent.harness)}
-              {agent.sessionId && <span className="mono faint">{agent.sessionId.slice(0, 8)}</span>}
-            </span>
+            </button>
           )}
-          {run.folder && (
-            <Link className="chip link mono" href={`/?folder=${encodeURIComponent(run.folder)}`}>
-              <IconFolder size={12} />
-              {run.folder}
-            </Link>
-          )}
-          {run.sizeBytes !== null && (
-            <span className="chip mono" title="Run directory on disk">
-              {bytes(run.sizeBytes)}
-            </span>
-          )}
-          <Params params={run.spec.params} />
-          {Object.entries(run.spec.tags).map(([k, v]) => (
-            <span key={k} className="chip mono">
-              {k}:{v}
-            </span>
-          ))}
+          <details key={run.id} className="run-metadata">
+            <summary>Run metadata</summary>
+            <div className="meta">
+              <span className="chip mono">
+                {run.node} · {run.spec.backend === "process" ? "Native process" : "Docker"}
+              </span>
+              {agent?.sessionId && <span className="chip mono">Session {agent.sessionId}</span>}
+              {(run.image || run.spec.image || run.spec.dockerfile) && (
+                <span
+                  className="chip mono"
+                  title={[run.image ?? run.spec.image ?? run.spec.dockerfile, run.imageId]
+                    .filter(Boolean)
+                    .join("\n")}
+                >
+                  <IconBox size={12} />
+                  {(run.image ?? run.spec.image ?? run.spec.dockerfile ?? "").replace(
+                    /^orbit-local\//,
+                    "",
+                  )}
+                </span>
+              )}
+              {run.spec.commandUser && (
+                <span className="chip mono">User: {run.spec.commandUser}</span>
+              )}
+              {c && (
+                <button
+                  type="button"
+                  className="chip link mono"
+                  onClick={() => go("code")}
+                  title={`${c.repo}\n${c.commit}`}
+                >
+                  <IconGit size={12} />
+                  {c.branch ?? "detached"}@{c.commit?.slice(0, 7) ?? "none"}
+                  {c.dirty && (
+                    <b style={{ color: "var(--st-cancelled)" }}>
+                      +{c.changedFiles.length} uncommitted
+                    </b>
+                  )}
+                </button>
+              )}
+              {run.folder && (
+                <Link
+                  className="chip link mono"
+                  href={`/runs?folder=${encodeURIComponent(run.folder)}`}
+                >
+                  <IconFolder size={12} />
+                  {run.folder}
+                </Link>
+              )}
+              {run.sizeBytes !== null && (
+                <span className="chip mono" title="Run directory on disk">
+                  {bytes(run.sizeBytes)}
+                </span>
+              )}
+              <Params params={run.spec.params} />
+              {Object.entries(run.spec.tags).map(([k, v]) => (
+                <span key={k} className="chip mono">
+                  {k}:{v}
+                </span>
+              ))}
+            </div>
+          </details>
         </div>
       </div>
       {run.remote && !active && run.recordSync !== "complete" && (
@@ -368,7 +483,7 @@ function RunView({ run }: { run: Run }) {
         {TABS.map((t, i) => (
           <a
             key={t}
-            href={`?tab=${t}`}
+            href={`?tab=${t}${pinned ? `&${reviewRunQuery(loc.query)}` : ""}`}
             className={tab === t ? "on" : ""}
             aria-label={counts[t] !== undefined ? `${TAB_LABEL[t]} (${counts[t]})` : TAB_LABEL[t]}
             aria-current={tab === t ? "page" : undefined}
@@ -399,7 +514,9 @@ function RunView({ run }: { run: Run }) {
       </nav>
       <div className="page" style={{ display: "flex", flexDirection: "column" }}>
         {tab === "overview" && (
-          <Overview run={run} metrics={metrics} now={now} onTab={(t) => go(t as Tab)} />
+          <RunReportQuery.Provider value={pinned ? reviewRunQuery(loc.query) : undefined}>
+            <Overview run={run} metrics={metrics} now={now} onTab={(t) => go(t as Tab)} />
+          </RunReportQuery.Provider>
         )}
         {tab === "logs" && <LogsTab run={run} />}
         {tab === "metrics" && <MetricsTab read={metrics} active={collecting} />}
@@ -412,7 +529,20 @@ function RunView({ run }: { run: Run }) {
           />
         )}
         {tab === "code" && <DiffTab run={run} />}
-        {tab === "session" && <TrajectoryTab key={run.id} run={run} />}
+        {tab === "session" && (
+          <TrajectoryTab
+            key={run.id}
+            run={run}
+            trialContext={
+              pinned && {
+                job: pinned.trial.jobId,
+                trial: pinned.trial.id,
+                adopted: pinned.trial,
+                report: pinned.revision,
+              }
+            }
+          />
+        )}
         {tab === "events" && <EventsTab run={run} />}
       </div>
     </>

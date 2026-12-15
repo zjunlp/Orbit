@@ -2,14 +2,14 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AtifStep, AtifTrajectory } from "@zjunlp/orbit/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../../components/Markdown.tsx";
-import { Empty, Link, Loading } from "../../components/ui.tsx";
+import { Empty, Link, Loading, toast } from "../../components/ui.tsx";
 import { api, type Run } from "../../lib/api.ts";
 import { atifText, stepInterval, trajectoryMediaUrl, trajectoryTree } from "../../lib/atif.ts";
 import { isActive, runPath } from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import { SubmitterSession } from "./Session.tsx";
-import { TrajectoryEnvironment } from "./TrajectoryEnvironment.tsx";
+import { TrajectoryEnvironment, type TrajectoryTrial } from "./TrajectoryEnvironment.tsx";
 import "./trajectory.css";
 
 export function TrajectoryTab({
@@ -21,14 +21,46 @@ export function TrajectoryTab({
   run: Run;
   prefix?: string;
   compact?: boolean;
-  trialContext?: { job: string; trial: string };
+  trialContext?: TrajectoryTrial;
 }) {
-  const source = useAsync((signal) => api.trajectory(run.id, signal), [run.id, run.state], {
-    resetKey: run.id,
-    poll: isActive(run.state),
-    pollMs: 5000,
-  });
+  const source = useAsync(
+    (signal) => api.trajectory(run.id, signal),
+    [run.id, run.state, run.cleanup],
+    {
+      resetKey: run.id,
+      poll: isActive(run.state),
+      pollMs: 5000,
+    },
+  );
   const [submitter, setSubmitter] = useState(false);
+  const [rebuilding, setRebuilding] = useState(false);
+  const [rebuildError, setRebuildError] = useState("");
+  const canRebuild = !isActive(run.state) && run.cleanup === "done";
+  async function rebuild() {
+    if (
+      rebuilding ||
+      !canRebuild ||
+      !confirm(
+        `Rebuild the trajectory for ${run.id} from saved evidence? This refreshes the ATIF document and token totals without running the Agent again.`,
+      )
+    )
+      return;
+    setRebuildError("");
+    setRebuilding(true);
+    try {
+      const result = await api.rebuildTrajectory(run.id);
+      if (result) {
+        source.reload();
+        toast("Trajectory rebuilt");
+      } else {
+        setRebuildError("No convertible Agent evidence was found.");
+      }
+    } catch (error) {
+      setRebuildError((error as Error).message);
+    } finally {
+      setRebuilding(false);
+    }
+  }
   return (
     <div className="atif-tab">
       {!compact && (
@@ -39,9 +71,29 @@ export function TrajectoryTab({
           <button type="button" className="btn sm" onClick={() => setSubmitter(!submitter)}>
             {submitter ? "Agent trajectory" : "Submitter session"}
           </button>
-          <button type="button" className="btn sm" onClick={source.reload}>
+          {!submitter && trialContext?.report === undefined && (
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!canRebuild || rebuilding || source.loading}
+              title={
+                canRebuild
+                  ? "Recreate ATIF from saved evidence"
+                  : "Wait for execution to finish and cleanup to be confirmed"
+              }
+              onClick={rebuild}
+            >
+              {rebuilding ? "Rebuilding…" : "Rebuild trajectory"}
+            </button>
+          )}
+          <button type="button" className="btn sm" disabled={rebuilding} onClick={source.reload}>
             Refresh
           </button>
+        </div>
+      )}
+      {!submitter && rebuildError && (
+        <div className="errbox" role="alert">
+          {rebuildError}
         </div>
       )}
       {submitter ? (
@@ -92,7 +144,7 @@ export function AtifViewer({
   root: AtifTrajectory;
   prefix?: string;
   compact?: boolean;
-  trialContext?: { job: string; trial: string };
+  trialContext?: TrajectoryTrial;
 }) {
   const loc = useLocation();
   const tree = useMemo(() => trajectoryTree(root), [root]);
@@ -372,7 +424,7 @@ export function AtifViewer({
         {!compact && (
           <aside className="atif-environment">
             <TrajectoryEnvironment
-              key={`${run.id}/${path}`}
+              key={`${run.id}/${path}/${trialContext?.report ?? "current"}`}
               run={run}
               trialContext={trialContext}
               step={path ? null : step.step_id}

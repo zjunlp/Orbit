@@ -77,7 +77,7 @@ The sampler sums a Run's processes on each card, then records the largest card s
 its multi-card total. Services are included. These are sampled peaks, so retain room for short
 spikes and different inputs.
 
-For benchmark jobs, use `orbit bench usage <job>...` or open **Evaluations → a job → Resource usage**.
+For benchmark jobs, use `orbit bench usage <job>...` or open **Evaluations → a job → Timing → Resource usage**.
 The Web view loads on demand, supports task search and paging, preserves loaded measurements when
 a refresh fails, shows when those measurements were loaded, and offers the exact CLI sizing command. `--suggest` prints a resource-file
 fragment; neither interface applies changes. Review the recommendation before editing the file

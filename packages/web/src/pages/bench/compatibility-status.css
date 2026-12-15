@@ -18,10 +18,11 @@
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
+  margin-top: 5px;
 }
 .bench-compatibility-refresh {
-  margin: 8px 0;
-}
-.bench-compatibility-refresh button {
-  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
 }

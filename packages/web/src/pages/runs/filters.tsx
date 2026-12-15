@@ -5,8 +5,8 @@ export const KINDS = ["all", "experiments", "bench"] as const;
 export type Kind = (typeof KINDS)[number];
 export const KIND_LABEL: Record<Kind, string> = {
   all: "All",
-  experiments: "Experiments",
-  bench: "Benchmarks",
+  experiments: "Standalone",
+  bench: "Evaluations",
 };
 
 export type Entry =

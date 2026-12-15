@@ -1,19 +1,25 @@
 import { dateTime } from "../lib/format.ts";
 import type { Async } from "../lib/use.ts";
-import { IconLoader } from "./icons.tsx";
+import { IconRefresh } from "./icons.tsx";
 
 export function ReadStatus({
   state,
   label,
+  compact = false,
 }: {
   state: Async<{ receivedAt: string }>;
   label: string;
+  compact?: boolean;
 }) {
+  const action = `${state.error ? "Retry" : "Refresh"} ${label}`;
   return (
-    <section className="read-status" aria-label={`${label} read status`}>
+    <section
+      className={compact ? "read-status is-compact" : "read-status"}
+      aria-label={`${label} read status`}
+    >
       <div className="read-status-toolbar">
         <span className="sub" role="status">
-          {state.loading ? (
+          {state.loading && !state.data ? (
             `Loading ${label}…`
           ) : state.data ? (
             <>
@@ -27,10 +33,12 @@ export function ReadStatus({
           type="button"
           className={state.error ? "btn sm" : "btn ghost sm"}
           onClick={state.reload}
+          aria-label={action}
+          title={compact ? action : undefined}
           disabled={state.loading}
         >
-          <IconLoader size={13} className={state.loading ? "spin" : ""} />
-          {state.error ? "Retry" : "Refresh"} {label}
+          <IconRefresh size={13} className={state.loading ? "spin" : ""} />
+          {action}
         </button>
       </div>
       {state.error && (

@@ -1,24 +1,68 @@
 import { fmtCi, fmtMetric, primaryMetric, resolveMetrics } from "@zjunlp/orbit/metrics";
-import { IconCompare, IconFlask } from "../../components/icons.tsx";
+import { useRef } from "react";
+import {
+  IconAlert,
+  IconCheck,
+  IconChevron,
+  IconClock,
+  IconCompare,
+  IconFlask,
+  IconLayers,
+  IconLibrary,
+  IconLoader,
+  IconPlus,
+  IconSearch,
+  IconX,
+} from "../../components/icons.tsx";
 import { PageHeader } from "../../components/PageHeader.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
-import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
 import { api, type BenchJobFilter, type BenchJobList } from "../../lib/api.ts";
-import { ago, jobPath } from "../../lib/format.ts";
-import { navigate, onLinkClick, setQuery, useLocation } from "../../lib/router.ts";
+import { ago, dateTime, jobPath } from "../../lib/format.ts";
+import { overlayOpen, useHotkeys } from "../../lib/hotkeys.ts";
+import { navigate, setQuery, useLocation } from "../../lib/router.ts";
+import { useRuns, useRunsState } from "../../lib/runs-store.ts";
+import { useScrollRestore } from "../../lib/scroll.ts";
 import { useAsync } from "../../lib/use.ts";
+import { jobLabel, summaryTitle } from "./common.tsx";
+import { MAX_COMPARE_JOBS } from "./conditions.ts";
+import "./evaluations.css";
 
-import { JobState, jobLabel, summaryTitle } from "./common.tsx";
-import "./launch.css";
+type Job = BenchJobList["jobs"][number];
+const states = {
+  all: "All",
+  running: "Running",
+  verifying: "Verifying",
+  done: "Completed",
+  cancelled: "Cancelled",
+} as const;
+function stage(job: Job) {
+  return job.state !== "running" && job.summary.some((s) => s.pending > 0)
+    ? "verifying"
+    : job.state;
+}
+function totals(job: Job) {
+  return job.summary.reduce(
+    (n, s) => ({
+      total: n.total + s.trials,
+      pending: n.pending + s.pending,
+      valid: n.valid + s.valid,
+      invalid: n.invalid + s.invalid,
+      unknown: n.unknown + s.unknown,
+    }),
+    { total: 0, pending: 0, valid: 0, invalid: 0, unknown: 0 },
+  );
+}
 
 export function BenchJobs() {
   const loc = useLocation();
-  const selected = (loc.query.get("sel") ?? "").split(",").filter(Boolean);
+  const selected = [...new Set((loc.query.get("sel") ?? "").split(",").filter(Boolean))];
   const query = loc.query.get("q") ?? "";
   const status = loc.query.get("state") ?? "all";
   const before = loc.query.get("before") || "";
   const key = JSON.stringify([query, status, before]);
+  const search = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLTableSectionElement>(null);
   const jobs = useAsync(
     async (signal) => {
       let cursor: BenchJobFilter["before"];
@@ -54,328 +98,404 @@ export function BenchJobs() {
     }),
     [],
   );
+  const registered = benchmarks.data?.benchmarks.length;
+  const scrollKey = `evaluations:${key}`;
+  const scroll = useScrollRestore<HTMLDivElement>(scrollKey, Boolean(jobs.data?.jobs.length));
+  const noSetup = registered === 0 && !benchmarks.error;
+  const noJobs = jobs.data?.jobs.length === 0 && !query && status === "all" && !before;
+  const canCompare = selected.length > 0 && selected.length <= MAX_COMPARE_JOBS;
   const toggle = (id: string) => {
     const next = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
     setQuery({ sel: next.join(",") || null });
   };
-  const filtered = (jobs.data?.jobs ?? []).filter((j) => {
-    const verifying = j.state !== "running" && j.summary.some((s) => s.pending > 0);
-    const state = verifying ? "verifying" : j.state;
-    return (
-      (status === "all" || state === status) &&
+  const compare = () => {
+    if (canCompare) navigate(`/bench/compare?jobs=${selected.map(encodeURIComponent).join(",")}`);
+  };
+  const filter = (value: string) =>
+    setQuery({ state: value === "all" ? null : value, before: null });
+  // Older daemons return a recent unfiltered list.
+  const filtered = (jobs.data?.jobs ?? []).filter(
+    (j) =>
+      (status === "all" || stage(j) === status) &&
       `${jobLabel(j)} ${j.id} ${j.spec.benchmark} ${j.spec.methods.map((m) => m.name).join(" ")}`
         .toLowerCase()
-        .includes(query.toLowerCase())
-    );
+        .includes(query.toLowerCase()),
+  );
+  const focusRow = (delta: number) => {
+    const rows = list.current?.rows;
+    if (!rows?.length) return;
+    const i = Array.from(rows).findIndex((r) => r.contains(document.activeElement));
+    const index =
+      i < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, i + delta));
+    rows[index]?.querySelector<HTMLAnchorElement>(".ev-name")?.focus();
+  };
+  useHotkeys({
+    "/": () => {
+      if (!overlayOpen()) search.current?.focus();
+    },
+    j: () => {
+      if (!overlayOpen()) focusRow(1);
+    },
+    k: () => {
+      if (!overlayOpen()) focusRow(-1);
+    },
+    x: () => {
+      if (!overlayOpen())
+        list.current?.querySelector<HTMLInputElement>("tr:focus-within input")?.click();
+    },
+    o: () => {
+      if (!overlayOpen())
+        list.current?.querySelector<HTMLAnchorElement>("tr:focus-within .ev-name")?.click();
+    },
+    c: () => {
+      if (!overlayOpen()) compare();
+    },
   });
-
+  const invalid = filtered.find((j) => j.summary.some((s) => s.invalid));
+  const statusLine = (
+    <div className="ev-sync">
+      <ReadStatus state={jobs} label="evaluations" compact />
+      <ReadStatus state={benchmarks} label="registrations" compact />
+    </div>
+  );
+  const error = jobs.error || benchmarks.error;
+  const start = noSetup ? (
+    <Link className="btn primary" href="/benchmarks?mode=add">
+      <IconPlus size={16} /> Add a benchmark
+    </Link>
+  ) : (
+    <Link className="btn primary" href="/bench/new">
+      <IconPlus size={16} /> New evaluation
+    </Link>
+  );
   return (
-    <>
-      <TopBar crumbs={[{ label: "Evaluations" }]}>
-        <button
-          type="button"
-          className="btn sm"
-          disabled={selected.length === 0}
-          onClick={() =>
-            navigate(`/bench/compare?jobs=${selected.map(encodeURIComponent).join(",")}`)
-          }
-        >
-          <IconCompare size={14} /> Compare{selected.length ? ` (${selected.length})` : ""}
-        </button>
-        <Link className="btn primary sm" href="/bench/new">
-          New evaluation
-        </Link>
-      </TopBar>
-      <div className="page">
-        <div className="page-pad col" style={{ gap: 16 }}>
-          <PageHeader
-            title="Evaluations"
-            description={
-              <>
-                Every evaluation of a benchmark: configurations × tasks × seeds, each trial solved
-                and then verified. Browse what can be evaluated under{" "}
-                <Link href="/benchmarks">
-                  Benchmarks
-                  {benchmarks.data ? ` (${benchmarks.data.benchmarks.length} registered)` : ""}
-                </Link>
-                .
-              </>
-            }
-          />
-          {jobs.data && jobs.data.jobs.length > 0 && (
-            <section className="eval-summary-strip" aria-label="Evaluation summary">
-              <div className="eval-stat tone-indigo">
-                <span>Shown evaluations</span>
-                <b className="num">{filtered.length}</b>
-                <small className="faint">
-                  {filtered.length === jobs.data.jobs.length
-                    ? "in current page"
-                    : `of ${jobs.data.jobs.length} loaded`}
-                </small>
-              </div>
-              <div className="eval-stat tone-cyan">
-                <span>Active / verifying</span>
-                <b className="num">
-                  {
-                    filtered.filter(
-                      (j) => j.state === "running" || j.summary.some((s) => s.pending > 0),
-                    ).length
-                  }
-                </b>
-                <small className="faint">live jobs or pending verification</small>
-              </div>
-              <div className="eval-stat tone-emerald">
-                <span>Completed</span>
-                <b className="num">
-                  {
-                    filtered.filter(
-                      (j) => j.state === "done" && !j.summary.some((s) => s.pending > 0),
-                    ).length
-                  }
-                </b>
-                <small className="faint">all trials verified</small>
-              </div>
-              <div className="eval-stat tone-violet">
-                <span>Benchmarks covered</span>
-                <b className="num">{new Set(filtered.map((j) => j.spec.benchmark)).size}</b>
-                <small className="faint">distinct environments in view</small>
-              </div>
-            </section>
-          )}
-          <div className="evaluation-read-status">
-            <ReadStatus state={jobs} label="evaluations" />
-            <ReadStatus state={benchmarks} label="registrations" />
-          </div>
-          <div className="bench-home-toolbar">
-            <input
-              className="input"
-              type="search"
-              aria-label="Search evaluations"
-              placeholder="Search evaluations, environments or configurations"
-              value={query}
-              maxLength={500}
-              onChange={(e) => setQuery({ q: e.target.value || null, before: null })}
-            />
+    <div className="page" ref={scroll} data-scroll-key={scrollKey}>
+      <div className="page-pad ev-home">
+        <PageHeader title="Evaluations">
+          <Link className="btn ghost ev-history" href="/configurations">
+            <IconLayers size={15} /> Setup history
+          </Link>
+          {!noJobs && start}
+        </PageHeader>
+        {error && statusLine}
+        <Signals invalid={invalid} />
+        {!noJobs && (
+          <div className="ev-tools">
+            <fieldset className="ev-states" aria-label="Evaluation state">
+              {Object.entries(states).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={status === value}
+                  onClick={() => filter(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </fieldset>
             <select
-              className="input"
+              className="input ev-compact"
               aria-label="Filter by evaluation state"
               value={status}
-              onChange={(e) =>
-                setQuery({ state: e.target.value === "all" ? null : e.target.value, before: null })
-              }
+              onChange={(e) => filter(e.target.value)}
             >
-              <option value="all">All states</option>
-              <option value="running">Running</option>
-              <option value="verifying">Verification in progress</option>
-              <option value="done">Ended</option>
-              <option value="cancelled">Cancelled</option>
+              {Object.entries(states).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {value === "all" ? "All states" : label}
+                </option>
+              ))}
             </select>
+            <div className="ev-search">
+              <IconSearch size={15} />
+              <input
+                ref={search}
+                className="input"
+                type="search"
+                aria-label="Search evaluations"
+                placeholder="Search evaluations"
+                value={query}
+                maxLength={500}
+                onChange={(e) => setQuery({ q: e.target.value || null, before: null })}
+              />
+            </div>
           </div>
-          {(jobs.data || before) && (
-            <nav className="evaluation-pages" aria-label="Evaluation pages">
-              <span className="muted">
-                {before ? "Older evaluations" : "Latest evaluations"} · up to 50 per page
-              </span>
-              <div className="row">
+        )}
+        {selected.length > 0 && (
+          <div className="ev-actions">
+            <b>{selected.length} selected</b>
+            <button type="button" className="btn ghost sm" onClick={() => setQuery({ sel: null })}>
+              Clear selection
+            </button>
+            {!canCompare && <span role="alert">Choose up to {MAX_COMPARE_JOBS} evaluations.</span>}
+            <button
+              type="button"
+              className="btn sm primary"
+              disabled={!canCompare}
+              onClick={compare}
+            >
+              <IconCompare size={14} /> Compare ({selected.length})
+            </button>
+          </div>
+        )}
+        {jobs.data && jobs.data.next === undefined && (
+          <p className="muted">
+            This server returns recent evaluations only. Update Orbit to browse full history.
+          </p>
+        )}
+        {!jobs.data ? (
+          jobs.error ? (
+            <Empty title="Could not load evaluations">Retry evaluations to load the list.</Empty>
+          ) : (
+            <Loading what="Loading evaluations" />
+          )
+        ) : noJobs ? (
+          <div className="ev-welcome">
+            <div className="ev-first-icon">
+              {noSetup ? <IconLibrary size={26} /> : <IconFlask size={26} />}
+            </div>
+            <h2>No evaluations yet</h2>
+            <p>
+              {noSetup
+                ? "Register a benchmark to choose your first set of tasks."
+                : "Choose a benchmark and an agent, then review the tasks before starting."}
+            </p>
+            <div className="ev-first-links">
+              {start}
+              <Link className="btn" href={noSetup ? "/benchmarks" : "/agents"}>
+                {noSetup ? "Browse benchmarks" : "Explore agents"}
+              </Link>
+            </div>
+          </div>
+        ) : !filtered.length ? (
+          <Empty title="No matching evaluations">
+            <p>Change the search or filters to see more results.</p>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => setQuery({ q: null, state: null, before: null })}
+            >
+              Clear evaluation filters
+            </button>
+          </Empty>
+        ) : (
+          <section className="ev-table" aria-label="Evaluation results">
+            <table>
+              <thead>
+                <tr>
+                  <th aria-label="Compare" />
+                  <th>Evaluation</th>
+                  <th>Status</th>
+                  <th>Trials</th>
+                  <th>Score</th>
+                  <th>Created</th>
+                  <th aria-label="Open" />
+                </tr>
+              </thead>
+              <tbody ref={list}>
+                {filtered.map((job) => (
+                  <JobRow
+                    key={job.id}
+                    job={job}
+                    selected={selected.includes(job.id)}
+                    toggle={toggle}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
+        {(jobs.data || before) && !noJobs && (
+          <nav className="ev-pages" aria-label="Evaluation pages">
+            <span>
+              {filtered.length} {filtered.length === 1 ? "evaluation" : "evaluations"}
+              {before || jobs.data?.next ? " on this page" : ""}
+            </span>
+            <div className="row">
+              {before && (
                 <button
                   type="button"
                   className="btn sm"
-                  disabled={!before}
                   onClick={() => setQuery({ before: null }, { replace: false })}
                 >
                   Latest evaluations
                 </button>
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={jobs.loading || !jobs.data?.next}
-                  onClick={() => {
-                    if (jobs.data?.next)
-                      setQuery({ before: JSON.stringify(jobs.data.next) }, { replace: false });
-                  }}
-                >
-                  Older evaluations
-                </button>
-              </div>
-            </nav>
-          )}
-          {jobs.data && jobs.data.next === undefined && (
-            <p className="muted">
-              This server returns recent evaluations only. Update Orbit to browse full history.
-            </p>
-          )}
-          {!jobs.data ? (
-            jobs.error ? (
-              <Empty title="Could not load evaluations">Retry evaluations to load the list.</Empty>
-            ) : (
-              <Loading what="Loading evaluations" />
-            )
-          ) : jobs.data.jobs.length === 0 && !query && status === "all" && !before ? (
-            <Empty title="No evaluations yet" icon={<IconFlask size={36} />}>
-              <p>
-                Select a registered environment and configurations to start your first evaluation.
-              </p>
-              <p>
-                <Link className="btn primary" href="/bench/new">
-                  New evaluation
-                </Link>
-              </p>
-            </Empty>
-          ) : !filtered.length ? (
-            <Empty title="No matching evaluations">
-              <p>Change the search or filters to see more results.</p>
+              )}
               <button
                 type="button"
                 className="btn sm"
-                onClick={() => setQuery({ q: null, state: null, before: null })}
+                disabled={jobs.loading || !jobs.data?.next}
+                onClick={() => {
+                  if (jobs.data?.next)
+                    setQuery({ before: JSON.stringify(jobs.data.next) }, { replace: false });
+                }}
               >
-                Clear evaluation filters
+                Older evaluations
               </button>
-            </Empty>
-          ) : (
-            <section className="card">
-              <div className="card-h">
-                Evaluations <span className="sub">{filtered.length} shown</span>
-              </div>
-              <section
-                className="bench-home-table"
-                aria-label="Evaluation results"
-                // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll the bounded results table.
-                tabIndex={0}
-              >
-                <JobTable jobs={filtered} selected={selected} toggle={toggle} />
-              </section>
-            </section>
-          )}
-        </div>
+            </div>
+          </nav>
+        )}
+        <footer className="ev-footer">
+          <Link href="/benchmarks?mode=local">
+            Benchmarks{registered !== undefined ? ` (${registered} registered)` : ""}
+          </Link>
+          {!error && statusLine}
+        </footer>
       </div>
-    </>
+    </div>
   );
 }
 
-function JobTable({
-  jobs,
+function Signals({ invalid }: { invalid?: Job }) {
+  const runs = useRuns();
+  const snapshot = useRunsState();
+  const waiting = runs.filter((r) => r.state === "queued" && !r.remote).length;
+  const count = invalid ? totals(invalid).invalid : 0;
+  const showQueue = waiting > 0 && !snapshot.error;
+  if (!invalid && !showQueue) return null;
+  return (
+    <div className="ev-signals">
+      {invalid && (
+        <Link href={`${jobPath(invalid.id)}?result=invalid`}>
+          <IconAlert size={15} />
+          <span>
+            {count} invalid {count === 1 ? "trial" : "trials"} in {jobLabel(invalid)}
+          </span>
+          <IconChevron size={13} />
+        </Link>
+      )}
+      {showQueue && (
+        <Link href="/resources">
+          <IconClock size={15} />
+          <span>
+            {waiting} {waiting === 1 ? "run" : "runs"} waiting for resources
+            {snapshot.connected ? "" : " · last seen"}
+          </span>
+          <IconChevron size={13} />
+        </Link>
+      )}
+    </div>
+  );
+}
+
+function JobRow({
+  job,
   selected,
   toggle,
 }: {
-  jobs: BenchJobList["jobs"];
-  selected: string[];
+  job: Job;
+  selected: boolean;
   toggle: (id: string) => void;
 }) {
+  const { total, valid, pending, invalid, unknown } = totals(job);
+  const state = stage(job);
+  const live = state === "running" || state === "verifying";
+  const metric = primaryMetric(resolveMetrics(job.metrics));
+  const path = jobPath(job.id);
+  const name = jobLabel(job);
+  const configs = job.spec.methods;
   return (
-    <table className="table">
-      <thead>
-        <tr>
-          <th style={{ width: 28 }} />
-          <th>Job</th>
-          <th>Benchmark</th>
-          <th>Execution</th>
-          <th title="Primary metric ± 95% CI over valid trials · valid/total trials">
-            Results by configuration
-          </th>
-          <th className="r">Created</th>
-        </tr>
-      </thead>
-      <tbody>
-        {jobs.map((j) => {
-          const m = primaryMetric(resolveMetrics(j.metrics));
-          const pending = j.summary.reduce((n, s) => n + s.pending, 0);
-          const total = j.summary.reduce((n, s) => n + s.trials, 0);
-          return (
-            <tr
-              key={j.id}
-              className={`click${selected.includes(j.id) ? " sel" : ""}`}
-              onClick={() => navigate(jobPath(j.id))}
-            >
-              <td onClick={(e) => e.stopPropagation()}>
-                <input
-                  type="checkbox"
-                  aria-label={`Select ${jobLabel(j)} for comparison`}
-                  checked={selected.includes(j.id)}
-                  onChange={() => toggle(j.id)}
-                />
-              </td>
-              <td>
-                <Link
-                  href={jobPath(j.id)}
-                  style={{ color: "var(--text)", fontWeight: 600 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onLinkClick(e);
-                  }}
+    <tr
+      className={selected ? "ev-picked" : undefined}
+      onClick={(event) => {
+        if (event.target instanceof Element && event.target.closest("a, input, label")) return;
+        if (!getSelection()?.toString()) navigate(path);
+      }}
+    >
+      <td>
+        <label>
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={() => toggle(job.id)}
+            aria-label={`Select ${name} for comparison`}
+          />
+        </label>
+      </td>
+      <td>
+        <Link href={path} className="ev-name" title={job.id}>
+          {name}
+        </Link>
+        <div className="ev-detail">
+          {job.spec.benchmark} ·{" "}
+          {configs.length === 1 ? configs[0]?.name : `${configs.length} setups`}
+          {job.folder ? ` · ${job.folder}/` : ""}
+        </div>
+      </td>
+      <td className="ev-stage">
+        <span>
+          {live ? (
+            <IconLoader size={14} />
+          ) : state === "cancelled" ? (
+            <IconX size={14} />
+          ) : (
+            <IconCheck size={14} />
+          )}{" "}
+          {states[state]}
+        </span>
+      </td>
+      <td className="ev-progress">
+        {live ? (
+          <>
+            {total - pending} / {total} finished
+            {total > 0 && (
+              <progress
+                value={total - pending}
+                max={total}
+                aria-label={`${total - pending} of ${total} trials finished`}
+              />
+            )}
+          </>
+        ) : (
+          <>
+            {" "}
+            {valid} / {total} valid
+          </>
+        )}
+        {invalid > 0 && (
+          <Link className="ev-invalid" href={`${path}?result=invalid`}>
+            {invalid} invalid
+          </Link>
+        )}
+        {unknown > 0 && (
+          <Link className="ev-unknown" href={`${path}?result=issues`}>
+            {unknown} unknown
+          </Link>
+        )}
+      </td>
+      <td className="ev-scores">
+        {job.summary.length === 0
+          ? "—"
+          : job.summary.map((s) => {
+              const stat = s.metrics[metric.name];
+              const ci = fmtCi(stat, metric);
+              return (
+                <div
+                  key={s.method}
+                  title={`${s.method} · ${metric.label} · ${summaryTitle(s)} ${ci}`}
                 >
-                  {jobLabel(j)}
-                </Link>
-                {j.spec.name && <div className="mono faint">{j.id}</div>}
-                {j.folder && <div className="mono faint">{j.folder}/</div>}
-              </td>
-              <td>
-                {j.spec.benchmark}
-                {j.capabilities?.identity && j.capabilities.identity.id !== j.spec.benchmark && (
-                  <div className="faint">{j.capabilities.identity.name}</div>
-                )}
-              </td>
-              <td>
-                <JobState state={j.state} />
-                {j.state !== "running" && pending > 0 && (
-                  <div className="muted">Verifying saved output</div>
-                )}
-                <div className="faint">
-                  {total - pending}/{total} finished
+                  {job.summary.length > 1 && <span>{s.method} </span>}
+                  <b>{fmtMetric(stat?.mean, metric)}</b>
+                  {ci && <span> {ci}</span>}
                 </div>
-                <progress
-                  className="bench-job-progress"
-                  value={total - pending}
-                  max={Math.max(total, 1)}
-                  aria-label={`${total - pending} of ${total} trials finished`}
-                />
-              </td>
-              <td className="wrap">
-                <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-                  <span className="faint">{m.label}</span>
-                  {j.summary.map((s) => {
-                    const mean = s.metrics[m.name]?.mean;
-                    const range = m.range;
-                    const pct =
-                      mean === undefined || mean === null
-                        ? null
-                        : range && range[1] > range[0]
-                          ? ((mean - range[0]) / (range[1] - range[0])) * 100
-                          : mean;
-                    const oriented = pct === null ? null : m.higherIsBetter ? pct : 100 - pct;
-                    const tone =
-                      s.invalid > 0
-                        ? "bad"
-                        : oriented === null
-                          ? ""
-                          : oriented >= 80
-                            ? "score-hi"
-                            : oriented >= 40
-                              ? "score-mid"
-                              : "score-lo";
-                    return (
-                      <span
-                        key={s.method}
-                        className={`chip${tone ? ` ${tone}` : ""}`}
-                        title={summaryTitle(s)}
-                      >
-                        {s.method} <b>{fmtMetric(mean, m)}</b>
-                        {fmtCi(s.metrics[m.name], m) && (
-                          <span className="faint">{fmtCi(s.metrics[m.name], m)}</span>
-                        )}
-                        <span className="faint">
-                          {s.valid}/{s.trials}
-                        </span>
-                      </span>
-                    );
-                  })}
-                </div>
-              </td>
-              <td className="r faint">{ago(j.createdAt)}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+              );
+            })}
+        {(metric.label !== "Score" || pending > 0) &&
+          job.summary.some((s) => s.metrics[metric.name]?.mean != null) && (
+            <span>
+              {metric.label === "Score"
+                ? "Partial"
+                : metric.label + (pending > 0 ? " · partial" : "")}
+            </span>
+          )}
+      </td>
+      <td className="ev-time">
+        <time dateTime={job.createdAt} title={dateTime(job.createdAt)}>
+          {ago(job.createdAt)}
+        </time>
+      </td>
+      <td>
+        <IconChevron size={15} />
+      </td>
+    </tr>
   );
 }

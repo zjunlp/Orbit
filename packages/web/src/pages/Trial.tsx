@@ -12,8 +12,24 @@ import {
   resolveMetrics,
   SCORE,
 } from "@zjunlp/orbit/metrics";
-import { planRank, sampleLabel, sampleOrder } from "@zjunlp/orbit/naming";
+import { sampleLabel } from "@zjunlp/orbit/naming";
 import { Fragment, useMemo } from "react";
+import { ExportMenu } from "../components/ExportMenu.tsx";
+import { ReadStatus } from "../components/ReadStatus.tsx";
+import {
+  binaryResult,
+  evidenceHref,
+  filterRows,
+  pageSize,
+  type ReviewRow,
+  reviewHref,
+  reviewRows,
+  reviewRunHref,
+  reviewRunQuery,
+  sortSamples,
+} from "./bench/inspection.ts";
+import { useReports } from "./bench/reports.tsx";
+import "./bench/inspection.css";
 import { IconAlert } from "../components/icons.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { Empty, Link, Loading, StateBadge, toast, useNow } from "../components/ui.tsx";
@@ -32,10 +48,9 @@ import {
   fmtScore,
   formatResourceUsage,
   isActive,
-  jobPath,
   runDuration,
   runPath,
-  trialPath,
+  shortId,
 } from "../lib/format.ts";
 import { useHotkeys } from "../lib/hotkeys.ts";
 import {
@@ -51,6 +66,7 @@ import { navigate, setQuery, useLocation } from "../lib/router.ts";
 import { loadRun, useRun } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 import { ArtifactsTab } from "./run/Artifacts.tsx";
+import { RunReportQuery } from "./run/ReportLink.tsx";
 import { TrajectoryTab } from "./run/Trajectory.tsx";
 import { GraderView, ReportView } from "./trial/Legacy.tsx";
 import { Value } from "./trial/parts.tsx";
@@ -64,16 +80,16 @@ interface TabDef {
 }
 
 /** A run from the live store, else fetched once. */
-function useRunOnce(id: string | null): Run | undefined {
+function useRunOnce(id: string | null) {
   const live = useRun(id ?? "");
-  useAsync(
+  const status = useAsync(
     async (signal) => {
       if (id && !live) await loadRun(id, signal);
     },
     [id, !!live],
     { resetKey: id },
   );
-  return id ? live : undefined;
+  return { run: id ? live : undefined, error: status.error, reload: status.reload };
 }
 
 /** The trial's other metrics; the score itself is the headline of the page. */
@@ -97,19 +113,36 @@ function TrialMetrics({ o, metrics }: { o: Outcome | null; metrics: MetricDef[] 
 }
 
 export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }) {
-  const d = useAsync((signal) => api.benchJob(jobId, signal), [jobId], {
-    poll: true,
-    pollMs: 5000,
-    resetKey: jobId,
-  });
-  const trial = d.data?.trials.find((t) => t.id === trialId);
-  const job = d.data?.job;
-  const solve = useRunOnce(trial?.solveRunId ?? null);
-  const verify = useRunOnce(trial?.verifyRunId ?? null);
+  const d = useAsync(
+    async (signal) => ({
+      ...(await api.benchJob(jobId, signal)),
+      receivedAt: new Date().toISOString(),
+    }),
+    [jobId],
+    {
+      poll: true,
+      pollMs: 5000,
+      resetKey: jobId,
+    },
+  );
   const loc = useLocation();
-  const review = trial?.outcome
-    ? trial.outcome.review
-    : (trial?.history.at(-1)?.outcome.review ?? null);
+  const { requested, report, notice } = useReports(jobId, loc.query);
+  const job = d.data?.job;
+  const rows = useMemo(
+    () =>
+      d.data && (requested === null || report)
+        ? reviewRows(d.data.job, d.data.trials, report?.metric ?? SCORE, report)
+        : [],
+    [d.data, requested, report],
+  );
+  const row = rows.find((r) => r.id === trialId);
+  const trial = row?.trial;
+  const solveRead = useRunOnce(trial?.solveRunId ?? null);
+  const verifyRead = useRunOnce(trial?.verifyRunId ?? null);
+  const solve = solveRead.run,
+    verify = verifyRead.run;
+  const back = reviewHref(jobId, loc.query);
+  const review = trial?.outcome?.review ?? null;
   const plan = useMemo(() => reviewTabs(review?.files ?? []), [review]);
   const tabs: TabDef[] = useMemo(() => {
     if (!review) return LEGACY_TABS;
@@ -148,23 +181,57 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
   );
   const crumbs = [
     { label: "Evaluations", href: "/bench" },
-    { label: job?.spec.name ?? jobId, href: jobPath(jobId) },
-    { label: trial ? `${trial.task} · ${trial.method}` : trialId },
+    { label: job?.spec.name ?? jobId, href: back },
+    { label: row ? `${row.task} · ${row.method}` : trialId },
   ];
 
-  if (d.error && !d.data)
+  if (!d.data || !job)
     return (
       <>
         <TopBar crumbs={crumbs} />
-        <Empty title="Bench job not found">{d.error}</Empty>
+        {d.error ? <ReadStatus state={d} label="evaluation" /> : <Loading />}
       </>
     );
-  if (!d.data) return <Loading />;
-  if (!trial || !job)
+  if (requested !== null && !report)
     return (
       <>
         <TopBar crumbs={crumbs} />
-        <Empty title="Trial not found">{trialId}</Empty>
+        {notice}
+        <Link href={back}>Back to the report</Link>
+      </>
+    );
+  const scope = filterRows(rows, job, loc.query);
+  const navigation = <TrialNavigation job={job} rows={scope} trialId={trialId} />;
+  if (!trial)
+    return (
+      <>
+        <TopBar crumbs={crumbs} className="trial-workspace-bar">
+          {navigation}
+        </TopBar>
+        <div className="page">
+          <div className="page-pad col">
+            <h1 className="page-title">{row?.task ?? "Trial not found"}</h1>
+            {report && (
+              <strong>
+                Report r{report.revision} · {row?.method ?? trialId}
+              </strong>
+            )}
+            {row && (
+              <>
+                <span>
+                  {row.evaluation} · {report?.metric} {row.value ?? "—"}
+                </span>
+                <div className="mono">
+                  Solve {row.solveRunId ?? "—"} · Verify {row.verifyRunId ?? "—"}
+                </div>
+              </>
+            )}
+            <div role="alert" className="callout">
+              {row?.unavailable ?? "This trial is not in the selected result set."}
+            </div>
+            <Link href={back}>Back to {report ? `report r${report.revision}` : "evaluation"}</Link>
+          </div>
+        </div>
       </>
     );
   const deriveLegacy = async () => {
@@ -183,8 +250,7 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
   const method = job.spec.methods.find((m) => m.name === trial.method);
   const evidence = job.capabilities?.rescore === "evidence";
   const replay = review?.files.some(isReplay) ?? false;
-  const binary = binaryResult(o, job.capabilities?.scoreKind === "binary");
-  const nav = neighbours(d.data.trials, trial, job.spec.samplePlan, job.capabilities?.scoreKind);
+  const binary = binaryResult(row, job);
   const rescoreLabel = evidence ? "Recheck evidence" : "Rescore";
   const rescore = async () => {
     if (
@@ -212,8 +278,9 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
 
   return (
     <>
-      <TopBar crumbs={crumbs}>
-        {job.revisions[trial.method] &&
+      <TopBar crumbs={crumbs} className="trial-workspace-bar">
+        {!report &&
+          job.revisions[trial.method] &&
           !["empty", "oracle"].includes(
             job.spec.methods.find((m) => m.name === trial.method)?.agent ?? "",
           ) && (
@@ -230,17 +297,21 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
               Adjust configuration
             </Link>
           )}
-        {!job.revisions[trial.method] && method && !["empty", "oracle"].includes(method.agent) && (
-          <button
-            type="button"
-            className="btn sm"
-            onClick={() => void deriveLegacy()}
-            title="Adjust the configuration reconstructed from this older evaluation"
-          >
-            Adjust configuration
-          </button>
-        )}
-        {job.state !== "running" &&
+        {!report &&
+          !job.revisions[trial.method] &&
+          method &&
+          !["empty", "oracle"].includes(method.agent) && (
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => void deriveLegacy()}
+              title="Adjust the configuration reconstructed from this older evaluation"
+            >
+              Adjust configuration
+            </button>
+          )}
+        {!report &&
+          job.state !== "running" &&
           trial.state === "done" &&
           job.capabilities?.rescore !== "none" && (
             <button
@@ -256,14 +327,36 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
               {rescoreLabel}
             </button>
           )}
-        <span className="trial-nav" title="Other trials of this job">
-          <TrialLink jobId={jobId} t={nav.prev} label="‹ Prev" keyHint="[" />
-          <TrialLink jobId={jobId} t={nav.next} label="Next ›" keyHint="]" />
-          <TrialLink jobId={jobId} t={nav.nextFailure} label="Next failure" keyHint="}" />
-        </span>
+        {report ? (
+          <Link
+            className="btn sm"
+            href={back}
+            title="Export the complete report revision from its evaluation"
+          >
+            Back to report r{report.revision}
+          </Link>
+        ) : (
+          trial.solveRunId && (
+            <ExportMenu source={{ kind: "trial", id: trial.id }} primary={false} />
+          )
+        )}
+        {navigation}
       </TopBar>
+      {d.error && <ReadStatus state={d} label="evaluation" />}
+      {notice}
+      {[solveRead, verifyRead].map((s, i) =>
+        s.error ? (
+          <div key={String(i)} role="alert" className="callout">
+            {i ? "Verify" : "Solve"} run unavailable · {s.error}{" "}
+            <button type="button" className="btn sm" onClick={s.reload}>
+              Retry
+            </button>
+          </div>
+        ) : null,
+      )}
       <div className="run-head trial-head">
         <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>
+          {report && <strong>Report r{report.revision}</strong>}
           <TrialResult t={trial} binary={binary} evidence={evidence} />
           <h1 className="ellipsis">
             {trial.task} <span className="faint">·</span> {trial.method}
@@ -272,7 +365,7 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
             )}
           </h1>
           <div className="spacer" />
-          {o && o.score !== null && !binary && (
+          {o && o.evaluation === "valid" && o.score !== null && binary === null && (
             <span className="trial-score num">
               {fmtScore(o.score)}
               <span className="faint"> / {fmtScore(o.maxScore)}</span>
@@ -290,17 +383,19 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
               {method.effort ? ` · ${method.effort}` : ""}
             </span>
           )}
-          {o && o.execution !== "succeeded" && (
-            <span className="chip warn">execution {o.execution}</span>
+          {o && (
+            <span className="inspection-execution">
+              Execution <b>{o.execution}</b> · Evaluation <b>{o.evaluation}</b> · Cleanup{" "}
+              <b className={o.cleanup === "failed" ? "inspection-alert" : ""}>{o.cleanup}</b>
+            </span>
           )}
-          {o && o.cleanup !== "done" && <span className="chip warn">cleanup {o.cleanup}</span>}
           {trial.verification && (
             <span className="chip" title={verificationText(trial.verification)}>
               verified by {trial.verification.by} · {trial.verification.environment} environment
             </span>
           )}
-          <TrialMetrics o={o} metrics={job.metrics} />
-          <span className="faint">{dateTime(trial.createdAt)}</span>
+          {o?.evaluation === "valid" && <TrialMetrics o={o} metrics={job.metrics} />}
+          {!report && <span className="faint">{dateTime(trial.createdAt)}</span>}
         </div>
         {(o?.issues ?? trial.issues).length > 0 && (
           <div className={`trial-issues${o?.evaluation === "valid" ? " neutral" : ""}`}>
@@ -311,15 +406,16 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
         <details className="disclosure" open={!replay}>
           <summary>Execution details</summary>
           <div className="trial-timeline">
-            <PhaseCard label="Solve" run={solve} id={trial.solveRunId} now={now} />
+            <PhaseCard label="Solve" run={solve} trial={trial} now={now} />
             <span className="faint">→</span>
-            {trial.verification?.by === "runner" ? (
+            {!trial.verifyRunId &&
+            trial.verification &&
+            (trial.verification.by === "runner" || trial.verification.environment === "shared") ? (
               <div className="card phase" title={verificationText(trial.verification)}>
-                <b>Verify</b>{" "}
-                <span className="faint">by the upstream runner inside the solve Run</span>
+                <b>Verify</b> <span className="faint">{verificationText(trial.verification)}</span>
               </div>
             ) : (
-              <PhaseCard label="Verify" run={verify} id={trial.verifyRunId} now={now} />
+              <PhaseCard label="Verify" run={verify} trial={trial} now={now} />
             )}
           </div>
           {trial.history.length > 0 && <ScoringHistory history={trial.history} />}
@@ -329,7 +425,7 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
         {tabs.map((t, i) => (
           <a
             key={t.key}
-            href={`?tab=${t.key}`}
+            href={evidenceHref(loc.query, `?tab=${t.key}`)}
             className={tab === t.key ? "on" : ""}
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey) return;
@@ -343,16 +439,20 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
         ))}
       </nav>
       <div className="page" style={{ display: "flex", flexDirection: "column" }}>
-        <TabBody
-          tab={tab}
-          trial={trial}
-          job={job}
-          review={review}
-          solve={solve}
-          verify={verify}
-          evidence={plan.rest}
-          evidenceFile={Number.isInteger(evidenceFile) ? evidenceFile : null}
-        />
+        <RunReportQuery.Provider value={report ? reviewRunQuery(loc.query, trial) : undefined}>
+          <TabBody
+            key={`${trial.id}/${report?.revision ?? "live"}/${trial.solveRunId}/${trial.verifyRunId}`}
+            tab={tab}
+            report={report?.revision}
+            trial={trial}
+            job={job}
+            review={review}
+            solve={solve}
+            verify={verify}
+            evidence={plan.rest}
+            evidenceFile={Number.isInteger(evidenceFile) ? evidenceFile : null}
+          />
+        </RunReportQuery.Provider>
       </div>
     </>
   );
@@ -370,6 +470,7 @@ const LEGACY_TABS: TabDef[] = [
 ];
 function TabBody(props: {
   tab: string;
+  report?: number;
   trial: Trial;
   job: BenchJob;
   review: Review | null;
@@ -415,7 +516,7 @@ function TabBody(props: {
       <TrajectoryTab
         key={`${trial.id}/${solve.id}`}
         run={solve}
-        trialContext={{ job: job.id, trial: trial.id }}
+        trialContext={{ job: job.id, trial: trial.id, adopted: trial, report: props.report }}
       />
     ) : (
       notStarted("solve")
@@ -426,12 +527,6 @@ function TabBody(props: {
 
 const evalClass = (e: string | undefined) =>
   e === "invalid" ? "bad" : e === "unknown" ? "warn" : "";
-
-/** A valid score of a pass / fail benchmark: true when the task was completed, else null. */
-function binaryResult(o: Outcome | null, binary: boolean): boolean | null {
-  if (!binary || !o || o.evaluation !== "valid" || o.score === null || o.maxScore <= 0) return null;
-  return o.score === o.maxScore;
-}
 
 const STATE_LABEL: Record<Trial["state"], string> = {
   pending: "Pending",
@@ -464,11 +559,7 @@ function TrialResult(props: { t: Trial; binary: boolean | null; evidence: boolea
       </span>
     );
   if (binary === null) return null;
-  return (
-    <span className={`chip ${binary ? "good" : "warn"}`}>
-      {binary ? "Task completed" : "Task not completed"}
-    </span>
-  );
+  return <span className={`chip ${binary ? "good" : ""}`}>{binary ? "Passed" : "Unsolved"}</span>;
 }
 
 function TrialConfiguration({ job, trial }: { job: BenchJob; trial: Trial }) {
@@ -639,9 +730,16 @@ function ScoringHistory({ history }: { history: Scoring[] }) {
   );
 }
 
-function PhaseCard(props: { label: string; run: Run | undefined; id: string | null; now: number }) {
-  const { run } = props;
-  if (!props.id)
+function PhaseCard(props: {
+  label: "Solve" | "Verify";
+  run: Run | undefined;
+  trial: Trial;
+  now: number;
+}) {
+  const { run, trial } = props;
+  const { query } = useLocation();
+  const id = props.label === "Solve" ? trial.solveRunId : trial.verifyRunId;
+  if (!id)
     return (
       <div className="card phase">
         <b>{props.label}</b> <span className="faint">not started</span>
@@ -650,12 +748,12 @@ function PhaseCard(props: { label: string; run: Run | undefined; id: string | nu
   if (!run)
     return (
       <div className="card phase">
-        <b>{props.label}</b> <span className="faint mono">{props.id}</span>
+        <b>{props.label}</b> <span className="faint mono">{id}</span>
       </div>
     );
   const u = run.usage;
   return (
-    <Link className="card phase" href={runPath(run.id)}>
+    <Link className="card phase" href={reviewRunHref(run.id, query, trial)} title={run.id}>
       <div className="row" style={{ gap: 8 }}>
         <b>{props.label}</b>
         <StateBadge state={run.state} />
@@ -663,6 +761,7 @@ function PhaseCard(props: { label: string; run: Run | undefined; id: string | nu
         <span className="num muted">{duration(runDuration(run, props.now))}</span>
       </div>
       <div className="faint" style={{ fontSize: 12 }}>
+        <div className="mono">{shortId(run.id)}</div>
         Main request: {run.spec.resources.gpus ? `${run.spec.resources.gpus} GPU · ` : ""}
         {run.spec.resources.cpus} CPU · {run.spec.resources.memGB} GiB RAM
         <div title="Whole Run, including service containers">
@@ -681,8 +780,9 @@ function OutputsView({ solve, verify }: { solve: Run | undefined; verify: Run | 
   const phase = loc.query.get("phase") === "verify" ? "verify" : "solve";
   const run = phase === "verify" ? verify : solve;
   const a = useAsync(
-    () => (run ? api.artifacts(run.id) : Promise.resolve(undefined)),
+    (signal) => (run ? api.artifacts(run.id, signal) : Promise.resolve(undefined)),
     [run?.id, run?.state],
+    { resetKey: run?.id },
   );
   return (
     <div className="report">
@@ -728,39 +828,70 @@ export function neighbours(
   plan?: { items: { sampleId: string }[] },
   scoreKind?: string,
 ) {
-  const rank = planRank(plan);
-  const order = [...trials].sort(
-    (a, b) =>
-      a.task.localeCompare(b.task) || a.method.localeCompare(b.method) || sampleOrder(a, b, rank),
-  );
-  const i = order.findIndex((x) => x.id === t.id);
-  const after = [...order.slice(i + 1), ...order.slice(0, Math.max(i, 0))];
+  return inOrder(sortSamples([...trials], plan), t.id, (x) => failedTrial(x, scoreKind));
+}
+
+function inOrder<T extends { id: string }>(rows: T[], id: string, failed: (x: T) => boolean) {
+  const i = rows.findIndex((t) => t.id === id);
+  const other = i < 0 ? [] : [...rows.slice(i + 1), ...rows.slice(0, i)];
   return {
-    prev: i > 0 ? order[i - 1] : undefined,
-    next: i >= 0 && i < order.length - 1 ? order[i + 1] : undefined,
-    nextFailure: after.find((x) => failedTrial(x, scoreKind)),
+    prev: i > 0 ? rows[i - 1] : undefined,
+    next: i >= 0 ? rows[i + 1] : undefined,
+    nextFailure: other.find(failed),
+    index: i,
   };
 }
 
+function TrialNavigation({
+  job,
+  rows,
+  trialId,
+}: {
+  job: BenchJob;
+  rows: ReviewRow[];
+  trialId: string;
+}) {
+  const { query } = useLocation();
+  const nav = inOrder(rows, trialId, (row) =>
+    row.trial
+      ? failedTrial(row.trial, job.capabilities?.scoreKind)
+      : row.evaluation === "invalid" ||
+        row.evaluation === "unknown" ||
+        binaryResult(row, job) === false,
+  );
+  const tasks = query.get("view") === "matrix" ? [...new Set(rows.map((r) => r.task))] : null;
+  const path = (t: ReviewRow) => {
+    const i = tasks ? tasks.indexOf(t.task) : rows.indexOf(t);
+    return reviewHref(job.id, query, t, Math.floor(i / pageSize) + 1);
+  };
+  return (
+    <span className="trial-nav" title="Within the selected version and filters">
+      {nav.index >= 0 && (
+        <small>
+          {nav.index + 1} / {rows.length}
+        </small>
+      )}
+      <TrialLink path={path} t={nav.prev} label="‹ Prev" keyHint="[" />
+      <TrialLink path={path} t={nav.next} label="Next ›" keyHint="]" />
+      <TrialLink path={path} t={nav.nextFailure} label="Next failure" keyHint="}" />
+    </span>
+  );
+}
+
 function TrialLink({
-  jobId,
+  path,
   t,
   label,
   keyHint,
 }: {
-  jobId: string;
-  t: Trial | undefined;
+  path: (row: ReviewRow) => string;
+  t?: ReviewRow;
   label: string;
   keyHint: string;
 }) {
-  useHotkeys(
-    t
-      ? {
-          [keyHint]: () => navigate(trialPath(jobId, t.id)),
-        }
-      : {},
-  );
-  if (!t)
+  const href = t ? path(t) : null;
+  useHotkeys(href ? { [keyHint]: () => navigate(href) } : {});
+  if (!t || !href)
     return (
       <button type="button" className="btn sm" disabled>
         {label}
@@ -769,7 +900,7 @@ function TrialLink({
   return (
     <Link
       className="btn sm"
-      href={trialPath(jobId, t.id)}
+      href={href}
       title={`${t.task} · ${t.method} #${sampleLabel(t)} (${keyHint})`}
     >
       {label}

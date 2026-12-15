@@ -120,11 +120,11 @@ try {
     await page.goto(`${origin}/runs`);
     const runLink = page.locator(`.page a[href="/runs/${run.id}"]`).first();
     await runLink.waitFor();
-    assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
-    await page.getByRole("button", { name: "Toggle theme", exact: true }).click();
     assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
     await page.getByRole("button", { name: "Toggle theme", exact: true }).click();
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    await page.getByRole("button", { name: "Toggle theme", exact: true }).click();
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
     await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
     await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
     checks.push(`${mode}: the app opens and display preferences remain usable.`);

@@ -25,7 +25,7 @@ it("preserves old Catalog search, expansion and evidence filters", () => {
 });
 
 it("keeps the new home and evaluation list while restoring saved run views", () => {
-  expect(legacyHref("/", new URLSearchParams())).toBeNull();
+  expect(legacyHref("/", new URLSearchParams())).toBe("/bench");
   expect(legacyHref("/bench", new URLSearchParams("q=experiment"))).toBeNull();
   expect(legacyHref("/", new URLSearchParams("folder=research%2Fscience&state=failed"))).toBe(
     "/runs?folder=research%2Fscience&state=failed",

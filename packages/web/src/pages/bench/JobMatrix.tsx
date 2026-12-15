@@ -1,8 +1,9 @@
 import { fmtCi, type MetricDef } from "@zjunlp/orbit/metrics";
 import { useMemo } from "react";
-import { ciTitle, MetricSwitch, ScoreCell } from "../../components/BenchMetrics.tsx";
-import type { BenchJob, MethodSummary, Trial } from "../../lib/api.ts";
+import { ciTitle, ScoreCell } from "../../components/BenchMetrics.tsx";
+import type { BenchJob, MethodSummary } from "../../lib/api.ts";
 
+import type { ReviewRow } from "./inspection.ts";
 import { TrialCell } from "./TrialCell.tsx";
 
 /** Solve resources a task ran with when the benchmark has a resources file. */
@@ -19,23 +20,23 @@ export function JobMatrix({
   trials,
   summary,
   metric,
-  metrics,
-  setMetric,
+  href,
 }: {
   job: BenchJob;
-  trials: Trial[];
+  trials: ReviewRow[];
   summary: MethodSummary[];
   metric: MetricDef;
-  metrics: MetricDef[];
-  setMetric: (name: string) => void;
+  href: (row: ReviewRow) => string;
 }) {
-  const methods = job?.spec.methods.map((m) => m.name) ?? [];
+  const methods = summary.map((s) => s.method);
   const tasks = useMemo(() => [...new Set(trials.map((t) => t.task))], [trials]);
   const cells = useMemo(() => {
-    const m = new Map<string, Trial[]>();
+    const m = new Map<string, ReviewRow[]>();
     for (const t of trials) {
       const k = `${t.task}\u0000${t.method}`;
-      m.set(k, [...(m.get(k) ?? []), t]);
+      const group = m.get(k);
+      if (group) group.push(t);
+      else m.set(k, [t]);
     }
     return m;
   }, [trials]);
@@ -48,7 +49,6 @@ export function JobMatrix({
           trial
         </span>
         <div className="spacer" />
-        <MetricSwitch metrics={metrics} value={metric} onChange={setMetric} />
       </div>
       <div style={{ overflowX: "auto" }}>
         <table className="table matrix">
@@ -68,9 +68,18 @@ export function JobMatrix({
                 </td>
                 {methods.map((m) => (
                   <td key={m}>
-                    <div className="row" style={{ gap: 4, justifyContent: "center" }}>
+                    <div
+                      className="row"
+                      style={{ gap: 4, justifyContent: "center", flexWrap: "wrap" }}
+                    >
                       {(cells.get(`${task}\u0000${m}`) ?? []).map((t) => (
-                        <TrialCell key={t.id} t={t} seeds={job.spec.seeds ?? 1} metric={metric} />
+                        <TrialCell
+                          key={t.id}
+                          row={t}
+                          href={href(t)}
+                          showSeed={!!t.sampleRef || (job.spec.seeds ?? 1) > 1}
+                          metric={metric}
+                        />
                       ))}
                     </div>
                   </td>

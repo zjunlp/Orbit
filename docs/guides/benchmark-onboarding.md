@@ -132,7 +132,7 @@ benchmark 验证。真实接入须用官方任务检查 empty/oracle 或适合�
 
 ## 6. 创建 Evaluation 时先看兼容反馈
 
-在 **New evaluation** 选择已登记环境后，**Configurations** 和 **Review & start** 会显示
+在 **New evaluation** 选择已登记环境后，**Agents & models** 和 **Review** 会显示
 当前 CLI Agent 的准入反馈。已知 MCP/能力阻断会显示原因；凭据下拉仅提供同时满足所选
 Agent harness 与其接受 auth kind 的 profile。编辑配置、切换或刷新环境不会清空配置草稿。
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import {
   IconDownload,
   IconExternal,
@@ -11,6 +11,7 @@ import { type Artifacts, fileUrl, type Run } from "../../lib/api.ts";
 import { parseDelimited } from "../../lib/csv.ts";
 import { ago, bytes, isActive } from "../../lib/format.ts";
 import { safeDecode, setHash, useLocation } from "../../lib/router.ts";
+import { RunReportQuery } from "./ReportLink.tsx";
 import "./artifacts.css";
 
 const IMG = /\.(png|jpe?g|gif|svg|webp)$/i;
@@ -42,6 +43,7 @@ export function ArtifactsTab({
   reload?: () => void;
 }) {
   const loc = useLocation();
+  const directoryQuery = useContext(RunReportQuery) ?? loc.query;
   const scope = loc.query.get("path") ?? "";
   const files = useMemo(
     () => (artifacts?.files ?? []).filter((file) => !scope || file.path.startsWith(`${scope}/`)),
@@ -82,7 +84,7 @@ export function ArtifactsTab({
   return (
     <section className="artifact-browser">
       <nav className="artifact-scope" aria-label="Artifact directory">
-        <Link href={artifactDirectoryHref(run.id, loc.query, "", loc.hash)}>
+        <Link href={artifactDirectoryHref(run.id, directoryQuery, "", loc.hash)}>
           <IconFolder size={14} /> All outputs
         </Link>
         {scope
@@ -97,7 +99,7 @@ export function ArtifactsTab({
                 <Link
                   href={artifactDirectoryHref(
                     run.id,
-                    loc.query,
+                    directoryQuery,
                     parts.slice(0, index + 1).join("/"),
                     loc.hash,
                   )}
@@ -170,7 +172,7 @@ export function ArtifactsTab({
                   key={`d:${r.path}`}
                   className="f"
                   title={r.path}
-                  href={artifactDirectoryHref(run.id, loc.query, r.path)}
+                  href={artifactDirectoryHref(run.id, directoryQuery, r.path)}
                   style={{ paddingLeft: 8 + r.depth * 14 }}
                 >
                   <IconFolder size={13} /> {r.name}

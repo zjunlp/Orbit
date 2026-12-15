@@ -112,13 +112,25 @@ export function Resources() {
         </span>
       </TopBar>
       <div className="page">
-        <div className="page-pad col" style={{ gap: 16 }}>
+        <div className="page-pad col resources-workspace">
           <PageHeader
             title={
               worker || missingNode ? `Resources · ${worker?.name ?? missingNode}` : "Resources"
             }
-            description="GPUs, CPUs, memory, disk and devices Orbit can lease, who holds them and what is waiting."
-          />
+          >
+            {!missingNode && (!worker || worker.info) && (
+              <nav className="resource-jumps" aria-label="Resource sections">
+                {!worker && d.queued.length > 0 && (
+                  <a href="#requests">
+                    Queue <span>{d.queued.length}</span>
+                  </a>
+                )}
+                <a href="#capacity">Capacity</a>
+                <a href="#gpus">GPUs</a>
+                <a href="#leases">Active leases</a>
+              </nav>
+            )}
+          </PageHeader>
           {ledger.error && (
             <div className="callout resource-refresh-error" role="alert">
               <IconAlert size={16} />
@@ -174,6 +186,17 @@ export function Resources() {
             <WorkerDetail n={worker} runs={runs} byId={byId} />
           ) : (
             <>
+              {d.queued.length > 0 && (
+                <section className="card" id="requests">
+                  <div className="card-h">
+                    Queue <span className="sub">{d.queued.length} waiting</span>
+                  </div>
+                  <ResourceQueue
+                    rows={d.queued.map((q) => ({ id: q.runId, reason: q.reason }))}
+                    byId={byId}
+                  />
+                </section>
+              )}
               <NodeDetail
                 res={d.resources}
                 leases={d.leases}
@@ -181,21 +204,6 @@ export function Resources() {
                 byId={byId}
               />
               {d.nodes.length > 0 && <Nodes nodes={d.nodes} runs={runs} onOpen={pick} />}
-              <section className="card">
-                <div className="card-h">
-                  Queue <span className="sub">{d.queued.length}</span>
-                </div>
-                {d.queued.length === 0 ? (
-                  <div className="card-b faint">
-                    Nothing waiting. Runs that cannot get resources wait here instead of failing.
-                  </div>
-                ) : (
-                  <ResourceQueue
-                    rows={d.queued.map((q) => ({ id: q.runId, reason: q.reason }))}
-                    byId={byId}
-                  />
-                )}
-              </section>
             </>
           )}
         </div>
@@ -248,17 +256,17 @@ function NodeDetail({
 
   return (
     <>
-      <div className="stats">
+      <div className="stats capacity-strip" id="capacity">
         <Stat
           eyebrow="GPU exclusive"
-          tone={freeGpus > 0 ? "emerald" : "rose"}
-          v={`${freeGpus} / ${res.gpus.length}`}
+          v={res.gpuError ? "Unknown" : `${freeGpus} / ${res.gpus.length}`}
           l={`GPUs exclusive-free${external ? ` · ${external} externally occupied` : ""}${unknown ? ` · ${unknown} unknown` : ""}`}
-          frac={res.gpus.length ? 1 - freeGpus / res.gpus.length : 0}
+          frac={
+            res.gpus.length && !res.gpuError && !unknown ? freeGpus / res.gpus.length : undefined
+          }
         />
         <Stat
           eyebrow="GPU shared"
-          tone="indigo"
           v={
             res.gpuError
               ? "Unknown"
@@ -280,7 +288,6 @@ function NodeDetail({
         />
         <Stat
           eyebrow="CPU leases"
-          tone="cyan"
           v={`${leasedCpus} / ${res.cpu.count}`}
           l={`CPUs leased · ${res.cpu.busy.toFixed(0)} in use · load ${res.cpu.load1.toFixed(1)}`}
           frac={leasedCpus / res.cpu.count}
@@ -288,19 +295,17 @@ function NodeDetail({
         />
         <Stat
           eyebrow="System memory"
-          tone="violet"
           v={`${(res.memory.totalGB - res.memory.availableGB).toFixed(0)} / ${res.memory.totalGB.toFixed(0)} GB`}
           l={`memory used · ${leasedMem} GB leased`}
           frac={1 - res.memory.availableGB / res.memory.totalGB}
         />
         <Stat
           eyebrow="Disk storage"
-          tone="amber"
           v={`${res.disk.freeGB.toFixed(0)} GB`}
           l={`disk free · ${res.disk.path}`}
-          frac={1 - res.disk.freeGB / res.disk.totalGB}
+          frac={res.disk.freeGB / res.disk.totalGB}
         />
-        <Stat eyebrow="Scheduler queue" tone="emerald" v={String(queued)} l="runs queued" />
+        <Stat eyebrow="Scheduler queue" v={String(queued)} l="runs queued" />
       </div>
 
       <div className="resource-capacity-grid">
@@ -399,7 +404,7 @@ function NodeDetail({
         )}
       </div>
 
-      <section className="col" style={{ gap: 8 }}>
+      <section id="gpus" className="col" style={{ gap: 8 }}>
         <h3 className="section-title">GPUs</h3>
         {res.gpuError && (
           <div className="callout" style={{ "--c": "var(--st-cancelled)" } as React.CSSProperties}>
@@ -513,7 +518,7 @@ function NodeDetail({
         )}
       </section>
 
-      <section className="card">
+      <section id="leases" className="card">
         <div className="card-h">
           Active leases <span className="sub">{active.length}</span>
         </div>
@@ -643,13 +648,6 @@ function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map
           </dl>
         </div>
       </section>
-      {i ? (
-        <NodeDetail res={i.resources} leases={i.leases} queued={i.queued} byId={byId} />
-      ) : (
-        <Empty title={`No report from ${n.name} yet`} icon={<IconChip size={28} />}>
-          The primary asks every node for its resources every few seconds.
-        </Empty>
-      )}
       {waiting.length > 0 && (
         <section className="card">
           <div className="card-h">
@@ -661,6 +659,13 @@ function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map
             ordered={false}
           />
         </section>
+      )}
+      {i ? (
+        <NodeDetail res={i.resources} leases={i.leases} queued={i.queued} byId={byId} />
+      ) : (
+        <Empty title={`No report from ${n.name} yet`} icon={<IconChip size={28} />}>
+          The primary asks every node for its resources every few seconds.
+        </Empty>
       )}
     </>
   );
@@ -685,7 +690,13 @@ function ResourceQueue({
     .map((row, index) => ({ ...row, position: index + 1 }))
     .filter((row) => {
       const run = byId.get(row.id);
-      return [row.id, run?.spec.name, run?.spec.group, row.reason].some((text) =>
+      const owners =
+        run?.queue?.blockedBy.flatMap((owner) => [
+          owner.node,
+          owner.runId,
+          byId.get(owner.runId)?.spec.name,
+        ]) ?? [];
+      return [row.id, run?.spec.name, run?.spec.group, row.reason, ...owners].some((text) =>
         text?.toLowerCase().includes(term),
       );
     });
@@ -712,7 +723,7 @@ function ResourceQueue({
           <input
             className="input"
             type="search"
-            placeholder="Name, ID, group or waiting reason"
+            placeholder="Name, ID, reason or blocking run"
             value={search}
             onChange={(event) =>
               setQuery({ queue: event.currentTarget.value || null, queue_page: null })
@@ -738,6 +749,13 @@ function ResourceQueue({
       </div>
       {searchReady && !visible.length && (
         <p className="card-b muted">No waiting runs match this search.</p>
+      )}
+      {visible.length > 0 && (
+        <div className="queue-columns" aria-hidden="true">
+          <span>Run</span>
+          <span>Requested resources</span>
+          <span>Waiting because</span>
+        </div>
       )}
       <ol className="resource-queue">
         {visible.map((q) => {
@@ -1059,14 +1077,12 @@ function Nodes({
 /** `frac` fills the main bar; `used` (measured use, e.g. CPUs) is drawn as a thin bar under it. */
 function Stat({
   eyebrow,
-  tone,
   v,
   l,
   frac,
   used,
 }: {
   eyebrow?: string;
-  tone?: "indigo" | "cyan" | "violet" | "amber" | "emerald" | "rose";
   v: string;
   l: string;
   frac?: number;
@@ -1074,16 +1090,8 @@ function Stat({
 }) {
   const f =
     frac === undefined || !Number.isFinite(frac) ? undefined : Math.max(0, Math.min(1, frac));
-  const c =
-    f === undefined
-      ? undefined
-      : f > 0.9
-        ? "var(--st-failed)"
-        : f > 0.7
-          ? "var(--st-cancelled)"
-          : "var(--accent)";
   return (
-    <div className={`card card-b stat${tone ? ` tone-${tone}` : ""}`}>
+    <div className="stat">
       {eyebrow && <span className="k">{eyebrow}</span>}
       <span className="v num">{v}</span>
       <span className="l" title={l}>
@@ -1091,11 +1099,7 @@ function Stat({
       </span>
       {f !== undefined && (
         <div className="bar" style={{ marginTop: 6 }}>
-          <span
-            style={
-              { width: `${Math.max(0, Math.min(1, f)) * 100}%`, "--c": c } as React.CSSProperties
-            }
-          />
+          <span style={{ width: `${f * 100}%`, "--c": "var(--leaf)" } as React.CSSProperties} />
         </div>
       )}
       {used !== undefined && Number.isFinite(used) && (

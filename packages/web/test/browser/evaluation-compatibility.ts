@@ -60,6 +60,7 @@ let state = "blocked";
 let marker = true;
 let unavailable = false;
 let tasksUnavailable = false;
+let pagedTasks = false;
 let registryUnavailable = false;
 let holdAlpha = false;
 let held: Route | undefined;
@@ -113,7 +114,18 @@ await context.route("**/api/v1/**", async (route) => {
     if (tasksUnavailable)
       return route.fulfill({ status: 503, json: { error: "Synthetic task listing failure" } });
     json = {
-      tasks: [{ id: "one", title: "Synthetic task", supported: true, reason: null, tags: {} }],
+      tasks: pagedTasks
+        ? Array.from({ length: 101 }, (_, i) => ({
+            id: `task-${i}`,
+            title: `Case ${i}`,
+            supported: true,
+            reason: null,
+            tags: {},
+            ...(i === 100
+              ? { methodLimit: { methods: ["oracle"], reason: "Oracle trial only" } }
+              : {}),
+          }))
+        : [{ id: "one", title: "Synthetic task", supported: true, reason: null, tags: {} }],
       metrics: [],
       capabilities,
     };
@@ -143,7 +155,9 @@ const refresh = () =>
 const feedback = () => page.getByRole("region", { name: /^Compatibility for/ }).first();
 async function configuration() {
   await continueButton().click();
-  await page.getByRole("combobox", { name: "Type", exact: true }).selectOption("custom");
+  await page
+    .getByRole("combobox", { name: "Agent or baseline", exact: true })
+    .selectOption("custom");
   await page.getByRole("combobox", { name: "Auth profile", exact: true }).selectOption("good");
 }
 try {
@@ -270,9 +284,19 @@ try {
   await start.click();
   await page.getByRole("alert").filter({ hasText: "Synthetic submission received" }).waitFor();
   assert.equal(posts, 1);
+  assert.ok(new URL(page.url()).searchParams.get("requestId"));
   unavailable = false;
   state = "unknown";
-  await refresh().click();
+  await page.goto(`${base}/bench/new?benchmark=alpha&agent=custom`);
+  await continueButton().click();
+  assert.equal(
+    await page.getByRole("combobox", { name: "Agent or baseline", exact: true }).inputValue(),
+    "custom",
+  );
+  await page.getByRole("combobox", { name: "Auth profile", exact: true }).selectOption("good");
+  await continueButton().click();
+  await start.waitFor();
+  assert.equal(posts, 1);
   await feedback()
     .getByText(/Compatibility unknown/)
     .waitFor();
@@ -328,7 +352,7 @@ try {
   assert.equal(await continueButton().isEnabled(), true);
   assert.match(
     await page
-      .getByRole("combobox", { name: "Type", exact: true })
+      .getByRole("combobox", { name: "Agent or baseline", exact: true })
       .locator("option:checked")
       .innerText(),
     /not verified/,
@@ -338,9 +362,13 @@ try {
   await feedback()
     .getByText(/Declared configuration checks allow/)
     .waitFor();
-  await page.getByRole("combobox", { name: "Type", exact: true }).selectOption("oracle");
+  await page
+    .getByRole("combobox", { name: "Agent or baseline", exact: true })
+    .selectOption("oracle");
   assert.equal(await continueButton().isEnabled(), true);
-  await page.getByRole("combobox", { name: "Type", exact: true }).selectOption("external");
+  await page
+    .getByRole("combobox", { name: "Agent or baseline", exact: true })
+    .selectOption("external");
   await page
     .getByRole("textbox", { name: "Installed policy entrypoint", exact: true })
     .fill("synthetic:policy");
@@ -369,9 +397,43 @@ try {
   await (await waitHeld()).fulfill({ json: response("alpha") }).catch(() => {});
   assert.equal(await continueButton().isEnabled(), true);
   assert.doesNotMatch(await feedback().innerText(), /Cannot submit/);
+  await page.goto(`${base}/bench/new?from=synthetic-source&method=removed`);
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "Select a single evaluated configuration" })
+    .waitFor();
+  pagedTasks = true;
+  await page.goto(`${base}/bench/new?benchmark=beta`);
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  const finalTask = page.getByRole("checkbox", { name: /task-100/ });
+  assert.equal(await finalTask.isChecked(), true);
+  await continueButton().click();
+  assert.equal(await continueButton().isDisabled(), true);
+  const types = page.getByRole("combobox", { name: "Agent or baseline", exact: true });
+  await types.first().selectOption("custom");
+  await page.getByRole("combobox", { name: "Auth profile", exact: true }).selectOption("good");
+  await feedback()
+    .getByText(/task-100.*Oracle trial only/)
+    .waitFor();
+  assert.equal(await continueButton().isDisabled(), true);
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await finalTask.uncheck();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Find tasks" }).fill("task-99");
+  await page.getByRole("button", { name: "Add matches" }).click();
+  await continueButton().click();
+  await page.getByRole("button", { name: "Add another setup" }).click();
+  await types.nth(1).selectOption("oracle");
+  await continueButton().click();
+  await start.waitFor();
+  assert.match(
+    await page.locator(".bench-trial-count").innerText(),
+    /1 task × 2 setups × 1 repetition/,
+  );
+  assert.equal(posts, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "passed: synthetic HTTP fresh blocked despite history, selected auth kinds, unknown/error/legacy handling, copy/import, special methods, refresh preservation, review blocking, late benchmark response and narrow keyboard layout",
+    "passed: synthetic HTTP fresh blocked despite history, selected auth kinds, unknown/error/legacy handling, copy/import, special methods, refresh preservation, review blocking, late benchmark response, task pagination and restrictions, multi-setup review and narrow keyboard layout",
   );
 } finally {
   await browser.close();

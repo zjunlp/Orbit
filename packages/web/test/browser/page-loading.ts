@@ -39,8 +39,13 @@ const watch = (page: Page) => {
 const login = async (page: Page) => {
   const code = await client.loginCode();
   await page.goto(`${daemon.url}/login?code=${encodeURIComponent(code.code)}&next=%2F`);
-  await page.getByRole("heading", { name: "Execute. Evaluate. Review.", exact: true }).waitFor();
-  await page.getByText("Loading overview…", { exact: true }).waitFor({ state: "hidden" });
+  await page.getByRole("heading", { name: "Evaluations", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Add a benchmark", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/bench");
+  assert.equal(
+    await page.locator('.rail a[href="/configurations"], .rail a[href="/overview"]').count(),
+    0,
+  );
 };
 const rail = (page: Page, path: string) => page.locator(`.rail a[href="${path}"]`);
 async function routeReady(page: Page, path: string) {
@@ -82,10 +87,11 @@ try {
     !initialAssets.some((name) =>
       /^(Configurations|Trial|RunDetail|Trajectory|NewJob)-/.test(name),
     ),
-    "Unopened workflow pages must not load with Overview",
+    "Unopened workflow pages must not load with Evaluations",
   );
-  await page.screenshot({ path: join(output, "overview-desktop.png") });
+  await page.screenshot({ path: join(output, "evaluations-desktop.png") });
   const paths = [
+    "/overview",
     "/benchmarks",
     "/benchmarks?mode=add",
     "/benchmarks?mode=resources",
@@ -137,9 +143,9 @@ try {
   );
   await page.getByRole("button", { name: "Toggle theme", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 900 });
-  await page.screenshot({ path: join(output, "library-mobile-light.png") });
+  await page.screenshot({ path: join(output, "library-mobile-dark.png") });
   checks.push(
-    `initial Overview ${initialBytes} JavaScript bytes; ${paths.length} routes/subviews, mobile width, back navigation and direct refresh`,
+    `initial Evaluations ${initialBytes} JavaScript bytes; ${paths.length} routes/subviews, mobile width, back navigation and direct refresh`,
   );
   console.log(`passed: ${checks.at(-1)}`);
   await context.close();
@@ -156,12 +162,14 @@ try {
     await route.continue();
   });
   try {
-    await rail(slow, "/configurations").click();
+    await slow.getByRole("link", { name: "Setup history" }).click();
     await entered.promise;
     await slow.getByRole("status").filter({ hasText: "Loading page" }).waitFor();
-    assert(await rail(slow, "/settings").isVisible());
+    await slow.getByRole("button", { name: "Open navigation" }).click();
+    const menu = slow.getByRole("dialog", { name: "Navigation" });
+    assert(await menu.getByRole("link", { name: "Settings" }).isVisible());
     await slow.screenshot({ path: join(output, "loading-mobile.png") });
-    await rail(slow, "/settings").click();
+    await menu.getByRole("link", { name: "Settings" }).click();
     await slow.getByRole("heading", { name: "Settings", exact: true }).waitFor();
     const arrived = slow.waitForResponse((response) =>
       /\/assets\/Configurations-.*\.js$/.test(response.url()),
@@ -170,7 +178,8 @@ try {
     await (await arrived).finished();
     assert(await slow.getByRole("heading", { name: "Settings", exact: true }).isVisible());
     assert.equal(new URL(slow.url()).pathname, "/settings");
-    await rail(slow, "/configurations").click();
+    await slow.keyboard.press("g");
+    await slow.keyboard.press("m");
     await slow.getByRole("button", { name: "Refresh configurations", exact: true }).waitFor();
     await slow.screenshot({ path: join(output, "configurations-mobile.png") });
     checks.push(

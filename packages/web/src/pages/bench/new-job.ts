@@ -171,12 +171,34 @@ export function profileAllowed(profile: AuthProfile, agent: string, definition?:
   return profile.harness === agent && (!definition || definition.auth.kinds.includes(profile.kind));
 }
 
+/** Summarize only settings that actually apply to the selected execution type. */
+export function runParameters(d: MethodDraft) {
+  if (d.candidate || (!isCliAgent(d.agent) && d.agent !== "external")) return [];
+  const parts = [];
+  if (d.effort.trim()) parts.push(`${d.effort.trim()} effort`);
+  if (isCliAgent(d.agent) && d.bundle.trim()) parts.push("Custom bundle");
+  if (d.agent === "external") {
+    if (d.config.trim() && d.config.trim() !== "{}") parts.push("Policy settings");
+    if (d.passEnv.trim()) parts.push("Pass-through variables");
+  }
+  return parts;
+}
+
+export function draftModel(d: MethodDraft, profiles?: AuthProfile[]) {
+  if (d.candidate || (!isCliAgent(d.agent) && d.agent !== "external")) return null;
+  if (d.model.trim()) return d.model.trim();
+  if (d.agent === "external") return "Policy default";
+  const preset = profiles?.find((p) => p.name === d.auth && p.harness === d.agent)?.model;
+  return preset ? `${preset} (profile default)` : "Agent default";
+}
+
 export function configurationBlocker(
   draft: MethodDraft,
   profiles?: AuthProfile[],
   definitions?: AgentDefinition[],
   cell?: CompatibilityCell,
 ): string | null {
+  if (!draft.agent) return "Select an Agent, policy or baseline.";
   if (!isCliAgent(draft.agent)) return null;
   const definition = definitions?.find((entry) => entry.name === draft.agent);
   if (definitions && !definition) return `Agent ${draft.agent} is not registered.`;
@@ -440,6 +462,20 @@ export function evaluationTimeoutMin(
     : Math.min(minutes ?? calibrationBudget, calibrationBudget);
 }
 
+export function taskMethodBlocker(
+  selectedTasks: readonly BenchTask[],
+  methods: readonly Pick<Method, "agent" | "name">[],
+): string | null {
+  for (const task of selectedTasks) {
+    const limit = task.methodLimit;
+    if (!limit) continue;
+    const rejected = methods.find((method) => !capabilityAllows(limit.methods, method.agent));
+    if (rejected)
+      return `${task.id} cannot run ${rejected.name || rejected.agent}. ${limit.reason}`;
+  }
+  return null;
+}
+
 export function evaluationSpec(
   fields: EvaluationFields,
   methods: Method[],
@@ -455,12 +491,11 @@ export function evaluationSpec(
   if (fields.name.length > 200) throw new Error("Evaluation name must be at most 200 characters.");
   if (!methods.length) throw new Error("Add at least one configuration.");
   const selection = new Set(selected);
-  for (const task of tasks) {
-    const limit = task.methodLimit;
-    if (!limit || !selection.has(task.id)) continue;
-    const rejected = methods.find((method) => !capabilityAllows(limit.methods, method.agent));
-    if (rejected) throw new Error(`${task.id} cannot run ${rejected.name}. ${limit.reason}`);
-  }
+  const taskBlocker = taskMethodBlocker(
+    tasks.filter((task) => selection.has(task.id)),
+    methods,
+  );
+  if (taskBlocker) throw new Error(taskBlocker);
   const spec = {
     benchmark: fields.benchmark,
     tasks: selected,

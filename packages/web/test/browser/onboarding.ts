@@ -121,7 +121,7 @@ try {
     .fill("/synthetic/late");
   await page.getByRole("button", { name: "Create tutorial", exact: true }).click();
   await page.getByRole("button", { name: "Creating tutorial…" }).waitFor();
-  await page.getByRole("link", { name: "Back to library" }).click();
+  await page.getByRole("link", { name: "All benchmarks", exact: true }).click();
   await page.getByRole("link", { name: "Add your own benchmark", exact: true }).click();
   release();
   await page.getByRole("heading", { name: "Create a synthetic tutorial" }).waitFor();

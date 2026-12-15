@@ -112,7 +112,7 @@ print((Path(__file__).parent / "listing.json").read_text())
     `${daemon.url}/login?code=${encodeURIComponent(login.code)}&next=${encodeURIComponent("/bench/new?benchmark=synthetic-environment")}`,
   );
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.getByRole("combobox", { name: "Type", exact: true }).selectOption(name);
+  await page.getByRole("combobox", { name: "Agent or baseline", exact: true }).selectOption(name);
   await page
     .getByRole("combobox", { name: "Auth profile", exact: true })
     .selectOption("synthetic-placeholder");

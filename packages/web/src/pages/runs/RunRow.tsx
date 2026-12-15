@@ -83,6 +83,7 @@ export function RunRow(props: {
         <input
           type="checkbox"
           className="check"
+          aria-label={`Select ${runTitle(run)}`}
           checked={props.selected}
           onChange={props.onSelect}
         />
@@ -91,11 +92,10 @@ export function RunRow(props: {
         <StateBadge state={run.state} />
       </td>
       <td>
-        <div className="row" style={{ gap: 8, paddingLeft: inGroup ? 18 : 0 }}>
+        <div className="row run-entry" style={{ paddingLeft: inGroup ? 18 : 0 }}>
           <Link
             href={runPath(run.id)}
-            className="ellipsis"
-            style={{ color: "var(--text)", fontWeight: 500 }}
+            className="ellipsis run-entry-link"
             title={runTitle(run)}
             onClick={(e) => {
               e.stopPropagation();
@@ -124,18 +124,23 @@ export function RunRow(props: {
           )}
         </div>
         {run.state === "queued" && run.reason && (
-          <div
-            className="faint"
+          <Link
+            className="queue-reason"
+            href={`/resources?queue=${encodeURIComponent(run.id)}${run.remote ? `&node=${encodeURIComponent(run.node)}` : ""}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onLinkClick(e);
+            }}
             style={{
               fontSize: 11.5,
               paddingLeft: inGroup ? 18 : 0,
               lineHeight: 1.2,
-              marginTop: -4,
+              marginTop: 2,
               marginBottom: 4,
             }}
           >
-            {run.reason}
-          </div>
+            {run.reason} →
+          </Link>
         )}
       </td>
       <td>

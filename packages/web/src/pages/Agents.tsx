@@ -1,9 +1,15 @@
 // Agents (design §5): every harness Orbit can drive, what it can do (declared / wired into
 // containers / shown by a real run), its credentials and evidence, and which benchmark it can take.
-import { useState } from "react";
-import { IconBot, IconCheck, IconChevron, IconChevronDown, IconX } from "../components/icons.tsx";
+import {
+  IconBot,
+  IconChevron,
+  IconChevronDown,
+  IconKey,
+  IconLoader,
+  IconPlus,
+  IconX,
+} from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
-import { TopBar } from "../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../components/ui.tsx";
 import {
   type AgentCatalogEntry,
@@ -31,13 +37,6 @@ export function capLevel(c: CapabilityState): "none" | "declared" | "wired" | "e
   if (!c.wired) return "declared";
   return c.evidence ? "evidence" : "wired";
 }
-const CAP_TITLE = {
-  none: "not declared",
-  declared: "declared, but Orbit does not wire it into containers yet",
-  wired: "declared and wired; no valid trial that required it yet",
-  evidence: "a valid trial of a benchmark that requires it",
-};
-
 const install = (a: AgentCatalogEntry) =>
   a.definition.install.kind === "host"
     ? a.available
@@ -61,118 +60,99 @@ export function AgentsPage() {
     { poll: true, pollMs: 15000 },
   );
   const agents = cat.data?.agents ?? [];
-  const evidenced = agents.filter((a) => a.evidence).length;
-  const mcp = agents.filter((a) => a.capabilities.mcp.wired).length;
-  const gui = agents.filter((a) => a.capabilities.gui.wired).length;
-  const withAuth = agents.filter((a) => a.profiles.length).length;
   const tabBtn = (t: typeof tab, label: string, count?: number) => (
     <button
       type="button"
       role="tab"
       className={tab === t ? "on" : ""}
       aria-selected={tab === t}
-      onClick={() => setQuery({ tab: t === "agents" ? null : t, open: null })}
+      onClick={() =>
+        setQuery({
+          tab: t === "agents" ? null : t,
+          open: null,
+          agent: null,
+          benchmark: null,
+          selected: null,
+          all: null,
+        })
+      }
     >
       {label}
       {count !== undefined && <span className="count">{count}</span>}
     </button>
   );
   return (
-    <>
-      <TopBar crumbs={[{ label: "Agents" }]}>
-        <Link className="btn sm" href="/settings">
-          Credentials
-        </Link>
-        <Link className="btn primary sm" href="/bench/new">
-          New evaluation
-        </Link>
-      </TopBar>
-      <div className="page">
-        <div className="page-pad col agents-page" style={{ gap: 16 }}>
-          <PageHeader
-            title="Agents"
-            description="Agent harnesses Orbit can run, what they support, their credentials on this node and the evidence that they work here."
-          />
-          <ReadStatus state={cat} label="Agents" />
-          {cat.data && (
-            <div className="hub-stats">
-              <div className="hub-stat">
-                <b className="num">{agents.length}</b>
-                <span>agents</span>
-                <small className="faint">
-                  {agents.filter((a) => a.definition.origin === "builtin").length} built in ·{" "}
-                  {agents.filter((a) => a.definition.origin !== "builtin").length} yours
-                </small>
-              </div>
-              <div className="hub-stat good">
-                <b className="num">{evidenced}</b>
-                <span>with evidence here</span>
-                <small className="faint">a valid trial or a passed auth test</small>
-              </div>
-              <div className="hub-stat">
-                <b className="num">{mcp}</b>
-                <span>MCP wired</span>
-                <small className="faint">
-                  {agents.filter((a) => a.capabilities.mcp.declared).length} declare it
-                </small>
-              </div>
-              <div className="hub-stat">
-                <b className="num">{gui}</b>
-                <span>GUI capable</span>
-                <small className="faint">can drive browser / desktop tasks</small>
-              </div>
-              <div className="hub-stat">
-                <b className="num">{withAuth}</b>
-                <span>with credentials</span>
-                <small className="faint">auth profiles on this node</small>
-              </div>
-            </div>
-          )}
-          <div className="subtabs" role="tablist" aria-label="Agents view">
-            {tabBtn("agents", "Agents", cat.data ? agents.length : undefined)}
-            {tabBtn("compatibility", "Agent × benchmark")}
-            {tabBtn("external", "External policies", cat.data?.external.length)}
-          </div>
-          {tab === "agents" &&
-            (cat.data ? (
-              <AgentCards agents={agents} />
-            ) : (
-              !cat.error && <Loading what="Loading Agents" />
-            ))}
-          {tab === "compatibility" && <Compatibility />}
-          {tab === "external" &&
-            (cat.data ? (
-              <ExternalTable rows={cat.data.external} />
-            ) : (
-              !cat.error && <Loading what="Loading external policies" />
-            ))}
+    <div className="page">
+      <div className="page-pad col agents-page">
+        <PageHeader title="Agents">
+          <Link className="btn ghost" href="/settings">
+            <IconKey size={15} /> Credentials
+          </Link>
+          <Link className="btn primary" href="/bench/new">
+            <IconPlus size={16} /> New evaluation
+          </Link>
+        </PageHeader>
+        <div className="subtabs" role="tablist" aria-label="Agents view">
+          {tabBtn("agents", "Agents", cat.data ? agents.length : undefined)}
+          {tabBtn("compatibility", "Agent × benchmark")}
+          {tabBtn("external", "External policies", cat.data?.external.length)}
         </div>
+        {cat.error && <ReadStatus state={cat} label="Agents" />}
+        {tab === "agents" &&
+          (cat.data ? (
+            <AgentCards agents={agents} />
+          ) : (
+            !cat.error && <Loading what="Loading Agents" />
+          ))}
+        {tab === "compatibility" && <Compatibility />}
+        {tab === "external" &&
+          (cat.data ? (
+            <ExternalTable rows={cat.data.external} />
+          ) : (
+            !cat.error && <Loading what="Loading external policies" />
+          ))}
+        {!cat.error && tab !== "compatibility" && <ReadStatus state={cat} label="Agents" />}
       </div>
-    </>
+    </div>
   );
 }
 
-function CapPills({ a }: { a: AgentCatalogEntry }) {
-  if (!CAPS.some(([key]) => a.capabilities[key].declared))
-    return <span className="faint">No capabilities declared</span>;
+function credentialSummary(a: AgentCatalogEntry) {
+  const failed = a.profiles.filter((p) => p.test && !p.test.ok);
+  const tested = a.profiles.filter((p) => p.test);
+  const supported = a.profiles.filter((p) =>
+    a.definition.auth.kinds.some((kind) => kind === p.kind),
+  );
+  return { failed, tested, supported };
+}
+
+function Credentials({ a }: { a: AgentCatalogEntry }) {
+  const { failed, tested, supported } = credentialSummary(a);
+  if (!a.profiles.length) return <Link href="/settings">Add credentials</Link>;
+  const count = a.profiles.length;
   return (
-    <span className="cap-pills">
-      {CAPS.map(([k, label, what]) => {
-        const lvl = capLevel(a.capabilities[k]);
-        if (lvl === "none") return null;
-        return (
-          <span
-            key={k}
-            className={`cap-pill cap-${lvl}`}
-            title={`${label}: ${what} — ${CAP_TITLE[lvl]}`}
-          >
-            {lvl === "evidence" && <IconCheck size={11} />}
-            {label}
-            {lvl === "declared" && <small> · not wired</small>}
-          </span>
-        );
-      })}
-    </span>
+    <>
+      <span>
+        {count} {count === 1 ? "profile" : "profiles"}
+      </span>
+      {!supported.length && <small className="bad-text">No compatible kind</small>}
+      {!tested.length ? (
+        <small>Not tested</small>
+      ) : failed.length ? (
+        <small className="bad-text">
+          {failed.length === 1 ? "Last test failed" : `${failed.length} failed tests`}
+          {failed.length === 1 && count > 1 ? ` · ${failed[0]?.name}` : ""}
+        </small>
+      ) : (
+        <small>
+          {tested.length === count
+            ? count === 1
+              ? "Last test passed"
+              : "Last tests passed"
+            : `${tested.length} passed · ${count - tested.length} untested`}
+        </small>
+      )}
+    </>
   );
 }
 
@@ -181,7 +161,7 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
   const open = loc.query.get("open");
   const query = loc.query.get("q") ?? "";
   const filter =
-    ["all", "credentials", "evidence", "mcp", "gui"].find(
+    ["all", "attention", "credentials", "evidence", "trials", "mcp", "gui"].find(
       (value) => value === loc.query.get("show"),
     ) ?? "all";
   const needle = query.trim().toLowerCase();
@@ -195,16 +175,21 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
       ]
         .join(" ")
         .toLowerCase();
+      const { failed, supported } = credentialSummary(a);
       const matches =
-        filter === "credentials"
-          ? a.profiles.length > 0
-          : filter === "evidence"
-            ? Boolean(a.evidence)
-            : filter === "mcp"
-              ? a.capabilities.mcp.wired
-              : filter === "gui"
-                ? a.capabilities.gui.wired
-                : true;
+        filter === "attention"
+          ? !a.available || !supported.length || failed.length > 0
+          : filter === "trials"
+            ? a.usage.valid > 0
+            : filter === "credentials"
+              ? a.profiles.length > 0
+              : filter === "evidence"
+                ? Boolean(a.evidence)
+                : filter === "mcp"
+                  ? a.capabilities.mcp.wired
+                  : filter === "gui"
+                    ? a.capabilities.gui.wired
+                    : true;
       return matches && text.includes(needle);
     })
     .sort(
@@ -237,8 +222,10 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
             }
           >
             <option value="all">All Agents</option>
+            <option value="attention">Needs attention</option>
             <option value="credentials">With credentials</option>
-            <option value="evidence">With evidence here</option>
+            <option value="trials">With valid trials</option>
+            <option value="evidence">Trial or auth evidence</option>
             <option value="mcp">MCP wired</option>
             <option value="gui">GUI wired</option>
           </select>
@@ -264,22 +251,26 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
         </Empty>
       ) : (
         <div className="agent-cards">
+          <div className="agent-list-heading" aria-hidden="true">
+            <span>Agent</span>
+            <span>Harness</span>
+            <span>Credentials</span>
+            <span>Wired capabilities</span>
+            <span>Trial evidence</span>
+          </div>
           {sorted.map((a) => {
             const name = a.definition.name;
             const isOpen = open === name;
             const detailId = `agent-detail-${encodeURIComponent(name)}`;
-            const lastTest = a.profiles
-              .map((p) => p.test)
-              .filter((t) => t !== null)
-              .sort((a, b) => b.at.localeCompare(a.at))[0];
-            const isReady = Boolean(a.available && (a.evidence || a.profiles.length > 0));
+            const wired = CAPS.filter(([k]) => a.capabilities[k].wired).map(([, label]) => label);
+            const installKind = a.definition.install.kind;
             return (
               <article
                 key={name}
-                className={`card agent-card${isReady ? " is-ready" : ""}${isOpen ? " is-open" : ""}`}
+                className={`agent-card${isOpen ? " is-open" : ""}`}
                 aria-label={name}
               >
-                <div className="agent-card-heading">
+                <div className="agent-card-row">
                   <h3>
                     <button
                       type="button"
@@ -289,74 +280,60 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
                       aria-controls={isOpen ? detailId : undefined}
                       onClick={() => setQuery({ open: isOpen ? null : name })}
                     >
-                      <span className="agent-card-title-row">
-                        <span className="mono">{name}</span>
-                        {isReady ? (
-                          <span className="chip score-hi">Ready</span>
-                        ) : (
-                          <span className="chip">Needs setup</span>
-                        )}
+                      {isOpen ? <IconChevronDown size={15} /> : <IconChevron size={15} />}
+                      <span>
+                        {name}
+                        {a.definition.origin !== "builtin" && <small>Custom</small>}
                       </span>
-                      {isOpen ? <IconChevronDown size={16} /> : <IconChevron size={16} />}
                     </button>
                   </h3>
-                  {a.definition.origin !== "builtin" && <span className="chip">Your Agent</span>}
-                  <p>{a.definition.description}</p>
+                  <dl>
+                    <div>
+                      <dt>Harness</dt>
+                      <dd>
+                        <span className={a.available ? "" : "bad-text"}>
+                          {!a.available
+                            ? "Unavailable"
+                            : installKind === "host"
+                              ? "Found on host"
+                              : installKind === "install"
+                                ? "Installs at runtime"
+                                : "Provided by image"}
+                        </span>
+                        {a.version && <small>{a.version}</small>}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Credentials</dt>
+                      <dd>
+                        <Credentials a={a} />
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Wired capabilities</dt>
+                      <dd>{wired.length ? wired.join(" · ") : "None wired"}</dd>
+                    </div>
+                    <div>
+                      <dt>Trial evidence</dt>
+                      <dd>
+                        {a.evidence?.kind === "trial" && a.evidence.job ? (
+                          <Link href={trialPath(a.evidence.job, a.evidence.ref)}>
+                            {a.usage.valid} valid
+                          </Link>
+                        ) : a.usage.valid ? (
+                          `${a.usage.valid} valid`
+                        ) : (
+                          "No valid trials"
+                        )}
+                        <small>
+                          {a.usage.jobs
+                            ? `${a.usage.trials} trials · ${a.usage.jobs} ${a.usage.jobs === 1 ? "job" : "jobs"}`
+                            : "No evaluations"}
+                        </small>
+                      </dd>
+                    </div>
+                  </dl>
                 </div>
-                <dl className="agent-card-facts">
-                  <div>
-                    <dt>On this node</dt>
-                    <dd>
-                      <span className={a.available ? "" : "bad-text"}>{install(a)}</span>
-                      <small>{a.definition.install.kind}</small>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Capabilities</dt>
-                    <dd>
-                      <CapPills a={a} />
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Credentials</dt>
-                    <dd>
-                      {a.profiles.length ? (
-                        <>
-                          {a.profiles.length} profile{a.profiles.length === 1 ? "" : "s"}
-                          <small className={lastTest && !lastTest.ok ? "bad-text" : ""}>
-                            {lastTest
-                              ? "last test " +
-                                (lastTest.ok ? "passed " : "failed ") +
-                                ago(lastTest.at)
-                              : "not tested"}
-                          </small>
-                        </>
-                      ) : (
-                        <Link href="/settings">Add credentials</Link>
-                      )}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Evidence on this node</dt>
-                    <dd>
-                      <Evidence a={a} />
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Used</dt>
-                    <dd>
-                      {a.usage.jobs ? (
-                        <>
-                          {a.usage.jobs} job{a.usage.jobs === 1 ? "" : "s"} ·{" "}
-                          {a.usage.benchmarks.length} benchmark
-                          {a.usage.benchmarks.length === 1 ? "" : "s"}
-                        </>
-                      ) : (
-                        "No evaluations yet"
-                      )}
-                    </dd>
-                  </div>
-                </dl>
                 {isOpen && (
                   <div id={detailId} className="agent-card-detail">
                     <AgentDetail a={a} />
@@ -367,15 +344,6 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
           })}
         </div>
       )}
-      <div className="faint hub-legend">
-        <span className="cap-pill cap-evidence">
-          <IconCheck size={11} />
-          shown
-        </span>
-        a valid trial needed it ·<span className="cap-pill cap-wired">wired</span>
-        Orbit delivers it ·<span className="cap-pill cap-declared">declared</span>
-        the definition says so, not wired yet
-      </div>
     </section>
   );
 }
@@ -407,6 +375,7 @@ function ReadStatus({ state, label }: { state: Async<{ receivedAt: string }>; la
           aria-busy={state.loading}
           onClick={state.reload}
         >
+          <IconLoader size={14} className={state.loading ? "spin" : ""} />
           {(state.error ? "Retry " : "Refresh ") + label}
         </button>
       </div>
@@ -431,7 +400,7 @@ function ReadStatus({ state, label }: { state: Async<{ receivedAt: string }>; la
 
 function Evidence({ a }: { a: AgentCatalogEntry }) {
   const e = a.evidence;
-  if (!e) return <span className="faint">no run here yet</span>;
+  if (!e) return <span className="faint">No valid trial or passed credential test recorded.</span>;
   if (e.kind === "trial" && e.job)
     return (
       <>
@@ -454,6 +423,18 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
   const d = a.definition;
   return (
     <div className="catalog-detail">
+      <div className="agent-detail-head">
+        <p>{d.description}</p>
+        <Link
+          className="btn sm"
+          href={`/agents?tab=compatibility&agent=${encodeURIComponent(d.name)}`}
+        >
+          Check compatibility
+        </Link>
+        <Link className="btn sm primary" href={`/bench/new?agent=${encodeURIComponent(d.name)}`}>
+          Evaluate with {d.name}
+        </Link>
+      </div>
       <div className="catalog-columns">
         <div>
           <div className="catalog-h">Capabilities</div>
@@ -485,7 +466,7 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
           <dl className="kv">
             <dt>Install</dt>
             <dd className="mono">
-              {d.install.kind}
+              {d.install.kind} · {install(a)}
               {d.install.kind === "install" ? ` · ${d.install.script}` : ""}
             </dd>
             <dt>Detail</dt>
@@ -507,6 +488,9 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
               {a.profiles.map((p) => (
                 <li key={p.name}>
                   <b className="mono">{p.name}</b> <span className="faint">{p.kind}</span>
+                  {!d.auth.kinds.some((kind) => kind === p.kind) && (
+                    <span className="bad-text"> · Kind unsupported</span>
+                  )}
                   <div className="catalog-sub">
                     {p.test ? (
                       <>
@@ -536,12 +520,20 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
             </p>
           )}
           <div className="catalog-h" style={{ marginTop: 12 }}>
+            Latest local evidence
+          </div>
+          <Evidence a={a} />
+          <div className="catalog-h" style={{ marginTop: 12 }}>
             Benchmarks it ran
           </div>
           {a.usage.benchmarks.length ? (
             <p>
               {a.usage.benchmarks.map((b) => (
-                <Link key={b} className="chip link" href={`/benchmarks?q=${encodeURIComponent(b)}`}>
+                <Link
+                  key={b}
+                  className="chip link"
+                  href={`/benchmarks?mode=local&setup=${encodeURIComponent(b)}&open=${encodeURIComponent(b)}`}
+                >
                   {b}
                 </Link>
               ))}
@@ -576,14 +568,20 @@ function Compatibility() {
     [],
     { poll: true, pollMs: 15000 },
   );
-  const [all, setAll] = useState(false);
-  const [selection, setSelection] = useState<{ agent: string; benchmark: string } | null>(null);
+  const { query } = useLocation();
+  const focusAgent = query.get("agent");
+  const all = query.get("all") === "1";
+  const chosenAgent = query.get("selected") ?? focusAgent;
+  const benchmark = query.get("benchmark");
+  const selection = chosenAgent && benchmark ? { agent: chosenAgent, benchmark } : null;
   if (!m.data?.rows.length)
     return (
       <section className="card agent-compatibility">
         <ReadStatus state={m} label="compatibility" />
         {m.data ? (
-          <Empty title="No benchmarks registered" icon={<IconBot size={32} />} />
+          <Empty title="No benchmarks registered" icon={<IconBot size={32} />}>
+            <Link href="/benchmarks">Browse benchmarks</Link>
+          </Empty>
         ) : (
           !m.error && <Loading what="Checking compatibility" />
         )}
@@ -593,27 +591,81 @@ function Compatibility() {
     ? m.data.rows.find((r) => r.benchmark === selection.benchmark)?.cells[selection.agent]
     : null;
   // By default only Agents that some benchmark admits or that ran something.
-  const agents = m.data.agents.filter(
-    (a) =>
-      all ||
-      m.data?.rows.some(
-        (r) =>
-          (r.cells[a]?.valid ?? 0) > 0 ||
-          ["ran", "allowed", "needs-auth"].includes(r.cells[a]?.state ?? ""),
-      ),
+  const agents = m.data.agents.filter((a) =>
+    focusAgent
+      ? a === focusAgent
+      : all ||
+        a === chosenAgent ||
+        m.data?.rows.some(
+          (r) =>
+            (r.cells[a]?.valid ?? 0) > 0 ||
+            ["ran", "allowed", "needs-auth"].includes(r.cells[a]?.state ?? ""),
+        ),
   );
   return (
     <section className="card agent-compatibility">
       <ReadStatus state={m} label="compatibility" />
       <div className="card-h">
-        Which Agent can take which benchmark
-        <span className="sub">configuration compatibility, capabilities and credentials</span>
+        {focusAgent ? `Compatibility · ${focusAgent}` : "Benchmark compatibility"}
         <span className="spacer" />
-        <label className="row faint" style={{ gap: 6, fontWeight: 400 }}>
-          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
-          Show every Agent
-        </label>
+        {focusAgent ? (
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => setQuery({ agent: null, all: "1" })}
+          >
+            Show all Agents
+          </button>
+        ) : (
+          <label className="row faint" style={{ gap: 6, fontWeight: 400 }}>
+            <input
+              className="check"
+              type="checkbox"
+              checked={all}
+              onChange={(e) =>
+                setQuery({ all: e.target.checked ? "1" : null, selected: null, benchmark: null })
+              }
+            />
+            Show every Agent
+          </label>
+        )}
       </div>
+      {selected && selection && (
+        <div className="card-b compat-detail" role="status">
+          <b>
+            {selection.agent} × {selection.benchmark}
+          </b>
+          <span>
+            {CELL[selected.state].label}
+            {selected.reason
+              ? `: ${selected.reason}`
+              : selected.state === "ran" || selected.state === "allowed"
+                ? " · Orbit checks resources and the environment at startup."
+                : ""}
+          </span>
+          {(selected.state === "allowed" || selected.state === "ran") && (
+            <Link
+              className="btn primary sm"
+              href={`/bench/new?benchmark=${encodeURIComponent(selection.benchmark)}&agent=${encodeURIComponent(selection.agent)}`}
+            >
+              Set up evaluation
+            </Link>
+          )}
+          {selected.state === "needs-auth" && <Link href="/settings">Manage credentials</Link>}
+          {selected.job && (
+            <Link href={jobPath(selected.job)}>
+              View latest valid evidence ({selected.valid}/{selected.trials} trials)
+            </Link>
+          )}
+        </div>
+      )}
+      {!agents.length && (
+        <div className="card-b muted">
+          {focusAgent
+            ? "This Agent is unavailable."
+            : "No matching Agents. Show every Agent to inspect blocked and unknown combinations."}
+        </div>
+      )}
       <section className="matrix-wrap" aria-label="Agent benchmark compatibility matrix">
         <table className="table compat">
           <thead>
@@ -642,7 +694,7 @@ function Compatibility() {
                         className="compat-cell"
                         aria-label={title}
                         aria-pressed={selection?.agent === a && selection.benchmark === r.benchmark}
-                        onClick={() => setSelection({ agent: a, benchmark: r.benchmark })}
+                        onClick={() => setQuery({ selected: a, benchmark: r.benchmark })}
                       >
                         {c.state === "ran" ? (
                           `${c.valid}/${c.trials}`
@@ -663,24 +715,6 @@ function Compatibility() {
           </tbody>
         </table>
       </section>
-      {selected && selection && (
-        <div className="card-b compat-detail" role="status">
-          <b>
-            {selection.agent} × {selection.benchmark}
-          </b>
-          <span>
-            {CELL[selected.state].label}
-            {selected.reason
-              ? `: ${selected.reason}`
-              : ": passes the configuration checks; task resources and environment are checked when starting."}
-          </span>
-          {selected.job && (
-            <Link href={jobPath(selected.job)}>
-              View latest valid evidence ({selected.valid}/{selected.trials} trials)
-            </Link>
-          )}
-        </div>
-      )}
       <div className="card-b faint hub-legend">
         <span className="compat-ran">n/m</span> valid trials · click a cell for details ·{" "}
         <span className="compat-allowed-mark">✓</span> allowed · <b>key</b> allowed, needs an auth

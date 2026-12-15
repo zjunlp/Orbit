@@ -1,7 +1,8 @@
-import type { Run } from "@zjunlp/orbit/contracts";
+import type { DoctorReport, Run } from "@zjunlp/orbit/contracts";
 import { useEffect, useId, useRef, useState } from "react";
 import { IconCopy } from "../../components/icons.tsx";
 import { CopyButton, Link } from "../../components/ui.tsx";
+import { api } from "../../lib/api.ts";
 import { cliCommand, launchJson, shellQuote } from "../../lib/format.ts";
 import "./launch-export.css";
 
@@ -90,10 +91,12 @@ function LaunchExportDialog({ run, onClose }: { run: Run; onClose: () => void })
             </Link>
           </p>
         )}
+        {spec.warm === undefined && !oversized && <RunChecks run={snapshot} />}
         <label className="launch-export-field">
           Command action
           <select
             className="input"
+            data-native-select="true"
             value={check ? "check" : "launch"}
             onChange={(event) => setCheck(event.target.value === "check")}
           >
@@ -163,5 +166,63 @@ function LaunchExportDialog({ run, onClose }: { run: Run; onClose: () => void })
         </button>
       </div>
     </dialog>
+  );
+}
+
+function RunChecks({ run }: { run: Run }) {
+  const pending = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<DoctorReport>();
+  const [error, setError] = useState("");
+  useEffect(() => () => pending.current?.abort(), []);
+  async function check() {
+    if (pending.current) return;
+    pending.current = new AbortController();
+    setBusy(true);
+    setError("");
+    try {
+      setResult(await api.checkRun(run.spec, pending.current.signal));
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      pending.current = null;
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="run-preflight" aria-label="Run preflight">
+      <div>
+        <button className="btn sm" type="button" aria-disabled={busy} onClick={check}>
+          {busy ? "Checking…" : "Check setup"}
+        </button>
+        <span className="muted">Check the saved spec on this server without starting a Run.</span>
+      </div>
+      <div aria-live="polite">
+        {error && (
+          <div role="alert" className="errbox">
+            {error}
+          </div>
+        )}
+        {result && (
+          <details open={!result.ok || result.checks.some((entry) => entry.warn)}>
+            <summary>
+              {error ? "Previous check" : "Server checks"} · {result.ok ? "Passed" : "Blocked"} ·{" "}
+              {result.checks.length} checks
+              {result.checks.some((entry) => entry.warn) && " · Warnings"}
+            </summary>
+            <ul>
+              {result.checks.map((entry) => (
+                <li key={`${entry.name}-${entry.detail}`}>
+                  <b className={!entry.ok ? "check-failed" : entry.warn ? "warn-text" : ""}>
+                    {!entry.ok ? "Failed" : entry.warn ? "Warning" : "Passed"}
+                  </b>{" "}
+                  {entry.name} · {entry.detail}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
+    </section>
   );
 }

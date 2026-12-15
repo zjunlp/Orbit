@@ -1,48 +1,61 @@
-import { formatOfficialCoverage, resolveMetrics } from "@zjunlp/orbit/metrics";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { CiBars, useMetric } from "../../components/BenchMetrics.tsx";
-import { IconCompare } from "../../components/icons.tsx";
+import { resolveMetrics } from "@zjunlp/orbit/metrics";
+import { useMemo, useState } from "react";
+import { useMetric } from "../../components/BenchMetrics.tsx";
+import { ExportMenu } from "../../components/ExportMenu.tsx";
+import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { ConfirmDialog, Empty, Link, Loading, toast } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
-import { dateTime, duration, formatTokenUsage } from "../../lib/format.ts";
-import { navigate, useLocation } from "../../lib/router.ts";
+import { dateTime, duration } from "../../lib/format.ts";
+import { navigate, setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
-import { Conditions } from "./Conditions.tsx";
 import { ConsolidateDialog } from "./ConsolidateDialog.tsx";
 import { JobState, jobLabel } from "./common.tsx";
-import { TrialBrowser } from "./TrialBrowser.tsx";
-import "./workflow.css";
-import { MethodCard } from "./MethodCard.tsx";
+import { JobSetup, JobTiming } from "./JobEvidence.tsx";
+import { JobResults } from "./JobResults.tsx";
 import { ResourceUsage } from "./ResourceUsage.tsx";
+import { useReports } from "./reports.tsx";
+import "./workflow.css";
+import "./inspection.css";
+
 export function BenchJobDetail({ id }: { id: string }) {
   const [deleting, setDeleting] = useState(false);
   const [merging, setMerging] = useState(false);
-  const d = useAsync(() => api.benchJob(id), [id], { poll: true, pollMs: 5000 });
+  const { query } = useLocation();
+  const tab = query.get("section") ?? "trials";
+  const d = useAsync(
+    async (signal) => ({
+      ...(await api.benchJob(id, signal)),
+      receivedAt: new Date().toISOString(),
+    }),
+    [id],
+    { resetKey: id, poll: true, pollMs: 5000 },
+  );
   const job = d.data?.job;
   const trials = d.data?.trials ?? [];
-  const methods = job?.spec.methods.map((m) => m.name) ?? [];
-  const tasks = useMemo(() => [...new Set(trials.map((t) => t.task))], [trials]);
-  const metrics = useMemo(() => resolveMetrics(job?.metrics ?? []), [job]);
-  const [metric, setMetric] = useMetric(metrics);
-
-  if (d.error && !d.data)
-    return (
-      <>
-        <TopBar crumbs={[{ label: "Evaluations", href: "/bench" }, { label: id }]} />
-        <Empty title="Bench job not found">{d.error}</Empty>
-      </>
-    );
-  if (!d.data || !job)
-    return (
-      <>
-        <TopBar crumbs={[{ label: "Evaluations", href: "/bench" }, { label: id }]} />
-        <Loading />
-      </>
-    );
-
-  const evidence = job.capabilities?.rescore === "evidence";
   const active = trials.filter((t) => t.state !== "done").length;
+  const finished = trials.length - active;
+  const saved = useReports(id, query, !!job && job.state !== "running", finished);
+  const { report, requested, versions } = saved;
+  const live = requested === null;
+  const metrics = useMemo(() => resolveMetrics(job?.metrics ?? []), [job]);
+  const [selectedMetric, setMetric] = useMetric(metrics);
+  const metric = report ? metrics.find((m) => m.name === report.metric) : selectedMetric;
+  const crumbs = [{ label: "Evaluations", href: "/bench" }, { label: job?.spec.benchmark ?? id }];
+  if (!job || !d.data)
+    return (
+      <>
+        <TopBar crumbs={crumbs} />
+        {d.error ? (
+          <Empty title="Could not load evaluation">
+            <ReadStatus state={d} label="evaluation" />
+          </Empty>
+        ) : (
+          <Loading />
+        )}
+      </>
+    );
+  const evidence = job.capabilities?.rescore === "evidence";
   const cancel = async () => {
     try {
       await api.benchCancel(job.id);
@@ -74,59 +87,92 @@ export function BenchJobDetail({ id }: { id: string }) {
 
   return (
     <>
-      <TopBar crumbs={[{ label: "Evaluations", href: "/bench" }, { label: jobLabel(job) }]}>
-        <Link className="btn sm ghost" href={`/runs?q=bench-${job.id}`}>
+      <TopBar crumbs={crumbs} className="inspection-bar">
+        <Link className="btn sm ghost" href={`/runs?q=${encodeURIComponent(`bench-${job.id}`)}`}>
           Runs
         </Link>
-        <Link className="btn sm" href={`/bench/compare?jobs=${job.id}`}>
-          <IconCompare size={14} /> Compare
-        </Link>
-        <Link className="btn sm" href={`/bench/new?from=${encodeURIComponent(job.id)}`}>
-          Copy and create
-        </Link>
-        {job.state === "running" ? (
-          <button type="button" className="btn sm danger" onClick={cancel}>
-            Cancel job
-          </button>
-        ) : (
-          <>
-            {job.capabilities?.rescore !== "none" && (
-              <button
-                type="button"
-                className="btn sm"
-                onClick={rescore}
-                disabled={active > 0}
-                title="Verify and score again from the saved solve outputs"
-              >
-                {evidence ? "Recheck evidence" : "Rescore"}
-              </button>
-            )}
-            <details className="bench-more">
-              <summary className="btn sm">More</summary>
-              <div className="bench-more-actions">
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={active > 0}
-                  onClick={() => setMerging(true)}
-                >
-                  Merge retries
+        <details
+          className="bench-more"
+          key={id}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.currentTarget.open = false;
+              e.currentTarget.querySelector("summary")?.focus();
+            }
+          }}
+        >
+          <summary className="btn sm">More</summary>
+          <div
+            className="bench-more-actions"
+            onClickCapture={(e) => {
+              if (e.target instanceof HTMLElement && e.target.closest("button,a"))
+                e.currentTarget.closest("details")?.removeAttribute("open");
+            }}
+          >
+            <Link className="btn sm" href={`/bench/compare?jobs=${encodeURIComponent(job.id)}`}>
+              Compare current results
+            </Link>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => {
+                saved.state.reload();
+                d.reload();
+              }}
+            >
+              Refresh results
+            </button>
+            {live &&
+              (job.state === "running" ? (
+                <button type="button" className="btn sm danger" onClick={cancel}>
+                  Cancel job
                 </button>
-                <button
-                  type="button"
-                  className="btn sm danger"
-                  disabled={active > 0}
-                  onClick={() => setDeleting(true)}
-                >
-                  Delete job
-                </button>
-              </div>
-            </details>
-          </>
-        )}
+              ) : (
+                <>
+                  {job.capabilities?.rescore !== "none" && (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={active > 0}
+                      onClick={rescore}
+                    >
+                      {evidence ? "Recheck evidence" : "Rescore"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={active > 0}
+                    onClick={() => setMerging(true)}
+                  >
+                    Merge retries
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm danger"
+                    disabled={active > 0}
+                    onClick={() => setDeleting(true)}
+                  >
+                    Delete job
+                  </button>
+                </>
+              ))}
+          </div>
+        </details>
       </TopBar>
       {merging && (
-        <ConsolidateDialog key={id} id={id} onClose={() => setMerging(false)} onMerged={d.reload} />
+        <ConsolidateDialog
+          key={id}
+          id={id}
+          onClose={() => setMerging(false)}
+          onMerged={() => {
+            d.reload();
+            saved.state.reload();
+          }}
+        />
       )}
       {deleting && (
         <ConfirmDialog
@@ -148,9 +194,77 @@ export function BenchJobDetail({ id }: { id: string }) {
           </p>
         </ConfirmDialog>
       )}
+
       <div className="page">
-        <div className="page-pad col" style={{ gap: 16 }}>
-          <h1 className="page-title">{jobLabel(job)}</h1>
+        <div className="page-pad evaluation-detail">
+          <header className="inspection-head">
+            <div>
+              <h1 className="page-title">{jobLabel(job)}</h1>
+              <div className="inspection-meta">
+                {live ? (
+                  <>
+                    <JobState state={job.state} />{" "}
+                    {job.spec.methods.length === 1
+                      ? job.spec.methods[0]?.name
+                      : `${job.spec.methods.length} configurations`}{" "}
+                    · {duration(end - Date.parse(job.createdAt))}
+                  </>
+                ) : (
+                  report && (
+                    <>
+                      Saved report r{report.revision} · {report.reason} ·{" "}
+                      {dateTime(report.createdAt)}
+                    </>
+                  )
+                )}
+                {job.folder && (
+                  <Link href={`/runs?folder=${encodeURIComponent(job.folder)}`}>{job.folder}/</Link>
+                )}
+              </div>
+            </div>
+            <div className="inspection-actions">
+              {(versions.length > 0 || !live) && (
+                <select
+                  aria-label="Report version"
+                  className="input"
+                  value={requested ?? ""}
+                  onChange={(e) =>
+                    setQuery(
+                      { report: e.target.value, metric: null, page: null },
+                      { replace: false },
+                    )
+                  }
+                >
+                  <option value="">Current results</option>
+                  {!live && !report && <option value={requested}>Report r{requested}</option>}
+                  {versions.map((r) => (
+                    <option key={r.revision} value={r.revision}>
+                      Report r{r.revision} · {r.reason}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <Link
+                className="btn"
+                href={`/bench/new?from=${encodeURIComponent(job.id)}`}
+                title="Create a new evaluation using the current job setup"
+              >
+                Reuse setup
+              </Link>
+              {(live || report) && (
+                <ExportMenu
+                  source={{
+                    kind: "job",
+                    id: job.id,
+                    report,
+                    methods: job.spec.methods.map((m) => m.name),
+                  }}
+                />
+              )}
+            </div>
+          </header>
+          {d.error && <ReadStatus state={d} label="evaluation" />}
+          {saved.notice}
           {!!job.policyWarnings?.length && (
             <ul className="warnbox" aria-label="Checkpoint scope">
               {job.policyWarnings.map((warning) => (
@@ -158,174 +272,52 @@ export function BenchJobDetail({ id }: { id: string }) {
               ))}
             </ul>
           )}
-          <div className="row" style={{ gap: 10, flexWrap: "wrap", marginTop: -8 }}>
-            <JobState state={job.state} />
-            <span className="chip mono">{job.spec.benchmark}</span>
-            {job.folder && (
-              <Link className="chip link mono" href={`/?folder=${encodeURIComponent(job.folder)}`}>
-                {job.folder}/
-              </Link>
-            )}
-            <span className="faint">
-              {job.spec.samplePlan
-                ? `${job.spec.samplePlan.items.length} samples × ${methods.length} configurations`
-                : `${tasks.length} tasks × ${methods.length} configurations × ${job.spec.seeds} seeds`}{" "}
-              · started {dateTime(job.createdAt)} · {duration(end - Date.parse(job.createdAt))}
-            </span>
-            {Object.entries(job.spec.options).map(([k, v]) => (
-              <span key={k} className="chip mono">
-                {k}={v}
-              </span>
-            ))}
-          </div>
-
-          {d.error && <div className="callout">{d.error}</div>}
-          <div className="card card-b bench-progress">
-            <span>
-              {trials.length - active}/{trials.length} trials finished
-            </span>
-            <progress
-              max={trials.length || 1}
-              value={trials.length - active}
-              aria-label="Evaluation progress"
-            />
-            <span className="faint">
-              {trials.filter((t) => t.state === "pending").length} queued ·{" "}
-              {trials.filter((t) => t.state === "solving").length} solving ·{" "}
-              {trials.filter((t) => t.state === "verifying").length} verifying
-            </span>
-            {job.state !== "running" && active > 0 && (
-              <span className="chip">Rechecking saved output</span>
-            )}
-          </div>
-          <Conditions jobs={[job]} />
-          <div className="stats">
-            {d.data.summary.map((s) => (
-              <MethodCard
-                key={s.method}
-                s={s}
-                method={job.spec.methods.find((x) => x.name === s.method)}
-                metric={metric}
-                others={metrics.filter((x) => x.name !== metric.name)}
-                official={job.official}
-              />
-            ))}
-          </div>
-
-          {job.state !== "running" && <Reports id={job.id} version={trials.length - active} />}
-
-          <ResourceUsage key={job.id} id={job.id} finished={trials.length - active} />
-
-          <TrialBrowser
-            job={job}
-            trials={trials}
-            summary={d.data.summary}
-            metric={metric}
-            metrics={metrics}
-            setMetric={setMetric}
-          />
-
-          {methods.length > 1 && (
-            <section className="card">
-              <div className="card-h">
-                Ranking <span className="sub">{metric.label} · mean over tasks</span>
-              </div>
-              <div className="card-b">
-                <CiBars
+          {(live || report) && (
+            <>
+              <nav aria-label="Evaluation views" className="inspection-tabs">
+                {["Trials", "Setup", "Timing"].map((label) => (
+                  <button
+                    type="button"
+                    key={label}
+                    aria-pressed={tab === label.toLowerCase()}
+                    onClick={() =>
+                      setQuery(
+                        { section: label === "Trials" ? null : label.toLowerCase() },
+                        { replace: false },
+                      )
+                    }
+                  >
+                    {label}
+                  </button>
+                ))}
+              </nav>
+              {tab === "setup" ? (
+                <JobSetup key={id} job={job} report={report} />
+              ) : tab === "timing" ? (
+                <JobTiming key={id} id={id} active={active > 0} />
+              ) : metric ? (
+                <JobResults
+                  job={job}
+                  trials={trials}
+                  summary={d.data.summary}
+                  report={report}
                   metric={metric}
-                  rows={d.data.summary.map((s) => ({
-                    key: s.method,
-                    label: s.method,
-                    s: s.metrics[metric.name] ?? null,
-                  }))}
+                  metrics={metrics}
+                  setMetric={setMetric}
                 />
-              </div>
-            </section>
+              ) : (
+                <div className="callout" role="alert">
+                  The saved metric {report?.metric} is unavailable in this job. Download the report
+                  to review its original values.
+                </div>
+              )}
+              {(tab === "timing" || (live && tab === "trials")) && (
+                <ResourceUsage key={`usage:${id}`} id={id} finished={finished} />
+              )}
+            </>
           )}
         </div>
       </div>
     </>
-  );
-}
-
-/**
- * Report revisions (design §7.3): each is an immutable record of the plan, the attempts used and
- * both views. A rescore or merge adds one; earlier ones stay.
- */
-function Reports({ id, version }: { id: string; version: number }) {
-  const r = useAsync(() => api.benchReports(id), [id, version]);
-  const loc = useLocation();
-  const selected = Number(loc.query.get("report")) || null;
-  const container = useRef<HTMLDetailsElement>(null);
-  const reports = r.data ?? [];
-  useEffect(() => {
-    if (selected && r.data) container.current?.scrollIntoView({ block: "start" });
-  }, [selected, r.data]);
-  if (!reports.length && !selected) return null;
-  if (!r.data && selected)
-    return r.error ? (
-      <div className="callout" role="alert">
-        {r.error}
-      </div>
-    ) : (
-      <Loading what="Loading saved report" />
-    );
-  const shown = selected ? reports.filter((x) => x.revision === selected) : reports;
-  const last = reports[reports.length - 1];
-  return (
-    <details className="card report-card" ref={container} open={selected ? true : undefined}>
-      <summary className="card-h">
-        {selected ? `Saved report r${selected}` : "Reports"}{" "}
-        <span className="sub">
-          {selected
-            ? "immutable snapshot · evaluation above shows current results"
-            : `revision ${last?.revision} · ${last?.reason} · plan ${last?.planDigest.slice(7, 19)}`}
-        </span>
-      </summary>
-      <div className="card-b">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Rev</th>
-              <th>Created</th>
-              <th>Reason</th>
-              <th>Plan</th>
-              <th>Per configuration</th>
-            </tr>
-          </thead>
-          <tbody>
-            {[...shown].reverse().map((x) => (
-              <tr key={x.revision}>
-                <td>{x.revision}</td>
-                <td>{dateTime(x.createdAt)}</td>
-                <td>{x.reason}</td>
-                <td className="mono">{x.planDigest.slice(7, 19)}</td>
-                <td>
-                  {x.methods
-                    .map(
-                      (m) =>
-                        `${m.method}: ${m.valid}/${m.planned} valid` +
-                        (m.missing ? `, ${m.missing} missing` : "") +
-                        `, tokens: ${formatTokenUsage(m.tokenUsage)}` +
-                        (m.orbit ? `, Orbit ${m.orbit.mean.toFixed(2)}` : "") +
-                        (m.official
-                          ? `, official ${m.official.value?.toFixed(2) ?? "—"} (${formatOfficialCoverage(m.official, m.planned)})`
-                          : ""),
-                    )
-                    .join(" · ")}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {selected && !shown.length && <p role="alert">Report r{selected} was not found.</p>}
-        <p className="faint">
-          Full entries (sample, attempt, runs):{" "}
-          <code>
-            orbit bench report {id} -r {selected ?? last?.revision}
-          </code>
-        </p>
-      </div>
-    </details>
   );
 }

@@ -708,7 +708,18 @@ try {
   checks.push(
     "Worker summaries distinguish shared room, offline snapshots, old protocol reports and missing measurements; keyboard/node-picker navigation resets queue filters and does not label preparation as a worker queue position",
   );
-  await queue.scrollIntoViewIfNeeded();
+  await page.locator(".page").evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  assert(
+    await queue
+      .locator(".queue-entry")
+      .first()
+      .evaluate(
+        (el) =>
+          el.getBoundingClientRect().bottom < innerHeight && el.scrollWidth <= el.clientWidth + 1,
+      ),
+  );
   await page.screenshot({ path: join(output, "queue-desktop.png") });
   for (const width of [320, 390, 900]) {
     for (const theme of ["light", "dark"]) {

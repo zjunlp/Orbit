@@ -74,3 +74,39 @@
 .launch-export .callout {
   display: block;
 }
+
+.run-preflight {
+  border-block: 1px solid var(--border);
+  padding-block: 14px;
+}
+
+.run-preflight > div:first-child {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.run-preflight details,
+.run-preflight .errbox {
+  margin-top: 12px;
+}
+
+.run-preflight summary {
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.run-preflight ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-preflight li {
+  padding-block: 4px;
+}
+
+.run-preflight .check-failed {
+  color: var(--st-failed);
+}

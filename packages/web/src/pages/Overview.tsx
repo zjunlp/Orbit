@@ -14,6 +14,7 @@ import {
   IconRuns,
   IconTerminal,
 } from "../components/icons.tsx";
+import { PageHeader } from "../components/PageHeader.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { Link, Loading, StateBadge } from "../components/ui.tsx";
 import { api, type MethodLine, type Run, type RunState } from "../lib/api.ts";
@@ -91,9 +92,7 @@ export function Overview() {
   );
   const review = realJobs
     .filter((j) => j.state !== "running")
-    .filter((j) =>
-      j.summary.some((s) => s.invalid > 0 || (s.metrics[SCORE.name]?.mean ?? 100) < 100),
-    )
+    .filter((j) => j.summary.some((s) => s.invalid > 0 || s.unknown > 0))
     .slice(0, 6);
   const activeRuns = runs.filter((r) => isActive(r.state)).slice(0, 6);
   const calibrated = entries.filter((e) => calState(e) === "passed").length;
@@ -128,86 +127,14 @@ export function Overview() {
   const changes = recentChanges(lines);
   return (
     <>
-      <TopBar crumbs={[{ label: "Overview" }]}>
+      <TopBar crumbs={[{ label: "Evaluations", href: "/bench" }, { label: "Workspace activity" }]}>
         <Link className="btn primary sm" href="/bench/new">
           New evaluation
         </Link>
       </TopBar>
       <div className="page">
         <div className="overview-page">
-          <header className="overview-hero">
-            <div className="overview-hero-top">
-              <div className="overview-hero-copy">
-                <span className="overview-eyebrow">
-                  <span className="overview-eyebrow-dot" aria-hidden="true" />
-                  Orbit Evaluation Workspace
-                </span>
-                <h1>Execute. Evaluate. Review.</h1>
-                <p>
-                  Find a benchmark, configure an Agent or policy, and compare evaluation results in
-                  isolated Docker containers with fair GPU leases.
-                </p>
-              </div>
-              <div className="overview-hero-actions">
-                <Link className="btn primary" href="/bench/new">
-                  <IconFlask size={15} /> New evaluation
-                </Link>
-                <Link className="btn overview-browse" href="/benchmarks">
-                  Browse benchmarks <IconChevron size={14} />
-                </Link>
-              </div>
-            </div>
-            <nav className="overview-workflow" aria-label="Orbit evaluation workflow">
-              <Link href="/benchmarks" className="overview-flow-step tone-indigo">
-                <span className="overview-flow-num">01</span>
-                <span className="overview-flow-body">
-                  <strong>Pick a benchmark</strong>
-                  <small>
-                    {loaded
-                      ? `${families} families · ${entries.length} local setups`
-                      : "Browse library & local setups"}
-                  </small>
-                </span>
-                <IconChevron size={14} />
-              </Link>
-              <Link href="/agents" className="overview-flow-step tone-violet">
-                <span className="overview-flow-num">02</span>
-                <span className="overview-flow-body">
-                  <strong>Connect an Agent</strong>
-                  <small>
-                    {loaded
-                      ? `${agentList.length} harnesses · ${agentList.filter((a) => a.profiles.length).length} with auth`
-                      : "Harnesses & credentials"}
-                  </small>
-                </span>
-                <IconChevron size={14} />
-              </Link>
-              <Link href="/bench/new" className="overview-flow-step tone-cyan">
-                <span className="overview-flow-num">03</span>
-                <span className="overview-flow-body">
-                  <strong>Run evaluation</strong>
-                  <small>
-                    {loaded
-                      ? `${running.length + activeRuns.length} active · isolated containers`
-                      : "Isolated Docker & GPU leases"}
-                  </small>
-                </span>
-                <IconChevron size={14} />
-              </Link>
-              <Link href="/configurations" className="overview-flow-step tone-emerald">
-                <span className="overview-flow-num">04</span>
-                <span className="overview-flow-body">
-                  <strong>Compare configurations</strong>
-                  <small>
-                    {loaded
-                      ? `${lines.length} configs · ${changes.length} paired deltas`
-                      : "Track versions & regressions"}
-                  </small>
-                </span>
-                <IconChevron size={14} />
-              </Link>
-            </nav>
-          </header>
+          <PageHeader title="Workspace activity" />
           {failures.map(({ label, request }) => (
             <div className="callout" role="alert" key={label}>
               <span>
@@ -233,8 +160,6 @@ export function Overview() {
                   value={families}
                   unit="benchmark families"
                   detail="Integrated with Orbit · browse before setting up"
-                  tone="indigo"
-                  primary
                 />
                 <SummaryCard
                   href="/agents"
@@ -243,7 +168,6 @@ export function Overview() {
                   value={agentList.length}
                   unit="registered harnesses"
                   detail={`${agentList.filter((a) => a.evidence).length} with evidence here · ${agentList.filter((a) => a.profiles.length).length} with credentials`}
-                  tone="violet"
                 />
                 <SummaryCard
                   href="/configurations"
@@ -252,7 +176,6 @@ export function Overview() {
                   value={lines.reduce((n, l) => n + l.revisions.length, 0)}
                   unit="configuration versions"
                   detail={`${lines.length} named configurations · ${changes.length ? `latest comparison ${ago(changes[0]?.x.at)}` : "no paired comparison yet"}`}
-                  tone="emerald"
                 />
               </section>
               <section className="overview-local" aria-label="Local setup evidence">
@@ -335,12 +258,14 @@ export function Overview() {
                   <div className="overview-activity-right">
                     <h3>Needs review</h3>
                     {!review.length ? (
-                      <p className="overview-quiet">No finished evaluation with failures.</p>
+                      <p className="overview-quiet">
+                        No invalid or unknown trials in recently ended evaluations.
+                      </p>
                     ) : (
                       review.map((j) => (
                         <Link
                           key={j.id}
-                          href={`${jobPath(j.id)}?result=${j.summary.some((s) => s.invalid > 0) ? "issues" : "all"}`}
+                          href={`${jobPath(j.id)}?result=issues`}
                           className="overview-review-row"
                         >
                           <span className="overview-row-main">
@@ -348,27 +273,19 @@ export function Overview() {
                             <small>{j.spec.benchmark}</small>
                           </span>
                           <span className="overview-review-scores">
-                            {j.summary.map((s) => {
-                              const mean = s.metrics[SCORE.name]?.mean;
-                              const tone =
-                                s.invalid > 0
-                                  ? "bad"
-                                  : mean === undefined || mean === null
-                                    ? "score-lo"
-                                    : mean >= 80
-                                      ? "score-hi"
-                                      : mean >= 40
-                                        ? "score-mid"
-                                        : "score-lo";
-                              return (
-                                <span key={s.method} className={`chip ${tone}`}>
-                                  {s.method} <b>{fmtMetric(mean, SCORE)}</b>
+                            {j.summary
+                              .filter((s) => s.invalid || s.unknown)
+                              .map((s) => (
+                                <span key={s.method}>
+                                  {s.method}
                                   {s.invalid > 0 && (
                                     <span className="bad-text"> · {s.invalid} invalid</span>
                                   )}
+                                  {s.unknown > 0 && (
+                                    <span className="warn-text"> · {s.unknown} unknown</span>
+                                  )}
                                 </span>
-                              );
-                            })}
+                              ))}
                           </span>
                         </Link>
                       ))
@@ -494,14 +411,9 @@ function SummaryCard(props: {
   value: number;
   unit: string;
   detail: string;
-  tone?: "indigo" | "violet" | "emerald";
-  primary?: boolean;
 }) {
   return (
-    <Link
-      href={props.href}
-      className={`overview-summary-card tone-${props.tone ?? "indigo"}${props.primary ? " primary" : ""}`}
-    >
+    <Link href={props.href} className="overview-summary-card">
       <span className="overview-summary-label">
         <span className="overview-summary-icon">{props.icon}</span>
         {props.label}

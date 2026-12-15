@@ -1,6 +1,7 @@
 import { pairedDiff } from "@zjunlp/orbit/metrics";
 import type { BenchCompare, BenchJob, Trial } from "../../lib/api.ts";
 
+export const MAX_COMPARE_JOBS = 40;
 export function stableValue(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableValue).join(",")}]`;
   if (value && typeof value === "object")

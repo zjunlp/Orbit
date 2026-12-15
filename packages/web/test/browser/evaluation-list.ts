@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { BenchJobList, BenchmarkList } from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
+import { conversationRun } from "../fixtures/conversation.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-evaluation-list-"));
 const checks: string[] = [],
@@ -53,6 +54,7 @@ let failJobs = true,
   holdJobs = false,
   emptyJobs = false;
 let history: BenchJobList["jobs"] | null = null;
+let queued = false;
 let legacy = false,
   holdHistory = false;
 const historyHeld = Promise.withResolvers<void>(),
@@ -86,7 +88,19 @@ await page.route("**/api/v1/**", async (route) => {
   if (path.endsWith("/health")) return route.fulfill({ json: { ok: true } });
   if (path.endsWith("/stream"))
     return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
-  if (path === "/api/v1/runs") return route.fulfill({ json: { runs: [], next: null } });
+  if (path === "/api/v1/runs") {
+    const runs = queued
+      ? [1, 2].map((i) => ({
+          ...conversationRun(`synthetic-queue-${i}`),
+          state: "queued",
+          cleanup: "pending",
+          exitCode: null,
+          startedAt: null,
+          endedAt: null,
+        }))
+      : [];
+    return route.fulfill({ json: { runs, next: null } });
+  }
   if (path === "/api/v1/bench/jobs") {
     let reply: BenchJobList = emptyJobs
       ? { jobs: [], next: null }
@@ -203,17 +217,20 @@ try {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.screenshot({ path: join(output, `recovery-${theme}.png`) });
     const table = page.getByRole("region", { name: "Evaluation results", exact: true });
-    await table.focus();
-    await page.keyboard.press("End");
-    await page.keyboard.press("ArrowRight");
-    await page.waitForFunction(
-      () => (document.querySelector(".bench-home-table")?.scrollLeft ?? 0) > 0,
+    assert(
+      await table.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      "All row details fit without horizontal scrolling",
     );
+    await ready.focus();
+    await page.keyboard.press("x");
+    assert.equal(new URL(page.url()).searchParams.has("sel"), false);
+    await page.keyboard.press("x");
+    assert.equal(new URL(page.url()).searchParams.get("sel"), "fixture-ready");
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.screenshot({ path: join(output, `table-${theme}.png`) });
   }
   checks.push(
-    "320px light/dark recovery controls wrap and the results table scrolls by keyboard within the page",
+    "320px light/dark recovery controls wrap and the results fit without horizontal scrolling and toggle by keyboard",
   );
   failJobs = false;
   holdJobs = true;
@@ -266,6 +283,7 @@ try {
       },
     };
   }).reverse();
+  await page.setViewportSize({ width: 1366, height: 920 });
   await page.goto(`${base}/bench?sel=archive-000`);
   await page.getByRole("link", { name: "Archive evaluation 204", exact: true }).waitFor();
   assert.equal(await page.locator("tbody tr").count(), 50);
@@ -362,6 +380,88 @@ try {
     .waitFor();
   checks.push(
     "Malformed page links recover through Latest evaluations; old-server limits are explicit and 320px light/dark page controls fit",
+  );
+  legacy = false;
+  queued = true;
+  const samples = [
+    ["Terminal tools", "terminal-bench", "codex", "running", 47, 0, 71.7],
+    ["Patch validation", "swe-bench-verified", "claude-code", "done", 0, 3, 66.7],
+    ["Repository search", "swe-bench-lite", "codex", "done", 18, 0, 58.5],
+    ["Spatial reasoning", "libero-spatial", "policy", "done", 0, 0, 82],
+    ["Prompt ablation", "terminal-bench", "codex", "done", 0, 0, 61],
+    ["Browser navigation", "miniwob", "claude-code", "done", 0, 0, 0],
+    ["Patch baseline", "swe-bench-verified", "codex", "done", 0, 0, 64],
+  ] as const;
+  const now = Date.now();
+  history = BenchJobList.parse({
+    jobs: samples.map(([name, benchmark, method, state, pending, invalid, mean], i) => {
+      const valid = 100 - pending - invalid;
+      const start = now - 60000 * (12 + i * i * 28);
+      return {
+        ...template,
+        id: `synthetic-job-${i}`,
+        createdAt: new Date(start).toISOString(),
+        endedAt: state === "running" ? null : new Date(start + 600000).toISOString(),
+        state,
+        spec: { ...template.spec, name, benchmark, methods: [{ name: method, agent: "empty" }] },
+        summary: [
+          {
+            method,
+            trials: 100,
+            valid,
+            invalid,
+            pending,
+            unknown: 0,
+            metrics: {
+              score: { mean, ci: null, se: null, tasks: valid, trials: valid },
+            },
+          },
+        ],
+      };
+    }),
+  }).jobs;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(base);
+  await page.getByRole("link", { name: "Patch baseline" }).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/bench");
+  assert.equal(await page.getByRole("button", { name: /^Compare/ }).count(), 0);
+  const signal = page.getByRole("link", { name: "3 invalid trials in Patch validation" });
+  assert.equal(await signal.getAttribute("href"), "/bench/synthetic-job-1?result=invalid");
+  assert.equal(
+    await page.getByRole("link", { name: /2 runs waiting for resources/ }).getAttribute("href"),
+    "/resources",
+  );
+  assert.equal(await page.locator(".ev-signals a").count(), 2);
+  const zero = page.getByRole("row").filter({ hasText: "Browser navigation" });
+  assert.match(await zero.innerText(), /0\.0%/);
+  assert.equal(await zero.locator(".ev-invalid").count(), 0);
+  assert(
+    await page
+      .locator("tbody tr")
+      .nth(5)
+      .evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight),
+  );
+  await page.screenshot({ path: join(output, "evaluations.png") });
+  await page.keyboard.press("j");
+  await page.keyboard.press("x");
+  await page.keyboard.press("j");
+  await page.keyboard.press("x");
+  await page.getByRole("button", { name: "Compare (2)" }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("sel"), "synthetic-job-0,synthetic-job-1");
+  await page.getByRole("button", { name: "Clear selection" }).click();
+  for (const theme of ["light", "dark"]) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator(".page").evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await page.evaluate((value) => {
+      document.documentElement.dataset.theme = value;
+    }, theme);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: join(output, `evaluations-mobile-${theme}.png`) });
+  }
+  checks.push(
+    "Home links to affected trials and resource queue, keeps valid zero scores neutral, fits six rows at 1440px, and exposes Compare only on selection",
   );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);

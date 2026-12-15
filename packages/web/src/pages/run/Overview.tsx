@@ -32,6 +32,7 @@ import { toLines } from "../../lib/log.ts";
 import { upsertRun } from "../../lib/runs-store.ts";
 import { type Async, useAsync } from "../../lib/use.ts";
 import { eventMessage } from "./event-message.ts";
+import { RunTabLink } from "./ReportLink.tsx";
 
 export function Overview({
   run,
@@ -206,7 +207,7 @@ function Outcome({ run }: { run: Run }) {
               <b>Running</b> on {run.node}
               {run.remote ? " (worker node)" : run.origin ? ` for ${run.origin}` : ""}
               {run.lease?.gpuIds.length ? ` with ${run.lease.gpuIds.length} GPU(s)` : ""}.{" "}
-              <Link href="?tab=logs">Follow logs →</Link>
+              <RunTabLink tab="logs">Follow logs →</RunTabLink>
             </>
           )}
         </div>
@@ -230,7 +231,9 @@ function Outcome({ run }: { run: Run }) {
             run.remote &&
             run.cleanup === "done" &&
             "Cleanup is marked complete; the lost outcome is retained. "}
-          <Link href="?tab=logs&err=1">Jump to the first error →</Link>
+          <RunTabLink tab="logs" err>
+            Jump to the first error →
+          </RunTabLink>
         </div>
       </div>
     </div>
@@ -500,14 +503,15 @@ function Code({ run }: { run: Run }) {
                 </span>
                 <div className="col" style={{ gap: 2, marginTop: 4 }}>
                   {c.changedFiles.slice(0, 12).map((f) => (
-                    <Link
+                    <RunTabLink
                       key={f}
                       className="row mono"
                       style={{ gap: 5, fontSize: 12 }}
-                      href={`?tab=code#${encodeURIComponent(f)}`}
+                      tab="code"
+                      hash={f}
                     >
                       <IconFile size={12} /> {f}
-                    </Link>
+                    </RunTabLink>
                   ))}
                   {c.changedFiles.length > 12 && (
                     <span className="faint">… {c.changedFiles.length - 12} more</span>

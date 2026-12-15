@@ -1,7 +1,8 @@
 import { IconFlask, IconFolder, IconSearch } from "../../components/icons.tsx";
-import { TopBar } from "../../components/TopBar.tsx";
+import { PageHeader } from "../../components/PageHeader.tsx";
 import { Kbd, stateColor } from "../../components/ui.tsx";
-import type { RunState } from "../../lib/api.ts";
+import type { FolderStat, RunState } from "../../lib/api.ts";
+import { folderTree, inFolder } from "../../lib/folders.ts";
 import { STATE_LABEL, STATES } from "../../lib/format.ts";
 import { setQuery } from "../../lib/router.ts";
 
@@ -17,6 +18,7 @@ export function RunsToolbar({
   foldersOpen,
   onToggleFolders,
   folder,
+  folders,
 }: {
   q: string;
   search: React.RefObject<HTMLInputElement | null>;
@@ -28,30 +30,35 @@ export function RunsToolbar({
   foldersOpen?: boolean;
   onToggleFolders?: () => void;
   folder?: string;
+  folders: FolderStat[];
 }) {
   return (
     <>
-      <TopBar crumbs={[{ label: "Runs" }]}>
-        <div className="search" style={{ width: 340 }}>
-          <IconSearch size={14} />
-          <input
-            ref={search}
-            className="input"
-            placeholder="Filter by name, id, group, param, tag, branch…"
-            value={q}
-            onChange={(e) => setQuery({ q: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" || e.key === "Enter") e.currentTarget.blur();
-            }}
-          />
-          {!q && <Kbd>/</Kbd>}
-        </div>
-      </TopBar>
-      <div className="toolbar">
+      <div className="runs-heading">
+        <PageHeader title="Runs">
+          <div className="search">
+            <IconSearch size={14} />
+            <input
+              ref={search}
+              className="input"
+              aria-label="Search runs"
+              type="search"
+              placeholder="Search runs, groups or tags"
+              value={q}
+              onChange={(e) => setQuery({ q: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" || e.key === "Enter") e.currentTarget.blur();
+              }}
+            />
+            {!q && <Kbd>/</Kbd>}
+          </div>
+        </PageHeader>
+      </div>
+      <div className="toolbar runs-controls">
         {onToggleFolders && (
           <button
             type="button"
-            className={`btn sm${foldersOpen ? " on" : " ghost"}`}
+            className={`btn sm toggle-folders${foldersOpen ? " on" : " ghost"}`}
             aria-pressed={Boolean(foldersOpen)}
             onClick={onToggleFolders}
             title={foldersOpen ? "Hide folders sidebar" : "Show folders sidebar"}
@@ -61,9 +68,28 @@ export function RunsToolbar({
             {!foldersOpen && folder && <span className="faint">· {folder}</span>}
           </button>
         )}
+        {onToggleFolders && (
+          <select
+            className="input runs-folders"
+            aria-label="Filter by folder"
+            value={folder ?? ""}
+            onChange={(e) => setQuery({ folder: e.target.value || null })}
+          >
+            <option value="">All folders</option>
+            {folder && !folders.some((f) => inFolder(f.path, folder)) && (
+              <option value={folder}>{folder}</option>
+            )}
+            {folderTree(folders).map((f) => (
+              <option key={f.path} value={f.path}>
+                {f.path} ({f.runs})
+              </option>
+            ))}
+          </select>
+        )}
         <div className="filters">
           <button
             type="button"
+            aria-pressed={!stateFilter.length}
             className={`fchip${stateFilter.length ? "" : " on"}`}
             onClick={() => setStates([])}
           >
@@ -75,6 +101,7 @@ export function RunsToolbar({
               <button
                 type="button"
                 key={s}
+                aria-pressed={on}
                 className={`fchip${on ? " on" : ""}`}
                 onClick={(e) =>
                   setStates(
@@ -101,6 +128,7 @@ export function RunsToolbar({
             <button
               type="button"
               key={k}
+              aria-pressed={kind === k}
               className={kind === k ? "on" : ""}
               onClick={() => setQuery({ kind: k === "all" ? null : k })}
             >
@@ -111,6 +139,7 @@ export function RunsToolbar({
         <div className="seg">
           <button
             type="button"
+            aria-pressed={!flat}
             className={flat ? "" : "on"}
             onClick={() => setQuery({ flat: null })}
           >
@@ -118,6 +147,7 @@ export function RunsToolbar({
           </button>
           <button
             type="button"
+            aria-pressed={flat}
             className={flat ? "on" : ""}
             onClick={() => setQuery({ flat: "1" })}
           >

@@ -1,40 +1,32 @@
 /* Overview, Benchmarks, Agents and Methods (design §9.16). */
 .hub-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
 }
 .hub-stat {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 18px 20px;
-  border: 1px solid var(--border);
-  border-top: 2px solid color-mix(in srgb, var(--accent) 42%, var(--border));
-  border-radius: var(--radius-lg);
-  background: var(--card-bg);
-  box-shadow: var(--card-highlight), var(--shadow-card);
+  gap: 4px;
+  padding: 14px 16px;
+  background: var(--surface);
 }
 .hub-stat b {
-  font-size: 30px;
-  font-weight: 650;
+  font-size: 23px;
+  font-weight: 620;
   letter-spacing: -0.03em;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
 }
 .hub-stat > span {
-  color: var(--text);
-  font-size: 13.5px;
-  font-weight: 550;
+  font-size: 13px;
+  font-weight: 530;
 }
 .hub-stat small {
-  font-size: 12.5px;
-}
-.hub-stat.good {
-  border-top-color: color-mix(in srgb, var(--st-succeeded) 58%, var(--border));
-}
-.hub-stat.good b {
-  color: var(--st-succeeded);
+  font-size: 12px;
 }
 
 .hub-layout {

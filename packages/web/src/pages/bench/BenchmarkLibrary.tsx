@@ -167,32 +167,31 @@ export function BenchmarkLibrary() {
 
   return (
     <div className="benchmark-library">
-      <header className="library-heading">
-        <div>
-          <h1>Benchmarks</h1>
-          <p>Explore the benchmarks integrated with Orbit, by what they evaluate.</p>
-        </div>
+      <div className="library-overview">
         <section className="library-totals" aria-label="Library totals">
           <div>
-            <strong>{entries.length}</strong>
-            <span>Benchmark families</span>
+            <strong>{entries.length}</strong> Benchmark families
           </div>
           <div>
             <strong>
               {new Set(entries.flatMap((entry) => entry.taxonomy.domains ?? [])).size}
-            </strong>
-            <span>Domains covered</span>
+            </strong>{" "}
+            Domains
+          </div>
+          <div>
+            <strong>{entries.filter((entry) => entry.registrationNames.length).length}</strong> With
+            local setups
           </div>
         </section>
-      </header>
-      <ReadStatus state={catalog} label="library" />
+        <ReadStatus compact state={catalog} label="library" />
+      </div>
       <div className="library-controls">
         <label className="library-search">
           <IconSearch size={15} />
           <input
             type="search"
             aria-label="Search benchmarks"
-            placeholder="Search benchmarks, suites, or capabilities…"
+            placeholder="Search benchmarks, suites, capabilities…"
             value={query.get("q") ?? ""}
             onChange={(event) => setQuery({ q: event.target.value || null })}
           />
@@ -337,9 +336,15 @@ export function BenchmarkLibrary() {
       )}
       <div className="library-results-bar">
         <div>
-          <b>{view === "compare" ? selectedIds.length : shown.length}</b> benchmark families{" "}
-          <span className="library-results-dot">·</span>
-          <span>{view === "compare" ? "Selected for comparison" : "One card per benchmark"}</span>
+          {view === "compare" ? (
+            <>
+              <b>{selectedIds.length}</b> selected for comparison
+            </>
+          ) : (
+            <>
+              <b>{shown.length}</b> {shown.length === 1 ? "result" : "results"}
+            </>
+          )}
         </div>
         <div className="library-display-options">
           <section className="library-view-toggle" aria-label="Catalog layout">
@@ -401,7 +406,7 @@ export function BenchmarkLibrary() {
           ))}
         </div>
       )}
-      <section className="callout">
+      <section className="library-guide">
         <b>Bring your own benchmark</b>
         <p>
           Connect Harbor tasks, a manifest, the Python SDK, or a native adapter through Orbit’s
@@ -418,10 +423,6 @@ export function BenchmarkLibrary() {
           Benchmark onboarding guide ↗
         </a>
       </section>
-      <p className="library-footnote">
-        Integration coverage is included with Orbit. Local installation, model compatibility, and
-        evaluation results are separate; check each benchmark’s supported scope.
-      </p>
     </div>
   );
 }
@@ -457,23 +458,23 @@ export function SupportedCard({
     : "No local setup registered";
   return (
     <article
-      className={`benchmark-card supported-benchmark${hasLocal ? " is-ready" : ""}${open ? " is-open" : ""}`}
+      className={`benchmark-card supported-benchmark${hasLocal ? " is-registered" : ""}${open ? " is-open" : ""}`}
     >
       <div className="benchmark-card-main">
         <div className="benchmark-card-header">
-          <span className={`benchmark-emblem emblem-${domains[0] ?? "default"}`}>
-            <Icon size={22} />
+          <span className="benchmark-emblem">
+            <Icon size={18} />
           </span>
           <div className="benchmark-card-name">
             <button type="button" onClick={toggle} aria-expanded={open}>
               <h2>{entry.name}</h2>
             </button>
-            <div>{entry.integrations.map((route) => route.name).join(" · ")}</div>
+            <div>
+              {entry.integrations.map((route) => route.name).join(" · ")} ·{" "}
+              {entry.integrations.length}{" "}
+              {entry.integrations.length === 1 ? "integration" : "integrations"}
+            </div>
           </div>
-          <span className={`benchmark-setup-pill${hasLocal ? " is-ready" : ""}`}>
-            <i aria-hidden="true" />
-            {setupLabel}
-          </span>
           <button
             type="button"
             className="btn ghost icon benchmark-expand"
@@ -485,22 +486,11 @@ export function SupportedCard({
           </button>
         </div>
         <p className="benchmark-description">{entry.description}</p>
-        <div className="benchmark-content-facets">
-          {(["domains", "taskTypes", "targets"] as const).map((field) => (
-            <div className="benchmark-facet-line" key={field}>
-              <span className="benchmark-facet-label">
-                {field === "targets" ? "Evaluates" : TAXONOMY_FIELDS[field].label}
-              </span>
-              <TaxonomyTags e={entry} field={field} />
-            </div>
-          ))}
-        </div>
-        <div className="benchmark-conditions-strip">
-          <IconDashboard size={13} />
-          <TaxonomyTags e={entry} field="interfaces" limit={2} />
-          <span className="condition-separator" />
-          <IconBox size={13} />
-          <TaxonomyTags e={entry} field="platforms" limit={2} />
+        <div className="supported-summary">
+          <TaxonomyTags e={entry} field="domains" limit={2} />
+          <span className={`benchmark-setup-pill${hasLocal ? " is-registered" : ""}`}>
+            {setupLabel}
+          </span>
         </div>
         {hasFilters && (
           <p className="muted">
@@ -510,23 +500,6 @@ export function SupportedCard({
           </p>
         )}
         <div className="benchmark-card-footer">
-          {comparison && (
-            <button
-              type="button"
-              className="btn sm"
-              aria-label={`Compare ${entry.name}`}
-              aria-pressed={comparison.selected}
-              disabled={comparison.disabled}
-              onClick={comparison.toggle}
-              title={
-                comparison.disabled
-                  ? "Select up to four families. Remove a selected family first."
-                  : undefined
-              }
-            >
-              {comparison.selected ? "Selected for comparison" : "Compare"}
-            </button>
-          )}
           {entry.registrationNames.length === 1 ? (
             <>
               <Link
@@ -544,25 +517,50 @@ export function SupportedCard({
             </>
           ) : (
             entry.registrationNames.length > 1 && (
-              <button type="button" className="btn sm primary" onClick={toggle}>
+              <button
+                type="button"
+                className={open ? "btn sm" : "btn sm primary"}
+                aria-expanded={open}
+                onClick={toggle}
+              >
                 {open ? "Hide local setup choices" : "Choose local setup"}
               </button>
             )
           )}
           <Link
-            className="btn sm"
+            className={hasLocal ? "btn ghost sm" : "btn sm"}
             href={`/benchmarks?mode=resources&family=${encodeURIComponent(entry.id)}`}
           >
             Prepare resources
           </Link>
-          <span className="integration-verification" title={entry.verification.detail}>
-            <IconLayers size={12} /> {entry.integrations.length}{" "}
-            {entry.integrations.length === 1 ? "integration" : "integrations"}
-          </span>
-          <button type="button" className="supported-details-button" onClick={toggle}>
-            {open ? "Close details" : "View supported scope"}
-            <IconChevron size={13} />
-          </button>
+          {comparison && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              aria-label={`Compare ${entry.name}`}
+              aria-pressed={comparison.selected}
+              disabled={comparison.disabled}
+              onClick={comparison.toggle}
+              title={
+                comparison.disabled
+                  ? "Select up to four families. Remove a selected family first."
+                  : undefined
+              }
+            >
+              {comparison.selected ? "Selected for comparison" : "Compare"}
+            </button>
+          )}
+          {entry.registrationNames.length < 2 && (
+            <button
+              type="button"
+              className="supported-details-button"
+              onClick={toggle}
+              aria-expanded={open}
+            >
+              {open ? "Close details" : "Supported scope"}
+              {open ? <IconChevronDown size={13} /> : <IconChevron size={13} />}
+            </button>
+          )}
         </div>
       </div>
       {open && <SupportedDetail entry={entry} filters={filters} />}
@@ -590,6 +588,40 @@ function SupportedDetail({
   const current = entry.taxonomyGroups[profile] ?? entry.taxonomyGroups[0];
   return (
     <div className="benchmark-expanded supported-detail">
+      <details className="supported-local-setups" open={entry.registrationNames.length > 1}>
+        <summary>
+          Local setups{entry.registrationNames.length ? ` (${entry.registrationNames.length})` : ""}
+        </summary>
+        <p>
+          Choose a local setup to evaluate tasks or inspect its recorded evidence. Setups do not add
+          benchmark families to this library. Registration alone does not establish readiness or
+          calibration.
+        </p>
+        {entry.registrationNames.length ? (
+          <ul>
+            {entry.registrationNames.map((name) => (
+              <li key={name}>
+                <span>{name}</span>
+                <Link
+                  className="btn sm"
+                  href={`/benchmarks?mode=local&setup=${encodeURIComponent(name)}&open=${encodeURIComponent(name)}`}
+                >
+                  View setup
+                </Link>
+                <Link className="btn sm" href={`/bench/new?benchmark=${encodeURIComponent(name)}`}>
+                  Evaluate
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>
+            No local setup could be matched automatically. Check{" "}
+            <Link href="/benchmarks?mode=local">Local setups</Link> or follow an integration guide
+            below.
+          </p>
+        )}
+      </details>
       <div className="supported-scope-grid">
         <section>
           <h3>Supported scope</h3>
@@ -621,7 +653,7 @@ function SupportedDetail({
             entry.taxonomy.interfaces?.includes("physical-control") && (
               <p className="supported-model-note">
                 VLA models are evaluated policies. Compatibility depends on the model version,
-                checkpoint, and suite; see the validation notes for checked combinations.
+                checkpoint, and suite. See the validation notes for checked combinations.
               </p>
             )
           )}
@@ -666,40 +698,6 @@ function SupportedDetail({
           ))}
         </div>
       </div>
-      <details className="supported-local-setups" open={entry.registrationNames.length > 1}>
-        <summary>
-          Local setups{entry.registrationNames.length ? ` (${entry.registrationNames.length})` : ""}
-        </summary>
-        <p>
-          Choose a local setup to evaluate tasks or inspect its recorded evidence. Setups do not add
-          benchmark families to this library. Registration alone does not establish readiness or
-          calibration.
-        </p>
-        {entry.registrationNames.length ? (
-          <ul>
-            {entry.registrationNames.map((name) => (
-              <li key={name}>
-                <span>{name}</span>
-                <Link
-                  className="btn sm"
-                  href={`/benchmarks?mode=local&setup=${encodeURIComponent(name)}&open=${encodeURIComponent(name)}`}
-                >
-                  View setup
-                </Link>
-                <Link className="btn sm" href={`/bench/new?benchmark=${encodeURIComponent(name)}`}>
-                  Evaluate
-                </Link>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p>
-            No local setup could be matched automatically. Check{" "}
-            <Link href="/benchmarks?mode=local">Local setups</Link> or follow an integration guide
-            above.
-          </p>
-        )}
-      </details>
     </div>
   );
 }

@@ -3,13 +3,13 @@
 import { useMemo } from "react";
 import { IconFile } from "../../components/icons.tsx";
 import { joinPath, Markdown } from "../../components/Markdown.tsx";
-import { Empty, Link, Loading } from "../../components/ui.tsx";
+import { Empty, Loading } from "../../components/ui.tsx";
 import { api, fileUrl, type Run } from "../../lib/api.ts";
-import { runPath } from "../../lib/format.ts";
 import { reportCandidates } from "../../lib/report.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { readRunFile } from "../../lib/run-file.ts";
 import { useAsync } from "../../lib/use.ts";
+import { RunTabLink } from "../run/ReportLink.tsx";
 import { Reasoning } from "./parts.tsx";
 
 function useText(runId: string, path: string | undefined) {
@@ -32,7 +32,9 @@ export function ReportView({ run }: { run: Run }) {
     return (
       <Empty title="No report" icon={<IconFile size={30} />}>
         The solve run left no Markdown file in its outputs.{" "}
-        <Link href={`${runPath(run.id)}?tab=artifacts`}>All outputs →</Link>
+        <RunTabLink run={run.id} tab="artifacts">
+          All outputs →
+        </RunTabLink>
       </Empty>
     );
   const dir = chosen?.includes("/") ? chosen.slice(0, chosen.lastIndexOf("/")) : "";
@@ -56,9 +58,9 @@ export function ReportView({ run }: { run: Run }) {
           ))}
         </select>
         <div className="spacer" />
-        <Link className="btn sm" href={`${runPath(run.id)}?tab=artifacts`}>
+        <RunTabLink className="btn sm" run={run.id} tab="artifacts">
           All outputs
-        </Link>
+        </RunTabLink>
       </div>
       <div className="report-body">
         {text.error ? (
@@ -108,7 +110,9 @@ export function GraderView({ run }: { run: Run }) {
     return (
       <Empty title="No grader output">
         The verify run wrote no JSON result.{" "}
-        <Link href={`${runPath(run.id)}?tab=logs`}>Logs →</Link>
+        <RunTabLink run={run.id} tab="logs">
+          Logs →
+        </RunTabLink>
       </Empty>
     );
   return (

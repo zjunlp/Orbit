@@ -100,6 +100,8 @@ export function legacyHref(path: string, query: URLSearchParams, hash = ""): str
     q.delete("cal");
   } else if (normalized === "/" && ["q", "state", "flat", "folder", "kind"].some((k) => q.has(k))) {
     destination = "/runs";
+  } else if (normalized === "/") {
+    destination = "/bench";
   }
   if (destination === path) return null;
   return `${destination}${q.size ? `?${q}` : ""}${hash ? `#${hash}` : ""}`;

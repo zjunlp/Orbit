@@ -22,7 +22,7 @@ export interface PageDef {
   key: string;
   icon: Icon;
   /** Where the rail shows it; pages without one are reached by palette and shortcut only. */
-  rail?: "top" | "Evaluate" | "Operate" | "bottom";
+  rail?: "Evaluate" | "Operate" | "bottom";
   /** Label in the command palette, when longer than the rail label. */
   title?: string;
   /** Words the palette matches. */
@@ -33,13 +33,23 @@ export interface PageDef {
 
 export const PAGES = [
   {
+    name: "bench",
+    path: "/bench",
+    label: "Evaluations",
+    key: "e",
+    icon: IconFlask,
+    rail: "Evaluate",
+    terms: "evaluations bench jobs trials home",
+    covers: /^\/(?:bench\/|configurations$|overview$)/,
+  },
+  {
     name: "overview",
-    path: "/",
+    path: "/overview",
     label: "Overview",
     key: "o",
     icon: IconDashboard,
-    rail: "top",
-    terms: "overview home",
+    title: "Workspace activity and coverage",
+    terms: "overview activity coverage",
   },
   {
     name: "benchmarks",
@@ -65,20 +75,9 @@ export const PAGES = [
     label: "Configurations",
     key: "m",
     icon: IconLayers,
-    rail: "Evaluate",
-    title: "Evaluation configurations",
+    title: "Evaluation setup history",
     terms: "evaluation configurations models reasoning effort versions history lineage",
     covers: /^\/configurations\//,
-  },
-  {
-    name: "bench",
-    path: "/bench",
-    label: "Evaluations",
-    key: "e",
-    icon: IconFlask,
-    rail: "Evaluate",
-    terms: "evaluations bench jobs trials",
-    covers: /^\/bench\//,
   },
   {
     name: "runs",

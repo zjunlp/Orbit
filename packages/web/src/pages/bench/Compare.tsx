@@ -16,16 +16,14 @@ import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import { Conditions } from "./Conditions.tsx";
 import { jobLabel } from "./common.tsx";
-import { changedRows, withBaseline } from "./conditions.ts";
+import { changedRows, MAX_COMPARE_JOBS, withBaseline } from "./conditions.ts";
 import "./workflow.css";
-
-const MAX_JOBS = 40;
 
 export function BenchComparePage() {
   const loc = useLocation();
   const ids = [...new Set((loc.query.get("jobs") ?? "").split(",").filter(Boolean))];
   const key = ids.join(",");
-  const tooMany = ids.length > MAX_JOBS;
+  const tooMany = ids.length > MAX_COMPARE_JOBS;
   const enabled = ids.length > 0 && !tooMany;
   const cmp = useAsync(
     async (signal) => ({
@@ -52,7 +50,7 @@ export function BenchComparePage() {
   return (
     <>
       <TopBar
-        crumbs={[{ label: "Evaluations", href: "/bench" }, { label: "Compare configurations" }]}
+        crumbs={[{ label: "Evaluations", href: "/bench" }, { label: "Compare evaluations" }]}
       />
       <div className="page">
         <div className="page-pad col" style={{ gap: 16 }}>
@@ -73,7 +71,7 @@ export function BenchComparePage() {
               )}
             </div>
             <div className="bench-comparison-selection">
-              {ids.slice(0, MAX_JOBS).map((id) => {
+              {ids.slice(0, MAX_COMPARE_JOBS).map((id) => {
                 const job = byId.get(id);
                 return (
                   <div key={id} className="bench-comparison-choice">
@@ -101,14 +99,14 @@ export function BenchComparePage() {
           </section>
           {tooMany ? (
             <div className="callout col" role="alert" style={{ gap: 8 }}>
-              Select at most {MAX_JOBS} evaluations. {ids.length} are selected; the first {MAX_JOBS}{" "}
-              are shown above.
+              Select at most {MAX_COMPARE_JOBS} evaluations. {ids.length} are selected; the first{" "}
+              {MAX_COMPARE_JOBS} are shown above.
               <button
                 type="button"
                 className="btn sm"
-                onClick={() => setQuery({ jobs: ids.slice(0, MAX_JOBS).join(",") })}
+                onClick={() => setQuery({ jobs: ids.slice(0, MAX_COMPARE_JOBS).join(",") })}
               >
-                Keep first {MAX_JOBS} selections
+                Keep first {MAX_COMPARE_JOBS} selections
               </button>
             </div>
           ) : ids.length === 0 ? (
@@ -126,7 +124,7 @@ export function BenchComparePage() {
                   ) : selected.loading ? (
                     <Loading what="Loading evaluation conditions" />
                   ) : null}
-                  <CompareView c={c} />
+                  <CompareView c={c} jobs={jobs} />
                 </>
               ) : cmp.loading ? (
                 <Loading what="Loading comparison" />
@@ -162,7 +160,7 @@ async function readConditions(ids: string[], signal: AbortSignal): Promise<Bench
 type Compare = NonNullable<Awaited<ReturnType<typeof api.benchCompare>>>;
 
 /** One metric of a comparison: task matrix, means, paired Δ to the first column, ranking bars. */
-function CompareView({ c: original }: { c: Compare }) {
+function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
   const { query } = useLocation();
   const linkedBaseline = original.columns.find(
     (x) => x.jobId === query.get("baselineJob") && x.method === query.get("baselineMethod"),
@@ -184,6 +182,11 @@ function CompareView({ c: original }: { c: Compare }) {
     )?.key ??
     c.columns[1]?.key;
   const shown = changedRows(c, metric, base, target, change);
+  const delta = target ? col(target)?.diff : null;
+  const selected = c.columns.find((column) => column.key === target);
+  const baseline = c.columns[0];
+  const shared = new Set(st?.pairedTaskIds);
+  const comparable = (task: string) => !st?.pairedTaskIds || shared.has(task);
   const better = (a: number, b: number) => (metric.higherIsBetter ? a > b : a < b);
   return (
     <>
@@ -246,12 +249,37 @@ function CompareView({ c: original }: { c: Compare }) {
           {shown.length}/{c.rows.length} tasks · filters do not change summary statistics
         </span>
       </div>
-      <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+      <div className="comparison-overview">
         <MetricSwitch metrics={c.metrics} value={metric} onChange={setMetric} />
+        <div className="comparison-counts">
+          <b>Current results</b>
+          <span>
+            {paired} of {c.rows.length} tasks shared by all setups
+          </span>
+          {target &&
+            (delta ? (
+              <span>
+                Δ <b>{fmtMetric(delta.mean, metric, true)}</b> {fmtCi(delta, metric)} ·{" "}
+                {delta.tasks} paired {delta.tasks === 1 ? "task" : "tasks"} vs baseline
+              </span>
+            ) : (
+              <b>No paired result</b>
+            ))}
+        </div>
+        {target && !delta && (
+          <div role="status">
+            {st?.pairedTaskIds
+              ? "No tasks have matching samples, conditions and valid values across all setups."
+              : "No task has a valid value for this metric in both selected setups."}
+          </div>
+        )}
+        {baseline && selected && jobs && (
+          <SetupChanges jobs={jobs} columns={[baseline, selected]} />
+        )}
         <span className="faint">
-          {metric.description ?? metric.label} · cells: mean over valid trials (valid/total) ·{" "}
-          <b>paired</b>: the {paired} task{paired === 1 ? "" : "s"} every column has · Δ: mean
-          per-task difference to <b>{base}</b> with 95% CI
+          {metric.description ?? metric.label} · Mean over valid trials (valid/total). Δ uses paired
+          task differences with a 95% confidence interval when available. Saved report revisions are
+          reviewed separately.
         </span>
       </div>
       <section className="card">
@@ -277,10 +305,15 @@ function CompareView({ c: original }: { c: Compare }) {
                 const vals = r.values[metric.name] ?? {};
                 const present = Object.values(vals).filter((v): v is number => v !== null);
                 const best =
-                  present.length > 1 ? present.reduce((a, b) => (better(a, b) ? a : b)) : null;
+                  comparable(r.task) && present.length > 1
+                    ? present.reduce((a, b) => (better(a, b) ? a : b))
+                    : null;
                 return (
                   <tr key={r.task}>
-                    <td className="mono">{r.task}</td>
+                    <td className="mono">
+                      {r.task}
+                      {!comparable(r.task) && <div className="faint">Unpaired</div>}
+                    </td>
                     {c.columns.map((x) => {
                       const v = vals[x.key] ?? null;
                       const n = r.counts[x.key] ?? "";
@@ -346,7 +379,14 @@ function CompareView({ c: original }: { c: Compare }) {
                         {fmtMetric(d.mean, metric, true)} <small>{fmtCi(d, metric)}</small>
                       </span>
                       <div className="faint" style={{ fontSize: 11 }}>
-                        {v === 0 ? "not significant" : v > 0 ? "better" : "worse"}
+                        {d.tasks} paired ·{" "}
+                        {!d.ci
+                          ? "CI unavailable"
+                          : v === 0
+                            ? "not significant"
+                            : v > 0
+                              ? "better"
+                              : "worse"}
                       </div>
                     </td>
                   );
@@ -364,9 +404,9 @@ function CompareView({ c: original }: { c: Compare }) {
       </section>
       <section className="card">
         <div className="card-h">
-          Ranking{" "}
+          {paired > 0 ? "Paired means" : "Individual means"}{" "}
           <span className="sub">
-            {metric.label} · {paired > 0 ? `paired tasks (${paired})` : "all tasks"}
+            {metric.label} · {paired > 0 ? `paired tasks (${paired})` : "different task sets"}
           </span>
         </div>
         <div className="card-b">
@@ -382,5 +422,55 @@ function CompareView({ c: original }: { c: Compare }) {
         </div>
       </section>
     </>
+  );
+}
+
+function SetupChanges({
+  jobs,
+  columns,
+}: {
+  jobs: BenchJob[];
+  columns: [Compare["columns"][number], Compare["columns"][number]];
+}) {
+  const fields = (column: Compare["columns"][number]) => {
+    const job = jobs.find((item) => item.id === column.jobId);
+    const method = job?.spec.methods.find((item) => item.name === column.method);
+    if (!method || !job) return;
+    const revision = job.revisions[method.name];
+    const basis = revision?.basis;
+    return {
+      Agent: method.agent,
+      Model: basis?.model ?? method.model,
+      "Reasoning effort": basis?.effort ?? method.effort,
+      CLI: basis?.cliVersion,
+      Policy: method.policyRef,
+      "Bundle digest": basis?.bundleDigest,
+      Revision: revision?.revision,
+      "Identity digest": revision?.identity?.digest,
+    };
+  };
+  const left = fields(columns[0]),
+    right = fields(columns[1]);
+  if (!left || !right) return null;
+  const keys = (Object.keys(left) as (keyof typeof left)[]).filter(
+    (key) => left[key] !== right[key],
+  );
+  if (!keys.length) return null;
+  return (
+    <details>
+      <summary>
+        Setup differences ({keys.length}) · {keys.join(", ")}
+      </summary>
+      <dl className="bench-condition-list">
+        {keys.map((key) => (
+          <div key={key}>
+            <dt>{key}</dt>
+            <dd>
+              {left[key] ?? "Not recorded"} → {right[key] ?? "Not recorded"}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </details>
   );
 }

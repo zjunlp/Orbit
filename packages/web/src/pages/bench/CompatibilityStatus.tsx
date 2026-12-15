@@ -20,7 +20,8 @@ export function CompatibilityStatus({
 }) {
   const cli = isCliAgent(draft.agent);
   let message: string;
-  if (!cli)
+  if (blocker) message = `Cannot submit this configuration: ${blocker}`;
+  else if (!cli)
     message = draft.candidate
       ? "Candidate execution preserves its source snapshot and settings. The benchmark prepares the environment and grades the result; runtime dependencies must already be available."
       : draft.agent === "external"
@@ -28,7 +29,6 @@ export function CompatibilityStatus({
         : draft.agent === "policy"
           ? "Native policies require a frozen sample plan and a registered policy."
           : "This baseline is a control, not a CLI Agent. Its admission follows the benchmark’s declared methods.";
-  else if (blocker) message = `Cannot submit this configuration: ${blocker}`;
   else if (loading)
     message = "Checking current Agent compatibility. No compatibility result is available yet.";
   else if (error)
@@ -49,7 +49,7 @@ export function CompatibilityStatus({
       {cli && registryNotice && <p>{registryNotice}</p>}
       {cli && (
         <div className="bench-compatibility-links">
-          <Link href="/agents">Agent configuration</Link>
+          <Link href={`/agents?open=${encodeURIComponent(draft.agent)}`}>Agent details</Link>
           <Link href="/settings">Credential settings</Link>
         </div>
       )}
@@ -69,10 +69,7 @@ export function CompatibilityRefresh({
       <button type="button" className="btn sm" disabled={loading} onClick={onRefresh}>
         Refresh configuration checks
       </button>
-      <p className="muted">
-        Refresh lists tasks on the daemon and reloads Agent definitions and credential profiles.
-        Draft configurations are kept.
-      </p>
+      <p className="muted">Recheck tasks, Agents and profiles without losing edits.</p>
     </div>
   );
 }

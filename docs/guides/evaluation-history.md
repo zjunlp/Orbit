@@ -1,14 +1,25 @@
 # 查找历史评测
 
-Web 的 **Evaluations** 搜索所有保留的评测记录，匹配评测名称、ID、benchmark 名称和配置名。
+运行 `orbit web --open` 进入 **Evaluations**。首次使用可选 **Add a benchmark** 登记环境，登记后用 **New evaluation** 新建评测。
+已有记录时，点击无效样本提示可直接查看对应 Trial，点击等待资源的提示可进入本机队列查看原因和占用者。
+**Setup history** 打开[配置版本与评测趋势](configuration-history.md)。
+
+搜索覆盖所有保留的评测记录，匹配评测名称、ID、benchmark 名称和配置名。
 搜索不区分大小写，输入按普通文本匹配；`%` 和 `_` 没有通配含义。
 
 每页最多显示 50 条。**Older evaluations** 继续查看更早记录，**Latest evaluations** 返回最新一页；
 浏览器返回和复制页面链接也能恢复历史页。改搜索词或状态会回到该条件的第一页，已选的比较对象会保留。
 刷新失败时保留本页并显示最后成功读取时间，可以原地重试。
 
-状态中的 **Verification in progress** 对应非 running 且当前配置仍有尚无 evaluation 的 trial，
+状态中的 **Verifying** 对应非 running 且当前配置仍有尚无 evaluation 的 trial，
 包括对已结束评测重新评分的情况。它与执行状态、清理状态和评测有效性是不同信息。
+
+## 复核一次评测
+
+点击评测行进入详情。标题旁的 **Current results** 显示当前结果，选择 **Report rN** 可锁定已保存的版本。
+**Trials** 中按任务、判定和配置筛选，用 **List** 或 **Matrix** 打开样本。进入 Trial 后可连续查看同一组样本。
+若无法从保留记录核对报告中的尝试和判定，页面会说明证据缺失。**Setup** 展示整个作业的设置与原始任务文件，**Timing** 汇总所有尝试的运行时间和资源用量。
+**Reuse setup** 将配置带入新建流程。用 **Export** [导出轨迹或下载已选报告](trajectory-export.md)。
 
 ## 调整比较对象
 
@@ -17,6 +28,8 @@ Web 的 **Evaluations** 搜索所有保留的评测记录，匹配评测名称�
 **Choose evaluations** 返回列表继续选择，并保留已有选择；**Clear selection** 清空全部。
 Web 单页最多比较 40 个不同评测，超额链接会提示调整，不会静默截取结果。
 
+比较使用各作业的当前结果。选择 **Baseline** 和 **Compare with** 可查看设置差异与配对分差。
+所有列共有的任务数与两列实际配对的任务数可能不同。没有配对时不计算分差。
 **Refresh comparison** 更新结果，失败时保留最后成功读取的数据和时间，并提供重试。
 **Evaluation conditions** 展示提交时保存的条件；当前 daemon 将它们与比较结果一起返回。
 连接旧 daemon 时会单独读取条件，失败可通过 **Retry evaluation conditions** 重试，已有比较结果仍可查看。

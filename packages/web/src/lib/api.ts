@@ -31,6 +31,7 @@ import type {
   BenchSplitResult,
   BenchSubmissionLookup,
   BenchTaskList,
+  BenchTimeline,
   BenchUsage,
   CalibrationRequestInput,
   DoctorReport,
@@ -163,6 +164,8 @@ export const api = {
     return runs;
   },
   run: (id: string, signal?: AbortSignal) => req<Run>(`/runs/${enc(id)}`, { signal }),
+  checkRun: (spec: Run["spec"], signal?: AbortSignal) =>
+    req<DoctorReport>("/runs/check", { method: "POST", body: JSON.stringify(spec), signal }),
   submit: (input: RunSubmissionInput, folder = "") =>
     req<Run>(`/runs${folder ? `?folder=${enc(folder)}` : ""}`, {
       method: "POST",
@@ -307,8 +310,12 @@ export const api = {
     req<BenchJobDetail>(`/bench/jobs/${enc(id)}`, { signal }),
   benchUsage: (ids: string[], signal?: AbortSignal) =>
     req<BenchUsage>(`/bench/usage?jobs=${ids.map(enc).join(",")}`, { signal }),
-  benchReports: (id: string) =>
-    req<{ reports: BenchReport[] }>(`/bench/jobs/${enc(id)}/reports`).then((r) => r.reports),
+  benchTimeline: (id: string, signal?: AbortSignal) =>
+    req<BenchTimeline>(`/bench/jobs/${enc(id)}/timeline`, { signal }),
+  benchReports: (id: string, signal?: AbortSignal) =>
+    req<{ reports: BenchReport[] }>(`/bench/jobs/${enc(id)}/reports`, { signal }).then(
+      (r) => r.reports,
+    ),
   benchCancel: (id: string) => req<BenchJob>(`/bench/jobs/${enc(id)}/cancel`, { method: "POST" }),
   /** Pass the preview digest as `expect` when applying. */
   benchConsolidate: (id: string, body: BenchConsolidateInput) =>

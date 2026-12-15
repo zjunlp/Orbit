@@ -1,11 +1,21 @@
-import { Component, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   IconKeyboard,
   IconLogo,
   IconMoon,
+  IconRuns,
   IconSearch,
   IconSidebar,
   IconSun,
+  IconX,
 } from "./components/icons.tsx";
 import { Palette } from "./components/Palette.tsx";
 import { SelectMenuHost } from "./components/SelectMenu.tsx";
@@ -122,7 +132,7 @@ function useUnauthorized() {
 }
 
 function useTheme(): [string, () => void] {
-  const [theme, set] = usePreference("orbit.theme", "dark", ["dark", "light"]);
+  const [theme, set] = usePreference("orbit.theme", "light", ["dark", "light"]);
   const toggle = () => {
     const t = theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = t;
@@ -137,6 +147,7 @@ export function App() {
   const { connected, loaded } = useRunsState();
   const runs = useRuns();
   const activeRunsCount = runs.filter((r) => isActive(r.state)).length;
+  const menu = useRef<HTMLDialogElement>(null);
   const [palette, setPalette] = useState(false);
   const [help, setHelp] = useState(false);
   const [railTip, setRailTip] = useState<{ text: string; top: number; left: number } | null>(null);
@@ -182,6 +193,10 @@ export function App() {
 
   const redirect = legacyHref(loc.path, loc.query, loc.hash);
   const route = matchRoute(loc.path);
+  const activePage = PAGES.find((p: PageDef) => p.rail && railActive(p, loc.path));
+  useEffect(() => {
+    document.title = activePage ? `${activePage.label} · Orbit` : "Orbit";
+  }, [activePage]);
   const page = redirect ? (
     <Redirect to={redirect} />
   ) : route ? (
@@ -195,6 +210,7 @@ export function App() {
       key={p.name}
       href={p.path}
       className={railActive(p, loc.path) ? "active" : ""}
+      aria-current={railActive(p, loc.path) ? "page" : undefined}
       aria-label={p.label}
     >
       <p.icon />
@@ -228,6 +244,73 @@ export function App() {
 
   return (
     <div className={`shell${collapsed ? " collapsed" : ""}`}>
+      <header className="mobile-bar">
+        <button
+          type="button"
+          className="btn ghost icon"
+          aria-haspopup="dialog"
+          aria-label="Open navigation"
+          onClick={() => menu.current?.showModal()}
+        >
+          <IconRuns size={19} />
+        </button>
+        <IconLogo size={26} />
+        <strong>Orbit</strong>
+        <div className="spacer" />
+        <button
+          type="button"
+          className="btn ghost icon"
+          onClick={() => setPalette(true)}
+          aria-label="Quick jump"
+        >
+          <IconSearch size={18} />
+        </button>
+        <button
+          type="button"
+          className="btn ghost icon"
+          aria-label="Toggle theme"
+          onClick={toggleTheme}
+        >
+          {theme === "dark" ? <IconSun /> : <IconMoon />}
+        </button>
+      </header>
+      <dialog
+        ref={menu}
+        className="mobile-menu"
+        aria-label="Navigation"
+        onKeyDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          if (
+            event.target === event.currentTarget ||
+            (event.target instanceof Element && event.target.closest("a"))
+          )
+            menu.current?.close();
+        }}
+      >
+        <nav aria-label="Main">
+          <div className="row">
+            <IconLogo size={29} />
+            <strong>Orbit</strong>
+            <div className="spacer" />
+            <button
+              type="button"
+              aria-label="Close navigation"
+              className="btn ghost icon"
+              onClick={() => menu.current?.close()}
+            >
+              <IconX />
+            </button>
+          </div>
+          <div className="rail-group">Evaluate</div>
+          {rail("Evaluate")}
+          <div className="rail-group">Operate</div>
+          {rail("Operate")}
+          <div className="rail-footer">{rail("bottom")}</div>
+          <div className="rail-status">
+            {connected ? "Live" : loaded ? "Offline" : "Connecting"}
+          </div>
+        </nav>
+      </dialog>
       <nav
         className="rail"
         aria-label="Main"
@@ -254,7 +337,6 @@ export function App() {
             Quick jump <span className="faint">⌘K</span>
           </span>
         </button>
-        {rail("top")}
         <div className="rail-group">Evaluate</div>
         {rail("Evaluate")}
         <div className="rail-group">Operate</div>
@@ -374,9 +456,9 @@ const SHORTCUTS: [string, string][] = [
   ["⌘K / Ctrl K", "Command palette: jump to any run or page"],
   ...pageShortcuts(),
   ["j / k", "Move down / up in lists"],
-  ["Enter / o", "Open the selected run"],
-  ["x", "Select run (for compare)"],
-  ["c", "Compare selected runs"],
+  ["Enter / o", "Open the selected run or evaluation"],
+  ["x", "Select a run or evaluation"],
+  ["c", "Compare selected runs or evaluations"],
   ["/", "Focus search / log filter"],
   ["1 – 7", "Run tabs: Overview, Logs, Metrics, Artifacts, Code, Trajectory, Events"],
   ["n / N", "Next / previous log match"],
@@ -423,7 +505,7 @@ function NotFound({ path }: { path: string }) {
         Nothing lives at <code>{path}</code>.
       </p>
       <p>
-        <Link href="/">Go to Overview →</Link>
+        <Link href="/">Go to Evaluations →</Link>
       </p>
     </Empty>
   );

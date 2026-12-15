@@ -1,57 +1,54 @@
-import { type MetricDef, metricValue } from "@zjunlp/orbit/metrics";
+import { fmtMetric, type MetricDef } from "@zjunlp/orbit/metrics";
 import { sampleLabel } from "@zjunlp/orbit/naming";
 import { ScoreCell } from "../../components/BenchMetrics.tsx";
 import { Link } from "../../components/ui.tsx";
-import type { Trial } from "../../lib/api.ts";
-import { fmtScore, runPath, trialPath } from "../../lib/format.ts";
+import { type ReviewRow, reviewRunHref } from "./inspection.ts";
 
-export function RunLinks({ t }: { t: Trial }) {
+export function RunLinks({ row, query }: { row: ReviewRow; query: URLSearchParams }) {
+  if (row.unavailable || !row.trial) return <span className="muted">—</span>;
   return (
-    <span className="row" style={{ gap: 6 }}>
-      {t.solveRunId && (
-        <Link className="chip link mono" href={runPath(t.solveRunId)}>
-          solve
-        </Link>
-      )}
-      {t.verifyRunId && (
-        <Link className="chip link mono" href={runPath(t.verifyRunId)}>
-          verify
-        </Link>
-      )}
+    <span className="row inspection-runs">
+      {row.solveRunId && <Link href={reviewRunHref(row.solveRunId, query, row.trial)}>Solve</Link>}
+      {row.verifyRunId ? (
+        <Link href={reviewRunHref(row.verifyRunId, query, row.trial)}>Verify</Link>
+      ) : row.trial?.verification &&
+        (row.trial.verification.by === "runner" ||
+          row.trial.verification.environment === "shared") ? (
+        <span className="muted">Verified inside solve</span>
+      ) : null}
     </span>
   );
 }
 
-export function TrialCell({ t, seeds, metric }: { t: Trial; seeds: number; metric: MetricDef }) {
-  const o = t.outcome;
-  const phase = t.state === "done" ? null : t.history.length ? "rescoring" : t.state;
+export function TrialCell({
+  row,
+  metric,
+  href,
+  showSeed,
+}: {
+  row: ReviewRow;
+  metric: MetricDef;
+  href: string;
+  showSeed: boolean;
+}) {
+  const outcome = row.trial?.outcome;
   const title = [
-    `${t.task} · ${t.method}${t.sampleRef || seeds > 1 ? ` #${sampleLabel(t)}` : ""}`,
-    phase ? `state: ${phase}` : `evaluation: ${o?.evaluation} · execution: ${o?.execution}`,
-    o && o.score !== null ? `score: ${fmtScore(o.score)} / ${fmtScore(o.maxScore)}` : null,
-    ...Object.entries(o?.metrics ?? {}).map(([k, v]) => `${k}: ${fmtScore(v)}`),
-    ...(o?.issues ?? t.issues),
-    t.history.length
-      ? `rescored; earlier: ${t.history.map((h) => fmtScore(h.outcome.score)).join(", ")}`
-      : null,
-    o?.cleanup === "failed" ? "cleanup failed" : null,
+    `${row.task} · ${row.method} #${sampleLabel(row)}`,
+    `${row.evaluation} · ${fmtMetric(row.value, metric)}`,
+    outcome && `Execution ${outcome.execution} · cleanup ${outcome.cleanup}`,
+    row.unavailable,
+    ...(outcome?.issues ?? []),
   ]
     .filter(Boolean)
     .join("\n");
   return (
     <ScoreCell
-      value={metricValue(o, metric.name)}
       metric={metric}
-      evaluation={o ? o.evaluation : "pending"}
-      href={trialPath(t.jobId, t.id)}
+      value={row.value}
+      evaluation={row.evaluation}
+      href={href}
+      note={showSeed ? `#${sampleLabel(row)}` : undefined}
       title={title}
-      note={
-        phase === "verifying"
-          ? "verify"
-          : t.sampleRef || seeds > 1
-            ? `#${sampleLabel(t)}`
-            : undefined
-      }
     />
   );
 }

@@ -14,6 +14,16 @@ vi.mock("../src/lib/router.ts", () => ({
 afterEach(() => vi.unstubAllGlobals());
 
 describe("page table", () => {
+  it("keeps secondary views accessible without crowding the navigation rail", () => {
+    expect(PAGES.filter((page) => "rail" in page).map((page) => page.name)).toEqual([
+      "bench",
+      "benchmarks",
+      "agents",
+      "runs",
+      "resources",
+      "settings",
+    ]);
+  });
   it("matches every page, detail routes and trailing slashes; unknown paths match nothing", () => {
     for (const p of PAGES) expect(matchRoute(p.path)?.name).toBe(p.name);
     expect(matchRoute("/bench/")).toEqual({ name: "bench", params: [] });
@@ -42,6 +52,7 @@ describe("page table", () => {
     expect(railActive(page("runs"), "/runs/abc")).toBe(true);
     expect(railActive(page("runs"), "/compare")).toBe(true);
     expect(railActive(page("bench"), "/bench/j1/trials/t1")).toBe(true);
+    expect(railActive(page("bench"), "/configurations")).toBe(true);
     expect(railActive(page("overview"), "/runs")).toBe(false);
     expect(railActive(page("benchmarks"), "/benchmarks/")).toBe(true);
   });

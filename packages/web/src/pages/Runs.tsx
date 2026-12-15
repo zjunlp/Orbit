@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ExportMenu } from "../components/ExportMenu.tsx";
 import { FolderSidebar, MoveDialog } from "../components/Folders.tsx";
 import { IconCompare, IconFolder, IconLayers, IconX } from "../components/icons.tsx";
 import { ConfirmDialog, Empty, Kbd, Link, Loading, toast, useNow } from "../components/ui.tsx";
@@ -7,7 +8,7 @@ import { inFolder } from "../lib/folders.ts";
 import { isActive, runPath } from "../lib/format.ts";
 import { overlayOpen, useHotkeys } from "../lib/hotkeys.ts";
 import { navigate, setQuery, useLocation } from "../lib/router.ts";
-import { useRuns, useRunsState } from "../lib/runs-store.ts";
+import { reloadRuns, useRuns, useRunsState } from "../lib/runs-store.ts";
 import { useScrollRestore } from "../lib/scroll.ts";
 import { useAsync } from "../lib/use.ts";
 import { CancelSelected, DeleteSelected } from "./runs/BulkActions.tsx";
@@ -198,6 +199,7 @@ export function Runs() {
     else toggleGroup(e.name, e.runs);
   }
 
+  const showFolders = Boolean(folder || folders.data?.length);
   const setStates = (s: RunState[]) => setQuery({ state: s.join(",") || null });
 
   return (
@@ -211,11 +213,23 @@ export function Runs() {
         kind={kind}
         flat={flat}
         foldersOpen={foldersOpen}
-        onToggleFolders={toggleFolders}
+        folders={folders.data ?? []}
+        onToggleFolders={showFolders ? toggleFolders : undefined}
         folder={folder}
       />
+      {error && (
+        <div role="alert" className="callout runs-warning">
+          <span className="grow">
+            {runs.length > 0 ? "Showing the last loaded runs. " : ""}
+            {error}
+          </span>
+          <button type="button" className="btn sm" onClick={() => void reloadRuns()}>
+            Retry runs
+          </button>
+        </div>
+      )}
       <div className="runs-body">
-        {foldersOpen && (
+        {showFolders && foldersOpen && (
           <FolderSidebar
             stats={folders.data ?? []}
             total={runs.length}
@@ -226,19 +240,25 @@ export function Runs() {
         <div className="page" ref={list} data-scroll-key="runs">
           {!loaded ? (
             <Loading what="Loading runs" />
-          ) : error ? (
-            <Empty title="Could not load runs">{error}</Empty>
+          ) : error && !runs.length ? (
+            <Empty title="Could not load runs" />
           ) : runs.length === 0 ? (
             <Empty title="No runs yet" icon={<IconLayers size={32} />}>
-              <p>Ask your agent to launch an experiment, or run one yourself:</p>
-              <p>
-                <code>orbit run --gpus 1 --image python:3.12 -- python train.py</code>
-              </p>
+              <p>Standalone runs and tasks from evaluations appear here.</p>
+              <Link className="btn" href="/bench">
+                Go to evaluations
+              </Link>
             </Empty>
           ) : entries.length === 0 ? (
-            <Empty
-              title={folder ? `Nothing in ${folder} matches` : "No runs match these filters"}
-            />
+            <Empty title={folder ? `Nothing in ${folder} matches` : "No runs match these filters"}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setQuery({ q: null, state: null, folder: null, kind: null })}
+              >
+                Clear filters
+              </button>
+            </Empty>
           ) : (
             <table className="table runs-table">
               {/* Widths live in the stylesheet so container queries can shrink and drop columns. */}
@@ -316,6 +336,16 @@ export function Runs() {
               <Link className="btn primary sm" href={compareHref}>
                 <IconCompare size={13} /> Compare <Kbd>c</Kbd>
               </Link>
+              <ExportMenu
+                source={{ kind: "runs", ids: selected }}
+                primary={false}
+                disabled={
+                  runs.filter(
+                    (r) => selected.has(r.id) && !isActive(r.state) && r.cleanup === "done",
+                  ).length !== selected.size
+                }
+                reason="Export selected trajectories. All Runs must be finished with confirmed cleanup."
+              />
               <button type="button" className="btn sm" onClick={() => setMoving([...selected])}>
                 <IconFolder size={13} /> Move to folder
               </button>

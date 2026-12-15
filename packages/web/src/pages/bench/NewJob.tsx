@@ -12,6 +12,8 @@ import type {
   SamplePlan,
 } from "@zjunlp/orbit/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { IconCheck } from "../../components/icons.tsx";
+import { PageHeader } from "../../components/PageHeader.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
@@ -27,6 +29,7 @@ import {
   compatibilityCells,
   configurationBlocker,
   copiedMethods,
+  draftModel,
   evaluationSpec,
   evaluationTasks,
   evaluationTimeoutMin,
@@ -43,7 +46,9 @@ import {
   type ReviewValue,
   registrationChanged,
   reviewValues,
+  runParameters,
   samplePlanTasks,
+  taskMethodBlocker,
   taskResourceReview,
   taskSubset,
   withLineage,
@@ -68,7 +73,9 @@ const TYPE_LABEL: Record<string, string> = {
   policy: "Registered policy",
 };
 const typeLabel = (agent: string) => TYPE_LABEL[agent] ?? agent;
-const STEPS = ["Environment & tasks", "Configurations", "Review & start"];
+const TASK_PAGE = 100;
+const amount = (count: number, singular: string, plural = `${singular}s`) =>
+  `${count} ${count === 1 ? singular : plural}`;
 type ReviewedPolicy = { definition: PolicyDefinition; digest: string };
 
 export function NewBenchJob() {
@@ -82,16 +89,16 @@ export function NewBenchJob() {
     [from, recovering],
   );
   const benchmarks = useAsync(
-    () => (recovering ? Promise.resolve([]) : api.benchmarks()),
+    (signal) => (recovering ? Promise.resolve([]) : api.benchmarks(signal)),
     [recovering],
   );
-  const jobs = useAsync(() => (recovering ? Promise.resolve([]) : api.benchJobs()), [recovering]);
   const profiles = useAsync(
-    () => (recovering ? Promise.resolve([]) : api.authProfiles()),
+    (signal) => (recovering ? Promise.resolve([]) : api.authProfiles(signal)),
     [recovering],
   );
   const agents = useAsync(() => (recovering ? Promise.resolve([]) : api.agents()), [recovering]);
   const preset = loc.query.get("benchmark") ?? "";
+  const preferredAgent = loc.query.get("agent") ?? "";
   const subset = taskSubset(loc.query);
   // Reuse a trial configuration while retaining its source version and supporting trials.
   const derive = {
@@ -100,6 +107,15 @@ export function NewBenchJob() {
     informedBy: (loc.query.get("informedBy") ?? "").split(",").filter(Boolean),
   };
   const loadedSource = source.data?.job.id === from ? source.data.job : undefined;
+  let sourceMethods: Method[] = [];
+  let copyError = source.error;
+  if (loadedSource && !recovering) {
+    try {
+      sourceMethods = copiedMethods(loadedSource, derive.method, derive.parent);
+    } catch (error) {
+      copyError = (error as Error).message;
+    }
+  }
   const retiredDraft = [
     "candidateBundle",
     "candidateDigest",
@@ -141,12 +157,15 @@ export function NewBenchJob() {
           ) : benchmarks.error ? (
             <div className="callout" role="alert">
               {benchmarks.error}
+              <button type="button" className="btn sm" onClick={benchmarks.reload}>
+                Retry
+              </button>
             </div>
           ) : !benchmarks.data ? (
             <Loading what="Loading registered environments" />
-          ) : from && source.error ? (
+          ) : from && copyError ? (
             <Empty title="Could not copy this evaluation">
-              {source.error}
+              <p role="alert">{copyError}</p>
               <p>
                 <Link href="/bench/new">Create a new evaluation</Link>
               </p>
@@ -155,21 +174,27 @@ export function NewBenchJob() {
             <Loading what="Loading evaluation configuration" />
           ) : !benchmarks.data.length ? (
             <Empty title="No registered environments">
-              <p>Prepare an environment and register its adapter first:</p>
-              <p>
-                <code>orbit bench add mine /path/to/benchmark --adapter /path/to/adapter.py</code>
-              </p>
+              <p>Choose a benchmark to prepare locally or register an existing adapter.</p>
+              <div className="row bench-wrap">
+                <Link className="btn primary" href="/benchmarks">
+                  Browse benchmarks
+                </Link>
+                <Link className="btn" href="/benchmarks?mode=add">
+                  Add a benchmark
+                </Link>
+              </div>
             </Empty>
           ) : (
             <NewJobForm
-              key={JSON.stringify([from, preset, subset, derive])}
+              key={JSON.stringify([from, preset, subset, derive, preferredAgent])}
               onSubmit={submission.begin}
               derive={derive}
               benchmarks={benchmarks.data}
               source={loadedSource}
+              sourceMethods={sourceMethods}
               preset={preset}
               subset={subset}
-              jobs={jobs.data ?? []}
+              preferredAgent={isCliAgent(preferredAgent) ? preferredAgent : ""}
               profiles={profiles.loading || profiles.error ? undefined : profiles.data}
               definitions={
                 agents.loading || agents.error ? undefined : agents.data?.map((a) => a.definition)
@@ -204,9 +229,10 @@ function NewJobForm({
   onSubmit,
   benchmarks,
   source,
+  sourceMethods,
   preset,
   subset,
-  jobs,
+  preferredAgent,
   profiles,
   profilesError,
   definitions,
@@ -220,9 +246,10 @@ function NewJobForm({
   derive: { parent: string; method: string; informedBy: string[] };
   benchmarks: Benchmark[];
   source?: BenchJob;
+  sourceMethods: Method[];
   preset: string;
   subset?: string[];
-  jobs: BenchJob[];
+  preferredAgent: string;
   profiles?: AuthProfile[];
   profilesError: string | null;
   definitions?: AgentDefinition[];
@@ -239,6 +266,20 @@ function NewJobForm({
       ? source.spec.calibration
       : undefined;
   const [stage, setStage] = useState(0);
+  const steps = useRef<HTMLElement>(null);
+  const previousStage = useRef(stage);
+  useEffect(() => {
+    if (previousStage.current === stage) return;
+    previousStage.current = stage;
+    steps.current?.scrollIntoView({ block: "start" });
+    steps.current
+      ?.querySelector<HTMLButtonElement>("[aria-current]")
+      ?.focus({ preventScroll: true });
+  }, [stage]);
+  const changeStage = (nextStage: number) => {
+    setStage(nextStage);
+    setError(null);
+  };
   const taskDraftKey = `orbit.evaluation-task-file.v1:${JSON.stringify([source?.id ?? "new", preset, subset])}`;
   const [taskDraft] = useState(() => {
     const query =
@@ -276,14 +317,15 @@ function NewJobForm({
     window.history.replaceState(window.history.state, "", url);
   }, [taskDraftKey, benchmark, taskSelection]);
   const [search, setSearch] = useState("");
+  const [taskPage, setTaskPage] = useState(0);
   const [legacyDrafts, setLegacyDrafts] = useState(() =>
     source && !source.spec.samplePlan
-      ? copiedMethods(source, derive.method, derive.parent).map(methodDraft)
-      : [methodDraft({ name: "empty", agent: "empty" })],
+      ? sourceMethods.map(methodDraft)
+      : [methodDraft({ name: preferredAgent || "default", agent: preferredAgent })],
   );
   const [policyDrafts, setPolicyDrafts] = useState(() =>
     source?.spec.samplePlan
-      ? copiedMethods(source, derive.method, derive.parent).map(methodDraft)
+      ? sourceMethods.map(methodDraft)
       : [methodDraft({ name: "model", agent: "policy" })],
   );
   const [lineageTarget, setLineageTarget] = useState("");
@@ -356,6 +398,16 @@ function NewJobForm({
         ? "A shared Solve Run’s timeout is the sum of its sample timeouts."
         : null;
   const configuringPolicies = planned && stage === 1;
+  const stepsList = [
+    "Environment & tasks",
+    planned ? "Policies & models" : "Agents & models",
+    "Review",
+  ];
+  const copying = !planned && stage === 1;
+  const jobs = useAsync(
+    (signal) => (copying ? api.benchJobs(signal) : Promise.resolve([])),
+    [copying],
+  );
   const policies = useAsync(
     (signal) => (configuringPolicies ? api.policies(signal) : Promise.resolve(null)),
     [],
@@ -376,9 +428,11 @@ function NewJobForm({
       ? (taskSelection.tasks ?? [])
       : (chosen ?? supported.map((t) => t.id));
   const selectedTaskIds = new Set(selected);
-  const visibleTasks = tasks.filter((t) =>
-    `${t.id} ${t.title ?? ""}`.toLowerCase().includes(search.toLowerCase()),
-  );
+  const needle = search.trim().toLowerCase();
+  const visibleTasks = needle
+    ? tasks.filter((t) => `${t.id} ${t.title ?? ""}`.toLowerCase().includes(needle))
+    : tasks;
+  const page = Math.min(taskPage, Math.max(0, Math.ceil(visibleTasks.length / TASK_PAGE) - 1));
   const changed =
     source && reviewedRegistration ? registrationChanged(source, reviewedRegistration) : false;
   const original = source?.spec.benchmark === benchmark ? source : undefined;
@@ -431,10 +485,10 @@ function NewJobForm({
   const methodAllowed = capabilities
     ? types.filter((a) => capabilityAllows(capabilities.methods, a))
     : types;
-  const copyReady = definitions !== undefined;
+  const copyReady = definitions !== undefined && !jobs.loading && !jobs.error;
   const copySources =
     stage === 1 && !planned && copyReady
-      ? jobs.flatMap((job) => {
+      ? (jobs.data ?? []).flatMap((job) => {
           const methods: Method[] = [];
           const skipped: Method[] = [];
           for (const method of job.spec.methods) {
@@ -446,9 +500,19 @@ function NewJobForm({
   const updateMethod = (index: number, patch: Partial<MethodDraft>) =>
     setDrafts((all) => all.map((m, i) => (i === index ? { ...m, ...patch } : m)));
 
-  const blocked = drafts.some((draft) =>
-    configurationBlocker(draft, profiles, definitions, cells?.[draft.agent]),
-  );
+  const limitedTasks = tasks.filter((task) => task.methodLimit && selectedTaskIds.has(task.id));
+  const blocker = (draft: MethodDraft) => {
+    if (draft.agent && capabilities && !capabilityAllows(capabilities.methods, draft.agent))
+      return `${typeLabel(draft.agent)} is unavailable in this environment. Choose another type.`;
+    return (
+      (draft.agent && taskMethodBlocker(limitedTasks, [draft])) ||
+      configurationBlocker(draft, profiles, definitions, cells?.[draft.agent])
+    );
+  };
+  const blocked =
+    drafts.some(blocker) ||
+    (configuringPolicies &&
+      drafts.some((d) => !availablePolicies?.some((policy) => policy.name === d.policyRef)));
   const refreshChecks = () => {
     info.reload();
     compatibility.reload();
@@ -456,13 +520,13 @@ function NewJobForm({
   };
   const refreshing = compatibility.loading || info.loading || checksLoading;
   const status = (draft: MethodDraft) =>
-    planned ? null : (
+    !draft.agent || (planned && !blocker(draft)) ? null : (
       <CompatibilityStatus
         draft={draft}
         cell={cells?.[draft.agent]}
         loading={compatibility.loading}
         error={compatibility.error}
-        blocker={configurationBlocker(draft, profiles, definitions, cells?.[draft.agent])}
+        blocker={blocker(draft)}
         registryNotice={registryNotice}
       />
     );
@@ -476,6 +540,7 @@ function NewJobForm({
     setPolicyBaselines(new Map());
     setChosen(null);
     setSearch("");
+    setTaskPage(0);
     setError(null);
     setCopyNotice(
       taskSelection.required
@@ -528,7 +593,7 @@ function NewJobForm({
   const refreshPolicies = () => {
     setError(null);
     if (configuringPolicies) policies.reload();
-    else setStage(1);
+    else changeStage(1);
   };
 
   const next = () => {
@@ -540,11 +605,17 @@ function NewJobForm({
       if (samplePlan && !planned)
         throw new Error("The selected environment does not support frozen sample plans.");
       if (stage === 0) {
-        if (planned) {
-          if (!samplePlan) throw new Error("Choose a frozen sample plan.");
-          evaluationTasks(fields, tasks);
-        } else {
-          evaluationSpec(fields, [{ name: "preview", agent: "empty" }], tasks, source);
+        if (planned && !samplePlan) throw new Error("Choose a frozen sample plan.");
+        evaluationTasks(fields, tasks);
+        if (
+          !planned &&
+          drafts.length === 1 &&
+          !drafts[0]?.agent &&
+          methodAllowed.length &&
+          methodAllowed.every((a) => a === "empty" || a === "oracle")
+        ) {
+          const agent = methodAllowed[0] ?? "empty";
+          setDrafts([methodDraft({ agent, name: agent })]);
         }
       } else {
         const methods = buildMethods(drafts, capabilities, profiles, definitions, cells);
@@ -562,8 +633,7 @@ function NewJobForm({
         }
         setReviewedPolicies(updated);
       }
-      setError(null);
-      setStage((s) => s + 1);
+      changeStage(stage + 1);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -632,20 +702,19 @@ function NewJobForm({
 
   return (
     <>
-      <nav className="bench-launch-steps" aria-label="Evaluation setup steps">
-        {STEPS.map((label, i) => (
+      <PageHeader title={calibration ? "New policy calibration" : "New evaluation"} />
+      <nav ref={steps} className="bench-launch-steps" aria-label="Evaluation setup steps">
+        {stepsList.map((label, i) => (
           <button
             key={label}
             type="button"
-            className={`btn${stage === i ? " on" : " ghost"}`}
+            className={stage > i ? "complete" : undefined}
             aria-current={stage === i ? "step" : undefined}
             disabled={i > stage || submitting}
-            onClick={() => {
-              setStage(i);
-              setError(null);
-            }}
+            onClick={() => changeStage(i)}
           >
-            {i + 1}. {label}
+            <span>{stage > i ? <IconCheck size={14} /> : i + 1}</span>
+            {label}
           </button>
         ))}
       </nav>
@@ -654,6 +723,13 @@ function NewJobForm({
           Copying <Link href={jobPath(source.id)}>{jobLabel(source)}</Link>. This starts a new{" "}
           {calibration ? "policy calibration" : "evaluation"} using the selected registration.
         </div>
+      )}
+      {stage === 0 && preferredAgent && !source && legacyDrafts[0]?.agent === preferredAgent && (
+        <p className="muted">
+          {planned
+            ? `This environment requires a policy. ${preferredAgent} will not be used.`
+            : `Selected Agent · ${preferredAgent}`}
+        </p>
       )}
       {source && changed !== false && (
         <div className="callout">
@@ -679,7 +755,6 @@ function NewJobForm({
         <div className="col" style={{ gap: 16 }}>
           {stage === 0 && (
             <section className="card">
-              <div className="card-h">Environment & tasks</div>
               <div className="card-b col" style={{ gap: 16 }}>
                 <label className="bench-field">
                   Registered environment
@@ -697,20 +772,21 @@ function NewJobForm({
                     )}
                     {benchmarks.map((b) => (
                       <option key={b.name} value={b.name}>
-                        {b.name}
+                        {b.name} · {b.adapter.startsWith("/") ? "Custom adapter" : b.adapter}
                       </option>
                     ))}
                   </select>
                 </label>
-                {registered && (
+                {!registered && (
                   <p className="muted">
-                    Registered on this daemon. Listing tasks does not check browser startup or model
-                    connectivity.
+                    {benchmark
+                      ? "This environment is no longer registered. "
+                      : "Missing an environment? "}
+                    <Link href="/benchmarks?mode=local">Check local setups</Link> or{" "}
+                    <Link href="/benchmarks">browse benchmarks</Link>.
                   </p>
                 )}
-                {benchmark && info.loading && (
-                  <Loading what="Listing tasks and supported configuration types" />
-                )}
+                {benchmark && info.loading && <Loading what="Listing tasks and supported Agents" />}
                 {info.error && (
                   <div className="callout" role="alert">
                     {info.error}{" "}
@@ -775,7 +851,8 @@ function NewJobForm({
                             ) : samplePlan ? (
                               <>
                                 <p role="status">
-                                  {sampleCount} samples across {planTasks.length} tasks
+                                  {amount(sampleCount, "sample")} across{" "}
+                                  {amount(planTasks.length, "task")}
                                 </p>
                                 <details>
                                   <summary>Plan digest</summary>
@@ -832,17 +909,39 @@ function NewJobForm({
                             not applied.
                           </p>
                         )}
-                        <div className="row bench-wrap">
+                        <div className="row bench-wrap bench-task-tools">
                           <label className="bench-field grow">
                             Find tasks
                             <input
                               className="input"
                               type="search"
                               value={search}
-                              onChange={(e) => setSearch(e.target.value)}
+                              onChange={(e) => {
+                                setSearch(e.target.value);
+                                setTaskPage(0);
+                              }}
                               placeholder="Task ID or title"
                             />
                           </label>
+                          {needle && (
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={
+                                taskSelection.required || !visibleTasks.some((t) => t.supported)
+                              }
+                              onClick={() =>
+                                setChosen([
+                                  ...new Set([
+                                    ...selected,
+                                    ...visibleTasks.filter((t) => t.supported).map((t) => t.id),
+                                  ]),
+                                ])
+                              }
+                            >
+                              Add matches
+                            </button>
+                          )}
                           <button
                             className="btn sm"
                             type="button"
@@ -860,12 +959,13 @@ function NewJobForm({
                             Clear
                           </button>
                         </div>
-                        <p className="muted">
+                        <p className="muted" role="status">
                           {selected.length} selected · {supported.length} supported / {tasks.length}{" "}
                           listed
+                          {needle ? ` · ${visibleTasks.length} matching` : ""}
                         </p>
-                        <div className="bench-task-picker">
-                          {visibleTasks.map((t) => (
+                        <div className="bench-task-picker" key={`${needle}:${page}`}>
+                          {visibleTasks.slice(page * TASK_PAGE, (page + 1) * TASK_PAGE).map((t) => (
                             <label
                               className={`bench-task-choice${t.supported ? "" : " muted"}`}
                               key={t.id}
@@ -901,6 +1001,37 @@ function NewJobForm({
                           ))}
                           {!visibleTasks.length && <p className="muted">No matching tasks.</p>}
                         </div>
+                        {visibleTasks.length > TASK_PAGE && (
+                          <div className="row bench-wrap">
+                            <span className="muted">
+                              {page * TASK_PAGE + 1}–
+                              {Math.min((page + 1) * TASK_PAGE, visibleTasks.length)} of{" "}
+                              {visibleTasks.length}
+                            </span>
+                            <span className="spacer" />
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={!page}
+                              onClick={() => setTaskPage(page - 1)}
+                            >
+                              Previous
+                            </button>
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={(page + 1) * TASK_PAGE >= visibleTasks.length}
+                              onClick={() => setTaskPage(page + 1)}
+                            >
+                              Next
+                            </button>
+                          </div>
+                        )}
+                        {!selected.length && !taskSelection.required && (
+                          <p role="status" className="muted">
+                            Choose at least one supported task to continue.
+                          </p>
+                        )}
                       </>
                     )}
                   </>
@@ -928,13 +1059,67 @@ function NewJobForm({
                   )}
                 </>
               ) : (
+                <CompatibilityRefresh loading={refreshing} onRefresh={refreshChecks} />
+              )}
+              {!methodAllowed.length && (
+                <div role="alert" className="callout">
+                  No registered type matches this environment.{" "}
+                  <Link href="/agents?tab=compatibility">Check compatibility</Link>
+                </div>
+              )}
+              {drafts.map((draft, i) => (
+                <MethodEditor
+                  key={draft.id}
+                  draft={draft}
+                  index={i}
+                  allowed={methodAllowed}
+                  unavailableType={
+                    capabilities && !capabilityAllows(capabilities.methods, draft.agent)
+                      ? "unsupported"
+                      : definitions
+                        ? "not registered"
+                        : "not verified"
+                  }
+                  profiles={profiles}
+                  definition={definitions?.find((definition) => definition.name === draft.agent)}
+                  status={status(draft)}
+                  policies={planned ? availablePolicies : undefined}
+                  originalPolicy={
+                    source?.spec.methods.find((method) => method.policyRef === draft.policyRef)
+                      ?.policySnapshot
+                  }
+                  onChange={(patch) => updateMethod(i, patch)}
+                  onRemove={
+                    calibration || drafts.length === 1
+                      ? undefined
+                      : () => setDrafts((all) => all.filter((_, j) => j !== i))
+                  }
+                />
+              ))}
+              {!calibration && (
+                <div>
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={!methodAllowed.length}
+                    onClick={() => {
+                      let number = drafts.length + 1;
+                      while (drafts.some((draft) => draft.name.trim() === `setup-${number}`))
+                        number++;
+                      setDrafts([
+                        ...drafts,
+                        methodDraft({ name: `setup-${number}`, agent: planned ? "policy" : "" }),
+                      ]);
+                    }}
+                  >
+                    {planned ? "Add another policy" : "Add another setup"}
+                  </button>
+                </div>
+              )}
+              {!planned && (
                 <section className="card">
-                  <div className="card-h">Evaluation configurations</div>
+                  <div className="card-h">Reuse or import a setup</div>
                   <div className="card-b col" style={{ gap: 12 }}>
-                    <p className="muted">
-                      Use an installed policy or a configured CLI agent. External policies must
-                      already be available in the environment.
-                    </p>
                     <label className="bench-field">
                       Copy configurations from an evaluation
                       <select
@@ -958,7 +1143,13 @@ function NewJobForm({
                           );
                         }}
                       >
-                        <option value="">Choose an evaluation…</option>
+                        <option value="">
+                          {jobs.loading
+                            ? "Loading previous evaluations…"
+                            : copySources.length
+                              ? "Choose an evaluation…"
+                              : "No compatible setups found"}
+                        </option>
                         {copySources.map(({ job, methods, skipped }) => (
                           <option key={job.id} value={job.id}>
                             {jobLabel(job)} · {job.spec.benchmark}
@@ -969,6 +1160,14 @@ function NewJobForm({
                         ))}
                       </select>
                     </label>
+                    {jobs.error && (
+                      <div className="callout" role="alert">
+                        Could not load previous evaluations. {jobs.error}
+                        <button type="button" className="btn sm" onClick={jobs.reload}>
+                          Retry
+                        </button>
+                      </div>
+                    )}
                     {agents.loading ? (
                       <p className="muted" role="status">
                         Loading registered Agents…
@@ -1017,71 +1216,16 @@ function NewJobForm({
                         </button>
                       </div>
                     </details>
-                    <CompatibilityRefresh loading={refreshing} onRefresh={refreshChecks} />
                     {profilesError && drafts.some((d) => isCliAgent(d.agent)) && (
                       <div className="callout">Could not load auth profiles: {profilesError}</div>
                     )}
                   </div>
                 </section>
               )}
-              {drafts.map((draft, i) => (
-                <MethodEditor
-                  key={draft.id}
-                  draft={draft}
-                  index={i}
-                  allowed={methodAllowed}
-                  unavailableType={
-                    capabilities && !capabilityAllows(capabilities.methods, draft.agent)
-                      ? "unsupported"
-                      : definitions
-                        ? "not registered"
-                        : "not verified"
-                  }
-                  profiles={profiles}
-                  definition={definitions?.find((definition) => definition.name === draft.agent)}
-                  status={status(draft)}
-                  policies={planned ? availablePolicies : undefined}
-                  originalPolicy={
-                    source?.spec.methods.find((method) => method.policyRef === draft.policyRef)
-                      ?.policySnapshot
-                  }
-                  onChange={(patch) => updateMethod(i, patch)}
-                  onRemove={
-                    calibration
-                      ? undefined
-                      : () => setDrafts((all) => all.filter((_, j) => j !== i))
-                  }
-                />
-              ))}
-              {!calibration && (
-                <div>
-                  <button
-                    className="btn"
-                    type="button"
-                    disabled={!methodAllowed.length}
-                    onClick={() => {
-                      const agent = planned
-                        ? "policy"
-                        : methodAllowed.includes("external")
-                          ? "external"
-                          : (methodAllowed[0] ?? "empty");
-                      setDrafts([
-                        ...drafts,
-                        methodDraft({ name: `configuration-${drafts.length + 1}`, agent }),
-                      ]);
-                    }}
-                  >
-                    Add configuration
-                  </button>
-                </div>
-              )}
             </>
           )}
           {stage === 2 && (
             <section className="card">
-              <div className="card-h">
-                {calibration ? "Review policy calibration" : "Review & start"}
-              </div>
               <div className="card-b col" style={{ gap: 16 }}>
                 {calibration && (
                   <dl className="kv">
@@ -1093,60 +1237,6 @@ function NewJobForm({
                     <dd>{sampleCount}</dd>
                   </dl>
                 )}
-                <fieldset className="bench-lineage">
-                  <legend>Configuration notes (optional)</legend>
-                  <p className="faint">
-                    Record the source version and supporting trials for one configuration. Changing
-                    the model, reasoning effort or optional files creates a new version; leave the
-                    source version empty to repeat the same configuration.
-                  </p>
-                  <label className="bench-field">
-                    Configuration
-                    <select
-                      className="input"
-                      value={lineageMethod?.id ?? ""}
-                      onChange={(e) => setLineageTarget(e.target.value)}
-                      disabled={!lineageMethods.length}
-                    >
-                      {!lineageMethods.length && (
-                        <option value="">Add an Agent or policy configuration first</option>
-                      )}
-                      {lineageMethods.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name || "Unnamed configuration"}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="bench-field">
-                    Based on version
-                    <input
-                      className="input mono"
-                      value={parent}
-                      placeholder="12 hex digits, from Evaluation configurations"
-                      onChange={(e) => setParent(e.target.value.trim())}
-                    />
-                  </label>
-                  <label className="bench-field">
-                    What changed
-                    <textarea
-                      className="input"
-                      rows={2}
-                      value={note}
-                      placeholder="e.g. change reasoning effort from high to xhigh"
-                      onChange={(e) => setNote(e.target.value)}
-                    />
-                  </label>
-                  <label className="bench-field">
-                    Supporting trials
-                    <input
-                      className="input mono"
-                      value={informedBy}
-                      placeholder="job.00003, …"
-                      onChange={(e) => setInformedBy(e.target.value)}
-                    />
-                  </label>
-                </fieldset>
                 <label className="bench-field">
                   Evaluation name
                   <input
@@ -1244,6 +1334,9 @@ function NewJobForm({
                 <div className="bench-review-methods">
                   {drafts.map((d) => {
                     const policy = reviewedPolicies?.get(d.name.trim());
+                    const model = draftModel(d, profiles);
+                    const cli = isCliAgent(d.agent);
+                    const params = runParameters(d);
                     const baseline = policyBaselines.get(d.policyRef);
                     const originalPolicy = original?.spec.methods.find(
                       (method) => method.policyRef === d.policyRef,
@@ -1269,8 +1362,24 @@ function NewJobForm({
                           · {typeLabel(d.agent)}
                           {d.policyRef ? ` · ${d.policyRef}` : ""}
                           {policy ? ` · ${policy.definition.version}` : ""}
-                          {d.model ? ` · ${d.model}` : ""}
+                          {model ? ` · ${model}` : ""}
                         </span>
+                        {cli && (
+                          <p className="muted">
+                            Profile · {d.auth} ·{" "}
+                            {profiles?.find((p) => p.name === d.auth && p.harness === d.agent)
+                              ?.kind ?? "Kind unverified"}
+                          </p>
+                        )}
+                        {(cli || (d.agent === "external" && !d.candidate)) && (
+                          <p className="muted">
+                            Run parameters · {params.join(" · ") || "Defaults"}
+                          </p>
+                        )}
+                        {cli && d.bundle.trim() && <code>{d.bundle.trim()}</code>}
+                        {d.agent === "external" && !d.candidate && d.passEnv.trim() && (
+                          <p className="muted">Pass-through names · {d.passEnv.trim()}</p>
+                        )}
                         {policy && (
                           <div className="muted">
                             Registration digest{" "}
@@ -1291,7 +1400,9 @@ function NewJobForm({
                               .join(" · ")}
                           </div>
                         )}
-                        {d.entrypoint && <div className="mono muted">{d.entrypoint}</div>}
+                        {d.agent === "external" && d.entrypoint && (
+                          <div className="mono muted">{d.entrypoint}</div>
+                        )}
                         {d.candidate && (
                           <div className="mono muted">
                             candidate {d.candidate.digest.slice(7, 15)} ·{" "}
@@ -1303,8 +1414,76 @@ function NewJobForm({
                     );
                   })}
                 </div>
+                {lineageMethods.length > 0 && (
+                  <details
+                    open={
+                      Boolean(
+                        derive.parent ||
+                          derive.informedBy.length ||
+                          (original?.spec.lineage && Object.keys(original.spec.lineage).length),
+                      ) || undefined
+                    }
+                  >
+                    <summary>
+                      Source version & notes
+                      {parent || informedBy || note ? " · Edited" : " (optional)"}
+                    </summary>
+                    <div className="bench-lineage">
+                      <p className="faint">
+                        Link one setup to a prior revision and the trials that informed it. Leave
+                        the source blank to repeat a setup without declaring a relationship.
+                      </p>
+                      <label className="bench-field">
+                        Setup
+                        <select
+                          className="input"
+                          value={lineageMethod?.id ?? ""}
+                          onChange={(e) => setLineageTarget(e.target.value)}
+                        >
+                          {lineageMethods.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name || "Unnamed configuration"}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="bench-field">
+                        Based on version
+                        <input
+                          className="input mono"
+                          value={parent}
+                          placeholder="12 hex digits from the prior setup"
+                          onChange={(e) => setParent(e.target.value.trim())}
+                        />
+                      </label>
+                      <label className="bench-field">
+                        What changed
+                        <textarea
+                          className="input"
+                          rows={2}
+                          value={note}
+                          placeholder="e.g. change reasoning effort from high to xhigh"
+                          onChange={(e) => setNote(e.target.value)}
+                        />
+                      </label>
+                      <label className="bench-field">
+                        Supporting trials
+                        <input
+                          className="input mono"
+                          value={informedBy}
+                          placeholder="job.00003, …"
+                          onChange={(e) => setInformedBy(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  </details>
+                )}
                 <details>
-                  <summary>Advanced evaluation options</summary>
+                  <summary>
+                    Advanced evaluation options
+                    {options.trim() && options.trim() !== "{}" ? " · Custom adapter options" : ""}
+                    {source?.spec.checkpoint ? " · Checkpoint policy" : ""}
+                  </summary>
                   <div className="col" style={{ gap: 8, marginTop: 8 }}>
                     <label className="bench-field">
                       Adapter options (JSON)
@@ -1332,11 +1511,8 @@ function NewJobForm({
                   </div>
                 </details>
                 <p className="muted">
-                  {planned
-                    ? "Every configuration runs the samples in the frozen plan."
-                    : `All selected tasks run with every configuration for ${seeds || "—"} repetition(s).`}{" "}
-                  Scheduling uses the environment’s resource settings. Setup and model connectivity
-                  are checked during execution.
+                  Orbit uses the environment’s resource settings and checks model connectivity
+                  during execution.
                 </p>
               </div>
             </section>
@@ -1380,8 +1556,7 @@ function NewJobForm({
                 className="btn"
                 disabled={submitting}
                 onClick={() => {
-                  setStage((s) => s - 1);
-                  setError(null);
+                  changeStage(stage - 1);
                 }}
               >
                 Back
@@ -1397,10 +1572,10 @@ function NewJobForm({
                   Boolean(info.error) ||
                   !registered ||
                   readingPlan ||
-                  (stage === 0 && planned && !samplePlan) ||
+                  (stage === 0 && (planned ? !samplePlan : !selected.length)) ||
                   Boolean(taskSelectionError(taskSelection)) ||
                   (configuringPolicies && policies.loading) ||
-                  (stage === 1 && blocked)
+                  (stage === 1 && (blocked || !drafts.length || !methodAllowed.length))
                 }
                 onClick={next}
               >
@@ -1429,19 +1604,25 @@ function NewJobForm({
         <aside className="card bench-launch-summary" aria-label="Evaluation summary">
           <div className="card-h">Evaluation summary</div>
           <div className="card-b col" style={{ gap: 14 }}>
+            <div className="bench-trial-count" aria-live="polite">
+              <strong>{current ? count : "—"}</strong> {count === 1 ? "trial" : "trials"}
+              <p className="muted">
+                {!current
+                  ? "Select a registered environment to estimate the workload."
+                  : planned
+                    ? `${amount(sampleCount, "sample")} × ${amount(drafts.length, "policy", "policies")}`
+                    : `${amount(selected.length, "task")} × ${amount(drafts.length, "setup")} × ${repetitions ? amount(repetitions, "repetition") : "— repetitions"}`}
+              </p>
+            </div>
             <dl className="kv">
               <dt>Environment</dt>
               <dd>{benchmark || "Not selected"}</dd>
               <dt>Tasks</dt>
               <dd>{selected.length}</dd>
-              <dt>Configurations</dt>
+              <dt>{planned ? "Policies" : "Setups"}</dt>
               <dd>{drafts.length}</dd>
               <dt>{planned ? "Samples" : "Repetitions"}</dt>
               <dd>{planned ? sampleCount : seeds || "—"}</dd>
-              <dt>Trials</dt>
-              <dd>
-                <b>{count}</b>
-              </dd>
               <dt>Timeout</dt>
               <dd>
                 {timeoutMin === null
@@ -1451,11 +1632,6 @@ function NewJobForm({
                     : `${timeoutMin} min / ${planned ? "sample" : "solve"}`}
               </dd>
             </dl>
-            <p className="muted">
-              {planned
-                ? `${sampleCount} samples × ${drafts.length} configurations`
-                : `${selected.length} tasks × ${drafts.length} configurations × ${seeds || "—"} repetitions`}
-            </p>
             {planned &&
             stage === 2 &&
             current &&
@@ -1472,7 +1648,7 @@ function NewJobForm({
             )}
             {capabilities?.rescore === "evidence" && (
               <p className="muted">
-                Later verification checks saved evidence; it does not rerun the environment.
+                Later verification uses saved evidence without rerunning the environment.
               </p>
             )}
           </div>
@@ -1528,18 +1704,23 @@ function PresetConditions({
         by the adapter.
       </p>
     );
+  const rows = values ?? reviewValues(capabilities.conditions, undefined, "not recorded");
+  if (!rows.length) return null;
   return (
-    <div className="bench-preset">
-      <p className="muted">Environment preset · read-only</p>
+    <details
+      className="bench-preset"
+      open={rows.some((row) => row.previous !== undefined) || undefined}
+    >
+      <summary>Environment preset · {rows.length} settings</summary>
       <dl className="kv">
-        {(values ?? reviewValues(capabilities.conditions, undefined, "not recorded")).map((row) => (
+        {rows.map((row) => (
           <div key={row.label} style={{ display: "contents" }}>
             <dt>{row.label}</dt>
             <dd>{reviewValueText(row)}</dd>
           </div>
         ))}
       </dl>
-    </div>
+    </details>
   );
 }
 
@@ -1569,13 +1750,15 @@ function MethodEditor({
   onRemove?: () => void;
 }) {
   const cli = isCliAgent(d.agent);
+  const params = runParameters(d);
+  const defaultModel = profiles?.find((p) => p.name === d.auth && p.harness === d.agent)?.model;
   const policy = policies?.find((p) => p.name === d.policyRef);
   const policyChanged =
     policy && originalPolicy && policyRegistrationChanged(policy, originalPolicy);
   return (
     <section className="card">
       <div className="card-h">
-        Configuration {index + 1}
+        {d.agent === "policy" ? "Policy" : "Setup"} {index + 1}
         <span className="spacer" />
         {onRemove && (
           <button className="btn sm ghost" type="button" onClick={onRemove}>
@@ -1585,14 +1768,6 @@ function MethodEditor({
       </div>
       <div className="card-b col" style={{ gap: 12 }}>
         <div className="bench-field-grid">
-          <label className="bench-field">
-            Name
-            <input
-              className="input"
-              value={d.name}
-              onChange={(e) => onChange({ name: e.target.value })}
-            />
-          </label>
           {d.agent === "policy" ? (
             <label className="bench-field">
               Registered policy
@@ -1622,13 +1797,26 @@ function MethodEditor({
             </label>
           ) : (
             <label className="bench-field">
-              Type
+              Agent or baseline
               <select
                 className="input"
+                aria-label="Agent or baseline"
                 value={d.agent}
                 disabled={Boolean(d.candidate)}
-                onChange={(e) => onChange({ agent: e.target.value as Method["agent"], auth: "" })}
+                onChange={(e) => {
+                  const agent = e.target.value;
+                  onChange({
+                    agent,
+                    auth: "",
+                    ...(index === 0 && (d.name === d.agent || d.name === "default")
+                      ? { name: agent }
+                      : {}),
+                  });
+                }}
               >
+                <option value="" disabled>
+                  Choose an Agent, policy or baseline
+                </option>
                 {d.agent && !allowed.includes(d.agent) && (
                   <option value={d.agent} disabled>
                     {typeLabel(d.agent)} ({unavailableType})
@@ -1642,50 +1830,63 @@ function MethodEditor({
               </select>
             </label>
           )}
-        </div>
-        {status}
-        {!d.candidate && (cli || d.agent === "external") && (
           <label className="bench-field">
-            Model
+            Name
             <input
               className="input"
-              value={d.model}
-              onChange={(e) => onChange({ model: e.target.value })}
-              placeholder="Default configured by the agent"
+              value={d.name}
+              maxLength={64}
+              onChange={(e) => onChange({ name: e.target.value })}
             />
           </label>
-        )}
-        {cli && (
-          <label className="bench-field">
-            Auth profile
-            <select
-              className="input"
-              aria-label="Auth profile"
-              value={d.auth}
-              onChange={(e) => onChange({ auth: e.target.value })}
-            >
-              <option value="">Select a profile</option>
-              {d.auth &&
-                !(profiles ?? []).some(
-                  (p) => p.name === d.auth && profileAllowed(p, d.agent, definition),
-                ) && (
-                  <option value={d.auth} disabled>
-                    {d.auth} ({profiles ? "unavailable or incompatible" : "not verified"})
-                  </option>
-                )}
-              {(profiles ?? [])
-                .filter((p) => profileAllowed(p, d.agent, definition))
-                .map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.name}
-                  </option>
-                ))}
-            </select>
-            <span className="muted">
-              Profiles are managed in <Link href="/settings">Settings</Link>.
-            </span>
-          </label>
-        )}
+        </div>
+        <div className="bench-field-grid">
+          {!d.candidate && (cli || d.agent === "external") && (
+            <label className="bench-field">
+              Model
+              <input
+                className="input"
+                value={d.model}
+                onChange={(e) => onChange({ model: e.target.value })}
+                placeholder={
+                  defaultModel
+                    ? `${defaultModel} (profile default)`
+                    : d.agent === "external"
+                      ? "Policy default"
+                      : "Agent default"
+                }
+              />
+            </label>
+          )}
+          {cli && (
+            <label className="bench-field">
+              Auth profile
+              <select
+                className="input"
+                aria-label="Auth profile"
+                value={d.auth}
+                onChange={(e) => onChange({ auth: e.target.value })}
+              >
+                <option value="">Select a profile</option>
+                {d.auth &&
+                  !(profiles ?? []).some(
+                    (p) => p.name === d.auth && profileAllowed(p, d.agent, definition),
+                  ) && (
+                    <option value={d.auth} disabled>
+                      {d.auth} ({profiles ? "unavailable or incompatible" : "not verified"})
+                    </option>
+                  )}
+                {(profiles ?? [])
+                  .filter((p) => profileAllowed(p, d.agent, definition))
+                  .map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name} · {p.kind}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
+        </div>
         {d.candidate && (
           <label className="bench-field">
             Candidate execution (read-only)
@@ -1714,10 +1915,12 @@ function MethodEditor({
         )}
         {!d.candidate && (cli || d.agent === "external") && (
           <details>
-            <summary>Advanced configuration settings</summary>
+            <summary>
+              Run parameters <span className="muted">· {params.join(" · ") || "Defaults"}</span>
+            </summary>
             <div className="col" style={{ gap: 12, marginTop: 12 }}>
               <label className="bench-field">
-                Effort
+                Reasoning effort
                 <input
                   className="input"
                   value={d.effort}
@@ -1765,6 +1968,7 @@ function MethodEditor({
             </div>
           </details>
         )}
+        {status}
       </div>
     </section>
   );
