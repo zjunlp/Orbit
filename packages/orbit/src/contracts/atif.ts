@@ -1,6 +1,11 @@
 import { z } from "zod";
 
 export const ATIF_WRITE_VERSION = "ATIF-v1.7" as const;
+/** Content-addressed files of a saved trajectory, relative to its directory. */
+export const TRAJECTORY_MEDIA_PATH =
+  /^media\/[a-f0-9]{64}\.(png|jpg|gif|webp|wav|mp3|m4a|aac|ogg|flac|weba|aiff)$/;
+/** A replaced trajectory document retained under its content digest. */
+export const TRAJECTORY_VERSION_PATH = /^versions\/[a-f0-9]{64}\.json$/;
 export const AtifVersion = z.enum(["ATIF-v1.5", "ATIF-v1.6", "ATIF-v1.7", "ATIF-v1.8"]);
 export type AtifVersion = z.infer<typeof AtifVersion>;
 

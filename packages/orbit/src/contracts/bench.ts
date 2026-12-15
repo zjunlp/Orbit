@@ -676,6 +676,11 @@ export const ReportEntry = z
     /** The primary metric (Orbit's view uses valid entries only). */
     value: z.number().nullable(),
     verdict: ReportVerdict.optional(),
+    /**
+     * Content digest of the solve Run's saved Agent trajectory when this revision was written: null
+     * when it had none, absent in older revisions or when the Run predates trajectory digests.
+     */
+    trajectory: z.string().nullable().optional(),
     /** Selected solve Run only; method totals also include prior attempts. */
     tokens: RunTokens.nullable().optional(),
   })

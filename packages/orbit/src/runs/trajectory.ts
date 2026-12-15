@@ -6,6 +6,7 @@ import {
   loadAtifTrajectory,
   readTrajectory,
   saveTrajectory,
+  trajectoryDigest,
   trajectorySummary,
 } from "../sessions/trajectory.ts";
 import type { RunContext } from "./context.ts";
@@ -30,8 +31,14 @@ export async function runTrajectory(
   if (previous && run.trajectory && !rebuild) {
     const fresh = ctx.mustGet(id);
     const tokens = fresh.spec.warm ? null : trajectoryTokens(previous);
-    if (JSON.stringify(fresh.tokens) !== JSON.stringify(tokens)) {
+    // Summaries saved before digests existed gain one, so later reports can pin this version.
+    const digest = trajectoryDigest(previous);
+    if (
+      JSON.stringify(fresh.tokens) !== JSON.stringify(tokens) ||
+      (fresh.trajectory && fresh.trajectory.digest !== digest)
+    ) {
       fresh.tokens = tokens;
+      if (fresh.trajectory) fresh.trajectory = { ...fresh.trajectory, digest };
       ctx.save(fresh);
     }
     return previous;

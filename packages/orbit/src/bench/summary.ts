@@ -167,9 +167,16 @@ function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): R
     ...(t.outcome?.failure ? { failure: t.outcome.failure } : {}),
     value: t.outcome ? metricValue(t.outcome, metric) : null,
     ...(t.outcome ? { verdict: reportVerdict(t.outcome) } : {}),
-    ...(getRun
-      ? { tokens: structuredClone(t.solveRunId ? (getRun(t.solveRunId)?.tokens ?? null) : null) }
-      : {}),
+    ...(getRun ? solveEvidence(t.solveRunId ? getRun(t.solveRunId) : null) : {}),
+  };
+}
+
+/** What the adopted solve Run had saved when the revision was written. */
+function solveEvidence(run: Run | null): Pick<ReportEntry, "tokens" | "trajectory"> {
+  const digest = run?.trajectory ? run.trajectory.digest : null;
+  return {
+    tokens: structuredClone(run?.tokens ?? null),
+    ...(digest !== undefined ? { trajectory: digest } : {}),
   };
 }
 

@@ -74,6 +74,10 @@ export const TrajectoryExportManifest = z.strictObject({
       contexts: z.array(ExportTrialContext),
       tokens: RunTokens.nullable(),
       completeness: AtifOrbit.shape.completeness.nullable(),
+      /** Content digest of the saved trajectory that was exported. */
+      digest: z.string().optional(),
+      /** Whether a report revision pinned that version (otherwise the Run's current one). */
+      pinned: z.boolean().optional(),
       steps: z.number().int().nonnegative(),
       trajectories: z.number().int().positive(),
     }),

@@ -15,6 +15,8 @@ import {
   RunFilter,
   type RunList,
   type RunSessions,
+  TRAJECTORY_MEDIA_PATH,
+  TRAJECTORY_VERSION_PATH,
 } from "../../contracts/index.ts";
 import {
   decodePath,
@@ -316,7 +318,7 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
   api.get("/runs/:id/trajectory/files/*", async (c) => {
     const run = must(runs.get(c.req.param("id")));
     const rel = decodePath(c.req.path, "/files/");
-    if (!/^media\/[a-f0-9]{64}\.(png|jpg|gif|webp|wav|mp3|m4a|aac|ogg|flac|weba|aiff)$/.test(rel))
+    if (!TRAJECTORY_MEDIA_PATH.test(rel) && !TRAJECTORY_VERSION_PATH.test(rel))
       return c.json({ error: "not found" }, 404);
     c.header("content-security-policy", ARTIFACT_CSP);
     c.header("x-content-type-options", "nosniff");

@@ -20,6 +20,8 @@ import { classify, selectSamples } from "./selection.ts";
 export interface ExportSelection {
   run: Run;
   contexts: ExportTrialContext[];
+  /** The trajectory digest a report revision pinned (null: none was saved); absent: current. */
+  trajectory?: string | null;
 }
 
 /**
@@ -100,7 +102,7 @@ export function selectTrajectories(
   request: TrajectoryExportRequest,
 ): ExportSelection[] {
   const selected = new Map<string, ExportSelection>();
-  const add = (id: string, contexts: ExportTrialContext[]) => {
+  const add = (id: string, contexts: ExportTrialContext[], trajectory?: string | null) => {
     const existing = selected.get(id);
     if (existing) {
       for (const context of contexts)
@@ -112,7 +114,7 @@ export function selectTrajectories(
     if (!run) throw new NotFoundError(`Run ${id} not found`);
     if (!isTerminal(run.state) || run.cleanup !== "done")
       throw new UserError(`Run ${id} must be finished with confirmed cleanup`);
-    selected.set(id, { run, contexts });
+    selected.set(id, { run, contexts, ...(trajectory !== undefined ? { trajectory } : {}) });
     if (selected.size > 1000)
       throw new UserError("export is limited to 1000 Runs; narrow the selection");
   };
@@ -211,9 +213,11 @@ export function selectTrajectories(
         throw new NotFoundError(`Trial ${entry.trial} of report ${report.revision} not found`);
       if (!entry.solveRunId) throw new UserError(`Trial ${trial.id} has no solve Run`);
       const outcome = publishedOutcome(report, entry, trial, entry.solveRunId);
-      add(entry.solveRunId, [
-        context(trial, "solve", entry.solveRunId !== trial.solveRunId, outcome),
-      ]);
+      add(
+        entry.solveRunId,
+        [context(trial, "solve", entry.solveRunId !== trial.solveRunId, outcome)],
+        entry.trajectory,
+      );
     }
 
   if (!selected.size) throw new UserError("no trajectories match the selection");

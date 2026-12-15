@@ -129,9 +129,7 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
     );
   group
     .command("rebuild <runs...>")
-    .description(
-      "rebuild ended runs from their native sessions; retain the previous importer version",
-    )
+    .description("rebuild ended runs from their native sessions; keep replaced versions")
     .option("--json", "print results as JSON")
     .action(async (ids: string[], opts: { json?: boolean }) => {
       const c = await client();

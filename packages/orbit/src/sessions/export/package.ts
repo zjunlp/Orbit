@@ -25,6 +25,7 @@ import { UserError } from "../../lib/errors.ts";
 import type { Redactor } from "../../lib/redact.ts";
 import { VERSION } from "../../lib/version.ts";
 import { trajectoryTokens } from "../tokens.ts";
+import { trajectoryDigest } from "../trajectory.ts";
 import {
   chatTrajectories,
   prepareTrajectory,
@@ -38,9 +39,10 @@ export const TRAJECTORY_LICENSE_NOTICE =
 const MAX_EXPORT_BYTES = 1024 * 1024 * 1024;
 const MAX_MEDIA_BYTES = 32 * 1024 * 1024;
 interface ExportDeps {
-  selected: { run: Run; contexts: ExportTrialContext[] }[];
+  /** `trajectory`: the digest a report pinned (null: none was saved), absent for the current one. */
+  selected: { run: Run; contexts: ExportTrialContext[]; trajectory?: string | null }[];
   protectedRoots: string[];
-  trajectory: (run: Run) => Promise<AtifTrajectory | null>;
+  trajectory: (run: Run, digest?: string) => Promise<AtifTrajectory | null>;
   media: (run: Run, path: string) => Promise<ReadableStream<Uint8Array> | null>;
   redactor: (run?: Run) => Redactor;
   signal?: AbortSignal;
@@ -101,11 +103,18 @@ export async function exportTrajectories(
   try {
     if (request.format === "chat-jsonl")
       dataset = await open(join(stage, "dataset.jsonl"), "wx", 0o600);
-    for (const [index, { run, contexts }] of deps.selected.entries()) {
+    for (const [index, { run, contexts, trajectory: pin }] of deps.selected.entries()) {
       deps.signal?.throwIfAborted();
       const redactor = deps.redactor(run);
-      const source = await deps.trajectory(run);
-      if (!source) throw new UserError(`Run ${run.id} has no Agent trajectory`);
+      if (pin === null)
+        throw new UserError(`Run ${run.id} had no Agent trajectory when the report was published`);
+      const source = await deps.trajectory(run, pin);
+      if (!source)
+        throw new UserError(
+          pin
+            ? `Run ${run.id} no longer has the trajectory version its report pinned`
+            : `Run ${run.id} has no Agent trajectory`,
+        );
       const prepared = redactExport(prepareTrajectory(source, request.reasoning), redactor);
       const trajectory = AtifTrajectory.parse(
         request.sensitiveText === "redact"
@@ -163,6 +172,8 @@ export async function exportTrajectories(
         contexts,
         tokens: run.spec.warm ? null : trajectoryTokens(source),
         completeness: source.extra?.orbit?.completeness ?? null,
+        digest: pin ?? trajectoryDigest(source),
+        pinned: pin !== undefined,
         ...trajectoryCounts(trajectory),
       };
       entries.push(redactExport(entry, redactor) as typeof entry);

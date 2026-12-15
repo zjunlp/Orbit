@@ -609,7 +609,8 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **转换**：`sessions/codex.ts`、`sessions/claude.ts` 是纯函数（原生 JSONL → `{ trajectory, media }`）；损坏或未知记录标 `truncated` 并保留诊断，
   不静默跳过；加密思考只标 opaque。Harbor / Cua 原生 ATIF 直通导入（`sessions/import.ts`，`RunSpec.trajectory`）。
 - **持久化**：Run 清理完成前生成 `<run>/orbit/trajectory/trajectory.json` 与 `media/`，摘要写回 `Run.trajectory`；读取有总量上限，
-  文本经脱敏。转换失败记 `trajectory_error`，不改变执行结果、分数或资源释放。`orbit trajectory show|rebuild|import`。
+  文本经脱敏。摘要含内容摘要 `digest`（按键排序 JSON 的 sha256，与文件格式和传输无关）；重建或导入替换文档时，旧文档移入 `versions/<sha256>.json`，不覆盖、不共享文件。
+  报告条目记录写入时 solve Run 的 `trajectory` 摘要（`null` 表示当时没有轨迹），按修订读取只取该版本，版本缺失时报告不可交付，不以当前文档替代。转换失败记 `trajectory_error`，不改变执行结果、分数或资源释放。`orbit trajectory show|rebuild|import`。
 - **Token 记账**（`sessions/tokens.ts`）：从 ATIF 生成 `Run.tokens`；未记录的字段为 null，不把缺失计作 0；费用只采纳 CLI 自报值，不估价。
   只供查看，不参与分数或有效性。
 - **环境关联**：GUI step、episode sample 与 conversation turn 通过显式 `sessionStepIds` / 动作 ID 关联到 ATIF 步骤，不按时钟或文本猜测；
