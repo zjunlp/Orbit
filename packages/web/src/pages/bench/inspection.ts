@@ -17,6 +17,8 @@ export interface ReviewRow {
   reportedScore?: number | null;
   /** The scoring a report revision published (absent for current rows and older revisions). */
   verdict?: ReportEntry["verdict"];
+  /** A row of a published revision: its class never comes from the current trial. */
+  published?: boolean;
   failure?: string;
   trial?: Trial;
   unavailable?: string;
@@ -140,6 +142,7 @@ export function reviewRows(
         return {
           ...entry,
           reportedScore: report.metric === SCORE ? entry.value : undefined,
+          published: true,
           id,
           method: m.method,
           ...evidence(byId.get(id), e, m.method, report.metric),
@@ -157,6 +160,8 @@ export function binaryResult(row: ReviewRow, job: BenchJob): boolean | null {
       ? null
       : row.verdict.score === row.verdict.maxScore;
   if (row.reportedScore === 0 || row.reportedScore === 100) return row.reportedScore === 100;
+  // An older revision without a verdict, on another primary metric, does not say.
+  if (row.published) return null;
   const o = row.trial?.outcome;
   if (o?.evaluation !== "valid" || o.score === null || o.maxScore <= 0) return null;
   return o.score === o.maxScore;

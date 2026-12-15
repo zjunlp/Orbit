@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { exportSamples, queryEvidence, queryReport } from "../../bench/evidence/query.ts";
+import { exportSamples, queryEvidence } from "../../bench/evidence/query.ts";
 import { exportReports, selectTrajectories } from "../../bench/evidence/trajectories.ts";
 import { EvidenceQuery, TrajectoryExportRequest } from "../../contracts/index.ts";
 import { UserError } from "../../lib/errors.ts";
@@ -14,12 +14,14 @@ export function registerEvidenceRoutes(api: Hono, deps: AppDeps): void {
   const { runs, paths } = deps;
   api.post("/evidence/query", async (c) => {
     const query = EvidenceQuery.parse(await c.req.json());
-    // A named revision is immutable: read it alone. The latest goes through the job's report reads.
-    const pinned =
-      query.reportRevision === undefined
-        ? null
-        : deps.store.report(query.job, query.reportRevision);
-    const report = pinned ?? queryReport(deps.bench.reports(query.job), query);
+    // The current report as D3 publishes it: none while running, rescoring or awaiting publication.
+    const report = deps.bench.report(query.job, query.reportRevision);
+    if (!report)
+      throw new UserError(
+        query.reportRevision === undefined
+          ? `Job ${query.job} has no current report: it is running, being rescored or awaiting publication; name a revision to read an earlier one`
+          : `Job ${query.job} has no report revision ${query.reportRevision}`,
+      );
     c.header("cache-control", "no-store");
     return c.json(
       await queryEvidence(

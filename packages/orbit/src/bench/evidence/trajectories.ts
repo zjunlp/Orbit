@@ -9,6 +9,7 @@ import {
   sampleIdentity,
   type TrajectoryExportRequest,
   type Trial,
+  type TrialVerification,
 } from "../../contracts/index.ts";
 import { metricValue } from "../../contracts/metrics.ts";
 import { NotFoundError, UserError } from "../../lib/errors.ts";
@@ -24,24 +25,68 @@ export interface ExportSelection {
   trajectory?: string | null;
 }
 
-/**
- * The outcome a report adopted for a trial: the scoring of `verifyRunId` (or, for a solve verified
- * in place, of the solve itself) in the current attempt, its history or a prior attempt. Undefined
- * when the trial no longer records that combination.
- */
-export function adoptedOutcome(
-  trial: Trial,
-  solveRunId: string,
-  verifyRunId: string | null,
-): Outcome | null | undefined {
-  for (const a of [trial, ...(trial.priorAttempts ?? [])]) {
-    if (a.solveRunId !== solveRunId) continue;
-    if (a.verifyRunId === verifyRunId) return a.outcome;
-    const h = a.history.find((x) => x.verifyRunId === verifyRunId);
-    if (h) return h.outcome;
-  }
-  return undefined;
+/** The scoring a report entry adopted and the attempt it belongs to, as the trial now records them. */
+export interface AdoptedScoring {
+  outcome: Outcome | null;
+  /** One-based positions, as D3 numbers them. */
+  attempt: number;
+  scoring: number;
+  verification?: TrialVerification;
+  source?: { jobId: string; trialId: string };
+  /** The attempt is an earlier one than the trial's current attempt. */
+  prior: boolean;
 }
+
+/**
+ * Locate what a report entry adopted. Entries with D3's one-based `attempt` and `scoring` index
+ * `priorAttempts` (then the trial itself) and that attempt's `history` (then its current scoring),
+ * and their Run references must still agree. Older entries match by Run references. Undefined when
+ * the trial no longer records it.
+ */
+export function adoptedScoring(
+  trial: Trial,
+  entry: Pick<ReportEntry, "attempt" | "scoring" | "solveRunId" | "verifyRunId">,
+): AdoptedScoring | undefined {
+  const attempts = [...(trial.priorAttempts ?? []), trial];
+  const position =
+    entry.attempt !== undefined
+      ? entry.attempt - 1
+      : [...attempts.keys()].reverse().find((k) => {
+          const a = attempts[k];
+          return (
+            a?.solveRunId === entry.solveRunId &&
+            (a.verifyRunId === entry.verifyRunId ||
+              a.history.some((h) => h.verifyRunId === entry.verifyRunId))
+          );
+        });
+  const attempt = position === undefined ? undefined : attempts[position];
+  if (position === undefined || !attempt || attempt.solveRunId !== entry.solveRunId)
+    return undefined;
+  const scorings = [
+    ...attempt.history,
+    { verifyRunId: attempt.verifyRunId, outcome: attempt.outcome },
+  ];
+  const index =
+    entry.scoring !== undefined
+      ? entry.scoring - 1
+      : attempt.verifyRunId === entry.verifyRunId
+        ? scorings.length - 1
+        : attempt.history.findIndex((h) => h.verifyRunId === entry.verifyRunId);
+  const scoring = scorings[index];
+  if (!scoring || scoring.verifyRunId !== entry.verifyRunId) return undefined;
+  return {
+    outcome: scoring.outcome,
+    attempt: position + 1,
+    scoring: index + 1,
+    ...(attempt.verification ? { verification: attempt.verification } : {}),
+    ...(attempt.source ? { source: attempt.source } : {}),
+    prior: attempt !== trial,
+  };
+}
+
+/** The cleanup a revision froze for the adopted Runs (`missing` reads as not confirmed). */
+export const frozenCleanup = (e: Pick<ReportEntry, "cleanup">) =>
+  e.cleanup === undefined ? undefined : e.cleanup === "missing" ? "failed" : e.cleanup;
 
 /** The job's current results as an unpublished report (revision 0), so all reads select alike. */
 export function currentReport(job: BenchJob, trials: Trial[]): BenchReport {
@@ -69,16 +114,17 @@ function publishedOutcome(
   report: BenchReport,
   entry: ReportEntry,
   trial: Trial,
-  solveRunId: string,
+  scoring: AdoptedScoring | undefined,
 ): ContextOutcome {
-  const adopted = adoptedOutcome(trial, solveRunId, entry.verifyRunId);
+  const adopted = scoring?.outcome;
+  const cleanup = frozenCleanup(entry) ?? adopted?.cleanup ?? "done";
   if (entry.verdict)
     return {
       execution: entry.verdict.execution,
       evaluation: entry.evaluation === "pending" ? "unknown" : entry.evaluation,
       score: entry.verdict.score,
       maxScore: entry.verdict.maxScore,
-      cleanup: adopted?.cleanup ?? "done",
+      cleanup,
     };
   if (report.revision === 0) return contextOutcome(adopted);
   if (adopted === undefined)
@@ -93,7 +139,8 @@ function publishedOutcome(
     throw new UserError(
       `trial ${trial.id} was judged again after report ${report.revision}; that revision's verdict can no longer be exported`,
     );
-  return contextOutcome(adopted);
+  const outcome = contextOutcome(adopted);
+  return outcome && { ...outcome, cleanup };
 }
 
 /**
@@ -225,10 +272,11 @@ export function selectTrajectories(
       if (!trial)
         throw new NotFoundError(`Trial ${entry.trial} of report ${report.revision} not found`);
       if (!entry.solveRunId) throw new UserError(`Trial ${trial.id} has no solve Run`);
-      const outcome = publishedOutcome(report, entry, trial, entry.solveRunId);
+      const scoring = adoptedScoring(trial, entry);
+      const outcome = publishedOutcome(report, entry, trial, scoring);
       add(
         entry.solveRunId,
-        [context(trial, "solve", entry.solveRunId !== trial.solveRunId, outcome)],
+        [context(trial, "solve", scoring?.prior ?? entry.solveRunId !== trial.solveRunId, outcome)],
         entry.trajectory,
       );
     }

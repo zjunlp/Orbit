@@ -277,24 +277,46 @@ class EvaluationClient:
             "cleanup": {"complete": True}, "context": data["context"]}, self)
 
     def result(self, job_id, *, report_revision=None):
-        """A finished job's published report revision (default: the latest) with its evidence views.
+        """One published report revision (default: the current one) with its evidence views.
 
-        Unlike ``wait``, this does not require every trial to be valid; read its samples to judge."""
-        from .results import EvaluationResult
-        detail = self.job(job_id)
-        reports = json.loads(self._read("bench", "report", job_id, "--json").stdout)
-        if not isinstance(reports, list) or not reports:
-            raise EvaluationError("the job has no published report yet", job_id=job_id)
-        chosen = [r for r in reports if report_revision is None or r.get("revision") == report_revision]
-        if not chosen:
+        ``trials`` are that revision's adopted attempts and scorings (frozen verdict, verifier and
+        cleanup), not the job's current trials, so every reader sees the same samples. Unlike
+        ``wait``, this does not require every sample to be valid."""
+        from .results import EvaluationResult, revision_trials
+        selector = ["--latest"] if report_revision is None else ["--revision", str(report_revision)]
+        report = json.loads(self._read("bench", "report", job_id, *selector, "--json").stdout)
+        if report is None and report_revision is not None:
             raise EvaluationError(f"the job has no report revision {report_revision}", job_id=job_id)
-        report = max(chosen, key=lambda r: r["revision"])
-        trials = detail.get("trials", [])
-        cleaned = all((t.get("outcome") or {}).get("cleanup") == "done" for t in trials)
+        if report is None:
+            raise EvaluationError("the job has no current report: it is running, being rescored "
+                                  "or awaiting publication", job_id=job_id, retryable=True)
+        if not isinstance(report, dict) or report.get("jobId") != job_id:
+            raise EvaluationError("invalid benchmark report revision", job_id=job_id)
+        job = self.job(job_id)["job"]
+        samples, cursor = [], None
+        body = {"job": job_id, "reportRevision": report["revision"],
+                "include": ["artifacts", "verification"], "limit": 1000}
+        while True:
+            page = self.query_evidence({**body, **({"cursor": cursor} if cursor else {})})
+            if page.get("reportRevision") != report["revision"]:
+                raise EvaluationError("evidence page belongs to another report", job_id=job_id)
+            samples.extend(page["samples"])
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+        artifacts, seen = [], set()
+        for sample in samples:
+            for run in sample["evidence"]["artifacts"]["runs"]:
+                if run["run"] not in seen:
+                    seen.add(run["run"])
+                    artifacts.append({"run_id": run["run"], "phase": run["phase"],
+                                      "files": run["files"], "truncated": run["truncated"]})
+        cleaned = report.get("deliverable") is not False and all(
+            s.get("cleanup", "done") == "done" for s in samples if s["evaluation"] != "pending")
         return EvaluationResult({
-            "schema": "orbit.evaluation-result/1", **detail, "report": report,
-            "artifacts": self._report_artifacts(job_id, report),
-            "cleanup": {"complete": cleaned}, "context": None}, self)
+            "schema": "orbit.evaluation-result/1", "job": job, "trials": revision_trials(samples, job_id),
+            "report": report, "artifacts": artifacts, "cleanup": {"complete": cleaned},
+            "context": None}, self)
 
     def query_evidence(self, body):
         """One page of a published revision's samples (``orbit evidence query``)."""

@@ -7,7 +7,13 @@ newer revision never mixes in, and missing evidence is reported rather than repl
 ## Select samples
 
 A selection combines `methods`, `tasks`, `trials`, `samples` (report sample keys), `validOnly` and
-`outcome`. Without `reportRevision`, the latest published revision is used.
+`outcome`. Without `reportRevision`, the current report is used; while the job runs, is being
+rescored or awaits publication there is none and the query fails rather than returning an older
+revision. A named revision is always readable.
+
+Each sample names the revision's one-based `attempt` and `scoring`, its frozen `cleanup` and the
+adopted solve and verify Runs. Evidence of a retried, merged or rescored sample is located by those
+positions; the verifier placement and merge `source` come from that attempt.
 
 - `pass`: a valid result with a recorded score equal to its maximum.
 - `fail`: a valid result below the maximum, including partial and zero scores.
@@ -62,8 +68,10 @@ selection it came from; changing a filter or the revision is rejected. The HTTP 
 ## From Python
 
 `EvaluationClient.wait` and `evaluate` return an `EvaluationResult`, which is still the
-`orbit.evaluation-result/1` dictionary. `client.result(job_id, report_revision=None)` opens a
-finished job's revision, including jobs with invalid samples.
+`orbit.evaluation-result/1` dictionary. `client.result(job_id, report_revision=None)` opens the
+current or a named revision, including jobs with invalid samples. Its `trials` describe that
+revision's adopted attempts (verdict, verifier, cleanup), so `result.scores`,
+`evaluation_samples(result)` and exports agree even after a later rescore.
 
 ```python
 result = client.evaluate(body)

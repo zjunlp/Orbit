@@ -118,6 +118,8 @@ export const VerificationEvidence = z.strictObject({
   ...Item,
   by: z.enum(["orbit", "runner"]).optional(),
   environment: z.enum(["shared", "separate"]).optional(),
+  /** The job and trial a merged attempt came from. */
+  source: z.strictObject({ jobId: z.string(), trialId: z.string() }).optional(),
   verdict: ReportVerdict.nullable(),
   /** The adapter's public review, when it still matches the digest the revision froze. */
   review: z
@@ -165,6 +167,10 @@ export const EvidenceSample = z.strictObject({
   /** `pass` / `fail` for valid scored samples; otherwise null with `unclassified` saying why. */
   outcome: z.enum(["pass", "fail"]).nullable(),
   unclassified: z.enum(["not_valid", "unscored", "unverifiable"]).optional(),
+  /** The revision's one-based attempt and scoring positions and frozen cleanup (absent if older). */
+  attempt: z.number().int().positive().optional(),
+  scoring: z.number().int().positive().optional(),
+  cleanup: z.enum(["done", "pending", "failed", "missing"]).optional(),
   solveRunId: z.string().nullable(),
   verifyRunId: z.string().nullable(),
   evidence: z.strictObject({
@@ -181,6 +187,8 @@ export const EvidencePage = z.strictObject({
   job: z.string(),
   reportRevision: z.number().int().min(1),
   metric: z.string(),
+  /** Whether the revision's adopted Runs met the cleanup condition when it was published. */
+  deliverable: z.boolean().optional(),
   /** Over the whole selection, not only this page. */
   counts: z.strictObject({
     planned: z.number().int().nonnegative(),

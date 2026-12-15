@@ -32,14 +32,15 @@ export interface EvidenceSources {
   artifacts(run: Run): Promise<Artifacts>;
   /**
    * An environment trace from a Run's output, aligned to the session Run's trajectory (`digest`: the
-   * pinned version). A missing trajectory leaves the trace unaligned and marks it truncated.
+   * pinned version; null: none was saved then, so none is used). A trajectory that cannot be read
+   * leaves the trace unaligned and marks it truncated.
    */
   environment<K extends EnvironmentKind>(
     run: Run,
     path: string,
     kind: K,
     session: Run,
-    options?: { digest?: string; signal?: AbortSignal },
+    options?: { digest?: string | null; signal?: AbortSignal },
   ): Promise<EnvironmentByKind[K]>;
 }
 
@@ -134,10 +135,13 @@ export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): Eviden
         throw new EvidenceFileError(400, "invalid environment JSON");
       }
       let failed = false;
-      const atif = await sources.trajectory(session, options.digest).catch(() => {
-        failed = true;
-        return null;
-      });
+      const atif =
+        options.digest === null
+          ? null
+          : await sources.trajectory(session, options.digest).catch(() => {
+              failed = true;
+              return null;
+            });
       const result = alignEnvironment(kind, evidence, atif, session.id);
       if (failed || (options.digest && !atif)) result.completeness = "truncated";
       return result;

@@ -14,7 +14,6 @@ import {
   type EvidencePage,
   EvidenceQuery,
   type EvidenceSample,
-  type Outcome,
   type ReportEntry,
   type Review,
   type Run,
@@ -31,7 +30,7 @@ import { deliverDocument, deliverTrajectory } from "../../sessions/export/delive
 import { TrajectoryExportError } from "../../sessions/export/security.ts";
 import type { Store } from "../../store/index.ts";
 import { type ReportSample, selectSamples } from "./selection.ts";
-import { adoptedOutcome } from "./trajectories.ts";
+import { type AdoptedScoring, adoptedScoring } from "./trajectories.ts";
 
 /** Saved evidence as the daemon reads it for local and worker Runs. */
 export interface EvidenceReader {
@@ -42,7 +41,7 @@ export interface EvidenceReader {
     path: string,
     kind: K,
     session: Run,
-    options?: { digest?: string; signal?: AbortSignal },
+    options?: { digest?: string | null; signal?: AbortSignal },
   ): Promise<EnvironmentByKind[K]>;
   redactor(run?: Run): Redactor;
 }
@@ -76,24 +75,6 @@ function decodeCursor(text: string): Cursor {
     if (c.v === 1 && Number.isInteger(c.position) && c.position >= 0) return c;
   } catch {}
   throw new UserError("invalid evidence cursor");
-}
-
-/** The report a query reads: the named revision, else the latest. */
-export function queryReport(
-  reports: BenchReport[],
-  q: Pick<EvidenceQuery, "job" | "reportRevision">,
-) {
-  const report =
-    q.reportRevision === undefined
-      ? reports.at(-1)
-      : reports.find((r) => r.revision === q.reportRevision);
-  if (!report)
-    throw new UserError(
-      q.reportRevision === undefined
-        ? `Job ${q.job} has no published report yet`
-        : `Job ${q.job} has no report revision ${q.reportRevision}`,
-    );
-  return report;
 }
 
 export async function queryEvidence(
@@ -138,6 +119,7 @@ export async function queryEvidence(
     job: report.jobId,
     reportRevision: report.revision,
     metric: report.metric,
+    ...(report.deliverable !== undefined ? { deliverable: report.deliverable } : {}),
     counts: {
       planned: selection.planned,
       matched: selection.samples.length,
@@ -276,6 +258,9 @@ class Context {
       verdict: e.verdict ?? null,
       outcome: s.class === "pass" || s.class === "fail" ? s.class : null,
       ...(s.class === "pass" || s.class === "fail" ? {} : { unclassified: s.class }),
+      ...(e.attempt !== undefined ? { attempt: e.attempt } : {}),
+      ...(e.scoring !== undefined ? { scoring: e.scoring } : {}),
+      ...(e.cleanup !== undefined ? { cleanup: e.cleanup } : {}),
       solveRunId: e.solveRunId,
       verifyRunId: e.verifyRunId,
       evidence: {},
@@ -365,10 +350,19 @@ class Context {
   }
 
   /** The public review the revision froze, or why it can no longer be attributed to it. */
+  private readonly scorings = new Map<string, AdoptedScoring | undefined>();
+  /** The attempt and scoring the entry adopted, located by D3's positions (Run IDs if older). */
+  private scoring(e: ReportEntry): AdoptedScoring | undefined {
+    if (!this.scorings.has(e.trial)) {
+      const trial = this.store.getTrial(e.trial);
+      this.scorings.set(e.trial, trial ? adoptedScoring(trial, e) : undefined);
+    }
+    return this.scorings.get(e.trial);
+  }
+
+  /** The public review the revision froze, or why it can no longer be attributed to it. */
   private review(e: ReportEntry): { review: Review | null; changed?: boolean; reason?: string } {
-    const trial = this.store.getTrial(e.trial);
-    const adopted: Outcome | null | undefined =
-      trial && e.solveRunId ? adoptedOutcome(trial, e.solveRunId, e.verifyRunId) : undefined;
+    const adopted = this.scoring(e)?.outcome;
     if (!adopted)
       return { review: null, reason: "the trial no longer records the adopted scoring" };
     if (e.verdict) {
@@ -408,8 +402,9 @@ class Context {
       }
       const session = this.run(e.solveRunId) ?? run;
       try {
+        // Align with the ATIF this revision pinned; none at publication means none now either.
         const trace = await this.reader.environment(run, file.path, kind, session, {
-          ...(e.trajectory ? { digest: e.trajectory } : {}),
+          ...(e.trajectory !== undefined ? { digest: e.trajectory } : {}),
           signal: this.signal,
         });
         const content = deliverDocument(
@@ -489,14 +484,14 @@ class Context {
   private verification(e: ReportEntry): VerificationEvidence {
     if (e.evaluation === "pending")
       return { status: "missing", verdict: null, reason: "the sample was not scored" };
-    const trial = this.store.getTrial(e.trial);
-    const current =
-      trial && trial.solveRunId === e.solveRunId && trial.verifyRunId === e.verifyRunId;
-    const verification = current ? trial.verification : undefined;
+    // The adopted attempt's own verifier and origin, also for retried or merged attempts.
+    const scoring = this.scoring(e);
+    const verification = scoring?.verification;
     const { review, changed, reason } = this.review(e);
     const item: VerificationEvidence = {
       status: changed ? "changed" : "available",
       ...(verification ? { by: verification.by, environment: verification.environment } : {}),
+      ...(scoring?.source ? { source: scoring.source } : {}),
       verdict: e.verdict ?? null,
       ...(e.verdict ? {} : { reason: "this revision predates frozen verdicts" }),
       ...(reason && !review ? { reason } : {}),

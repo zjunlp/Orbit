@@ -126,3 +126,31 @@ class EvaluationResult(dict):
         if outcome:
             body["outcome"] = outcome
         return body
+
+
+def revision_trials(samples, job_id):
+    """Trial views of one report revision from its query rows: the adopted attempt and scoring.
+
+    Revisions written before verdicts were frozen did not record raw scores; those stay None."""
+    trials = []
+    for s in samples:
+        verdict = s.get("verdict") or {}
+        verification = s["evidence"].get("verification") or {}
+        cleanup = {"missing": "failed"}.get(s.get("cleanup"), s.get("cleanup", "done"))
+        outcome = None if s["evaluation"] == "pending" else {
+            "execution": verdict.get("execution"), "evaluation": s["evaluation"],
+            "score": verdict.get("score"), "maxScore": verdict.get("maxScore"),
+            "metrics": dict(verdict.get("metrics") or {}), "cleanup": cleanup, "issues": [],
+            "review": verification.get("review"),
+            **({"failure": s["failure"]} if s.get("failure") else {})}
+        identity = {"sampleRef": s["sampleRef"]} if "sampleRef" in s else {"seed": s.get("seed")}
+        trials.append({
+            "id": s["trial"], "jobId": job_id, "task": s["task"], "method": s["method"], **identity,
+            "state": "pending" if outcome is None else "done",
+            "solveRunId": s["solveRunId"], "verifyRunId": s["verifyRunId"],
+            **{k: s[k] for k in ("attempt", "scoring") if k in s},
+            "verification": ({"by": verification["by"], "environment": verification["environment"]}
+                             if "by" in verification else None),
+            "outcome": outcome})
+    return trials
+

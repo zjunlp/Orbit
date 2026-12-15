@@ -151,7 +151,14 @@ function fixture() {
   };
   const publish = (revision: number) =>
     store.addReport(
-      buildReport(job, store.trials("job"), "finished", revision, at, (id) => store.getRun(id)),
+      buildReport(
+        store.getJob("job") as BenchJob,
+        store.trials("job"),
+        "finished",
+        revision,
+        at,
+        (id) => store.getRun(id),
+      ),
     );
   const app = createApp({ runs, store, paths, bench, token: "fixture", webDir: null } as AppDeps);
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) => app.request(url, init));
@@ -291,7 +298,9 @@ describe("evidence queries", () => {
     await f.trial("secret", outcome("valid", 4), { solveRunId: "secret" });
     await f.trial("pending", null, { state: "pending", solveRunId: null });
     f.publish(1);
-    const page = await f.query({ include: ["agent_trajectory"], content: true });
+    // An open trial means no current report; the published revision stays readable by number.
+    await expect(f.query()).rejects.toThrow(/no current report/);
+    const page = await f.query({ reportRevision: 1, include: ["agent_trajectory"], content: true });
     const status = Object.fromEntries(
       page.samples.map((s) => [s.task, s.evidence.agent_trajectory?.status]),
     );
@@ -304,6 +313,7 @@ describe("evidence queries", () => {
     });
     expect(JSON.stringify(page)).not.toContain("sk-proj-");
     const redacted = await f.query({
+      reportRevision: 1,
       tasks: ["secret"],
       include: ["agent_trajectory"],
       content: true,
@@ -489,5 +499,174 @@ describe("evidence queries", () => {
     await expect(
       f.client.exportTrajectories({ runs: ["none"], include: ["scores"], out: join(f.root, "y") }),
     ).rejects.toThrow(/not Runs/);
+  });
+
+  it("reads no current report while a newer one is due, but keeps earlier revisions readable", async () => {
+    const f = fixture();
+    await f.trial("t", outcome("valid", 4));
+    f.publish(1);
+    expect((await f.query()).reportRevision).toBe(1);
+    // R2 is due (a rescore was archived): the current report is not R1.
+    const job = f.store.getJob("job") as BenchJob;
+    f.store.putJob({ ...job, reportDue: { reason: "rescore" } });
+    await expect(f.query()).rejects.toThrow(/no current report/);
+    expect((await f.query({ reportRevision: 1 })).samples[0]?.verdict).toMatchObject({ score: 4 });
+    f.store.putJob(job);
+    await expect(f.query({ reportRevision: 2 })).rejects.toThrow(/no report revision 2/);
+  });
+
+  it("tells apart verdicts of the same solve with the same primary metric", async () => {
+    const f = fixture();
+    const latency = { name: "latency", label: "Latency", higherIsBetter: false, primary: true };
+    f.store.putJob({ ...(f.store.getJob("job") as BenchJob), metrics: [latency] });
+    await f.trial("t", outcome("valid", 4, { metrics: { latency: 3 } }));
+    f.publish(1);
+    await f.trial("t", outcome("valid", 0, { metrics: { latency: 3 } }), { history: [] });
+    f.publish(2);
+    const read = async (reportRevision: number) => (await f.query({ reportRevision })).samples[0];
+    expect(await read(1)).toMatchObject({ value: 3, outcome: "pass", verdict: { score: 4 } });
+    expect(await read(2)).toMatchObject({ value: 3, outcome: "fail", verdict: { score: 0 } });
+    expect((await f.query({ reportRevision: 1, outcome: "fail" })).samples).toEqual([]);
+  });
+
+  it("locates each revision's attempt and scoring after rescoring and merging", async () => {
+    const f = fixture();
+    f.putRun("first-solve");
+    await f.save("first-solve", atif("first attempt"));
+    f.putRun("second-solve");
+    f.putRun("verify-2");
+    const reviewed = (label: string) => ({
+      files: [],
+      items: [{ criterion: label, score: 1 }],
+      details: {},
+    });
+    const first = outcome("valid", 4, { review: reviewed("first scoring") });
+    const second = outcome("valid", 1, { review: reviewed("second scoring") });
+    const third = outcome("valid", 2, { review: reviewed("retried attempt") });
+    const runner = { by: "runner" as const, environment: "shared" as const };
+    // R1: attempt 1, scoring 1 (verified inside the solve, so no verify Run).
+    await f.trial("t", first, { solveRunId: "first-solve", verification: runner });
+    f.publish(1);
+    // R2: the same solve judged again in place: scoring 2, and still no verify Run.
+    await f.trial("t", second, {
+      solveRunId: "first-solve",
+      verification: runner,
+      history: [{ verifyRunId: null, outcome: first, endedAt: at }],
+    });
+    f.publish(2);
+    // R3: a merged retry from another job is adopted as attempt 2, verified separately.
+    const prior = {
+      solveRunId: "first-solve",
+      verifyRunId: null,
+      verification: runner,
+      outcome: second,
+      history: [{ verifyRunId: null, outcome: first, endedAt: at }],
+    };
+    await f.trial("t", third, {
+      solveRunId: "second-solve",
+      verifyRunId: "verify-2",
+      verification: { by: "orbit", environment: "separate" },
+      source: { jobId: "source-job", trialId: "source-job.t" },
+      priorAttempts: [prior],
+    });
+    f.publish(3);
+    const read = async (reportRevision: number) =>
+      (await f.query({ reportRevision, include: ["verification"] })).samples[0];
+    const r1 = await read(1);
+    expect(r1).toMatchObject({ attempt: 1, scoring: 1, solveRunId: "first-solve" });
+    expect(r1?.evidence.verification).toMatchObject({
+      status: "available",
+      by: "runner",
+      environment: "shared",
+      review: { items: [{ criterion: "first scoring" }] },
+    });
+    expect((await read(2))?.evidence.verification).toMatchObject({
+      by: "runner",
+      review: { items: [{ criterion: "second scoring" }] },
+    });
+    expect(await read(3)).toMatchObject({
+      attempt: 2,
+      scoring: 1,
+      evidence: {
+        verification: {
+          by: "orbit",
+          environment: "separate",
+          source: { jobId: "source-job", trialId: "source-job.t" },
+          review: { items: [{ criterion: "retried attempt" }] },
+        },
+      },
+    });
+    // The export of R1 carries R1's verdict and marks the solve as a prior attempt.
+    const out = join(f.root, "r1");
+    await f.client.exportTrajectories({ jobs: ["job"], reportRevision: 1, out });
+    const manifest = TrajectoryExportManifest.parse(
+      JSON.parse(readFileSync(join(out, "manifest.json"), "utf8")),
+    );
+    expect(manifest.entries[0]?.contexts[0]).toMatchObject({
+      priorAttempt: true,
+      outcome: { score: 4 },
+    });
+  });
+
+  it("keeps the cleanup each revision froze after cleanup is confirmed later", async () => {
+    const f = fixture();
+    await f.trial("t", outcome("valid", 4, { cleanup: "failed" }));
+    const run = f.store.getRun("solve-t") as Run;
+    f.store.putRun({ ...run, cleanup: "failed" });
+    f.publish(1);
+    const before = JSON.stringify(f.store.report("job", 1));
+    f.store.putRun({ ...run, cleanup: "done" });
+    await f.trial("t", outcome("valid", 4));
+    f.publish(2);
+    expect(JSON.stringify(f.store.report("job", 1))).toBe(before);
+    const r1 = await f.query({ reportRevision: 1 });
+    expect(r1).toMatchObject({ deliverable: false, samples: [{ cleanup: "failed" }] });
+    expect(await f.query({ reportRevision: 2 })).toMatchObject({
+      deliverable: true,
+      samples: [{ cleanup: "done" }],
+    });
+  });
+
+  it("never aligns a revision without a trajectory to one saved later", async () => {
+    const f = fixture();
+    f.putRun("late");
+    const review = {
+      files: [
+        { label: "Dialogue", phase: "solve" as const, path: "dialogue.json", kind: "conversation" },
+      ],
+      items: [],
+      details: {},
+    };
+    await f.trial("t", outcome("valid", 4, { review }), { solveRunId: "late" });
+    writeFileSync(
+      join(f.runs.dirs("late").output, "dialogue.json"),
+      JSON.stringify({
+        version: 1,
+        kind: "conversation",
+        participants: [{ id: "agent", role: "agent", label: "Agent" }],
+        turns: [{ index: 0, events: [{ type: "message", actor: "agent", text: "late answer" }] }],
+        verdict: { passed: true },
+      }),
+    );
+    f.publish(1);
+    expect(f.store.report("job", 1)?.methods[0]?.entries[0]?.trajectory).toBeNull();
+    await f.save("late", atif("late answer"));
+    f.publish(2);
+    const file = async (reportRevision: number) =>
+      (
+        await f.query({
+          reportRevision,
+          include: ["environment_trajectory", "agent_trajectory"],
+          content: true,
+        })
+      ).samples[0]?.evidence;
+    const r1 = await file(1);
+    expect(r1?.agent_trajectory?.status).toBe("missing");
+    expect(r1?.environment_trajectory?.files[0]?.content).toMatchObject({
+      turns: [{ sessionStepIds: [] }],
+    });
+    expect((await file(2))?.environment_trajectory?.files[0]?.content).toMatchObject({
+      turns: [{ sessionStepIds: [2] }],
+    });
   });
 });

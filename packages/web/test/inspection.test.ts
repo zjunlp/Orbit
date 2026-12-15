@@ -69,6 +69,23 @@ test("a saved binary score remains filterable even after its evidence is gone", 
   expect(binaryResult({ ...other, verdict: undefined }, job)).toBeNull();
 });
 
+test("an older revision without a verdict never borrows the current trial's score", () => {
+  const { job, trial, report } = savedTrial();
+  const legacy = {
+    ...report,
+    metric: "other",
+    methods: report.methods.map((m) => ({
+      ...m,
+      entries: m.entries.map(({ verdict: _verdict, ...e }) => ({ ...e, value: null })),
+    })),
+  };
+  const [row] = reviewRows(job, [trial], "other", legacy);
+  if (!row?.trial) throw new Error("Expected the retained trial to be attached");
+  expect(binaryResult(row, job)).toBeNull();
+  // Current rows still classify from the trial itself.
+  expect(binaryResult(reviewRows(job, [trial], "other")[0] as never, job)).toBe(false);
+});
+
 test("partial, unsolved and invalid are distinct result filters", () => {
   const { job, trial, outcome, report } = savedTrial();
   if (!job.capabilities) throw new Error("Missing benchmark capabilities");

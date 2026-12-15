@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { adoptedOutcome, selectTrajectories } from "../src/bench/evidence/trajectories.ts";
+import { adoptedScoring, selectTrajectories } from "../src/bench/evidence/trajectories.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { buildReport } from "../src/bench/summary.ts";
@@ -100,9 +100,11 @@ function fixture() {
 it("selects the solve and verdict each report revision adopted", () => {
   const f = fixture();
   f.store.addReport(buildReport(f.job, [f.trial], "rescore", 2, at, (id) => f.store.getRun(id)));
-  expect(adoptedOutcome(f.trial, "solve", "verify-1")?.evaluation).toBe("invalid");
-  expect(adoptedOutcome(f.trial, "solve", "verify-2")?.evaluation).toBe("valid");
-  expect(adoptedOutcome(f.trial, "solve", "gone")).toBeUndefined();
+  const adopted = (verifyRunId: string) =>
+    adoptedScoring(f.trial, { solveRunId: "solve", verifyRunId })?.outcome;
+  expect(adopted("verify-1")?.evaluation).toBe("invalid");
+  expect(adopted("verify-2")?.evaluation).toBe("valid");
+  expect(adopted("gone")).toBeUndefined();
   const pick = (reportRevision: number) =>
     selectTrajectories(
       f.store,
