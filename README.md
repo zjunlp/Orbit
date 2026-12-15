@@ -16,14 +16,19 @@
   <a href="https://zjunlp.github.io/Orbit/?lang=en"><strong>Project website</strong></a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="docs/catalog.md">Benchmark catalog</a> ·
+  <a href="#external-frameworks">RSI &amp; Python SDK</a> ·
   <a href="docs/README.md">Documentation</a>
 </p>
 
-**Evaluate agents on your own machines and schedule resources for recursive self-improvement (RSI).**
+**Evaluate agents on your own machines and trace each score back to the run that produced it.**
 
-Orbit runs agents on selected benchmark tasks, collects the grader's results and records the
-evidence behind each score. Compare reports, inspect [trajectories](docs/guides/trajectories.md)
-and track CPU, memory and GPU usage from the CLI or the local Web UI.
+Compare agents on the same tasks or test one agent across compatible benchmarks. Orbit schedules
+CPU, memory and GPUs, runs the tasks and collects the grader's results. For recursive self-improvement
+(RSI), your framework uses that feedback to choose the next candidate.
+
+![Researchers and RSI frameworks submit an agent and a benchmark. Orbit schedules Harbor or native tasks and returns reports and evidence.](docs/assets/orbit-overview.svg)
+
+[Architecture](docs/architecture.md) · [Evaluation engine](docs/evaluation-engine.md) · [Resource scheduling](#resource-optimization-and-scheduling)
 
 <a id="quickstart"></a>
 
@@ -46,7 +51,8 @@ supply Node automatically. Use a virtual environment for pip.
 
 > [!NOTE]
 > This README describes `main`. The published `0.2.1` release predates the official Harbor runtime,
-> the RSI evaluation SDK and `orbit bench timeline`. [Build from source](#build-from-source) to use them.
+> evidence queries, the RSI evaluation SDK and `orbit bench timeline`.
+> [Build from source](#build-from-source) for the full walkthrough.
 
 <a id="usage"></a>
 
@@ -75,13 +81,17 @@ Replace `JOB_ID` with the job ID printed by calibration.
 orbit bench show JOB_ID
 orbit bench report JOB_ID
 orbit bench report JOB_ID --revision 1
+orbit evidence query JOB_ID --report 1 --outcome fail --include verification --json
 orbit web --open
 ```
 
-The first report records the original result. Rescoring creates a new revision. Orbit tracks
-execution, cleanup and evaluation validity separately. Orbit averages valid results for each
-task, then averages across tasks. When the benchmark defines its own scoring rule, the report
-shows that aggregate separately.
+In this example, revision 1 contains the original scores and revision 2 records the rescore.
+The [evidence query](docs/guides/evidence.md) selects two `empty` trials from revision 1.
+Each scored a valid zero. The `fail` filter selects valid results below full credit and excludes
+invalid evaluations. Each row identifies the solve and verification Runs.
+
+Orbit averages valid results per task and then across tasks. The report also shows the benchmark's
+own aggregate when the benchmark defines one.
 
 `orbit web --open` opens the **local** dashboard. Keep the printed login URL private.
 See [evaluation history](docs/guides/evaluation-history.md) and [trajectory export](docs/guides/trajectory-export.md).
@@ -156,10 +166,10 @@ Codex and Claude Code support native session conversion to ATIF. For a host agen
 install the corresponding skills. For example, use `orbit plugin install codex`. See [plugin setup](plugin/README.md)
 and [current validation limits](docs/status.md).
 
-<a id="external-frameworks"></a>
+<a id="resource-scheduling-and-rsi"></a>
 <a id="resource-optimization-and-scheduling"></a>
 
-## Resource scheduling and RSI
+## Resource scheduling
 
 Use `orbit resources` to check availability, `orbit bench usage JOB_ID` for measured solve usage
 and `orbit bench timeline JOB_ID` to see time spent queueing, starting, running and cleaning up.
@@ -189,23 +199,50 @@ orbit wait -g sweep
 
 </details>
 
-### Evaluate candidates from an RSI framework
+<a id="external-frameworks"></a>
+<a id="evaluate-candidates-from-an-rsi-framework"></a>
 
-HarnessGrad and FlashRSI select candidates, data splits, tasks and repetitions. The benchmark
-defines grading and aggregation. Orbit schedules a Bench job, runs the candidate and independent
-verifier, then returns the report and artifacts after cleanup. The framework chooses the next candidate.
+## RSI and the Python SDK
 
-Install the evaluation SDK from a [source build](#build-from-source) in the framework's **Python 3.11+**
-environment. The framework also needs its evaluation hook.
+An RSI framework can call the evaluation SDK directly. The framework chooses candidates, splits and
+repetitions. The benchmark defines grading and aggregation. Orbit returns the report and its
+evidence after cleanup. You can also save a candidate from one framework and reuse it as another
+framework's starting harness.
+
+Install the SDK from a [source build](#build-from-source) in a **Python 3.11+** environment.
 
 ```bash
 python -m pip install "$(orbit sdk-path)"
 ```
 
-Use a calibrated adapter that declares `external` and `candidateProtocol: orbit.candidate/1`.
-Candidate execution requires same-host Docker with dependencies prepared in advance.
-FlashRSI currently accepts one public text question and one trial per task, with a higher-is-better
-metric aggregated by the mean. See [framework configuration and examples](docs/guides/rsi-evaluation.md).
+Use the calibration `JOB_ID` from the quickstart to read the original scores without running any new tasks.
+
+```python
+from pathlib import Path
+from orbit_evals import EvaluationClient
+
+with EvaluationClient(work_root=Path.home() / "orbit-study") as client:
+    result = client.result("JOB_ID", report_revision=1, prefetch=())
+    for row in result.scores:
+        print(row["method"], row["task"], row["seed"], row["value"], row["evaluation"])
+```
+
+For a new evaluation, use `client.evaluate(body, checkpoint=path)`. Give each measurement its own
+directory. After an interruption, `client.resume(path)` reconnects to the original request.
+Reads through that checkpoint stay on the same report revision. For agents that record trajectories,
+use `result.trajectories(outcome="fail")` to inspect attempts that fell short of full credit.
+
+The bundled [reference plugins](integrations/rsi/README.md) require a compatible evaluation hook in the framework.
+
+| Framework | How to use it |
+| --- | --- |
+| [HarnessGrad](integrations/rsi/orbit_rsi/harnessgrad/README.md) | Read scores and traces for each repetition. Reopen a retained round to recover its measurement. |
+| [FlashRSI](integrations/rsi/orbit_rsi/flashrsi/README.md) | Use public text tasks and a higher-is-better mean metric. Repeat tasks in separate calls. Supply a stable `call_id` for replay. |
+
+Choose a registered CLI, a CLI with an editable instruction bundle, or a source candidate.
+**Source candidates** need a benchmark that supports `external` and `orbit.candidate/1`, plus
+same-host Docker with dependencies prepared. See the [SDK and integration guide](docs/guides/rsi-evaluation.md)
+for submission, feedback and portable harnesses.
 
 <a id="build-from-source"></a>
 
