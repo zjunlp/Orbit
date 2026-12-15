@@ -5,24 +5,27 @@ import {
   type TaxonomyField,
   taxonomyMatches,
 } from "@zjunlp/orbit/taxonomy";
-import { Fragment, useMemo } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   IconBox,
   IconBrain,
+  IconCheck,
   IconChevron,
-  IconChevronDown,
   IconDashboard,
   IconFilter,
   IconFlask,
   IconLayers,
+  IconRefresh,
   IconRuns,
   IconSearch,
+  IconSettings,
   IconTerminal,
   IconX,
 } from "../../components/icons.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { Link, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
+import { overlayOpen, useHotkeys } from "../../lib/hotkeys.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import {
   matchesTaxonomy,
@@ -57,6 +60,19 @@ export function libraryEntry(benchmark: SupportedBenchmark) {
 
 export function BenchmarkLibrary() {
   const { query } = useLocation();
+  const search = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  useHotkeys({
+    "/": () => {
+      if (!overlayOpen()) search.current?.focus();
+    },
+    Escape: () => {
+      if (document.activeElement === search.current && !overlayOpen()) {
+        if (search.current?.value) setQuery({ q: null });
+        else search.current?.blur();
+      }
+    },
+  });
   const catalog = useAsync(
     async (signal) => ({
       ...(await api.benchCatalog([], signal)),
@@ -132,6 +148,12 @@ export function BenchmarkLibrary() {
   const selectedIds = comparison.entries.map((entry) => entry.id);
   const visibleIds = new Set(shown.map((entry) => entry.id));
   const hiddenCount = selectedIds.filter((id) => !visibleIds.has(id)).length;
+  const setLayout = (next: string | null) => {
+    if (next === "compare" || view === "compare") {
+      results.current?.closest(".page")?.scrollTo({ top: 0 });
+    }
+    setQuery({ view: next });
+  };
   const selectComparison = (id: string) => {
     const next = toggleComparison(selectedIds, id);
     setQuery({
@@ -167,34 +189,19 @@ export function BenchmarkLibrary() {
 
   return (
     <div className="benchmark-library">
-      <div className="library-overview">
-        <section className="library-totals" aria-label="Library totals">
-          <div>
-            <strong>{entries.length}</strong> Benchmark families
-          </div>
-          <div>
-            <strong>
-              {new Set(entries.flatMap((entry) => entry.taxonomy.domains ?? [])).size}
-            </strong>{" "}
-            Domains
-          </div>
-          <div>
-            <strong>{entries.filter((entry) => entry.registrationNames.length).length}</strong> With
-            local setups
-          </div>
-        </section>
-        <ReadStatus compact state={catalog} label="library" />
-      </div>
+      {catalog.error && <ReadStatus state={catalog} label="library" />}
       <div className="library-controls">
         <label className="library-search">
           <IconSearch size={15} />
           <input
             type="search"
+            ref={search}
             aria-label="Search benchmarks"
             placeholder="Search benchmarks, suites, capabilities…"
             value={query.get("q") ?? ""}
             onChange={(event) => setQuery({ q: event.target.value || null })}
           />
+          <kbd>/</kbd>
         </label>
         <select
           className="input library-select"
@@ -273,15 +280,22 @@ export function BenchmarkLibrary() {
         view === "compare" ||
         comparison.unknown.length > 0 ||
         comparison.overflow > 0) && (
-        <section className="comparison-selection" aria-label="Selected benchmark families">
+        <section
+          className={
+            view === "compare" ? "comparison-selection" : "comparison-selection comparison-tray"
+          }
+          aria-label="Selected benchmark families"
+        >
           <div className="comparison-selection-summary" aria-live="polite">
             <b>
               {selectedIds.length} of {COMPARISON_LIMIT} families selected
             </b>
-            <p>
-              {hiddenCount} selected {hiddenCount === 1 ? "family is" : "families are"} hidden by
-              current filters. Selection is kept when filters change.
-            </p>
+            {hiddenCount > 0 && (
+              <p>
+                {hiddenCount} selected {hiddenCount === 1 ? "family is" : "families are"} hidden by
+                current filters.
+              </p>
+            )}
             {selectedIds.length === COMPARISON_LIMIT && (
               <p>Selection limit reached. Remove a family to add another.</p>
             )}
@@ -299,7 +313,7 @@ export function BenchmarkLibrary() {
             )}
           </div>
           {view === "compare" ? (
-            <button type="button" className="btn sm" onClick={() => setQuery({ view: null })}>
+            <button type="button" className="btn sm" onClick={() => setLayout(null)}>
               Back to cards
             </button>
           ) : (
@@ -307,7 +321,7 @@ export function BenchmarkLibrary() {
               type="button"
               className="btn primary sm"
               disabled={selectedIds.length < 2}
-              onClick={() => setQuery({ view: "compare" })}
+              onClick={() => setLayout("compare")}
             >
               Compare selected
             </button>
@@ -334,19 +348,40 @@ export function BenchmarkLibrary() {
           )}
         </section>
       )}
-      <div className="library-results-bar">
-        <div>
-          {view === "compare" ? (
-            <>
-              <b>{selectedIds.length}</b> selected for comparison
-            </>
-          ) : (
-            <>
-              <b>{shown.length}</b> {shown.length === 1 ? "result" : "results"}
-            </>
-          )}
-        </div>
+      <div className="library-results-bar" ref={results}>
+        <section className="library-totals" aria-label="Library totals">
+          <div>
+            <strong>
+              {shown.length}
+              {shown.length !== entries.length ? ` of ${entries.length}` : ""}
+            </strong>{" "}
+            Benchmark families
+          </div>
+          <div>
+            <strong>{new Set(shown.flatMap((entry) => entry.taxonomy.domains ?? [])).size}</strong>{" "}
+            Domains
+          </div>
+          <div>
+            <strong>{shown.filter((entry) => entry.registrationNames.length).length}</strong> With
+            local setups
+          </div>
+        </section>
         <div className="library-display-options">
+          {!catalog.error && (
+            <button
+              className="btn ghost sm icon"
+              type="button"
+              aria-label="Refresh library"
+              title={
+                "Refresh library · Updated " +
+                new Date(catalog.data.receivedAt).toLocaleTimeString()
+              }
+              disabled={catalog.loading}
+              onClick={catalog.reload}
+            >
+              <IconRefresh size={15} className={catalog.loading ? "spin" : ""} />
+            </button>
+          )}
           <section className="library-view-toggle" aria-label="Catalog layout">
             {[
               { key: "grid", label: "Cards", Icon: IconDashboard },
@@ -359,9 +394,10 @@ export function BenchmarkLibrary() {
                 aria-label={label}
                 title={label}
                 aria-pressed={view === key}
-                onClick={() => setQuery({ view: key === "grid" ? null : key })}
+                onClick={() => setLayout(key === "grid" ? null : key)}
               >
                 <Icon size={15} />
+                <span>{key === "matrix" ? "Matrix" : label}</span>
               </button>
             ))}
           </section>
@@ -387,7 +423,7 @@ export function BenchmarkLibrary() {
       ) : view === "matrix" ? (
         <CoverageMatrix entries={shown} filters={filters} />
       ) : (
-        <div className={`library-cards${view === "list" ? " as-list" : ""}`}>
+        <div className={`library-cards supported-cards${view === "list" ? " as-list" : ""}`}>
           {shown.map((entry) => (
             <SupportedCard
               key={entry.id}
@@ -399,8 +435,12 @@ export function BenchmarkLibrary() {
                 disabled: selectedIds.length >= COMPARISON_LIMIT && !selectedIds.includes(entry.id),
                 toggle: () => selectComparison(entry.id),
               }}
-              toggle={() =>
-                setQuery({ open: query.get("open") === entry.id ? null : entry.id, profile: null })
+              toggle={(panel) =>
+                setQuery({
+                  open: query.get("open") === entry.id ? null : entry.id,
+                  panel: panel ?? null,
+                  profile: null,
+                })
               }
             />
           ))}
@@ -436,7 +476,7 @@ export function SupportedCard({
 }: {
   entry: ReturnType<typeof libraryEntry>;
   open: boolean;
-  toggle: () => void;
+  toggle: (panel?: "setups") => void;
   comparison?: { selected: boolean; disabled: boolean; toggle: () => void };
   filters?: import("../../lib/taxonomy.ts").TaxonomyFilters;
 }) {
@@ -452,13 +492,27 @@ export function SupportedCard({
         : domains.includes("machine-learning")
           ? IconBrain
           : IconLayers;
-  const hasLocal = entry.registrationNames.length > 0;
-  const setupLabel = hasLocal
-    ? `${entry.registrationNames.length} local setup${entry.registrationNames.length === 1 ? "" : "s"} registered`
+  const count = entry.registrationNames.length;
+  const single = count === 1 ? encodeURIComponent(entry.registrationNames[0] ?? "") : null;
+  const setupLabel = count
+    ? `${count} local setup${count === 1 ? "" : "s"} registered`
     : "No local setup registered";
+  const setups = count ? (
+    <>
+      <IconSettings size={13} />
+      {count} local {count === 1 ? "setup" : "setups"}
+      <IconChevron size={12} />
+    </>
+  ) : (
+    "No local setup"
+  );
+  const routes = entry.integrations.map((route) => route.name).join(" · ");
+  const routeLabel = `${routes} · ${entry.integrations.length} integration${entry.integrations.length === 1 ? "" : "s"}`;
+  const openScope = () => toggle();
+  const choose = () => toggle("setups");
   return (
     <article
-      className={`benchmark-card supported-benchmark${hasLocal ? " is-registered" : ""}${open ? " is-open" : ""}`}
+      className={`benchmark-card supported-benchmark${comparison?.selected ? " is-selected" : ""}`}
     >
       <div className="benchmark-card-main">
         <div className="benchmark-card-header">
@@ -466,69 +520,85 @@ export function SupportedCard({
             <Icon size={18} />
           </span>
           <div className="benchmark-card-name">
-            <button type="button" onClick={toggle} aria-expanded={open}>
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              title={entry.description}
+              onClick={openScope}
+            >
               <h2>{entry.name}</h2>
             </button>
-            <div>
-              {entry.integrations.map((route) => route.name).join(" · ")} ·{" "}
-              {entry.integrations.length}{" "}
-              {entry.integrations.length === 1 ? "integration" : "integrations"}
-            </div>
+            <div title={routeLabel}>{routes}</div>
           </div>
-          <button
-            type="button"
-            className="btn ghost icon benchmark-expand"
-            aria-label={`${open ? "Collapse" : "Expand"} ${entry.name}`}
-            aria-expanded={open}
-            onClick={toggle}
-          >
-            {open ? <IconChevronDown size={17} /> : <IconChevron size={17} />}
-          </button>
+          {single ? (
+            <Link
+              className="benchmark-setup-link"
+              aria-label="View setup"
+              aria-description={setupLabel}
+              title={`${setupLabel} · View ${entry.registrationNames[0]}`}
+              href={`/benchmarks?mode=local&setup=${single}&open=${single}`}
+            >
+              {setups}
+            </Link>
+          ) : count ? (
+            <button
+              type="button"
+              className="benchmark-setup-link"
+              title={`${setupLabel} · Choose local setup`}
+              aria-label="Choose local setup"
+              aria-description={setupLabel}
+              aria-haspopup="dialog"
+              onClick={choose}
+            >
+              {setups}
+            </button>
+          ) : (
+            <span className="benchmark-setup-none" title={setupLabel}>
+              {setups}
+            </span>
+          )}
         </div>
-        <p className="benchmark-description">{entry.description}</p>
+        <p className="benchmark-description" title={entry.description}>
+          {entry.description}
+        </p>
         <div className="supported-summary">
           <TaxonomyTags e={entry} field="domains" limit={2} />
-          <span className={`benchmark-setup-pill${hasLocal ? " is-registered" : ""}`}>
-            {setupLabel}
-          </span>
+          {entry.integrations.length > 1 && (
+            <span className="taxonomy-more">{entry.integrations.length} integrations</span>
+          )}
         </div>
         {hasFilters && (
-          <p className="muted">
+          <p className="protocol-match" title="All selected fields match within each protocol.">
             Matching protocol{matching.length === 1 ? "" : "s"}:{" "}
-            {matching.map((group) => group.label).join(" · ")}. All selected fields match within
-            each protocol.
+            {matching.map((group) => group.label).join(", ")}
           </p>
         )}
         <div className="benchmark-card-footer">
-          {entry.registrationNames.length === 1 ? (
-            <>
-              <Link
-                className="btn sm primary"
-                href={`/bench/new?benchmark=${encodeURIComponent(entry.registrationNames[0] ?? "")}`}
-              >
-                Evaluate
-              </Link>
-              <Link
-                className="btn sm"
-                href={`/benchmarks?mode=local&setup=${encodeURIComponent(entry.registrationNames[0] ?? "")}&open=${encodeURIComponent(entry.registrationNames[0] ?? "")}`}
-              >
-                View setup
-              </Link>
-            </>
+          {single ? (
+            <Link
+              className="btn sm primary benchmark-evaluate-action"
+              href={`/bench/new?benchmark=${single}`}
+            >
+              Evaluate
+            </Link>
           ) : (
-            entry.registrationNames.length > 1 && (
-              <button
-                type="button"
-                className={open ? "btn sm" : "btn sm primary"}
-                aria-expanded={open}
-                onClick={toggle}
-              >
-                {open ? "Hide local setup choices" : "Choose local setup"}
-              </button>
-            )
+            <button
+              type="button"
+              className={`btn sm benchmark-evaluate-action${count ? " primary" : ""}`}
+              disabled={!count}
+              aria-haspopup={count ? "dialog" : undefined}
+              onClick={choose}
+              title={
+                count
+                  ? "Choose local setup for evaluation"
+                  : "Prepare resources and register a local setup to evaluate."
+              }
+            >
+              Evaluate
+            </button>
           )}
           <Link
-            className={hasLocal ? "btn ghost sm" : "btn sm"}
+            className="btn sm benchmark-prepare"
             href={`/benchmarks?mode=resources&family=${encodeURIComponent(entry.id)}`}
           >
             Prepare resources
@@ -536,7 +606,7 @@ export function SupportedCard({
           {comparison && (
             <button
               type="button"
-              className="btn ghost sm"
+              className="btn ghost sm benchmark-compare"
               aria-label={`Compare ${entry.name}`}
               aria-pressed={comparison.selected}
               disabled={comparison.disabled}
@@ -544,36 +614,102 @@ export function SupportedCard({
               title={
                 comparison.disabled
                   ? "Select up to four families. Remove a selected family first."
-                  : undefined
+                  : comparison.selected
+                    ? "Remove from comparison"
+                    : "Add to comparison"
               }
             >
-              {comparison.selected ? "Selected for comparison" : "Compare"}
+              <span className="filter-check">
+                {comparison.selected && <IconCheck size={12} strokeWidth={2.5} />}
+              </span>
+              Compare
             </button>
           )}
-          {entry.registrationNames.length < 2 && (
-            <button
-              type="button"
-              className="supported-details-button"
-              onClick={toggle}
-              aria-expanded={open}
-            >
-              {open ? "Close details" : "Supported scope"}
-              {open ? <IconChevronDown size={13} /> : <IconChevron size={13} />}
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn ghost sm benchmark-details"
+            aria-haspopup="dialog"
+            onClick={openScope}
+            title="Supported scope, validation and local setups"
+          >
+            Details <IconChevron size={13} />
+          </button>
         </div>
       </div>
-      {open && <SupportedDetail entry={entry} filters={filters} />}
+      {open && <SupportedDetail entry={entry} filters={filters} close={openScope} />}
     </article>
   );
 }
 
+function LocalSetups({ entry }: { entry: ReturnType<typeof libraryEntry> }) {
+  const [search, setSearch] = useState("");
+  const searchable = entry.registrationNames.length > 5;
+  const term = searchable ? search.toLowerCase().trim() : "";
+  const names = entry.registrationNames.filter((name) => name.toLowerCase().includes(term));
+  return (
+    <section className="supported-local-setups">
+      {entry.registrationNames.length ? (
+        <>
+          <p>Registration alone does not establish readiness or calibration.</p>
+          {searchable && (
+            <div className="setup-search">
+              <input
+                type="search"
+                className="input"
+                aria-label="Search local setups"
+                placeholder="Search local setups"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <span aria-live="polite">
+                {names.length} of {entry.registrationNames.length}
+              </span>
+            </div>
+          )}
+          {!names.length && (
+            <p role="status">
+              No matching setups.{" "}
+              <button className="btn ghost sm" type="button" onClick={() => setSearch("")}>
+                Clear search
+              </button>
+            </p>
+          )}
+          <ul>
+            {names.map((name) => (
+              <li key={name}>
+                <span>{name}</span>
+                <Link
+                  className="btn ghost sm"
+                  href={`/benchmarks?mode=local&setup=${encodeURIComponent(name)}&open=${encodeURIComponent(name)}`}
+                >
+                  View setup
+                </Link>
+                <Link className="btn sm" href={`/bench/new?benchmark=${encodeURIComponent(name)}`}>
+                  Evaluate
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p>
+          No local setup could be matched automatically. Check{" "}
+          <Link href="/benchmarks?mode=local">Local setups</Link> or follow the integration guide
+          under Supported scope.
+        </p>
+      )}
+    </section>
+  );
+}
+
 function SupportedDetail({
+  close,
   entry,
   filters,
 }: {
   entry: ReturnType<typeof libraryEntry>;
   filters: import("../../lib/taxonomy.ts").TaxonomyFilters;
+  close: () => void;
 }) {
   const { query } = useLocation();
   const requested = query.get("open") === entry.id ? query.get("profile") : null;
@@ -586,118 +722,181 @@ function SupportedDetail({
           entry.taxonomyGroups.findIndex((group) => taxonomyMatches(group.taxonomy, filters)),
         );
   const current = entry.taxonomyGroups[profile] ?? entry.taxonomyGroups[0];
+  const dialog = useRef<HTMLDialogElement>(null);
+  const setups = query.get("panel") === "setups";
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    el?.showModal();
+    return () => el?.close();
+  }, []);
+  useEffect(() => {
+    const el = dialog.current;
+    if (setups) el?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+    el?.querySelector(".benchmark-panel-body")?.scrollTo({ top: 0 });
+  }, [setups]);
   return (
-    <div className="benchmark-expanded supported-detail">
-      <details className="supported-local-setups" open={entry.registrationNames.length > 1}>
-        <summary>
-          Local setups{entry.registrationNames.length ? ` (${entry.registrationNames.length})` : ""}
-        </summary>
-        <p>
-          Choose a local setup to evaluate tasks or inspect its recorded evidence. Setups do not add
-          benchmark families to this library. Registration alone does not establish readiness or
-          calibration.
-        </p>
-        {entry.registrationNames.length ? (
-          <ul>
-            {entry.registrationNames.map((name) => (
-              <li key={name}>
-                <span>{name}</span>
-                <Link
-                  className="btn sm"
-                  href={`/benchmarks?mode=local&setup=${encodeURIComponent(name)}&open=${encodeURIComponent(name)}`}
-                >
-                  View setup
-                </Link>
-                <Link className="btn sm" href={`/bench/new?benchmark=${encodeURIComponent(name)}`}>
-                  Evaluate
-                </Link>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p>
-            No local setup could be matched automatically. Check{" "}
-            <Link href="/benchmarks?mode=local">Local setups</Link> or follow an integration guide
-            below.
-          </p>
-        )}
-      </details>
-      <div className="supported-scope-grid">
-        <section>
-          <h3>Supported scope</h3>
-          <p>{entry.suites.join(" · ")}</p>
-          {entry.integrations.map((route) => (
-            <div className="supported-route" key={route.name}>
-              <a href={route.url} target="_blank" rel="noreferrer">
-                {route.name} <span aria-hidden="true">↗</span>
-              </a>
-              <p>
-                {route.execution && <strong>{EXECUTION_LABELS[route.execution]} · </strong>}
-                {route.scope}
-              </p>
-            </div>
-          ))}
-        </section>
-        <section>
-          <h3>What was checked</h3>
-          <p>{entry.verification.detail}</p>
-          <a href={entry.verification.url} target="_blank" rel="noreferrer">
-            Validation notes <span aria-hidden="true">↗</span>
-          </a>
-          {entry.id === "embodied-first-exam" ? (
-            <p className="supported-model-note">
-              This benchmark evaluates coding agents. Its tasks are distinct from direct VLA policy
-              evaluation.
-            </p>
-          ) : (
-            entry.taxonomy.interfaces?.includes("physical-control") && (
-              <p className="supported-model-note">
-                VLA models are evaluated policies. Compatibility depends on the model version,
-                checkpoint, and suite. See the validation notes for checked combinations.
-              </p>
-            )
-          )}
-        </section>
-      </div>
-      <div className="classification-detail">
-        {entry.taxonomyGroups.length > 1 && (
-          <label className="classification-profile">
-            Protocol profile{" "}
-            <select
-              className="input"
-              value={profile}
-              onChange={(event) => setQuery({ profile: event.target.value })}
+    <dialog
+      ref={dialog}
+      className="benchmark-panel"
+      aria-label={entry.name}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) close();
+      }}
+    >
+      <div className="supported-detail">
+        <header>
+          <div className="row">
+            <h2>{entry.name}</h2>
+            <button
+              className="btn ghost icon"
+              type="button"
+              onClick={close}
+              aria-label="Close benchmark details"
             >
-              {entry.taxonomyGroups.map((group, index) => (
-                <option key={group.label} value={index}>
-                  {group.label}
-                </option>
-              ))}
-            </select>
-            <span>These labels describe the selected protocol together.</span>
-          </label>
-        )}
-        <div className="classification-grid">
-          {TAXONOMY_GROUPS.map((group, index) => (
-            <section key={group.id}>
-              <h3>
-                <span>0{index + 1}</span>
-                {group.label}
-              </h3>
-              <dl>
-                {group.fields.map((field) => (
-                  <Fragment key={field}>
-                    <dt>{TAXONOMY_FIELDS[field].label}</dt>
-                    <dd>
-                      <TaxonomyTags e={{ taxonomy: current?.taxonomy }} field={field} limit={20} />
-                    </dd>
-                  </Fragment>
+              <IconX size={18} />
+            </button>
+          </div>
+          <p>{entry.description}</p>
+          <div className="subtabs">
+            <button
+              className={setups ? "" : "on"}
+              type="button"
+              aria-pressed={!setups}
+              onClick={() => setQuery({ panel: null })}
+            >
+              Supported scope
+            </button>
+            <button
+              className={setups ? "on" : ""}
+              type="button"
+              aria-pressed={setups}
+              onClick={() => setQuery({ panel: "setups" })}
+            >
+              Local setups ({entry.registrationNames.length})
+            </button>
+          </div>
+        </header>
+        <div className="benchmark-panel-body">
+          <div hidden={!setups}>
+            <LocalSetups entry={entry} />
+          </div>
+          <div hidden={setups}>
+            <div className="supported-scope-grid">
+              <section>
+                <h3>
+                  {entry.integrations.length} integration
+                  {entry.integrations.length === 1 ? "" : "s"}
+                </h3>
+                <p>{entry.suites.join(" · ")}</p>
+                {entry.integrations.map((route) => (
+                  <div className="supported-route" key={route.name}>
+                    <a href={route.url} target="_blank" rel="noreferrer">
+                      {route.name} <span aria-hidden="true">↗</span>
+                    </a>
+                    <p>
+                      {route.execution && <strong>{EXECUTION_LABELS[route.execution]} · </strong>}
+                      {route.scope}
+                    </p>
+                  </div>
                 ))}
-              </dl>
-            </section>
-          ))}
+              </section>
+              <section>
+                <h3>What was checked</h3>
+                <p>{entry.verification.detail}</p>
+                <a href={entry.verification.url} target="_blank" rel="noreferrer">
+                  Validation notes <span aria-hidden="true">↗</span>
+                </a>
+                {entry.id === "embodied-first-exam" ? (
+                  <p className="supported-model-note">
+                    This benchmark evaluates coding agents. Its tasks are distinct from direct VLA
+                    policy evaluation.
+                  </p>
+                ) : (
+                  entry.taxonomy.interfaces?.includes("physical-control") && (
+                    <p className="supported-model-note">
+                      VLA models are evaluated policies. Compatibility depends on the model version,
+                      checkpoint, and suite. See the validation notes for checked combinations.
+                    </p>
+                  )
+                )}
+              </section>
+            </div>
+            <div className="classification-detail">
+              {entry.taxonomyGroups.length > 1 && (
+                <label className="classification-profile">
+                  Protocol profile{" "}
+                  <select
+                    className="input"
+                    data-native-select="true"
+                    value={profile}
+                    onChange={(event) => setQuery({ profile: event.target.value })}
+                  >
+                    {entry.taxonomyGroups.map((group, index) => (
+                      <option key={group.label} value={index}>
+                        {group.label}
+                      </option>
+                    ))}
+                  </select>
+                  <span>These labels describe the selected protocol together.</span>
+                </label>
+              )}
+              <div className="classification-grid">
+                {TAXONOMY_GROUPS.map((group, index) => (
+                  <section key={group.id}>
+                    <h3>
+                      <span>0{index + 1}</span>
+                      {group.label}
+                    </h3>
+                    <dl>
+                      {group.fields.map((field) => (
+                        <Fragment key={field}>
+                          <dt>{TAXONOMY_FIELDS[field].label}</dt>
+                          <dd>
+                            <TaxonomyTags
+                              e={{ taxonomy: current?.taxonomy }}
+                              field={field}
+                              limit={20}
+                            />
+                          </dd>
+                        </Fragment>
+                      ))}
+                    </dl>
+                  </section>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
+        <footer>
+          <Link
+            className="btn"
+            href={`/benchmarks?mode=resources&family=${encodeURIComponent(entry.id)}`}
+          >
+            Prepare resources
+          </Link>
+          {entry.registrationNames.length === 1 ? (
+            <Link
+              className="btn primary"
+              href={`/bench/new?benchmark=${encodeURIComponent(entry.registrationNames[0] ?? "")}`}
+            >
+              Evaluate
+            </Link>
+          ) : !setups && entry.registrationNames.length > 1 ? (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => setQuery({ panel: "setups" })}
+            >
+              Choose local setup
+            </button>
+          ) : null}
+        </footer>
       </div>
-    </div>
+    </dialog>
   );
 }

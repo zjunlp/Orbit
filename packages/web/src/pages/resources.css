@@ -1,0 +1,29 @@
+.resources-topbar > .btn {
+  flex: none;
+}
+.resources-workspace .resource-jumps span {
+  color: var(--text-2);
+  background: var(--bg-sunken);
+  font-variant-numeric: tabular-nums;
+}
+.resources-workspace .resource-queue-tools label {
+  position: relative;
+}
+.resource-queue-tools label svg {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  left: 11px;
+  color: var(--text-3);
+  pointer-events: none;
+}
+.resource-queue-tools label input {
+  padding-left: 32px;
+}
+.resource-queue-tools [role="status"] {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.resources-workspace .resource-requests > div:only-child dt {
+  display: none;
+}

@@ -39,7 +39,9 @@
   font-size: 13px;
 }
 .ev-signals a span {
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .ev-signals a svg {
   flex: none;
@@ -90,28 +92,29 @@
   display: none;
 }
 .ev-search {
-  position: relative;
   width: min(32%, 290px);
 }
-.ev-search svg {
-  position: absolute;
-  left: 11px;
-  top: 50%;
-  transform: translateY(-50%);
+.ev-search kbd {
   pointer-events: none;
-  color: var(--text-3);
 }
 .ev-search input {
-  padding-left: 32px;
-  width: 100%;
   font-size: 13px;
 }
+.ev-search input:focus + kbd {
+  display: none;
+}
 .ev-actions {
-  background: var(--surface-2);
-  border-block: 1px solid var(--border);
-  padding: 9px 12px;
+  position: sticky;
+  z-index: 2;
+  bottom: 14px;
+  align-self: center;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+  border-radius: var(--radius-lg);
+  padding: 8px 10px 8px 16px;
   font-size: 13px;
-  margin-bottom: -18px;
+  max-width: 100%;
 }
 .ev-actions b {
   font-weight: 580;
@@ -136,6 +139,9 @@
   overflow-wrap: anywhere;
 }
 .ev-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   background: var(--surface-header);
   color: var(--text-2);
   font-size: 12px;
@@ -174,12 +180,17 @@
 .ev-table tbody tr {
   cursor: pointer;
 }
+.ev-table :is(a, input) {
+  scroll-margin-block: 68px 98px;
+}
 .ev-table tbody tr:hover {
   background: var(--hover);
 }
-.ev-table .ev-picked,
 .ev-table tbody tr:focus-within {
   background: var(--selected);
+}
+.ev-table tbody tr.ev-picked {
+  background: color-mix(in srgb, var(--leaf-soft) 60%, var(--surface));
 }
 .ev-picked td:first-child,
 .ev-table tbody tr:focus-within td:first-child {
@@ -192,13 +203,14 @@
   display: grid;
   place-content: center;
   cursor: pointer;
-  min-height: 44px;
+  min-height: 60px;
 }
 .ev-table label input {
   margin: 0;
   width: 14px;
   height: 14px;
   cursor: pointer;
+  accent-color: var(--primary);
 }
 .ev-table td:last-child {
   color: var(--text-3);
@@ -210,6 +222,13 @@
 .ev-name {
   color: var(--text);
   font-weight: 590;
+}
+.ev-name,
+.ev-detail {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .ev-detail,
 .ev-time,
@@ -248,6 +267,19 @@
 }
 .ev-scores b {
   font-weight: 610;
+}
+.ev-score {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.ev-score > :not(.ellipsis) {
+  flex: none;
+}
+.ev-score .ellipsis {
+  margin-right: auto;
+  text-align: left;
 }
 .ev-scores div + div {
   margin-top: 4px;
@@ -386,6 +418,7 @@
   }
   .ev-table label {
     margin-top: -11px;
+    min-height: 44px;
   }
   .ev-table .ev-stage {
     text-align: right;
@@ -403,6 +436,13 @@
   }
   .ev-table td.ev-scores {
     grid-column: 3;
+  }
+  .ev-score {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .ev-search kbd {
+    display: none;
   }
 }
 @container evaluations (max-width: 470px) {

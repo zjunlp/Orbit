@@ -1,16 +1,18 @@
 // Agents (design §5): every harness Orbit can drive, what it can do (declared / wired into
 // containers / shown by a real run), its credentials and evidence, and which benchmark it can take.
+import { useRef } from "react";
 import {
   IconBot,
   IconChevron,
   IconChevronDown,
   IconKey,
-  IconLoader,
   IconPlus,
+  IconRefresh,
+  IconSearch,
   IconX,
 } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
-import { Empty, Link, Loading } from "../components/ui.tsx";
+import { CopyButton, Empty, Link, Loading } from "../components/ui.tsx";
 import {
   type AgentCatalogEntry,
   api,
@@ -18,6 +20,7 @@ import {
   type CompatibilityCell,
 } from "../lib/api.ts";
 import { ago, dateTime, jobPath, runPath, trialPath } from "../lib/format.ts";
+import { overlayOpen, useHotkeys } from "../lib/hotkeys.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
 import { type Async, useAsync } from "../lib/use.ts";
 import "./hub.css";
@@ -128,7 +131,12 @@ function credentialSummary(a: AgentCatalogEntry) {
 
 function Credentials({ a }: { a: AgentCatalogEntry }) {
   const { failed, tested, supported } = credentialSummary(a);
-  if (!a.profiles.length) return <Link href="/settings">Add credentials</Link>;
+  if (!a.profiles.length)
+    return a.definition.auth.kinds.length ? (
+      <Link href="/settings">Add credentials</Link>
+    ) : (
+      <span className="faint">No supported credential kinds</span>
+    );
   const count = a.profiles.length;
   return (
     <>
@@ -158,6 +166,12 @@ function Credentials({ a }: { a: AgentCatalogEntry }) {
 
 function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
   const loc = useLocation();
+  const search = useRef<HTMLInputElement>(null);
+  useHotkeys({
+    "/": () => {
+      if (!overlayOpen()) search.current?.focus();
+    },
+  });
   const open = loc.query.get("open");
   const query = loc.query.get("q") ?? "";
   const filter =
@@ -201,20 +215,23 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
   return (
     <section className="agent-catalog" aria-label="Agent catalog">
       <div className="agent-filters">
-        <label>
-          Find an Agent
+        <label className="search">
+          <IconSearch size={16} />
           <input
+            ref={search}
+            aria-keyshortcuts="/"
             className="input"
             type="search"
             aria-label="Find an Agent"
-            placeholder="Name, description, profile or benchmark"
+            placeholder="Search agents, profiles or benchmarks"
             value={query}
             onChange={(event) => setQuery({ q: event.target.value || null })}
           />
+          {!query && <kbd>/</kbd>}
         </label>
         <label>
-          Show
           <select
+            aria-label="Show"
             className="input"
             value={filter}
             onChange={(event) =>
@@ -230,18 +247,21 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
             <option value="gui">GUI wired</option>
           </select>
         </label>
-        <span className="sub" role="status">
-          {sorted.length} of {agents.length} Agents
-        </span>
         {(query || filter !== "all") && (
           <button
             type="button"
-            className="btn sm"
-            onClick={() => setQuery({ q: null, show: null })}
+            className="btn ghost"
+            onClick={() => {
+              setQuery({ q: null, show: null });
+              search.current?.focus();
+            }}
           >
             Clear filters
           </button>
         )}
+        <span className="sub" role="status">
+          {sorted.length} of {agents.length} Agents
+        </span>
       </div>
       {!sorted.length ? (
         <Empty title={agents.length ? "No Agents match these filters" : "No Agents available"}>
@@ -322,14 +342,17 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
                           </Link>
                         ) : a.usage.valid ? (
                           `${a.usage.valid} valid`
-                        ) : (
+                        ) : a.usage.jobs || a.usage.trials ? (
                           "No valid trials"
+                        ) : (
+                          <span className="faint">No evaluations</span>
                         )}
-                        <small>
-                          {a.usage.jobs
-                            ? `${a.usage.trials} trials · ${a.usage.jobs} ${a.usage.jobs === 1 ? "job" : "jobs"}`
-                            : "No evaluations"}
-                        </small>
+                        {(a.usage.jobs > 0 || a.usage.trials > 0) && (
+                          <small>
+                            {a.usage.trials} {a.usage.trials === 1 ? "trial" : "trials"} ·{" "}
+                            {a.usage.jobs} {a.usage.jobs === 1 ? "job" : "jobs"}
+                          </small>
+                        )}
                       </dd>
                     </div>
                   </dl>
@@ -375,7 +398,7 @@ function ReadStatus({ state, label }: { state: Async<{ receivedAt: string }>; la
           aria-busy={state.loading}
           onClick={state.reload}
         >
-          <IconLoader size={14} className={state.loading ? "spin" : ""} />
+          <IconRefresh size={14} className={state.loading ? "spin" : ""} />
           {(state.error ? "Retry " : "Refresh ") + label}
         </button>
       </div>
@@ -421,6 +444,8 @@ function Evidence({ a }: { a: AgentCatalogEntry }) {
 
 function AgentDetail({ a }: { a: AgentCatalogEntry }) {
   const d = a.definition;
+  const kind = d.auth.kinds[0];
+  const addProfile = kind ? `orbit auth add NAME --harness ${d.name} --kind ${kind}` : null;
   return (
     <div className="catalog-detail">
       <div className="agent-detail-head">
@@ -431,8 +456,12 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
         >
           Check compatibility
         </Link>
-        <Link className="btn sm primary" href={`/bench/new?agent=${encodeURIComponent(d.name)}`}>
-          Evaluate with {d.name}
+        <Link
+          className="btn sm primary"
+          aria-label={`Evaluate with ${d.name}`}
+          href={`/bench/new?agent=${encodeURIComponent(d.name)}`}
+        >
+          Evaluate
         </Link>
       </div>
       <div className="catalog-columns">
@@ -460,26 +489,6 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
               );
             })}
           </ul>
-          <div className="catalog-h" style={{ marginTop: 12 }}>
-            Definition
-          </div>
-          <dl className="kv">
-            <dt>Install</dt>
-            <dd className="mono">
-              {d.install.kind} · {install(a)}
-              {d.install.kind === "install" ? ` · ${d.install.script}` : ""}
-            </dd>
-            <dt>Detail</dt>
-            <dd>{a.detail}</dd>
-            <dt>Auth kinds</dt>
-            <dd>{d.auth.kinds.join(", ")}</dd>
-            <dt>MCP wiring</dt>
-            <dd className="mono">{d.command.mcp.kind}</dd>
-            <dt>Transcript</dt>
-            <dd className="mono">{d.command.transcript ? d.command.transcript.format : "none"}</dd>
-            <dt>Command</dt>
-            <dd className="mono">{d.command.run.join(" ")}</dd>
-          </dl>
         </div>
         <div>
           <div className="catalog-h">Credentials</div>
@@ -511,42 +520,62 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
                 </li>
               ))}
             </ul>
+          ) : addProfile ? (
+            <>
+              <p className="muted">Add a profile on the daemon host</p>
+              <div className="agent-add-profile">
+                <code>{addProfile}</code>
+                <CopyButton text={addProfile} title="Copy profile command" />
+              </div>
+            </>
           ) : (
-            <p className="muted">
-              No auth profile. Add one on the daemon host:{" "}
-              <code>
-                orbit auth add NAME --harness {d.name} --kind {d.auth.kinds[0]}
-              </code>
-            </p>
+            <p className="muted">This Agent declares no supported credential kinds.</p>
           )}
           <div className="catalog-h" style={{ marginTop: 12 }}>
             Latest local evidence
           </div>
           <Evidence a={a} />
-          <div className="catalog-h" style={{ marginTop: 12 }}>
-            Benchmarks it ran
-          </div>
-          {a.usage.benchmarks.length ? (
-            <p>
-              {a.usage.benchmarks.map((b) => (
-                <Link
-                  key={b}
-                  className="chip link"
-                  href={`/benchmarks?mode=local&setup=${encodeURIComponent(b)}&open=${encodeURIComponent(b)}`}
-                >
-                  {b}
-                </Link>
-              ))}
-            </p>
-          ) : (
-            <p className="faint">None yet.</p>
+          {a.usage.benchmarks.length > 0 && (
+            <>
+              <div className="catalog-h" style={{ marginTop: 12 }}>
+                Benchmarks
+              </div>
+              <div className="agent-benchmarks">
+                {a.usage.benchmarks.map((b) => (
+                  <Link
+                    key={b}
+                    className="chip link"
+                    href={`/benchmarks?mode=local&setup=${encodeURIComponent(b)}&open=${encodeURIComponent(b)}`}
+                  >
+                    {b}
+                  </Link>
+                ))}
+              </div>
+            </>
           )}
-          <p className="faint">
-            {a.usage.trials} trials, {a.usage.valid} valid
-            {a.usage.lastAt ? ` · last ${ago(a.usage.lastAt)}` : ""}.
-          </p>
+          {a.usage.lastAt && <p className="faint">Last evaluation {ago(a.usage.lastAt)}</p>}
         </div>
       </div>
+      <details className="agent-definition">
+        <summary>Harness definition</summary>
+        <dl className="kv">
+          <dt>Install</dt>
+          <dd className="mono">
+            {d.install.kind} · {install(a)}
+            {d.install.kind === "install" ? ` · ${d.install.script}` : ""}
+          </dd>
+          <dt>Detail</dt>
+          <dd>{a.detail}</dd>
+          <dt>Auth kinds</dt>
+          <dd>{d.auth.kinds.join(", ") || "None"}</dd>
+          <dt>MCP wiring</dt>
+          <dd className="mono">{d.command.mcp.kind}</dd>
+          <dt>Transcript</dt>
+          <dd className="mono">{d.command.transcript ? d.command.transcript.format : "none"}</dd>
+          <dt>Command</dt>
+          <dd className="mono">{d.command.run.join(" ")}</dd>
+        </dl>
+      </details>
     </div>
   );
 }

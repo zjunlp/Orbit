@@ -8,8 +8,10 @@ import {
 } from "@zjunlp/orbit/metrics";
 import { useMemo } from "react";
 import { CiBars, ciTitle, MetricSwitch } from "../../components/BenchMetrics.tsx";
+import { IconChevron } from "../../components/icons.tsx";
 import type { BenchJob, MethodSummary, Trial } from "../../lib/api.ts";
 import { duration, formatTokenUsage } from "../../lib/format.ts";
+import { setQuery } from "../../lib/router.ts";
 import { reportSummary, reviewRows } from "./inspection.ts";
 import { MethodCard } from "./MethodCard.tsx";
 import { TrialBrowser } from "./TrialBrowser.tsx";
@@ -145,7 +147,7 @@ function ScoreSummary({
         {metric.label}
         <span>Orbit · valid only</span>
       </div>
-      <div className="inspection-measures">
+      <div className="inspection-measures num">
         <div
           className={pct !== null ? "inspection-ring" : "inspection-stat"}
           title={ciTitle(st, metric)}
@@ -159,7 +161,7 @@ function ScoreSummary({
         >
           <div>
             <strong>{fmtMetric(st?.mean, metric)}</strong>
-            <small>{st ? `${st.tasks} tasks` : "Not scored"}</small>
+            <small>{st ? `${st.tasks} ${st.tasks === 1 ? "task" : "tasks"}` : "Not scored"}</small>
           </div>
         </div>
         <dl>
@@ -171,7 +173,33 @@ function ScoreSummary({
           </div>
           <div className={s.invalid ? "inspection-alert" : ""}>
             <dt>Invalid</dt>
-            <dd>{s.invalid}</dd>
+            <dd>
+              {s.invalid ? (
+                <button
+                  type="button"
+                  className="inspection-invalid"
+                  aria-label={
+                    s.invalid === 1
+                      ? "Show 1 invalid trial"
+                      : `Show all ${s.invalid} invalid trials`
+                  }
+                  onClick={() =>
+                    setQuery({
+                      q: null,
+                      page: null,
+                      task: null,
+                      method: null,
+                      seed: null,
+                      result: "invalid",
+                    })
+                  }
+                >
+                  {s.invalid} <IconChevron size={12} />
+                </button>
+              ) : (
+                0
+              )}
+            </dd>
           </div>
           {s.unknown > 0 && (
             <div>
@@ -265,7 +293,7 @@ function Distribution({ trials, report }: { trials: Trial[]; report?: BenchRepor
         </p>
       ) : (
         <>
-          <div className="inspection-histogram">
+          <div className="inspection-histogram num">
             <span>{peak}</span>
             <div
               className="inspection-bins"

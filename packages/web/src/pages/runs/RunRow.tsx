@@ -15,7 +15,7 @@ import { navigate, onLinkClick } from "../../lib/router.ts";
 function Resources({ run }: { run: Run }) {
   const r = run.spec.resources;
   return (
-    <span className="muted num">
+    <span className="muted num run-resources">
       {r.gpus ? (
         <b style={{ color: "var(--text)", fontWeight: 500 }}>{r.gpus}× GPU</b>
       ) : (

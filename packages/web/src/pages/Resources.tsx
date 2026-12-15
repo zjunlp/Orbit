@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { PALETTE } from "../components/Chart.tsx";
-import { IconAlert, IconChip } from "../components/icons.tsx";
+import { IconAlert, IconChip, IconRefresh, IconSearch } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { TopBar } from "../components/TopBar.tsx";
+import "./resources.css";
 import { CopyButton, Empty, Link, Loading, StateIcon } from "../components/ui.tsx";
 import {
   api,
@@ -62,17 +63,23 @@ export function Resources() {
 
   return (
     <>
-      <TopBar crumbs={[{ label: "Resources" }, { label: worker?.name ?? missingNode ?? local }]}>
-        <button
-          type="button"
-          className="btn sm"
-          aria-label="Refresh resources"
-          aria-busy={ledger.loading}
-          disabled={ledger.loading}
-          onClick={ledger.reload}
-        >
-          {ledger.loading ? "Refreshing…" : "Refresh resources"}
-        </button>
+      <TopBar
+        className="resources-topbar"
+        crumbs={[{ label: "Resources" }, { label: worker?.name ?? missingNode ?? local }]}
+      >
+        <span className={ledger.error ? "warn-text" : "faint"} style={{ fontSize: 12 }}>
+          {missingNode
+            ? ledger.loading
+              ? "Refreshing resources · waiting for selected node"
+              : ledger.error
+                ? "Refresh failed · selected node has no report"
+                : "Selected node absent · refreshes every 3 s"
+            : ledger.loading
+              ? `Refreshing resources · showing last report${probedAt ? ` (${ago(probedAt)})` : ""}`
+              : ledger.error
+                ? "Refresh failed · showing last report"
+                : `${probedAt ? `probed ${ago(probedAt)}` : "no report yet"} · refreshes every 3 s`}
+        </span>
         {(d.nodes.length > 0 || missingNode) && (
           <div className="resource-node-picker">
             <label htmlFor="resource-node-select">Node</label>
@@ -97,19 +104,16 @@ export function Resources() {
             </select>
           </div>
         )}
-        <span className={ledger.error ? "warn-text" : "faint"} style={{ fontSize: 12 }}>
-          {missingNode
-            ? ledger.loading
-              ? "Refreshing resources · waiting for selected node"
-              : ledger.error
-                ? "Refresh failed · selected node has no report"
-                : "Selected node absent · refreshes every 3 s"
-            : ledger.loading
-              ? `Refreshing resources · showing last report${probedAt ? ` (${ago(probedAt)})` : ""}`
-              : ledger.error
-                ? "Refresh failed · showing last report"
-                : `${probedAt ? `probed ${ago(probedAt)}` : "no report yet"} · refreshes every 3 s`}
-        </span>
+        <button
+          type="button"
+          className="btn sm"
+          aria-label="Refresh resources"
+          aria-busy={ledger.loading}
+          disabled={ledger.loading}
+          onClick={ledger.reload}
+        >
+          <IconRefresh size={14} className={ledger.loading ? "spin" : ""} /> Refresh
+        </button>
       </TopBar>
       <div className="page">
         <div className="page-pad col resources-workspace">
@@ -719,11 +723,12 @@ function ResourceQueue({
     <section aria-label="Queued resource requests" ref={region}>
       <div className="resource-queue-tools">
         <label>
-          Find a waiting run
+          <IconSearch size={14} />
           <input
+            aria-label="Find a waiting run"
             className="input"
             type="search"
-            placeholder="Name, ID, reason or blocking run"
+            placeholder="Search by name, ID, reason or blocking run"
             value={search}
             onChange={(event) =>
               setQuery({ queue: event.currentTarget.value || null, queue_page: null })

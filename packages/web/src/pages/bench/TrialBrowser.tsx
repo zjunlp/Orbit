@@ -1,7 +1,13 @@
 import { fmtMetric, type MetricDef } from "@zjunlp/orbit/metrics";
 import { sampleLabel } from "@zjunlp/orbit/naming";
 import { useRef } from "react";
-import { IconAlert, IconCheck, IconCircle, IconClock } from "../../components/icons.tsx";
+import {
+  IconAlert,
+  IconCheck,
+  IconCircle,
+  IconClock,
+  IconSearch,
+} from "../../components/icons.tsx";
 import { Link } from "../../components/ui.tsx";
 import type { BenchJob, MethodSummary } from "../../lib/api.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
@@ -48,9 +54,7 @@ function Outcome({ row, job }: { row: ReviewRow; job: BenchJob }) {
     );
   return (
     <span>
-      <span className="inspection-check">
-        <IconCheck size={11} />
-      </span>
+      <IconCheck size={14} />
       {passed ? "Passed" : "Valid"}
     </span>
   );
@@ -71,6 +75,8 @@ export function TrialBrowser({
     method = query.get("method") ?? "",
     seed = query.get("seed") ?? "",
     task = query.get("task");
+  const activeFilters =
+    task || seed || method || query.get("q") || (query.get("result") ?? "all") !== "all";
   const shown = filterRows(rows, job, query);
   const page = resultPage(shown, query);
   const selection = new Set(shown.map((r) => r.task));
@@ -91,12 +97,80 @@ export function TrialBrowser({
   const manySamples = !!job.spec.samplePlan || (job.spec.seeds ?? 1) > 1;
   return (
     <section ref={ref} className="inspection-browser">
-      <div className="inspection-caption">
-        Trials{" "}
-        <span>
-          {shown.length === rows.length ? rows.length : `${shown.length} / ${rows.length}`}
-        </span>
-        <div className="spacer" />
+      <div className="inspection-browser-toolbar">
+        <div className="inspection-caption">
+          Trials{" "}
+          <span className="num" role="status">
+            {shown.length === rows.length ? rows.length : `${shown.length} / ${rows.length}`}
+          </span>
+        </div>
+        <div className="inspection-controls">
+          <div className="search">
+            <IconSearch size={15} />
+            <input
+              type="search"
+              className="input"
+              aria-label="Search tasks"
+              placeholder="Search tasks"
+              value={query.get("q") ?? ""}
+              onChange={(e) => patch({ q: e.target.value, task: null })}
+            />
+          </div>
+          <select
+            className="input"
+            aria-label="Result"
+            value={query.get("result") ?? "all"}
+            onChange={(e) => patch({ result: e.target.value })}
+          >
+            <option value="all">All results</option>
+            <option value="invalid">
+              Invalid ({rows.filter((r) => r.evaluation === "invalid").length})
+            </option>
+            <option value="issues">Evaluation issues ({rows.filter(hasIssue).length})</option>
+            {job.capabilities?.scoreKind === "binary" && (
+              <option value="unfinished">
+                Unsolved ({rows.filter((r) => binaryResult(r, job) === false).length})
+              </option>
+            )}
+            <option value="active">Pending or in progress</option>
+          </select>
+          {(summary.length > 1 || method) && (
+            <select
+              className="input"
+              aria-label="Configuration"
+              value={method}
+              onChange={(e) => patch({ method: e.target.value })}
+            >
+              <option value="">All configurations</option>
+              {summary.map((m) => (
+                <option key={m.method} value={m.method}>
+                  {m.method}
+                </option>
+              ))}
+            </select>
+          )}
+          {manySamples && (
+            <select
+              className="input"
+              aria-label={job.spec.samplePlan ? "Initial state" : "Seed"}
+              value={seed}
+              onChange={(e) => patch({ seed: e.target.value })}
+            >
+              <option value="">{job.spec.samplePlan ? "All samples" : "All seeds"}</option>
+              {job.spec.samplePlan
+                ? job.spec.samplePlan.items.map((s) => (
+                    <option key={s.sampleId} value={s.sampleId}>
+                      {s.taskId} · init {s.initialStateId} · repeat {s.repetition}
+                    </option>
+                  ))
+                : Array.from({ length: job.spec.seeds ?? 1 }, (_, i) => i + 1).map((n) => (
+                    <option key={n} value={n}>
+                      Seed {n}
+                    </option>
+                  ))}
+            </select>
+          )}
+        </div>
         <div className="seg">
           {["List", "Matrix"].map((label) => (
             <button
@@ -111,91 +185,31 @@ export function TrialBrowser({
           ))}
         </div>
       </div>
-      <div className="inspection-controls">
-        <input
-          type="search"
-          className="input"
-          aria-label="Search tasks"
-          placeholder="Search tasks…"
-          value={query.get("q") ?? ""}
-          onChange={(e) => patch({ q: e.target.value, task: null })}
-        />
-        <select
-          className="input"
-          aria-label="Result"
-          value={query.get("result") ?? "all"}
-          onChange={(e) => patch({ result: e.target.value })}
-        >
-          <option value="all">All results</option>
-          <option value="invalid">
-            Invalid ({rows.filter((r) => r.evaluation === "invalid").length})
-          </option>
-          <option value="issues">Evaluation issues ({rows.filter(hasIssue).length})</option>
-          {job.capabilities?.scoreKind === "binary" && (
-            <option value="unfinished">
-              Unsolved ({rows.filter((r) => binaryResult(r, job) === false).length})
-            </option>
+      {activeFilters && (
+        <div className="inspection-controls">
+          {task && (
+            <button type="button" className="btn sm" onClick={() => patch({ task: null })}>
+              Clear task: {task}
+            </button>
           )}
-          <option value="active">Pending or in progress</option>
-        </select>
-        {(summary.length > 1 || method) && (
-          <select
-            className="input"
-            aria-label="Configuration"
-            value={method}
-            onChange={(e) => patch({ method: e.target.value })}
-          >
-            <option value="">All configurations</option>
-            {summary.map((m) => (
-              <option key={m.method} value={m.method}>
-                {m.method}
-              </option>
-            ))}
-          </select>
-        )}
-        {manySamples && (
-          <select
-            className="input"
-            aria-label={job.spec.samplePlan ? "Initial state" : "Seed"}
-            value={seed}
-            onChange={(e) => patch({ seed: e.target.value })}
-          >
-            <option value="">{job.spec.samplePlan ? "All samples" : "All seeds"}</option>
-            {job.spec.samplePlan
-              ? job.spec.samplePlan.items.map((s) => (
-                  <option key={s.sampleId} value={s.sampleId}>
-                    {s.taskId} · init {s.initialStateId} · repeat {s.repetition}
-                  </option>
-                ))
-              : Array.from({ length: job.spec.seeds ?? 1 }, (_, i) => i + 1).map((n) => (
-                  <option key={n} value={n}>
-                    Seed {n}
-                  </option>
-                ))}
-          </select>
-        )}
-        {task && (
-          <button type="button" className="btn sm" onClick={() => patch({ task: null })}>
-            Clear task: {task}
+          {subset && (
+            <Link
+              className="btn sm"
+              href={`/bench/new?${q}`}
+              title="Reuse the job setup with the matching tasks across all configurations and seeds"
+            >
+              Reuse {selection.size} {selection.size === 1 ? "task" : "tasks"}
+            </Link>
+          )}
+          <button type="button" className="btn sm ghost" onClick={reset}>
+            Clear filters
           </button>
-        )}
-        {subset && (
-          <Link
-            className="btn sm"
-            href={`/bench/new?${q}`}
-            title="Reuse the job setup with the matching tasks across all configurations and seeds"
-          >
-            Reuse {selection.size} tasks
-          </Link>
-        )}
-      </div>
+        </div>
+      )}
 
       {!shown.length ? (
         <div className="inspection-actions">
           <span className="muted">No trials match these filters.</span>
-          <button type="button" className="btn sm" onClick={reset}>
-            Clear filters
-          </button>
         </div>
       ) : matrix ? (
         <>
@@ -204,7 +218,7 @@ export function TrialBrowser({
         </>
       ) : (
         <div className="inspection-grid">
-          <table className="table inspection-list">
+          <table className="table inspection-list num">
             <thead>
               <tr>
                 <th>Task</th>

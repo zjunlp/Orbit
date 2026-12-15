@@ -63,6 +63,7 @@ custom.definition = {
   ...custom.definition,
   name: "custom-agent-with-long-description",
   origin: "user",
+  auth: { ...custom.definition.auth, kinds: [] },
   description:
     "A user-defined harness with a long configuration description that must remain readable on narrow screens.",
   install: {
@@ -166,7 +167,11 @@ try {
   checks.push("A working harness and past valid trial stay distinct from a failed credential test");
   const search = page.getByRole("searchbox", { name: "Find an Agent", exact: true });
   const show = page.getByRole("combobox", { name: "Show", exact: true });
+  const originalPosition = await show.boundingBox();
+  await page.keyboard.press("/");
+  assert(await search.evaluate((input) => document.activeElement === input));
   await search.fill(" FIXTURE-RESEARCH-PROFILE ");
+  assert.equal((await show.boundingBox())?.x, originalPosition?.x);
   assert.equal(await page.locator(".agent-card").count(), 1);
   await page.getByRole("button", { name: "Expand codex", exact: true }).waitFor();
   await search.fill("fixture-benchmark");
@@ -186,6 +191,8 @@ try {
   await page.getByRole("button", { name: "Expand codex", exact: true }).focus();
   await page.keyboard.press("Enter");
   await page.getByText("Shown by a valid trial", { exact: true }).waitFor();
+  assert.equal(await row.getByText("Install", { exact: true }).isVisible(), false);
+  await page.screenshot({ path: join(output, "agent-detail.png") });
   assert.equal(
     await page.getByRole("link", { name: "Evaluate with codex" }).getAttribute("href"),
     "/bench/new?agent=codex",
@@ -222,6 +229,12 @@ try {
 
   await page.getByRole("button", { name: `Expand ${custom.definition.name}`, exact: true }).focus();
   await page.keyboard.press("Enter");
+  await page.getByText("No supported credential kinds", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Add credentials" }).count(), 0);
+  assert.equal(await page.getByTitle("Copy profile command").count(), 0);
+  assert.doesNotMatch(await page.locator(".agent-card.is-open").innerText(), /--kind undefined/);
+  await page.getByText("Harness definition", { exact: true }).click();
+  await page.getByText("Install", { exact: true }).waitFor();
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 1000 });
     for (const theme of ["light", "dark"]) {
@@ -250,6 +263,12 @@ try {
     .click();
   await page.locator(".agent-catalog").scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(output, "cards-desktop.png") });
+  const claude = page.getByRole("article", { name: "claude-code", exact: true });
+  await claude.getByRole("link", { name: "Add credentials" }).waitFor();
+  await claude.getByRole("button", { name: "Expand claude-code" }).click();
+  await claude.getByTitle("Copy profile command").waitFor();
+  assert.match(await claude.locator(".agent-add-profile code").innerText(), /--kind \S+$/);
+  checks.push("Only Agents declaring a credential kind offer profile setup and a copyable command");
   checks.push(
     "Long Agent descriptions, full install commands and capability details fit 320/390/1280px in both themes",
   );

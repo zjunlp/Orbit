@@ -14,25 +14,23 @@
 .agent-filters {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
 }
 .agent-filters label {
-  display: grid;
-  gap: 6px;
-  color: var(--text-2);
-  font-size: 13px;
-  font-weight: 500;
   min-width: 0;
 }
-.agent-filters label:first-child {
-  flex: 1 1 240px;
+.agent-filters .search {
+  flex: 0 1 380px;
+}
+.agent-filters .search kbd {
+  pointer-events: none;
 }
 .agent-filters label:nth-child(2) {
   flex: 0 1 190px;
 }
-.agent-filters > .sub {
-  padding-bottom: 8px;
+.agent-filters select {
+  width: 100%;
 }
 .agent-card-detail {
   border-top: 1px solid var(--border);
@@ -52,6 +50,39 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.agent-add-profile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 12px;
+  margin-top: 6px;
+  border-radius: 6px;
+  background: var(--bg-sunken);
+}
+.agent-add-profile code {
+  flex: 1;
+  min-width: 0;
+}
+.agent-benchmarks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.agent-definition {
+  border-top: 1px solid var(--border);
+}
+.agent-definition summary {
+  padding-top: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  font-weight: 500;
+}
+.agent-definition summary:hover {
+  color: var(--text);
+}
+.agent-definition .kv {
+  margin: 12px 0 0;
+}
 .agent-cap-details {
   list-style: none;
   margin: 0;
@@ -67,6 +98,10 @@
   gap: 8px 12px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--border);
+}
+.agent-cap-details li:last-child {
+  border: none;
+  padding-bottom: 0;
 }
 .agent-cap-details li > div {
   flex: 1 1 180px;
@@ -213,7 +248,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-bottom: 20px;
+  margin-bottom: 6px;
 }
 .agent-detail-head p {
   flex: 1 1 230px;

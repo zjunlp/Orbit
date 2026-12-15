@@ -139,8 +139,8 @@ textarea {
 .rail button.rail-search {
   height: 34px;
   margin: 0 2px 8px;
-  padding: 0 10px;
-  gap: 8px;
+  padding: 0 8px;
+  gap: 6px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
@@ -155,6 +155,7 @@ textarea {
 }
 .rail button.rail-search kbd {
   margin-left: auto;
+  padding-inline: 4px;
   font-size: 11px;
   height: 20px;
 }
@@ -648,7 +649,7 @@ details.card > summary:hover::after {
     transform 0.12s ease,
     filter 0.14s ease;
 }
-.btn:hover {
+.btn:hover:where(:not(:disabled)) {
   background: var(--surface-3);
   border-color: var(--border-strong);
   text-decoration: none;
@@ -670,7 +671,7 @@ details.card > summary:hover::after {
 .btn.danger {
   color: var(--st-failed);
 }
-.btn.danger:hover {
+.btn.danger:hover:where(:not(:disabled)) {
   background: var(--del-bg);
   border-color: color-mix(in srgb, var(--st-failed) 38%, transparent);
 }
@@ -681,7 +682,7 @@ details.card > summary:hover::after {
   color: var(--text-2);
   font-weight: 450;
 }
-.btn.ghost:hover {
+.btn.ghost:hover:where(:not(:disabled)) {
   background: var(--hover);
   color: var(--text);
 }

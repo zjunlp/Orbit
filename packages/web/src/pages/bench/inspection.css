@@ -25,10 +25,17 @@
 .inspection-head > div {
   min-width: 0;
 }
+.inspection-head > div:first-child {
+  flex: 1 1 255px;
+}
 .inspection-head .page-title {
   margin: 0;
   line-height: 1.22;
   letter-spacing: -0.035em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .inspection-meta {
   margin-top: 6px;
@@ -146,6 +153,29 @@
 }
 .inspection-measures dl > .inspection-alert dt {
   color: inherit;
+}
+.inspection-measures .inspection-alert {
+  position: relative;
+}
+.inspection-invalid {
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.inspection-invalid svg {
+  position: absolute;
+  left: calc(100% + 2px);
+  top: calc(50% - 6px);
+}
+.inspection-invalid::after {
+  content: "";
+  position: absolute;
+  inset: -4px -14px -4px -4px;
+}
+.inspection-measures .inspection-alert:hover dt {
+  text-decoration: underline;
 }
 .inspection-ring {
   width: clamp(110px, 13cqi, 128px);
@@ -279,24 +309,46 @@
   align-items: center;
   gap: 6px;
 }
-.inspection-check {
-  display: inline-grid;
-  place-items: center;
-  border-radius: 50%;
-  width: 14px;
-  height: 14px;
-  background: var(--leaf);
-  color: var(--leaf-ink);
-  border: 1px solid currentColor;
+.inspection-browser-toolbar {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: 10px 20px;
+}
+.inspection-browser-toolbar > .inspection-caption {
+  min-width: 108px;
+  min-height: var(--ctrl-md);
+}
+.inspection-browser-toolbar .inspection-caption > span {
+  margin-left: 0;
+}
+.inspection-browser-toolbar .seg {
+  align-self: start;
+}
+.inspection-browser-toolbar .seg button {
+  height: calc(var(--ctrl-md) - 2px);
+}
+.inspection-controls .search {
+  flex: 1 1 175px;
+  max-width: 240px;
+  min-width: 0;
 }
 .inspection-controls .input {
   max-width: min(100%, 245px);
 }
-.inspection-controls input.input {
-  flex: 1 1 145px;
-}
 .inspection-runs {
   font-size: 12px;
+}
+@container inspection (max-width: 700px) {
+  .inspection-browser-toolbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .inspection-browser-toolbar .inspection-controls {
+    grid-column: 1 / -1;
+  }
+  .inspection-browser-toolbar .seg {
+    grid-area: 1 / 2;
+  }
 }
 
 .inspection-setup h2 {

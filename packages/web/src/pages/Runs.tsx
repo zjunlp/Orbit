@@ -17,6 +17,7 @@ import { GroupRow } from "./runs/GroupRow.tsx";
 import { JobRow } from "./runs/JobRow.tsx";
 import { RunRow } from "./runs/RunRow.tsx";
 import { RunsToolbar } from "./runs/Toolbar.tsx";
+import "./runs/workspace.css";
 
 export function Runs() {
   const runs = useRuns();
@@ -73,24 +74,29 @@ export function Runs() {
   const list = useScrollRestore<HTMLDivElement>("runs", loaded && runs.length > 0);
 
   const terms = useMemo(() => q.toLowerCase().split(/\s+/).filter(Boolean), [q]);
-  const visible = useMemo(
+  const matching = useMemo(
     () =>
       runs.filter(
         (r) =>
           inFolder(r.folder, folder) &&
-          (stateFilter.length ? stateFilter.includes(r.state) : true) &&
           (kind === "all" || (kind === "bench") === isBench(r)) &&
           (matches(r, terms) || matchesJob(jobByGroup.get(r.spec.group ?? ""), terms)),
       ),
-    [runs, folder, stateFilter, terms, kind, isBench, jobByGroup],
+    [runs, folder, terms, kind, isBench, jobByGroup],
   );
 
+  const visible = useMemo(
+    () => (stateFilter.length ? matching.filter((r) => stateFilter.includes(r.state)) : matching),
+    [matching, stateFilter],
+  );
+  const hidden = selected.size
+    ? selected.size - visible.filter((r) => selected.has(r.id)).length
+    : 0;
   const counts = useMemo(() => {
     const c: Partial<Record<RunState, number>> = {};
-    for (const r of runs.filter((r) => inFolder(r.folder, folder) && matches(r, terms)))
-      c[r.state] = (c[r.state] ?? 0) + 1;
+    for (const r of matching) c[r.state] = (c[r.state] ?? 0) + 1;
     return c;
-  }, [runs, folder, terms]);
+  }, [matching]);
 
   // A state filter names runs the user is looking for, so groups open by default there too;
   // a group the user collapsed by hand stays collapsed.
@@ -177,9 +183,9 @@ export function Runs() {
   const current = entries[cursor];
   const compareHref = `/compare?ids=${[...selected].map(encodeURIComponent).join(",")}`;
   useHotkeys({
-    j: () => setCursor((c) => Math.min(c + 1, entries.length - 1)),
+    j: () => setCursor((c) => Math.max(0, Math.min(c + 1, entries.length - 1))),
     k: () => setCursor((c) => Math.max(c - 1, 0)),
-    ArrowDown: () => setCursor((c) => Math.min(c + 1, entries.length - 1)),
+    ArrowDown: () => setCursor((c) => Math.max(0, Math.min(c + 1, entries.length - 1))),
     ArrowUp: () => setCursor((c) => Math.max(c - 1, 0)),
     Enter: () => open_(current),
     o: () => open_(current),
@@ -296,6 +302,7 @@ export function Runs() {
                       expanded={isExpanded(e.name, e.runs)}
                       cursor={i === cursor}
                       selected={e.runs.every((r) => selected.has(r.id))}
+                      partial={e.runs.some((r) => selected.has(r.id))}
                       onToggle={() => toggleGroup(e.name, e.runs)}
                       onSelect={() => toggleSel(e.runs.map((r) => r.id))}
                       onHover={() => setCursor(i)}
@@ -309,6 +316,7 @@ export function Runs() {
                       expanded={isExpanded(e.name, e.runs)}
                       cursor={i === cursor}
                       selected={e.runs.every((r) => selected.has(r.id))}
+                      partial={e.runs.some((r) => selected.has(r.id))}
                       onToggle={() => toggleGroup(e.name, e.runs)}
                       onSelect={() => toggleSel(e.runs.map((r) => r.id))}
                       onHover={() => setCursor(i)}
@@ -332,7 +340,10 @@ export function Runs() {
           )}
           {selected.size > 0 && (
             <div className="selbar">
-              <b>{selected.size}</b> selected
+              <span role="status">
+                <b>{selected.size}</b> selected
+                {hidden > 0 && <span className="muted"> · {hidden} hidden</span>}
+              </span>
               <Link className="btn primary sm" href={compareHref}>
                 <IconCompare size={13} /> Compare <Kbd>c</Kbd>
               </Link>
@@ -362,6 +373,7 @@ export function Runs() {
                 type="button"
                 className="btn ghost sm icon"
                 onClick={() => setSelected(new Set())}
+                aria-label="Clear run selection"
                 title="Clear (Esc)"
               >
                 <IconX size={13} />

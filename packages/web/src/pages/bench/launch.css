@@ -232,6 +232,22 @@
 .bench-task-tools .bench-field {
   flex: 1 1 170px;
 }
+.bench-task-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.bench-task-counts strong {
+  color: var(--text);
+  font-weight: 550;
+}
+.bench-task-match-count {
+  margin-left: auto;
+  color: var(--text-2);
+}
 .bench-launch .bench-task-picker {
   max-height: clamp(200px, 35vh, 380px);
 }
@@ -266,6 +282,8 @@
   gap: 10px 12px;
 }
 .bench-launch-summary .kv dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
   text-align: right;
 }
 .bench-launch .btn {
