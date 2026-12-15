@@ -104,3 +104,69 @@ for (const button of document.querySelectorAll(".copy")) {
     }, 2200);
   });
 }
+
+// The original orbit is a tilted ellipse. Its ends appear slower and the near pass appears larger.
+const motion = document.querySelector("#motion");
+const track = document.querySelector("#orbit-path");
+const flight = document.querySelector("#flight");
+const satellite = document.querySelector("#satellite");
+const panel = document.querySelector("#panel");
+const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+const orbitLength = track.getTotalLength();
+let paused = reduced.matches;
+let visible = false;
+let frame;
+let lastTime;
+let phase = 0.875;
+
+function positionSatellite() {
+  const angle = phase * 2 * Math.PI;
+  const depth = Math.sin(angle);
+  const turn = Math.cos(angle) ** 6;
+  const distance = phase - (0.58 * Math.sin(2 * angle)) / (4 * Math.PI);
+  const { x, y } = track.getPointAtLength(orbitLength * distance);
+  satellite.setAttribute(
+    "transform",
+    `translate(${x} ${y}) rotate(${10 * (turn - depth)}) scale(${0.91 + 0.15 * depth})`,
+  );
+  // The solar arrays turn edge-on as the satellite rounds each end of the orbit.
+  panel.setAttribute("transform", `scale(${1 - 0.65 * turn} 1)`);
+  flight.setAttribute("clip-path", depth < 0 ? "url(#far-side)" : "none");
+}
+
+function orbit(time) {
+  phase = (phase + (time - (lastTime ?? time)) / 24000) % 1;
+  lastTime = time;
+  positionSatellite();
+  frame = requestAnimationFrame(orbit);
+}
+
+function syncMotion() {
+  cancelAnimationFrame(frame);
+  lastTime = undefined;
+  if (visible && !document.hidden && !paused) frame = requestAnimationFrame(orbit);
+  motion.classList.toggle("paused", paused);
+  const labels =
+    document.documentElement.lang === "en"
+      ? ["Pause orbit", "Play orbit"]
+      : ["暂停卫星动画", "播放卫星动画"];
+  motion.ariaLabel = motion.title = labels[Number(paused)];
+}
+
+motion.addEventListener("click", () => {
+  paused = !paused;
+  syncMotion();
+});
+reduced.addEventListener("change", () => {
+  paused = reduced.matches;
+  syncMotion();
+});
+document.addEventListener("visibilitychange", syncMotion);
+language.addEventListener("click", syncMotion);
+new IntersectionObserver(([entry]) => {
+  visible = entry.isIntersecting;
+  syncMotion();
+}).observe(document.querySelector(".art"));
+positionSatellite();
+syncMotion();
+motion.hidden = false;

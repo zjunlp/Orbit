@@ -299,12 +299,36 @@ h1::after {
   mask-image: radial-gradient(ellipse closest-side, #000 66%, transparent);
   z-index: -1;
 }
-.art img {
+.art .scene {
+  overflow: visible;
   display: block;
   width: 100%;
   height: auto;
   mix-blend-mode: multiply;
   filter: contrast(1.035);
+}
+#motion {
+  position: absolute;
+  right: 5%;
+  bottom: 0;
+  width: 2.6rem;
+  height: 2.6rem;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  border-radius: 50%;
+  background: white;
+}
+#motion:hover {
+  border-color: var(--orange);
+  color: var(--ink);
+}
+#motion :where(svg) {
+  display: block;
+  margin: auto;
+}
+#motion.paused .pause,
+#motion:not(.paused) .play {
+  display: none;
 }
 .strip {
   border-block: 1px solid var(--line);
