@@ -77,12 +77,16 @@ def exercise(cli, python, directory, env, manifest):
         assert "--request-id" in orbit("submit", "--help").stdout
         sdk = Path(orbit("sdk-path").stdout.strip())
         for name in ["pyproject.toml", "orbit_evals/client.py", "orbit_evals/protocol.py",
-                     "orbit_evals/candidate_flashrsi.py", "orbit_evals/adapters/_flashrsi.py",
-                     "orbit_evals/adapters/candidate_harnessgrad.py",
+                     "orbit_evals/checkpoint.py",
+                     "orbit_rsi/_binding.py",
+                     "orbit_rsi/flashrsi/candidate.py",
+                     "orbit_rsi/harnessgrad/candidate.py",
+                     "orbit_rsi/flashrsi/provider.py",
+                     "orbit_rsi/harnessgrad/provider.py",
                      "orbit_evals/adapters/harnessgrad.py", "orbit_evals/adapters/flashrsi.py"]:
             assert (sdk / name).is_file(), name
         run([python, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
-             "from orbit_evals import EvaluationClient; from orbit_evals.adapters import harnessgrad, flashrsi",
+             "from orbit_evals import EvaluationClient, feedback_samples; from orbit_evals.adapters import harnessgrad, flashrsi; from orbit_rsi.harnessgrad import create_provider; from orbit_rsi.flashrsi import create_evaluator",
              sdk], cwd=directory, env=runtime_env)
         payload = sdk.parents[2]
         assert (payload / "LICENSE").is_file()

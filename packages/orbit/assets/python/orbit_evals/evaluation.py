@@ -1,6 +1,7 @@
 """Framework-neutral helpers over the public submission and published report."""
 from copy import deepcopy
 import hashlib
+import math
 
 from .client import EvaluationError
 from .protocol import encode
@@ -82,3 +83,70 @@ def evaluation_samples(result, *, method=None):
     if seen != {t["id"] for t in trials.values() if t["method"] == name}:
         raise EvaluationError("published report does not cover all selected trials")
     return rows
+
+
+def evaluation_metric(catalog):
+    """The benchmark's official target, falling back to its primary metric."""
+    metrics = catalog.get("metrics") or []
+    primary = next((m["name"] for m in metrics if m.get("primary")), "score")
+    name = (catalog.get("official") or {}).get("metric") or primary
+    spec = next((m for m in metrics if m["name"] == name), {})
+    return {"name": name, "direction": "maximize" if spec.get("higherIsBetter", True) else "minimize"}
+
+
+def _number(value):
+    if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
+        raise EvaluationError("metric must be a finite number")
+    return value
+
+
+def _metric_value(row, primary, target):
+    if row["evaluation"] != "valid":
+        return None
+    if target == primary:
+        return _number(row["value"])
+    verdict = row.get("verdict") or {}
+    if target == "score":
+        score, maximum = _number(verdict.get("score")), _number(verdict.get("maxScore"))
+        return _number(100 * score / maximum) if score is not None and maximum and maximum > 0 else None
+    return _number((verdict.get("metrics") or {}).get(target))
+
+
+def feedback_samples(result, *, method=None, include=()):
+    """Stream one method's revision-bound feedback, in the official metric's original units.
+
+    The primary metric remains available as primaryValue. Only requested evidence is delivered.
+    A missing score is never treated as a zero. Consume the whole iterator before promotion.
+    """
+    if result.get("cleanup", {}).get("complete") is not True:
+        raise EvaluationError("evaluation cleanup must complete before reading feedback")
+    report, job = result["report"], result["job"]
+    methods = [m for m in report["methods"] if method is None or m["method"] == method]
+    if len(methods) != 1:
+        raise EvaluationError("select one method in the published report")
+    selected = methods[0]
+    name = selected["method"]
+    target = (report.get("official") or {}).get("metric") or report["metric"]
+    identity = job.get("revisions", {}).get(name, {}).get("identity")
+    entries = {e["trial"]: e for e in selected["entries"]}
+    if len(entries) != len(selected["entries"]):
+        raise EvaluationError("duplicate trial in published report")
+    include = tuple(include)
+    inline = bool(set(include) & {"solve_feedback", "agent_trajectory", "environment_trajectory"})
+    for row in result.samples(methods=[name], include=include, content=inline):
+        entry = entries.pop(row["trial"], None)
+        if (not entry or row["method"] != name or
+                any(entry.get(k) != row.get(k) for k in ("task", "seed", "sampleRef", "solveRunId",
+                    "verifyRunId", "attempt", "scoring", "evaluation", "verdict", "value"))):
+            raise EvaluationError("feedback does not match the published sample")
+        proof = row["evidence"].get("verification") or {}
+        verification = ({"by": proof["by"], "environment": proof["environment"]}
+                        if proof.get("by") else None)
+        yield {**row, "job": job["id"], "identity": identity, "reportRevision": report["revision"],
+               "benchmarkContentDigest": (job.get("benchmarkContent") or {}).get("digest"),
+               "metric": target, "primaryValue": row["value"], "verification": verification,
+               "value": _metric_value(row, report["metric"], target),
+               "outcome": {**(row.get("verdict") or {}), "evaluation": row["evaluation"]},
+               "artifacts": row["evidence"].get("artifacts", {}).get("runs", [])}
+    if entries:
+        raise EvaluationError("missing feedback for published samples")

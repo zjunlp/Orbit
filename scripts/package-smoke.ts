@@ -80,15 +80,25 @@ try {
     "pyproject.toml",
     "orbit_evals/client.py",
     "orbit_evals/protocol.py",
-    "orbit_evals/candidate_flashrsi.py",
-    "orbit_evals/adapters/_flashrsi.py",
-    "orbit_evals/adapters/candidate_harnessgrad.py",
+    "orbit_evals/checkpoint.py",
+    "orbit_rsi/_binding.py",
+    "orbit_rsi/flashrsi/candidate.py",
+    "orbit_rsi/harnessgrad/candidate.py",
+    "orbit_rsi/flashrsi/provider.py",
+    "orbit_rsi/harnessgrad/provider.py",
     "orbit_evals/adapters/harnessgrad.py",
     "orbit_evals/adapters/flashrsi.py",
   ])
     assert.equal(
       readFileSync(join(taskSdk, name), "utf8"),
-      readFileSync(join(root, "packages/orbit/assets/python", name), "utf8"),
+      readFileSync(
+        join(
+          root,
+          name.startsWith("orbit_rsi/") ? "integrations/rsi" : "packages/orbit/assets/python",
+          name,
+        ),
+        "utf8",
+      ),
     );
   assert.ok(run(cli, ["submit", "--help"]).includes("--request-id"));
   assert.ok(run(cli, ["bench", "submit", "--help"]).includes("--request-id"));
@@ -96,7 +106,7 @@ try {
   run("python3", [
     "-B",
     "-c",
-    "import sys; sys.path.insert(0, sys.argv[1]); from orbit_evals import EvaluationClient; from orbit_evals.adapters import harnessgrad, flashrsi",
+    "import sys; sys.path.insert(0, sys.argv[1]); from orbit_evals import EvaluationClient, feedback_samples; from orbit_evals.adapters import harnessgrad, flashrsi; from orbit_rsi.harnessgrad import create_provider; from orbit_rsi.flashrsi import create_evaluator",
     taskSdk,
   ]);
   const examples = join(pkg, "dist/bench-assets/examples");

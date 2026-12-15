@@ -1,0 +1,42 @@
+--- a/flashrsi/core/algorithm.py
++++ b/flashrsi/core/algorithm.py
+@@ -44,4 +44,6 @@
+         self._run_dir: Path | None = None
+         self._sequence = 0
++        self._evaluation_id = None
++        self._evaluation_index = 0
+
+         # Resolved once, because every later reader wants the components
+@@ -196,6 +198,10 @@
+         self._save_snapshot(snapshot)
+         tasks = tuple(tasks)
++        options = {}
++        if self._evaluation_id is not None:
++            self._evaluation_index += 1
++            options["call_id"] = f"{self._evaluation_id}-step-{self._evaluation_index}"
+         results = self.benchmark.validate_results(
+-            tasks, await self.benchmark.evaluate(self.target, tasks, snapshot=snapshot)
++            tasks, await self.benchmark.evaluate(self.target, tasks, snapshot=snapshot, **options)
+         )
+         self._record(
+--- a/flashrsi/runner.py
++++ b/flashrsi/runner.py
+@@ -357,4 +357,5 @@
+         _artifact_paths(algorithm.target, benchmark, run_dir)
+         algorithm._run_dir = run_dir
++        algorithm._evaluation_id = config.run.get("evaluation_id")
+         _LOGGER.info("Experiment: %s", run_dir)
+         try:
+@@ -476,8 +477,11 @@
+                 )
+
++            options = {}
++            if config.run.get("evaluation_id") is not None:
++                options["call_id"] = f"{config.run.evaluation_id}-frozen"
+             results = benchmark.validate_results(
+                 benchmark.test,
+                 await benchmark.evaluate(
+-                    target, benchmark.test, snapshot=snapshot, on_rollout=on_rollout
++                    target, benchmark.test, snapshot=snapshot, on_rollout=on_rollout, **options
+                 ),
+             )

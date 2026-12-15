@@ -35,14 +35,21 @@ def main():
     parser.add_argument('--harnessgrad', type=Path)
     parser.add_argument('--flashrsi', type=Path)
     parser.add_argument('--sdk', type=Path)
+    parser.add_argument('--flash-replay', action='store_true',
+                        help='Verify the optional FlashRSI call-ID patch with an exact replay.')
     args=parser.parse_args()
     root=Path(__file__).resolve().parents[1]
     out=args.output.resolve(); out.mkdir(parents=True,exist_ok=False)
     sdk=(args.sdk or root/'packages/orbit/assets/python').resolve()
-    sys.path.insert(0,str(sdk))
+    sdk_path = str(sdk)
+    if not args.sdk:
+        sdk_path += os.pathsep + str(root / 'integrations/rsi')
+    sys.path[:0] = sdk_path.split(os.pathsep)
     from orbit_evals import EvaluationClient, EvaluationRejected, source_digest
     def orbit(*argv): return json.loads(command([args.orbit,*argv]))
-    before={run['id'] for run in orbit('ps','-a','--limit','1000','--json')}
+    def run_ids():
+        return {run['id'] for run in orbit('ps','-a','--limit','1000','--json')}
+    before = run_ids()
     initial=orbit('resources','--json')
     assert not initial['leases'] and not initial['queued'], 'use an idle task-private daemon for this control'
     write(out/'resources-before.json',initial)
@@ -90,7 +97,7 @@ def main():
         client.cancel(sleeping)
         write(out/'cancelled.json',orbit('bench','show',job['id'],'--json'))
         print('Real cancellation and cleanup passed',flush=True)
-    env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1','PYTHONPATH':str(sdk)}
+    env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1','PYTHONPATH':sdk_path}
     if args.harnessgrad:
         hg=args.harnessgrad.resolve()
         candidate=out/'hg-candidate'; shutil.copytree(root/'examples/rsi/harnessgrad_control',candidate)
@@ -100,7 +107,7 @@ def main():
         hg_env={**env,'HG_AGENT_MODEL':'offline-parent-model','HG_AGENT_BACKEND':'openai'}
         hg_env.pop('HG_AGENT_MAX_STEPS',None)
         command([sys.executable,'-B',hg/'driver.py','--harness-path',candidate,'--dataset',args.benchmark,
-            '--evaluation-provider','orbit_evals.adapters.harnessgrad:create_provider',
+            '--evaluation-provider','orbit_rsi.harnessgrad:create_provider',
             '--evaluation-config',provider,'--split',split,'--side','train','--sampling','all',
             '--rounds','1','--trials','1','--jobs','1','--improver','none',
             '--method-entrypoint',f'{sys.executable} {hg}/methods/raise_step_cap/run.py',
@@ -115,13 +122,29 @@ def main():
         assert trace['runtime']['HG_AGENT_MODEL']=='offline-parent-model',trace
         assert trace['runtime']['HG_AGENT_BACKEND']=='openai',trace
         command([sys.executable,'-B',hg/'driver.py','--harness-path',out/'hg-runs/orbit-control/state_after_round1',
-            '--dataset',args.benchmark,'--evaluation-provider','orbit_evals.adapters.harnessgrad:create_provider',
+            '--dataset',args.benchmark,'--evaluation-provider','orbit_rsi.harnessgrad:create_provider',
             '--evaluation-config',provider,'--split',split,'--side','eval','--sampling','all','--rounds','0',
             '--trials','1','--jobs','1','--improver','none','--no-sandbox','--run-id','orbit-control-eval',
             '--runs-root',out/'hg-runs','--work-root',out/'hg-work'],cwd=hg,env=hg_env,log=out/'harnessgrad-eval.log')
         eval_points=[json.loads(line) for line in (out/'hg-runs/orbit-control-eval/curve.jsonl').read_text().splitlines() if line]
         assert len(eval_points)==1 and eval_points[0]['per_task']=={'word-beta':100},eval_points
-        print('HarnessGrad formal H0 + improvement + held-out eval passed',flush=True)
+        from orbit_rsi.harnessgrad import create_provider
+        # Reopen the original measurement from a new controller without using result.json.
+        previous = run_ids()
+        reopened = create_provider(json.loads(provider.read_text()))
+        try:
+            reopened.catalog(args.benchmark)
+            saved = out/'hg-runs/orbit-control/evaluations/round-0'
+            manifest = json.loads((saved/'candidate.json').read_text())
+            context = json.loads((saved/'orbit/ticket.json').read_text())['context']
+            recovered = reopened.recover(manifest, ['word-alpha'], 1, context)
+            original = json.loads((saved/'result.json').read_text())
+            assert recovered['measurement'] == original['measurement']
+            assert recovered['execution']['job_id'] == original['execution']['job_id']
+        finally:
+            reopened.close()
+        assert run_ids() == previous
+        print('HarnessGrad H0, recovery, improvement and held-out eval passed',flush=True)
     if args.flashrsi:
         flash=args.flashrsi.resolve()
         runtime=out/'flash-runtime'; runtime.mkdir()
@@ -133,12 +156,14 @@ def main():
                      'llm':{'model_name':'offline-target'}},
             'algorithm':{'name':'opro','max_steps':1,'num_candidates':1,'few_shot_size':1,
                          'worker':{'type':'agent','name':'orbit_worker_control','llm':{'model_name':'offline-worker'}}},
-            'evaluation':{'factory':'orbit_evals.adapters.flashrsi:create_evaluator','options':{
+            'evaluation':{'factory':'orbit_rsi.flashrsi:create_evaluator','options':{
                 'work_root':str(out/'flash-evaluations'),'orbit':[args.orbit],
                 'env':{'PYTHONPATH':'/orbit-candidate-runtime/flash'},
                 'mounts':[{'source':str(runtime),'target':'/orbit-candidate-runtime/flash','mode':'ro'}]}}}
+        if args.flash_replay:
+            config['run']['evaluation_id'] = 'offline'
         path=out/'flash-config.json';write(path,config)
-        flash_env={**env,'PYTHONPATH':os.pathsep.join([str(sdk),str(root/'examples/rsi'),str(flash)])}
+        flash_env={**env,'PYTHONPATH':os.pathsep.join([sdk_path,str(root/'examples/rsi'),str(flash)])}
         command([sys.executable,'-B','-m','flashrsi_control.fixture','run','--config',path],
                 cwd=flash,env=flash_env,log=out/'flashrsi.log')
         run_dirs=[directory for directory in (out/'flash-run').iterdir() if directory.is_dir()]
@@ -158,12 +183,19 @@ def main():
         assert frozen_result['mode']=='evaluate' and frozen_result['test_score']==100,frozen_result
         assert frozen_result['source']['snapshot_id']==flash_result['snapshot_id'],frozen_result
         assert not list(frozen.rglob('*worker*.json'))
-        tickets = [json.loads(path.read_text()) for path in (out/'flash-evaluations').glob('*/ticket.json')]
+        tickets = [json.loads(path.read_text()) for path in (out/'flash-evaluations').rglob('ticket.json')]
         selected = [item['body'] for item in tickets
                     if item['context']['candidate_id'] == flash_result['snapshot_id']]
         assert len({tuple(body['tasks']) for body in selected}) >= 2
         assert len({body['methods'][0]['candidate']['digest'] for body in selected}) == 1
         assert all(set(body['taskPrompts']) == set(body['tasks']) for body in selected)
+        if args.flash_replay:
+            previous = run_ids()
+            assert len(tickets) == 4 and all(t.get('checkpoint', {}).get('revision') for t in tickets)
+            command([sys.executable,'-B','-m','flashrsi_control.fixture','run','--config',path],
+                    cwd=flash,env=flash_env,log=out/'flash-replay.log')
+            assert run_ids() == previous
+            print('FlashRSI same-call replay added no Runs',flush=True)
         print('FlashRSI formal OPRO improvement + held-out frozen evaluation passed',flush=True)
     runs=[run for run in orbit('ps','-a','--limit','1000','--json') if run['id'] not in before]
     assert runs and all(run['cleanup']=='done' for run in runs),runs

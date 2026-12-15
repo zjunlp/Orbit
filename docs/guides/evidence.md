@@ -33,12 +33,13 @@ version is gone. Open the Run outside the report to inspect its current trajecto
 ## Evidence kinds and statuses
 
 `include` adds per-sample evidence. Listing reads records only. With `content: true`, Agent and
-environment trajectories are also returned inline (at most 100 samples or about 32 MiB per page).
+environment trajectories and declared solve feedback are also returned inline (at most 100 samples or about 32 MiB per page).
 
 | Kind | What a sample carries |
 | --- | --- |
 | `agent_trajectory` | Solve Run, the pinned digest, steps, completeness; with content ATIF or Chat JSONL rows |
 | `environment_trajectory` | Review files of kind trajectory (GUI), episode or conversation, aligned to the pinned ATIF |
+| `solve_feedback` | Candidate-declared JSON or JSONL output, with its recorded digest and optional content |
 | `artifacts` | File listings of the adopted solve and verify Runs |
 | `verification` | The frozen verdict, the verifier's placement and the adapter's public review |
 | `usage` | The solve Run's wall time and tokens frozen with the revision, and the tasks sharing that Run |
@@ -53,6 +54,14 @@ environment trajectories are also returned inline (at most 100 samples or about 
 | `out_of_scope` | A shared Run also holds samples outside the selection; select them all |
 | `unsupported` | The benchmark does not produce this kind |
 | `withheld` | Delivery checks found a secret pattern; retry with `sensitiveText: "redact"` |
+
+A source candidate may set `feedback` to one filename such as `trace.jsonl` in its solve output
+directory. Orbit records up to 16 MiB at cleanup by reference. Read the native text using
+`result.samples(include=["solve_feedback"], content=True)`. The published revision pins a digest.
+When the bytes change the reader reports `changed`. It does not archive or substitute the new bytes.
+A missing or oversized file has no usable reference. Reports without a declaration have status
+`unsupported`. Shared Run scope and sensitive-text checks also apply here. Agent format and reasoning
+options do not transform arbitrary framework JSON. Native feedback has no authority over the score.
 
 For `artifacts`, an unreadable or deleted Run makes the listing `unavailable`. The reason identifies
 the affected phase and Run. Readable listings from other phases remain in `runs`.

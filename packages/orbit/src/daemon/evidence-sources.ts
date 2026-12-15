@@ -9,7 +9,7 @@ import {
   type Run,
 } from "../contracts/index.ts";
 import { UserError } from "../lib/errors.ts";
-import { listArtifacts, outputFile } from "../records/index.ts";
+import { listArtifacts, outputFile, readFeedback } from "../records/index.ts";
 import { alignEnvironment } from "../sessions/environment.ts";
 import { MAX_SESSION_BYTES } from "../sessions/files.ts";
 import { trajectoryDigest, versionPath } from "../sessions/trajectory.ts";
@@ -30,6 +30,7 @@ export interface EvidenceSources {
   trajectory(run: Run, digest?: string): Promise<AtifTrajectory | null>;
   media(run: Run, path: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | null>;
   artifacts(run: Run): Promise<Artifacts>;
+  feedback(run: Run, path: string, signal?: AbortSignal): ReturnType<typeof readFeedback>;
   /**
    * An environment trace from a Run's output, aligned to the session Run's trajectory (`digest`: the
    * pinned version; null: none was saved then, so none is used). A trajectory that cannot be read
@@ -82,6 +83,17 @@ export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): Eviden
         (await outputFile(runs.dirs(run.id).root, join("orbit", "trajectory", path), signal))
           ?.body ?? null
       );
+    },
+    async feedback(run, path, signal) {
+      const file = run.remote
+        ? await remoteRecords(() => cluster.file(run, path))
+        : await outputFile(runs.dirs(run.id).output, path, signal);
+      if (file && "ok" in file && !file.ok) {
+        await file.body?.cancel();
+        throw new UserError("solve feedback unavailable");
+      }
+      if (!file?.body) throw new UserError("solve feedback unavailable");
+      return readFeedback(file.body);
     },
     async artifacts(run) {
       if (run.remote) return must(await remoteRecords(() => cluster.artifacts(run)));

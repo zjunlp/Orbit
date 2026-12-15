@@ -1,6 +1,7 @@
 """Explicit CLI doubles for identity, result integrity and failure isolation."""
 import copy
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -15,7 +16,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packages/orbit/assets/python'))
 from orbit_evals import EvaluationClient, EvaluationConflict, EvaluationError, EvaluationRejected, source_digest, snapshot
-from orbit_evals import EvaluationResult, evaluation_request, evaluation_samples
+from orbit_evals import (EvaluationResult, evaluation_metric, evaluation_request, evaluation_samples,
+                         feedback_samples)
 from orbit_evals.protocol import encode
 import orbit_evals.protocol as protocol
 
@@ -30,8 +32,10 @@ class FakeCLI(EvaluationClient):
         self.report = None
         self.reports = None
         self.report_delay = 0
+        self.wait_status = 0
         self.evidence_unsupported = False
         self.trajectory_status = 'available'
+        self.trajectory_pinned = True
 
     def _call(self, *args, payload=None, **kwargs):
         self.calls.append(args)
@@ -79,7 +83,8 @@ class FakeCLI(EvaluationClient):
             result={}
         else:
             raise AssertionError(args)
-        return subprocess.CompletedProcess(args,0,json.dumps(result),'')
+        status = self.wait_status if args[:2] == ('bench', 'wait') else 0
+        return subprocess.CompletedProcess(args,status,json.dumps(result),'')
 
 
     def evidence_page(self, body):
@@ -89,7 +94,9 @@ class FakeCLI(EvaluationClient):
         reports=self.reports or [self.report]
         report=next(r for r in reports if r['revision']==body.get('reportRevision',reports[-1]['revision']))
         rows=[(m['method'],e) for m in report['methods'] for e in m['entries']]
-        selected=[(i,m,e) for i,(m,e) in enumerate(rows) if not body.get('tasks') or e['task'] in body['tasks']]
+        selected=[(i,m,e) for i,(m,e) in enumerate(rows)
+                  if (not body.get('tasks') or e['task'] in body['tasks'])
+                  and (not body.get('methods') or m in body['methods'])]
         start=int(body.get('cursor') or 0); limit=body.get('limit',100)
         page=selected[start:start+limit]
         samples=[]
@@ -101,7 +108,7 @@ class FakeCLI(EvaluationClient):
                     for run,phase in ((e.get('solveRunId'),'solve'),(e.get('verifyRunId'),'verify')) if run]}
             if 'agent_trajectory' in body.get('include',[]):
                 evidence['agent_trajectory']={'status':self.trajectory_status,'run':e.get('solveRunId'),
-                    'pinned':True,'shared':False,
+                    'pinned':self.trajectory_pinned,'shared':False,
                     **({'content':{'steps':[{'step_id':1}]}} if body.get('content') and self.trajectory_status=='available' else {})}
             if 'verification' in body.get('include',[]):
                 evidence['verification']={'status':'available','verdict':e.get('verdict'),'by':'orbit','environment':'separate'}
@@ -131,10 +138,13 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(self.client.integrations("libero", integration="vla-eval"), rows)
             read.assert_called_once_with("bench", "catalog", "libero", "--integration", "vla-eval", "--static", "--json")
 
-    def ready(self):
+    def fixture(self):
         self.client.detail={'trials':[{'id':'job-1.00001','method':'candidate','state':'done','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','outcome':{'execution':'succeeded','evaluation':'valid','cleanup':'done','score':0,'maxScore':1}}]}
         entries=[{'trial':'job-1.00001','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','evaluation':'valid','value':0}]
         self.client.report={'jobId':'job-1','revision':1,'metric':'score','official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0,'entries':entries}]}
+
+    def ready(self):
+        self.fixture()
         return self.client.submit(self.client.prepare(self.body))
 
     def test_preparation_plan_is_read_only(self):
@@ -226,12 +236,13 @@ class EvaluationTests(unittest.TestCase):
     def test_temporary_artifact_read_failure_recovers_same_completed_job(self):
         ticket=self.ready(); call=self.client._call; failed=[]
         def transport(*args, **kwargs):
-            if args[0]=='artifacts' and not failed:
+            if args[:2]==('evidence','query') and not failed:
                 failed.append(args); raise EvaluationError('read timed out',retryable=True)
             return call(*args,**kwargs)
         self.client.calls=[]
         with patch.object(self.client,'_call',side_effect=transport), patch('orbit_evals.client.time.sleep'):
             result=self.client.wait(ticket)
+        self.assertEqual(len(failed), 1)
         self.assertEqual(result['job']['id'],'job-1')
         self.assertEqual(result['report'],self.client.report)
         self.assertTrue(result['cleanup']['complete'])
@@ -274,6 +285,128 @@ class EvaluationTests(unittest.TestCase):
         with patch.object(self.client,'_call',side_effect=transport):
             with self.assertRaisesRegex(EvaluationError,'uncertain'):self.client.submit(ticket)
         self.assertEqual(len(submissions),1)
+
+    def test_checkpoint_reuses_original_revision_intent_and_options(self):
+        self.fixture()
+        first = self.client.report
+        entry = first['methods'][0]['entries'][0]
+        entry.update(attempt=1, scoring=1, cleanup='done',
+                     verdict={'execution':'succeeded', 'score':0, 'maxScore':1})
+        checkpoint = self.root / 'measurement'
+        intent = {'generation': 'private-id'}
+        options = dict(checkpoint=checkpoint, context={'lineage':'parent'}, intent=intent, prefetch=())
+        initial = self.client.evaluate(self.body, **options)
+        self.assertNotIn('artifacts', initial)
+        self.assertNotIn('private-id', (checkpoint / 'ticket.json').read_text())
+        second = copy.deepcopy(first)
+        second['revision'] = 2
+        second['methods'][0]['entries'][0]['verdict']['score'] = 1
+        self.client.reports = [first, second]
+        repeated = self.client.evaluate(self.body, **options)
+        reader = FakeCLI(self.root / 'reader')
+        reader.jobs, reader.reports = self.client.jobs, self.client.reports
+        replay = asyncio.run(reader.resume_async(checkpoint, intent=intent))
+        for result in (repeated, replay):
+            self.assertEqual(result['report'], first)
+            self.assertEqual(result['context'], initial['context'])
+            self.assertEqual(result['trials'][0]['outcome']['score'], 0)
+            self.assertEqual(result['validity'], {'valid':True, 'reason':None})
+        calls = self.client.calls + reader.calls
+        self.assertEqual(sum(c[:2] == ('bench','submit') and '--request-id' in c for c in calls), 1)
+        self.assertFalse(any(c[0] in ('evidence', 'artifacts') for c in calls))
+        with self.assertRaises(EvaluationConflict):
+            reader.resume(checkpoint, intent={'generation':'another'})
+        with self.assertRaises(EvaluationConflict):
+            reader.evaluate({**self.body, 'seeds':2}, **options)
+        first['methods'][0]['entries'][0]['verdict']['score'] = 1
+        with self.assertRaisesRegex(EvaluationConflict, 'changed'):
+            reader.resume(checkpoint)
+        reader.reports = [second]
+        with self.assertRaisesRegex(EvaluationError, 'no report revision 1'):
+            reader.resume(checkpoint)
+
+    def test_checkpoint_wait_failure_detaches_and_reconnects(self):
+        self.fixture()
+        checkpoint = self.root / 'lost'
+        original = self.client._call
+        def disconnect(*args, **kwargs):
+            if args[:2] == ('bench', 'wait'):
+                with self.assertRaisesRegex(EvaluationConflict, 'already in use'):
+                    FakeCLI(self.root / 'other').resume(checkpoint)
+                raise EvaluationError('lost connection')
+            return original(*args, **kwargs)
+        with self.assertRaisesRegex(EvaluationError, 'lost connection'), self.client, \
+                patch.object(self.client, '_call', side_effect=disconnect):
+            self.client.evaluate(self.body, checkpoint=checkpoint)
+        self.assertFalse(any(c[:2] == ('bench','cancel') for c in self.client.calls))
+        reader = FakeCLI(self.root / 'reader')
+        reader.jobs, reader.detail, reader.report = self.client.jobs, self.client.detail, self.client.report
+        self.assertEqual(reader.resume(checkpoint)['report'], self.client.report)
+        self.assertFalse(any('--request-id' in c for c in reader.calls))
+
+    def test_uncertain_checkpoint_never_blindly_resubmits(self):
+        checkpoint = self.root / 'uncertain'
+        original = self.client._call
+        def timeout(*args, **kwargs):
+            if '--request-id' in args:
+                raise EvaluationError('write timed out')
+            return original(*args, **kwargs)
+        with patch.object(self.client, '_call', side_effect=timeout):
+            with self.assertRaisesRegex(EvaluationError, 'uncertain'):
+                self.client.evaluate(self.body, checkpoint=checkpoint)
+        with self.assertRaisesRegex(EvaluationError, 'uncertain'):
+            self.client.resume(checkpoint)
+        self.assertFalse(any('--request-id' in c for c in self.client.calls))
+
+    def test_checkpoint_prevents_redelivery_of_expanded_aggregate(self):
+        ticket = self.ready()
+        next(iter(self.client.jobs.values()))['spec']['tasks'].append('two')
+        trials = self.client.detail['trials']
+        trials.append({**trials[0], 'task':'two', 'id':'job-1.00002'})
+        entries = self.client.report['methods'][0]['entries']
+        entries.append({**entries[0], 'task':'two', 'trial':'job-1.00002'})
+        with self.assertRaisesRegex(EvaluationConflict, 'sample coverage'):
+            self.client.wait(ticket, on_invalid='return')
+        self.assertFalse(any(c[0] == 'evidence' for c in self.client.calls))
+
+    def test_sample_plan_uses_explicit_sample_ids(self):
+        self.fixture()
+        del self.body['seeds']
+        self.body['samplePlan'] = {'items':[{'taskId':'one','sampleId':'episode-A'}]}
+        for row in (self.client.detail['trials'][0], self.client.report['methods'][0]['entries'][0]):
+            del row['seed']
+            row['sampleRef'] = 'episode-A'
+        self.assertTrue(self.client.evaluate(self.body, prefetch=())['validity']['valid'])
+
+    def test_cli_nonzero_execution_can_still_have_a_valid_zero(self):
+        self.fixture()
+        self.client.wait_status = 1
+        self.client.detail['trials'][0]['outcome']['execution'] = 'failed'
+        entry = self.client.report['methods'][0]['entries'][0]
+        entry['verdict'] = {'execution':'failed', 'score':0, 'maxScore':1}
+        result = self.client.evaluate(self.body, prefetch=())
+        self.assertTrue(result['validity']['valid'])
+        self.assertEqual(result['report']['methods'][0]['official']['value'], 0)
+        self.client.wait_status = 2
+        with self.assertRaises(EvaluationError):
+            self.client.evaluate(self.body, on_invalid='return')
+
+    def test_on_invalid_returns_diagnostics_but_never_skips_cleanup(self):
+        self.fixture()
+        self.client.wait_status = 1
+        outcome = self.client.detail['trials'][0]['outcome']
+        outcome.update(evaluation='invalid', score=None, failure='grader_error')
+        method = self.client.report['methods'][0]
+        method.update(invalid=1, official={'value':None, 'partial':True})
+        method['entries'][0].update(evaluation='invalid', value=None, failure='grader_error')
+        checkpoint = self.root / 'diagnostics'
+        result = self.client.evaluate(self.body, checkpoint=checkpoint, on_invalid='return')
+        self.assertEqual(result['validity'], {'valid':False, 'reason':'invalid_trials'})
+        self.assertEqual(result['report'], self.client.report)
+        self.assertEqual(self.client.resume(checkpoint)['validity'], result['validity'])
+        outcome['cleanup'] = 'failed'
+        with self.assertRaisesRegex(EvaluationError, 'cleanup'):
+            self.client.evaluate(self.body, on_invalid='return')
 
     def test_invalid_grader_does_not_become_zero(self):
         ticket=self.ready()
@@ -398,6 +531,117 @@ class EvaluationTests(unittest.TestCase):
         self.assertFalse(any(c[0]=='artifacts' for c in self.client.calls))
         self.assertEqual(sum(c[:2]==('evidence','query') for c in self.client.calls),1)
         self.assertEqual(json.loads(json.dumps(result))['report'],self.client.report)
+
+    def test_feedback_preserves_primary_and_minimized_official_metric_on_historical_revision(self):
+        self.ready()
+        first = self.client.report
+        first['official']['metric'] = 'loss'
+        metrics = [{'name':'score', 'primary':True}, {'name':'loss', 'higherIsBetter':False}]
+        self.assertEqual(evaluation_metric({'metrics':metrics, 'official':first['official']}),
+                         {'name':'loss', 'direction':'minimize'})
+        self.assertEqual(evaluation_metric({'metrics':metrics}), {'name':'score', 'direction':'maximize'})
+        entry = first['methods'][0]['entries'][0]
+        entry.update(value=25, attempt=2, scoring=1, verdict={'execution':'succeeded',
+                     'score':1, 'maxScore':4, 'metrics':{'loss':2.125}})
+        second = copy.deepcopy(first)
+        second['revision'] = 2
+        second['methods'][0]['entries'][0]['verdict']['metrics']['loss'] = 0
+        self.client.reports = [first, second]
+        old = self.client.result('job-1', report_revision=1, prefetch=())
+        self.assertNotIn('artifacts', old)
+        self.assertEqual(evaluation_samples(old)[0]['artifacts'], [])
+        with patch.object(self.client, 'query_evidence', wraps=self.client.query_evidence) as query:
+            row, = feedback_samples(old)
+            body = query.call_args.args[0]
+            self.assertEqual((body['reportRevision'], body['methods'], body['include'], body['content']),
+                             (1, ['candidate'], [], False))
+        self.assertEqual((row['metric'], row['value'], row['primaryValue'], row['attempt']),
+                         ('loss', 2.125, 25, 2))
+        self.assertEqual((row['artifacts'], row['evidence']), ([], {}))
+        self.assertFalse(any(c[0] == 'artifacts' for c in self.client.calls))
+
+    def test_feedback_uses_score_percentage_and_keeps_unavailable_values_missing(self):
+        self.ready()
+        self.client.report['metric'] = 'loss'
+        self.client.report['official']['metric'] = 'score'
+        entry = self.client.report['methods'][0]['entries'][0]
+        entry.update(value=0.125, verdict={'execution':'succeeded', 'score':1, 'maxScore':4})
+        for evaluation, maximum, expected in [('valid',4,25), ('valid',None,None), ('invalid',4,None)]:
+            with self.subTest(evaluation=evaluation, maximum=maximum):
+                entry['evaluation'] = evaluation
+                entry['verdict']['maxScore'] = maximum
+                result = self.client.result('job-1', prefetch=())
+                row, = feedback_samples(result)
+                self.assertEqual((row['metric'], row['value'], row['primaryValue']), ('score', expected, 0.125))
+                self.assertEqual(row['outcome']['evaluation'], evaluation)
+
+    def test_feedback_rejects_nonfinite_and_boolean_metric_values(self):
+        self.ready()
+        self.client.report['official']['metric'] = 'loss'
+        entry = self.client.report['methods'][0]['entries'][0]
+        for value in (float('nan'), float('inf'), float('-inf'), True):
+            with self.subTest(value=value):
+                entry['verdict'] = {'execution':'succeeded', 'metrics':{'loss':value}}
+                result = self.client.result('job-1', prefetch=())
+                with self.assertRaises(EvaluationError):
+                    list(feedback_samples(result))
+
+    def test_feedback_stream_checks_every_sample_and_method(self):
+        result = self.client.wait(self.ready(), prefetch=())
+        sample, = result.scores
+        for rows in ([], [sample, sample], [dict(sample, method='other')], [dict(sample, task='other')],
+                     [dict(sample, trial='extra')], [dict(sample, scoring=3)], [dict(sample, value=100)]):
+            with self.subTest(rows=rows), patch.object(result, 'samples', return_value=iter(rows)):
+                with self.assertRaises(EvaluationError):
+                    list(feedback_samples(result))
+        entries = result['report']['methods'][0]['entries']
+        entries.append(copy.deepcopy(entries[0]))
+        with self.assertRaisesRegex(EvaluationError, 'duplicate trial'):
+            list(feedback_samples(result))
+
+    def test_feedback_requires_one_selected_method_and_confirmed_cleanup(self):
+        self.ready()
+        methods = self.client.report['methods']
+        other = copy.deepcopy(methods[0])
+        other.update(method='baseline')
+        other['entries'][0]['trial'] = 'job-1.00002'
+        methods.append(other)
+        result = self.client.result('job-1', prefetch=())
+        for choice in (None, 'unknown'):
+            with self.assertRaisesRegex(EvaluationError, 'select one method'):
+                list(feedback_samples(result, method=choice))
+        row, = feedback_samples(result, method='baseline')
+        self.assertEqual((row['method'], row['trial']), ('baseline', 'job-1.00002'))
+        result['cleanup']['complete'] = False
+        with self.assertRaisesRegex(EvaluationError, 'cleanup'):
+            list(feedback_samples(result, method='baseline'))
+
+    def test_feedback_exposes_unpinned_history_and_only_requested_evidence(self):
+        self.client.trajectory_pinned = False
+        result = self.client.wait(self.ready(), prefetch=())
+        include = ('agent_trajectory', 'verification')
+        row, = feedback_samples(result, include=iter(include))
+        self.assertEqual(set(row['evidence']), set(include))
+        self.assertFalse(row['evidence']['agent_trajectory']['pinned'])
+        self.assertIn('content', row['evidence']['agent_trajectory'])
+        self.assertEqual(row['verification'], {'by':'orbit','environment':'separate'})
+        self.assertEqual(row['artifacts'], [])
+        sample, = result.samples(include=iter(['verification']))
+        self.assertEqual(list(sample['evidence']), ['verification'])
+        result.export(self.root/'scores', include=iter(['scores']))
+        self.assertIn('--include', self.client.calls[-1])
+
+    def test_explicit_empty_selections_never_read_or_export_every_sample(self):
+        result = self.client.wait(self.ready(), prefetch=())
+        self.client.calls.clear()
+        for field in ('methods', 'tasks', 'trials', 'samples'):
+            with self.subTest(field=field):
+                selection = {field:[]}
+                self.assertEqual(result.evidence(**selection), [])
+                self.assertEqual(list(result.trajectories(**selection)), [])
+                with self.assertRaisesRegex(ValueError, 'empty selection'):
+                    result.export(self.root/'all', **selection)
+        self.assertFalse(self.client.calls)
 
     def test_an_older_daemon_still_lists_artifacts_per_run(self):
         self.client.evidence_unsupported=True
@@ -540,10 +784,15 @@ class EvaluationTests(unittest.TestCase):
                     released.set()
                 return result
         client = BlockingCLI(self.root/'async')
+        client._pending['other'] = {'job_id': 'job-2', 'digest': 'unrelated'}
         client.detail, client.report = self.client.detail, self.client.report
         async def run():
+            # Saturate the default executor with the blocked submission.
+            asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
             task = asyncio.create_task(client.evaluate_async(self.body))
-            self.assertTrue(await asyncio.to_thread(started.wait, 5))
+            async with asyncio.timeout(3):
+                while not started.is_set():
+                    await asyncio.sleep(0.01)
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 5)
@@ -551,8 +800,9 @@ class EvaluationTests(unittest.TestCase):
             asyncio.run(run())
         finally:
             released.set()
-        self.assertFalse(client._pending)
-        self.assertIn(('bench', 'cancel', 'job-1'), client.calls)
+        self.assertEqual(list(client._pending), ['other'])
+        self.assertFalse(client._closing)
+        self.assertEqual([call[2] for call in client.calls if call[:2] == ('bench', 'cancel')], ['job-1'])
         self.assertIn(('bench', 'wait', 'job-1', '--json'), client.calls)
 
     def test_close_keeps_pending_identity_when_cleanup_fails(self):

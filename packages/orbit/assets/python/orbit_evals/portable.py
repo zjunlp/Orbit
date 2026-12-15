@@ -30,7 +30,7 @@ def _check_method(method, identity):
         if (not isinstance(candidate, dict) or set(method) - common - {"candidate"}
                 or not {"source", "digest", "command"} <= candidate.keys()):
             raise ValueError("only source candidates can be saved as external methods")
-        if set(candidate) - {"source", "digest", "command", "env", "mounts", "passEnv", "inputKind"}:
+        if set(candidate) - {"source", "digest", "command", "env", "mounts", "passEnv", "inputKind", "feedback"}:
             raise ValueError("unknown candidate settings")
         for key in candidate.get("env", {}):
             if re.search(r"(?:^|_)(?:API_KEY|ACCESS_KEY(?:_ID)?|KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)$", key, re.I):

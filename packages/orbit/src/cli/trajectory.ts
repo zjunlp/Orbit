@@ -43,7 +43,7 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
     )
     .option(
       "--include <kind>",
-      "agent_trajectory (default), scores, environment_trajectory, artifacts, verification or usage (repeatable)",
+      "agent_trajectory (default), scores, environment_trajectory, solve_feedback, artifacts, verification or usage (repeatable)",
       collect,
       [],
     )

@@ -1,0 +1,247 @@
+"""FlashRSI chooses candidates and tasks; Orbit executes the benchmark and scorer."""
+
+import asyncio
+import json
+import re
+import shutil
+import tempfile
+from pathlib import Path
+from types import MappingProxyType
+
+from flashrsi.benchmarks._data import _split_tasks
+from flashrsi.core import Benchmark, Task, Trajectory
+from orbit_evals import EvaluationError, evaluation_request, source_digest
+
+from .._binding import HarnessBinding
+from . import candidate
+from .candidate import credentials, load_agent, plain
+from .feedback import NATIVE_FILE, project, scoring
+
+
+class FlashRSIBenchmark(Benchmark):
+    description = "Orbit-managed benchmark evaluation"
+
+    def __init__(self, options, benchmark_config, client, catalog):
+        super().__init__()
+        self.options, self.config = plain(options), plain(benchmark_config)
+        self.client, self.catalog = client, catalog
+        scale = self.options.pop("score_scale", "native")
+        self.binding = HarnessBinding(self.options)
+        self.name = self.config["name"]
+        self.primary_metric, self.bounds = scoring(catalog, scale)
+        if self.binding.harness is None:
+            capabilities = catalog.get("capabilities") or {}
+            if (
+                capabilities.get("candidateProtocol") != "orbit.candidate/1"
+                or capabilities.get("candidateInputKind") != "text"
+            ):
+                raise ValueError(
+                    "FlashRSI requires an orbit.candidate/1 single-question text benchmark"
+                )
+        if not catalog.get("benchmarkDigest"):
+            raise ValueError("benchmark catalog must include its pinned digest")
+        self._tasks = {}
+        for descriptor in catalog["tasks"]:
+            if not descriptor.get("supported", True):
+                continue
+            public = descriptor.get("public") or {}
+            prompt = public.get("prompt")
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ValueError(
+                    f"benchmark task {descriptor['id']} must expose its public prompt; a title is not a question"
+                )
+            identity = descriptor["id"]
+            if identity in self._tasks:
+                raise ValueError(f"duplicate benchmark task id: {identity}")
+            self._tasks[identity] = Task(
+                identity,
+                prompt,
+                ground_truth=public.get("metadata", {}).get("ground_truth"),
+                metadata={
+                    **public.get("metadata", {}),
+                    "orbit_benchmark": self.name,
+                    "orbit_benchmark_digest": catalog["benchmarkDigest"],
+                    "orbit_benchmark_content_digest": catalog.get("benchmarkContentDigest"),
+                },
+            )
+        self.metadata = MappingProxyType(
+            {
+                "provider": "orbit",
+                "benchmark": self.name,
+                "benchmark_digest": catalog["benchmarkDigest"],
+                "benchmark_content_digest": catalog.get("benchmarkContentDigest"),
+                "official": catalog["official"],
+                "score_scale": scale,
+            }
+        )
+        references = self.options.get("credential_env", [])
+        self.credential_env = {}
+        for reference in references:
+            if (
+                not isinstance(reference, dict)
+                or set(reference) != {"path", "variable"}
+                or not isinstance(reference["path"], str)
+                or not reference["path"]
+                or reference["path"] in self.credential_env
+                or not isinstance(reference["variable"], str)
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", reference["variable"])
+            ):
+                raise ValueError("credential_env requires unique {path, variable} references")
+            self.credential_env[reference["path"]] = reference["variable"]
+        for key, value in self.options.get("env", {}).items():
+            if value and (
+                key in self.credential_env.values()
+                or re.search(
+                    r"api.?key|access.?token|auth.?token|secret|password|credential",
+                    key,
+                    re.IGNORECASE,
+                )
+            ):
+                raise ValueError(
+                    "candidate credentials must use credential_env/pass_env references"
+                )
+
+    def load(self):
+        if self._splits is None:
+            self._splits = _split_tasks(self._tasks.values(), self.config)
+        return self._splits
+
+    def grade(self, trajectories):
+        raise RuntimeError(
+            "Orbit benchmark results are already scored; local grading is unsupported"
+        )
+
+    async def evaluate(self, target, tasks, *, snapshot=None, on_rollout=None, call_id=None):
+        """Repeat a call_id only to reconnect to that measurement, including its original revision."""
+        tasks = tuple(tasks)
+        if not tasks:
+            return ()
+        if len({task.task_id for task in tasks}) != len(tasks):
+            raise ValueError(
+                "one evaluation requires unique task ids; submit repeated trials separately"
+            )
+        for task in tasks:
+            if task.task_id not in self._tasks:
+                raise ValueError(
+                    f"task is absent from the pinned benchmark catalog: {task.task_id}"
+                )
+            original = self._tasks[task.task_id]
+            if (
+                task.env != original.env
+                or task.ground_truth != original.ground_truth
+                or task.metadata != original.metadata
+            ):
+                raise ValueError(
+                    "only the public solve prompt may be changed; benchmark task identity and scoring stay fixed"
+                )
+        selected = snapshot or target.snapshot
+        config = self._target(target) if self.binding.harness is None else None
+        checkpoint = None
+        intent = None
+        if call_id is not None:
+            if not isinstance(call_id, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", call_id):
+                raise ValueError("call_id must be a short experiment-scoped identifier")
+            checkpoint = self.client.work_root / f"flash-{call_id}"
+            intent = {
+                "snapshot": selected.id,
+                "benchmark": plain(self.metadata),
+                "tasks": [(t.task_id, t.question) for t in tasks],
+                "options": self.options,
+                "target": config,
+            }
+        if checkpoint and (checkpoint / "ticket.json").is_file():
+            result = await self.client.resume_async(checkpoint, intent=intent)
+        else:
+            body = await asyncio.to_thread(self._request, config, selected, tasks)
+            context = {"framework": "flashrsi", "candidate_id": selected.id, "call_id": call_id}
+            submission = body["methods"][0].get("candidate", {})
+            if config is not None:
+                context["native_snapshot_id"] = selected.id
+            elif submission.get("feedback") == NATIVE_FILE:
+                saved = json.loads((Path(submission["source"]) / "config.json").read_text())
+                context["native_snapshot_id"] = saved["snapshot_id"]
+            result = await self.client.evaluate_async(
+                body,
+                context=context,
+                checkpoint=checkpoint,
+                intent=intent,
+                prefetch=(),
+            )
+        trajectories = await asyncio.to_thread(self._trajectories, tasks, result)
+        checked = self.validate_results(tasks, trajectories)
+        if on_rollout is not None:
+            on_rollout(checked)
+        return checked
+
+    def _request(self, config, selected, tasks):
+        ids = [task.task_id for task in tasks]
+        if self.binding.harness is not None:
+            if any(t.question != self._tasks[t.task_id].question for t in tasks):
+                raise ValueError("prompt edits require FlashRSI text candidate mode")
+            if self.binding.bundle_from is not None:
+                with selected.check_out() as source:
+                    return self.binding.request(
+                        self.client, self.name, self.catalog, ids, selected.id, source=source
+                    )
+            return self.binding.request(self.client, self.name, self.catalog, ids, selected.id)
+        method = {
+            "name": "candidate",
+            "agent": "external",
+            "candidate": self._candidate(config, selected),
+        }
+        return evaluation_request(
+            self.name,
+            method,
+            ids,
+            catalog=self.catalog,
+            task_prompts={task.task_id: task.question for task in tasks},
+        )
+
+    def _target(self, target):
+        cls = type(target)
+        entry = f"{cls.__module__}:{cls.__qualname__}"
+        if cls.__module__ == "__main__" or load_agent(entry) is not cls:
+            raise ValueError("Target must be an importable Agent class")
+        config = plain(target.config)
+        config.pop("source_dir", None)
+        return {
+            "agent_class": entry,
+            "config": credentials(config, self.credential_env),
+            "credential_env": self.credential_env,
+        }
+
+    def _candidate(self, config, selected):
+        directory = Path(tempfile.mkdtemp(prefix="flashrsi-candidate-", dir=self.client.work_root))
+        selected.save(directory / "snapshot.json")
+        (directory / "config.json").write_text(
+            json.dumps({**config, "snapshot_id": selected.id}, sort_keys=True, allow_nan=False),
+            encoding="utf-8",
+        )
+        shutil.copyfile(candidate.__file__, directory / "entry.py")
+        return {
+            "feedback": NATIVE_FILE,
+            "inputKind": "text",
+            "source": str(directory),
+            "digest": source_digest(directory),
+            "command": self.options.get("command", ["python3", "/orbit-candidate/entry.py"]),
+            "env": self.options.get("env", {}),
+            "passEnv": list(
+                dict.fromkeys([*self.options.get("pass_env", []), *self.credential_env.values()])
+            ),
+            "mounts": self.options.get("mounts", []),
+        }
+
+    def _trajectories(self, tasks, result):
+        methods = result["job"]["spec"]["methods"]
+        if len(methods) != 1 or len(result["report"]["methods"]) != 1:
+            raise EvaluationError("unexpected methods in Orbit benchmark report")
+        native_id = result["context"].get("native_snapshot_id")
+        if (methods[0].get("candidate", {}).get("feedback") == NATIVE_FILE) != bool(native_id):
+            raise EvaluationError("missing or mismatched native Snapshot receipt")
+        rows = project(
+            tasks, result, methods[0]["name"], self.primary_metric, self.bounds, native_id
+        )
+        return tuple(Trajectory(**row) for row in rows)
+
+    async def aclose(self):
+        await asyncio.to_thread(self.client.close)

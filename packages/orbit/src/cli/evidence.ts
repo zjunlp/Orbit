@@ -52,11 +52,11 @@ export function registerEvidence(program: Command, client: () => Promise<OrbitCl
     .option("--outcome <result>", "pass (valid full score) or fail (valid, below full)")
     .option(
       "--include <kind>",
-      "agent_trajectory, environment_trajectory, artifacts, verification or usage (repeatable)",
+      "agent_trajectory, environment_trajectory, solve_feedback, artifacts, verification or usage (repeatable)",
       collect,
       [],
     )
-    .option("--content", "inline included trajectories")
+    .option("--content", "inline requested trajectory and solve feedback content")
     .option("--format <format>", "atif or chat-jsonl for inline Agent trajectories", "atif")
     .option("--reasoning <policy>", "raw, summary or none", "summary")
     .option("--sensitive-text <policy>", "reject or redact", "reject")

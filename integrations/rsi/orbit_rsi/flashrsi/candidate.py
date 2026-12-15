@@ -28,9 +28,7 @@ def credentials(value, references, *, resolve=False, path=""):
                 variable = references[location]
                 secret = os.environ.get(variable)
                 if secret is None:
-                    raise ValueError(
-                        f"credential environment variable is unavailable: {variable}"
-                    )
+                    raise ValueError(f"credential environment variable is unavailable: {variable}")
                 if not resolve and item is not None and item != secret:
                     raise ValueError(
                         f"credential reference differs from effective configuration: {location}"
@@ -46,9 +44,7 @@ def credentials(value, references, *, resolve=False, path=""):
             ):
                 raise ValueError(f"map credential {location} through credential_env")
             else:
-                result[key] = credentials(
-                    item, references, resolve=resolve, path=location
-                )
+                result[key] = credentials(item, references, resolve=resolve, path=location)
         return result
     if isinstance(value, list):
         return [
@@ -74,27 +70,20 @@ async def solve(directory, task, output):
     from flashrsi._records import _redact, _secrets, _trajectory_record
     from flashrsi.core import Snapshot
 
-    if (
-        task.get("schema") != "orbit.candidate/1"
-        or task.get("input", {}).get("kind") != "text"
-    ):
+    if task.get("schema") != "orbit.candidate/1" or task.get("input", {}).get("kind") != "text":
         raise ValueError(
             "FlashRSI candidate supports text benchmark input only; workspace and interactive tasks are unsupported"
         )
     questions = task["input"].get("questions", [])
     if len(questions) != 1:
-        raise ValueError(
-            "FlashRSI candidate requires exactly one text question per trial"
-        )
+        raise ValueError("FlashRSI candidate requires exactly one text question per trial")
     question = questions[0]
-    if not isinstance(question.get("id"), str) or not isinstance(
-        question.get("prompt"), str
-    ):
+    if not isinstance(question.get("id"), str) or not isinstance(question.get("prompt"), str):
         raise TypeError("text benchmark input must contain a question id and prompt")
     identity = task.get("task_id")
     payload = json.loads((directory / "config.json").read_text())
     if not isinstance(identity, str):
-        raise ValueError("benchmark task_id is required")
+        raise TypeError("benchmark task_id is required")
     selected = Snapshot.load(directory / "snapshot.json")
     if selected.id != payload["snapshot_id"]:
         raise ValueError("candidate Snapshot identity changed")
@@ -105,9 +94,7 @@ async def solve(directory, task, output):
     record = _trajectory_record(trajectory)
     record.pop("task", None)
     records = {identity: _redact(record, _secrets(config))}
-    answers = {question["id"]: records[identity]["output"]}
     output.mkdir(parents=True, exist_ok=True)
-    (output / "answers.json").write_text(json.dumps(answers, ensure_ascii=False))
     (output / "flashrsi-trajectories.json").write_text(
         json.dumps(
             {
@@ -118,13 +105,15 @@ async def solve(directory, task, output):
             ensure_ascii=False,
         )
     )
+    if trajectory.status == "error":
+        raise RuntimeError("FlashRSI Target failed; see the recorded trajectory")
+    answers = {question["id"]: records[identity]["output"]}
+    (output / "answers.json").write_text(json.dumps(answers, ensure_ascii=False))
 
 
 def main():
     task = json.loads(Path(os.environ["ORBIT_CANDIDATE_TASK"]).read_text())
-    asyncio.run(
-        solve(Path(__file__).resolve().parent, task, Path(os.environ["ORBIT_OUTPUT"]))
-    )
+    asyncio.run(solve(Path(__file__).resolve().parent, task, Path(os.environ["ORBIT_OUTPUT"])))
 
 
 if __name__ == "__main__":

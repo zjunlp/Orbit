@@ -23,6 +23,7 @@ import {
   Trial,
 } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
+import { captureFeedback } from "../src/records/index.ts";
 import { RunService } from "../src/runs/service.ts";
 import {
   readTrajectory,
@@ -217,6 +218,7 @@ describe("evidence queries", () => {
     const reader = {
       trajectory: vi.fn(),
       artifacts: vi.fn(),
+      feedback: vi.fn(),
       environment: vi.fn(),
       redactor: vi.fn(),
     };
@@ -347,6 +349,68 @@ describe("evidence queries", () => {
       "available",
       "available",
     ]);
+  });
+
+  it("pins declared solve feedback and refuses changed or unselected bytes", async () => {
+    const f = fixture();
+    await f.trial("a", outcome("valid", 1));
+    const id = "solve-a";
+    const output = f.runs.dirs(id).output;
+    const path = "events.jsonl";
+    const content = '{"step": 1}\n{"step":2}\n';
+    writeFileSync(join(output, path), content);
+    const feedback = await captureFeedback(output, path);
+    expect(feedback?.bytes).toBe(Buffer.byteLength(content));
+    f.store.putRun({ ...(f.store.getRun(id) as Run), feedback });
+    f.publish(1);
+    const read = async (inline = true) =>
+      (
+        await f.query({
+          include: ["solve_feedback"],
+          content: inline,
+          reportRevision: 1,
+        })
+      ).samples[0]?.evidence.solve_feedback;
+    expect((await read(false))?.content).toBeUndefined();
+    expect(await read()).toMatchObject({ run: id, status: "available", file: feedback, content });
+    for (const reportRevision of [undefined, 1]) {
+      const out = join(f.root, `feedback-${String(reportRevision)}`);
+      await f.client.exportTrajectories({
+        jobs: ["job"],
+        reportRevision,
+        include: ["solve_feedback"],
+        out,
+      });
+      const row = JSON.parse(readFileSync(join(out, "samples.jsonl"), "utf8"));
+      expect(row.evidence.solve_feedback).toMatchObject({
+        status: "available",
+        file: feedback,
+        content,
+      });
+    }
+    writeFileSync(join(output, path), '{"step":3}');
+    expect(await read()).toMatchObject({ status: "changed" });
+    expect((await read())?.content).toBeUndefined();
+  });
+
+  it("checks native feedback as JSON and keeps it separate from verdicts", async () => {
+    const f = fixture();
+    await f.trial("a", outcome("valid", 1));
+    const id = "solve-a";
+    const output = f.runs.dirs(id).output;
+    writeFileSync(
+      join(output, "result.json"),
+      JSON.stringify({ api_key: "sensitive-fixture-data" }),
+    );
+    const feedback = await captureFeedback(output, "result.json");
+    f.store.putRun({ ...(f.store.getRun(id) as Run), feedback });
+    f.publish(1);
+    const page = await f.query({ include: ["solve_feedback"], content: true });
+    expect(page.samples[0]).toMatchObject({
+      evaluation: "valid",
+      evidence: { solve_feedback: { status: "withheld" } },
+    });
+    expect(JSON.stringify(page)).not.toContain("sensitive-fixture-data");
   });
 
   it("keeps surviving artifact listings when a revision's verifier was pruned", async () => {

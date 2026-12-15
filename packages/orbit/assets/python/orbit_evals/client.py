@@ -1,6 +1,6 @@
 """Benchmark evaluation through Orbit's CLI and existing daemon-owned jobs."""
 import asyncio
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 from pathlib import Path
@@ -11,33 +11,35 @@ import threading
 import time
 import uuid
 
+from .checkpoint import (EvaluationConflict, EvaluationError, EvaluationRejected, Ticket,
+                         check_scope, claim, fingerprint)
 from .protocol import encode, write_json
 
 
-class EvaluationError(RuntimeError):
-    def __init__(self, message, *, job_id=None, request_id=None, detail=None, retryable=False):
-        super().__init__(message)
-        self.job_id, self.request_id, self.detail = job_id, request_id, detail
-        self.retryable = retryable
+def _delivery(on_invalid, prefetch):
+    if on_invalid not in ("raise", "return"):
+        raise ValueError("on_invalid must be 'raise' or 'return'")
+    fields = ("artifacts",) if prefetch is None else tuple(prefetch)
+    if fields not in ((), ("artifacts",)):
+        raise ValueError("prefetch must be empty or contain only 'artifacts'")
+    return {"on_invalid": on_invalid, "artifacts": bool(fields)}
 
 
-class EvaluationRejected(EvaluationError):
-    """A definite rejection; lookup must not turn it into a successful old result."""
+class _AsyncCall:
+    """Handle cancellation before acknowledgement and during a blocking CLI wait."""
 
+    def __init__(self):
+        self.ticket = None
+        self.cancelled = False
+        self.stopped = False
+        self.lock = threading.Lock()
 
-class EvaluationConflict(EvaluationRejected):
-    """A request identity is already associated with different evaluation settings."""
-
-
-@dataclass(frozen=True)
-class Ticket:
-    path: Path
-
-    def __post_init__(self):
-        object.__setattr__(self, "path", Path(self.path).resolve())
-
-    def read(self):
-        return json.loads(self.path.read_text())
+    def stop(self, client):
+        self.cancelled = True
+        with self.lock:
+            if self.ticket and not self.stopped and self.ticket.read()["request_id"] in client._pending:
+                client.cancel(self.ticket)
+                self.stopped = True
 
 
 class EvaluationClient:
@@ -140,16 +142,20 @@ class EvaluationClient:
             raise EvaluationRejected("CLI cannot enforce the selected Harness identity; upgrade the CLI")
         return plan
 
-    def prepare(self, body, *, request_id=None, context=None):
+    def _request(self, body, request_id, context):
         if body.get("requestId") is not None:
             raise ValueError("pass request_id separately from the benchmark submission")
         identity = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
         plan = self._plan(body, self.folder)
+        return {"schema": "orbit.evaluation-ticket/1", "request_id": identity,
+                "body": plan["body"], "folder": self.folder,
+                "payload_digest": plan["payloadDigest"], "context": context or {}}
+
+    def prepare(self, body, *, request_id=None, context=None):
+        data = self._request(body, request_id, context)
         directory = Path(tempfile.mkdtemp(prefix="evaluation-", dir=self.work_root))
         ticket = Ticket(directory / "ticket.json")
-        write_json(ticket.path, {"schema": "orbit.evaluation-ticket/1", "request_id": identity,
-                                "body": plan["body"], "folder": self.folder,
-                                "payload_digest": plan["payloadDigest"], "context": context or {}})
+        write_json(ticket.path, data)
         return ticket
 
     def _identity(self, data):
@@ -174,7 +180,11 @@ class EvaluationClient:
 
     def submit(self, ticket):
         data = ticket.read()
-        identity, digest = data["request_id"], self._identity(data)
+        self._submit(ticket, data, self._identity(data))
+        return ticket
+
+    def _submit(self, ticket, data, digest):
+        identity = data["request_id"]
         with self._lock:
             if self._closing:
                 raise EvaluationError("evaluation client is closing")
@@ -213,7 +223,7 @@ class EvaluationClient:
         if closing:
             self._cancel_job(job["id"])
             raise EvaluationError("evaluation cancelled while submitting", job_id=job["id"])
-        return ticket
+        return job
 
     def _wait_job(self, job_id):
         raw = self._call("bench", "wait", job_id, "--json", timeout=None, allow_failure=True)
@@ -233,13 +243,18 @@ class EvaluationClient:
             self._pending = {k: v for k, v in self._pending.items() if v["job_id"] != job_id}
         return detail, raw.returncode
 
-    def wait(self, ticket):
+    def wait(self, ticket, *, on_invalid="raise", prefetch=None):
+        """Wait for the current report. Diagnostic mode never bypasses the cleanup barrier."""
+        options = _delivery(on_invalid, prefetch)
         data = ticket.read()
         digest = self._identity(data)
         job = self.lookup(data["request_id"])
         if job is None:
             raise EvaluationError("evaluation has not been acknowledged; submit the retained ticket")
         self._match(job, data["request_id"], digest)
+        return self._wait(data, job, options)
+
+    def _wait(self, data, job, options, ticket=None):
         detail, code = self._wait_job(job["id"])
         for attempt in range(self.report_attempts):
             try:
@@ -252,58 +267,82 @@ class EvaluationClient:
                         detail, code = self._wait_job(job["id"])
                     else:
                         detail = refreshed
-                self._match(detail["job"], data["request_id"], digest)
+                self._match(detail["job"], data["request_id"], data["payload_digest"])
                 trials = detail["trials"]
-                if (code or detail["job"].get("state") != "done" or not trials
-                        or any(t["outcome"].get("evaluation") != "valid"
-                               or t["outcome"].get("execution") not in ("succeeded", "skipped")
-                               for t in trials)):
+                # CLI wait also exits 1 for a failed execution that the verifier scored validly.
+                invalid = any(t["outcome"].get("evaluation") != "valid" for t in trials)
+                failed = any(t["outcome"].get("execution") not in ("succeeded", "skipped") for t in trials)
+                if (detail["job"].get("state") != "done" or not trials
+                        or (code and not (code == 1 and (invalid or failed)))
+                        or (invalid and options["on_invalid"] == "raise")):
                     raise EvaluationError("benchmark evaluation did not produce valid completed trials",
                                           job_id=job["id"], detail=detail)
                 if detail["job"].get("reportDue"):
                     raise EvaluationError("the report for the latest results is not published yet",
                                           job_id=job["id"], retryable=True)
-                report, entries = self._published_report(job, detail, trials)
+                report, entries, incomplete = self._published_report(job, detail, trials)
+                check_scope(data, job, trials)
+                if incomplete and options["on_invalid"] == "raise":
+                    raise EvaluationError("benchmark report is incomplete", job_id=job["id"], detail=detail)
                 break
             except EvaluationError as exc:
                 if not exc.retryable or attempt == self.report_attempts - 1:
                     raise
                 time.sleep(self.report_delay)
         from .results import EvaluationResult
-        # Evidence follows the report's adopted Runs, so it matches the scores returned with it.
-        return EvaluationResult({
-            "schema": "orbit.evaluation-result/1", **detail, "report": report,
-            "artifacts": self._report_artifacts(job["id"], report, entries),
+        reason = "invalid_trials" if invalid else "incomplete_report" if incomplete else None
+        validity = {"valid": reason is None, "reason": reason}
+        if ticket is not None:
+            data["checkpoint"].update(revision=report["revision"], report_digest=fingerprint(report),
+                                      validity=validity)
+            ticket._save(data)
+        result = EvaluationResult({
+            "schema": "orbit.evaluation-result/1", **detail, "report": report, "validity": validity,
             "cleanup": {"complete": True}, "context": data["context"]}, self)
+        if options["artifacts"]:
+            result["artifacts"] = self._report_artifacts(result, entries if ticket is None else None)
+        return result
 
-    def result(self, job_id, *, report_revision=None):
-        """One published report revision (default: the current one) with its evidence views.
+    def result(self, job_id, *, report_revision=None, prefetch=None):
+        """Inspect a published report even if incomplete. prefetch=() omits files and reviews."""
+        return self._historical(job_id, report_revision, _delivery("return", prefetch))
 
-        ``trials`` are that revision's adopted attempts and scorings (frozen verdict, verifier and
-        cleanup), not the job's current trials, so every reader sees the same samples. Unlike
-        ``wait``, this does not require every sample to be valid."""
+    def _historical(self, job_id, revision, options, job=None, report_digest=None):
         from .results import EvaluationResult, revision_trials
-        selector = ["--latest"] if report_revision is None else ["--revision", str(report_revision)]
+        selector = ["--latest"] if revision is None else ["--revision", str(revision)]
         report = json.loads(self._read("bench", "report", job_id, *selector, "--json").stdout)
-        if report is None and report_revision is not None:
-            raise EvaluationError(f"the job has no report revision {report_revision}", job_id=job_id)
+        if report is None and revision is not None:
+            raise EvaluationError(f"the job has no report revision {revision}", job_id=job_id)
         if report is None:
             raise EvaluationError("the job has no current report: it is running, being rescored "
                                   "or awaiting publication", job_id=job_id, retryable=True)
-        if not isinstance(report, dict) or report.get("jobId") != job_id:
+        if (not isinstance(report, dict) or report.get("jobId") != job_id
+                or (revision is not None and report.get("revision") != revision)):
             raise EvaluationError("invalid benchmark report revision", job_id=job_id)
-        job = self.job(job_id)["job"]
-        samples, cursor = [], None
-        body = {"job": job_id, "reportRevision": report["revision"],
-                "include": ["artifacts", "verification"], "limit": 1000}
-        while True:
-            page = self.query_evidence({**body, **({"cursor": cursor} if cursor else {})})
-            if page.get("reportRevision") != report["revision"]:
-                raise EvaluationError("evidence page belongs to another report", job_id=job_id)
-            samples.extend(page["samples"])
-            cursor = page.get("nextCursor")
-            if not cursor:
-                break
+        if report_digest and report_digest != fingerprint(report):
+            raise EvaluationConflict("the previously delivered report has changed", job_id=job_id)
+        job = job if job is not None else self.job(job_id)["job"]
+        result = EvaluationResult({
+            "schema": "orbit.evaluation-result/1", "job": job, "report": report, "context": None}, self)
+        if options["artifacts"]:
+            samples = list(result.samples(include=["artifacts", "verification"], page_size=1000))
+            result["artifacts"] = self._listings(samples)
+        else:
+            samples = [{**e, "method": m["method"], "evidence": {}}
+                       for m in report["methods"] for e in m["entries"]]
+        result["trials"] = revision_trials(samples, job_id)
+        cleaned = report.get("deliverable") is not False and all(
+            s.get("cleanup", "done") == "done" for s in samples if s["evaluation"] != "pending")
+        result["cleanup"] = {"complete": cleaned}
+        return result
+
+    def query_evidence(self, body):
+        """One page of a published revision's samples (``orbit evidence query``)."""
+        raw = self._read("evidence", "query", "--input", "-", "--json", payload=json.dumps(body))
+        return json.loads(raw.stdout)
+
+    @staticmethod
+    def _listings(samples):
         artifacts, seen = [], set()
         for sample in samples:
             for run in sample["evidence"]["artifacts"]["runs"]:
@@ -311,37 +350,14 @@ class EvaluationClient:
                     seen.add(run["run"])
                     artifacts.append({"run_id": run["run"], "phase": run["phase"],
                                       "files": run["files"], "truncated": run["truncated"]})
-        cleaned = report.get("deliverable") is not False and all(
-            s.get("cleanup", "done") == "done" for s in samples if s["evaluation"] != "pending")
-        return EvaluationResult({
-            "schema": "orbit.evaluation-result/1", "job": job, "trials": revision_trials(samples, job_id),
-            "report": report, "artifacts": artifacts, "cleanup": {"complete": cleaned},
-            "context": None}, self)
+        return artifacts
 
-    def query_evidence(self, body):
-        """One page of a published revision's samples (``orbit evidence query``)."""
-        raw = self._read("evidence", "query", "--input", "-", "--json", payload=json.dumps(body))
-        return json.loads(raw.stdout)
-
-    def _report_artifacts(self, job_id, report, entries=None):
-        """File listings of the Runs the revision adopted, one query page at a time."""
-        artifacts, seen, cursor = [], set(), None
-        body = {"job": job_id, "reportRevision": report["revision"], "include": ["artifacts"],
-                "limit": 1000}
+    def _report_artifacts(self, result, entries):
+        """Only an explicit unsupported-route error permits the legacy fallback."""
         try:
-            while True:
-                page = self.query_evidence({**body, **({"cursor": cursor} if cursor else {})})
-                for sample in page["samples"]:
-                    for run in sample["evidence"]["artifacts"]["runs"]:
-                        if run["run"] not in seen:
-                            seen.add(run["run"])
-                            artifacts.append({"run_id": run["run"], "phase": run["phase"],
-                                              "files": run["files"], "truncated": run["truncated"]})
-                cursor = page.get("nextCursor")
-                if not cursor:
-                    return artifacts
-        except EvaluationError:
-            if entries is None:
+            return self._listings(result.samples(include=["artifacts"], page_size=1000))
+        except EvaluationError as exc:
+            if entries is None or not (str(exc) == "not found" or "unknown command 'evidence'" in str(exc)):
                 raise
         # A daemon without evidence queries: list each adopted Run separately.
         artifacts, seen = [], set()
@@ -387,11 +403,14 @@ class EvaluationClient:
         entries = self._report_entries(job, detail, trials, report, methods)
         def finite(value):
             return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-        if any(not isinstance(m, dict) or not isinstance(m.get("official"), dict) or not finite(m["official"].get("value"))
-               or m["official"].get("partial") or m.get("missing", 1) or m.get("invalid", 1) or m.get("unknown", 1)
+        if any(not isinstance(m.get("official"), dict) or "value" not in m["official"] or
+               (m["official"]["value"] is not None and not finite(m["official"]["value"]))
                for m in methods):
-            raise EvaluationError("benchmark report is incomplete", job_id=job["id"], detail=detail)
-        return report, entries
+            raise EvaluationError("invalid official aggregate", job_id=job["id"], detail=detail)
+        incomplete = any(m["official"]["value"] is None or m["official"].get("partial")
+                         or m.get("missing", 1) or m.get("invalid", 1) or m.get("unknown", 1)
+                         for m in methods)
+        return report, entries, incomplete
 
     @staticmethod
     def _report_entries(job, detail, trials, report, methods):
@@ -456,33 +475,138 @@ class EvaluationClient:
     def read_artifact(self, run_id, path):
         return self._read("artifact", run_id, path).stdout
 
-    def evaluate(self, body, *, context=None, request_id=None):
-        ticket = self.prepare(body, context=context, request_id=request_id)
-        try:
-            return self.wait(self.submit(ticket))
-        except EvaluationRejected:
-            raise
-        except BaseException:
-            with self._lock:
-                pending = ticket.read()["request_id"] in self._pending
-            if pending:
-                self.cancel(ticket)
-            raise
+    def evaluate(self, body, *, checkpoint=None, context=None, request_id=None,
+                 on_invalid="raise", prefetch=None, intent=None):
+        """Submit one measurement, or reopen the original Ticket at a stable checkpoint directory.
 
-    async def evaluate_async(self, body, *, context=None, request_id=None):
-        task = asyncio.create_task(asyncio.to_thread(self.evaluate, body, context=context, request_id=request_id))
+        on_invalid="return" delivers diagnostics for a finished, cleaned but invalid measurement.
+        prefetch=() leaves artifacts out of the dictionary. Read evidence on demand via samples().
+        """
+        return self._evaluate(body, checkpoint=checkpoint, context=context, request_id=request_id,
+                              on_invalid=on_invalid, prefetch=prefetch, intent=intent)
+
+    def resume(self, checkpoint, *, intent=None):
+        """Reconnect using the retained request, replaying the first checked revision if available."""
+        return self._evaluate(None, checkpoint=checkpoint, intent=intent)
+
+    def _evaluate(self, body, *, checkpoint=None, context=None, request_id=None, on_invalid="raise",
+                  prefetch=None, intent=None, call=None):
+        delivery = _delivery(on_invalid, prefetch)
+        if checkpoint is None:
+            if body is None or intent is not None:
+                raise ValueError("resume and intent require a checkpoint directory")
+            ticket = self.prepare(body, request_id=request_id, context=context)
+            return self._execute(ticket, ticket.read(), delivery, call)
+
+        with claim(checkpoint) as ticket:
+            if ticket.path.exists():
+                data = ticket.read()
+                self._identity(data)
+                receipt = data.get("checkpoint")
+                if not receipt or (intent is not None and receipt["intent"] != fingerprint(intent)):
+                    raise EvaluationConflict("checkpoint belongs to another evaluation intent")
+                if body is not None:
+                    current = self._request(body, request_id or data["request_id"], context)
+                    if (current["payload_digest"] != data["payload_digest"]
+                            or current["request_id"] != data["request_id"]
+                            or fingerprint(current["context"]) != fingerprint(data["context"])
+                            or receipt["intent"] != fingerprint(intent)
+                            or receipt["delivery"] != delivery):
+                        raise EvaluationConflict("checkpoint belongs to a different evaluation")
+            else:
+                if body is None:
+                    raise EvaluationError(f"no evaluation checkpoint at {ticket.path}")
+                data = self._request(body, request_id, context)
+                receipt = data["checkpoint"] = {"delivery": delivery, "intent": fingerprint(intent)}
+                ticket._save(data)
+            return self._execute(ticket, data, receipt["delivery"], call)
+
+    def _execute(self, ticket, data, delivery, call):
+        receipt = data.get("checkpoint")
+        identity, digest = data["request_id"], data["payload_digest"]
+        job = None
+        if receipt and receipt.get("rejected"):
+            raise EvaluationRejected("this submission was rejected; use a new checkpoint")
+        if receipt and receipt.get("sent"):
+            job = self.lookup(identity)
+            if job is None:
+                if "job_id" in receipt:
+                    raise EvaluationError("checkpoint Job is no longer available", job_id=receipt["job_id"])
+                raise EvaluationError(f"submission uncertain; retain {ticket.path} and explicitly retry "
+                                      "submit(ticket) only if appropriate", request_id=identity)
+            self._match(job, identity, digest)
+            if receipt.get("job_id", job["id"]) != job["id"]:
+                raise EvaluationConflict("checkpoint Job differs from the original acknowledgement")
+            if "revision" in receipt:
+                result = self._historical(job["id"], receipt["revision"], delivery, job,
+                                          receipt["report_digest"])
+                check_scope(data, job, result["trials"])
+                result.update(context=data["context"], validity=receipt["validity"])
+                return result
+
+        if call:
+            call.ticket = ticket
+            if call.cancelled:
+                raise EvaluationError("evaluation cancelled before submission")
+        try:
+            if job is None:
+                if receipt is not None:
+                    receipt["sent"] = True
+                    ticket._save(data)
+                try:
+                    job = self._submit(ticket, data, digest)
+                except EvaluationRejected:
+                    if receipt is not None:
+                        receipt["rejected"] = True
+                        ticket._save(data)
+                    raise
+            else:
+                with self._lock:
+                    if self._closing:
+                        raise EvaluationError("evaluation client is closing")
+                    self._pending[identity] = {"job_id": job["id"], "digest": digest}
+            if receipt is not None and "job_id" not in receipt:
+                receipt["job_id"] = job["id"]
+                if not data["body"].get("tasks") and not data["body"].get("samplePlan"):
+                    receipt["tasks"] = job["spec"]["tasks"]
+                ticket._save(data)
+            if call and call.cancelled:
+                call.stop(self)
+                raise EvaluationError("evaluation cancelled while submitting", job_id=job["id"])
+            return self._wait(data, job, delivery, ticket if receipt is not None else None)
+        except EvaluationError as exc:
+            exc.ticket = ticket
+            raise
+        finally:
+            # A lost controller is not a cancellation request. Leave the Ticket reconnectable.
+            with self._lock:
+                if self._pending.get(identity, {}).get("digest") == digest:
+                    self._pending.pop(identity, None)
+
+    async def evaluate_async(self, body, **options):
+        return await self._async(body, **options)
+
+    async def resume_async(self, checkpoint, *, intent=None):
+        return await self._async(None, checkpoint=checkpoint, intent=intent)
+
+    async def _async(self, body, **options):
+        call = _AsyncCall()
+        task = asyncio.create_task(asyncio.to_thread(self._evaluate, body, call=call, **options))
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
             try:
-                await asyncio.to_thread(self.close)
+                # All default workers may be waiting on the jobs we need to cancel.
+                with ThreadPoolExecutor(max_workers=1) as control:
+                    await asyncio.get_running_loop().run_in_executor(control, call.stop, self)
             except EvaluationError:
-                pass
+                # The submission may not yet be acknowledged. _execute checks again after submit.
+                if call.ticket and self._pending.get(call.ticket.read()["request_id"], {}).get("job_id"):
+                    raise
             try:
                 await task
             except EvaluationError:
                 pass
-            await asyncio.to_thread(self.close)
             raise
 
     def _cancel_job(self, job_id):

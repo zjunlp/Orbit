@@ -4,7 +4,14 @@ import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
-const ROOTS = ["examples", "scripts", "plugin/skills", "packages/orbit/assets", "packages/python"];
+const ROOTS = [
+  "examples",
+  "scripts",
+  "integrations/rsi",
+  "plugin/skills",
+  "packages/orbit/assets",
+  "packages/python",
+];
 const SKIP = new Set(["__pycache__", "node_modules", ".git", "dist"]);
 const CHECK = `
 import ast, sys
@@ -12,7 +19,20 @@ bad = []
 for path in sys.argv[1:]:
     try:
         with open(path, encoding="utf-8") as fh:
-            ast.parse(fh.read(), filename=path)
+            tree = ast.parse(fh.read(), filename=path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                names = [node.module or ""] if not node.level else []
+            elif isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            else:
+                continue
+            for name in names:
+                if path.startswith("integrations/rsi/") and name.startswith("orbit_evals."):
+                    bad.append(f"{path}:{node.lineno}: use only the public orbit_evals API")
+                if (path.startswith("packages/orbit/assets/python/orbit_evals/")
+                        and "/adapters/" not in path and name.split(".")[0] in {"orbit_rsi", "harnessgrad", "flashrsi"}):
+                    bad.append(f"{path}:{node.lineno}: SDK core must not depend on RSI integrations")
     except SyntaxError as e:
         bad.append(f"{path}:{e.lineno}: {e.msg}")
 print("\\n".join(bad))

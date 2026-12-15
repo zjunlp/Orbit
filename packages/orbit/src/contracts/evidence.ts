@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AtifOrbit, AtifTrajectory } from "./atif.ts";
 import { FailureKind, ReportVerdict, ReviewFile, ReviewItem } from "./bench.ts";
+import { FeedbackRef } from "./candidate.ts";
 import { Artifact } from "./records.ts";
 import { RunTokens } from "./runs.ts";
 import { EnvironmentKind, EnvironmentTrajectory } from "./trajectory.ts";
@@ -10,6 +11,7 @@ import { ChatTrajectory } from "./trajectory-export.ts";
 export const EVIDENCE_KINDS = [
   "agent_trajectory",
   "environment_trajectory",
+  "solve_feedback",
   "artifacts",
   "verification",
   "usage",
@@ -101,6 +103,14 @@ export const EnvironmentTrajectoryEvidence = z.strictObject({
 });
 export type EnvironmentTrajectoryEvidence = z.infer<typeof EnvironmentTrajectoryEvidence>;
 
+export const SolveFeedbackEvidence = z.strictObject({
+  ...Item,
+  run: z.string().nullable(),
+  file: FeedbackRef.optional(),
+  content: z.string().optional(),
+});
+export type SolveFeedbackEvidence = z.infer<typeof SolveFeedbackEvidence>;
+
 export const ArtifactsEvidence = z.strictObject({
   ...Item,
   runs: z.array(
@@ -176,6 +186,7 @@ export const EvidenceSample = z.strictObject({
   evidence: z.strictObject({
     agent_trajectory: AgentTrajectoryEvidence.optional(),
     environment_trajectory: EnvironmentTrajectoryEvidence.optional(),
+    solve_feedback: SolveFeedbackEvidence.optional(),
     artifacts: ArtifactsEvidence.optional(),
     verification: VerificationEvidence.optional(),
     usage: UsageEvidence.optional(),
