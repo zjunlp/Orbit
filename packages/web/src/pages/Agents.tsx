@@ -672,6 +672,11 @@ function Compatibility() {
                 ? " · Orbit checks resources and the environment at startup."
                 : ""}
           </span>
+          {selected.eligibleTasks !== undefined && selected.totalTasks !== undefined && (
+            <span>
+              {selected.eligibleTasks} of {selected.totalTasks} listed tasks admit this Agent.
+            </span>
+          )}
           {(selected.state === "allowed" || selected.state === "ran") && (
             <Link
               className="btn primary sm"

@@ -157,6 +157,7 @@ export function planConsolidation(input: {
   const taskIds = new Set(target.job.spec.tasks);
   const originalTaskIds = new Set(taskIds);
   const resources = { ...target.job.resources };
+  const prompts = target.job.spec.taskPrompts ? { ...target.job.spec.taskPrompts } : undefined;
   let next = target.trials.length;
   const ids = new Set(target.trials.map((t) => t.id));
   for (const d of donors) {
@@ -170,10 +171,17 @@ export function planConsolidation(input: {
       d.job.spec.timeoutMin !== target.job.spec.timeoutMin ||
       d.job.spec.batchSize !== target.job.spec.batchSize ||
       !isDeepStrictEqual(d.job.spec.options, target.job.spec.options) ||
+      Boolean(d.job.spec.taskPrompts) !== Boolean(prompts) ||
       !isDeepStrictEqual(d.job.metrics, target.job.metrics)
     )
       throw new UserError(`incompatible source job ${d.job.id}`);
     for (const t of d.trials) {
+      if (prompts) {
+        const prompt = d.job.spec.taskPrompts?.[t.task];
+        if (!prompt || (taskIds.has(t.task) && !isDeepStrictEqual(prompts[t.task], prompt)))
+          throw new UserError(`incompatible source prompt for ${t.task}`);
+        prompts[t.task] = prompt;
+      }
       if (adoptedKeys.has(key(t)))
         throw new UserError(
           `duplicate ${originalTaskIds.has(t.task) ? "source" : "appended"} trial ${t.task} / ${t.method} / ${sampleLabel(t)}`,
@@ -369,7 +377,7 @@ export function planConsolidation(input: {
     taskSetDigest(taskIds) !== taskSetDigest(target.job.spec.tasks)
       ? { taskSet: taskSetDigest(taskIds) }
       : {}),
-    spec: { ...target.job.spec, tasks: [...taskIds] },
+    spec: { ...target.job.spec, tasks: [...taskIds], ...(prompts && { taskPrompts: prompts }) },
     resources: Object.keys(resources).length ? resources : null,
     state: "done" as const,
     endedAt:

@@ -567,3 +567,33 @@ it("requires equal resource overrides on shared tasks without rejecting compatib
   f.b.resources.t1 = { timeoutMin: 10, memGB: 2 };
   expect(f.newer()?.versus).toMatchObject({ subset: true, pairedTasks: 1 });
 });
+
+it("keeps exact versions distinct under the same legacy revision and follows an explicit parent", () => {
+  const f = comparisonFixture();
+  const id = (c: string) => ({
+    digest: `sha256:${c.repeat(64)}`,
+    parts: {},
+    inexact: [],
+    exact: true,
+  });
+  const a = f.a.revisions.sol;
+  const b = f.b.revisions.sol;
+  if (!a || !b) throw new Error("missing revision");
+  b.revision = a.revision;
+  a.identity = id("a");
+  b.identity = id("b");
+  f.b.spec.lineage.sol = {
+    parentRef: { job: f.a.id, method: "sol", identity: id("a").digest },
+    informedBy: [],
+  };
+  const entries = methodLines([f.a, f.b], f.read)[0]?.revisions;
+  expect(entries).toHaveLength(2);
+  expect(entries?.[0]?.results[0]?.versus?.job).toBe(f.a.id);
+  f.b.spec.taskPrompts = { t1: { originalDigest: id("a").digest, selected: "other" } };
+  expect(f.newer()?.versus).toBeNull();
+  f.b.spec.taskPrompts = undefined;
+  const ref = f.b.spec.lineage.sol.parentRef;
+  if (!ref) throw new Error("missing parent");
+  ref.job = "missing";
+  expect(f.newer()?.versus).toBeNull();
+});

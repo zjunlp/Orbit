@@ -16,6 +16,7 @@ import type {
   BenchInitRequest,
   BenchInitResult,
   BenchJob,
+  BenchJobCheck,
   BenchJobDetail,
   BenchJobFilter,
   BenchJobList,
@@ -253,6 +254,11 @@ export const api = {
     }),
   benchTaskFile: (id: string, signal?: AbortSignal) =>
     req<TaskFileInput>(`/bench/jobs/${enc(id)}/tasks-file`, { signal, cache: "no-store" }),
+  benchCheck: (spec: BenchJobSubmissionInput, folder = "") =>
+    req<BenchJobCheck>(`/bench/jobs/check${folder ? `?folder=${enc(folder)}` : ""}`, {
+      method: "POST",
+      body: JSON.stringify(spec),
+    }),
   benchSubmit: (spec: BenchJobSubmissionInput, folder = "") =>
     req<BenchJob>(`/bench/jobs${folder ? `?folder=${enc(folder)}` : ""}`, {
       method: "POST",

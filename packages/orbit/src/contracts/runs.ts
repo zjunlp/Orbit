@@ -370,6 +370,16 @@ export const RunSpec = z
      * look secret (KEY, TOKEN, SECRET, PASSWORD) are redacted from logs.
      */
     passEnv: z.array(EnvName).default([]),
+    /** Options rendered into the Agent command, also applied to its home and session resumes. */
+    agentOptions: z
+      .object({
+        model: z.string().min(1).optional(),
+        effort: z
+          .string()
+          .regex(/^[A-Za-z0-9_-]+$/)
+          .optional(),
+      })
+      .optional(),
     /** Method bundle directory copied into the Agent home (AGENTS.md / CLAUDE.md, skills). */
     agentBundle: z.string().optional(),
     /** Frozen content expected when the Agent bundle is installed, including generated tools. */
@@ -476,6 +486,12 @@ export const RunSpec = z
           });
       }
     }
+    if (s.agentOptions && !s.auth)
+      ctx.addIssue({
+        code: "custom",
+        path: ["agentOptions"],
+        message: "agentOptions requires auth",
+      });
     if (s.agentPin && !s.auth)
       ctx.addIssue({ code: "custom", path: ["agentPin"], message: "agentPin requires auth" });
     if (s.agentBundleDigest && (!s.agentBundle || !s.auth))

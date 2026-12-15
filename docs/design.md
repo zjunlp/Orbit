@@ -304,6 +304,8 @@ Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态�
 
 ## 6. Agent 与认证
 
+实现由 Agent 定义或候选源码提供，本次选用的配置由 `Method` 表达。H₀、H₁ 由框架指定。有效参数、逐任务兼容与版本复测的后续设计见 [D1](architecture.md#d1-harness)。
+
 **Agent 定义**（`contracts.AgentDefinition`）：Orbit 能驱动的每个 Agent CLI 都是一份声明，内置在 `harness/definitions.ts`，
 用户定义在 `~/.orbit/agents.json`。Agent 名关联 auth profile 的 `harness`、评测配置的 `agent` 和会话的 `harness`。判断被测版本还要核对 §7.2 的配置修订及其覆盖范围。
 
@@ -320,7 +322,7 @@ Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态�
 
 内置 12 个定义：`codex`、`claude-code`（有专属配置写法），以及 `pi`、`opencode`、`kimi-cli`、`gemini-cli`、`aider`、`goose`、
 `qwen-code`、`copilot-cli`、`mini-swe-agent`、`dsh`（纯数据，走通用路径；命令行对照 Harbor `agents/installed/` 核对）。
-内置名不能被覆盖或删除。`orbit agent ls|show|add|rm|check`；`orbit doctor` 报告每个定义的可用性与版本。
+内置名应保留给 Orbit。当前注册表仅对 `codex` 和 `claude-code` 强制判重，其他同名登记问题见 [D1 审计](tasks/20261215-d1-harness-audit.md)。`orbit agent ls|show|add|rm|check`；`orbit doctor` 报告每个定义的可用性与版本。
 
 **Auth profile**（公开字段不含密钥）：`{ name, harness, kind: login | api-key | relay, baseUrl?, model?, env, hostNetwork, secretHint }`，
 保存在 `~/.orbit/auth.json`（0600）。密钥只经本机 HTTP 提交一次（CLI 从 stdin 或环境变量读取，不走 argv）。注入由 kind 与定义决定：
@@ -376,6 +378,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   （runner 已把时间预算用于自身的 Agent 阶段，并为准备与验证留出时间）。
   `BenchService` 监听 Run 变化推进，daemon 重启后从库中恢复。adapter 调用在后台依次进行，不阻塞 API。
   取消先保存 cancelled job 并取消关联 Run，再在后台推进 trial。
+- **请求预检**。`GET /benchmarks/:name/tasks?method=...` 标记逐题限制。`POST /bench/jobs/check` 与提交共用 `freezePlan`，核对任务、能力、安装、profile 和固定身份，返回任务集与配置修订。预检不登记请求或占用资源，提交时重查。
 - **提交身份**：`BenchJobSubmission.requestId` 与 Run 创建身份同一语义（§4.1）；`GET /bench/submissions/:requestId` 精确查询。
   见[提交恢复](guides/evaluation-recovery.md)。
 - **任务集冻结**：`orbit bench split` 按 SHA-256(seed, suite, task) 确定性生成 evolve/gate/final 任务文件与 `split.json` 清单；
@@ -383,13 +386,14 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 - **配置版本与来源**（`MethodRevision`，`harness/revision.ts`）：提交时保存每个配置的 `revision` 与 `basis`（Agent、模型、effort、
   凭据类型、CLI 版本、bundle 摘要、Policy 快照、external 入口或候选摘要）。凭据值不进入摘要。
   external（含候选）、缺少可用版本或模型的 CLI、缺少必要信息的旧记录标 `approximate`。现行修订未固定 CLI 启动模板或候选挂载内容。
-  **精确身份**（`MethodRevision.identity`，`harness/identity.ts`）与 `revision` 并存：`revision` 是历史与可比分组键，`identity` 按内容证明同一性，
+  **精确身份**（`MethodRevision.identity`，`harness/identity.ts`）与 `revision` 并存。配置历史优先按 exact 身份分组，缺失时沿用旧修订。`identity` 按内容证明同一性，
   覆盖 Agent 定义（不含展示字段）、宿主 CLI 与其 Node 运行时的字节、凭据 profile 的端点（凭据类型、`baseUrl`、默认模型、非密钥变量、host 网络）、bundle、模型、effort、凭据类型，候选的源码、命令、变量名与每个运行时挂载的内容
   （`lib/path-digest.ts`：相对路径、可执行位、字节与链接目标，与宿主位置无关）。安装型/镜像型 Agent、external 入口、超限或不可读的目录使其 `exact: false` 并给出原因。
   `expectedIdentities`（`--expect-identity`）不一致或不精确时拒绝提交。daemon 在 `/health` 的 `checks` 中报告它执行的请求检查；
-  daemon 未报告身份检查时，`bench run --expect-identity` 在提交前拒绝。通过 `bench submit` 或 Python SDK 固定身份前，须确认 daemon 报告 `bench.expectedIdentities`，旧版本会忽略该字段。
+  daemon 未报告身份检查时，`bench run --expect-identity` 和带身份约束的 `bench submit` 在提交前拒绝。Python SDK 在离线计划阶段核对 CLI 支持身份检查。
+  Orbit 启动 CLI 时以 Method 的模型优先于 profile 默认值，命令、认证环境和续接会话共用生效参数。自管命令的 adapter 负责自身选项。
   候选挂载在 solve RunSpec 中以 `Mount.digest` 固定，Agent 定义、宿主 CLI、Node 与端点以 `RunSpec.agentPin` 固定，启动前再核对，不一致则不启动（判为 infra 无效）。
-  可选 `lineage[method] = { parent?, note?, informedBy[] }` 由用户显式填写，只记录来源，不定义方法谱系。`expectedRevisions` /
+  可选 `lineage[method].parentRef = { job, method, identity }` 指向一个精确父版本，子版本须有不同的精确身份。保留原有 parent、note、informedBy。`expectedRevisions` /
   `--expect-revision` 在创建 job 前校验。见[配置历史](guides/configuration-history.md)与[评测历史](guides/evaluation-history.md)。
 - **任务资源文件**（`bench/library/resources.ts`）：`orbit bench add --resources <file>` 登记 `{ version: 1, default, tasks: { <task>: {...} } }`，
   只覆盖 solve Run（任务条目 > default > 适配器；CLI `--timeout` 最优先），提交时解析后的值冻结进 `BenchJob.resources`。Orbit 从不写这个文件。
@@ -587,11 +591,13 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **一次候选评测就是一个 BenchJob**：框架给出任务 ID、seed 与配置；Orbit 运行 solve、独立 verify、score 与报告，返回前等待全部关联 Run
   清理完成、租约释放。无效或不完整评测不变为算法的零分。
 - **候选**：`Method.candidate` 仅用于 external 配置，保存源码目录及 SHA-256、argv、非密钥 env、passEnv 引用与只读运行时挂载；
-  候选摘要覆盖源码摘要、命令、环境配置、传递的变量名与挂载声明。benchmark 须声明 `candidateProtocol: orbit.candidate/1`。
+  候选摘要覆盖源码摘要、命令、环境配置、传递的变量名与挂载声明。benchmark 须声明 `candidateProtocol: orbit.candidate/1`。限定 `inputKind` 的候选还要求匹配 `candidateInputKind`。
+  按题改写的 `taskPrompts` 随计划冻结，校验目录与实际原题摘要，只投递当前题。它参与计划与可比性检查，独立于 Harness 身份。
   此路径要求 Docker、独立验证和公开输入，不支持 `agentTask.tools`。daemon 校验源码并复制到 trial staging 只读挂载。候选读取
   `ORBIT_CANDIDATE_TASK` 请求（task_id、seed、公开 instruction 与 input），产出 benchmark 要求的答案／补丁，不能自报分数。
   verify 不接收候选环境、凭据或源码。task catalog 的 `public` 字段只含可公开的题干与元数据。
-- 候选依赖必须预装或显式只读挂载，Orbit 不悄悄替换 benchmark 镜像。HarnessGrad 与 FlashRSI 插件只调用候选入口，评分由 Orbit benchmark 产生。
+- 候选依赖必须预装或显式只读挂载，Orbit 不悄悄替换 benchmark 镜像。框架通过 `evaluation_request`、`EvaluationClient.check/evaluate/evaluate_async` 和 `evaluation_samples` 复用同一评测流程，评分由 Orbit benchmark 产生。
+  `save_harness/load_harness` 保存可迁移的源码或 bundle、配置和精确身份。插件可选框架源码、固定 Harness 或登记 CLI 加可编辑 bundle。
   框架的自动断点续跑与 Ticket 关联尚未实现。见 [RSI 评测指南](guides/rsi-evaluation.md)。
 
 ### 7.12 轨迹

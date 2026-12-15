@@ -9,9 +9,11 @@ import { AuthStore } from "../src/auth/index.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { toRunSpec } from "../src/bench/run-spec.ts";
 import { BenchService } from "../src/bench/service.ts";
+import { planDigest } from "../src/bench/summary.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   type AdapterRunSpec,
+  BenchJobSpec,
   Benchmark,
   Candidate,
   CandidateRequest,
@@ -20,6 +22,7 @@ import {
 } from "../src/contracts/index.ts";
 import { methodBasis, revisionOf } from "../src/harness/revision.ts";
 import { inspectCandidate } from "../src/lib/candidate.ts";
+import { contentDigest } from "../src/lib/content-digest.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 
@@ -235,8 +238,29 @@ it("admits only explicitly capable benchmarks and checks source identity before 
   const runs = new RunService({ store, paths, auth, probe: vi.fn() });
   const registry = new BenchmarkRegistry(paths.benchmarks);
   const adapter = join(f.root, "adapter.mjs");
-  const script = (support: boolean) =>
-    `#!${process.execPath}\nconsole.log(JSON.stringify({tasks:[{id:'one',title:null,supported:true,reason:null,tags:{},public:{prompt:'Compute 2+2'}}],capabilities:{methods:['external'],conditions:{},scoreKind:'binary',rescore:'score',${support ? "candidateProtocol:'orbit.candidate/1'," : ""}}}));\n`;
+  const script = (support: boolean, kind?: string) => {
+    const result = {
+      tasks: [
+        {
+          id: "one",
+          title: null,
+          supported: true,
+          reason: null,
+          tags: {},
+          public: { prompt: "Compute 2+2" },
+        },
+      ],
+      capabilities: {
+        methods: ["external"],
+        conditions: {},
+        scoreKind: "binary",
+        rescore: "score",
+        candidateProtocol: support ? "orbit.candidate/1" : undefined,
+        candidateInputKind: kind,
+      },
+    };
+    return `#!${process.execPath}\nconsole.log(JSON.stringify(${JSON.stringify(result)}));\n`;
+  };
   writeFileSync(adapter, script(false), { mode: 0o700 });
   registry.put({ name: "fixture", path: f.root, adapter });
   const bench = new BenchService({ store, paths, runs, registry, auth });
@@ -255,7 +279,72 @@ it("admits only explicitly capable benchmarks and checks source identity before 
   await expect(bench.submit({ ...input, methods: [changed] })).rejects.toThrow(
     /source digest changed/,
   );
+  const constrained = {
+    ...input,
+    methods: [{ ...f.method, candidate: { ...f.candidate, inputKind: "workspace" as const } }],
+  };
+  for (const kind of [undefined, "text"]) {
+    writeFileSync(adapter, script(true, kind));
+    await expect(bench.check(constrained)).rejects.toThrow(/workspace/);
+    await expect(bench.submit(constrained)).rejects.toThrow(/workspace/);
+  }
+  const text = {
+    ...input,
+    methods: [{ ...f.method, candidate: { ...f.candidate, inputKind: "text" as const } }],
+    taskPrompts: { one: { originalDigest: contentDigest("Compute 2+2"), selected: "Try again" } },
+  };
+  await expect(bench.check(text)).resolves.toMatchObject({ tasks: ["one"] });
+  const invalid: NonNullable<BenchJobSpec["taskPrompts"]>[] = [
+    {},
+    { one: { originalDigest: contentDigest("stale") } },
+  ];
+  for (const taskPrompts of invalid) {
+    await expect(bench.check({ ...text, taskPrompts })).rejects.toThrow(/prompt/i);
+    await expect(bench.submit({ ...text, taskPrompts })).rejects.toThrow(/prompt/i);
+  }
+  writeFileSync(adapter, script(true, "workspace"));
+  await expect(bench.check(constrained)).resolves.toMatchObject({ tasks: ["one"] });
+  expect(store.listJobs()).toHaveLength(0);
+  expect(store.listRuns()).toHaveLength(0);
   const job = await bench.submit(input);
   expect(job.revisions.candidate?.basis.candidateDigest).toMatch(/^sha256:/);
   expect(bench.job(job.id).trials).toHaveLength(1);
+});
+
+it("pins each public question and applies only that trial's prompt outside the candidate", () => {
+  const f = fixture();
+  const prompt = { originalDigest: contentDigest("Compute 2+2"), selected: "Retry: compute 2+2" };
+  const method = { ...f.method, candidate: { ...f.candidate, inputKind: "text" as const } };
+  const spec = BenchJobSpec.parse({
+    benchmark: "fixture",
+    methods: [method],
+    tasks: ["one"],
+    taskPrompts: { one: prompt },
+  });
+  const original = { ...spec, taskPrompts: undefined };
+  expect(planDigest({ spec })).not.toEqual(planDigest({ spec: original }));
+  const make = () =>
+    RunSpec.parse(
+      toRunSpec(
+        f.adapter,
+        method,
+        f.benchmark,
+        "solve",
+        f.definition,
+        join(f.root, "staging"),
+        undefined,
+        { task: "one", seed: 1 },
+        prompt,
+      ),
+    );
+  const task = make().mounts.find((m) => m.target === "/orbit-candidate-task.json");
+  assert(task?.source);
+  const request = CandidateRequest.parse(JSON.parse(readFileSync(task.source, "utf8")));
+  expect(request.input).toEqual({
+    kind: "text",
+    questions: [{ id: "one", prompt: prompt.selected }],
+  });
+  expect(inspectCandidate(f.source)).toBe(f.candidate.digest);
+  prompt.originalDigest = contentDigest("other");
+  expect(make).toThrow(/prompt/);
 });

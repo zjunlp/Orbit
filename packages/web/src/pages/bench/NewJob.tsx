@@ -278,6 +278,7 @@ function NewJobForm({
   }, [stage]);
   const changeStage = (nextStage: number) => {
     setStage(nextStage);
+    setChecked(null);
     setError(null);
   };
   const taskDraftKey = `orbit.evaluation-task-file.v1:${JSON.stringify([source?.id ?? "new", preset, subset])}`;
@@ -358,6 +359,8 @@ function NewJobForm({
   const [copyNotice, setCopyNotice] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checked, setChecked] = useState<number | null>(null);
   const submissionPending = useRef(false);
   const [reviewedPolicies, setReviewedPolicies] = useState<Map<string, ReviewedPolicy> | null>(
     null,
@@ -646,7 +649,15 @@ function NewJobForm({
       setError((e as Error).message);
     }
   };
-  const submit = () => {
+  const cannotSubmit =
+    submitting ||
+    Boolean(taskSelectionError(taskSelection)) ||
+    blocked ||
+    info.loading ||
+    Boolean(info.error) ||
+    !current ||
+    !registered;
+  const submit = async (checkOnly = false) => {
     if (submitting || submissionPending.current) return;
     try {
       const taskError = taskSelectionError(taskSelection);
@@ -664,13 +675,19 @@ function NewJobForm({
           "Environment digest is unavailable. Refresh the environment before starting.",
         );
       const methods = buildMethods(drafts, capabilities, profiles, definitions, cells);
-      const spec = withLineage(evaluationSpec(fields, methods, tasks, source), {
-        parent,
-        note,
-        informedBy,
-        method: lineageMethod?.name.trim(),
-      });
+      const spec = withLineage(
+        evaluationSpec(fields, methods, tasks, source),
+        {
+          parent,
+          note,
+          informedBy,
+          method: lineageMethod?.name.trim(),
+        },
+        source,
+        sourceMethods.length === 1 ? sourceMethods[0]?.name : undefined,
+      );
       setError(null);
+      setChecked(null);
       setSubmitting(true);
       submissionPending.current = true;
       const expectedPolicyDigests = reviewedPolicies
@@ -678,14 +695,20 @@ function NewJobForm({
             Array.from(reviewedPolicies, ([name, policy]) => [name, policy.digest]),
           )
         : undefined;
-      onSubmit(
-        {
-          ...spec,
-          expectedPolicyDigests,
-          expectedBenchmarkDigest,
-        },
-        folder.trim(),
-      );
+      const input = { ...spec, expectedPolicyDigests, expectedBenchmarkDigest };
+      if (checkOnly) {
+        setChecking(true);
+        try {
+          const result = await api.benchCheck(input, folder.trim());
+          setChecked(result.tasks.length);
+        } finally {
+          setChecking(false);
+          setSubmitting(false);
+          submissionPending.current = false;
+        }
+        return;
+      }
+      onSubmit(input, folder.trim());
     } catch (e) {
       if (e instanceof BatchSizeError) {
         setError(null);
@@ -1240,7 +1263,7 @@ function NewJobForm({
             </>
           )}
           {stage === 2 && (
-            <section className="card">
+            <section className="card" onChange={() => setChecked(null)}>
               <div className="card-b col" style={{ gap: 16 }}>
                 {calibration && (
                   <dl className="kv">
@@ -1532,6 +1555,12 @@ function NewJobForm({
               </div>
             </section>
           )}
+          {checked !== null && !error && (
+            <div className="callout" role="status">
+              Last check passed for {amount(checked, "task")}. No job was created. Starting the
+              evaluation will check the current settings again.
+            </div>
+          )}
           {error && (
             <div className="callout" role="alert">
               {error}
@@ -1577,6 +1606,16 @@ function NewJobForm({
                 Back
               </button>
             )}
+            {stage === 2 && (
+              <button
+                type="button"
+                className="btn"
+                disabled={cannotSubmit}
+                onClick={() => void submit(true)}
+              >
+                {checking ? "Checking…" : "Check configuration"}
+              </button>
+            )}
             {stage < 2 ? (
               <button
                 type="button"
@@ -1600,18 +1639,14 @@ function NewJobForm({
               <button
                 type="button"
                 className="btn primary"
-                disabled={
-                  submitting ||
-                  Boolean(taskSelectionError(taskSelection)) ||
-                  blocked ||
-                  info.loading ||
-                  Boolean(info.error) ||
-                  !current ||
-                  !registered
-                }
+                disabled={cannotSubmit}
                 onClick={() => void submit()}
               >
-                {submitting ? "Starting…" : calibration ? "Start calibration" : "Start evaluation"}
+                {submitting && !checking
+                  ? "Starting…"
+                  : calibration
+                    ? "Start calibration"
+                    : "Start evaluation"}
               </button>
             )}
           </div>

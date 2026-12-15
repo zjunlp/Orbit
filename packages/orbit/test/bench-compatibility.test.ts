@@ -34,7 +34,7 @@ it("targeted admission and submit share MCP, requires, auth-kind and harness rul
     rescore: "score",
   });
   vi.spyOn(library, "infoOf").mockImplementation(async () => ({
-    tasks: [],
+    tasks: [{ id: "one", title: null, supported: true, reason: null, tags: {} }],
     metrics: [],
     capabilities: caps,
   }));
@@ -66,5 +66,39 @@ it("targeted admission and submit share MCP, requires, auth-kind and harness rul
     reason: expect.stringContaining("multiTurn"),
   });
   expect(check).toThrow("multiTurn");
+  def.capabilities.multiTurn = true;
+  delete def.command.resume;
+  expect(await state()).toMatchObject({
+    state: "blocked",
+    reason: expect.stringContaining("resume"),
+  });
+  expect(check).toThrow("resume");
+  caps.requires = [];
+  def.command.run = ["synthetic", "{instruction}"];
+  expect(() =>
+    checkMethod(
+      { agents, auth } as unknown as PlanningDeps,
+      { ...method, effort: "high" } as Method,
+      [],
+      undefined,
+      true,
+    ),
+  ).toThrow("effort");
+  const restricted = {
+    id: "a",
+    supported: true,
+    reason: null,
+    title: null,
+    tags: {},
+    methodLimit: { methods: ["oracle", "empty"], reason: "controls only" },
+  };
+  const tasks = [restricted];
+  vi.mocked(library.infoOf).mockResolvedValue({ tasks, metrics: [], capabilities: caps });
+  expect(await state()).toMatchObject({
+    state: "blocked",
+    reason: expect.stringContaining("controls only"),
+  });
+  tasks.push({ ...restricted, id: "b", methodLimit: { methods: ["cli"], reason: "CLI only" } });
+  expect(await state()).toMatchObject({ state: "allowed", eligibleTasks: 1, totalTasks: 2 });
   expect(agentCompatibility(def, undefined, profiles)).toMatchObject({ state: "unknown" });
 });

@@ -16,6 +16,7 @@ import {
   type BenchConsolidateInput,
   type BenchConsolidateResult,
   type BenchJob,
+  BenchJobCheck,
   type BenchJobDetail,
   type BenchJobFilter,
   type BenchJobList,
@@ -30,15 +31,19 @@ import {
   BenchSubmissionIdentity,
   type BenchSubmissionLookup,
   BenchSubmissionRequestId,
+  type BenchTaskList,
   type BenchTimeline,
   type BenchUsage,
   CalibrationRequest,
   type CalibrationRequestInput,
   calibrationMethods,
+  capabilityAllows,
   Folder,
   type FolderExportResult,
   type FolderMoveResult,
+  isCliMethod,
   type Method,
+  MethodAgent,
   type MethodList,
   type Outcome,
   type Run,
@@ -64,7 +69,15 @@ import {
   planConsolidation,
   sameMethodSetup,
 } from "./consolidate.ts";
-import { agentCatalog, agentCompatibility, authTests, compatibility, methodLines } from "./hub.ts";
+import {
+  agentBlocker,
+  agentCatalog,
+  agentCompatibility,
+  authTests,
+  compatibility,
+  methodLines,
+  taskMethodBlocker,
+} from "./hub.ts";
 import { supportedBenchmarks } from "./library/benchmarks/index.ts";
 import { BenchmarkLibrary } from "./library/index.ts";
 import { usesHarbor } from "./library/preparation-recipes.ts";
@@ -212,6 +225,28 @@ export class BenchService {
 
   // ---- benchmarks ----
 
+  /** Structural coverage only. Check a concrete submission for its selected credentials and files. */
+  async taskList(name: string, method?: string): Promise<BenchTaskList> {
+    if (method === undefined) return this.library.taskList(name);
+    const agent = MethodAgent.parse(method);
+    const cli = isCliMethod({ agent });
+    const def = cli ? this.agents.get(agent) : null;
+    if (cli && !def) throw new UserError(`unknown Agent ${agent}`);
+    const listing = await this.library.taskList(name);
+    const caps = listing.capabilities;
+    const blocked = def
+      ? agentBlocker(def, caps?.methods, caps?.requires ?? [], caps?.solveBackend)
+      : caps && !capabilityAllows(caps.methods, agent)
+        ? `${name} does not support ${agent} methods`
+        : null;
+    const tasks = listing.tasks.map((task) => {
+      if (!task.supported) return task;
+      const reason = blocked ?? taskMethodBlocker(task, agent);
+      return reason ? { ...task, supported: false, reason } : task;
+    });
+    return { ...listing, tasks, checkedMethod: agent };
+  }
+
   async split(name: string, input: unknown): Promise<BenchSplitResult> {
     const request = BenchSplitRequest.parse(input);
     const b = this.library.benchmark(name);
@@ -226,6 +261,19 @@ export class BenchService {
     const job = this.deps.store.getJob(id);
     if (!job) throw new NotFoundError(`bench job not found: ${id}`);
     return readJobTaskFile(this.deps.paths, job);
+  }
+
+  async check(
+    input: BenchJobSubmissionInput,
+    opts: { folder?: string } = {},
+  ): Promise<BenchJobCheck> {
+    const { job } = await freezePlan(this.planning, input, opts);
+    return BenchJobCheck.parse({
+      benchmark: job.spec.benchmark,
+      tasks: job.spec.tasks,
+      taskSet: job.taskSet,
+      revisions: job.revisions,
+    });
   }
 
   async submit(input: BenchJobSubmissionInput, opts: { folder?: string } = {}): Promise<BenchJob> {
@@ -511,7 +559,10 @@ export class BenchService {
         {
           benchmark: name,
           cells: Object.fromEntries(
-            defs.map((def) => [def.name, agentCompatibility(def, info.capabilities, profiles)]),
+            defs.map((def) => [
+              def.name,
+              agentCompatibility(def, info.capabilities, profiles, info.tasks),
+            ]),
           ),
         },
       ],
@@ -521,7 +572,13 @@ export class BenchService {
   /** Which CLI Agent can take which registered benchmark, by the submission checks. */
   compatibility(): BenchCompatibility {
     const { catalog, jobs } = this.catalogEvidence();
-    return compatibility(this.agents.list(), catalog.entries, jobs, this.deps.auth?.list() ?? []);
+    return compatibility(
+      this.agents.list(),
+      catalog.entries,
+      jobs,
+      this.deps.auth?.list() ?? [],
+      (b) => this.library.listing(b).data?.tasks,
+    );
   }
 
   /** Method lines with revisions and results compared with the previous revision. */

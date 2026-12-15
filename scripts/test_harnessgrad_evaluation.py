@@ -15,21 +15,32 @@ from orbit_evals.adapters import harnessgrad
 
 class FakeClient:
     def __init__(self, **options):
+        self.work_root = Path(options["work_root"])
+        self.work_root.mkdir(parents=True, exist_ok=True)
         self.body = None
         self.closed = 0
-    def catalog(self, benchmark):
+    def catalog(self, benchmark, *, agent=None):
         return {'benchmarkDigest': 'sha256:' + 'a' * 64,
             'capabilities': {'candidateProtocol': 'orbit.candidate/1'},
             'official': {'name': 'official', 'metric': 'score'}, 'metrics': [],
             'tasks': [{'id': 'one', 'title': 'Public', 'supported': True, 'public': {'prompt': 'Solve this.'}}]}
+    def check(self, body):
+        name = body["methods"][0]["name"]
+        return {"revisions": {name: {"identity": {"exact": True, "digest": "sha256:" + "1"*64}}}}
+
+    def read_trajectory(self, run_id):
+        return {"steps": []}
+
     def evaluate(self, body, *, context):
         self.body = body
         entries = [{'task': 'one', 'evaluation': 'valid', 'value': 25 + index * 50,
                     'trial': str(index), 'solveRunId': 'solve', 'verifyRunId': 'verify'}
                    for index in range(body['seeds'])]
         return {'job': {'id': 'job'}, 'cleanup': {'complete': True},
-            'report': {'metric': 'score', 'official': {'name': 'benchmark-rule'},
-                       'methods': [{'method': 'candidate', 'official': {'value': 0.125}, 'entries': entries}]},
+            'trials': [{'id': e['trial'], 'method': body['methods'][0]['name'], 'task': e['task'],
+                        'solveRunId': 'solve', 'verifyRunId': 'verify', 'outcome': {}} for e in entries],
+            'report': {'metric': 'score', 'revision': 1, 'official': {'name': 'benchmark-rule'},
+                       'methods': [{'method': body['methods'][0]['name'], 'official': {'value': 0.125}, 'entries': entries}]},
             'artifacts': [{'run_id': 'solve', 'files': [{'path': 'candidate-trace.jsonl'}]}]}
     def read_artifact(self, run_id, path):
         return '{"event":"fixture trace"}\n'
@@ -75,7 +86,7 @@ class ProviderTests(unittest.TestCase):
         original = self.provider.client.evaluate
         def with_review(*args, **kwargs):
             result = original(*args, **kwargs)
-            result['trials'] = [{'id': '0', 'solveRunId': 'solve', 'verifyRunId': 'verify',
+            result['trials'] = [{'id': '0', 'method':'candidate', 'task':'one', 'solveRunId': 'solve', 'verifyRunId': 'verify',
                 'outcome': {'review': {'items': [{'criterion': 'native checks', 'score': 0,
                     'reasoning': 'FAILED public-test-name'}], 'details': {'resolved': False},
                     'files': [{'path': 'private-evaluator-file'}], 'unknown_private': 'do not project'},
@@ -91,17 +102,56 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn('private-evaluator-file', json.dumps(verdict))
         self.assertNotIn('do not project', json.dumps(verdict))
 
+    def test_registered_harness_on_cli_only_benchmark(self):
+        options = {**self.provider.options, "harness": {"name": "h0", "agent": "custom", "auth": "example"}}
+        provider = harnessgrad.create_provider(options)
+        catalog = provider.client.catalog("fixture")
+        catalog["capabilities"] = {"methods": ["cli"]}
+        provider.client.catalog = lambda name, agent=None: catalog
+        provider.catalog(self.context["dataset"])
+        result = provider.evaluate(self.candidate, ["one"], 2, self.context)
+        self.assertEqual(provider.client.body["methods"], [options["harness"]])
+        self.assertIn("h0", provider.client.body["expectedIdentities"])
+        self.assertEqual(json.loads(result["measurement"]["traces"]["one"]), {"steps": []})
+        with self.assertRaisesRegex(ValueError, "fixed Harness"):
+            provider.evaluate({**self.candidate, "digest": "edited"}, ["one"], 2, self.context)
+
+    def test_reused_source_preserves_native_trace(self):
+        selection = {"methods": [{"agent":"external", "name":"saved", "candidate":{"source":str(self.source)}}],
+                     "expectedIdentities": {"saved":"sha256:"+"1"*64}}
+        provider = harnessgrad.create_provider({**self.provider.options, "harness": selection})
+        provider.catalog(self.context["dataset"])
+        result = provider.evaluate(self.candidate, ["one"], 1, self.context)
+        self.assertIn("fixture trace", result["measurement"]["traces"]["one"])
+
+    def test_versioned_bundle_only_snapshots_selected_files(self):
+        options = {**self.provider.options, "harness": {"name": "h0", "agent": "custom", "auth": "example"},
+                   "bundle_from": "instructions"}
+        provider = harnessgrad.create_provider(options)
+        provider.catalog(self.context["dataset"])
+        bundle = self.source / "instructions"
+        bundle.mkdir()
+        path = bundle / "AGENTS.md"
+        path.write_text("v0")
+        provider.evaluate(self.candidate, ["one"], 1, self.context)
+        frozen = Path(provider.client.body["methods"][0]["bundle"])
+        path.write_text("v1")
+        self.assertEqual((frozen / "AGENTS.md").read_text(), "v0")
+        self.assertFalse((frozen / "agent.py").exists())
+        with self.assertRaisesRegex(ValueError, "relative path"):
+            harnessgrad.create_provider({**options, "bundle_from": "../outside"})
+
     def test_candidate_protocol_is_required(self):
         original = self.provider.client.catalog('fixture')
         original['capabilities'] = {}
-        self.provider.client.catalog = lambda name: original
+        self.provider.client.catalog = lambda name, agent=None: original
         with self.assertRaisesRegex(ValueError, 'candidate protocol'):
             self.provider.catalog('fixture')
 
     def test_official_rule_is_required(self):
         original = self.provider.client.catalog('fixture')
         original.pop('official')
-        self.provider.client.catalog = lambda name: original
+        self.provider.client.catalog = lambda name, agent=None: original
         with self.assertRaisesRegex(ValueError, 'official scoring'):
             self.provider.catalog('fixture')
 

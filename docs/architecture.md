@@ -185,7 +185,7 @@ CLI、Web、MCP、SDK 可按受众提供不同操作子集，语义由 daemon �
 
 普通独立评测不要求修改权限。框架提交 H₁ 时保留父版本和改动来源。依赖可用且授权允许时，用户能独立复测 H₁，另一个兼容框架也能直接引用它作为 H₀。改进器自身使用的模型与被测配置分开记录。
 
-**当前差距。** [Method](../packages/orbit/src/contracts/bench.ts) 将 CLI 与 `external + candidate` 分开。现有 [HarnessGrad 接入](../packages/orbit/assets/python/orbit_evals/adapters/harnessgrad.py) 冻结候选并传递有效配置。
+**当前差距。** [Method](../packages/orbit/src/contracts/method.ts) 将 CLI 与 `external + candidate` 分开。通用 [EvaluationClient](../packages/orbit/assets/python/orbit_evals/client.py) 可以提交登记过的 CLI。[HarnessGrad](../packages/orbit/assets/python/orbit_evals/adapters/harnessgrad.py) 和 [FlashRSI](../packages/orbit/assets/python/orbit_evals/adapters/_flashrsi.py) 插件目前都只提交源码候选。
 [候选组装](../packages/orbit/src/bench/run-spec.ts) 要求 Docker、独立验证和明确的公开输入，不支持通过此路径注入 Agent 工具。
 [SWE-bench](../examples/bench-adapters/swebench/adapter.py) 声明 `orbit.candidate/1`，当前[通用 Harbor 适配器](../packages/orbit/src/bench/adapters/harbor/index.ts) 只声明 oracle、empty、CLI。引入官方 Trial 并不会自动使它支持 RSI 候选。
 
@@ -197,11 +197,7 @@ CLI、Web、MCP、SDK 可按受众提供不同操作子集，语义由 daemon �
 | 评测条件 | 任务与数据版本、样本计划、运行时与协议、实际输入和工具绑定、隔离、预算、批次、评分器与聚合 | 更换验证方式、样本分组或授权的选择规则要留痕，重新判断可比性 |
 | 执行事实 | 实际节点、物理路径、分配、有效入口、运行时实测版本、阶段与时间 | 同一版本可以有多次执行。单纯排队顺序和等价放置不改变前两项，仍保留实际差异 |
 
-[当前配置摘要](../packages/orbit/src/harness/revision.ts)包含候选源码摘要、命令、环境与挂载声明。[挂载契约](../packages/orbit/src/contracts/candidate.ts)只记录路径与模式，宿主上的内容仍可变化。
-CLI 版本也不能证明[启动模板](../packages/orbit/src/harness/index.ts)未变。普通任务的 [planDigest](../packages/orbit/src/bench/summary.ts)只包含配置名与 Agent 名等计划信息，不能证明两次使用同一 H₀。
-
-目标是在提交时解析并固定有效配置，校验 `expectedRevisions`。依赖使用不可变快照或按内容寻址的只读版本，启动前复核实际绑定，防止排队期间发生替换。凭据只记录必要的非秘密引用。候选不能继承验证器凭据，独立验证器不接收候选源码和认证。
-实际版本不符或要求精确身份却无法核验时拒绝执行并报告差异。历史近似版本保留原标记，不能自动升级为精确版本。
+[历史修订](../packages/orbit/src/harness/revision.ts)用于配置分组。[内容身份](../packages/orbit/src/harness/identity.ts)已覆盖命令模板、宿主 CLI、依赖挂载内容等，`expectedIdentities` 可固定精确版本，启动时复核关键输入。详见[现行契约 §7.2](design.md)。摘要可用于校验，无法单独恢复已丢失的文件，也不能证明某个参数已传给程序。
 
 ### 4.3 匹配条件与扩展点
 
@@ -237,7 +233,7 @@ Orbit 校验并补齐认证、资源、命名等受控字段，[TrialMachine](..
 | 验证由谁驱动 | 共享解题环境 | 独立验证环境 |
 | --- | --- | --- |
 | Orbit（现有） | 同一 Docker Run 在主命令结束后执行 `after` | solve Run 交付提交物，Orbit 再发起 verify Run |
-| 可信上游 runner（目标） | 一个外层 Run，runner 在原环境内验证 | 一个外层 Run，runner 内部切换到独立环境验证 |
+| 可信上游 runner（官方 Harbor） | 一个外层 Run，runner 在原环境内验证 | 一个外层 Run，runner 内部切换到独立环境验证 |
 
 - 独立验证是硬要求时，拒绝共享或无法证明隔离的组合。外层 Run 数量和进程退出码都不能证明独立性。只允许显式受信的运行时提交被测方无法改写的裁判证据。
 - 每个正常尝试按协议只执行一遍验证流程。runner 已验证时，Orbit 解析并核对结果，不能再启动同一验证。多步任务仍保留每步的判分依据。
@@ -246,6 +242,27 @@ Orbit 校验并补齐认证、资源、命名等受控字段，[TrialMachine](..
 **Harbor 执行。** 每次尝试由一个受控 process Run 承载一个官方 Trial。Orbit 负责作业编排、资源和证据，Harbor 驱动任务与验证。Python 属于外部运行时，daemon 不依赖 Python。原生任务沿用已有 adapter 和同一套 Run 管理。详见[退役记录](tasks/20261214-retire-ts-harbor.md)。
 CLI 与自定义 Harness 使用同一个连接器，按冻结配置交付实现、权限与公开输入。每个组合须通过隔离验证才能声明候选能力。
 容器全程可追踪。顺序阶段按各维最大值预留，确认上一环境释放后才能启动下一环境。重叠阶段按并存需求求和，清理未确认时保留租约。
+
+<a id="d1-harness"></a>
+### 4.5 D1 · Agent / Harness 细化设计
+
+**[D1.1–D1.4 已实现](tasks/20261215-d1-harness-core.md)。** 官方 Harbor 的任务级 MCP、Skills 和源码候选保留为 D1.5。[现状审计与复现](tasks/20261215-d1-harness-audit.md)以 `c4889992` 为基线。沿用 `AgentDefinition`、`Method`、`Candidate` 和现有运行路径。H₀、H₁ 是实验中的角色，同一配置应能在普通评测和框架评测之间传递。
+
+| 责任 | 设计与落点 |
+| --- | --- |
+| 谁提供实现 | 用户或框架提交登记名、登记名加 bundle，或源码快照。框架声明要改的是提示、Skills 还是代码。只能运行的 CLI 可以做基线，修改源码需要实现方提供可编辑源码 |
+| 哪些参数生效 | `harness/` 在生成身份和启动命令前解析一次配置。模型显式覆盖优先于 profile 默认值。由实际启动方明确使用 argv、环境变量或配置文件传递。显式选项无接收方式时提前报错，保留 adapter 自行启动并消费参数的场景 |
+| 哪些任务能跑 | `bench/planning.ts` 和兼容性查询复用同一套判定。先看方法与任务限制、输入和提交物，再核对安装方式、运行时、验证隔离及必需工具。具体请求再查本机可用性和所选 profile。返回逐任务原因，冻结计划时复核，不私自缩小样本集 |
+| 怎样启动 | 原生 `agentTask` 与官方 Harbor 连接器共用解析结果，分别负责容器挂载或上传。启动前核对已固定的程序、依赖和 bundle。凭据只在执行节点解析，验证器不接收候选源码与认证。调度层继续只处理 Run |
+| 怎样复测 | 复用 `Method`、精确身份和现有提交接口。调用方保存可重定位的源码或 bundle、入口、依赖引用与摘要。复测时重新绑定本机路径并验内容。新血缘可定位父 Job 和方法，旧 `revision` 继续可读 |
+
+**优先把工作区任务跑准。** 任务已有的 `text`、`workspace` 输入类型应在提交前可见。一个公开题干不能证明任务只需文本回答。插件只接受单题文本时，工作区补丁任务要在建 Job 前拒绝。目录覆盖、具体请求可启动、已有实跑证据分别展示。保留离线 `bench submit --plan` 的格式与摘要检查语义。
+
+**框架入口。** [通用 SDK](guides/rsi-evaluation.md#shared-interface-for-any-framework) 按同一份请求支持同步评测、异步评测和 Ticket 恢复。HarnessGrad 插件映射重复次数、逐题分数和反馈。FlashRSI 插件按框架给定的任务顺序返回轨迹并通知回调。框架负责样本划分、候选生成和选择，插件不增加评测状态机。
+
+**身份和题目分别冻结。** 相同实现、模型与通用提示在不同样本集上应保持同一被测身份。框架变更通用提示或 Skills 产生新版本。单题提示改写随该题进入评测条件并保留摘要，只向当前 Trial 交付。框架选择数据划分和改进方式，Orbit 负责核对配置、执行和证据归属。
+
+**工具按来源处理。** Harness 自带的 Skills 属于被测版本。Benchmark 提供的 Skills、MCP 服务和必需的会话能力属于任务条件。先支持连接器可以等价交付的组合，保持可选工具的现有行为。仅声明 `multiTurn` 无法证明能恢复指定会话。所需能力未接通时指出具体缺项，保留原限制。
 
 <a id="control"></a>
 ## 5. 资源调度属于通用 Run 层

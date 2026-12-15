@@ -22,7 +22,7 @@ def tasks(req):
                          'unit': 'task', 'errors': 'exclude'},
             'capabilities': {'identity': {'id': 'rsi-control', 'name': 'RSI integration control', 'version': '1'},
                              'methods': ['external', 'oracle', 'empty'],
-                             'candidateProtocol': 'orbit.candidate/1',
+                             'candidateProtocol': 'orbit.candidate/1', 'candidateInputKind': 'text',
                              'conditions': {'Scope': 'Explicit offline fixture; no model calls or research claims'},
                              'scoreKind': 'binary', 'rescore': 'evidence'}}
 

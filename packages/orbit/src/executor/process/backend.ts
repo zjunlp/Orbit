@@ -101,7 +101,7 @@ export async function launchProcess(
         agentDir: dirs.agent,
         env: h.env,
         envFile: Object.keys(h.secretEnv).length > 0 ? secrets : null,
-        pathDirs: h.cli?.pathDirs ?? [],
+        pathDirs: h.pathDirs,
       };
       // A runner that starts the Agent itself (e.g. inside an upstream environment) reads what the
       // shim would inject: the same CLI, home, environment and credentials. No secret is in here.

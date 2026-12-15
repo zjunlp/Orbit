@@ -147,6 +147,10 @@ export type MethodRevision = z.infer<typeof MethodRevision>;
 
 /** How a method came about, stated by whoever submitted it; never inferred (design §7.2). */
 export const MethodLineage = z.object({
+  /** Unambiguous parent even if a different executable shares the legacy revision. */
+  parentRef: z
+    .strictObject({ job: z.string().min(1), method: ProfileName, identity: ContentDigest })
+    .optional(),
   /** The revision this one was derived from. */
   parent: z
     .string()

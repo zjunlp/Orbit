@@ -43,6 +43,8 @@ const CandidateSource = {
 /** RSI-owned executable code; only solve receives these settings and credential references. */
 export const Candidate = z.strictObject({
   ...CandidateSource,
+  /** Narrow the task protocol when the implementation only supports one input kind. */
+  inputKind: z.enum(["text", "workspace"]).optional(),
   command: z
     .array(z.string().refine((arg) => !arg.includes("\0")))
     .min(1)

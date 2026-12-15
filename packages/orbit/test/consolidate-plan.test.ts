@@ -304,3 +304,21 @@ it("does not merge different recorded method revisions even with transport diffe
   f.donor.job.revisions.agent = f.target.job.revisions.agent;
   expect(plan().adopted).toHaveLength(1);
 });
+
+it("matches prompts per retry and keeps prompts for appended tasks", () => {
+  const f = fixture();
+  const extra = f.detail("extra", ["new"], "valid");
+  const prompt = { originalDigest: `sha256:${"1".repeat(64)}` };
+  f.target.job.spec.taskPrompts = { a: prompt, old: prompt };
+  f.donor.job.spec.taskPrompts = { a: prompt };
+  extra.job.spec.taskPrompts = { new: prompt };
+  const plan = () =>
+    planConsolidation({
+      ...f,
+      donors: [f.donor, extra],
+      flags: { sources: ["donor", "extra"], appendTasks: true },
+    });
+  expect(plan().job.spec.taskPrompts).toEqual({ a: prompt, old: prompt, new: prompt });
+  f.donor.job.spec.taskPrompts.a = { ...prompt, selected: "different" };
+  expect(plan).toThrow(/incompatible source prompt/);
+});

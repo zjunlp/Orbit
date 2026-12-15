@@ -66,6 +66,7 @@ let holdAlpha = false;
 let held: Route | undefined;
 let checks = 0;
 let posts = 0;
+let preflights = 0;
 const response = (benchmark: string) => ({
   agents: ["custom"],
   rows: [
@@ -99,6 +100,15 @@ await context.route("**/api/v1/**", async (route) => {
     if (unavailable)
       return route.fulfill({ status: 503, json: { error: "Synthetic listing unavailable" } });
     return route.fulfill({ json: response(benchmark) });
+  }
+  if (path.endsWith("/bench/jobs/check") && route.request().method() === "POST") {
+    preflights++;
+    const spec = route.request().postDataJSON();
+    assert.equal(spec.methods[0].model, "synthetic-model");
+    assert.equal(spec.methods[0].name, "kept-draft");
+    return route.fulfill({
+      json: { benchmark: spec.benchmark, tasks: spec.tasks, revisions: {}, taskSet: "synthetic" },
+    });
   }
   if (path.endsWith("/bench/jobs") && route.request().method() === "POST") {
     posts++;
@@ -227,6 +237,10 @@ try {
   await continueButton().click();
   const start = page.getByRole("button", { name: "Start evaluation", exact: true });
   await start.waitFor();
+  await page.getByRole("button", { name: "Check configuration", exact: true }).click();
+  await page.getByText(/Last check passed for 1 task/).waitFor();
+  assert.equal(preflights, 1);
+  assert.equal(posts, 0);
   tasksUnavailable = true;
   await refresh().click();
   await page

@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
+import { BenchService } from "../src/bench/service.ts";
 import { registerBench } from "../src/cli/bench.ts";
 import {
   formatCatalog,
@@ -13,6 +14,7 @@ import {
   CatalogEntry,
   type SupportedBenchmark,
 } from "../src/contracts/index.ts";
+import { builtinRegistry } from "../src/harness/registry.ts";
 
 const family: SupportedBenchmark = {
   id: "sample",
@@ -157,8 +159,22 @@ it("applies global and per-task method restrictions without dropping tasks or ch
     },
     { ...base, id: "missing", supported: false, reason: "missing image" },
   ];
+  const registry = builtinRegistry();
+  const service = Object.create(BenchService.prototype) as BenchService;
+  const capabilities = {
+    methods: ["cli", "oracle", "empty"],
+    requires: [],
+    solveBackend: "process",
+  };
+  Object.assign(service, {
+    library: { taskList: async () => ({ tasks, capabilities }) },
+    agents: {
+      get: (name: string) =>
+        name === "custom-cli" ? { ...registry.get("codex"), name } : registry.get(name),
+    },
+  });
   const client = {
-    benchInfo: async () => ({ tasks, capabilities: { methods: ["cli", "oracle", "empty"] } }),
+    benchInfo: service.taskList.bind(service),
     benchTasks: async () => tasks,
   };
   const run = async (command: string, ...flags: string[]) => {
@@ -169,6 +185,7 @@ it("applies global and per-task method restrictions without dropping tasks or ch
     return print.mock.calls[0]?.[1];
   };
   expect(await run("coverage", "--method", "custom-cli")).toMatchObject({ total: 3, supported: 1 });
+  expect(await run("coverage", "--method", "dsh")).toMatchObject({ total: 3, supported: 0 });
   expect(await run("coverage", "--method", "oracle")).toMatchObject({ total: 3, supported: 2 });
   expect(await run("coverage", "--method", "policy")).toMatchObject({ total: 3, supported: 0 });
   expect(await run("tasks", "--method", "codex")).toMatchObject([

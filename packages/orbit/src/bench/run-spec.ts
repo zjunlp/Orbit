@@ -17,6 +17,7 @@ import { agentCommand } from "../harness/index.ts";
 import { agentToolsBundle } from "../harness/mcp.ts";
 import { inspectBundle } from "../lib/bundle.ts";
 import { inspectCandidate } from "../lib/candidate.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import { AdapterError, describeIssues } from "./library/adapter-client.ts";
 
 /** The RunSpec of an adapter's run description, with what Orbit owns filled in. */
@@ -29,6 +30,7 @@ export function toRunSpec(
   staging?: string,
   expectedBundleDigest?: string | null,
   identity?: { task: string; seed?: number; sampleRef?: string },
+  prompt?: { originalDigest: string; selected?: string },
 ): RunSpecInput {
   const checked = AdapterRunSpec.safeParse(s);
   if (!checked.success)
@@ -62,6 +64,8 @@ export function toRunSpec(
   if (phase === "solve" && isCliMethod(method)) {
     // Offline adapters can provide a separate model transport; otherwise CLI agents use the network.
     spec.auth = method.auth;
+    if (agentTask && (method.model !== undefined || method.effort !== undefined))
+      spec.agentOptions = { model: method.model, effort: method.effort };
     spec.agentBundle = agentToolsBundle(
       agentDef(),
       method.bundle,
@@ -102,6 +106,16 @@ export function toRunSpec(
     for (const [name, value] of Object.entries(candidate.env ?? {})) {
       if (env[name] !== undefined && env[name] !== value)
         throw new AdapterError(`candidate environment conflicts with benchmark variable ${name}`);
+    }
+    const input = agentTask.input;
+    if (candidate.inputKind && candidate.inputKind !== input.kind)
+      throw new AdapterError("adapter returned a different candidate input kind");
+    if (prompt) {
+      const question =
+        input.kind === "text" && input.questions.length === 1 ? input.questions[0] : null;
+      if (!question || contentDigest(question.prompt) !== prompt.originalDigest)
+        throw new AdapterError("adapter prompt differs from the pinned public question");
+      if (prompt.selected !== undefined) question.prompt = prompt.selected;
     }
     const request = CandidateRequest.parse({
       schema: "orbit.candidate/1",

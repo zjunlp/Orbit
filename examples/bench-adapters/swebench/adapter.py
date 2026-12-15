@@ -118,7 +118,7 @@ def tasks(req):
     return {"official": {"name": "SWE-bench resolved rate", "metric": "score", "unit": "task", "errors": "exclude"},
         "tasks": descriptions,
         "capabilities": {"identity": {"id": "swebench", "name": "SWE-bench", "version": RELEASE["revision"], "variant": identity["variant"]},
-            "candidateProtocol": "orbit.candidate/1", "methods": ["cli", "external", "oracle", "empty"], "scoreKind": "scalar", "rescore": "evidence",
+            "candidateProtocol": "orbit.candidate/1", "candidateInputKind": "workspace", "methods": ["cli", "external", "oracle", "empty"], "scoreKind": "scalar", "rescore": "evidence",
             "conditions": {"Dataset": f"{identity['repository']} test; revision={identity.get('revision', 'user-prepared')}; SHA-256={digest}",
                 "Scoring": "Official 3.0.15 test script, log parser and F2P/P2P resolved decision",
                 "Isolation": "Fresh instance image; private test patch and reference; no Docker socket",

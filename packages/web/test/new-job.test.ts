@@ -646,6 +646,18 @@ describe("benchmark candidate configurations", () => {
     expect(buildMethods(drafts, supported)[0]).not.toHaveProperty("config");
   });
 
+  it("checks an imported candidate input constraint against the selected benchmark", () => {
+    const candidate = { ...method.candidate, inputKind: "text" };
+    const drafts = importMethods(JSON.stringify([{ ...method, candidate }]));
+    expect(
+      buildMethods(drafts, { ...supported, candidateInputKind: "text" })[0]?.candidate,
+    ).toEqual(candidate);
+    expect(() => buildMethods(drafts, supported)).toThrow("text");
+    expect(() => buildMethods(drafts, { ...supported, candidateInputKind: "workspace" })).toThrow(
+      "text",
+    );
+  });
+
   it("clones and derives a candidate without mutating or losing its execution configuration", () => {
     const original: BenchJob = { ...source, spec: { ...source.spec, methods: [method] } };
     for (const selected of ["", "candidate"]) {
@@ -676,6 +688,7 @@ describe("benchmark candidate configurations", () => {
 
   it("rejects malformed or credential-bearing candidate imports", () => {
     for (const change of [
+      { inputKind: "unsupported" },
       { source: "relative" },
       { digest: "unpinned" },
       { command: "shell text" },
@@ -689,5 +702,28 @@ describe("benchmark candidate configurations", () => {
           JSON.stringify([{ ...method, candidate: { ...method.candidate, ...change } }]),
         ),
       ).toThrow();
+  });
+});
+
+it("retains the selected task prompts and exact parent when deriving a configuration", () => {
+  const identity = { digest: `sha256:${"a".repeat(64)}`, exact: true };
+  const click = { originalDigest: identity.digest, selected: "retry" };
+  const source = {
+    id: "original",
+    spec: { benchmark: fields.benchmark, taskPrompts: { click, type: click } },
+    revisions: { h0: { revision: "a".repeat(12), identity } },
+  } as unknown as BenchJob;
+  const spec = evaluationSpec(fields, [{ name: "h1", agent: "external" }], tasks, source);
+  expect(spec.taskPrompts).toEqual({ click });
+  const submission = withLineage(
+    spec,
+    { parent: "a".repeat(12), note: "", informedBy: "" },
+    source,
+    "h0",
+  );
+  expect(submission.lineage?.h1?.parentRef).toEqual({
+    job: source.id,
+    method: "h0",
+    identity: identity.digest,
   });
 });

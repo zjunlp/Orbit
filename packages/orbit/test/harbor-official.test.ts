@@ -611,6 +611,22 @@ it.each([
 // Real Harbor result models (set ORBIT_HARBOR_PYTHON to a Python with Harbor installed); no Trial runs.
 describe.runIf(process.env.ORBIT_HARBOR_PYTHON)("runner summary of real Harbor results", () => {
   const script = fileURLToPath(new URL("../assets/python/orbit_harbor_trial.py", import.meta.url));
+  it("prefixes the explicit Agent PATH with its supplied runtime in the connector", () => {
+    const check = `
+import importlib.util, sys
+from types import SimpleNamespace
+spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+fixture = SimpleNamespace(_handoff={"env": {"PATH": "/private/bin:/bin"}, "pathDirs": ["/node/bin"]})
+print(runner._connector_class()._env_script(fixture))
+`;
+    const r = spawnSync(process.env.ORBIT_HARBOR_PYTHON as string, ["-I", "-c", check, script], {
+      encoding: "utf8",
+    });
+    if (r.status !== 0) throw new Error(r.stderr);
+    expect(r.stdout).toContain("export PATH=/node/bin:/private/bin:/bin");
+  });
   it("rejects version drift before creating a Trial", () => {
     const trialsDir = root();
     const request = join(trialsDir, "request.json");

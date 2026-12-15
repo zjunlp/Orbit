@@ -32,10 +32,14 @@ Both framework checkouts need their evaluation-provider hooks. Installing Orbit 
 patch upstream. Their standalone native operation remains available; the old Orbit task delegation
 factory, `orbit_tasks` package and HarnessGrad-specific commands have been removed.
 
-First register and calibrate the benchmark through [Orbit Bench](bench-adapter.md). Its adapter must:
+First register and calibrate the benchmark through [Orbit Bench](bench-adapter.md).
+For a source candidate, follow these adapter requirements.
 
 - Return public task IDs and metadata, its metrics and `official` aggregation rule.
 - Declare `methods: [external, ...]` and `candidateProtocol: orbit.candidate/1`.
+  Set `candidateInputKind` to `text` or `workspace` when the adapter supplies that input type.
+  Older text adapters must add the declaration before using the FlashRSI source bridge.
+  Check the updated registration with `orbit bench info BENCHMARK --method external --json`.
 - Prepare the benchmark environment and describe an `agentTask` with public instructions/input.
 - Verify the submitted answer or patch in a separate Run with the benchmark's grader.
 - Preserve benchmark network restrictions and keep grading inputs out of solve mounts.
@@ -95,6 +99,101 @@ For workspace candidates, use the image's official environment for repository ch
 `source /opt/miniconda3/bin/activate; conda activate testbed`. Its Python may differ from the
 separately prepared candidate runtime. Orbit supplies this instruction consistently across rounds.
 
+## Shared interface for any framework
+
+Use the same SDK for a registered CLI, a CLI with a bundle, or an external source candidate.
+A framework chooses the implementation, task order and repetition count. Orbit freezes that request
+and runs the benchmark. Use a named profile on the execution node. Keep credential values out of
+the request, workspace and bundle.
+
+```python
+from orbit_evals import (
+    EvaluationClient, evaluation_request, evaluation_samples, save_harness,
+)
+
+with EvaluationClient(work_root="./study") as client:
+    harness = {"name": "h0", "agent": "codex", "auth": "reviewed-profile"}
+    catalog = client.catalog("my-benchmark", agent=harness["agent"])
+    body = evaluation_request("my-benchmark", harness, ["task-b", "task-a"],
+                              catalog=catalog, repetitions=2)
+    preview = client.check(body)
+    identity = preview["revisions"]["h0"]["identity"]
+    if not identity["exact"]:
+        raise ValueError(identity["inexact"])
+    body["expectedIdentities"] = {"h0": identity["digest"]}
+    result = client.evaluate(body)
+    for row in evaluation_samples(result):
+        print(row["task"], row["seed"], row["value"], row["reportRevision"])
+    save_harness(result, "./saved-h0")
+```
+
+- `catalog(..., agent=...)` retains every task and gives a reason for each unsupported one.
+  Pass the Agent name, or `external` for a source candidate. The unfiltered catalog remains available.
+  `evaluation_request` requires a nonempty selection of distinct supported IDs.
+- `check` uses the daemon's submission checks without creating a job, a Run or a lease.
+  It reports the first blocking error. It does not test network access, model availability or
+  future capacity. Submission checks the request again. The HTTP interface is
+  `POST /api/v1/bench/jobs/check`, with the same JSON body as job creation.
+- `evaluate_async` accepts the same body. Use `prepare`, `submit` and `wait` for recoverable
+  work. `evaluation_samples(result, method=...)` selects one method in report order, with the
+  task, seed or sampleRef, metric value, verdict, identity and adopted Run and artifact references.
+  Use the task and sample identifiers to restore framework order. Use `client.read_trajectory(run_id)`
+  for the Run's current ATIF, which can be absent. An adopted Run ID does not freeze its ATIF bytes.
+- For a derived version, pass `parent={"job": result["job"]["id"], "method": "h0", "identity": identity["digest"]}`
+  to `evaluation_request`. The parent job must be available to this daemon. Use a plain pinned
+  rerun when the Harness is unchanged.
+- For text candidates, set `candidate.inputKind` to `text` and supply one public solve question
+  per selected task via `task_prompts={task_id: text, ...}` when prompt checks or edits are needed.
+  Only the current question reaches the candidate. The public question digest is checked both at
+  submission and against the adapter's actual question. Edits change the evaluation conditions.
+
+### Moving a Harness between frameworks
+
+For a plugin submission use `save_harness(client.job(job_id), "./saved-h1", method="h1")` while
+the original files remain available. Choose a new directory. Review source and bundle contents
+first. Orbit copies ordinary files and cannot detect arbitrary embedded credentials. Profiles,
+host executables, images, evaluation tasks and runtime mount contents stay outside the package.
+Preserve or rebuild these dependencies on the execution node.
+
+```python
+import json
+from orbit_evals import EvaluationClient, evaluation_request, load_harness
+
+h0 = load_harness("./saved-h1", name="h0")
+with EvaluationClient(work_root="./replay") as client:
+    catalog = client.catalog("my-benchmark", agent=h0["methods"][0]["agent"])
+    replay = evaluation_request("my-benchmark", h0, ["task-b"], catalog=catalog)
+    with open("replay.json", "x", encoding="utf-8") as stream:
+        json.dump(replay, stream)
+```
+
+```sh
+orbit bench submit replay.json --check --json
+orbit bench submit replay.json --wait --json
+```
+
+Use `auth="equivalent-profile"` for a CLI, or
+`mounts={"/orbit-candidate-runtime/lib": "/new/location"}` for source dependencies.
+The saved digest is preserved. The daemon rejects changed executable content and incompatible
+profile settings. Installer and image-only agents cannot currently supply an exact pin.
+
+Both provider configurations accept the following options alongside `work_root` and `orbit`.
+
+| Choice | Provider options | What changes across rounds |
+| --- | --- | --- |
+| Framework source | Omit `harness` | The framework exports its candidate code or snapshot. Source runtime options below apply. |
+| Fixed H₀ | `"harness": {"name":"h0","agent":"codex","auth":"reviewed-profile"}` or the JSON from `load_harness` | A provider instance binds its first framework version to an exact identity and refuses later edited versions. |
+| Editable bundle | A bare CLI method in `harness` plus `"bundle_from":"instructions"` | Only that relative subdirectory of HarnessGrad's source or FlashRSI's visible checkout becomes the CLI bundle. |
+
+When selecting a Harness, configure the Agent and runtime on the method itself. Remove source
+shim options such as `python`, `command` and `mounts` from the provider. Only use bundle mode for
+algorithms that edit the selected files. For fixed and bundle modes, feedback includes benchmark
+scores and Run references. HarnessGrad receives serialized ATIF when available. FlashRSI receives
+an `OrbitTrajectory` message with an availability flag and leaves native output empty for a CLI.
+Replaying a saved source candidate through its own plugin preserves its native trace and, for
+FlashRSI, the native answer. Prompt rewrites require the FlashRSI source mode. Use each framework's
+provider hooks with the scoring and public task requirements below.
+
 ## HarnessGrad
 
 Create a provider configuration outside source control:
@@ -117,7 +216,7 @@ harnessgrad run --config experiments/my-study.json \
 ```
 
 HarnessGrad retains the method process, candidate edits, task selection and feedback channel. H0,
-each proposed candidate and eval-side measurements use the same provider. The provider exports a
+each proposed candidate and eval-side measurements use the same provider. In source mode the provider exports a
 fixed candidate snapshot plus effective `HG_AGENT_*` settings, including explicit unset values. The solve bridge clears inherited Agent settings before restoring that snapshot; credentials remain references. Only the candidate entrypoint is
 executed, with `--task` and `--workdir`; `run_one`, native setup and native verification are not used.
 The method receives benchmark scores, public feedback, traces and artifact references. The curve's
@@ -146,19 +245,19 @@ evaluation:
 
 Keep the usual `agent` and `algorithm` configuration and run `flashrsi run --config experiment.yaml`.
 The factory loads Orbit's public catalog and applies FlashRSI's own split, seed and sampling options.
-Each evaluation exports an immutable Snapshot and effective Target configuration. The solve-only
+In source mode each evaluation exports an immutable Snapshot and effective Target configuration. The solve-only
 bridge restores the selected Agent and produces the benchmark answer artifact. Both algorithm
 measurements and frozen `evaluate` use the provider; neither calls local `benchmark.grade`.
 Worker edits and RSI algorithms stay in FlashRSI. Training prompt changes, such as ACE retry hints,
 travel as solve-only candidate inputs; benchmark task identity and the grading contract stay fixed.
 
-The initial plugin supports one public text question per benchmark task, one trial per task, a higher-is-better
+FlashRSI requires one public text question per benchmark task, one trial per task, a higher-is-better
 primary metric and the benchmark's existing mean aggregation. It checks that the native Results
 mean equals the official aggregate; incompatible scoring semantics are rejected. Interactive,
-workspace and supplied-context environments are not supported by this plugin. The candidate
+workspace and supplied-context environments are unsupported in FlashRSI source mode. The candidate
 runtime must contain the patched FlashRSI package and the importable Target class.
 
-## Shared interfaces
+## Recoverable requests and CLI
 
 ```python
 from orbit_evals import EvaluationClient, source_digest
@@ -204,6 +303,7 @@ The same interface is available without Python:
 
 ```sh
 orbit bench submit evaluation.json --plan --json
+orbit bench submit evaluation.json --check --json
 orbit bench submit evaluation.json --request-id UUID --wait --json
 orbit bench submission UUID --json
 orbit bench wait JOB_ID --json
@@ -212,8 +312,9 @@ orbit artifacts RUN_ID --json
 orbit artifact RUN_ID result.json
 ```
 
-CLI input is bounded to 1 MiB. `--plan` is offline schema normalization and digest computation, not a
-claim that runtime dependencies or benchmark admission passed. The daemon validates admission.
+CLI input is bounded to 1 MiB. `--plan` normalizes the schema and computes the digest offline.
+`--check` validates the complete request on the daemon. Use matching SDK, CLI and daemon versions
+for identity pins and exact parent references.
 `bench wait` waits for every related Run, including historical attempts, to finish cleanup and release
 its lease. Invalid grading, execution failure and cleanup failure remain separate conditions.
 The SDK raises `EvaluationError` for incomplete/invalid results rather than returning zero fitness.

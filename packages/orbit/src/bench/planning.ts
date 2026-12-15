@@ -27,6 +27,7 @@ import {
 } from "../contracts/index.ts";
 import { resolveMetrics } from "../contracts/metrics.ts";
 import { methodIdentity } from "../harness/identity.ts";
+import { agentOptionProblem, effectiveModel } from "../harness/index.ts";
 import {
   connectorIssues,
   executionPolicySnapshot,
@@ -40,7 +41,7 @@ import { UserError } from "../lib/errors.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import type { Store } from "../store/index.ts";
 import { gitSource } from "../workspace/snapshot.ts";
-import { agentBlocker, jobRevision } from "./hub.ts";
+import { agentBlocker, jobRevision, taskMethodBlocker } from "./hub.ts";
 import type { BenchmarkLibrary } from "./library/index.ts";
 import { benchmarkReviewDigest } from "./library/registry.ts";
 import { loadResources, resolveResources } from "./library/resources.ts";
@@ -129,6 +130,19 @@ export async function freezePlan(
   });
   resolveTaskSelection(spec, all);
   checkTasksExist(spec, all, b.name);
+  if (spec.taskPrompts) {
+    const prompts = spec.taskPrompts;
+    if (spec.samplePlan || spec.methods.some((m) => m.candidate?.inputKind !== "text"))
+      throw new UserError("taskPrompts require single-question text candidates");
+    const catalog = new Map(all.map((task) => [task.id, task.public?.prompt]));
+    if (Object.keys(prompts).length !== spec.tasks.length)
+      throw new UserError("taskPrompts must cover exactly the selected tasks");
+    for (const id of spec.tasks) {
+      const prompt = catalog.get(id);
+      if (!prompt || prompts[id]?.originalDigest !== contentDigest(prompt))
+        throw new UserError(`${id}: candidate prompt differs from the public catalog`);
+    }
+  }
   checkTaskMethods(spec, all);
   if (new Set(spec.tasks).size !== spec.tasks.length) throw new UserError("duplicate task IDs");
   const taskSet = taskSetDigest(spec.tasks);
@@ -218,13 +232,28 @@ export function checkConfigurations(
     if (m.candidate) {
       if (capabilities?.candidateProtocol !== "orbit.candidate/1")
         throw new UserError(`${benchmark.name} does not support the orbit.candidate/1 protocol`);
+      const kind = m.candidate.inputKind;
+      if (kind && capabilities.candidateInputKind !== kind)
+        throw new UserError(
+          `${m.name}: candidate requires ${kind} input, but ${benchmark.name} declares ${capabilities.candidateInputKind ?? "no input kind"}`,
+        );
+      if (capabilities.solveBackend === "process")
+        throw new UserError(`${m.name}: orbit.candidate/1 requires a container`);
+      if (capabilities.requires.some((cap) => cap === "mcp" || cap === "gui"))
+        throw new UserError(`${m.name}: orbit.candidate/1 cannot supply MCP or GUI tools`);
       try {
         inspectCandidate(m.candidate.source, undefined, m.candidate.digest);
       } catch (error) {
         throw new UserError(`${m.name}: ${(error as Error).message}`);
       }
     }
-    checkMethod(deps, m, capabilities?.requires ?? [], capabilities?.solveBackend);
+    checkMethod(
+      deps,
+      m,
+      capabilities?.requires ?? [],
+      capabilities?.solveBackend,
+      capabilities?.methods.includes("cli"),
+    );
     if (m.agent === "policy") {
       if (m.effort) throw new UserError(`${m.name}: effort is a CLI Agent option`);
       const policy = deps.policies.get(m.policyRef ?? "");
@@ -328,7 +357,20 @@ export async function resolveRevisions(
         `${name}: expected configuration revision ${expected}, got ${revisions[name]?.revision ?? "none"}; reconcile the method, bundle or CLI before submitting`,
       );
   for (const [name, lineage] of Object.entries(spec.lineage))
-    if (lineage.parent && lineage.parent === revisions[name]?.revision)
+    if (lineage.parentRef) {
+      const ref = lineage.parentRef;
+      const parent = deps.store.getJob(ref.job);
+      const rev = parent && jobRevision(parent, ref.method);
+      if (
+        !rev?.identity?.exact ||
+        rev.identity.digest !== ref.identity ||
+        (lineage.parent && lineage.parent !== rev.revision)
+      )
+        throw new UserError(`${name}: parent job, method or exact identity does not match`);
+      const child = revisions[name]?.identity;
+      if (!child?.exact || child.digest === ref.identity)
+        throw new UserError(`${name}: derived method must have a distinct exact identity`);
+    } else if (lineage.parent && lineage.parent === revisions[name]?.revision)
       throw new UserError(
         `${name}: parent revision matches this method; change the method or remove the parent to rerun it`,
       );
@@ -345,7 +387,12 @@ async function methodRevisions(
     if (!isAgentMethod(m)) continue;
     let cliVersion: string | null = null;
     const def = isCliMethod(m) ? deps.agents.get(m.agent) : null;
-    if (def) cliVersion = (await deps.agents.info(def)).version ?? null;
+    if (def) {
+      const info = await deps.agents.info(def);
+      if (def.install.kind === "host" && !info.available)
+        throw new UserError(`${m.name}: ${info.detail}`);
+      cliVersion = info.version ?? null;
+    }
     let digest: string | null = null;
     if (m.bundle)
       try {
@@ -355,7 +402,7 @@ async function methodRevisions(
       }
     const profile = m.auth ? deps.auth?.get(m.auth)?.profile : null;
     const authKind = profile?.kind ?? null;
-    const model = m.model ?? profile?.model;
+    const model = effectiveModel(m, profile);
     // A policy is identified by its frozen snapshot; CLI Agents by version, model and auth.
     const approximate =
       m.agent === "policy"
@@ -405,6 +452,7 @@ export function checkMethod(
   m: Method,
   requires: readonly (keyof AgentCapabilities)[] = [],
   solveBackend?: BenchCapabilities["solveBackend"],
+  standardCommand = false,
 ): void {
   if (m.agent === "external") return;
   if (!isCliMethod(m)) {
@@ -427,6 +475,13 @@ export function checkMethod(
     throw new UserError(
       `${m.name}: auth profile ${m.auth} is for ${entry.profile.harness}, not ${m.agent}`,
     );
+  if (standardCommand) {
+    const options = { model: effectiveModel(m, entry.profile), effort: m.effort };
+    const issue =
+      agentOptionProblem(def, options) ??
+      (requires.includes("multiTurn") && agentOptionProblem(def, options, "resume"));
+    if (issue) throw new UserError(`${m.name}: ${issue}`);
+  }
 }
 
 // ---- task selection and sample plans ----
@@ -435,11 +490,13 @@ export function checkMethod(
 export function checkTaskMethods(spec: BenchJobSpec, tasks: BenchTask[]): void {
   const byId = new Map(tasks.map((t) => [t.id, t]));
   for (const id of new Set(spec.tasks)) {
-    const limit = byId.get(id)?.methodLimit;
-    if (!limit) continue;
-    for (const m of spec.methods)
-      if (!capabilityAllows(limit.methods, m.agent))
-        throw new UserError(`${id} does not admit method ${m.name} (${m.agent}): ${limit.reason}`);
+    const task = byId.get(id);
+    if (!task?.methodLimit) continue;
+    for (const m of spec.methods) {
+      const reason = taskMethodBlocker(task, m.agent);
+      if (reason)
+        throw new UserError(`${id} does not admit method ${m.name} (${m.agent}): ${reason}`);
+    }
   }
 }
 

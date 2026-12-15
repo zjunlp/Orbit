@@ -89,7 +89,7 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 
 /** Keep the complete candidate for daemon validation; the form does not edit its execution contract. */
 function candidateInput(value: unknown): NonNullable<Method["candidate"]> {
-  const fields = ["source", "digest", "command", "env", "passEnv", "mounts"];
+  const fields = ["source", "digest", "command", "env", "passEnv", "mounts", "inputKind"];
   const absolute = (path: unknown) =>
     typeof path === "string" &&
     path.startsWith("/") &&
@@ -107,6 +107,12 @@ function candidateInput(value: unknown): NonNullable<Method["candidate"]> {
     value.command.some((arg) => typeof arg !== "string" || arg.includes("\0"))
   )
     throw new Error("Candidate configuration needs a source directory, digest and command argv.");
+  if (
+    value.inputKind !== undefined &&
+    value.inputKind !== "text" &&
+    value.inputKind !== "workspace"
+  )
+    throw new Error("Candidate inputKind must be text or workspace.");
   if (
     value.env !== undefined &&
     (!isObject(value.env) ||
@@ -275,6 +281,12 @@ export function buildMethods(
       if (capabilities && capabilities.candidateProtocol !== "orbit.candidate/1")
         throw new Error(`${name}: this environment does not support orbit.candidate/1.`);
       m.candidate = candidateInput(d.candidate);
+      if (
+        m.candidate.inputKind &&
+        capabilities &&
+        capabilities.candidateInputKind !== m.candidate.inputKind
+      )
+        throw new Error(`${name}: this candidate requires ${m.candidate.inputKind} input.`);
       return m;
     }
     if (d.agent === "external") {
@@ -496,7 +508,15 @@ export function evaluationSpec(
     methods,
   );
   if (taskBlocker) throw new Error(taskBlocker);
+  const prompts = source?.spec.benchmark === fields.benchmark ? source.spec.taskPrompts : undefined;
+  if (prompts && selected.some((id) => !prompts[id]))
+    throw new Error(
+      "This copy includes task-specific prompts. Choose a subset of the original tasks.",
+    );
   const spec = {
+    ...(prompts && {
+      taskPrompts: Object.fromEntries(Object.entries(prompts).filter(([id]) => selection.has(id))),
+    }),
     benchmark: fields.benchmark,
     tasks: selected,
     ...(fields.tasksFile ? { tasksFile: fields.tasksFile } : {}),
@@ -651,6 +671,8 @@ export function taskResourceReview(
 export function withLineage(
   spec: BenchJobSubmissionInput,
   l: { parent: string; note: string; informedBy: string; method?: string },
+  source?: BenchJob,
+  sourceMethod?: string,
 ): BenchJobSubmissionInput {
   const parent = l.parent.trim();
   const note = l.note.trim();
@@ -665,12 +687,21 @@ export function withLineage(
   if (l.method && !methods.some((m) => m.name === l.method))
     throw new Error("Select the configuration these notes apply to.");
   if (methods.length > 1 && !l.method) throw new Error("Select one configuration for these notes.");
+  const record = sourceMethod ? source?.revisions[sourceMethod] : undefined;
+  const parentRef =
+    source && sourceMethod && record?.identity?.exact && record.revision === parent
+      ? { job: source.id, method: sourceMethod, identity: record.identity.digest }
+      : undefined;
   const lineage = Object.fromEntries(
     methods
       .filter((m) => !l.method || m.name === l.method)
       .map((m) => [
         m.name,
-        { ...(parent ? { parent } : {}), ...(note ? { note } : {}), informedBy },
+        {
+          ...(parentRef ? { parentRef } : parent ? { parent } : {}),
+          ...(note ? { note } : {}),
+          informedBy,
+        },
       ]),
   );
   return Object.keys(lineage).length ? { ...spec, lineage } : spec;

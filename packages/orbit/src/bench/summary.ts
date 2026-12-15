@@ -81,6 +81,7 @@ export function evaluationConditions(job: PlanConditions, tasks: string[]) {
     scoreKind: job.capabilities?.scoreKind ?? null,
     official: job.official ?? null,
     options: job.spec.options,
+    ...(job.spec.taskPrompts ? { taskPrompts: job.spec.taskPrompts } : {}),
     ...(job.spec.batchSize
       ? {
           batchSize: job.spec.batchSize,
@@ -123,6 +124,7 @@ export function planDigest(
     seeds: s.seeds,
     methods: s.methods.map((m) => [m.name, m.agent]).sort(),
     options: Object.entries(s.options).sort(),
+    ...(s.taskPrompts ? { taskPrompts: contentDigest(s.taskPrompts) } : {}),
   };
   return `sha256:${createHash("sha256").update(JSON.stringify(plan)).digest("hex")}`;
 }
@@ -434,6 +436,11 @@ export function compareJobs(
     ),
   }));
   const planned = comparedJobs.some((job) => Boolean(job.spec.samplePlan));
+  const constrained = planned || comparedJobs.some((job) => job.spec.taskPrompts);
+  const matchingPrompt = (task: string) =>
+    comparedJobs.every((job) =>
+      isDeepStrictEqual(job.spec.taskPrompts?.[task], comparedJobs[0]?.spec.taskPrompts?.[task]),
+    );
   let matchingConditions: Set<string> | undefined;
   const matchedSamples = (task: string) => {
     matchingConditions ??= tasksWithMatchingConditions(comparedJobs, tasks);
@@ -450,12 +457,17 @@ export function compareJobs(
   for (const m of metrics) {
     const ms = means[m.name] ?? [];
     const paired = new Set(
-      tasks.filter((task) => ms.every((x) => x.has(task)) && (!planned || matchedSamples(task))),
+      tasks.filter(
+        (task) =>
+          ms.every((x) => x.has(task)) &&
+          matchingPrompt(task) &&
+          (!planned || matchedSamples(task)),
+      ),
     );
     const base = ms[0];
     stats[m.name] = {
       pairedTasks: paired.size,
-      ...(planned ? { pairedTaskIds: [...paired] } : {}),
+      ...(constrained ? { pairedTaskIds: [...paired] } : {}),
       columns: Object.fromEntries(
         columns.map((c, i) => {
           const x = ms[i] ?? new Map();
@@ -467,8 +479,8 @@ export function compareJobs(
               diff:
                 i > 0 && base
                   ? pairedDiff(
-                      planned ? new Map([...base].filter(([task]) => paired.has(task))) : base,
-                      planned ? new Map([...x].filter(([task]) => paired.has(task))) : x,
+                      constrained ? new Map([...base].filter(([task]) => paired.has(task))) : base,
+                      constrained ? new Map([...x].filter(([task]) => paired.has(task))) : x,
                     )
                   : null,
             },

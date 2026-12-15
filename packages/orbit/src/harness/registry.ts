@@ -16,7 +16,6 @@ import {
   type AgentDefinition,
   type AgentDefinitionInput,
   type AgentInfo,
-  BUILTIN_AGENTS,
   RESERVED_METHOD_AGENTS,
   AgentDefinition as schema,
 } from "../contracts/index.ts";
@@ -25,6 +24,8 @@ import { writePrivateJson } from "../lib/private-json.ts";
 import { BUILTIN_SEEDS, definitionProblem, renderTemplate } from "./definitions.ts";
 
 export class AgentError extends Error {}
+
+const builtinNames = new Set(BUILTIN_SEEDS.map((seed) => seed.name));
 
 /** Where an Agent CLI lives on the daemon's machine, and how it reaches a container. */
 export interface HostCli {
@@ -37,7 +38,7 @@ export interface HostCli {
   target: string;
   /** Directories inside the container to put on PATH. */
   pathDirs: string[];
-  /** Also mount the daemon's Node runtime, replacing its own path with a shim. */
+  /** Also mount the daemon's Node runtime and put it on PATH. */
   node?: string;
   version: string;
 }
@@ -219,7 +220,7 @@ export function locateClaude(
 
 /**
  * A `host` install: what to mount. A binary that is a Node script needs the daemon's Node, so the
- * mount carries the script and a `node` shim pointing at the mounted runtime.
+ * mount carries both the script and the runtime.
  */
 export function locateHost(
   def: AgentDefinition,
@@ -305,7 +306,7 @@ export class AgentRegistry {
 
   list(): AgentDefinition[] {
     const user = this.user()
-      .filter((a) => !(BUILTIN_AGENTS as readonly string[]).includes(a.name))
+      .filter((a) => !builtinNames.has(a.name))
       .map((a) => schema.parse({ ...a, origin: "user", verified: false }) as AgentDefinition);
     return [...builtins(), ...user].sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -319,7 +320,7 @@ export class AgentRegistry {
     const parsed = schema
       .omit({ origin: true, verified: true })
       .parse(input) as AgentDefinitionInput;
-    if ((BUILTIN_AGENTS as readonly string[]).includes(parsed.name))
+    if (builtinNames.has(parsed.name))
       throw new AgentError(`${parsed.name} is built in and cannot be replaced`);
     if ((RESERVED_METHOD_AGENTS as readonly string[]).includes(parsed.name))
       throw new AgentError(`${parsed.name} is a reserved method kind, not an Agent name`);
@@ -335,25 +336,27 @@ export class AgentRegistry {
       a.name.localeCompare(b.name),
     );
     this.writeUser(agents);
+    this.cache.delete(parsed.name);
     return this.get(parsed.name) as AgentDefinition;
   }
 
   remove(name: string): boolean {
-    if ((BUILTIN_AGENTS as readonly string[]).includes(name))
-      throw new AgentError(`${name} is built in and cannot be removed`);
+    if (builtinNames.has(name)) throw new AgentError(`${name} is built in and cannot be removed`);
     const before = this.user();
     const after = before.filter((a) => a.name !== name);
     if (after.length === before.length) return false;
     this.writeUser(after);
+    this.cache.delete(name);
     return true;
   }
 
-  /** Where the CLI is on this node, with its version (cached for the daemon's lifetime). */
+  /** Cache one probe per Agent and only reuse it for the same installation. */
   host(def: AgentDefinition): Promise<HostCli | null> {
     if (def.install.kind !== "host") return Promise.resolve(null);
     const key = def.name;
+    const install = JSON.stringify(def.install);
     const cached = this.cache.get(key);
-    if (cached) return cached;
+    if (cached?.install === install) return cached.probe;
     const p: Promise<HostCli | null> = (async () => {
       const codex = def.name === "codex" ? discoverCodex(this.env) : null;
       const loc = codex ? codex.cli : locateHost(def, this.env);
@@ -371,8 +374,10 @@ export class AgentRegistry {
       const version = r.code === 0 ? (r.stdout.trim().split("\n")[0] ?? "unknown") : "unknown";
       return { ...loc, version };
     })();
-    this.cache.set(key, p);
-    void p.then((v) => v ?? this.cache.delete(key));
+    this.cache.set(key, { install, probe: p });
+    void p.then((v) => {
+      if (!v && this.cache.get(key)?.probe === p) this.cache.delete(key);
+    });
     return p;
   }
 
@@ -408,7 +413,7 @@ export class AgentRegistry {
     };
   }
 
-  private cache = new Map<string, Promise<HostCli | null>>();
+  private cache = new Map<string, { install: string; probe: Promise<HostCli | null> }>();
   private hostDetails = new Map<string, string>();
 }
 

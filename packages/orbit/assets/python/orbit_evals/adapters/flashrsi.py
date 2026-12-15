@@ -4,6 +4,7 @@ import asyncio
 
 from orbit_evals import EvaluationClient
 from orbit_evals.candidate_flashrsi import plain
+from ._binding import selected_agent
 
 
 async def create_evaluator(options, *, benchmark_config):
@@ -12,6 +13,8 @@ async def create_evaluator(options, *, benchmark_config):
     options = plain(options)
     allowed = {
         "work_root",
+        "harness",
+        "bundle_from",
         "orbit",
         "folder",
         "credential_env",
@@ -30,7 +33,7 @@ async def create_evaluator(options, *, benchmark_config):
         folder=options.get("folder", ""),
     )
     try:
-        catalog = await asyncio.to_thread(client.catalog, benchmark_config["name"])
+        catalog = await asyncio.to_thread(client.catalog, benchmark_config["name"], agent=selected_agent(options))
         return FlashRSIBenchmark(options, benchmark_config, client, catalog)
     except BaseException:
         await asyncio.to_thread(client.close)

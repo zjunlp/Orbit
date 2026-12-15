@@ -47,7 +47,7 @@ class FakeClient:
                         "questions": [
                             {
                                 "id": "0",
-                                "prompt": f"Answer with the word {identity}.",
+                                "prompt": body["taskPrompts"][identity].get("selected", f"Answer with the word {identity}."),
                             }
                         ],
                     },
@@ -71,7 +71,8 @@ class FakeClient:
                 }
             )
             trials.append(
-                {"id": "trial-" + identity, "outcome": {"metrics": {"nativeExtra": 7}}}
+                {"id": "trial-" + identity, "method": "candidate", "task": identity,
+                 "solveRunId": identity, "verifyRunId": "verify-" + identity, "outcome": {"metrics": {"nativeExtra": 7}}}
             )
         self.result = {
             "cleanup": {"complete": True},
@@ -83,6 +84,7 @@ class FakeClient:
                 "methods": [
                     {
                         "entries": entries,
+                        "method": "candidate",
                         "official": {
                             "value": sum(e["value"] for e in entries) / len(entries),
                             "partial": False,
@@ -117,7 +119,7 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         self.client = FakeClient(self.root)
         self.catalog = {
             "benchmarkDigest": "sha256:" + "a" * 64,
-            "capabilities": {"candidateProtocol": "orbit.candidate/1"},
+            "capabilities": {"candidateProtocol": "orbit.candidate/1", "candidateInputKind": "text"},
             "metrics": [],
             "official": {
                 "name": "official",
@@ -164,6 +166,59 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         self.assertEqual(context["candidate_id"], self.target.snapshot.id)
         with self.assertRaisesRegex(RuntimeError, "already scored"):
             self.provider.grade(result)
+
+    def test_splits_and_per_question_edits_keep_the_same_candidate(self):
+        alpha, beta = [self.provider._tasks[name] for name in ("alpha", "beta")]
+        changed = replace(alpha, question="Answer with the word beta.")
+        for tasks in ([alpha], [beta], [changed, beta]):
+            asyncio.run(self.provider.evaluate(self.target, tasks))
+        bodies = [body for body, _ in self.client.calls]
+        candidates = [body["methods"][0]["candidate"] for body in bodies]
+        self.assertEqual(len({item["digest"] for item in candidates}), 1)
+        self.assertTrue(all(item["inputKind"] == "text" for item in candidates))
+        self.assertNotIn("prompts", json.loads((Path(candidates[0]["source"]) / "config.json").read_text()))
+        self.assertEqual(bodies[-1]["taskPrompts"]["alpha"]["selected"], changed.question)
+        self.assertEqual(set(bodies[0]["taskPrompts"]), {"alpha"})
+
+    def test_reused_source_keeps_the_native_answer_and_trajectory(self):
+        task = self.provider._tasks["alpha"]
+        asyncio.run(self.provider.evaluate(self.target, [task]))
+        body = self.client.calls[0][0]
+        harness = {"methods": body["methods"], "expectedIdentities": {"candidate": "sha256:" + "c"*64}}
+        frozen = FlashRSIBenchmark({"harness": harness}, self.config, self.client, self.catalog)
+        row, = frozen._trajectories([task], "other-target", self.client.result, body["methods"][0])
+        self.assertEqual(row.output, "alpha")
+        self.assertEqual(row.usage["calls"], 0)
+
+    def test_workspace_catalog_rejected_before_starting_a_trial(self):
+        self.catalog["capabilities"]["candidateInputKind"] = "workspace"
+        with self.assertRaisesRegex(ValueError, "text benchmark"):
+            FlashRSIBenchmark({}, self.config, self.client, self.catalog)
+        self.assertEqual(self.client.calls, [])
+
+    def test_registered_harness_keeps_requested_order_and_marks_missing_trajectory(self):
+        options = {"harness": {"name": "h0", "agent": "custom", "auth": "example"}}
+        provider = FlashRSIBenchmark(options, self.config, self.client, self.catalog)
+        digest = "sha256:" + "e"*64
+        self.client.check = lambda body: {"revisions": {"h0": {"identity": {"exact": True, "digest": digest}}}}
+        self.client.read_trajectory = lambda run: None
+        tasks = [provider._tasks[key] for key in ("beta", "alpha")]
+        async def evaluate(body, *, context):
+            self.assertEqual(body["expectedIdentities"], {"h0": digest})
+            rows = [{"method":"h0", "trial": task, "task": task, "evaluation":"valid",
+                     "value": 1, "solveRunId": task, "verifyRunId": None} for task in reversed(body["tasks"])]
+            return {"cleanup":{"complete":True}, "job":{"id":"job"},
+                    "trials":[{**e, "id":e["trial"], "outcome":{}} for e in rows],
+                    "report":{"metric":"score","revision":1,"methods":[
+                        {"method":"h0", "entries":rows,"official":{"value":1}}]}}
+        self.client.evaluate_async = evaluate
+        calls = []
+        result = asyncio.run(provider.evaluate(self.target, tasks, on_rollout=calls.append))
+        self.assertEqual([r.task for r in result], tasks)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(result[0].messages[0]["available"])
+        with self.assertRaisesRegex(ValueError, "prompt edits"):
+            asyncio.run(provider.evaluate(self.target, [replace(tasks[0], question="other")]))
 
     def test_single_question_id_is_independent_of_benchmark_task_id(self):
         task = self.provider._tasks["alpha"]
@@ -271,7 +326,7 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         asyncio.run(self.provider.aclose())
         self.assertTrue(self.client.closed)
         client = FakeClient(self.root)
-        client.catalog = lambda name: {"tasks": [], "official": None}
+        client.catalog = lambda name, agent=None: {"tasks": [], "official": None}
         with (
             patch(
                 "orbit_evals.adapters.flashrsi.EvaluationClient", return_value=client

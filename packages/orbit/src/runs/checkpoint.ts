@@ -164,8 +164,7 @@ export function resumeSpec(
     const def = resumeDef(run, agents);
     nextCommand = resumeAgentCommand(
       def,
-      // The method's model and effort are baked into the command; a resume only needs the id.
-      {},
+      run.spec.agentOptions ?? {},
       checkpoint.session as NonNullable<typeof checkpoint.session>,
       def.command.mcp.kind === "claude-json" &&
         run.spec.command.some(

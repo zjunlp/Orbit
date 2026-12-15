@@ -22,6 +22,7 @@ import {
   type BenchInitRequest,
   BenchInitResult,
   BenchJob,
+  BenchJobCheck,
   BenchJobDetail,
   BenchJobFilter,
   BenchJobList,
@@ -347,8 +348,16 @@ export class OrbitClient {
     });
   benchmarkRemove = (name: string) =>
     this.call(Ok, `/benchmarks/${enc(name)}`, { method: "DELETE" });
-  benchInfo = (name: string) =>
-    this.call(BenchTaskList, `/benchmarks/${enc(name)}/tasks`, { timeoutMs: 180_000 });
+  benchInfo = (name: string, method?: string) =>
+    this.call(
+      BenchTaskList,
+      `/benchmarks/${enc(name)}/tasks${method === undefined ? "" : `?method=${enc(method)}`}`,
+      { timeoutMs: 180_000 },
+    ).then((listing) => {
+      if (method !== undefined && listing.checkedMethod !== method)
+        throw new Error("This daemon does not support per-method task checks. Update the daemon.");
+      return listing;
+    });
   benchTasks = (name: string) => this.benchInfo(name).then((r) => r.tasks);
   benchSplit = (name: string, body: BenchSplitRequest) =>
     this.call(BenchSplitResult, `/benchmarks/${enc(name)}/split`, {
@@ -359,6 +368,12 @@ export class OrbitClient {
   benchTaskFile = (id: string) => this.call(TaskFileInput, `/bench/jobs/${enc(id)}/tasks-file`);
   benchSubmission = (requestId: string) =>
     this.call(BenchSubmissionLookup, `/bench/submissions/${enc(requestId)}`);
+  benchCheck = (spec: BenchJobSubmissionInput, folder?: string) =>
+    this.call(BenchJobCheck, `/bench/jobs/check${folderQuery(folder)}`, {
+      method: "POST",
+      body: spec,
+      timeoutMs: 600_000,
+    });
   benchSubmit = (spec: BenchJobSubmissionInput, folder?: string) =>
     this.call(BenchJob, `/bench/jobs${folderQuery(folder)}`, {
       method: "POST",
