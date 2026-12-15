@@ -304,6 +304,8 @@ Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态�
 
 ## 6. Agent 与认证
 
+实现由 Agent 定义或候选源码提供，本次选用的配置由 `Method` 表达。H₀、H₁ 由框架指定。有效参数、逐任务兼容与版本复测的后续设计见 [D1](architecture.md#d1-harness)。
+
 **Agent 定义**（`contracts.AgentDefinition`）：Orbit 能驱动的每个 Agent CLI 都是一份声明，内置在 `harness/definitions.ts`，
 用户定义在 `~/.orbit/agents.json`。Agent 名关联 auth profile 的 `harness`、评测配置的 `agent` 和会话的 `harness`。判断被测版本还要核对 §7.2 的配置修订及其覆盖范围。
 
@@ -320,7 +322,7 @@ Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态�
 
 内置 12 个定义：`codex`、`claude-code`（有专属配置写法），以及 `pi`、`opencode`、`kimi-cli`、`gemini-cli`、`aider`、`goose`、
 `qwen-code`、`copilot-cli`、`mini-swe-agent`、`dsh`（纯数据，走通用路径；命令行对照 Harbor `agents/installed/` 核对）。
-内置名不能被覆盖或删除。`orbit agent ls|show|add|rm|check`；`orbit doctor` 报告每个定义的可用性与版本。
+内置名应保留给 Orbit。当前注册表仅对 `codex` 和 `claude-code` 强制判重，其他同名登记问题见 [D1 审计](tasks/20261215-d1-harness-audit.md)。`orbit agent ls|show|add|rm|check`；`orbit doctor` 报告每个定义的可用性与版本。
 
 **Auth profile**（公开字段不含密钥）：`{ name, harness, kind: login | api-key | relay, baseUrl?, model?, env, hostNetwork, secretHint }`，
 保存在 `~/.orbit/auth.json`（0600）。密钥只经本机 HTTP 提交一次（CLI 从 stdin 或环境变量读取，不走 argv）。注入由 kind 与定义决定：

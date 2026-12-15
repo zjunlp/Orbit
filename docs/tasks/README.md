@@ -147,6 +147,8 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Agents, auth, plugins, notifications
 
+- [20261215](20261215-d1-harness-audit.md) D1 Agent and Harness audit, offline reproductions and design for reusable RSI configurations
+
 - [20261114](20261114-bench-task-sets.md) E1: reproducible task splits and frozen job selections
 
 - [20261114](20261114-trajectory-export.md) X1: filtered ATIF packages and Chat JSONL export

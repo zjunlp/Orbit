@@ -30,5 +30,5 @@ Updated 2026-12-15. [Current design](design.md) · [Target architecture](archite
 
 ## Next
 
-1. [Phase D](refactoring.md#phase-d) starts with Agent/Harness compatibility across CLI and SDK. Exercise a multi-round RSI run, recovery and independent H₁ evaluation before scaling concurrency. The Codex rows of the [eight combinations](refactoring.md#d1-matrix) need authorization for real model calls and a container network route.
+1. [D1 audit](tasks/20261215-d1-harness-audit.md) complete. [Next](refactoring.md#phase-d) align the recorded configuration with actual launch inputs, check compatibility per task, then verify H₀/H₁ reuse through framework plugins. The Codex rows of the [eight combinations](refactoring.md#d1-matrix) need authorization for real model calls and a container network route.
 2. Mainline B starts in parallel with P0 timing, profiles and replay. P1 covers startup and admission, progress streaming and batch reads tied to report revisions ([scheduling §9](scheduling.md)).
