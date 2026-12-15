@@ -55,10 +55,21 @@ to register and calibrate it. The tutorial uses empty and reference answers.
 orbit bench init demo "$HOME/orbit-demo"
 ```
 
-For RSI, the [evaluation SDK](https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-evaluation.md)
-requires Python 3.11+, a build that includes `orbit sdk-path` and an evaluation hook in HarnessGrad
-or FlashRSI. The framework selects candidates and tasks. The benchmark defines scoring. Orbit
-runs the evaluation in same-host Docker and returns reports and artifacts after cleanup.
+Orbit 0.3 includes the official Harbor runtime integration, native benchmark adapters and
+revision-based [evidence queries](https://github.com/zjunlp/Orbit/blob/main/docs/guides/evidence.md).
+If you registered Harbor tasks on 0.2, [update those registrations](https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md#harbor-task-registrations)
+before starting new evaluations.
+
+Install the bundled [evaluation SDK](https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-evaluation.md)
+in a Python 3.11+ environment after installing the CLI.
+
+```bash
+python -m pip install "$(orbit sdk-path)"
+```
+
+Call the SDK directly or use the [HarnessGrad and FlashRSI plugins](https://github.com/zjunlp/Orbit/tree/main/integrations/rsi)
+with compatible framework hooks. Your framework chooses what to change. Orbit runs the evaluation,
+publishes a report and lets you recover the same measurement after an interruption.
 
 [Usage and configuration](https://github.com/zjunlp/Orbit#readme) ·
 [Chinese guide](https://github.com/zjunlp/Orbit/blob/main/README.zh-CN.md) ·

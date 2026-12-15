@@ -8,6 +8,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261215](20261215-release-030.md) Orbit 0.3.0 release checks, installation guides and evaluation overview
 - [20261213](20261213-evaluation-core-refactor.md) Audit and refactor plan; compose-aware process shim; official Harbor Trial runtime; four-layer reshaping (executor/, bench engine/adapters/library, scheduler); OSB merge-gate fixes
 
 - [20261213](20261213-architecture-review.md) Clarify Harness identity, report delivery and the boundary between evaluation and scheduling

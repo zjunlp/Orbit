@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "orbit-evaluation-sdk"
-version = "0.2.0"
+version = "0.3.0"
 description = "Benchmark evaluation and revision-bound feedback through Orbit"
 requires-python = ">=3.11"
 
