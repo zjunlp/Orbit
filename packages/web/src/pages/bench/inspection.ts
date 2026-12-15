@@ -15,6 +15,8 @@ export interface ReviewRow {
   evaluation: ReportEntry["evaluation"];
   value: number | null;
   reportedScore?: number | null;
+  /** The scoring a report revision published (absent for current rows and older revisions). */
+  verdict?: ReportEntry["verdict"];
   failure?: string;
   trial?: Trial;
   unavailable?: string;
@@ -49,7 +51,11 @@ function evidence(t: Trial | undefined, e: ReportEntry, method: string, metric: 
   if (
     (outcome?.evaluation ?? "pending") !== e.evaluation ||
     outcome?.failure !== e.failure ||
-    metricValue(outcome, metric) !== e.value
+    metricValue(outcome, metric) !== e.value ||
+    (e.verdict &&
+      (outcome?.execution !== e.verdict.execution ||
+        outcome.score !== e.verdict.score ||
+        outcome.maxScore !== e.verdict.maxScore))
   )
     return {
       unavailable:
@@ -146,6 +152,10 @@ export function reviewRows(
 
 export function binaryResult(row: ReviewRow, job: BenchJob): boolean | null {
   if (job.capabilities?.scoreKind !== "binary" || row.evaluation !== "valid") return null;
+  if (row.verdict)
+    return row.verdict.score === null || row.verdict.maxScore <= 0
+      ? null
+      : row.verdict.score === row.verdict.maxScore;
   if (row.reportedScore === 0 || row.reportedScore === 100) return row.reportedScore === 100;
   const o = row.trial?.outcome;
   if (o?.evaluation !== "valid" || o.score === null || o.maxScore <= 0) return null;

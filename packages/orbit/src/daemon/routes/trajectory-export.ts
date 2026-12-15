@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { Hono } from "hono";
-import { selectTrajectories } from "../../bench/trajectory-export.ts";
+import { selectTrajectories } from "../../bench/evidence/trajectories.ts";
 import { TrajectoryExportRequest } from "../../contracts/index.ts";
 import { UserError } from "../../lib/errors.ts";
 import { outputFile } from "../../records/index.ts";

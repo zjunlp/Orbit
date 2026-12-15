@@ -4,10 +4,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { adoptedOutcome, selectTrajectories } from "../src/bench/evidence/trajectories.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { buildReport } from "../src/bench/summary.ts";
-import { adoptedOutcome, selectTrajectories } from "../src/bench/trajectory-export.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   BenchJob,
@@ -116,7 +116,7 @@ it("selects the solve and verdict each report revision adopted", () => {
   ).toThrow(/one job/);
 });
 
-it("refuses to export a revision whose verdict was judged again in place", () => {
+it("keeps the verdict a revision published after the same Runs are judged again in place", () => {
   const f = fixture();
   f.store.addReport(buildReport(f.job, [f.trial], "rescore", 2, at, (id) => f.store.getRun(id)));
   const pick = (reportRevision: number) =>
@@ -127,10 +127,25 @@ it("refuses to export a revision whose verdict was judged again in place", () =>
   expect(pick(2)).toMatchObject({ evaluation: "valid", score: 1 });
   // Same Runs, new verdict (as a consolidation reclassifying in place would write).
   f.store.putTrial({ ...f.trial, outcome: outcome("valid", 0) });
+  expect(pick(2)).toMatchObject({ evaluation: "valid", score: 1, maxScore: 1 });
+  expect(pick(1)).toMatchObject({ evaluation: "invalid", score: null });
+});
+
+it("refuses an older revision without a frozen verdict once it was judged again in place", () => {
+  const f = fixture();
+  const legacy = buildReport(f.job, [f.trial], "rescore", 2, at, (id) => f.store.getRun(id));
+  for (const m of legacy.methods) for (const e of m.entries) delete e.verdict;
+  f.store.addReport(legacy);
+  const pick = (reportRevision: number) =>
+    selectTrajectories(
+      f.store,
+      TrajectoryExportRequest.parse({ jobs: ["job"], reportRevision, out: "/tmp/x" }),
+    )[0]?.contexts[0]?.outcome;
+  expect(pick(2)).toMatchObject({ evaluation: "valid", score: 1 });
+  f.store.putTrial({ ...f.trial, outcome: outcome("valid", 0) });
   expect(() => pick(2)).toThrow(/judged again after report 2/);
   f.store.putTrial({ ...f.trial, outcome: outcome("invalid", null) });
   expect(() => pick(2)).toThrow(/judged again after report 2/);
-  expect(pick(1)).toMatchObject({ evaluation: "invalid" });
 });
 
 it("publishes a report whose write failed instead of leaving the older revision", () => {

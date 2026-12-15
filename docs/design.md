@@ -425,6 +425,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   在 job × method 层计算并与 Orbit 口径并列显示、分别命名；有样本未计入即标 `partial`。不以重算值冒充官方分数。
 - **报告修订**：`bench_reports` 按 `(job, revision)` 追加不可变报告（`orbit-report/1`；原生样本计划为 `orbit-report/2`），记录计划、
   采用的尝试与聚合规则。结果变化时尝试追加，旧报告保留。写失败时记入待发布并每 30 s 重试；读取已结束作业时，若最新修订采用的 Run 或判定与当前 Trial 不符则补写（成本后到不产生新修订），旧修订不能代表新结果。`orbit bench report`。
+  每个条目冻结采用的裁决 `verdict`（执行结果、原始分与满分、具名指标、公开评审的摘要），同一组 Run 原地改判也会产生新修订。此前写入的修订没有 `verdict`，按原字段比较，读取时不为格式补写。
 - attempt 与 retry 分开：attempt 进入 pass@k；retry 只修复基础设施失败，且条件完全相同。
 - 证据信任：产物区分生产者（agent / sidecar / verifier / monitor）与信任级（trusted / self-reported）；可信证据由 service 或 verifier 写出并核验。
 
@@ -614,7 +615,8 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **环境关联**：GUI step、episode sample 与 conversation turn 通过显式 `sessionStepIds` / 动作 ID 关联到 ATIF 步骤，不按时钟或文本猜测；
   完整度区分 `agent-only`、`environment-only`、`complete`、`truncated`。
 - **导出**（`POST /trajectory/export`，`orbit trajectory export`）：按 Run / trial / job 与有效性筛选，导出 ATIF 或 Chat JSONL 与 manifest；
-  trial / job 取当前选中的 solve；`--report <revision>`（单个 job）按该报告修订采用的 solve 与判定导出，修订引用而 Trial 已不再记录的证据使导出失败。筛选掉共享 Run 内任一样本时拒绝导出，不按任务 ID 拆会话。默认扫描密钥，命中即失败（可显式脱敏），整体成功或整体失败。见[轨迹](guides/trajectories.md)与[导出](guides/trajectory-export.md)。
+  trial / job 取当前选中的 solve；`--report <revision>`（单个 job）按该报告修订采用的 solve 与判定导出，修订引用而 Trial 已不再记录的证据使导出失败。
+  样本选择与 pass/fail 只在 `bench/evidence/selection.ts` 按报告条目判定：当前结果也先组成未发布的报告。有冻结裁决的修订按其原始分判定；更早的修订只在主指标为 `score` 时由数值推出，其余标为不可验证，不进入任何一类。筛选掉共享 Run 内任一样本时拒绝导出，不按任务 ID 拆会话。默认扫描密钥，命中即失败（可显式脱敏），整体成功或整体失败。见[轨迹](guides/trajectories.md)与[导出](guides/trajectory-export.md)。
 
 ## 8. 多节点
 

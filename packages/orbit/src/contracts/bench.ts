@@ -636,6 +636,21 @@ export const MethodSummary = z.object({
 
 export type MethodSummary = z.infer<typeof MethodSummary>;
 
+/**
+ * The scoring a report adopted, frozen with the revision: a later in-place reclassification of the
+ * same Runs must not change what this revision said. Absent in reports written before it existed.
+ */
+export const ReportVerdict = z.object({
+  execution: z.string(),
+  score: z.number().nullable(),
+  maxScore: z.number(),
+  metrics: z.record(z.string(), z.number()).optional(),
+  /** contentDigest of the outcome's public review (`files`, `items`, `details`), when it has one. */
+  review: z.string().optional(),
+});
+
+export type ReportVerdict = z.infer<typeof ReportVerdict>;
+
 /** One planned sample in a report: the trial (attempt) whose result was used and its value. */
 export const ReportEntry = z
   .object({
@@ -660,6 +675,7 @@ export const ReportEntry = z
     failure: FailureKind.optional(),
     /** The primary metric (Orbit's view uses valid entries only). */
     value: z.number().nullable(),
+    verdict: ReportVerdict.optional(),
     /** Selected solve Run only; method totals also include prior attempts. */
     tokens: RunTokens.nullable().optional(),
   })

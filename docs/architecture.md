@@ -354,7 +354,7 @@ result.export(output="./dataset", include=["agent_trajectory", "scores"],
 **选择与交付规则**
 
 1. 结果视图绑定一个 `jobId` 和 `report_revision`。默认使用本次交付的修订，历史查询可显式指定。先确定样本、方法及报告采用的 solve 和验证尝试，再取文件。翻页、重连与导出沿用该修订和计划顺序，不能混入其他重试或重评结果。
-2. `tasks`、`methods`、`valid_only`、`outcome` 共同筛选样本，`source` 选择 Agent 或环境轨迹，`format` 仅作用于支持转换的轨迹。沿用[现有判定](../packages/orbit/src/bench/trajectory-export.ts)，有效且可评分的样本中，达到满分为 `pass`，未满分含部分分为 `fail`。基础设施故障不进入错题集。筛选不改变官方成绩与分母。
+2. `tasks`、`methods`、`valid_only`、`outcome` 共同筛选样本，`source` 选择 Agent 或环境轨迹，`format` 仅作用于支持转换的轨迹。沿用[现有判定](../packages/orbit/src/bench/evidence/selection.ts)，有效且可评分的样本中，达到满分为 `pass`，未满分含部分分为 `fail`。基础设施故障不进入错题集。筛选不改变官方成绩与分母。
 3. 查询和导出共用选择逻辑。清单给出请求、有效、可交付数量及排除原因，逐件记录来源、格式、摘要、脱敏与完整度。缺失、截断和不支持分别标明。严格导出缺件时失败，仍可查诊断。无法拆分的共享会话若含筛选外样本，拒绝交付该会话。
 4. 用户或 RSI 框架决定数据划分与反馈用途。读取已有可见证据无需额外审批。保留 API 身份校验、敏感信息检查和验证隔离，候选只读公开输入，参考答案、隐藏测试和凭据不随反馈交付。导出不改变上游数据的使用限制。
 

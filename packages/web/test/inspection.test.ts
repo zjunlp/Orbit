@@ -60,11 +60,13 @@ test("a saved binary score remains filterable even after its evidence is gone", 
   if (!row?.unavailable) throw new Error("Expected missing evidence");
   const unsolved = new URLSearchParams("result=unfinished");
   expect(filterRows([row], job, unsolved)).toEqual([row]);
-  expect(binaryResult({ ...row, reportedScore: 100 }, job)).toBe(true);
   expect(binaryResult({ ...row, evaluation: "invalid" }, job)).toBeNull();
+  // A frozen verdict decides on any primary metric; older revisions only had the score scale.
   const [other] = reviewRows(job, [], "other", { ...report, metric: "other" });
   if (!other) throw new Error("Expected a reported row");
-  expect(binaryResult(other, job)).toBeNull();
+  expect(binaryResult(other, job)).toBe(false);
+  expect(binaryResult({ ...row, verdict: undefined, reportedScore: 100 }, job)).toBe(true);
+  expect(binaryResult({ ...other, verdict: undefined }, job)).toBeNull();
 });
 
 test("partial, unsolved and invalid are distinct result filters", () => {

@@ -10,6 +10,7 @@ import type {
   OfficialValue,
   Outcome,
   ReportEntry,
+  ReportVerdict,
   Run,
   Trial,
 } from "../contracts/index.ts";
@@ -131,6 +132,16 @@ export function planDigest(
 
 export { sampleKey };
 
+export function reportVerdict(o: Outcome): ReportVerdict {
+  return {
+    execution: o.execution,
+    score: o.score,
+    maxScore: o.maxScore,
+    ...(o.metrics && Object.keys(o.metrics).length ? { metrics: { ...o.metrics } } : {}),
+    ...(o.review ? { review: contentDigest(o.review) } : {}),
+  };
+}
+
 /** One trial as a report entry; `value` is the given metric. */
 function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): ReportEntry {
   return {
@@ -155,6 +166,7 @@ function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): R
     evaluation: t.outcome?.evaluation ?? "pending",
     ...(t.outcome?.failure ? { failure: t.outcome.failure } : {}),
     value: t.outcome ? metricValue(t.outcome, metric) : null,
+    ...(t.outcome ? { verdict: reportVerdict(t.outcome) } : {}),
     ...(getRun
       ? { tokens: structuredClone(t.solveRunId ? (getRun(t.solveRunId)?.tokens ?? null) : null) }
       : {}),
@@ -356,17 +368,30 @@ export function sameReport(a: BenchReport, b: BenchReport): boolean {
   return body(a) === body(b);
 }
 
-/** Whether two reports adopt the same attempts with the same verdicts (costs may still settle). */
+/**
+ * Whether two reports adopt the same attempts with the same verdicts (costs may still settle). A
+ * revision written before verdicts were frozen is compared on what it recorded, so reading an old
+ * job does not append a revision for the format alone.
+ */
 export function sameResults(a: BenchReport, b: BenchReport): boolean {
-  const body = (r: BenchReport) =>
+  const body = (r: BenchReport, verdicts: boolean) =>
     JSON.stringify([
       r.planDigest,
       r.official,
       r.methods.map((m) =>
-        m.entries.map((e) => [e.trial, e.solveRunId, e.verifyRunId, e.evaluation, e.value]),
+        m.entries.map((e) => [
+          e.trial,
+          e.solveRunId,
+          e.verifyRunId,
+          e.evaluation,
+          e.value,
+          verdicts ? (e.verdict ?? null) : null,
+        ]),
       ),
     ]);
-  return body(a) === body(b);
+  const frozen = (r: BenchReport) => r.methods.some((m) => m.entries.some((e) => e.verdict));
+  const verdicts = frozen(a) && frozen(b);
+  return body(a, verdicts) === body(b, verdicts);
 }
 
 /** Metrics shared by all jobs, as the first job declares them; its primary stays primary. */
