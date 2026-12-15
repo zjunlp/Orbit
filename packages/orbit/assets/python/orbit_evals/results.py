@@ -81,17 +81,23 @@ class EvaluationResult(dict):
         """The selected samples with evidence references (and inline trajectories with content)."""
         return list(self.samples(include=include, content=content, **selection))
 
-    def export(self, output, *, format="atif", reasoning="summary", sensitive_text="reject",
-               **selection):
-        """Write the selected samples' Agent trajectories as an ATIF or Chat JSONL package.
+    def export(self, output, *, include=("agent_trajectory",), format="atif", reasoning="summary",
+               sensitive_text="reject", **selection):
+        """Write the selected samples as a package on the daemon host (``output``: a new directory).
 
-        ``output`` is a new directory on the daemon host. Returns the export receipt."""
+        ``include`` takes ``agent_trajectory`` (ATIF files or Chat JSONL), ``scores`` and the other
+        evidence kinds (``samples.jsonl`` rows). Returns the export receipt."""
         s = self._selection(**selection)
         if s["trials"] or s["samples"]:
             raise ValueError("exports select by tasks, methods, valid_only and outcome")
+        unknown = set(include) - {"scores", *EVIDENCE_KINDS}
+        if not include or unknown:
+            raise ValueError(f"unknown or empty export contents: {sorted(unknown)}")
         args = ["trajectory", "export", "--job", self.job_id, "--report", str(self.report_revision),
                 "--format", format, "--reasoning", reasoning, "--sensitive-text", sensitive_text,
                 "--out", str(output), "--json"]
+        for kind in include:
+            args += ["--include", kind]
         for method in s["methods"]:
             args += ["--method", method]
         if s["validOnly"]:

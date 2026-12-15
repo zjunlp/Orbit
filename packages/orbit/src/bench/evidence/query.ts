@@ -1,25 +1,27 @@
 // Report-pinned evidence queries: one page of selected samples with their scores and the evidence
 // each one's adopted Runs recorded. Listing reads records only; files are opened for inline content
 // and where a status cannot be known otherwise.
-import type {
-  AgentTrajectoryEvidence,
-  Artifacts,
-  ArtifactsEvidence,
-  AtifTrajectory,
-  BenchReport,
-  EnvironmentByKind,
-  EnvironmentKind,
-  EnvironmentTrajectoryEvidence,
-  EvidencePage,
+import {
+  type AgentTrajectoryEvidence,
+  type Artifacts,
+  type ArtifactsEvidence,
+  type AtifTrajectory,
+  type BenchReport,
+  type EnvironmentByKind,
+  type EnvironmentKind,
+  type EnvironmentTrajectoryEvidence,
+  type EvidenceKind,
+  type EvidencePage,
   EvidenceQuery,
-  EvidenceSample,
-  Outcome,
-  ReportEntry,
-  Review,
-  Run,
-  Trial,
-  UsageEvidence,
-  VerificationEvidence,
+  type EvidenceSample,
+  type Outcome,
+  type ReportEntry,
+  type Review,
+  type Run,
+  type TrajectoryExportRequest,
+  type Trial,
+  type UsageEvidence,
+  type VerificationEvidence,
 } from "../../contracts/index.ts";
 import { contentDigest } from "../../lib/content-digest.ts";
 import { UserError } from "../../lib/errors.ts";
@@ -153,6 +155,52 @@ export async function queryEvidence(
             position: next,
           }),
   };
+}
+
+/**
+ * `samples.jsonl` rows of an export: the same selection and per-sample evidence as a query over the
+ * same reports, with environment traces inline. Agent trajectories are exported as files instead.
+ */
+export async function exportSamples(
+  store: Store,
+  reports: { report: BenchReport; trials?: string[] }[],
+  request: TrajectoryExportRequest,
+  reader: EvidenceReader,
+  signal?: AbortSignal,
+): Promise<EvidenceSample[]> {
+  const include = request.include.filter(
+    (kind): kind is Exclude<EvidenceKind, "agent_trajectory"> =>
+      kind !== "scores" && kind !== "agent_trajectory",
+  );
+  const rows: EvidenceSample[] = [];
+  for (const { report, trials } of reports) {
+    let cursor: string | undefined;
+    do {
+      const page = await queryEvidence(
+        store,
+        report,
+        EvidenceQuery.parse({
+          job: report.jobId,
+          methods: request.methods,
+          tasks: request.tasks,
+          trials: trials ?? [],
+          validOnly: request.validOnly,
+          outcome: request.outcome,
+          include,
+          content: include.includes("environment_trajectory"),
+          reasoning: request.reasoning,
+          sensitiveText: request.sensitiveText,
+          limit: 1000,
+          cursor,
+        }),
+        reader,
+        signal,
+      );
+      rows.push(...page.samples);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+  }
+  return rows;
 }
 
 class Context {

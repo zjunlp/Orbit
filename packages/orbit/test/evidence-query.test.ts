@@ -431,4 +431,63 @@ describe("evidence queries", () => {
       /Job job · report r1 · score · 4\/4 samples/,
     );
   });
+
+  it("exports the queried samples as samples.jsonl, with or without Agent trajectories", async () => {
+    const f = fixture();
+    await four(f);
+    f.putRun("none");
+    await f.trial("untraced", outcome("valid", 2), { solveRunId: "none" });
+    f.publish(1);
+    const include = ["verification", "usage"] as const;
+    const queried = await f.query({ reportRevision: 1, outcome: "fail", include: [...include] });
+    const read = (out: string) => {
+      const manifest = TrajectoryExportManifest.parse(
+        JSON.parse(readFileSync(join(out, "manifest.json"), "utf8")),
+      );
+      const rows = readFileSync(join(out, "samples.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      return { manifest, rows };
+    };
+    // Scores only: a sample without a trajectory does not block the export.
+    const scores = join(f.root, "scores");
+    const result = await f.client.exportTrajectories({
+      jobs: ["job"],
+      reportRevision: 1,
+      outcome: "fail",
+      include: ["scores", ...include],
+      out: scores,
+    });
+    expect(result).toMatchObject({ runs: 0, samples: 3 });
+    const { manifest, rows } = read(scores);
+    expect(manifest.samples).toEqual({ path: "samples.jsonl", count: 3 });
+    expect(manifest.entries).toEqual([]);
+    expect(rows).toEqual(queried.samples);
+    // Together with trajectories the same samples are exported, here without the untraced one.
+    const both = join(f.root, "both");
+    await f.client.exportTrajectories({
+      jobs: ["job"],
+      reportRevision: 1,
+      tasks: ["partial", "zero"],
+      include: ["agent_trajectory", "scores"],
+      out: both,
+    });
+    const combined = read(both);
+    expect(combined.rows.map((r) => r.task)).toEqual(["partial", "zero"]);
+    expect(combined.manifest.entries.flatMap((e) => e.contexts.map((c) => c.task)).sort()).toEqual([
+      "partial",
+      "zero",
+    ]);
+    await expect(
+      f.client.exportTrajectories({
+        jobs: ["job"],
+        include: ["agent_trajectory"],
+        out: join(f.root, "x"),
+      }),
+    ).rejects.toThrow(/has no Agent trajectory/);
+    await expect(
+      f.client.exportTrajectories({ runs: ["none"], include: ["scores"], out: join(f.root, "y") }),
+    ).rejects.toThrow(/not Runs/);
+  });
 });

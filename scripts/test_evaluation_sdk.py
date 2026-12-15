@@ -356,7 +356,12 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(call[call.index('--outcome')+1],'pass')
         self.assertEqual(call[call.index('--method')+1],'candidate')
         self.assertIn('--tasks-file',call)
+        self.assertEqual([call[i+1] for i,a in enumerate(call) if a=='--include'],['agent_trajectory'])
+        result.export(self.root/'scores',include=['scores','verification'])
+        call=[c for c in self.client.calls if c[:2]==('trajectory','export')][-1]
+        self.assertEqual([call[i+1] for i,a in enumerate(call) if a=='--include'],['scores','verification'])
         with self.assertRaises(ValueError): result.export(self.root/'other',trials=['job-1.00001'])
+        with self.assertRaises(ValueError): result.export(self.root/'other',include=['nonsense'])
 
     def test_partial_report_is_not_valid_fitness(self):
         ticket=self.ready(); self.client.report['methods'][0]['official']['partial']=True

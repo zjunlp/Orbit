@@ -15,6 +15,7 @@ import {
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   type AtifTrajectory,
+  type EvidenceSample,
   type ExportTrialContext,
   type Run,
   TrajectoryExportManifest,
@@ -41,6 +42,8 @@ interface ExportDeps {
   trajectory: (run: Run, digest?: string) => Promise<AtifTrajectory | null>;
   media: (run: Run, path: string) => Promise<ReadableStream<Uint8Array> | null>;
   redactor: (run?: Run) => Redactor;
+  /** `samples.jsonl` rows in report order, when scores or other evidence kinds were included. */
+  samples?: EvidenceSample[];
   signal?: AbortSignal;
 }
 
@@ -97,7 +100,9 @@ export async function exportTrajectories(
   const datasetHash = createHash("sha256");
   let datasetBytes = 0;
   try {
-    if (request.format === "chat-jsonl")
+    if (!deps.selected.length && !deps.samples?.length)
+      throw new UserError("no samples match the selection");
+    if (request.format === "chat-jsonl" && deps.selected.length)
       dataset = await open(join(stage, "dataset.jsonl"), "wx", 0o600);
     for (const [index, { run, contexts, trajectory: pin }] of deps.selected.entries()) {
       deps.signal?.throwIfAborted();
@@ -178,6 +183,12 @@ export async function exportTrajectories(
       await dataset.close();
       files.push({ path: "dataset.jsonl", bytes: datasetBytes, sha256: datasetHash.digest("hex") });
     }
+    if (deps.samples) {
+      const lines = deps.samples.map((row, i) =>
+        Buffer.from(json(row, `samples[${i}]`, deps.redactor())),
+      );
+      await save("samples.jsonl", Buffer.concat(lines));
+    }
     const manifest = TrajectoryExportManifest.parse(
       redactExport(
         {
@@ -189,6 +200,9 @@ export async function exportTrajectories(
           filters,
           licenseNotice: TRAJECTORY_LICENSE_NOTICE,
           ...(request.sensitiveText === "redact" ? { redactions } : {}),
+          ...(deps.samples
+            ? { samples: { path: "samples.jsonl", count: deps.samples.length } }
+            : {}),
           entries,
           files,
         },
@@ -205,6 +219,7 @@ export async function exportTrajectories(
       out,
       manifest: join(out, "manifest.json"),
       runs: entries.length,
+      ...(deps.samples ? { samples: deps.samples.length } : {}),
       files: files.length,
       ...(request.sensitiveText === "redact" ? { redactions: redactions.length } : {}),
     };

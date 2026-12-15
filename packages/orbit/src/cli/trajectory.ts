@@ -41,6 +41,12 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
       "reject or redact whole affected text values; media still rejects",
       "reject",
     )
+    .option(
+      "--include <kind>",
+      "agent_trajectory (default), scores, environment_trajectory, artifacts, verification or usage (repeatable)",
+      collect,
+      [],
+    )
     .requiredOption("--out <directory>", "new output directory on the daemon host")
     .option("--json", "print export result as JSON")
     .action(
@@ -56,6 +62,7 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
         format: string;
         reasoning: string;
         sensitiveText: string;
+        include: string[];
         out: string;
         json?: boolean;
       }) => {
@@ -78,13 +85,14 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
           format: opts.format,
           reasoning: opts.reasoning,
           sensitiveText: opts.sensitiveText,
+          ...(opts.include.length ? { include: opts.include } : {}),
           out: resolve(opts.out),
         });
         const result = await (await client()).exportTrajectories(input);
         console.log(
           opts.json
             ? JSON.stringify(result, null, 2)
-            : `Exported ${result.runs} Runs to ${result.out}\nManifest: ${result.manifest}${result.redactions ? `\nOmitted ${result.redactions} sensitive text values; review the manifest.` : ""}`,
+            : `Exported ${result.runs} Runs${result.samples === undefined ? "" : ` and ${result.samples} samples`} to ${result.out}\nManifest: ${result.manifest}${result.redactions ? `\nOmitted ${result.redactions} sensitive text values; review the manifest.` : ""}`,
         );
       },
     );

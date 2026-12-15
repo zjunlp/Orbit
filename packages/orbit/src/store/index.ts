@@ -739,6 +739,14 @@ export class Store {
     ).map((r) => BenchReportSchema.parse(JSON.parse(r.doc)));
   }
 
+  /** One stored revision, without parsing the job's others. */
+  report(jobId: string, revision: number): BenchReport | null {
+    const row = this.db
+      .prepare("SELECT doc FROM bench_reports WHERE job_id = ? AND revision = ?")
+      .get(jobId, revision) as { doc: string } | undefined;
+    return row ? BenchReportSchema.parse(JSON.parse(row.doc)) : null;
+  }
+
   /** Append a revision; fails if that revision already exists (no overwrite). */
   addReport(r: BenchReport): void {
     this.db

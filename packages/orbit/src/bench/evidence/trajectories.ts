@@ -96,6 +96,39 @@ function publishedOutcome(
   return contextOutcome(adopted);
 }
 
+/**
+ * The reports an export of jobs or trials selects from: the pinned revision of one job, else each
+ * job's current results, restricted to the named trials.
+ */
+export function exportReports(
+  store: Store,
+  request: Pick<TrajectoryExportRequest, "jobs" | "trials" | "reportRevision">,
+): { report: BenchReport; trials?: string[] }[] {
+  if (request.reportRevision !== undefined) {
+    const jobId = request.jobs[0] as string;
+    const report = store.report(jobId, request.reportRevision);
+    if (!report)
+      throw new NotFoundError(`Job ${jobId} has no report revision ${request.reportRevision}`);
+    return [{ report }];
+  }
+  const current = (id: string) => {
+    const job = store.getJob(id);
+    if (!job) throw new NotFoundError(`Job ${id} not found`);
+    return currentReport(job, store.trials(id));
+  };
+  const reports: { report: BenchReport; trials?: string[] }[] = [...new Set(request.jobs)].map(
+    (id) => ({ report: current(id) }),
+  );
+  const byJob = new Map<string, string[]>();
+  for (const id of new Set(request.trials)) {
+    const trial = store.getTrial(id);
+    if (!trial) throw new NotFoundError(`Trial ${id} not found`);
+    byJob.set(trial.jobId, [...(byJob.get(trial.jobId) ?? []), id]);
+  }
+  for (const [jobId, trials] of byJob) reports.push({ report: current(jobId), trials });
+  return reports;
+}
+
 /** Freeze selection and scoring metadata before loading any local or worker evidence. */
 export function selectTrajectories(
   store: Store,
@@ -180,33 +213,13 @@ export function selectTrajectories(
     else if (!store.getRun(id)) throw new NotFoundError(`Run ${id} not found`);
   }
 
-  // Jobs and trials select report samples: a pinned revision, or the current results.
-  const reports: { report: BenchReport; trials?: string[] }[] = [];
-  if (request.reportRevision !== undefined) {
-    const jobId = request.jobs[0] as string;
-    const report = store.reports(jobId).find((r) => r.revision === request.reportRevision);
-    if (!report)
-      throw new NotFoundError(`Job ${jobId} has no report revision ${request.reportRevision}`);
-    reports.push({ report });
-  } else {
-    for (const id of new Set(request.jobs))
-      reports.push({ report: currentReport(jobOf(id), store.trials(id)) });
-    const byJob = new Map<string, string[]>();
-    for (const id of new Set(request.trials)) {
-      const trial = store.getTrial(id);
-      if (!trial) throw new NotFoundError(`Trial ${id} not found`);
-      byJob.set(trial.jobId, [...(byJob.get(trial.jobId) ?? []), id]);
-    }
-    for (const [jobId, trials] of byJob)
-      reports.push({ report: currentReport(jobOf(jobId), store.trials(jobId)), trials });
-  }
   const filter = {
     methods: request.methods,
     tasks: request.tasks,
     validOnly: request.validOnly,
     outcome: request.outcome,
   };
-  for (const { report, trials } of reports)
+  for (const { report, trials } of exportReports(store, request))
     for (const { entry } of selectSamples(report, { ...filter, trials }).samples) {
       const trial = store.getTrial(entry.trial);
       if (!trial)
