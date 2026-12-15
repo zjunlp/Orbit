@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { adoptedScoring, selectTrajectories } from "../src/bench/evidence/trajectories.ts";
+import { selectTrajectories } from "../src/bench/evidence/trajectories.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { buildReport } from "../src/bench/summary.ts";
@@ -16,6 +16,7 @@ import {
   TrajectoryExportRequest,
   Trial,
 } from "../src/contracts/index.ts";
+import { adoptedScoring } from "../src/contracts/metrics.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 
@@ -148,6 +149,27 @@ it("refuses an older revision without a frozen verdict once it was judged again 
   expect(() => pick(2)).toThrow(/judged again after report 2/);
   f.store.putTrial({ ...f.trial, outcome: outcome("invalid", null) });
   expect(() => pick(2)).toThrow(/judged again after report 2/);
+});
+
+it("omits the outcome when a legacy report pinned latency but not the score", () => {
+  const f = fixture();
+  f.job.metrics = [{ name: "latency", label: "Latency", primary: true, higherIsBetter: false }];
+  f.trial.outcome.metrics = { latency: 7 };
+  f.store.putTrial(f.trial);
+  const legacy = buildReport(f.job, [f.trial], "rescore", 2, at, (id) => f.store.getRun(id));
+  for (const m of legacy.methods) for (const e of m.entries) delete e.verdict;
+  f.store.addReport(legacy);
+  const request = TrajectoryExportRequest.parse({
+    jobs: ["job"],
+    reportRevision: 2,
+    out: "/tmp/x",
+  });
+  const pick = () => selectTrajectories(f.store, request)[0]?.contexts[0]?.outcome;
+  expect(pick()).toBeNull();
+  f.store.putTrial({ ...f.trial, outcome: { ...f.trial.outcome, score: 0 } });
+  expect(pick()).toBeNull();
+  f.store.putTrial({ ...f.trial, outcome: { ...f.trial.outcome, metrics: { latency: 9 } } });
+  expect(() => pick()).toThrow(/judged again after report 2/);
 });
 
 function service(f: ReturnType<typeof fixture>, store = f.store) {

@@ -2,7 +2,7 @@ import type { EpisodeTrajectory, SessionMessage } from "@zjunlp/orbit/contracts"
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Chart, PALETTE } from "../../components/Chart.tsx";
 import { Empty, Loading } from "../../components/ui.tsx";
-import { api, fileUrl, type ReviewFile, type Run } from "../../lib/api.ts";
+import { api, fileUrl, type ReviewFile, type Run, type TrialRef } from "../../lib/api.ts";
 import type { ReplayControl } from "../../lib/atif.ts";
 import {
   channelNames,
@@ -27,10 +27,23 @@ const fallbackLabel = (value: EpisodeTrajectory["chunks"][number]["fallback"]) =
 const shown = (value: number | null | undefined) =>
   value == null ? "—" : Number(value.toPrecision(4)).toString();
 
-export function EpisodeFile({ run, file, solve }: { run: Run; file: ReviewFile; solve?: Run }) {
+export function EpisodeFile({
+  run,
+  file,
+  solve,
+  trialContext,
+}: {
+  run: Run;
+  file: ReviewFile;
+  solve?: Run;
+  trialContext?: TrialRef;
+}) {
   const sessionRun = solve ?? run;
   const session = useAsync(
-    (signal) => api.session(sessionRun.id, signal),
+    (signal) =>
+      trialContext?.report === undefined
+        ? api.session(sessionRun.id, signal)
+        : Promise.resolve(null),
     [sessionRun.id, sessionRun.state],
     { resetKey: sessionRun.id },
   );
@@ -38,7 +51,8 @@ export function EpisodeFile({ run, file, solve }: { run: Run; file: ReviewFile; 
     what: "the episode index",
     maxBytes: MAX_BYTES,
     parse: parseEpisode,
-    load: (signal) => api.environment(run.id, file.path, "episode", sessionRun.id, signal),
+    load: (signal) =>
+      api.environment(run.id, file.path, "episode", sessionRun.id, signal, trialContext),
     loadKey: sessionRun.id,
   });
   const artifacts = source.listing;

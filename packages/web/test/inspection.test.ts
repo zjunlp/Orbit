@@ -38,6 +38,87 @@ test("saved evidence resolves a replaced verifier inside a superseded solve", ()
   expect(reportSummary(report)[0]).toMatchObject({ trials: 1, valid: 1, invalid: 0, pending: 0 });
 });
 
+test("a saved row keeps its scoring when a retry replaces a twice-judged solve", () => {
+  const { job, trial, outcome, solve } = savedTrial();
+  const source = { jobId: "original", trialId: "original.1" };
+  const verification = { by: "runner", environment: "shared" } as const;
+  const first = { ...outcome, issues: ["first scoring"], metrics: { latency: 10 } };
+  trial.verifyRunId = null;
+  trial.outcome = first;
+  const report = buildReport(job, [trial], "finished", 1, job.createdAt);
+  const endedAt = trial.endedAt;
+  trial.priorAttempts = [
+    {
+      solveRunId: solve,
+      verifyRunId: null,
+      source,
+      verification,
+      outcome: { ...first, issues: ["second scoring"] },
+      history: [{ verifyRunId: null, endedAt, outcome: first }],
+    },
+  ];
+  trial.source = { jobId: "replacement", trialId: "replacement.1" };
+  trial.verification = { by: "orbit", environment: "separate" };
+  trial.solveRunId = "replacement";
+  trial.endedAt = "2026-11-18T00:00:00Z";
+  trial.outcome = outcome;
+  const [row] = reviewRows(job, [trial], report.metric, report);
+  expect(row?.trial).toMatchObject({
+    solveRunId: solve,
+    verifyRunId: null,
+    verification,
+    source,
+    endedAt,
+    issues: ["first scoring"],
+    outcome: first,
+  });
+  const entry = report.methods[0]?.entries[0];
+  if (!entry) throw new Error("Missing entry");
+  entry.scoring = 3;
+  expect(reviewRows(job, [trial], report.metric, report)[0]?.trial).toBeUndefined();
+});
+
+test("saved cleanup and secondary metrics survive later changes to the same Run", () => {
+  const { job, trial, report, outcome } = savedTrial();
+  const entry = report.methods[0]?.entries[0];
+  if (!entry?.verdict) throw new Error("Missing verdict");
+  entry.verdict.metrics = { latency: 10 };
+  trial.outcome = { ...outcome, metrics: { latency: 20 } };
+  for (const cleanup of ["failed", "missing"] as const) {
+    entry.cleanup = cleanup;
+    const [row] = reviewRows(job, [trial], report.metric, report);
+    expect(row?.trial?.outcome).toMatchObject({ cleanup: "failed", metrics: { latency: 10 } });
+  }
+  expect(trial.outcome).toMatchObject({ cleanup: "done", metrics: { latency: 20 } });
+});
+
+test("a pre-launch error stays with its numbered attempt after adoption", () => {
+  const { job, trial, outcome } = savedTrial();
+  const failure = {
+    ...outcome,
+    execution: "skipped",
+    evaluation: "invalid" as const,
+    score: null,
+    issues: ["submission rejected"],
+    review: null,
+  };
+  const report = buildReport(
+    job,
+    [{ ...trial, outcome: failure, solveRunId: null, verifyRunId: null }],
+    "finished",
+    1,
+    job.createdAt,
+  );
+  trial.priorAttempts = [{ solveRunId: null, verifyRunId: null, outcome: failure, history: [] }];
+  const [row] = reviewRows(job, [trial], report.metric, report);
+  expect(row?.trial).toMatchObject({
+    solveRunId: null,
+    verifyRunId: null,
+    outcome: failure,
+    endedAt: null,
+  });
+});
+
 test("retained verdict, sample and job mismatches never open a different trial's evidence", () => {
   const { job, trial, outcome, report } = savedTrial();
   for (const mismatch of [
@@ -82,6 +163,7 @@ test("an older revision without a verdict never borrows the current trial's scor
   const [row] = reviewRows(job, [trial], "other", legacy);
   if (!row?.trial) throw new Error("Expected the retained trial to be attached");
   expect(binaryResult(row, job)).toBeNull();
+  expect(row.trial.outcome?.score).toBeNull();
   // Current rows still classify from the trial itself.
   expect(binaryResult(reviewRows(job, [trial], "other")[0] as never, job)).toBe(false);
 });

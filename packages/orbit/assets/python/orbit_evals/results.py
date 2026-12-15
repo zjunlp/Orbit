@@ -153,4 +153,3 @@ def revision_trials(samples, job_id):
                              if "by" in verification else None),
             "outcome": outcome})
     return trials
-

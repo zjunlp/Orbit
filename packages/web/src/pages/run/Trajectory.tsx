@@ -24,7 +24,10 @@ export function TrajectoryTab({
   trialContext?: TrajectoryTrial;
 }) {
   const source = useAsync(
-    (signal) => api.trajectory(run.id, signal),
+    (signal) =>
+      trialContext?.report !== undefined && trialContext.adopted?.solveRunId !== run.id
+        ? Promise.resolve(null)
+        : api.trajectory(run.id, signal, trialContext),
     [run.id, run.state, run.cleanup],
     {
       resetKey: run.id,

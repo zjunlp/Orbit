@@ -6,7 +6,72 @@
 // clustered by task (the seeds of a task are not independent samples), and comparisons use paired
 // per-task differences, following the usual practice of model evaluation reports.
 
+import type { Outcome, ReportEntry, Trial, TrialVerification } from "./bench.ts";
 import type { RunUsage } from "./runs.ts";
+
+/** The scoring a report entry adopted and the attempt it belongs to, as the trial now records them. */
+export interface AdoptedScoring {
+  outcome: Outcome | null;
+  /** One-based positions, as D3 numbers them. */
+  attempt: number;
+  scoring: number;
+  verification?: TrialVerification;
+  batch?: Trial["batch"];
+  endedAt: string | null;
+  source?: { jobId: string; trialId: string };
+  /** The attempt is an earlier one than the trial's current attempt. */
+  prior: boolean;
+}
+
+/**
+ * Locate what a report entry adopted. Entries with D3's one-based `attempt` and `scoring` index
+ * `priorAttempts` (then the trial itself) and that attempt's `history` (then its current scoring),
+ * and their Run references must still agree. Older entries match by Run references. Undefined when
+ * the trial no longer records it.
+ */
+export function adoptedScoring(
+  trial: Trial,
+  entry: Pick<ReportEntry, "attempt" | "scoring" | "solveRunId" | "verifyRunId">,
+): AdoptedScoring | undefined {
+  const attempts = [...(trial.priorAttempts ?? []), trial];
+  const position =
+    entry.attempt !== undefined
+      ? entry.attempt - 1
+      : [...attempts.keys()].reverse().find((k) => {
+          const a = attempts[k];
+          return (
+            a?.solveRunId === entry.solveRunId &&
+            (a.verifyRunId === entry.verifyRunId ||
+              a.history.some((h) => h.verifyRunId === entry.verifyRunId))
+          );
+        });
+  const attempt = position === undefined ? undefined : attempts[position];
+  if (position === undefined || !attempt || attempt.solveRunId !== entry.solveRunId)
+    return undefined;
+  const scorings = [...attempt.history, attempt];
+  const index =
+    entry.scoring !== undefined
+      ? entry.scoring - 1
+      : attempt.verifyRunId === entry.verifyRunId
+        ? scorings.length - 1
+        : attempt.history.findIndex((h) => h.verifyRunId === entry.verifyRunId);
+  const scoring = scorings[index];
+  if (!scoring || scoring.verifyRunId !== entry.verifyRunId) return undefined;
+  return {
+    outcome: scoring.outcome,
+    endedAt: "endedAt" in scoring ? scoring.endedAt : null,
+    ...(attempt.batch ? { batch: attempt.batch } : {}),
+    attempt: position + 1,
+    scoring: index + 1,
+    ...(attempt.verification ? { verification: attempt.verification } : {}),
+    ...(attempt.source ? { source: attempt.source } : {}),
+    prior: attempt !== trial,
+  };
+}
+
+/** The cleanup a revision froze for the adopted Runs (`missing` reads as not confirmed). */
+export const frozenCleanup = (e: Pick<ReportEntry, "cleanup">) =>
+  e.cleanup === undefined ? undefined : e.cleanup === "missing" ? "failed" : e.cleanup;
 
 /** Resource readings are independent; historical CPU intervals can establish a RAM observation. */
 export function resourceReadings(usage: RunUsage | null | undefined) {

@@ -6,7 +6,7 @@ import type { SessionMessage } from "@zjunlp/orbit/contracts";
 import { Fragment, useMemo, useRef, useState } from "react";
 import { IconCheck, IconSearch, IconX } from "../../components/icons.tsx";
 import { Empty, Loading } from "../../components/ui.tsx";
-import { api, type ReviewFile, type Run } from "../../lib/api.ts";
+import { api, type ReviewFile, type Run, type TrialRef } from "../../lib/api.ts";
 import type { ReplayControl } from "../../lib/atif.ts";
 import {
   brief,
@@ -33,15 +33,20 @@ const MAX_BYTES = 16 * 1024 * 1024;
 export function ConversationFile({
   run,
   file,
+  trialContext,
   solve,
 }: {
   run: Run;
   file: ReviewFile;
+  trialContext?: TrialRef;
   solve?: Run;
 }) {
   const sessionRun = solve ?? run;
   const session = useAsync(
-    (signal) => api.session(sessionRun.id, signal),
+    (signal) =>
+      trialContext?.report === undefined
+        ? api.session(sessionRun.id, signal)
+        : Promise.resolve(null),
     [sessionRun.id, sessionRun.state],
     { resetKey: sessionRun.id },
   );
@@ -49,7 +54,8 @@ export function ConversationFile({
     what: "the conversation",
     maxBytes: MAX_BYTES,
     parse: parseConversation,
-    load: (signal) => api.environment(run.id, file.path, "conversation", sessionRun.id, signal),
+    load: (signal) =>
+      api.environment(run.id, file.path, "conversation", sessionRun.id, signal, trialContext),
     loadKey: sessionRun.id,
   });
   const problem =

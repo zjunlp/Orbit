@@ -22,6 +22,7 @@ import {
   type UsageEvidence,
   type VerificationEvidence,
 } from "../../contracts/index.ts";
+import { type AdoptedScoring, adoptedScoring } from "../../contracts/metrics.ts";
 import { contentDigest } from "../../lib/content-digest.ts";
 import { UserError } from "../../lib/errors.ts";
 import type { Redactor } from "../../lib/redact.ts";
@@ -30,7 +31,6 @@ import { deliverDocument, deliverTrajectory } from "../../sessions/export/delive
 import { TrajectoryExportError } from "../../sessions/export/security.ts";
 import type { Store } from "../../store/index.ts";
 import { type ReportSample, selectSamples } from "./selection.ts";
-import { type AdoptedScoring, adoptedScoring } from "./trajectories.ts";
 
 /** Saved evidence as the daemon reads it for local and worker Runs. */
 export interface EvidenceReader {
@@ -446,14 +446,18 @@ class Context {
   private async artifacts(e: ReportEntry): Promise<ArtifactsEvidence> {
     const runs: ArtifactsEvidence["runs"] = [];
     let outside = false;
-    let failed: string | undefined;
+    const failures: string[] = [];
     const phases = [
       [e.solveRunId, "solve"],
       [e.verifyRunId, "verify"],
     ] as const;
     for (const [id, phase] of phases) {
+      if (!id || (phase === "verify" && id === e.solveRunId)) continue;
       const run = this.run(id);
-      if (!run || runs.some((r) => r.run === run.id)) continue;
+      if (!run) {
+        failures.push(`the ${phase} Run ${id} is no longer recorded`);
+        continue;
+      }
       if (this.ownersOf(run.id).outside) {
         outside = true;
         continue;
@@ -467,7 +471,7 @@ class Context {
         const { files, truncated } = await listing;
         runs.push({ run: run.id, phase, files, truncated });
       } catch (error) {
-        failed = (error as Error).message;
+        failures.push(`cannot list artifacts for ${phase} Run ${id}: ${(error as Error).message}`);
       }
     }
     if (outside)
@@ -476,7 +480,7 @@ class Context {
         runs,
         reason: "a Run also holds samples outside this selection",
       };
-    if (failed) return { status: "unavailable", runs, reason: failed };
+    if (failures.length) return { status: "unavailable", runs, reason: failures.join(", ") };
     if (!runs.length) return { status: "missing", runs, reason: "no Runs recorded" };
     return { status: runs.some((r) => r.truncated) ? "truncated" : "available", runs };
   }

@@ -625,6 +625,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   不指定修订时读取 D3 的当前报告，运行、重判或待发布期间拒绝，不退回旧版；指定修订总可读取。按 D3 的一基序号在 `priorAttempts` 与 `history` 中定位采用项，旧报告缺序号时才按 Run 引用匹配；验证方式与归并来源取自该尝试，清理状态取冻结值。
   SDK `client.result(job, report_revision)` 用 `--latest`/`--revision` 读单一修订，其 `trials` 由该修订的查询行组成，`scores`、`evaluation_samples` 与导出看到同一组样本、尝试、裁决与清理状态。
   游标绑定 job、修订和选择摘要，改条件或修订即拒绝。列出只读记录；`content` 才内联轨迹，按页限 100 个样本或约 32 MiB。每件证据单独给出状态（可交付、截断、缺失、无法转换、不可读、已替换、越界、不支持、被扣留），与评测有效性分开，不以当前版本补洞。
+  Web 历史报告和导出共用 `contracts/metrics.ts` 的尝试与评分定位逻辑。报告中的 Agent 和环境轨迹通过同一查询接口读取，缺失的 Agent 版本不以当前 Run 替代。
   导出 `include` 可加 `scores` 等类型，写成与同一选择查询结果相同的 `samples.jsonl`，仅含分数时不要求 Agent 轨迹。共享 Run 只在其全部样本都在选择内时交付。交付内容复用导出的推理策略、脱敏与密钥扫描（`sessions/export/deliver.ts`）。本地与 worker 的读取统一在 `daemon/evidence-sources.ts`。
 
 ## 8. 多节点

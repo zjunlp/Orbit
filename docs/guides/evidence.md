@@ -21,6 +21,13 @@ positions; the verifier placement and merge `source` come from that attempt.
   `unclassified` says why (`not_valid`, `unscored`). Revisions written before verdicts were frozen
   are classified only when their primary metric is `score`; other samples are `unverifiable`.
 
+An export of an older report without a frozen verdict and with a primary metric other than
+`score` leaves the manifest's trial `outcome` null. Its primary metric remains in the sample row.
+
+In Web, opening a report's Trial or Run reads Agent and environment trajectories through the
+same query. The Agent tab shows an explanation if that revision did not pin a version or if the
+version is gone. Open the Run outside the report to inspect its current trajectory.
+
 `counts` covers the whole selection: planned samples, matched samples and why the rest were left out.
 
 ## Evidence kinds and statuses
@@ -46,6 +53,9 @@ environment trajectories are also returned inline (at most 100 samples or about 
 | `out_of_scope` | A shared Run also holds samples outside the selection; select them all |
 | `unsupported` | The benchmark does not produce this kind |
 | `withheld` | Delivery checks found a secret pattern; retry with `sensitiveText: "redact"` |
+
+For `artifacts`, an unreadable or deleted Run makes the listing `unavailable`. The reason identifies
+the affected phase and Run. Readable listings from other phases remain in `runs`.
 
 Delivered content uses the same reasoning policy, redaction and secret scan as
 [trajectory export](trajectory-export.md). Reference answers, hidden tests and credentials are not

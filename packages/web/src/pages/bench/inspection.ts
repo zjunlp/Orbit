@@ -1,5 +1,5 @@
 import type { BenchReport, ReportEntry } from "@zjunlp/orbit/contracts";
-import { metricValue, SCORE } from "@zjunlp/orbit/metrics";
+import { adoptedScoring, frozenCleanup, metricValue, SCORE } from "@zjunlp/orbit/metrics";
 import { planRank, sampleOrder } from "@zjunlp/orbit/naming";
 import type { BenchJob, MethodSummary, Trial } from "../../lib/api.ts";
 import { jobPath, runPath, trialPath } from "../../lib/format.ts";
@@ -36,20 +36,11 @@ function evidence(t: Trial | undefined, e: ReportEntry, method: string, metric: 
     t.sampleRef !== e.sampleRef
   )
     return { unavailable: "The original sample is no longer recorded." };
-  if (!e.solveRunId) return { unavailable: "This report did not record a solve run." };
-  const attempts = [t, ...(t.priorAttempts ?? [])].filter((a) => a.solveRunId === e.solveRunId);
-  if (!attempts.length) return { unavailable: "The adopted solve attempt is no longer recorded." };
-  const attempt = attempts.find(
-    (a) =>
-      a.verifyRunId === e.verifyRunId || a.history.some((h) => h.verifyRunId === e.verifyRunId),
-  );
-  if (!attempt) return { unavailable: "The adopted verification is no longer recorded." };
-  const scoring =
-    attempt.verifyRunId === e.verifyRunId
-      ? attempt
-      : attempt.history.find((h) => h.verifyRunId === e.verifyRunId);
-  if (!scoring) return { unavailable: "The adopted verification is no longer recorded." };
-  const outcome = scoring.outcome;
+  if (!e.solveRunId && e.attempt === undefined)
+    return { unavailable: "This report did not record a solve run." };
+  const scoring = adoptedScoring(t, e);
+  if (!scoring) return { unavailable: "The adopted attempt or scoring is no longer recorded." };
+  const { outcome, batch } = scoring;
   if (
     (outcome?.evaluation ?? "pending") !== e.evaluation ||
     outcome?.failure !== e.failure ||
@@ -65,9 +56,9 @@ function evidence(t: Trial | undefined, e: ReportEntry, method: string, metric: 
     };
   if (
     e.batch &&
-    (attempt.batch?.plan.digest !== e.batch.planDigest ||
-      attempt.batch.plan.attemptId !== e.batch.attemptId ||
-      attempt.batch.index !== e.batch.index)
+    (batch?.plan.digest !== e.batch.planDigest ||
+      batch.plan.attemptId !== e.batch.attemptId ||
+      batch.index !== e.batch.index)
   )
     return { unavailable: "The retained batch differs from this report." };
   return {
@@ -75,14 +66,21 @@ function evidence(t: Trial | undefined, e: ReportEntry, method: string, metric: 
       ...t,
       solveRunId: e.solveRunId,
       verifyRunId: e.verifyRunId,
-      outcome,
+      outcome: outcome && {
+        ...outcome,
+        // A legacy non-score revision has no raw score to display in the Trial detail.
+        score: e.verdict || metric === SCORE ? outcome.score : null,
+        cleanup: frozenCleanup(e) ?? outcome.cleanup,
+        metrics: e.verdict ? e.verdict.metrics : outcome.metrics,
+      },
       state: outcome ? "done" : "pending",
       issues: outcome?.issues ?? [],
       history: [],
       priorAttempts: undefined,
-      batch: attempt.batch,
-      verification: attempt === t ? t.verification : undefined,
-      endedAt: "endedAt" in scoring ? scoring.endedAt : null,
+      batch,
+      verification: scoring.verification,
+      source: scoring.source,
+      endedAt: scoring.endedAt,
     },
   };
 }

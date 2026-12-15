@@ -349,6 +349,43 @@ describe("evidence queries", () => {
     ]);
   });
 
+  it("keeps surviving artifact listings when a revision's verifier was pruned", async () => {
+    const f = fixture();
+    f.putRun("verify-1");
+    const first = outcome("invalid", null, { failure: "infra" });
+    await f.trial("t", first, { verifyRunId: "verify-1" });
+    writeFileSync(join(f.runs.dirs("solve-t").output, "answer.txt"), "answer");
+    f.publish(1);
+    f.putRun("verify-2");
+    await f.trial("t", outcome("valid", 4), {
+      verifyRunId: "verify-2",
+      history: [{ verifyRunId: null, outcome: first, endedAt: at }],
+    });
+    f.store.deleteRuns(["verify-1"]);
+    f.publish(2);
+    const page = await f.query({ reportRevision: 1, include: ["artifacts"] });
+    expect(page.samples[0]?.evidence.artifacts).toMatchObject({
+      status: "unavailable",
+      reason: expect.stringContaining("verify-1"),
+      runs: [{ run: "solve-t", phase: "solve", files: [{ path: "answer.txt" }] }],
+    });
+  });
+
+  it("distinguishes lost Run records from attempts that never created any Run", async () => {
+    const f = fixture();
+    f.putRun("verify-1");
+    await f.trial("lost", outcome("valid", 4), { verifyRunId: "verify-1" });
+    await f.trial("never", outcome("invalid", null), { solveRunId: null });
+    f.publish(1);
+    f.store.deleteRuns(["solve-lost", "verify-1"]);
+    const page = await f.query({ reportRevision: 1, include: ["artifacts"] });
+    const byTask = (task: string) => page.samples.find((s) => s.task === task)?.evidence.artifacts;
+    expect(byTask("lost")).toMatchObject({ status: "unavailable", runs: [] });
+    expect(byTask("lost")?.reason).toContain("solve-lost");
+    expect(byTask("lost")?.reason).toContain("verify-1");
+    expect(byTask("never")).toMatchObject({ status: "missing", runs: [] });
+  });
+
   it("returns the verification, environment, artifacts and usage the revision adopted", async () => {
     const f = fixture();
     const review = {

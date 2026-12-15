@@ -31,5 +31,5 @@ Updated 2026-12-15. [Current design](design.md) · [Target architecture](archite
 
 ## Next
 
-1. [Next](refactoring.md#phase-d) expand the verified workspace subset to a second SWE repository, repeat native comparisons and measure throughput. Live Codex rows require model authorization and a container network route. Integrate D4 evidence views against D3 revisions.
+1. [Next](refactoring.md#phase-d) expand the verified workspace subset to a second SWE repository, repeat native comparisons and measure throughput. Live Codex rows require model authorization and a container network route. Move HarnessGrad and FlashRSI feedback reads to the report revision selected by the SDK (D5).
 2. Mainline B starts in parallel with P0 timing, profiles and replay. P1 covers startup and admission, progress streaming and batch reads tied to report revisions ([scheduling §9](scheduling.md)).

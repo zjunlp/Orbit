@@ -9,9 +9,14 @@ import {
   sampleIdentity,
   type TrajectoryExportRequest,
   type Trial,
-  type TrialVerification,
 } from "../../contracts/index.ts";
-import { metricValue } from "../../contracts/metrics.ts";
+import {
+  type AdoptedScoring,
+  adoptedScoring,
+  frozenCleanup,
+  metricValue,
+  SCORE,
+} from "../../contracts/metrics.ts";
 import { NotFoundError, UserError } from "../../lib/errors.ts";
 import { nowIso } from "../../lib/ids.ts";
 import type { Store } from "../../store/index.ts";
@@ -24,69 +29,6 @@ export interface ExportSelection {
   /** The trajectory digest a report revision pinned (null: none was saved); absent: current. */
   trajectory?: string | null;
 }
-
-/** The scoring a report entry adopted and the attempt it belongs to, as the trial now records them. */
-export interface AdoptedScoring {
-  outcome: Outcome | null;
-  /** One-based positions, as D3 numbers them. */
-  attempt: number;
-  scoring: number;
-  verification?: TrialVerification;
-  source?: { jobId: string; trialId: string };
-  /** The attempt is an earlier one than the trial's current attempt. */
-  prior: boolean;
-}
-
-/**
- * Locate what a report entry adopted. Entries with D3's one-based `attempt` and `scoring` index
- * `priorAttempts` (then the trial itself) and that attempt's `history` (then its current scoring),
- * and their Run references must still agree. Older entries match by Run references. Undefined when
- * the trial no longer records it.
- */
-export function adoptedScoring(
-  trial: Trial,
-  entry: Pick<ReportEntry, "attempt" | "scoring" | "solveRunId" | "verifyRunId">,
-): AdoptedScoring | undefined {
-  const attempts = [...(trial.priorAttempts ?? []), trial];
-  const position =
-    entry.attempt !== undefined
-      ? entry.attempt - 1
-      : [...attempts.keys()].reverse().find((k) => {
-          const a = attempts[k];
-          return (
-            a?.solveRunId === entry.solveRunId &&
-            (a.verifyRunId === entry.verifyRunId ||
-              a.history.some((h) => h.verifyRunId === entry.verifyRunId))
-          );
-        });
-  const attempt = position === undefined ? undefined : attempts[position];
-  if (position === undefined || !attempt || attempt.solveRunId !== entry.solveRunId)
-    return undefined;
-  const scorings = [
-    ...attempt.history,
-    { verifyRunId: attempt.verifyRunId, outcome: attempt.outcome },
-  ];
-  const index =
-    entry.scoring !== undefined
-      ? entry.scoring - 1
-      : attempt.verifyRunId === entry.verifyRunId
-        ? scorings.length - 1
-        : attempt.history.findIndex((h) => h.verifyRunId === entry.verifyRunId);
-  const scoring = scorings[index];
-  if (!scoring || scoring.verifyRunId !== entry.verifyRunId) return undefined;
-  return {
-    outcome: scoring.outcome,
-    attempt: position + 1,
-    scoring: index + 1,
-    ...(attempt.verification ? { verification: attempt.verification } : {}),
-    ...(attempt.source ? { source: attempt.source } : {}),
-    prior: attempt !== trial,
-  };
-}
-
-/** The cleanup a revision froze for the adopted Runs (`missing` reads as not confirmed). */
-export const frozenCleanup = (e: Pick<ReportEntry, "cleanup">) =>
-  e.cleanup === undefined ? undefined : e.cleanup === "missing" ? "failed" : e.cleanup;
 
 /** The job's current results as an unpublished report (revision 0), so all reads select alike. */
 export function currentReport(job: BenchJob, trials: Trial[]): BenchReport {
@@ -106,9 +48,8 @@ const contextOutcome = (o: Outcome | null | undefined): ContextOutcome =>
     : null;
 
 /**
- * The scoring an entry published. Frozen verdicts are used as written. An older entry only recorded
- * the primary metric, so the retained outcome must still agree with it, or the revision's verdict is
- * no longer known and the export refuses.
+ * Use the frozen verdict when present. For older reports, reject a mismatched primary metric.
+ * A matching non-score metric cannot establish the original score, so omit the outcome.
  */
 function publishedOutcome(
   report: BenchReport,
@@ -139,6 +80,7 @@ function publishedOutcome(
     throw new UserError(
       `trial ${trial.id} was judged again after report ${report.revision}; that revision's verdict can no longer be exported`,
     );
+  if (report.metric !== SCORE) return null;
   const outcome = contextOutcome(adopted);
   return outcome && { ...outcome, cleanup };
 }

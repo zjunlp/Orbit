@@ -1,10 +1,11 @@
 // Views of what an adapter declared in `review`: one component per file kind, the grouped evidence
 // and the details. A kind is added in three places: `REVIEW_KINDS` (contracts), `KNOWN_KINDS`
 // (lib/review.ts) and `FILE_VIEWS` below, which the type checker keeps complete.
+
 import { Fragment, useMemo } from "react";
 import { joinPath, Markdown } from "../../components/Markdown.tsx";
 import { Empty, Loading } from "../../components/ui.tsx";
-import { fileUrl, type Review, type ReviewFile, type Run } from "../../lib/api.ts";
+import { fileUrl, type Review, type ReviewFile, type Run, type TrialRef } from "../../lib/api.ts";
 import { bytes } from "../../lib/format.ts";
 import {
   extraFields,
@@ -27,6 +28,7 @@ import { TestsFile } from "./Tests.tsx";
 import { TrajectoryFile } from "./Trajectory.tsx";
 
 export interface FileViewProps {
+  trialContext?: TrialRef;
   /** The run of the file's phase. */
   run: Run;
   file: ReviewFile;
@@ -44,12 +46,13 @@ export const FILE_VIEWS: Record<Kind, (p: FileViewProps) => React.ReactNode> = {
   text: preview,
   json: preview,
   table: preview,
-  trajectory: ({ run, file, review }) => {
+  trajectory: ({ run, file, review, trialContext }) => {
     const fallback = review.files.findIndex(
       (item) => item.phase === file.phase && resolveKind(item).kind === "markdown",
     );
     return (
       <TrajectoryFile
+        trialContext={trialContext}
         run={run}
         file={file}
         note={resolveKind(file).note}
@@ -64,8 +67,8 @@ export const FILE_VIEWS: Record<Kind, (p: FileViewProps) => React.ReactNode> = {
       />
     );
   },
-  episode: ({ run, file, solve }) => <EpisodeFile run={run} file={file} solve={solve} />,
-  conversation: ({ run, file, solve }) => <ConversationFile run={run} file={file} solve={solve} />,
+  episode: EpisodeFile,
+  conversation: ConversationFile,
   tests: ({ run, file }) => <TestsFile run={run} file={file} />,
 };
 
@@ -138,6 +141,7 @@ function ReviewFileView({ run, f }: { run: Run; f: ReviewFile }) {
 
 /** The files without a tab of their own: a list to pick from, one file shown at a time. */
 export function EvidenceView(props: {
+  trialContext?: TrialRef;
   review: Review;
   /** Indexes into `review.files`. */
   indexes: number[];
@@ -188,6 +192,7 @@ export function EvidenceView(props: {
             file={f}
             review={review}
             solve={props.solve}
+            trialContext={props.trialContext}
           />
         ) : (
           <Empty title={`No ${f.phase} run`} />
