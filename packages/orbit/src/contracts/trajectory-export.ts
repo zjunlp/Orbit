@@ -13,6 +13,7 @@ export const EXPORT_CONTENTS = [
   "agent_trajectory",
   "scores",
   "environment_trajectory",
+  "solve_feedback",
   "artifacts",
   "verification",
   "usage",

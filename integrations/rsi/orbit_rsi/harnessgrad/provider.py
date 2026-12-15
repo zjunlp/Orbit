@@ -1,0 +1,153 @@
+"""HarnessGrad evaluation provider: submit candidates to Orbit-owned benchmarks."""
+import hashlib
+import json
+import re
+from pathlib import Path
+import shutil
+import tempfile
+
+from orbit_evals import (
+    EvaluationClient, EvaluationConflict, evaluation_metric, evaluation_request,
+    snapshot, source_digest,
+)
+
+from .._binding import HarnessBinding, selected_agent
+from .feedback import TRACE_PATH, measurement
+
+
+class HarnessGradProvider:
+    def __init__(self, options):
+        allowed = {'benchmark', 'work_root', 'orbit', 'folder', 'python', 'env', 'pass_env',
+                   'mounts', 'requirements_digest', 'python_version', 'harness', 'bundle_from'}
+        if set(options) - allowed:
+            raise ValueError('unknown HarnessGrad evaluation settings: ' + ', '.join(sorted(set(options) - allowed)))
+        if not options.get('benchmark') or not options.get('work_root'):
+            raise ValueError('HarnessGrad Orbit provider requires benchmark and work_root')
+        self.binding = HarnessBinding(options)
+        self.options = dict(options)
+        self.client = EvaluationClient(work_root=options['work_root'],
+            orbit=options.get('orbit', ['orbit']), folder=options.get('folder', ''))
+        self.catalogs = {}
+
+    def catalog(self, dataset):
+        native = self.client.catalog(self.options['benchmark'], agent=selected_agent(self.options))
+        if self.binding.harness is None and (native.get('capabilities') or {}).get('candidateProtocol') != 'orbit.candidate/1':
+            raise ValueError('benchmark does not support the Orbit candidate protocol')
+        if not native.get('official'):
+            raise ValueError('HarnessGrad requires an official benchmark aggregation rule')
+        metric = evaluation_metric(native)
+        if metric['direction'] != 'maximize':
+            raise ValueError('HarnessGrad requires a metric to maximize')
+        revision = native['benchmarkDigest']
+        if native.get('benchmarkContentDigest'):
+            pair = json.dumps([revision, native['benchmarkContentDigest']], separators=(',', ':'))
+            revision = 'sha256:' + hashlib.sha256(pair.encode()).hexdigest()
+        result = {'schema': 'harnessgrad.evaluation-catalog/1',
+            'benchmark': {'id': self.options['benchmark'], 'revision': revision},
+            'metric': metric,
+            'tasks': [{'task_id': task['id'], 'goal': (task.get('public') or {}).get('prompt') or task.get('title', task['id']),
+                       'metadata': {'tags': task.get('tags', [])}}
+                      for task in native['tasks'] if task.get('supported', True)]}
+        self.catalogs[dataset] = (native, result)
+        return result
+
+    def _candidate(self, candidate, context):
+        if candidate.get('schema') != 'harnessgrad.evaluation-candidate/1':
+            raise ValueError('unsupported HarnessGrad candidate protocol')
+        source = Path(candidate['source']).resolve()
+        runtime = candidate.get('runtime') or {}
+        requirements = runtime.get('requirements') or candidate.get('install')
+        if requirements:
+            path = (source / requirements).resolve()
+            if not path.is_relative_to(source) or not path.is_file():
+                raise ValueError('candidate dependency lock must be inside its source')
+            digest = 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
+            if self.options.get('requirements_digest') != digest:
+                raise ValueError('candidate dependencies are not prepared: configure requirements_digest for the existing benchmark image or explicit runtime mounts')
+        if runtime.get('python') and self.options.get('python_version') != runtime['python']:
+            raise ValueError('candidate Python version must match an explicitly prepared python_version')
+        Path(context['artifacts_dir']).mkdir(parents=True, exist_ok=True)
+        frozen = Path(tempfile.mkdtemp(prefix='orbit-source-', dir=context['artifacts_dir'])) / 'candidate'
+        snapshot(source, frozen)
+        for name in ('_orbit_harnessgrad.py', '_orbit_harnessgrad_config.json'):
+            if (frozen / name).exists():
+                raise ValueError('candidate uses a reserved Orbit shim filename: ' + name)
+        shutil.copyfile(Path(__file__).with_name('candidate.py'), frozen / '_orbit_harnessgrad.py')
+        settings = candidate['configuration']
+        frozen_env = dict(settings['env'])
+        credentials = dict(settings['credential_env'])
+        for key, value in frozen_env.items():
+            if value is not None and re.search(r'(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)(?:_|$)', key):
+                raise ValueError('candidate secrets require credential references: ' + key)
+        for key, value in self.options.get('env', {}).items():
+            if re.search(r'(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)(?:_|$)', key):
+                raise ValueError('use pass_env credential references instead of literal secret settings: ' + key)
+            if key in frozen_env and frozen_env[key] != value:
+                raise ValueError('provider env conflicts with effective candidate configuration: ' + key)
+            frozen_env[key] = value
+        if any(key != reference for key, reference in credentials.items()):
+            raise ValueError('credential references must use the same destination name in the Orbit daemon')
+        for name in self.options.get('pass_env', []):
+            if name in frozen_env:
+                raise ValueError('pass_env conflicts with effective candidate configuration: ' + name)
+            credentials[name] = name
+        (frozen / '_orbit_harnessgrad_config.json').write_text(json.dumps({
+            'schema': 'orbit.harnessgrad-configuration/1', 'env': frozen_env,
+            'credential_env': credentials}, sort_keys=True, allow_nan=False) + '\n')
+        env = {key: value for key, value in frozen_env.items() if value is not None}
+        pass_env = sorted(set(credentials.values()))
+        return {'source': str(frozen), 'digest': source_digest(frozen), 'feedback': TRACE_PATH,
+            'command': [self.options.get('python', 'python3'), '/orbit-candidate/_orbit_harnessgrad.py'],
+            'env': env, 'passEnv': pass_env, 'mounts': self.options.get('mounts', [])}
+
+    def _intent(self, candidate, task_ids, trials, context):
+        native, catalog = self.catalogs[context['dataset']]
+        # Call identity excludes the random staging directory, which belongs to the Ticket.
+        data = {
+            'candidate': {**candidate, 'source': source_digest(candidate['source'])},
+            'tasks': list(task_ids), 'trials': trials, 'context': context,
+            'benchmark': catalog['benchmark'], 'metric': catalog['metric'],
+            'official': native['official'], 'options': self.options,
+        }
+        encoded = json.dumps(data, sort_keys=True, allow_nan=False, separators=(',', ':'))
+        return hashlib.sha256(encoded.encode()).hexdigest()
+
+    def evaluate(self, candidate, task_ids, trials, context):
+        if context.get('jobs', 1) != 1:
+            raise ValueError('HarnessGrad jobs is a native worker limit; configure concurrency through Orbit resource policies instead')
+        checkpoint = Path(context['artifacts_dir']) / 'orbit'
+        if (checkpoint / 'ticket.json').exists():
+            return self.recover(candidate, task_ids, trials, context)
+
+        native, catalog = self.catalogs[context['dataset']]
+        intent = self._intent(candidate, task_ids, trials, context)
+        benchmark = self.options['benchmark']
+        if self.binding.harness is None:
+            method = {'name': 'candidate', 'agent': 'external', 'candidate': self._candidate(candidate, context)}
+            body = evaluation_request(benchmark, method, task_ids, catalog=native, repetitions=trials)
+        else:
+            body = self.binding.request(self.client, benchmark, native, task_ids,
+                                        candidate['digest'], source=candidate['source'], repetitions=trials)
+        result = self.client.evaluate(body, context=context, checkpoint=checkpoint, intent=intent,
+                                      on_invalid='return', prefetch=())
+        return measurement(result, candidate['digest'], task_ids, trials, catalog, native)
+
+    def recover(self, candidate, task_ids, trials, context):
+        """Reopen the exact submission, without reconstructing a source or bundle."""
+        checkpoint = Path(context['artifacts_dir']) / 'orbit'
+        if not (checkpoint / 'ticket.json').exists():
+            raise EvaluationConflict('the retained HarnessGrad round has no Orbit checkpoint')
+        intent = self._intent(candidate, task_ids, trials, context)
+        result = self.client.resume(checkpoint, intent=intent)
+        native, catalog = self.catalogs[context['dataset']]
+        return measurement(result, candidate['digest'], task_ids, trials, catalog, native)
+
+    def cancel(self):
+        self.client.close()
+
+    def close(self):
+        self.client.close()
+
+
+def create_provider(options):
+    return HarnessGradProvider(options)

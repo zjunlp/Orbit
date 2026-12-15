@@ -19,6 +19,13 @@ cpSync(from, to, { recursive: true });
 cpSync(join(pkg, "../../LICENSE"), join(pkg, "LICENSE"));
 rmSync(join(pkg, "dist/assets"), { recursive: true, force: true });
 cpSync(join(pkg, "assets"), join(pkg, "dist/assets"), { recursive: true });
+const integrations = join(pkg, "../../integrations/rsi/orbit_rsi");
+if (existsSync(integrations)) {
+  cpSync(integrations, join(pkg, "dist/assets/python/orbit_rsi"), {
+    recursive: true,
+    filter: (path) => !path.includes("__pycache__") && !path.endsWith(".pyc"),
+  });
+}
 const plugin = join(pkg, "../../plugin");
 rmSync(join(pkg, "dist/plugin/skills"), { recursive: true, force: true });
 cpSync(join(plugin, "skills"), join(pkg, "dist/plugin/skills"), { recursive: true });

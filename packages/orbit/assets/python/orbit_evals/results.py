@@ -5,7 +5,7 @@ import tempfile
 
 from .client import EvaluationError
 
-EVIDENCE_KINDS = ("agent_trajectory", "environment_trajectory", "artifacts", "verification", "usage")
+EVIDENCE_KINDS = ("agent_trajectory", "environment_trajectory", "solve_feedback", "artifacts", "verification", "usage")
 _SOURCES = {"agent": "agent_trajectory", "environment": "environment_trajectory"}
 _DELIVERED = ("available", "truncated")
 
@@ -39,10 +39,14 @@ class EvaluationResult(dict):
     def samples(self, *, include=(), content=False, format="atif", reasoning="summary",
                 sensitive_text="reject", page_size=None, **selection):
         """Iterate selected samples page by page, each with the requested evidence kinds."""
+        include = tuple(include)
         unknown = set(include) - set(EVIDENCE_KINDS)
         if unknown:
             raise ValueError(f"unknown evidence kinds: {sorted(unknown)}")
-        body = {**self._selection(**selection), "include": list(include), "content": content,
+        selected = self._selection(**selection)
+        if selected is None:
+            return
+        body = {**selected, "include": list(include), "content": content,
                 "format": format, "reasoning": reasoning, "sensitiveText": sensitive_text}
         if page_size is not None:
             body["limit"] = page_size
@@ -88,8 +92,11 @@ class EvaluationResult(dict):
         ``include`` takes ``agent_trajectory`` (ATIF files or Chat JSONL), ``scores`` and the other
         evidence kinds (``samples.jsonl`` rows). Returns the export receipt."""
         s = self._selection(**selection)
+        if s is None:
+            raise ValueError("cannot export an empty selection")
         if s["trials"] or s["samples"]:
             raise ValueError("exports select by tasks, methods, valid_only and outcome")
+        include = tuple(include)
         unknown = set(include) - {"scores", *EVIDENCE_KINDS}
         if not include or unknown:
             raise ValueError(f"unknown or empty export contents: {sorted(unknown)}")
@@ -113,16 +120,17 @@ class EvaluationResult(dict):
 
     def _selection(self, *, tasks=None, methods=None, trials=None, samples=None, valid_only=False,
                    outcome=None):
+        if outcome not in (None, "pass", "fail"):
+            raise ValueError("outcome must be 'pass', 'fail' or None")
+        body = {"job": self.job_id, "reportRevision": self.report_revision, "validOnly": bool(valid_only)}
         for name, value in (("tasks", tasks), ("methods", methods), ("trials", trials),
                             ("samples", samples)):
             if isinstance(value, str):
                 raise ValueError(f"{name} must be a sequence of IDs")
-        if outcome not in (None, "pass", "fail"):
-            raise ValueError("outcome must be 'pass', 'fail' or None")
-        body = {"job": self.job_id, "reportRevision": self.report_revision,
-                "tasks": list(tasks or ()), "methods": list(methods or ()),
-                "trials": list(trials or ()), "samples": list(samples or ()),
-                "validOnly": bool(valid_only)}
+            body[name] = [] if value is None else list(value)
+            # D4 wire filters use [] for unrestricted. Explicitly selecting nothing must stay empty.
+            if value is not None and not body[name]:
+                return None
         if outcome:
             body["outcome"] = outcome
         return body

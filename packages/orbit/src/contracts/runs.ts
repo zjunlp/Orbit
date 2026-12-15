@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import { z } from "zod";
+import { FeedbackPath, FeedbackRef } from "./candidate.ts";
 import { EnvName, ProfileName } from "./common.ts";
 import { Folder } from "./folders.ts";
 import { RUN_NAME_MAX_LENGTH } from "./naming.ts";
@@ -351,6 +352,7 @@ export const RunSpec = z
     parentId: z.string().optional(),
     agent: AgentRef.optional(),
     trajectory: AtifSource.optional(),
+    feedbackFile: FeedbackPath.optional(),
     /**
      * `docker` runs `command` in one container; `process` runs it on the host (a native benchmark
      * runner) with a private HOME, the leased GPUs in CUDA_VISIBLE_DEVICES and a `docker` shim that
@@ -854,6 +856,7 @@ export const Run = z.object({
   /** Folder for organizing (movable; a bench run follows its job). */
   folder: Folder.default(""),
   usage: RunUsage.nullable().default(null),
+  feedback: FeedbackRef.nullable().optional(),
   trajectory: RunTrajectory.nullable().default(null),
   tokens: RunTokens.nullable().default(null),
   /** The run's service containers; `failure` says how one broke while the run was going. */

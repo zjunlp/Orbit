@@ -170,6 +170,7 @@ export function applyRemote(ctx: Context, id: string, remote: Run, events: RunEv
   run.stopRequested = sync.cancel ? "cancel" : (remote.stopRequested ?? run.stopRequested);
   run.usage = remote.usage;
   run.trajectory = remote.trajectory;
+  run.feedback = remote.feedback;
   run.tokens = remote.tokens;
   const lease = remote.lease ?? run.lease;
   if (lease)

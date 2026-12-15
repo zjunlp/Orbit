@@ -112,7 +112,7 @@ Answer、Workspace、Session 适合作为文档中的交互范式。通用输入
 - **源码候选跨轮。** SWE-bench Verified 走已存在的工作区协议，HarnessGrad 验证重复和反馈。H₁ 保存后脱离原目录独立复测，兼容调用者可将它作为下一轮 H₀。[已有真实验证](tasks/20261207-swebench-verified-rsi.md)只覆盖特定样本与声明的证书调整。
 - **单题文本候选。** HumanEval 先保留原始模型补全基线。单独定义可区分的候选条件，每题只给公开签名和文档，借用 [文本辅助函数](../examples/sdk/orbit_bench/batch.py)，由可信代码把单题 `answers.json` 转成 `completion.json` 交原验证器。错误格式、无应答和评分失败分别测。不得把可用工具的程序成绩混入原始模型基线。
 
-[FlashRSI 插件](../packages/orbit/assets/python/orbit_evals/adapters/_flashrsi.py)还要求公开题面、每题一次、越高越好的官方主指标均值。先比较原版与转换后的同一组 completion，核对正确、错误、空答案和超时、分数单位及聚合。只有语义成立才声明该能力。若不成立，保留通用 SDK 验证，改选具备该口径的单题基准。框架特定的回调及样本划分留在插件。
+[FlashRSI 插件](../integrations/rsi/orbit_rsi/flashrsi/provider.py)还要求公开题面、每题一次、越高越好的官方主指标均值。先比较原版与转换后的同一组 completion，核对正确、错误、空答案和超时、分数单位及聚合。只有语义成立才声明该能力。若不成立，保留通用 SDK 验证，改选具备该口径的单题基准。框架特定的回调及样本划分留在插件。
 
 ## 5. 准备与新增接入
 

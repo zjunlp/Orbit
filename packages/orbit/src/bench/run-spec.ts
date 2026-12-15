@@ -150,6 +150,7 @@ export function toRunSpec(
       )
         throw new AdapterError("benchmark mounts overlap reserved candidate paths");
       spec.mounts = [...(spec.mounts ?? []), ...mounts];
+      if (candidate.feedback) spec.feedbackFile = candidate.feedback;
       spec.env = { ...env, ...candidate.env, ORBIT_CANDIDATE_TASK: "/orbit-candidate-task.json" };
     } catch (error) {
       rmSync(snapshot, { force: true, recursive: true });

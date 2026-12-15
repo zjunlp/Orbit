@@ -40,9 +40,22 @@ const CandidateSource = {
   source: AbsolutePath,
   digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
 };
+/** One explicitly declared JSON or JSONL feedback document in the solve output. */
+export const FeedbackPath = z
+  .string()
+  .max(200)
+  .regex(/^[A-Za-z0-9_-][A-Za-z0-9_.,-]*\.jsonl?$/);
+export const FeedbackRef = z.strictObject({
+  path: FeedbackPath,
+  digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  bytes: z.number().int().nonnegative(),
+});
+export type FeedbackRef = z.infer<typeof FeedbackRef>;
+
 /** RSI-owned executable code; only solve receives these settings and credential references. */
 export const Candidate = z.strictObject({
   ...CandidateSource,
+  feedback: FeedbackPath.optional(),
   /** Narrow the task protocol when the implementation only supports one input kind. */
   inputKind: z.enum(["text", "workspace"]).optional(),
   command: z

@@ -17,6 +17,7 @@ import {
   type ReportEntry,
   type Review,
   type Run,
+  type SolveFeedbackEvidence,
   type TrajectoryExportRequest,
   type Trial,
   type UsageEvidence,
@@ -35,6 +36,7 @@ import { type ReportSample, selectSamples } from "./selection.ts";
 /** Saved evidence as the daemon reads it for local and worker Runs. */
 export interface EvidenceReader {
   trajectory(run: Run, digest?: string): Promise<AtifTrajectory | null>;
+  feedback(run: Run, path: string, signal?: AbortSignal): Promise<{ data: Buffer; digest: string }>;
   artifacts(run: Run): Promise<Artifacts>;
   environment<K extends EnvironmentKind>(
     run: Run,
@@ -169,7 +171,7 @@ export async function exportSamples(
           validOnly: request.validOnly,
           outcome: request.outcome,
           include,
-          content: include.includes("environment_trajectory"),
+          content: include.includes("environment_trajectory") || include.includes("solve_feedback"),
           reasoning: request.reasoning,
           sensitiveText: request.sensitiveText,
           limit: 1000,
@@ -269,6 +271,7 @@ class Context {
       this.signal?.throwIfAborted();
       if (kind === "agent_trajectory") row.evidence[kind] = await this.agent(s);
       else if (kind === "environment_trajectory") row.evidence[kind] = await this.environment(s);
+      else if (kind === "solve_feedback") row.evidence[kind] = await this.feedback(e);
       else if (kind === "artifacts") row.evidence[kind] = await this.artifacts(e);
       else if (kind === "verification") row.evidence[kind] = this.verification(e);
       else row.evidence[kind] = this.usage(s);
@@ -441,6 +444,44 @@ class Context {
         ? "truncated"
         : (files[0]?.status ?? "unavailable");
     return { status, files };
+  }
+
+  private async feedback(e: ReportEntry): Promise<SolveFeedbackEvidence> {
+    const file = this.report.revision === 0 ? this.run(e.solveRunId)?.feedback : e.feedback;
+    const base = { run: e.solveRunId };
+    if (file === undefined)
+      return { ...base, status: "unsupported", reason: "no pinned solve feedback" };
+    if (!file)
+      return { ...base, status: "missing", reason: "no readable solve feedback at cleanup" };
+    const run = this.run(e.solveRunId);
+    if (!run) return { ...base, status: "unavailable", reason: "solve Run is no longer recorded" };
+    if (this.ownersOf(run.id).outside) return { ...base, status: "out_of_scope" };
+    if (!this.q.content) return { ...base, file, status: "available" };
+    const source = await this.reader.feedback(run, file.path, this.signal).catch(() => null);
+    if (!source)
+      return { ...base, file, status: "unavailable", reason: "cannot read solve feedback" };
+    if (source.digest !== file.digest)
+      return { ...base, file, status: "changed", reason: "solve feedback was replaced" };
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(source.data);
+      const redactor = this.reader.redactor(run);
+      const deliver = (document: string) => {
+        const parsed = JSON.parse(document);
+        const clean = deliverDocument(parsed, this.q, redactor, "solve_feedback", []);
+        return JSON.stringify(clean) === JSON.stringify(parsed) ? document : JSON.stringify(clean);
+      };
+      const content = file.path.endsWith(".jsonl")
+        ? text
+            .split("\n")
+            .map((line) => (line.trim() ? deliver(line) : line))
+            .join("\n")
+        : deliver(text);
+      return { ...base, file, status: "available", content };
+    } catch (error) {
+      return error instanceof TrajectoryExportError
+        ? { ...base, file, status: "withheld", reason: error.message }
+        : { ...base, file, status: "unconvertible", reason: "invalid UTF-8 JSON feedback" };
+    }
   }
 
   private async artifacts(e: ReportEntry): Promise<ArtifactsEvidence> {

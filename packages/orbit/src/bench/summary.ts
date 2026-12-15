@@ -221,6 +221,7 @@ function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): R
       cleanup: adoptedCleanup(t, getRun),
       tokens: structuredClone(t.solveRunId ? (getRun(t.solveRunId)?.tokens ?? null) : null),
       ...solveTrajectory(t.solveRunId ? getRun(t.solveRunId) : null),
+      ...(t.solveRunId && { feedback: getRun(t.solveRunId)?.feedback }),
     }),
   };
 }

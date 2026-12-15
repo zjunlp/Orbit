@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 514" width="1000" height="514" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">Orbit 如何执行一次评测</title>
+  <desc id="desc">研究者或 RSI 框架选择被测实现和基准。Orbit 检查兼容性、调度运行，交付带修订号的报告及对应证据。</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #192536; }
+    .title { font-size: 23px; font-weight: 700; }
+    .detail { fill: #47586d; font-size: 19px; }
+    .label { font-size: 17px; font-weight: 600; }
+    .panel { fill: white; stroke: #cfd9e4; stroke-width: 1.4; }
+    .line { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+    .blue { fill: #2456b1; }
+    .teal { fill: #007261; }
+    .orange { fill: #a6400b; }
+  </style>
+  <rect x="1" y="1" width="998" height="512" rx="21" fill="#f5f7fa" stroke="#dbe2eb" stroke-width="2"/>
+
+  <!-- Both callers use the same evaluation engine. -->
+  <rect class="panel" x="22" y="20" width="956" height="68" rx="13"/>
+  <path d="M425 37v34" stroke="#d2dce7" stroke-width="1.5"/>
+  <g class="line" stroke="#324760">
+    <circle cx="62" cy="47" r="7"/>
+    <path d="M49 68v-3a13 9 0 0 1 26 0v3"/>
+    <path d="M462 54a14 14 0 0 1 26-7l2 4m0-10v10h-10m10 5a14 14 0 0 1-26 7l-2-4m0 10V59h10"/>
+  </g>
+  <text class="title" x="91" y="62">研究者与开发者</text>
+  <text class="detail" x="268" y="62">CLI 或 Web</text>
+  <text class="title" x="507" y="62">RSI 框架</text>
+  <text class="detail" x="666" y="62">Python SDK · 可选框架插件</text>
+
+  <!-- Inputs, evaluation and published results. -->
+  <path class="line" stroke="#3468c4" d="M97 89v49m-7-8 7 8 7-8M311 251h44m-9-7 9 7-9 7"/>
+  <text class="label blue" x="111" y="120">提交评测</text>
+  <path class="line" stroke="#028370" d="M640 251h44m-9-7 9 7-9 7M903 144V94m-7 8 7-8 7 8"/>
+  <text class="label teal" x="889" y="120" text-anchor="end">复查结果或改进 Agent</text>
+
+  <rect class="panel" x="22" y="145" width="288" height="212" rx="15"/>
+  <path d="M44 251h244" stroke="#dbe2eb" stroke-width="1.5"/>
+  <g class="line" stroke="#3468c4">
+    <rect x="46" y="172" width="30" height="24" rx="4"/>
+    <path d="m53 179 5 5-5 5m9 0h7"/>
+    <rect x="49" y="275" width="23" height="29" rx="3"/>
+    <path d="m54 284 2 2 4-5m3 4h4m-13 9 2 2 4-5m3 4h4"/>
+  </g>
+  <text class="title" x="90" y="192">Agent / Harness</text>
+  <text class="detail" x="46" y="225">登记 CLI、指令包或源码</text>
+  <text class="title" x="90" y="298">评测基准</text>
+  <text class="detail" x="46" y="331">任务、环境与评分规则</text>
+
+  <rect x="362" y="145" width="276" height="212" rx="15" fill="#192536"/>
+  <g fill="none" stroke="#ff854b" transform="translate(457 185) rotate(-29)">
+    <circle r="14" stroke-width="2.4"/>
+    <ellipse rx="24" ry="7" stroke-width="2"/>
+    <circle cx="18" cy="-5" r="3" fill="#ff854b"/>
+  </g>
+  <text x="489" y="195" style="font-size:30px;font-weight:700;fill:white">Orbit</text>
+  <path d="M386 217h228" stroke="#44546a" stroke-width="1.5"/>
+  <g text-anchor="middle">
+    <text class="title" x="500" y="252" style="fill:white">评测引擎</text>
+    <text x="500" y="286" style="font-size:19px;fill:#e2eaf4">检查任务兼容性</text>
+    <text x="500" y="317" style="font-size:19px;fill:#e2eaf4">编排评测并核验成绩</text>
+  </g>
+
+  <rect class="panel" x="690" y="145" width="288" height="212" rx="15"/>
+  <path d="M712 251h244" stroke="#dbe2eb" stroke-width="1.5"/>
+  <g class="line" stroke="#028370">
+    <path d="M718 170h16l7 7v21h-23zM734 170v8h7m-17 14v-5m5 5v-10m5 10v-7"/>
+    <path d="M726 281h11a5 5 0 0 1 0 10h-15a5 5 0 0 0 0 10h11"/>
+    <circle cx="722" cy="281" r="4"/>
+    <circle cx="737" cy="301" r="4"/>
+  </g>
+  <text class="title" x="757" y="192">评测报告</text>
+  <text class="detail" x="714" y="225">按版本保存成绩与有效性</text>
+  <text class="title" x="757" y="298">评测证据</text>
+  <text class="detail" x="714" y="331">轨迹、产物与资源用量</text>
+
+  <!-- The scheduler and executors return facts to the evaluation engine. -->
+  <path class="line" stroke="#cf5619" d="M468 358v50m-7-8 7 8 7-8"/>
+  <text class="label orange" x="451" y="391" text-anchor="end">提交运行请求</text>
+  <path class="line" stroke="#028370" d="M532 413v-50m-7 8 7-8 7 8"/>
+  <text class="label teal" x="549" y="391">返回事件与产物</text>
+  <rect x="22" y="414" width="956" height="81" rx="13" fill="#fff6ed" stroke="#f1c8a9" stroke-width="1.5"/>
+  <path class="line" stroke="#cf5619" d="M302 455h39m-8-7 8 7-8 7m322-7h39m-8-7 8 7-8 7"/>
+  <g text-anchor="middle">
+    <text class="title" x="166" y="449">资源调度</text>
+    <text class="detail" x="166" y="478">CPU · 内存 · GPU</text>
+    <text class="title" x="500" y="449">任务执行</text>
+    <text class="detail" x="500" y="478">官方 Harbor 或原生执行器</text>
+    <text class="title" x="834" y="449">确认清理</text>
+    <text class="detail" x="834" y="478">释放资源租约</text>
+  </g>
+</svg>

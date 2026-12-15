@@ -586,9 +586,10 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 
 ### 7.11 RSI 候选评测
 
-- **SDK**（`assets/python/orbit_evals`）：`EvaluationClient` 的 `prepare / submit / wait / evaluate` 使用 `bench submit --plan`、submission 查询、
-  wait、report 与普通 artifact API。Ticket 属于调用方（request ID、body、digest、上下文）；只在提交响应不确定时按 ID 恢复。
-  传输超时与 408/429/5xx 有限重试，只读恢复不重新提交。SDK 不写 daemon 状态。
+- **[通用评测 SDK](guides/rsi-evaluation.md)** 通过 CLI 使用已有的提交、查询和证据 API，不加载框架。
+  `evaluate` 默认产生独立测量。指定 `checkpoint` 后，SDK 在提交前原子写入请求、摘要和上下文，按目录互斥。
+  `resume` 按原请求核实 Job、方法、样本与重复次数。发送状态不确定时只查原请求。核验通过后先保存报告修订与摘要，再读取反馈。
+  `on_invalid="return"` 可交付已清理的无效诊断，仍须检查 `validity`。`prefetch=()` 跳过产物清单。
   `wait` 只接受与当前结果逐一对应的最高修订：每个 Trial 恰好一条、位于其方法组、样本相同，采用的 Run、判定与指标值一致。
   重复、多余、错组或样本不符的条目拒收；结果比最新修订新（如原地重判）为可重试的“尚未发布”；首份修订尚未写出同样可重试。
   核对通过前不读取任何产物，文件按该修订条目中的 Run 枚举。
@@ -602,11 +603,14 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   verify 不接收候选环境、凭据或源码。task catalog 的 `public` 字段只含可公开的题干与元数据。
 - 候选依赖必须预装或显式只读挂载，Orbit 不悄悄替换 benchmark 镜像。框架通过 `evaluation_request`、`EvaluationClient.check/evaluate/evaluate_async` 和 `evaluation_samples` 复用同一评测流程，评分由 Orbit benchmark 产生。
   `save_harness/load_harness` 保存可迁移的源码或 bundle、配置和精确身份。插件可选框架源码、固定 Harness 或登记 CLI 加可编辑 bundle。
-  框架的自动断点续跑与 Ticket 关联尚未实现。见 [RSI 评测指南](guides/rsi-evaluation.md)。
+- [参考插件](../integrations/rsi/README.md) 只依赖公开 SDK，框架负责候选、划分和调用身份。HarnessGrad 按轮次目录恢复，FlashRSI 仅对显式 `call_id` 恢复。
+  `feedback_samples` 返回按修订选定的官方指标值，同时保留主指标。插件负责框架特有格式和尺度。固定 Harness 的版本与精确身份随实验目录持久保存。
+- 可选 `candidate.feedback` 指定 solve 输出根目录下的一个 JSON 或 JSONL 文件，最大 16 MiB。清理时记录内容摘要，报告冻结引用。
+  取 `solve_feedback` 时按采用的 Run、共享范围、摘要与敏感内容策略检查。缺失或替换单独标记，永不参与评分。
 
 ### 7.12 轨迹
 
-- **交付边界**。Orbit 按报告关联样本和采用的 Run，框架决定如何使用反馈。已有可见证据无需另设审批。按需查询的[目标接口](architecture.md#evidence-api)列入[阶段 D](refactoring.md#phase-d)。
+- **交付边界**。Orbit 按报告关联样本和采用的 Run，框架决定如何使用反馈。已有可见证据无需另设审批。按修订查询与导出共用[证据接口](guides/evidence.md)。
 - **ATIF**：Agent 侧直接采用 Harbor 的 ATIF（`contracts/atif.ts`，读 v1.5–v1.8，原生转换写 v1.7），不另建事件格式。
   Orbit 扩展放在 `extra.orbit`（来源摘要、导入器版本、完整度等）。原生会话始终是真源。
 - **转换**：`sessions/codex.ts`、`sessions/claude.ts` 是纯函数（原生 JSONL → `{ trajectory, media }`）；损坏或未知记录标 `truncated` 并保留诊断，

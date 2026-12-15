@@ -6,7 +6,7 @@ import * as docker from "../executor/docker.ts";
 import { cleanupProcess, redactLog } from "../executor/process/backend.ts";
 import { finishHarness } from "../harness/index.ts";
 import { nowIso } from "../lib/ids.ts";
-import { dirBytes } from "../records/index.ts";
+import { captureFeedback, dirBytes } from "../records/index.ts";
 import type { RunContext } from "./context.ts";
 
 type Context = RunContext;
@@ -96,8 +96,12 @@ export async function cleanup(ctx: Context, run: Run): Promise<void> {
     return;
   }
   await ctx.trajectory(run.id, true).catch(() => null);
+  const feedback = run.spec.feedbackFile
+    ? await captureFeedback(ctx.dirs(run.id).output, run.spec.feedbackFile).catch(() => null)
+    : undefined;
   fresh = ctx.mustGet(run.id);
   if (fresh.cleanup === "done") return;
+  if (feedback !== undefined) fresh.feedback = feedback;
   fresh.cleanup = "done";
   const lease = fresh.lease;
   ctx.store.tx(() => {

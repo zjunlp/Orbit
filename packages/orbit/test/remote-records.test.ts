@@ -194,7 +194,9 @@ it("accepts cleanup before a record transfer fails and does not replay a recover
 
 it("projects sync progress through API, CLI and change events and withholds log EOF until complete", async () => {
   const f = await fixture();
-  f.runs.applyRemote(f.run.id, f.remote, []);
+  const feedback = { path: "trace.json", bytes: 12, digest: `sha256:${"0".repeat(64)}` };
+  f.runs.applyRemote(f.run.id, { ...f.remote, feedback }, []);
+  expect(f.runs.get(f.run.id)).toMatchObject({ feedback });
   writeFileSync(f.dirs.log, "partial\n");
   expect(f.runs.get(f.run.id)).toMatchObject({ recordSync: "pending" });
   expect(f.runs.storeList({})[0]).toMatchObject({ recordSync: "pending" });

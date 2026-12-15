@@ -10,6 +10,7 @@ import {
   OfficialRule,
   ResourceOverride,
 } from "./benchmark.ts";
+import { FeedbackRef } from "./candidate.ts";
 import { ProfileName } from "./common.ts";
 import {
   BatchEpisode,
@@ -703,6 +704,7 @@ export const ReportEntry = z
      * when it had none, absent in older revisions or when the Run predates trajectory digests.
      */
     trajectory: z.string().nullable().optional(),
+    feedback: FeedbackRef.nullable().optional(),
     /** Selected solve Run only; method totals also include prior attempts. */
     tokens: RunTokens.nullable().optional(),
   })

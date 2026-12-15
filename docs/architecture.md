@@ -185,7 +185,7 @@ CLI、Web、MCP、SDK 可按受众提供不同操作子集，语义由 daemon �
 
 普通独立评测不要求修改权限。框架提交 H₁ 时保留父版本和改动来源。依赖可用且授权允许时，用户能独立复测 H₁，另一个兼容框架也能直接引用它作为 H₀。改进器自身使用的模型与被测配置分开记录。
 
-**当前差距。** [Method](../packages/orbit/src/contracts/method.ts) 将 CLI 与 `external + candidate` 分开。通用 [EvaluationClient](../packages/orbit/assets/python/orbit_evals/client.py) 可以提交登记过的 CLI。[HarnessGrad](../packages/orbit/assets/python/orbit_evals/adapters/harnessgrad.py) 和 [FlashRSI](../packages/orbit/assets/python/orbit_evals/adapters/_flashrsi.py) 插件目前都只提交源码候选。
+**被测对象。** [通用 SDK](../packages/orbit/assets/python/orbit_evals/client.py) 接收登记 CLI 或源码候选。[两个参考插件](../integrations/rsi/README.md) 都能选择框架快照、固定 Harness 或登记 CLI 的可编辑 bundle，继续按任务协议匹配。
 [候选组装](../packages/orbit/src/bench/run-spec.ts) 要求 Docker、独立验证和明确的公开输入，不支持通过此路径注入 Agent 工具。
 [SWE-bench](../examples/bench-adapters/swebench/adapter.py) 声明 `orbit.candidate/1`，当前[通用 Harbor 适配器](../packages/orbit/src/bench/adapters/harbor/index.ts) 只声明 oracle、empty、CLI。引入官方 Trial 并不会自动使它支持 RSI 候选。
 
@@ -328,7 +328,7 @@ CLI 与自定义 Harness 使用同一个连接器，按冻结配置交付实现�
 <a id="evidence-api"></a>
 ### 6.2 从原始证据到统一导出
 
-**D4 已实现（2026-12-15）。** 报告条目冻结裁决与 solve 轨迹摘要，轨迹替换后旧版本按摘要保留。[证据查询](guides/evidence.md)（`POST /evidence/query`、`orbit evidence query`、SDK `EvaluationResult`）与导出共用一套样本选择，下面的用法已可用，方法名见指南。框架插件尚未改用这些视图，仍按 Run 读取（D5）。
+**D4 已实现（2026-12-15）。** 报告条目冻结裁决与 solve 轨迹摘要，轨迹替换后旧版本按摘要保留。[证据查询](guides/evidence.md)（`POST /evidence/query`、`orbit evidence query`、SDK `EvaluationResult`）与导出共用一套样本选择，下面的用法已可用，方法名见指南。D5 两个参考插件都从报告修订读取反馈。
 
 ```python
 result.scores
@@ -363,7 +363,7 @@ result.export(output="./dataset", include=["agent_trajectory", "scores"],
 | 情况 | Orbit 的处理 | 调用方能得到什么 |
 | --- | --- | --- |
 | Agent 提交了错误答案，可信验证给出 0 | 保留有效零分 | 进入有效样本统计 |
-| Agent 超时但协议允许验证 | 独立保存执行失败与验证结果，按规则判有效性 | 可审查原始成绩。严格 SDK 仍可因执行未成功拒绝该批 |
+| Agent 超时但协议允许验证 | 独立保存执行失败与验证结果，按规则判有效性 | SDK 按评测有效性接收有效成绩。插件另行检查训练所需的反馈是否可用 |
 | 确认 OOM、环境故障、无可信奖励 | 标记 invalid，保留诊断与已有原始奖励 | 不计作有效零分。官方规则对错误的计法和 Orbit 有效统计分列 |
 | 取消或丢失导致结果不可判定 | 相关尝试为 unknown，记录原因 | 不补分，不把未知当成答错 |
 | 成绩可信，轨迹采集失败 | 成绩有效性不变，记录轨迹错误 | 成绩可查，不能声称轨迹完整 |

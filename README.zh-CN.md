@@ -16,13 +16,18 @@
   <a href="https://zjunlp.github.io/Orbit/"><strong>项目主页</strong></a> ·
   <a href="#quickstart">快速开始</a> ·
   <a href="docs/catalog.md">基准目录</a> ·
+  <a href="#external-frameworks">RSI 与 Python SDK</a> ·
   <a href="docs/README.md">使用文档</a>
 </p>
 
-**在自己的机器上评测 Agent，为评测和递归自我改进（RSI）实验调度资源。**
+**在自己的机器上评测 Agent，从每个分数追溯到对应的运行记录。**
 
-Orbit 在选定的基准任务上运行 Agent，收集评分器的结果，并保留每个分数对应的运行记录。
-你可以用 CLI 或本地 Web 界面对比报告、回看[执行轨迹](docs/guides/trajectories.md)，查看 CPU、内存和 GPU 用量。
+你可以用同一组任务比较多个 Agent，也可以在不同的兼容基准上测试同一个 Agent。
+Orbit 调度 CPU、内存和 GPU，执行任务并收集评分结果。在递归自我改进（RSI）实验中，框架根据这些反馈选择下一轮候选。
+
+![研究者或 RSI 框架选择 Agent 和基准，Orbit 调度官方 Harbor 或原生任务，返回报告和证据。](docs/assets/orbit-overview.zh-CN.svg)
+
+[整体架构](docs/architecture.md) · [评测引擎](docs/evaluation-engine.md) · [资源调度](#resource-optimization-and-scheduling)
 
 <a id="quickstart"></a>
 
@@ -44,8 +49,8 @@ Orbit 在选定的基准任务上运行 Agent，收集评分器的结果，并�
 [通过 pip 或 uv 安装](packages/python/README.md)会自动提供 Node 运行时。使用 pip 时建议创建虚拟环境。
 
 > [!NOTE]
-> 本文介绍 `main` 分支。已发布的 `0.2.1` 尚未包含官方 Harbor 运行时、RSI 评测 SDK 和
-> `orbit bench timeline` 命令。使用这些功能前，请先[从源码构建](#build-from-source)。
+> 本文介绍 `main` 分支。已发布的 `0.2.1` 尚未包含官方 Harbor 运行时、证据查询、RSI 评测 SDK 和
+> `orbit bench timeline` 命令。要完整体验下方示例，请先[从源码构建](#build-from-source)。
 
 <a id="usage"></a>
 
@@ -73,10 +78,14 @@ orbit bench init demo "$HOME/orbit-demo"
 orbit bench show JOB_ID
 orbit bench report JOB_ID
 orbit bench report JOB_ID --revision 1
+orbit evidence query JOB_ID --report 1 --outcome fail --include verification --json
 orbit web --open
 ```
 
-第一版报告保留初始结果，重新评分会生成新版本。Orbit 分别记录执行结果、清理状态和评测有效性。
+在这个示例里，第 1 版报告记录初始成绩，第 2 版记录重新评分的结果。
+上面的[证据查询](docs/guides/evidence.md)会从第 1 版中选出两次 `empty` 尝试，都是有效的零分。
+`fail` 只匹配有效且未得满分的结果，排除无效评测。每条记录都能定位到相应的解题和验证 Run。
+
 Orbit 先对每个任务的有效结果求均值，再对各任务求均值。如果基准定义了自己的汇总规则，报告会单独列出该分数。
 
 `orbit web --open` 打开的是**本机**的评测界面。终端打印的登录链接含访问凭据，请勿分享。
@@ -148,11 +157,11 @@ Codex 和 Claude Code 使用宿主机上的 CLI，其余内置定义提供容器
 Codex 和 Claude Code 支持将原生会话转换为 ATIF。要让宿主 Agent **调用 Orbit**，可安装对应的技能，
 例如 `orbit plugin install codex`。参见[插件安装](plugin/README.md)和[当前验证范围](docs/status.md)。
 
-<a id="external-frameworks"></a>
+<a id="资源调度与-rsi"></a>
 <a id="资源优化与调度"></a>
 <a id="resource-optimization-and-scheduling"></a>
 
-## 资源调度与 RSI
+## 资源调度
 
 用 `orbit resources` 查看可用资源，`orbit bench usage JOB_ID` 查看解题阶段的实测用量，
 `orbit bench timeline JOB_ID` 查看排队、启动、执行和清理分别花了多久。
@@ -180,21 +189,46 @@ orbit wait -g sweep
 
 </details>
 
-### 评测 RSI 框架生成的候选 Agent
+<a id="external-frameworks"></a>
+<a id="评测-rsi-框架生成的候选-agent"></a>
 
-HarnessGrad 和 FlashRSI 决定候选、数据划分、任务与重复次数，基准定义评分和汇总规则。
-Orbit 调度评测作业，运行候选并独立验证，在资源清理完毕后返回报告与产物。框架根据反馈选择下一轮候选。
+## RSI 与 Python SDK
 
-先[从源码构建](#build-from-source)，再在框架的 **Python 3.11+** 环境中安装评测 SDK。
-框架本身也需要接入对应的评测接口。
+任何框架都可以直接调用评测 SDK。框架选择候选、划分数据并指定重复次数，基准定义评分和汇总规则，
+Orbit 在资源清理完成后交付报告与证据。你也可以保存一个框架改进后的候选，作为另一个框架的初始 Harness。
+
+先[从源码构建](#build-from-source)，再在 **Python 3.11+** 环境中安装评测 SDK。
 
 ```bash
 python -m pip install "$(orbit sdk-path)"
 ```
 
-选择已校准、支持 `external` 且声明 `candidateProtocol: orbit.candidate/1` 的适配器。
-候选目前在同机 Docker 中执行，需要预先准备依赖。FlashRSI 当前要求每项任务只有一道公开文本题，
-每题运行一次，主指标越高越好，按均值汇总。详见[框架配置与示例](docs/guides/rsi-evaluation.md)。
+将下面的 `JOB_ID` 换成快速开始中的校准作业 ID，即可读取最初的成绩，无需重跑任务。
+
+```python
+from pathlib import Path
+from orbit_evals import EvaluationClient
+
+with EvaluationClient(work_root=Path.home() / "orbit-study") as client:
+    result = client.result("JOB_ID", report_revision=1, prefetch=())
+    for row in result.scores:
+        print(row["method"], row["task"], row["seed"], row["value"], row["evaluation"])
+```
+
+发起新评测时，调用 `client.evaluate(body, checkpoint=path)`，每次独立评测都使用新目录。
+中断后用 `client.resume(path)` 恢复原请求。通过该目录恢复时，始终读取首次交付的那版报告。
+如果 Agent 记录了轨迹，可用 `result.trajectories(outcome="fail")` 查看未得满分的有效尝试。
+
+安装包提供两个[参考插件](integrations/rsi/README.md)。使用插件时，框架本身需要提供兼容的评测接口。
+
+| 框架 | 使用方式 |
+| --- | --- |
+| [HarnessGrad](integrations/rsi/orbit_rsi/harnessgrad/README.md) | 逐次读取每道题的成绩和轨迹。重新打开已保存的轮次即可恢复评测。 |
+| [FlashRSI](integrations/rsi/orbit_rsi/flashrsi/README.md) | 适用于公开文本题，要求按均值汇总且指标越高越好。重复测量需分次调用，恢复同一次调用需提供稳定的 `call_id`。 |
+
+被测实现可以是已登记的 CLI、带可编辑指令包的 CLI，或框架提供的源码候选。
+**源码候选**要求基准支持 `external` 和 `orbit.candidate/1`，并在同机 Docker 中预先准备好依赖。
+提交评测、读取反馈和跨框架复用 Harness 的方法见 [SDK 与框架接入指南](docs/guides/rsi-evaluation.md)。
 
 <a id="build-from-source"></a>
 

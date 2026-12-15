@@ -1,11 +1,12 @@
 """Map a framework snapshot to an explicit fixed Harness or an editable CLI bundle."""
 from copy import deepcopy
+import hashlib
+import json
+import os
 from pathlib import Path
 import tempfile
-import threading
 
-from ..evaluation import evaluation_request
-from ..protocol import snapshot
+from orbit_evals import evaluation_request, snapshot
 
 
 def selected_agent(options):
@@ -36,8 +37,24 @@ class HarnessBinding:
             or "bundle" in self.harness
         ):
             raise ValueError("bundle_from requires a relative path and a bare CLI method")
-        self._versions = {}
-        self._lock = threading.Lock()
+
+    def _pin(self, root, version, digest):
+        # A work root can host distinct bindings. Only editable bundles can change version.
+        key = [self.harness, self.bundle_from, version if self.bundle_from else None]
+        name = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+        path = Path(root) / f"binding-{name}.json"
+        receipt = {"version": version, "digest": digest}
+        with tempfile.NamedTemporaryFile(dir=root, mode="w") as stream:
+            json.dump(receipt, stream)
+            stream.flush()
+            try:
+                os.link(stream.name, path)
+            except FileExistsError:
+                pinned = json.loads(path.read_text())
+                if pinned["version"] != version:
+                    raise ValueError("fixed Harness cannot represent an edited candidate; select bundle_from or source mode")
+                if pinned["digest"] != digest:
+                    raise ValueError("the selected Harness changed for the same framework candidate")
 
     def request(self, client, benchmark, catalog, tasks, version, *, source=None, repetitions=1):
         harness = deepcopy(self.harness)
@@ -55,10 +72,6 @@ class HarnessBinding:
         identity = checked["revisions"].get(name, {}).get("identity")
         if not identity or not identity.get("exact"):
             raise ValueError("selected Harness requires an exact identity")
-        with self._lock:
-            if self.bundle_from is None and self._versions and version not in self._versions:
-                raise ValueError("fixed Harness cannot represent an edited candidate; select bundle_from or source mode")
-            if self._versions.setdefault(version, identity["digest"]) != identity["digest"]:
-                raise ValueError("the selected Harness changed for the same framework candidate")
+        self._pin(client.work_root, version, identity["digest"])
         body["expectedIdentities"] = {name: identity["digest"]}
         return body

@@ -383,6 +383,35 @@ async function openOutputFile(
   }
 }
 
+/** Bound both local output streams and worker responses even when the reported size changes. */
+export async function readFeedback(body: ReadableStream<Uint8Array>) {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      bytes += part.value.byteLength;
+      if (bytes > 16 * 1024 * 1024) throw new Error("solve feedback exceeds 16 MiB");
+      chunks.push(part.value);
+    }
+  } finally {
+    await reader.cancel();
+    reader.releaseLock();
+  }
+  const data = Buffer.concat(chunks);
+  const digest = `sha256:${createHash("sha256").update(data).digest("hex")}`;
+  return { data, digest, bytes };
+}
+
+export async function captureFeedback(dir: string, path: string) {
+  const file = await outputFile(dir, path);
+  if (!file) return null;
+  const { digest, bytes } = await readFeedback(file.body);
+  return { path, digest, bytes };
+}
+
 /** Open and verify the same descriptor that serves the response; never reopen a checked path. */
 export async function outputFile(
   dir: string,

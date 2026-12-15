@@ -9,8 +9,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packages/orbit/assets/python'))
-from orbit_evals.adapters import harnessgrad
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'integrations/rsi'), str(ROOT / 'packages/orbit/assets/python')]
+
+from orbit_evals import EvaluationConflict, EvaluationError, EvaluationResult, source_digest
+from orbit_rsi.harnessgrad import provider as harnessgrad
 
 
 class FakeClient:
@@ -19,31 +22,81 @@ class FakeClient:
         self.work_root.mkdir(parents=True, exist_ok=True)
         self.body = None
         self.closed = 0
+        self.queries = []
+        self.trace = {'status': 'available', 'pinned': True, 'content': {'steps': []}}
+        self.review = {}
+        self.invalid = set()
+        self.primary = 'score'
+        self.scores = {1: 25, 2: 75}
+        self.official = {'name': 'benchmark-rule', 'metric': 'score'}
+        self.usage = None
+        self.resumes = self.submissions = 0
+
     def catalog(self, benchmark, *, agent=None):
         return {'benchmarkDigest': 'sha256:' + 'a' * 64,
             'capabilities': {'candidateProtocol': 'orbit.candidate/1'},
-            'official': {'name': 'official', 'metric': 'score'}, 'metrics': [],
-            'tasks': [{'id': 'one', 'title': 'Public', 'supported': True, 'public': {'prompt': 'Solve this.'}}]}
+            'official': self.official,
+            'metrics': [{'name': self.primary, 'primary': True}],
+            'tasks': [{'id': 'one', 'title': 'Public', 'supported': True, 'public': {'prompt': 'Solve this.'}},
+                      {'id': 'two', 'title': 'Second'}]}
+
     def check(self, body):
         name = body["methods"][0]["name"]
         return {"revisions": {name: {"identity": {"exact": True, "digest": "sha256:" + "1"*64}}}}
 
-    def read_trajectory(self, run_id):
-        return {"steps": []}
+    def evaluate(self, body, *, context, checkpoint, intent, on_invalid, prefetch):
+        self.submissions += 1
+        self.body, self.intent = body, intent
+        self.prefetch, self.on_invalid = prefetch, on_invalid
+        checkpoint.mkdir()
+        (checkpoint / 'ticket.json').touch()
+        self.entries = []
+        trials = []
+        name = body['methods'][0]['name']
+        for task in body['tasks']:
+            for seed in reversed(range(1, body['seeds'] + 1)):
+                invalid = (task, seed) in self.invalid
+                tid = f'{task}-{seed}'
+                value = None if invalid else self.scores[seed]
+                verdict = {'score': value, 'maxScore': 100, 'execution': 'succeeded'}
+                row = {'task': task, 'seed': seed, 'trial': tid, 'value': value if self.primary == 'score' else 0.9,
+                       'attempt': 2, 'scoring': 1, 'verdict': verdict,
+                       'solveRunId': 'solve', 'verifyRunId': 'verify',
+                       'evaluation': 'invalid' if invalid else 'valid'}
+                if invalid:
+                    row['failure'] = 'infra'
+                self.entries.append(row)
+                trials.append({'id': tid, 'method': name, 'task': task, 'seed': seed,
+                               'solveRunId': 'solve', 'verifyRunId': 'verify',
+                               'outcome': {**verdict, 'evaluation': row['evaluation']}})
+        official = {'value': 0.125, 'metric': self.official.get('metric', self.primary)}
+        method = {'method': name, 'official': official, 'tokenUsage': self.usage, 'entries': self.entries}
+        self.result = EvaluationResult({
+            'job': {'id': 'job', 'spec': body},
+            'validity': {'valid': not self.invalid}, 'cleanup': {'complete': True},
+            'trials': trials,
+            'report': {'metric': self.primary, 'revision': 1, 'official': self.official,
+                       'methods': [method]}}, self)
+        return self.result
 
-    def evaluate(self, body, *, context):
-        self.body = body
-        entries = [{'task': 'one', 'evaluation': 'valid', 'value': 25 + index * 50,
-                    'trial': str(index), 'solveRunId': 'solve', 'verifyRunId': 'verify'}
-                   for index in range(body['seeds'])]
-        return {'job': {'id': 'job'}, 'cleanup': {'complete': True},
-            'trials': [{'id': e['trial'], 'method': body['methods'][0]['name'], 'task': e['task'],
-                        'solveRunId': 'solve', 'verifyRunId': 'verify', 'outcome': {}} for e in entries],
-            'report': {'metric': 'score', 'revision': 1, 'official': {'name': 'benchmark-rule'},
-                       'methods': [{'method': body['methods'][0]['name'], 'official': {'value': 0.125}, 'entries': entries}]},
-            'artifacts': [{'run_id': 'solve', 'files': [{'path': 'candidate-trace.jsonl'}]}]}
-    def read_artifact(self, run_id, path):
-        return '{"event":"fixture trace"}\n'
+    def resume(self, checkpoint, *, intent):
+        self.resumes += 1
+        if self.intent != intent:
+            raise EvaluationConflict('the evaluation intent changed')
+        return self.result
+
+    def query_evidence(self, body):
+        self.queries.append(body)
+        evidence = {
+            'agent_trajectory': self.trace,
+            'solve_feedback': {'status': 'available', 'content': '{"event":"fixture trace"}\n'},
+            'verification': {'status': 'available', 'review': self.review},
+        }
+        method = self.body['methods'][0]['name']
+        samples = [{**row, 'method': method, 'evidence': {k: evidence[k] for k in body['include']}}
+                   for row in self.entries]
+        return {'job': body['job'], 'reportRevision': body['reportRevision'], 'samples': samples}
+
     def close(self):
         self.closed += 1
 
@@ -91,20 +144,93 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(execution['env']['HG_AGENT_MODEL'], 'effective-model')
         self.assertEqual(execution['passEnv'], ['HG_AGENT_API_KEY'])
         self.assertTrue((Path(execution['source']) / '_orbit_harnessgrad.py').is_file())
-        self.assertEqual(execution['digest'], harnessgrad.source_digest(execution['source']))
+        self.assertEqual(execution['feedback'], 'candidate-trace.jsonl')
+        self.assertEqual(self.provider.client.prefetch, ())
+        self.assertEqual(self.provider.client.on_invalid, 'return')
+        query, = self.provider.client.queries
+        self.assertTrue(query['content'])
+        self.assertEqual(query['reportRevision'], 1)
+        self.assertCountEqual(query['include'], ['verification', 'solve_feedback'])
+        self.assertEqual(execution['digest'], source_digest(execution['source']))
         self.assertEqual(self.provider.client.body['expectedBenchmarkDigest'], 'sha256:' + 'a' * 64)
 
+    def test_recovery_uses_existing_checkpoint_and_checks_intent(self):
+        client = self.provider.client
+        args = (self.candidate, ['one'], 2, self.context)
+        with self.assertRaisesRegex(EvaluationConflict, 'no Orbit checkpoint'):
+            self.provider.recover(*args)
+        original = self.provider.evaluate(*args)
+        with patch.object(self.provider, '_candidate', side_effect=AssertionError('candidate rebuilt')):
+            self.assertEqual(original, self.provider.recover(*args))
+            self.assertEqual(original, self.provider.evaluate(*args))
+        self.assertEqual((client.submissions, client.resumes), (1, 2))
+        for tasks, count in ((['two'], 2), (['one'], 1)):
+            with self.assertRaises(EvaluationConflict):
+                self.provider.evaluate(self.candidate, tasks, count, self.context)
+        (self.source / 'agent.py').write_text('print("changed")')
+        with self.assertRaises(EvaluationConflict):
+            self.provider.recover(*args)
+        self.assertEqual(client.submissions, 1)
+
+    def test_invalid_repetition_preserves_diagnostics_and_valid_neighbors(self):
+        self.provider.client.invalid.add(('two', 2))
+        self.provider.client.scores[1] = 0
+        result = self.provider.evaluate(self.candidate, ['one', 'two'], 2, self.context)
+        self.assertFalse(result['validity']['valid'])
+        self.assertIsNone(result['aggregate']['value'])
+        self.assertEqual(result['report']['methods'][0]['official']['value'], 0.125)
+        measured = result['measurement']
+        self.assertEqual(measured['per_task'], {'one': 37.5})
+        self.assertEqual(measured['per_task_trials'], {'one': [0, 75]})
+        self.assertEqual([v['score'] for v in measured['trial_verdicts']['two']], [0, None])
+        failure, = measured['invalid']['two']['trials']
+        self.assertEqual((failure['seed'], failure['failure'], failure['attempt']), (2, 'infra', 2))
+        self.assertIn('infra', measured['invalid']['two']['detail'])
+        self.assertEqual(len(measured['trial_traces']['two']), 2)
+
+    def test_incorrect_seed_coverage_is_rejected(self):
+        self.provider.evaluate(self.candidate, ['one'], 2, self.context)
+        self.provider.client.entries[0]['seed'] = 1
+        with self.assertRaisesRegex(EvaluationError, 'repetition'):
+            self.provider.recover(self.candidate, ['one'], 2, self.context)
+
+    def test_official_target_may_differ_from_primary(self):
+        self.provider.client.primary = 'accuracy'
+        catalog = self.provider.catalog(self.context['dataset'])
+        self.assertEqual(catalog['metric']['name'], 'score')
+        result = self.provider.evaluate(self.candidate, ['one'], 1, self.context)
+        self.assertEqual(result['measurement']['per_task'], {'one': 25})
+        self.assertEqual(result['measurement']['verdicts']['one']['metric'], 'score')
+
+    def test_official_without_metric_uses_primary_and_rejects_minimize(self):
+        self.provider.client.primary = 'accuracy'
+        del self.provider.client.official['metric']
+        catalog = self.provider.catalog(self.context['dataset'])
+        self.assertEqual(catalog['metric']['name'], 'accuracy')
+        result = self.provider.evaluate(self.candidate, ['one'], 1, self.context)
+        self.assertEqual(result['measurement']['per_task'], {'one': 0.9})
+        native = self.provider.client.catalog('fixture')
+        native['metrics'][0]['higherIsBetter'] = False
+        self.provider.client.catalog = lambda name, agent=None: native
+        with self.assertRaisesRegex(ValueError, 'maximize'):
+            self.provider.catalog('cost')
+
+    def test_token_budget_uses_complete_deduplicated_solve_totals(self):
+        client = self.provider.client
+        client.usage = {'runs': 1, 'recordedRuns': 1, 'tokens': {'input': 20, 'output': 8}}
+        args = (self.candidate, ['one', 'two'], 2, self.context)
+        result = self.provider.evaluate(*args)
+        tokens = result['measurement']['tokens']
+        self.assertEqual((tokens['input'], tokens['output'], tokens['tasks_reported']), (20, 8, 2))
+        client.usage['runs'] = 2
+        self.assertNotIn('tokens', self.provider.recover(*args)['measurement'])
+
     def test_public_review_and_execution_identity_reach_native_verdict_fields(self):
-        original = self.provider.client.evaluate
-        def with_review(*args, **kwargs):
-            result = original(*args, **kwargs)
-            result['trials'] = [{'id': '0', 'method':'candidate', 'task':'one', 'solveRunId': 'solve', 'verifyRunId': 'verify',
-                'outcome': {'review': {'items': [{'criterion': 'native checks', 'score': 0,
-                    'reasoning': 'FAILED public-test-name'}], 'details': {'resolved': False},
-                    'files': [{'path': 'private-evaluator-file'}], 'unknown_private': 'do not project'},
-                    'score': 0, 'maxScore': 1}}]
-            return result
-        self.provider.client.evaluate = with_review
+        self.provider.client.review = {
+            'items': [{'criterion': 'native checks', 'score': 0, 'reasoning': 'FAILED public-test-name'}],
+            'details': {'resolved': False},
+            'files': [{'path': 'private-evaluator-file'}], 'unknown_private': 'do not project',
+        }
         result = self.provider.evaluate(self.candidate, ['one'], 1, self.context)
         verdict = result['measurement']['verdicts']['one']
         self.assertIn('FAILED public-test-name', verdict['detail'])
@@ -125,11 +251,30 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(provider.client.body["methods"], [options["harness"]])
         self.assertIn("h0", provider.client.body["expectedIdentities"])
         self.assertEqual(json.loads(result["measurement"]["traces"]["one"]), {"steps": []})
+        next_round = {**self.context, "round": 1, "artifacts_dir": str(self.root / "next")}
+        provider = harnessgrad.create_provider(options)
+        provider.catalog(self.context["dataset"])
         with self.assertRaisesRegex(ValueError, "fixed Harness"):
-            provider.evaluate({**self.candidate, "digest": "edited"}, ["one"], 2, self.context)
+            provider.evaluate({**self.candidate, "digest": "edited"}, ["one"], 2, next_round)
+
+    def test_missing_or_unpinned_trajectory_never_replaces_a_revision(self):
+        for status, pinned, expected in [('available', False, 'unpinned'), ('withheld', True, 'withheld'),
+                                          ('changed', True, 'changed')]:
+            with self.subTest(status=status):
+                options = {**self.provider.options, 'harness': {'name': 'h0', 'agent': 'custom'}}
+                provider = harnessgrad.create_provider(options)
+                provider.catalog(self.context['dataset'])
+                provider.client.trace = {'status': status, 'pinned': pinned, 'content': {'steps': ['current']}}
+                context = {**self.context, 'artifacts_dir': str(self.root / expected)}
+                Path(context['artifacts_dir']).mkdir()
+                result = provider.evaluate(self.candidate, ['one'], 1, context)
+                self.assertTrue(result['validity']['valid'])
+                self.assertEqual(result['measurement']['traces']['one'], '')
+                verdict = result['measurement']['verdicts']['one']
+                self.assertEqual(verdict['evidence']['trace_status'], expected)
 
     def test_reused_source_preserves_native_trace(self):
-        selection = {"methods": [{"agent":"external", "name":"saved", "candidate":{"source":str(self.source)}}],
+        selection = {"methods": [{"agent":"external", "name":"saved", "candidate":{"source":str(self.source), "feedback":"candidate-trace.jsonl"}}],
                      "expectedIdentities": {"saved":"sha256:"+"1"*64}}
         provider = harnessgrad.create_provider({**self.provider.options, "harness": selection})
         provider.catalog(self.context["dataset"])
@@ -164,7 +309,7 @@ class ProviderTests(unittest.TestCase):
         original = self.provider.client.catalog('fixture')
         original.pop('official')
         self.provider.client.catalog = lambda name, agent=None: original
-        with self.assertRaisesRegex(ValueError, 'official scoring'):
+        with self.assertRaisesRegex(ValueError, 'official'):
             self.provider.catalog('fixture')
 
     def test_unprepared_dependencies_are_rejected(self):
@@ -199,8 +344,7 @@ class ProviderTests(unittest.TestCase):
         self.candidate['configuration']['env']['HG_AGENT_API_KEY'] = 'synthetic-literal-secret'
         with self.assertRaisesRegex(ValueError, 'credential references'):
             self.provider.evaluate(self.candidate, ['one'], 1, self.context)
-        self.assertFalse((Path(self.context['artifacts_dir']) / 'orbit-candidate' /
-                          '_orbit_harnessgrad_config.json').exists())
+        self.assertFalse(list(Path(self.context['artifacts_dir']).rglob('_orbit_harnessgrad_config.json')))
 
     def test_candidate_cannot_supply_the_reserved_configuration(self):
         (self.source / '_orbit_harnessgrad_config.json').write_text('{}')
@@ -262,7 +406,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.provider.client.closed, 2)
 
     def test_solve_shim_only_calls_the_candidate_entrypoint(self):
-        shim = Path(harnessgrad.__file__).with_name('candidate_harnessgrad.py')
+        shim = Path(harnessgrad.__file__).with_name('candidate.py')
         shutil.copyfile(shim, self.source / '_orbit_harnessgrad.py')
         (self.source / '_orbit_harnessgrad_config.json').write_text(json.dumps({
             'schema': 'orbit.harnessgrad-configuration/1', 'env': {}, 'credential_env': {}}))
