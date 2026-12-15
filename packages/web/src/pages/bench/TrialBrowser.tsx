@@ -261,10 +261,16 @@ export function TrialBrowser({
                     <td className="inspection-outcome">
                       <Outcome row={row} job={job} />
                     </td>
-                    <td>{o?.execution ?? t?.state ?? "—"}</td>
+                    <td className={o?.execution === "succeeded" ? "faint" : undefined}>
+                      {o?.execution ?? t?.state ?? "—"}
+                    </td>
                     <td
                       className={
-                        cleanup === "failed" || cleanup === "missing" ? "inspection-alert" : ""
+                        cleanup === "failed" || cleanup === "missing"
+                          ? "inspection-alert"
+                          : cleanup === "done"
+                            ? "faint"
+                            : undefined
                       }
                     >
                       {cleanup ?? "—"}

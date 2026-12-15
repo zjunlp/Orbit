@@ -3,9 +3,6 @@
   padding: 0;
   min-width: 0;
 }
-.runs-heading .seg button.on {
-  background: var(--leaf-soft);
-}
 .runs-controls .filters {
   flex: 1 1 460px;
 }
