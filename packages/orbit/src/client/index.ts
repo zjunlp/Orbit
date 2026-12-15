@@ -72,6 +72,7 @@ import {
   PreparationCatalog,
   PreparationGuide,
   type PreparationInput,
+  PreparationPreview,
   PreparationStatus,
   ReconcileReport,
   Run,
@@ -396,6 +397,7 @@ export class OrbitClient {
     this.call(BenchUsage, `/bench/usage?jobs=${ids.map(enc).join(",")}`);
   benchDeleteJob = (id: string) =>
     this.call(RunDeletion, `/bench/jobs/${enc(id)}`, { method: "DELETE", timeoutMs: 600_000 });
+  benchCatalogStatic = () => this.call(BenchCatalog, "/bench/catalog?static=1");
   benchCatalog = (refresh: string[] = []) =>
     this.call(
       BenchCatalog,
@@ -404,6 +406,8 @@ export class OrbitClient {
   benchResources = () => this.call(PreparationCatalog, "/bench/resources");
   benchGuide = (family: string) =>
     this.call(PreparationGuide, `/bench/resources/${enc(family)}/guide`);
+  benchPreparePlan = (family: string, body: PreparationInput = {}) =>
+    this.call(PreparationPreview, `/bench/resources/${enc(family)}/plan`, { method: "POST", body });
   benchPrepare = (family: string, body: PreparationInput) =>
     this.call(Run, `/bench/resources/${enc(family)}/prepare`, { method: "POST", body });
   benchPreparation = (id: string) =>

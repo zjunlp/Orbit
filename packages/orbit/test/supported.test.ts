@@ -1,7 +1,11 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { supportedBenchmarks } from "../src/bench/library/benchmarks/index.ts";
+import {
+  matchesIntegration,
+  matchesListing,
+  supportedBenchmarks,
+} from "../src/bench/library/benchmarks/index.ts";
 import {
   Benchmark,
   CatalogEntry,
@@ -37,6 +41,17 @@ function registration(
 it("ships one supported family per benchmark even with no local registrations", () => {
   const supported = supportedBenchmarks([]);
   expect(supported).toHaveLength(63);
+  const routes = supported.flatMap((f) => f.integrations.map((r) => `${f.id}/${r.id}`));
+  expect(routes).toHaveLength(65);
+  expect(new Set(routes).size).toEqual(routes.length);
+  for (const family of supported) {
+    expect(family.integrations.filter((r) => r.preparation === "family")).toHaveLength(1);
+    for (const route of family.integrations) {
+      expect(route.id).toBeTruthy();
+      expect(route.suites?.every((suite) => family.suites.includes(suite))).toBe(true);
+      expect(route.registrationNames).toEqual([]);
+    }
+  }
   expect(new Set(supported.map((row) => row.id)).size).toBe(supported.length);
   expect(supported.every((row) => row.registrationNames.length === 0)).toBe(true);
   expect(
@@ -63,9 +78,12 @@ it("groups explicit identities without changing the support facts or inventing n
   const asi = entries.filter((row) => row.id === "asi-bench");
   expect(asi).toHaveLength(1);
   expect(asi[0]?.registrationNames).toEqual(["asi-run-a", "asi-run-b"]);
-  expect({ ...asi[0], registrationNames: [] }).toEqual(
-    supportedBenchmarks([]).find((row) => row.id === "asi-bench"),
-  );
+  expect(asi[0]?.integrations[0]?.registrationNames).toEqual(["asi-run-a", "asi-run-b"]);
+  expect({
+    ...asi[0],
+    registrationNames: [],
+    integrations: asi[0]?.integrations.map((route) => ({ ...route, registrationNames: [] })),
+  }).toEqual(supportedBenchmarks([]).find((row) => row.id === "asi-bench"));
   expect(entries.find((row) => row.id === "libero")?.registrationNames).toEqual([]);
   expect(asi[0]).not.toHaveProperty("jobs");
   expect(asi[0]).not.toHaveProperty("calibrations");
@@ -257,6 +275,14 @@ it("links collection registrations only to explicitly listed runnable benchmark 
     "miniwob",
     "online-mind2web",
   ]);
+  const mini = rows.find((row) => row.id === "miniwob");
+  expect(mini?.integrations).toMatchObject([
+    { id: "browsergym", preparation: "family", registrationNames: [] },
+    { id: "cua-lite", preparation: "import", registrationNames: ["local-browser-setup"] },
+  ]);
+  expect(rows.find((row) => row.id === "webvoyager")?.integrations[0]?.registrationNames).toEqual(
+    [],
+  );
   collection.listing = null;
   expect(supportedBenchmarks([collection]).every((row) => row.registrationNames.length === 0)).toBe(
     true,
@@ -297,4 +323,60 @@ it("keeps embodied harness benchmark identities and learning conditions separate
   ).toHaveLength(1);
   expect(clbench?.integrations[0]?.scope).toContain("unsupported");
   expect(harnesses[2]?.integrations[0]?.scope).toContain("T0");
+});
+
+it("separates policy and vla-eval paths without guessing a route from the registration name", () => {
+  const native = registration("policy-example", "libero", "label");
+  native.capabilities = { embodied: { semanticProfile: { id: "libero-panda-raw/1" } } } as never;
+  const vla = registration("imported", "libero", "label");
+  vla.capabilities = { identity: { id: "libero", name: "LIBERO", variant: "vla-eval" } } as never;
+  const unknown = registration("vla-eval", "libero");
+  const row = supportedBenchmarks([native, vla, unknown]).find((row) => row.id === "libero");
+  expect(row?.registrationNames).toEqual(["imported", "policy-example", "vla-eval"]);
+  expect(row?.integrations).toMatchObject([
+    {
+      id: "policy",
+      preparation: "family",
+      registrationNames: ["policy-example"],
+      suites: row?.suites,
+    },
+    { id: "vla-eval", preparation: "import", registrationNames: ["imported"], suites: ["Spatial"] },
+  ]);
+});
+
+it("checks the actual route and suite before admitting explicitly imported definitions", () => {
+  const collection = registration("fixture", "cua-lite");
+  const definition = { ...collection.benchmark, labels: { identity: collection.identity } };
+  const coverage = {
+    total: 1,
+    supported: 1,
+    reasons: [],
+    suites: [{ suite: "online_mind2web", total: 1, supported: 1 }],
+  };
+  const capabilities = {
+    identity: collection.identity,
+    requires: [],
+    methods: ["empty" as const],
+    rescore: "none" as const,
+    scoreKind: "scalar" as const,
+    conditions: {},
+  };
+  const check = { definition, coverage, capabilities, metrics: [] };
+  expect(matchesIntegration(definition, "miniwob", "cua-lite")).toBe(true);
+  expect(matchesIntegration(definition, "miniwob", "browsergym")).toBe(false);
+  expect(matchesListing(check, "miniwob", "cua-lite")).toBe(false);
+  check.coverage.suites = [{ suite: "browsergym.miniwob", total: 1, supported: 1 }];
+  expect(matchesListing(check, "miniwob", "cua-lite")).toBe(true);
+  expect(matchesListing(check, "miniwob", "browsergym")).toBe(false);
+  check.capabilities.identity = { id: "miniwob", name: "MiniWoB++", variant: "browsergym" };
+  expect(matchesListing(check, "miniwob", "cua-lite")).toBe(false);
+  expect(matchesListing(check, "miniwob", "browsergym")).toBe(true);
+  check.capabilities.identity = { id: "libero", name: "LIBERO", variant: "vla-eval" };
+  check.definition.labels.identity = check.capabilities.identity;
+  expect(matchesIntegration(definition, "libero", "vla-eval")).toBe(true);
+  expect(matchesIntegration(definition, "libero", "policy")).toBe(false);
+  check.coverage.suites = [{ suite: "libero_object", total: 1, supported: 1 }];
+  expect(matchesListing(check, "libero", "vla-eval")).toBe(false);
+  check.coverage.suites = [{ suite: "libero_spatial", total: 1, supported: 1 }];
+  expect(matchesListing(check, "libero", "vla-eval")).toBe(true);
 });

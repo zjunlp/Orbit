@@ -669,7 +669,8 @@ function NewJobForm({
       if (planned && !samplePlan) throw new Error("Choose a frozen sample plan.");
       if (planned && !reviewedPolicies)
         throw new Error("Review the selected policies before starting.");
-      const expectedBenchmarkDigest = planned ? current.benchmarkDigest : undefined;
+      const expectedBenchmarkDigest =
+        planned || current.benchmarkContentDigest ? current.benchmarkDigest : undefined;
       if (planned && !expectedBenchmarkDigest)
         throw new Error(
           "Environment digest is unavailable. Refresh the environment before starting.",
@@ -695,7 +696,14 @@ function NewJobForm({
             Array.from(reviewedPolicies, ([name, policy]) => [name, policy.digest]),
           )
         : undefined;
-      const input = { ...spec, expectedPolicyDigests, expectedBenchmarkDigest };
+      const input = {
+        ...spec,
+        expectedPolicyDigests,
+        expectedBenchmarkDigest,
+        ...(current.benchmarkContentDigest && {
+          expectedBenchmarkContentDigest: current.benchmarkContentDigest,
+        }),
+      };
       if (checkOnly) {
         setChecking(true);
         try {
@@ -829,6 +837,17 @@ function NewJobForm({
                 {current && !info.loading && !info.error && (
                   <>
                     <PresetConditions capabilities={capabilities} />
+                    {current.benchmarkContentDigest && (
+                      <p className="muted" title={current.benchmarkContentDigest}>
+                        Benchmark inputs pinned ·{" "}
+                        <code>{current.benchmarkContentDigest.slice(7, 19)}</code>
+                      </p>
+                    )}
+                    {current.benchmarkContentIssue && (
+                      <p className="callout">
+                        Benchmark inputs could not be pinned. {current.benchmarkContentIssue}
+                      </p>
+                    )}
                     {planned ? (
                       <>
                         {taskSelection.required && (

@@ -37,6 +37,8 @@ export const onlineMind2web: Omit<SupportedBenchmark, "registrationNames"> = {
       "CUA-Lite adapter",
       adapter("cua-lite"),
       "Five reviewed read-only tasks; original backend and judge dependencies required. Live website availability is not guaranteed.",
+      "native",
+      { id: "cua-lite" },
     ),
   ],
   verification: checked(

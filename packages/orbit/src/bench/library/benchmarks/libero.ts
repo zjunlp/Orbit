@@ -14,7 +14,9 @@ export const libero: Omit<SupportedBenchmark, "registrationNames"> = {
     route(
       "vla-eval adapter",
       "examples/bench-adapters/vla-eval/adapter.py",
-      "LIBERO Spatial external/empty path; a separate execution recipe within the same benchmark family.",
+      "LIBERO Spatial external/empty path with a separate execution recipe.",
+      "native",
+      { id: "vla-eval", preparation: "import", suites: ["Spatial"] },
     ),
   ],
   verification: checked(

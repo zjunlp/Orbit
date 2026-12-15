@@ -4,7 +4,6 @@
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  type AdapterTasksResponse,
   type BenchCapabilities,
   type BenchIdentity,
   type BenchJob,
@@ -23,6 +22,7 @@ import {
 } from "../contracts/index.ts";
 import { methodBasis, revisionOf } from "../harness/revision.ts";
 import { contentDigest, stableDigest } from "../lib/content-digest.ts";
+import { contentReview, type ReviewedListing } from "./library/content.ts";
 import type { Listing } from "./library/index.ts";
 import { jobMatchesRegistration, legacyTaxonomy } from "./library/registry.ts";
 
@@ -34,10 +34,11 @@ export function methodKey(m: Method): string {
   return [m.agent, m.model ?? "default model", m.effort].filter(Boolean).join(" · ");
 }
 
-export function catalogListing(at: string, data: AdapterTasksResponse): CatalogEntry["listing"] {
+export function catalogListing(at: string, data: ReviewedListing): CatalogEntry["listing"] {
   const tagged = data.tasks.filter((t) => t.tags.oracle !== undefined);
   return {
     at,
+    ...contentReview(data),
     capabilities: data.capabilities ?? null,
     metrics: data.metrics ?? [],
     official: data.official ?? null,
@@ -125,7 +126,10 @@ export function catalogEntry(
   jobs: (BenchJob & { summary: MethodSummary[] })[],
   calibrations: CalibrationReport[],
 ): CatalogEntry {
-  const matching = jobs.filter((job) => jobMatchesRegistration(job, benchmark));
+  const reviewed = listing.data && contentReview(listing.data);
+  const matching = jobs.filter((job) =>
+    jobMatchesRegistration(job, benchmark, reviewed ?? undefined),
+  );
   const matchingIds = new Set(matching.map((job) => job.id));
   const unknownJobs = jobs.filter((job) => !job.benchmarkSnapshot).length;
   const methods = new Map<string, CatalogMethod>();

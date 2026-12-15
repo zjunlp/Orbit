@@ -6,47 +6,25 @@ import {
   PreparationRecipe,
   type PreparationResource,
 } from "../../contracts/index.ts";
+import { humanevalRecipe } from "./benchmarks/humaneval.ts";
 import { supportedBenchmarks } from "./benchmarks/index.ts";
+import { miniwobRecipe } from "./benchmarks/miniwob.ts";
+import { source } from "./benchmarks/shared.ts";
+import { terminalBench4Recipe } from "./benchmarks/terminal-bench-4.ts";
+import { terminalBenchScienceRecipe } from "./benchmarks/terminal-bench-science.ts";
+import {
+  adapter,
+  direct,
+  field,
+  gitResource,
+  harborPython,
+  image,
+  optionalImage,
+  type PreparationAction,
+  type RecipeDefinition,
+  standardBuild,
+} from "./recipe.ts";
 
-export interface PreparationAction {
-  label: string;
-  argv: string[];
-  unless?: string;
-  capture?: string;
-  output?: string;
-  cwd?: string;
-}
-export interface RecipeDefinition {
-  identity?: { id: string; name: string };
-  resources: PreparationResource[];
-  fields?: PreparationField[];
-  actions?: PreparationAction[];
-  adapter?: string;
-  path?: string;
-  config?: Record<string, string>;
-  passEnv?: string[];
-  generated?: boolean;
-  datasets?: Record<string, string>;
-  guide?: string;
-  instructions?: string;
-  hashes?: Record<string, string>;
-}
-
-const gh = "https://github.com/";
-export const gitResource = (
-  repo: string,
-  revision: string,
-  id = "source",
-): PreparationResource => ({
-  id,
-  label: id === "source" ? "Official source and task files" : id,
-  kind: "git",
-  url: gh + repo,
-  revision,
-  access: "public",
-  instructions:
-    "Download the declared upstream revision, or reuse a clean checkout at that revision. Existing checkouts are never modified.",
-});
 const manual = (
   id: string,
   label: string,
@@ -62,33 +40,6 @@ const manual = (
   instructions,
   ...(authorization ? { authorizationUrl: url } : {}),
 });
-const field = (
-  id: string,
-  label: string,
-  kind: PreparationField["kind"],
-  help: string,
-  value?: string,
-): PreparationField => ({
-  id,
-  label,
-  kind,
-  help,
-  required: true,
-  ...(value ? { default: value } : {}),
-});
-const harborPython = field(
-  "harborPython",
-  "Official Harbor Python",
-  "path",
-  "Absolute Python path on the daemon host. Orbit checks the official Trial and pins the Harbor version. Use a new registration name for a migration.",
-);
-const image = field(
-  "image",
-  "Prepared runtime image",
-  "image",
-  "Use the image built with this benchmark's setup guide. The original configurator validates its identity.",
-);
-const adapter = (name: string) => `examples/bench-adapters/${name}/adapter.py`;
 const python = (path: string, ...argv: string[]): PreparationAction => ({
   label: "Prepare benchmark files",
   argv: ["python3", "-B", `{bundle}/${path}`, ...argv],
@@ -119,18 +70,6 @@ const native = (
   ],
   guide: `examples/bench-adapters/embodied/benchmarks/${folder}/README.md`,
 });
-const direct = (
-  repo: string,
-  revision: string,
-  name: string,
-  config: Record<string, string> = {},
-): RecipeDefinition => ({
-  resources: [gitResource(repo, revision)],
-  adapter: adapter(name),
-  config,
-  guide: `examples/bench-adapters/${name}/README.md`,
-});
-
 const preparedImport = (name: string, url: string, prerequisites: string): RecipeDefinition => ({
   resources: [
     manual(
@@ -205,10 +144,7 @@ const definitions: Record<string, RecipeDefinition> = {
     "https://github.com/Sakshi113/MMAU",
     "Prepare the pinned test-mini annotations, evaluator and original WAVs; evaluation requires an audio-capable external method.",
   ),
-  humaneval: {
-    ...direct("openai/human-eval", "312c5e5532f0e0470bf47f77a6243e02a61da530", "humaneval"),
-    path: "{source}/data",
-  },
+  humaneval: humanevalRecipe,
   "asi-bench": {
     resources: [gitResource("apexin-ai/ASI-Bench", "54397d39202cb6b3d43b2b8621afdc95b0b9eb5b")],
     adapter: "asi",
@@ -265,27 +201,8 @@ const definitions: Record<string, RecipeDefinition> = {
     ],
     path: "{prepared}",
   },
-  "terminal-bench-science": {
-    resources: [
-      gitResource(
-        "harbor-framework/terminal-bench-science",
-        "f81afac4f11048e77a15dfc8fb1dbfb897fea0ce",
-      ),
-    ],
-    adapter: "harbor",
-    fields: [harborPython],
-    path: "{source}/tasks",
-    guide: "docs/guides/bench-adapter.md",
-  },
-  "terminal-bench-4": {
-    resources: [
-      gitResource("harbor-framework/terminal-bench", "452bf305c6daa62fc59061d22133a7cbc7c1572e"),
-    ],
-    adapter: "harbor",
-    fields: [harborPython],
-    path: "{source}/tasks",
-    guide: "docs/guides/bench-adapter.md",
-  },
+  "terminal-bench-science": terminalBenchScienceRecipe,
+  "terminal-bench-4": terminalBench4Recipe,
   "frontierswe-v2": {
     resources: [
       gitResource("Proximal-Labs/frontier-swe-v2", "da83f84f8fbcec3cbf0f2b17c98ebc811355c2df"),
@@ -369,15 +286,7 @@ const definitions: Record<string, RecipeDefinition> = {
     actions: [python("examples/bench-adapters/bfcl-multiturn/prepare_data.py", "{directory}/data")],
     guide: "examples/bench-adapters/bfcl-multiturn/README.md",
   },
-  miniwob: {
-    ...direct(
-      "Farama-Foundation/miniwob-plusplus",
-      "7fd85d71a4b60325c6585396ec4f48377d049838",
-      "browsergym",
-    ),
-    fields: [image],
-    config: { image: "{image}" },
-  },
+  miniwob: miniwobRecipe,
   "cua-bench": {
     ...direct("trycua/cua", "2829e00b180dfb08ca5ff4cbd7c95e0a14ad3409", "cua-bench"),
     path: "{source}/libs/cua-bench",
@@ -959,48 +868,15 @@ definitions.hle = {
   guide: "examples/bench-adapters/hle/README.md",
 };
 
-const standardBuild = (folder: string, contexts: string[] = []): PreparationAction[] => [
-  {
-    label: "Build the pinned benchmark runtime",
-    unless: "image",
-    argv: [
-      "docker",
-      "build",
-      "--label",
-      "orbit.task=benchmark-preparation",
-      ...contexts,
-      "-f",
-      `{bundle}/examples/bench-adapters/${folder}/Dockerfile`,
-      "-t",
-      "{imageTag}",
-      `{bundle}/examples/bench-adapters/${folder}`,
-    ],
-  },
-  {
-    label: "Freeze the runtime image identity",
-    unless: "image",
-    argv: ["docker", "image", "inspect", "--format", "{{.Id}}", "{imageTag}"],
-    capture: "image",
-  },
-];
 for (const [id, folder] of [
   ["bfcl", "bfcl-multiturn"],
   ["tau2-bench", "tau2"],
-  ["miniwob", "browsergym"],
   ["cua-bench", "cua-bench"],
   ["embodied-clbench", "embodied-clbench"],
 ] as const) {
   const d = definitions[id] as RecipeDefinition;
   d.actions = [...standardBuild(folder), ...(d.actions ?? [])];
-  d.fields = d.fields?.map((f) =>
-    f.id === "image"
-      ? {
-          ...f,
-          required: false,
-          help: "Optional: reuse an existing runtime. Otherwise Orbit builds the adapter's pinned Dockerfile and records its immutable image ID.",
-        }
-      : f,
-  );
+  d.fields = d.fields?.map((f) => (f.id === "image" ? optionalImage : f));
 }
 preparationDefinition("bfcl").actions?.forEach((a) => {
   if (a.argv.some((v) => v.endsWith("prepare_data.py")))
@@ -1329,7 +1205,7 @@ export function preparationRecipes() {
       id: benchmark.id,
       name: benchmark.name,
       description: d.instructions ?? benchmark.description,
-      guide: d.guide ? `${gh}zjunlp/Orbit/blob/main/${d.guide}` : benchmark.integrations[0]?.url,
+      guide: d.guide ? source(d.guide) : benchmark.integrations[0]?.url,
       resources: d.resources,
       fields: d.fields ?? [],
       steps: [

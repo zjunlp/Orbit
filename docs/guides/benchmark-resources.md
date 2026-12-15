@@ -1,11 +1,11 @@
 # Prepare benchmark resources
 
 Open **Benchmarks → Prepare resources**, select a benchmark, review its official sources and
-preparation steps, then start preparation. Downloadable recipes offer **Download, prepare and
-register**; recipes with only manual resources show **Manual setup required** and **Check setup
-and register**. All 63 supported benchmark families appear here, including ones that require
-authorization or a specialized native environment. Manual resources are prepared using their
-linked guides. Available automatic downloads come from upstream; Orbit does not host or
+preparation steps, then choose **Preview preparation** or start a Run. Downloadable recipes offer
+**Download, prepare and register**. Recipes with only manual resources show **Manual setup
+required** and **Check setup and register**. All 63 supported benchmark families appear here,
+including ones that require authorization or a specialized native environment. Manual resources
+are prepared using their linked guides. Available automatic downloads come from upstream; Orbit does not host or
 redistribute benchmark datasets.
 
 Use **Read preparation guide** to read the guide bundled with the daemon's Orbit installation,
@@ -34,6 +34,7 @@ The same workflow is available from the CLI:
 orbit bench resources                       # list every supported family
 orbit bench resources humaneval             # sources, inputs and preparation steps
 orbit bench resources humaneval --guide     # bundled Markdown guide; also supports --json
+orbit bench prepare humaneval --plan        # preview only
 orbit bench prepare humaneval               # returns a preparation Run ID
 orbit logs <run> -f
 orbit wait <run>
@@ -46,6 +47,44 @@ it uses the local node's scheduler, logs, timeout, cancellation and restart reco
 Docker containers use the existing Orbit shim and cleanup. Use `orbit cancel <run>` to cancel.
 A successful process exit may still require user input or fail registration; inspect
 `bench preparation`, not just `orbit wait`.
+
+## Preview a specific integration
+
+Use a family ID for preparation and a registration name for evaluation. The [catalog](../catalog.md)
+lists the integration IDs. Without `--integration`, preparation uses the family's default recipe.
+The **Integration** selector appears on families with multiple paths.
+
+```bash
+orbit bench prepare miniwob --integration browsergym --plan
+orbit bench prepare miniwob --integration cua-lite --plan --json
+orbit bench prepare libero --integration vla-eval --registration-file /data/setup/libero.json --plan
+orbit bench prepare humaneval --name humaneval-text --set variant=text --plan
+```
+
+The preview reports existing registrations, input sources, planned resource operations, missing
+settings or authorizations (`pending`) and checks deferred to execution. It reads local metadata
+without downloading, invoking adapters, inspecting Docker, creating a Run or registering anything.
+A cached path still needs validation. Remove `--plan` to execute with the same options. The daemon
+resolves them again. Check the plan again after changes to the setup or daemon environment.
+
+MiniWoB++ defaults to BrowserGym and LIBERO to native Policy. The alternate paths require
+`--registration-file`. For MiniWoB++ CUA-Lite, set `labels.identity.id` to `cua-lite`. For LIBERO
+vla-eval, use `libero` with `labels.identity.variant` set to `vla-eval`. Registration checks the
+actual adapter listing for the selected route. HumanEval uses model completions by default.
+Use a separate name with `--set variant=text` for single-question text source candidates.
+
+The HTTP preview uses `POST /api/v1/bench/resources/miniwob/plan` with the same JSON inputs
+as `POST /api/v1/bench/resources/miniwob/prepare`, for example `{"integration":"cua-lite"}`.
+The [evaluation SDK](rsi-evaluation.md) exposes the same read-only preview.
+
+```python
+from orbit_evals import EvaluationClient
+
+with EvaluationClient(work_root="./study") as client:
+    routes = client.integrations("miniwob")
+    plan = client.preparation_plan("miniwob", integration="cua-lite")
+    print(plan["registrationNames"], plan["pending"])
+```
 
 ## Downloads and reuse
 
@@ -65,9 +104,11 @@ Resource IDs and environment fields vary by benchmark; use `bench resources <fam
 `--reuse RESOURCE=PATH` checks existing resources in place without changing the supplied source.
 `--set KEY=VALUE` supplies recipe inputs such as an existing simulator image or asset directory.
 Git sources must match the declared revision, have no tracked edits, and have any required submodules
-initialized. The RoboMME public test recipe uses the main checkout without the RoboMME-Plus policy
-submodules. Files with published or adapter-pinned SHA-256 values must match. Native configurators
-validate their own image, asset and catalog identities.
+initialized. For Git tags or moving revisions, `bench preparation <run> --json` records the
+resolved commits in `sourceRevisions` when available. The RoboMME public test recipe uses
+the main checkout without the RoboMME-Plus policy submodules. Files with published or adapter-pinned
+SHA-256 values must match. Native configurators validate their own image, asset and catalog
+identities.
 
 Completed downloads are reused on subsequent attempts. File downloads retain `.partial` files
 and resume when the upstream server supports byte ranges. Corrupt resources are refused rather
@@ -104,11 +145,20 @@ Complete the original adapter guide first, then pass `--registration-file` or se
 `registration` input. These entries do not automate source downloads, image preparation,
 judge configuration or toolchain installation. Missing setup stays pending.
 
+For a SWE-bench import, `--plan` inspects the definition and image map (up to 1 MiB each).
+`imageMap.pinned` counts immutable references. For Verified, `minimumMissing` is a lower bound
+against 500 tasks. The map may contain unrelated IDs. Check actual task coverage after registration
+and confirm the images are present on the execution node.
+
 ## Harbor task registrations
 
 All four direct recipes and the FrontierSWE v2, WANDR and RLE-Bench bridges require
 `harborPython`. In Web, enter the absolute path on the daemon host under **Official Harbor Python**.
-Use a new name for comparisons. Without the interpreter, preparation stays pending.
+Alternatively, set `ORBIT_HARBOR_PYTHON` in the daemon's environment before starting it.
+An explicit `--set harborPython=...` or Web input takes precedence over this node default.
+The preview shows the source of the selected value. Preparation saves the resolved path with the
+Run and probes the interpreter before downloading. A new default leaves existing registrations
+unchanged. Without the interpreter, preparation stays pending.
 A complete `--registration-file` supplies its own settings. For the built-in adapter, pass
 `-c harborPython=/absolute/path/to/python`. For a bridge, also pass `-c runtime=official`.
 The TypeScript executor has retired. To migrate an old definition, keep its source, environment

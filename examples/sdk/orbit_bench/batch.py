@@ -18,6 +18,13 @@ def run_spec(req, stage, adapter_dir):
             "env": {"PYTHONDONTWRITEBYTECODE": "1"}, "network": False, "workdir": "/tmp"}
 
 
+def text_input(questions):
+    """Build the public orbit.candidate/1 input without mounting a second copy of the prompt."""
+    if any(not isinstance(question.get("prompt"), str) for question in questions):
+        raise ValueError("Candidate protocol requires text prompts for this adapter")
+    return {"kind": "text", "questions": questions}
+
+
 def solve_batch(req, item, adapter_dir):
     trial = req["trial"]
     stage = Path(trial["staging"]) / "solve"
@@ -48,9 +55,7 @@ def solve_batch(req, item, adapter_dir):
             "Missing or malformed answers receive zero credit."
         )}
     if method.get("candidate"):
-        if any(not isinstance(question.get("prompt"), str) for question in visible["prompts"]):
-            raise ValueError("Candidate protocol requires text prompts for this adapter")
-        run["agentTask"]["input"] = {"kind": "text", "questions": visible["prompts"]}
+        run["agentTask"]["input"] = text_input(visible["prompts"])
     return {"spec": run}
 
 

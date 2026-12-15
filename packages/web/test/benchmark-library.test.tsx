@@ -234,3 +234,41 @@ it("explains unavailable shared IDs without presenting them as known benchmarks"
   expect(html).toContain("1 unavailable family ID was");
   expect(html).toContain("Select at least two benchmark families");
 });
+
+it("shows a separate preparation action for each integration and avoids cross-path setup matches", () => {
+  const row = {
+    ...definition,
+    registrationNames: ["example"],
+    integrations: [
+      {
+        name: "Policy",
+        scope: "Policy episodes",
+        url: "https://example.test/p",
+        id: "policy",
+        execution: "policy",
+        preparation: "family",
+        registrationNames: [],
+      },
+      {
+        name: "Alternate",
+        scope: "Spatial",
+        url: "https://example.test/a",
+        id: "vla-eval",
+        execution: "native",
+        preparation: "import",
+        registrationNames: ["example"],
+      },
+    ],
+  } satisfies SupportedBenchmark;
+  const html = renderToStaticMarkup(
+    <SupportedCard entry={libraryEntry(row)} open toggle={vi.fn()} />,
+  );
+  expect(html).toContain("family=fixture-family&amp;integration=vla-eval");
+  expect(html).toContain("Import definition");
+  expect(html).toContain("family=fixture-family&amp;integration=policy");
+  fixtureState.data = { supported: [row], entries: [] };
+  fixtureState.query = "execution=policy&local=registered";
+  expect(renderToStaticMarkup(<BenchmarkLibrary />)).toContain("No benchmarks match these filters");
+  fixtureState.query = "execution=native&local=registered";
+  expect(renderToStaticMarkup(<BenchmarkLibrary />)).toContain("/bench/new?benchmark=example");
+});

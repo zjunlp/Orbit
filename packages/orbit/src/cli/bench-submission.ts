@@ -4,6 +4,7 @@ import {
   type BenchJobDetail,
   BenchJobSubmission,
   BenchSubmissionRequestId,
+  CHECK_BENCHMARK_CONTENT,
   CHECK_EXPECTED_IDENTITIES,
   Folder,
   isTerminal,
@@ -165,11 +166,15 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
           // HTTP fingerprints its received body before defaults. Always send this normalized body,
           // so omitted and explicit defaults have identical CLI plans and actual submission digests.
           const pinned = !!Object.keys(body.expectedIdentities ?? {}).length;
+          const enforcedChecks = [
+            ...(pinned ? [CHECK_EXPECTED_IDENTITIES] : []),
+            ...(body.expectedBenchmarkContentDigest ? [CHECK_BENCHMARK_CONTENT] : []),
+          ];
           const plan = {
             body,
             folder,
             payloadDigest: contentDigest({ body, folder }),
-            ...(pinned && { enforcedChecks: [CHECK_EXPECTED_IDENTITIES] }),
+            ...(enforcedChecks.length && { enforcedChecks }),
           };
           if (options.check && (options.plan || options.wait))
             throw new Error("--check cannot be combined with --plan or --wait");
@@ -179,7 +184,17 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
             return;
           }
           const c = await client();
-          if (pinned) requireIdentityChecks(await c.health());
+          if (enforcedChecks.length) {
+            const health = await c.health();
+            if (pinned) requireIdentityChecks(health);
+            if (
+              body.expectedBenchmarkContentDigest &&
+              !health.checks?.includes(CHECK_BENCHMARK_CONTENT)
+            )
+              throw new Error(
+                "daemon cannot check pinned benchmark content; upgrade it before submitting",
+              );
+          }
           if (options.check) {
             const result = await c.benchCheck(body, folder);
             console.log(

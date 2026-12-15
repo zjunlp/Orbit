@@ -29,7 +29,7 @@ import { pairedDiff, primaryMetric, resolveMetrics, taskMeans } from "../contrac
 import { methodBasis, revisionOf } from "../harness/revision.ts";
 import { stableDigest } from "../lib/content-digest.ts";
 import { executionCapabilities, jobMatchesRegistration } from "./library/registry.ts";
-import { planDigest } from "./summary.ts";
+import { contentCondition, planDigest } from "./summary.ts";
 
 export type JobWithSummary = BenchJob & { summary: MethodSummary[] };
 type Cap = keyof AgentCapabilities;
@@ -260,7 +260,8 @@ export function compatibility(
     const tasks = tasksOf?.(e.benchmark);
     const cells: Record<string, CompatibilityCell> = {};
     const matching = jobs.filter(
-      (job) => !job.spec.calibration && jobMatchesRegistration(job, e.benchmark),
+      (job) =>
+        !job.spec.calibration && jobMatchesRegistration(job, e.benchmark, e.listing ?? undefined),
     );
     for (const def of defs) {
       const ran = matching.flatMap((j) =>
@@ -306,6 +307,7 @@ export function comparisonCondition(j: BenchJob): string {
   const b = j.benchmarkSnapshot;
   return stableDigest({
     benchmark: j.spec.benchmark,
+    ...contentCondition(j),
     source: j.source ?? null,
     // A dirty flag has no content digest, so different dirty checkouts cannot be equated.
     dirtyJob: j.source?.dirty ? j.id : null,

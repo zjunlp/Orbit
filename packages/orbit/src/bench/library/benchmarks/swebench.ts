@@ -1,4 +1,4 @@
-import type { SupportedBenchmark } from "../../../contracts/index.ts";
+import type { PreparationPreview, SupportedBenchmark } from "../../../contracts/index.ts";
 import { adapter, checked, group, route } from "./shared.ts";
 export const swebench: Omit<SupportedBenchmark, "registrationNames"> = {
   id: "swebench",
@@ -31,3 +31,30 @@ export const swebench: Omit<SupportedBenchmark, "registrationNames"> = {
   ),
   suites: ["SWE-bench Lite", "SWE-bench Verified"],
 };
+
+/** The map cannot establish membership in the pinned dataset or local image availability. */
+export function previewInstanceImages(
+  config: Record<string, string>,
+  readMetadata: (path: string) => unknown,
+  preview: PreparationPreview,
+) {
+  const entries = config.imageMap ? readMetadata(config.imageMap) : {};
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+    preview.pending.push("Provide a readable JSON object for the SWE-bench image map.");
+    return;
+  }
+  const images = Object.values(entries);
+  const pinned = images.filter(
+    (value) => typeof value === "string" && /(?:^|@)sha256:[a-f0-9]{64}$/.test(value),
+  ).length;
+  preview.imageMap = {
+    entries: images.length,
+    pinned,
+    ...(config.variant === "Verified-test" ? { minimumMissing: Math.max(0, 500 - pinned) } : {}),
+  };
+  if (pinned !== images.length)
+    preview.pending.push("Replace mutable image references with immutable image IDs or digests.");
+  preview.checks.push(
+    "Check dataset identity and per-instance image mappings with the SWE-bench adapter. Verify image availability on the execution node.",
+  );
+}

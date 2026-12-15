@@ -54,6 +54,9 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
   api.get("/bench/resources/:family/guide", (c) =>
     c.json(bench.library.preparation.guide(c.req.param("family"))),
   );
+  api.post("/bench/resources/:family/plan", async (c) =>
+    c.json(bench.library.preparation.preview(c.req.param("family"), await c.req.json())),
+  );
   api.post("/bench/resources/:family/prepare", async (c) =>
     c.json(await bench.library.preparation.submit(c.req.param("family"), await c.req.json()), 201),
   );
@@ -82,9 +85,11 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     );
   });
   api.get("/methods", (c) => c.json(bench.methods(c.req.query("metric"))));
-  api.get("/bench/catalog", (c) =>
-    c.json(bench.catalog((c.req.query("refresh") ?? "").split(",").filter(Boolean))),
-  );
+  api.get("/bench/catalog", (c) => {
+    if (c.req.query("static") === "1")
+      return c.json({ entries: [], supported: bench.library.supported() });
+    return c.json(bench.catalog((c.req.query("refresh") ?? "").split(",").filter(Boolean)));
+  });
   api.post("/bench/calibrations", async (c) =>
     c.json(await bench.calibrate(await c.req.json()), 201),
   );

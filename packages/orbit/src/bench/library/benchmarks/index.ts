@@ -1,6 +1,10 @@
 // Product support facts, not a second registry or a record of this machine's experiments.
 // One file per benchmark family under this directory; add a family by adding a file and a line here.
-import { type CatalogEntry, SupportedBenchmark } from "../../../contracts/index.ts";
+import { SupportedBenchmark } from "../../../contracts/index.ts";
+import { type Discovery, registrationLinks } from "./registrations.ts";
+
+export { matchesIntegration, matchesListing } from "./registrations.ts";
+
 import { agentdojo } from "./agentdojo.ts";
 import { appworld } from "./appworld.ts";
 import { asiBench } from "./asi-bench.ts";
@@ -134,114 +138,37 @@ const definitions: Omit<SupportedBenchmark, "registrationNames">[] = [
 const SUPPORTED = definitions.map((entry) =>
   SupportedBenchmark.parse({ ...entry, registrationNames: [] }),
 );
-const knownIds = new Set(SUPPORTED.map((entry) => entry.id));
-const nativeProfiles: Record<string, string> = {
-  "behavior1k-r1pro-native/1": "behavior-1k",
-  "libero-panda-raw/1": "libero",
-  "libero-mem-panda-raw/1": "libero-mem",
-  "bigym2-g1-pitch/1": "bigym2",
-  "bigym2-g1-no-pitch/1": "bigym2",
-  "cliport-native-pick-place-rgbd/1": "cliport",
-  "cliport-native-push-rgbd/1": "cliport",
-  "eb-navigation-projected/1": "eb-navigation",
-  "chores-stretch-rgb/1": "chores",
-  "hssd-ov-stretch-discrete/1": "hssd-ov",
-  "robomme-panda-joint-angle/1": "robomme",
-  "libero-plus-panda-raw/1": "libero-plus",
-  "molmospaces-franka-droid/1": "molmospaces",
-  "colosseum-v2-single-arm/1": "colosseum-v2",
-  "colosseum-v2-bimanual/1": "colosseum-v2",
-  "vla-arena-panda-raw/1": "vla-arena",
-  "libero-pro-panda-raw/1": "libero-pro",
-  "vlabench-franka-ee/1": "vlabench",
-  "vima-bench-primitive/1": "vima-bench",
-  "google-official-gym/1": "simpler-env",
-  "widowx-official-gym/1": "simpler-env",
-  "widowx-visual-matching-rgb224/1": "simpler-env",
-  "robocasa-v02-panda-arm/1": "robocasa-v02",
-  "robocasa365-panda-omron-native/1": "robocasa365",
-  "robotwin-aloha-agilex-native/1": "robotwin",
-  "robotwin-aloha-agilex-cartesian/1": "robotwin",
-  "robotwin-aloha-agilex-absolute-ee/1": "robotwin",
-  "maniskill3-native/1": "maniskill3",
-  "rlbench-panda-joint-velocity/1": "rlbench",
-  "rlbench-panda-rvt-pose/1": "rlbench",
-  "metaworld-native/1": "metaworld",
-  "calvin-native/1": "calvin",
-};
-for (const task of ["lift", "can", "square", "transport", "tool-hang"]) {
-  for (const observation of ["low-dim", "image"]) {
-    nativeProfiles[`robomimic-${task}-${observation}/1`] = "robomimic";
-  }
-}
-for (const layout of ["panda", "panda-wrist", "panda-stick", "dual-panda", "so100"]) {
-  for (const goal of ["", "-goal"])
-    nativeProfiles[`maniskill3-${layout}-joint-delta${goal}/1`] = "maniskill3";
-}
 
-const collectionSuites: Record<string, string> = {
-  "browsergym.miniwob": "miniwob",
-  "webharbor.webvoyager": "webvoyager",
-  online_mind2web: "online-mind2web",
-};
-
-function nativeReferenceFamily(entry: CatalogEntry): string | undefined {
-  const { reference, profileDigest } = entry.benchmark.config;
-  const capabilities = entry.capabilities;
-  const embodied = capabilities?.embodied;
+for (const family of SUPPORTED) {
+  const ids = new Set(family.integrations.map((integration) => integration.id));
   if (
-    !embodied ||
-    !reference ||
-    !profileDigest ||
-    capabilities.conditions?.["Profile digest"] !== profileDigest
+    ids.has(undefined) ||
+    ids.size !== family.integrations.length ||
+    family.integrations.filter((route) => route.preparation === "family").length !== 1
   )
-    return;
-  try {
-    const frozen = JSON.parse(reference) as {
-      id?: string;
-      environment?: { kind?: string };
-      benchmarkProfile?: { id?: string };
-    } | null;
-    if (
-      frozen?.id !== embodied.profile ||
-      frozen?.benchmarkProfile?.id !== embodied.semanticProfile.id
-    )
-      return;
-    const kind = frozen.environment?.kind;
-    if (kind === "robotwin" || kind === "robocasa365") return kind;
-  } catch {
-    // The local registration can still be displayed without a product family.
-  }
+    throw new Error(`Invalid integration IDs or default recipe for ${family.id}`);
 }
 
-function registrationFamilies(entry: CatalogEntry): string[] {
-  if (entry.identitySource !== "derived") {
-    if (entry.identity.id === "cua-lite")
-      return (entry.listing?.coverage.suites ?? []).flatMap(({ suite, supported }) =>
-        supported > 0 && Object.hasOwn(collectionSuites, suite)
-          ? [collectionSuites[suite] as string]
-          : [],
-      );
-    return knownIds.has(entry.identity.id) ? [entry.identity.id] : [];
-  }
-  if (entry.benchmark.adapter === "asi") return ["asi-bench"];
-  const referenceFamily = nativeReferenceFamily(entry);
-  if (referenceFamily) return [referenceFamily];
-  const profile = entry.capabilities?.embodied?.semanticProfile?.id;
-  return profile && Object.hasOwn(nativeProfiles, profile)
-    ? [nativeProfiles[profile] as string]
-    : [];
-}
-
-/** Link explicit identities without importing local labels, runs or scores into support facts. */
-export function supportedBenchmarks(entries: CatalogEntry[]): SupportedBenchmark[] {
-  const families = new Map<string, string[]>();
+/** Local registrations never change product support, protocol or verification facts. */
+export function supportedBenchmarks(entries: Discovery[]): SupportedBenchmark[] {
+  const byFamily = new Map<string, Map<string, string | undefined>>();
   for (const entry of entries) {
-    for (const id of registrationFamilies(entry))
-      families.set(id, [...(families.get(id) ?? []), entry.benchmark.name]);
+    for (const [family, integration] of registrationLinks(entry)) {
+      const registrations = byFamily.get(family) ?? new Map<string, string | undefined>();
+      registrations.set(entry.benchmark.name, integration);
+      byFamily.set(family, registrations);
+    }
   }
-  return SUPPORTED.map((entry) => ({
-    ...structuredClone(entry),
-    registrationNames: [...new Set(families.get(entry.id) ?? [])].sort(),
-  }));
+  const supported = structuredClone(SUPPORTED);
+  for (const family of supported) {
+    const links = byFamily.get(family.id);
+    family.registrationNames = [...(links?.keys() ?? [])].sort();
+    for (const route of family.integrations) {
+      route.suites ??= [...family.suites];
+      route.registrationNames = family.registrationNames.filter(
+        (name) => family.integrations.length === 1 || links?.get(name) === route.id,
+      );
+    }
+  }
+  return supported;
 }

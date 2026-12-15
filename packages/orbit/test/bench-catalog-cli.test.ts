@@ -196,3 +196,45 @@ it("applies global and per-task method restrictions without dropping tasks or ch
   expect(await run("tasks")).toEqual(tasks);
   expect(tasks[1]?.supported).toBe(true);
 });
+
+it("filters routes, suite labels and registrations together, including the static command", async () => {
+  const record = (id: string, execution: "native" | "policy", names: string[]) => ({
+    name: id,
+    id,
+    execution,
+    registrationNames: names,
+    suites: [id],
+    url: "https://example.test/guide",
+    scope: "sample",
+    preparation: "family" as const,
+  });
+  const local = {
+    ...family,
+    integrations: [record("run", "native", []), record("robot", "policy", ["robot-a"])],
+    registrationNames: ["robot-a"],
+  };
+  const grouped = { supported: [local], entries: [] };
+  expect(selectCatalog(grouped, { registered: true, execution: "native" }).supported).toEqual([]);
+  expect(selectCatalog(grouped, { integration: "other" }).supported).toEqual([]);
+  const command = new Command();
+  const benchCatalogStatic = vi.fn().mockResolvedValue(grouped);
+  const print = vi.fn();
+  registerBenchCatalog(
+    command,
+    async () => ({ benchCatalogStatic }) as unknown as OrbitClient,
+    print,
+  );
+  await command.parseAsync(["catalog", "sample", "--integration", "run", "--static", "--json"], {
+    from: "user",
+  });
+  expect(benchCatalogStatic).toHaveBeenCalledOnce();
+  const selection = print.mock.calls[0]?.[1];
+  expect(selection.supported[0]).toMatchObject({
+    integrations: [local.integrations[0]],
+    suites: ["run"],
+    registrationNames: [],
+  });
+  const detail = formatCatalog(selection, true);
+  expect(detail).toContain("orbit bench prepare sample --integration run --plan");
+  expect(detail).not.toContain("robot-a");
+});

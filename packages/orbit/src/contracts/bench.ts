@@ -20,7 +20,7 @@ import {
 } from "./embodied.ts";
 import { Folder } from "./folders.ts";
 import { Method, MethodLineage, MethodRevision } from "./method.ts";
-import { CheckpointPolicy, RunTokens, TokenUsage } from "./runs.ts";
+import { CheckpointPolicy, InputPin, RunTokens, TokenUsage } from "./runs.ts";
 import { TaskFileInput, TaskFileRecord, TaskSetDigest } from "./task-sets.ts";
 
 /**
@@ -205,6 +205,7 @@ export const BenchJobSubmission = BenchJobSpec.and(
     expectedPolicyDigests: z.record(ProfileName, ContentDigest).optional(),
     /** Reviewed benchmark registration digest, for submission only. */
     expectedBenchmarkDigest: ContentDigest.optional(),
+    expectedBenchmarkContentDigest: ContentDigest.optional(),
   }),
 );
 
@@ -530,6 +531,13 @@ export const BenchRescoreResult = z.object({
 
 export type BenchRescoreResult = z.infer<typeof BenchRescoreResult>;
 
+export const BenchmarkContent = z.object({
+  digest: ContentDigest,
+  shared: z.array(InputPin),
+  tasks: z.record(z.string(), InputPin),
+});
+export type BenchmarkContent = z.infer<typeof BenchmarkContent>;
+
 export const BenchJob = z.object({
   id: z.string(),
   submission: BenchSubmissionIdentity.optional(),
@@ -538,6 +546,8 @@ export const BenchJob = z.object({
   spec: BenchJobSpec,
   /** Non-secret registration fixed at submission; absent only for legacy jobs. */
   benchmarkSnapshot: Benchmark.optional(),
+  benchmarkContent: BenchmarkContent.optional(),
+  benchmarkContentIssue: z.string().optional(),
   resolvedBindings: z.record(z.string(), ResolvedBinding).optional(),
   /** Checkpoint scope advisories recorded when this job was submitted. */
   policyWarnings: z.array(z.string()).optional(),
@@ -580,6 +590,8 @@ export type BenchJob = z.infer<typeof BenchJob>;
 
 /** Current admission result. A check reserves no request, job or resources. */
 export const BenchJobCheck = z.object({
+  benchmarkContentDigest: ContentDigest.optional(),
+  benchmarkContentIssue: z.string().optional(),
   benchmark: ProfileName,
   tasks: z.array(z.string()),
   taskSet: TaskSetDigest,
@@ -822,6 +834,8 @@ export const CatalogEntry = z.object({
     .object({
       /** Time the retained task list succeeded; failed rechecks do not advance it. */
       at: z.string(),
+      benchmarkContentDigest: ContentDigest.optional(),
+      benchmarkContentIssue: z.string().optional(),
       capabilities: BenchCapabilities.nullable(),
       metrics: z.array(MetricSpec),
       official: OfficialRule.nullable(),
@@ -898,6 +912,11 @@ export const SupportedBenchmark = z.object({
         name: z.string(),
         url: z.url(),
         scope: z.string(),
+        /** Stable within the family. Legacy daemons may omit per-route metadata. */
+        id: BenchIdentity.shape.id.optional(),
+        preparation: z.enum(["family", "import"]).optional(),
+        suites: z.array(z.string()).optional(),
+        registrationNames: z.array(z.string()).optional(),
         /** Absent on older daemons. Never infer this from an integration's display name. */
         execution: BenchmarkExecution.optional(),
       }),

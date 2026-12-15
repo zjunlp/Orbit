@@ -32,6 +32,7 @@ import { metricValue, resolveMetrics } from "../contracts/metrics.ts";
 import { LAUNCH_PARTS } from "../harness/identity.ts";
 import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
+import { verifyInputs } from "../lib/input-pins.ts";
 import { readRegular } from "../lib/safe-fs.ts";
 import type { RunService } from "../runs/service.ts";
 import { type AgentFailure, loadRunAgentTranscript, runAgentFailure } from "../sessions/index.ts";
@@ -41,6 +42,7 @@ import { type CalibrationLifecycle, ownedRuns, policyDeadline } from "./calibrat
 import { classify, cleanupOf, shouldCheckAgentFailure, solveVerdict } from "./classify.ts";
 import { benchGroup } from "./consolidate.ts";
 import { type AdapterClient, AdapterError, type TrialInput } from "./library/adapter-client.ts";
+import { trialInputs } from "./library/content.ts";
 import { applyOverride } from "./library/resources.ts";
 import { toRunSpec } from "./run-spec.ts";
 
@@ -206,6 +208,7 @@ export class TrialMachine {
     return this.deps.runs.submit(
       {
         ...spec,
+        ...(phase === "verify" && job.benchmarkContent && { inputPins: trialInputs(job, t.task) }),
         ...(phase === "solve" && job.spec.checkpoint ? { checkpoint: job.spec.checkpoint } : {}),
         // Scoring reads run outputs from this node's disk, so benchmark runs stay here.
         resources: { ...spec.resources, node: this.deps.runs.nodeName },
@@ -428,6 +431,8 @@ export class TrialMachine {
 
   private async solveSpec(job: BenchJob, t: Trial, batch?: AdapterSolveBatch) {
     const { b, trial } = this.context(job, t);
+    const inputs = trialInputs(job, ...(batch?.trials.map((item) => item.task) ?? [t.task]));
+    await verifyInputs(inputs);
     const response = await this.deps.adapter(b).solve(trial, batch);
     const reply = { ...response, spec: structuredClone(response.spec) };
     if (trial.method.agent === "policy") {
@@ -482,6 +487,7 @@ export class TrialMachine {
         ? undefined
         : job.spec.timeoutMin * (batch?.trials.length ?? 1),
     );
+    if (inputs) spec.inputPins = inputs;
     // A trusted process runner resolves verifier templates itself. Its Agent gets a separate handoff.
     if (runnerVerified && spec.backend === "process" && b.passEnv.length) {
       if (
@@ -638,6 +644,7 @@ export class TrialMachine {
     let spec: RunSpecInput;
     try {
       const { b, trial } = this.context(job, t);
+      await verifyInputs(trialInputs(job, t.task));
       const reply = await this.deps.adapter(b).verify(trial, this.ref(solve));
       spec = toRunSpec(reply.spec, trial.method, b, "verify", () =>
         this.deps.agentDef(trial.method),
@@ -680,6 +687,7 @@ export class TrialMachine {
     if (ran) {
       try {
         const { b, trial } = this.context(job, t);
+        await verifyInputs(trialInputs(job, t.task));
         score = await this.deps.adapter(b).score(trial, this.ref(solve), this.ref(verify));
       } catch (e) {
         const message = (e as Error).message;

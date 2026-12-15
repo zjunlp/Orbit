@@ -17,7 +17,13 @@ const ContainerPath = z
 const RESERVED_TARGET = /^\/(orbit)?(\/|$)/;
 const WORKSPACE_TARGET = /^\/workspace(\/|$)/;
 
-/** A bind mount: a host path (`source`, this node only) or a named dataset (any node that has it). */
+export const InputPin = z.object({
+  path: z.string().startsWith("/"),
+  digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+});
+export type InputPin = z.infer<typeof InputPin>;
+
+/** A host path on this node or a named dataset on any node that has it. */
 export const Mount = z
   .object({
     source: z.string().optional(),
@@ -382,6 +388,8 @@ export const RunSpec = z
       .optional(),
     /** Method bundle directory copied into the Agent home (AGENTS.md / CLAUDE.md, skills). */
     agentBundle: z.string().optional(),
+    /** Read-only local inputs to recheck after queueing, just before execution. */
+    inputPins: z.array(InputPin).optional(),
     /** Frozen content expected when the Agent bundle is installed, including generated tools. */
     agentBundleDigest: z
       .string()

@@ -71,6 +71,7 @@ class FlashRSIBenchmark(Benchmark):
                     **public.get("metadata", {}),
                     "orbit_benchmark": self.name,
                     "orbit_benchmark_digest": catalog["benchmarkDigest"],
+                    "orbit_benchmark_content_digest": catalog.get("benchmarkContentDigest"),
                 },
             )
         self.metadata = MappingProxyType(
@@ -78,6 +79,7 @@ class FlashRSIBenchmark(Benchmark):
                 "provider": "orbit",
                 "benchmark": self.name,
                 "benchmark_digest": catalog["benchmarkDigest"],
+                "benchmark_content_digest": catalog.get("benchmarkContentDigest"),
                 "official": official,
             }
         )
@@ -270,6 +272,8 @@ class FlashRSIBenchmark(Benchmark):
                     "trial_id": entry["trial"],
                     "official": method.get("official"),
                     "benchmark_digest": self.catalog["benchmarkDigest"],
+                    "benchmark_content_digest": entry["benchmarkContentDigest"],
+                    "verification": entry["verification"],
                     "method": entry["method"],
                     "identity": entry["identity"],
                     "artifacts": entry["artifacts"],

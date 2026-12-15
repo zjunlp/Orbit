@@ -57,7 +57,7 @@ function searchText(entry: SupportedBenchmark): string {
     entry.description,
     ...entry.suites,
     ...labels,
-    ...entry.integrations.flatMap((i) => [i.name, i.scope, i.execution ?? ""]),
+    ...entry.integrations.flatMap((i) => [i.id ?? "", i.name, i.scope, i.execution ?? ""]),
     entry.verification.detail,
   ]
     .join(" ")
@@ -68,6 +68,7 @@ export function selectCatalog(
   catalog: BenchCatalog,
   options: {
     family?: string;
+    integration?: string;
     search?: string;
     filter?: string[];
     execution?: BenchmarkExecution;
@@ -76,15 +77,36 @@ export function selectCatalog(
 ): BenchCatalog {
   const filters = parseCatalogFilters(options.filter ?? []);
   const words = options.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
-  const supported = catalog.supported.filter(
-    (entry) =>
-      (!options.family || entry.id.toLowerCase() === options.family.toLowerCase()) &&
-      (!options.registered || entry.registrationNames.length > 0) &&
-      (!options.execution ||
-        entry.integrations.some((route) => route.execution === options.execution)) &&
+  const supported: SupportedBenchmark[] = [];
+  for (const family of catalog.supported) {
+    if (options.family && family.id.toLowerCase() !== options.family.toLowerCase()) continue;
+    const route =
+      options.integration && family.integrations.find((r) => r.id === options.integration);
+    if (options.integration && !route) continue;
+    const entry = route
+      ? {
+          ...family,
+          integrations: [route],
+          suites: route.suites ?? [],
+          registrationNames: route.registrationNames ?? [],
+        }
+      : family;
+    if (options.execution) {
+      if (
+        !entry.integrations.some(
+          (r) =>
+            r.execution === options.execution &&
+            (!options.registered || (r.registrationNames ?? entry.registrationNames).length),
+        )
+      )
+        continue;
+    } else if (options.registered && !entry.registrationNames.length) continue;
+    if (
       entry.taxonomyGroups.some((group) => taxonomyMatches(group.taxonomy, filters)) &&
-      words.every((word) => searchText(entry).includes(word)),
-  );
+      words.every((word) => searchText(entry).includes(word))
+    )
+      supported.push(entry);
+  }
   const names = new Set(supported.flatMap((entry) => entry.registrationNames));
   return { supported, entries: catalog.entries.filter((entry) => names.has(entry.benchmark.name)) };
 }
@@ -124,6 +146,11 @@ export function formatCatalog(catalog: BenchCatalog, detail: boolean): string {
         ),
         ...entry.integrations.flatMap((route) => [
           `Route ${route.name}${route.execution ? ` [${route.execution}]` : ""}: ${route.scope}`,
+          ...(route.id
+            ? [
+                `  Integration ${route.id} · ${route.preparation === "import" ? "import definition" : "family recipe"} · local: ${route.registrationNames?.join(", ") || "none"}`,
+              ]
+            : []),
           `  ${route.url}`,
         ]),
         `Verification: ${entry.verification.detail}`,
@@ -133,7 +160,7 @@ export function formatCatalog(catalog: BenchCatalog, detail: boolean): string {
           .filter((local) => entry.registrationNames.includes(local.benchmark.name))
           .map((local) =>
             [
-              `${local.benchmark.name}: listing ${local.listing ? `${local.listing.coverage.supported}/${local.listing.coverage.total} supported tasks` : "not available"}; ${local.calibrations.length} recorded calibration(s)${local.setupEvidence ? " with matching registered settings" : ""}${local.listingError ? `; listing error: ${local.listingError}` : ""}`,
+              `${local.benchmark.name}: listing ${local.listing ? `${local.listing.coverage.supported}/${local.listing.coverage.total} supported tasks at ${local.listing.at}` : "not available"}; ${local.calibrations.length} recorded calibration(s)${local.setupEvidence ? " with matching registered settings" : ""}${local.listingError ? `; listing error: ${local.listingError}` : ""}`,
               ...(local.benchmark.adapter === "harbor" ||
               (local.benchmark.config?.runtime === "official" &&
                 local.benchmark.config.harborPython)
@@ -150,7 +177,9 @@ export function formatCatalog(catalog: BenchCatalog, detail: boolean): string {
           ),
         "Registration does not establish resource readiness or full-suite validation.",
         `Resources and setup: orbit bench resources ${entry.id}`,
-        `Prepare after reviewing required inputs: orbit bench prepare ${entry.id}`,
+        ...entry.integrations
+          .filter((r) => r.id)
+          .map((r) => `Preview: orbit bench prepare ${entry.id} --integration ${r.id} --plan`),
       ].join("\n"),
     )
     .join("\n\n");
@@ -183,6 +212,8 @@ export function registerBenchCatalog(
         return parsed.data;
       },
     )
+    .option("--static", "only product definitions and cached links, without refreshing adapters")
+    .option("--integration <id>", "limit suites and local registrations to one integration ID")
     .option("--registered", "only families with an associated local registration")
     .option("--json", "print filtered { supported, entries }")
     .action(
@@ -193,11 +224,17 @@ export function registerBenchCatalog(
           filter: string[];
           execution?: BenchmarkExecution;
           registered?: boolean;
+          integration?: string;
+          static?: boolean;
           json?: boolean;
         },
       ) => {
         parseCatalogFilters(options.filter);
-        const result = selectCatalog(await (await client()).benchCatalog(), { ...options, family });
+        const orbit = await client();
+        const catalog = options.static
+          ? await orbit.benchCatalogStatic()
+          : await orbit.benchCatalog();
+        const result = selectCatalog(catalog, { ...options, family });
         print(options.json, result, () => formatCatalog(result, !!family));
       },
     );

@@ -340,6 +340,15 @@ echo 0.27.0
     expect(
       execFileSync("git", ["-C", destination, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     ).toBe(git("rev-parse", "HEAD"));
+    const status = await prepareResources(
+      {
+        family: "humaneval",
+        directory: join(root, "tag-inspect"),
+        input: PreparationInput.parse({ reuse: { source: destination } }),
+      },
+      { resources: [resource], adapter: "asi" },
+    );
+    expect(status.sourceRevisions).toEqual({ source: git("rev-parse", "HEAD") });
   });
 
   it("prepares RoboMME source without fetching its Plus submodules", async () => {
@@ -499,6 +508,171 @@ describe("daemon preparation (explicit adapter fixture)", () => {
     await expect(
       client.benchPrepare("textarena", { values: { command: "touch malicious" } }),
     ).rejects.toThrow("Unknown preparation setting");
+  });
+
+  it("previews every route without files, downloads, adapter execution or Runs", async () => {
+    const before = { runs: await client.list(), benchmarks: await client.benchmarks() };
+    const directory = join(root, "preview-only");
+    for (const family of supportedBenchmarks([])) {
+      for (const route of family.integrations) {
+        const plan = await client.benchPreparePlan(family.id, { integration: route.id, directory });
+        expect(plan.integration).toBe(route.id);
+        expect(plan.directory).toBe(directory);
+        if (route.preparation === "import") {
+          expect(plan).toMatchObject({
+            mode: "import",
+            resources: [],
+            actions: [],
+            pending: [expect.stringContaining("--registration-file")],
+          });
+          await expect(
+            client.benchPrepare(family.id, { integration: route.id, directory }),
+          ).rejects.toThrow("--registration-file");
+        }
+      }
+    }
+    await expect(client.benchPreparePlan("humaneval", { integration: "vla-eval" })).rejects.toThrow(
+      "Unknown integration",
+    );
+    await expect(
+      client.benchPreparePlan("textarena", { values: { unknown: "x" } }),
+    ).rejects.toThrow("Unknown preparation setting");
+    const plan = await client.benchPreparePlan("textarena", {
+      registrationFile: definitionFile,
+      directory,
+    });
+    expect(plan).toMatchObject({ mode: "import", resources: [], fields: [], pending: [] });
+    expect(existsSync(directory)).toBe(false);
+    expect(await client.list()).toEqual(before.runs);
+    expect(await client.benchmarks()).toEqual(before.benchmarks);
+  });
+  it("keeps runtime and auxiliary images distinct across image-only recipes", async () => {
+    const before = await client.list();
+    let families = 0;
+    for (const recipe of preparationRecipes()) {
+      const required = recipe.fields.filter((field) => field.required && !field.default);
+      if (
+        !required.length ||
+        required.some((field) => field.kind !== "image") ||
+        recipe.resources.some((r) => r.kind === "manual" || r.access !== "public")
+      )
+        continue;
+      const missing = await client.benchPreparePlan(recipe.id);
+      const values = Object.fromEntries(
+        required.map(({ id }, i) => [id, `sha256:${String(i + 1).repeat(64)}`]),
+      );
+      const supplied = await client.benchPreparePlan(recipe.id, { values });
+      for (const { id } of required) {
+        expect(missing.fields).toContainEqual({ id, source: "missing" });
+        expect(supplied.fields).toContainEqual({ id, source: "explicit" });
+        expect(supplied.checks.some((check) => check.includes(` ${id} image`))).toBe(true);
+      }
+      expect(supplied.pending, recipe.id).toEqual([]);
+      families++;
+    }
+    expect(families).toBeGreaterThanOrEqual(10);
+    expect(await client.list()).toEqual(before);
+  });
+
+  it("distinguishes manual, gated, cached and explicit resources before execution", async () => {
+    const gate = await client.benchPreparePlan("hle");
+    expect(gate.resources).toContainEqual(
+      expect.objectContaining({ id: "questions", action: "authorize" }),
+    );
+    expect(gate.fields).toContainEqual({ id: "image", source: "missing" });
+    const ok = await client.benchPreparePlan("hle", { authorized: ["questions"] });
+    expect(ok.resources).toContainEqual(
+      expect.objectContaining({ id: "questions", action: "download" }),
+    );
+    const mixed = await client.benchPreparePlan("osworld");
+    expect(mixed.resources).toContainEqual(expect.objectContaining({ action: "manual" }));
+    const directory = join(root, "cached");
+    const cached = join(directory, "resources", "source");
+    mkdirSync(cached, { recursive: true });
+    const existing = await client.benchPreparePlan("humaneval", { directory });
+    expect(existing.resources).toEqual([
+      expect.objectContaining({ id: "source", action: "cached", path: cached }),
+    ]);
+    const override = await client.benchPreparePlan("humaneval", { directory, reuse: { source } });
+    expect(override.resources).toEqual([
+      expect.objectContaining({ id: "source", action: "reuse", path: source }),
+    ]);
+    expect(existsSync(join(directory, ".orbit-preparation.json"))).toBe(false);
+  });
+
+  it("freezes a node interpreter for a managed Run and defers validation to execution", async () => {
+    const fake = join(root, "fixture-python");
+    const invoked = join(root, "probe-invoked");
+    writeFileSync(fake, `#!/bin/sh\ntouch "${invoked}"\nexit 1\n`, { mode: 0o755 });
+    vi.stubEnv("ORBIT_HARBOR_PYTHON", fake);
+    try {
+      const plan = await client.benchPreparePlan("terminal-bench-science");
+      expect(plan.fields).toContainEqual({ id: "harborPython", source: "node" });
+      expect(plan.pending).toEqual([]);
+      const override = await client.benchPreparePlan("terminal-bench-science", {
+        values: { harborPython: process.execPath },
+      });
+      expect(override.fields).toContainEqual({ id: "harborPython", source: "explicit" });
+      expect(override.checks.join(" ")).toContain(process.execPath);
+      const file = await client.benchPreparePlan("textarena", { registrationFile: definitionFile });
+      expect(file.fields).toEqual([]);
+      expect(existsSync(invoked)).toBe(false);
+      const run = await client.benchPrepare("terminal-bench-science", { reuse: { source } });
+      vi.stubEnv("ORBIT_HARBOR_PYTHON", "/other");
+      const status = await waitForPreparation(run.id);
+      expect(status.input?.values?.harborPython).toBe(fake);
+      expect(status.registrations).toEqual([]);
+      expect(status.state).toBe("failed");
+      expect(status.pending.join(" ")).toContain("Cannot load the official Harbor Trial");
+      expect(existsSync(invoked)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 30_000);
+  it("counts immutable SWE-bench map declarations without returning file contents or assuming task membership", async () => {
+    const registrationFile = join(root, "swe-preview.json");
+    const imageMap = join(root, "instances.json");
+    writeFileSync(
+      imageMap,
+      JSON.stringify({ task1: `sha256:${"a".repeat(64)}`, unrelated: "mutable:latest" }),
+    );
+    writeFileSync(
+      registrationFile,
+      JSON.stringify({
+        name: "swe-fixture",
+        adapter: "/unavailable",
+        path: source,
+        config: { imageMap, variant: "Verified-test" },
+        labels: { identity: { id: "swebench", name: "SWE-bench" } },
+      }),
+    );
+    const plan = await client.benchPreparePlan("swebench", { registrationFile });
+    expect(plan.imageMap).toEqual({ entries: 2, pinned: 1, minimumMissing: 499 });
+    expect(plan.pending.join(" ")).toMatch(/mutable/);
+    expect(JSON.stringify(plan)).not.toContain("mutable:latest");
+    writeFileSync(imageMap, "invalid-json-marker");
+    const invalid = await client.benchPreparePlan("swebench", { registrationFile });
+    expect(invalid.pending.join(" ")).toContain("readable JSON");
+    expect(JSON.stringify(invalid)).not.toContain("invalid-json-marker");
+  });
+
+  it("uses a read-only CLI plan with a selected integration", async () => {
+    const output: unknown[] = [];
+    const bench = new Command();
+    registerPreparation(
+      bench,
+      async () => client,
+      (json, value, text) => output.push(json ? value : text()),
+    );
+    await bench.parseAsync(
+      ["prepare", "miniwob", "--integration", "cua-lite", "--plan", "--json"],
+      { from: "user" },
+    );
+    expect(output.pop()).toMatchObject({
+      family: "miniwob",
+      integration: "cua-lite",
+      mode: "import",
+    });
   });
 
   it("reads every bundled guide without creating Runs or registrations and rejects unknown paths", async () => {

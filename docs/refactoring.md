@@ -301,10 +301,12 @@ TS 执行与验证路径已删除。旧登记更新后可提交新作业，历�
 
 **D2 实现清单**（[详细设计与验收](benchmark-design.md)）
 
-- [ ] 统一路径与登记关联，按任务声明方法限制。先修 CUA-Lite 在执行时才拒绝 CLI 的问题。
-- [ ] 固定任务和评分内容，先验收 SWE-bench Verified 与 Terminal-Bench Science 的自定义 Harness 四组，再补 Codex 和 H₁ 复测。
-- [ ] 增加无副作用的准备计划、官方 Harbor 解释器复用与按路径的缺项说明。
-- [ ] 用 HumanEval、MiniWoB++ 和 LIBERO 检验文本候选、交互和策略边界，分批整理配方与外部接入模板。
+- [x] D2.1 统一路径与登记关联，CUA-Lite 按任务提前拒绝不兼容的 CLI。
+- [x] D2.2 两条工作区路径固定声明的输入，通过同一离线 Harness 的四组入口对照和 SWE 的 H₁ 留出复测。
+- [x] D2.3 提供只读准备计划、节点解释器复用与按路径的缺项说明。
+- [x] D2.4 HumanEval 接入文本候选。MiniWoB++ 与 LIBERO 分开标记路径、适用范围及导入要求。
+- [x] D2.5 增加外部项目静态检查和登记草稿，首批四个家族就近维护配方。
+- [ ] [按实测范围扩量](tasks/20261215-d2-benchmark-core.md)。补跨仓评分对照、真实模型和 CUA-Lite / LIBERO 运行。镜像类配方按需求迁移。
 
 **D4 实现清单**（[接口与示例](architecture.md#evidence-api)）
 

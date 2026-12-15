@@ -21,6 +21,8 @@ export const webvoyager: Omit<SupportedBenchmark, "registrationNames"> = {
       "CUA-Lite / WebHarbor",
       adapter("cua-lite"),
       "Five read-only recipe queries have an execution path. Requires the original mirror-site assets and terminal judge.",
+      "native",
+      { id: "cua-lite" },
     ),
   ],
   verification: checked(

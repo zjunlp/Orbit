@@ -15,6 +15,7 @@ export const Health = z.object({
 });
 /** `BenchJobSubmission.expectedIdentities` is checked (with Agent pins at Run start). */
 export const CHECK_EXPECTED_IDENTITIES = "bench.expectedIdentities";
+export const CHECK_BENCHMARK_CONTENT = "bench.expectedBenchmarkContentDigest";
 export type Health = z.infer<typeof Health>;
 
 export const LoginCode = z.object({

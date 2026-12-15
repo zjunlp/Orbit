@@ -1,6 +1,6 @@
 # D2 · 让用户选对 Benchmark，让 RSI 复用同一场评测
 
-2026-12-15 · 设计提案 · 静态基线 `1d63ad52`。当前行为以[设计契约](design.md)和[使用指南](guides/benchmark-onboarding.md)为准。下文标为“拟新增”的字段和命令尚未实现。
+2026-12-15 · 设计提案 · 静态基线 `1d63ad52`。当前行为以[设计契约](design.md)和[使用指南](guides/benchmark-onboarding.md)为准。下文保留实施前的盘点和目标。首批交付范围、实际字段、对照与未验收项见 [D2.1–D2.5 实施记录](tasks/20261215-d2-benchmark-core.md)，可运行命令见[资源准备](guides/benchmark-resources.md)和 [RSI 接口](guides/rsi-evaluation.md#benchmark-content)。
 
 **第一批交付目标**是让用户拿同一份自定义 Harness，在 SWE-bench Verified 和 Terminal-Bench Science 各选一组确定的题，从 CLI 和 RSI 发起评测，知道哪些题会被拒绝、哪一版裁判打了分、哪些样本能交给下一轮。先用已有资源跑通这条路。其余家族按真实需求分批改，保留已有登记和历史报告。
 

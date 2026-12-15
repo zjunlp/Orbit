@@ -17,7 +17,10 @@ import { type ServerType, serve } from "@hono/node-server";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
-import { benchGroup } from "../src/bench/consolidate.ts";
+import { catalogEntry } from "../src/bench/catalog.ts";
+import { benchGroup, sameMethodSetup } from "../src/bench/consolidate.ts";
+import { comparisonCondition } from "../src/bench/hub.ts";
+import { reviewContent, trialInputs } from "../src/bench/library/content.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { TrialMachine } from "../src/bench/trials.ts";
@@ -32,6 +35,7 @@ import {
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import { AgentRegistry } from "../src/harness/registry.ts";
 import { inspectBundle } from "../src/lib/bundle.ts";
+import { verifyInputs } from "../src/lib/input-pins.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 
@@ -285,6 +289,58 @@ it("keeps structural coverage, preflight and submission consistent on incompatib
     });
     const rejection = await f.client.benchCheck(input).catch((error: Error) => error);
     expect(rejection).toMatchObject({ status: 400, message: expect.stringContaining(reason) });
+    await expect(f.client.benchSubmit(input)).rejects.toMatchObject({
+      status: 400,
+      message: (rejection as Error).message,
+    });
+  }
+  expect(f.store.listJobs()).toHaveLength(0);
+  expect(f.store.listRuns()).toHaveLength(0);
+});
+
+it("checks the real CUA-Lite task list with fixture resources before creating a job", {
+  timeout: 20000,
+}, async () => {
+  const f = await fixture();
+  const directory = fileURLToPath(
+    new URL("../../../examples/bench-adapters/cua-lite", import.meta.url),
+  );
+  const adapter = join(f.root, "listing.py");
+  writeFileSync(
+    adapter,
+    `#!/usr/bin/env -S python3 -B
+import json, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(directory)})
+from test_cli import fixture_listing
+assert json.load(sys.stdin)["op"] == "tasks"
+with tempfile.TemporaryDirectory() as root:
+    print(json.dumps(fixture_listing(Path(root))[0]))
+`,
+    { mode: 0o700 },
+  );
+  f.registry.put({ name: "fixture", path: f.root, adapter });
+  const cli = await f.client.benchInfo("fixture", "codex");
+  const external = await f.client.benchInfo("fixture", "external");
+  expect(cli.tasks.filter((t) => t.supported)).toHaveLength(6);
+  expect(external.tasks.filter((t) => t.supported)).toHaveLength(9);
+  const tasks = external.tasks.filter((t) => t.supported && t.methodLimit);
+  expect(tasks).toHaveLength(3);
+  for (const { id } of tasks) {
+    expect(cli.tasks.find((t) => t.id === id)).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining("CLI unsupported"),
+    });
+    const input = {
+      benchmark: "fixture",
+      tasks: [id],
+      methods: [{ name: "candidate", agent: "codex", auth: "fixture" }],
+    };
+    const rejection = await f.client.benchCheck(input).catch((error: Error) => error);
+    expect(rejection).toMatchObject({
+      status: 400,
+      message: expect.stringContaining("CLI unsupported"),
+    });
     await expect(f.client.benchSubmit(input)).rejects.toMatchObject({
       status: 400,
       message: (rejection as Error).message,
@@ -785,3 +841,67 @@ it.each(["running", "cancelled"] as const)(
     expect(f.registry.get("fixture")).toEqual(registration);
   },
 );
+
+it("checks content at review, submission and launch and separates old evidence", async () => {
+  const f = await fixture();
+  const files = ["questions", "image-map", "grader.py"].map((name) => join(f.root, name));
+  const adapter = join(f.root, "adapter.mjs");
+  for (const file of files) writeFileSync(file, "1");
+  const dirs = { one: join(f.root, "one"), two: join(f.root, "two") };
+  for (const dir of Object.values(dirs)) mkdirSync(dir);
+  const contentFiles = { shared: [adapter, ...files], tasks: dirs };
+  writeFileSync(
+    adapter,
+    readFileSync(adapter, "utf8").replace(
+      "{tasks:",
+      `{contentFiles:${JSON.stringify(contentFiles)},tasks:`,
+    ),
+  );
+  const info = await f.client.benchInfo("fixture");
+  expect(info.benchmarkContentDigest).toMatch(/^sha256:/);
+  const request = {
+    benchmark: "fixture",
+    tasks: ["one"],
+    methods: [{ agent: "empty", name: "control" }],
+    expectedBenchmarkContentDigest: info.benchmarkContentDigest,
+    requestId: randomUUID(),
+  };
+  expect((await f.client.benchCheck(request)).benchmarkContentDigest).toBe(
+    info.benchmarkContentDigest,
+  );
+  const job = await f.client.benchSubmit(request);
+  const pins = trialInputs(job, "one");
+  expect(pins).toHaveLength(5);
+  for (const path of files) {
+    writeFileSync(path, "2");
+    const newRequest = { ...request, requestId: randomUUID() };
+    await expect(f.client.benchCheck(newRequest)).rejects.toThrow(/content changed/);
+    await expect(f.client.benchSubmit(newRequest)).rejects.toThrow(/content changed/);
+    await expect(verifyInputs(pins)).rejects.toThrow(/changed/);
+    expect((await f.client.benchSubmit(request)).id).toBe(job.id);
+    writeFileSync(path, "1");
+  }
+  expect(f.store.listJobs()).toHaveLength(1);
+  writeFileSync(join(dirs.two, "instruction"), "different");
+  await verifyInputs(pins);
+  const batch = trialInputs(job, "one", "two", "one");
+  expect(batch).toHaveLength(6);
+  await expect(verifyInputs(batch)).rejects.toThrow(/changed/);
+  await expect(verifyInputs(trialInputs(job, "two"))).rejects.toThrow(/changed/);
+  const current = await reviewContent({ contentFiles, tasks: info.tasks, metrics: [] });
+  expect(current.benchmarkContent?.digest).not.toEqual(info.benchmarkContentDigest);
+  const next = { ...job, id: "new", benchmarkContent: current.benchmarkContent, summary: [] };
+  expect(sameMethodSetup(job, next)).toBe(false);
+  expect(comparisonCondition(job)).not.toEqual(comparisonCondition(next));
+  const entry = catalogEntry(
+    f.registry.get("fixture") as NonNullable<typeof info.registration>,
+    { at: "now", data: current, error: null, refreshing: false },
+    [{ ...job, summary: [] }, next],
+    [],
+  );
+  expect(entry.setupEvidence?.matchingJobs).toBe(1);
+  rmSync(files[0] as string);
+  const missing = await f.client.benchInfo("fixture");
+  expect(missing.benchmarkContentIssue).toBeTruthy();
+  expect(missing.benchmarkContentDigest).toBeUndefined();
+});

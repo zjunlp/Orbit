@@ -368,6 +368,8 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 
 - **登记**：`~/.orbit/benchmarks.json` 存 `{ name, adapter, path, config, env, passEnv[] }`。`adapter` 为内置名（`harbor`、`asi`、`manifest`）
   或适配器可执行文件的绝对路径；登记的 `passEnv` 只给验证阶段（独立 verify 或 `after`）。登记时先调用一次 `tasks`，失败不保存。
+- **内容固定**。可信适配器可在 `tasks` 返回 `contentFiles`。daemon 对声明的共享文件、任务输入、题目描述与评分条件计算 `benchmarkContentDigest`，与登记配置摘要分开。请求可带 `expectedBenchmarkContentDigest`，排队后的 Run 仅复核共享和本次选中输入。
+  有摘要的作业只与相同内容配对。复核失败的作业不作为其他作业的可比证据。旧记录不补填版本。范围和限制见 [RSI 指南](guides/rsi-evaluation.md#benchmark-content)。
 - **Job / Trial**（sqlite `bench_jobs`、`trials`、`trial_runs`）：每个 trial 独立推进 `pending → solving → verifying → done`。
   新 job 保存登记快照 `benchmarkSnapshot` 与适配器 `capabilities`，执行、重启恢复与重查都用同一快照。
   独立验证按需提交 solve 和 verify Run（`group = bench-<job>`，tags `{bench, job, trial, phase}`，verify 的 `priority = 1`）。
@@ -534,10 +536,12 @@ calibration  empty / oracle / 重复的期望，及其依据
 - **身份**：`capabilities.identity`（`id`、`name`、`version?`、`variant?`）声明 benchmark 身份；无声明时按 adapter 与数据路径派生。
   标签（`orbit bench label`）只改展示，不改执行。
 - **产品目录**（`bench/library/benchmarks/<family>.ts` 汇总于 `index.ts`，`GET /bench/catalog` 的 `supported[]`）：随源码发布的已适配 benchmark 家族，
+  用家族 ID 和 `integrations[].id` 定位路径。目录和准备页共用登记关联，区分家族配方、另行导入和已发现的任务范围。`?static=1` 仅读随包目录。
   `integrations[].execution` 区分直连 Harbor、经适配器委托 Harbor、原生任务和原生 Policy。实际运行仍由登记配置决定。
   本机没有登记时也能浏览；一个家族一条记录，接入路径、suite、recipe 与验证事实放在详情。`entries[]` 是本地登记及其证据
   （最近校准、真实运行），两者分开呈现，本机证据不推广到整个家族。目录不是运行注册表或成绩库。见 [catalog](catalog.md)。
 - **资源准备**（`bench/library/preparation-recipes.ts`，`contracts/preparation.ts`）：每个家族有准备配方（官方来源、版本/校验和、许可入口、步骤）。
+  `orbit bench prepare <family> --plan` 只读本地元数据，列出缺项与待执行的校验。显式解释器优先于节点 `ORBIT_HARBOR_PYTHON`，执行时仍校验并固定版本。
   `orbit bench prepare <family>` 创建普通 process Run 执行下载与准备，成功且清理完成后由 daemon 校验并写登记；不托管或再分发上游数据，
   需要人工申请或许可时明确提示。指南随包分发（`bench resources <family> --guide`）。见[资源准备](guides/benchmark-resources.md)。
 

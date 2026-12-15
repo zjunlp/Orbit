@@ -21,6 +21,7 @@ sys.path.append(str(HERE.parents[1] / 'tools'))
 gui_adapter = import_module('orbit-gui-service.adapter')
 gui_evidence = import_module('orbit-gui-service.evidence')
 CLI_TASKS = {'click-test', 'click-button', 'click-dialog', 'enter-text', 'choose-list', 'click-checkboxes'}
+CLI_UNSUPPORTED = 'CLI unsupported: only the calibrated CUA-Lite MiniWoB subset is enabled; WebVoyager / Online-Mind2Web need a separate bridge calibration'
 
 
 def is_cli(req):
@@ -110,6 +111,7 @@ def tasks(req):
     rows = [{'id': f'browsergym.miniwob@{t}', 'title': t,
              'supported': problem is None and t not in missing,
              'reason': problem or ('Original MiniWoB HTML is missing' if t in missing else None),
+             **({} if t in CLI_TASKS else {'methodLimit': {'methods': ['external', 'empty'], 'reason': CLI_UNSUPPORTED}}),
              'tags': {'suite': 'browsergym.miniwob', 'fidelity': 'experimental'}} for t in sorted(TASKS)]
     for suite, detail in WEB_SUITES.items():
         problem = web_readiness(c, suite)
@@ -118,6 +120,7 @@ def tasks(req):
                       if key not in detail['tasks'] else problem)
             rows.append({'id': f'{suite}@{key}', 'title': task.get('instruction') or task.get('confirmed_task'),
                 'supported': reason is None, 'reason': reason,
+                'methodLimit': {'methods': ['external', 'empty'], 'reason': CLI_UNSUPPORTED},
                 'tags': {'suite': suite, 'fidelity': 'experimental' if reason is None else 'unsupported'}})
     for suite in OTHER_SUITES:
         reason = ('Requires an isolated website backend or a static grounding adapter' if suite in
@@ -168,7 +171,7 @@ def solve(req):
     suite = suite_for(t['task'])
     web = WEB_SUITES.get(suite)
     if is_cli(req) and (web or t['task'].split('@', 1)[-1] not in CLI_TASKS):
-        raise ValueError('CLI unsupported: only the calibrated CUA-Lite MiniWoB subset is enabled; WebVoyager / Online-Mind2Web need a separate bridge calibration')
+        raise ValueError(CLI_UNSUPPORTED)
     mini = None if web else miniwob(c)
     unavailable = readiness(c)
     if unavailable:

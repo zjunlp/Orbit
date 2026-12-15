@@ -30,6 +30,8 @@ def evaluation_request(benchmark, harness, tasks, *, catalog, repetitions=1,
         raise ValueError("identity must name the selected Harness")
     body = {**selection, "benchmark": benchmark, "tasks": tasks, "seeds": repetitions,
             "expectedBenchmarkDigest": catalog["benchmarkDigest"]}
+    if catalog.get("benchmarkContentDigest"):
+        body["expectedBenchmarkContentDigest"] = catalog["benchmarkContentDigest"]
     if parent is not None:
         body["lineage"] = {name: {"parentRef": deepcopy(parent)}}
     if task_prompts is not None:
@@ -73,6 +75,8 @@ def evaluation_samples(result, *, method=None):
         runs = dict.fromkeys([entry.get("solveRunId"), entry.get("verifyRunId")])
         rows.append({**entry, "job": job["id"], "method": name, "identity": identity,
                      "reportRevision": report["revision"], "metric": report["metric"],
+                     "verification": trial.get("verification"),
+                     "benchmarkContentDigest": (job.get("benchmarkContent") or {}).get("digest"),
                      "outcome": trial["outcome"],
                      "artifacts": [artifacts[run] for run in runs if run in artifacts]})
     if seen != {t["id"] for t in trials.values() if t["method"] == name}:

@@ -8,6 +8,7 @@ import {
   PreparationCatalog,
   PreparationGuide,
   PreparationInput,
+  PreparationPreview,
   PreparationStatus,
 } from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
@@ -22,6 +23,10 @@ const recipe = {
   id: "fixture",
   name: "Fixture benchmark",
   description: "Explicit preparation UI fixture",
+  integrations: [
+    { id: "primary", name: "Primary", preparation: "family" },
+    { id: "secondary", name: "Secondary", preparation: "import" },
+  ],
   guide: "https://example.invalid/guide",
   resources: [
     {
@@ -184,6 +189,23 @@ await page.route("**/api/v1/**", async (route) => {
       ),
     });
   }
+  if (path.endsWith("/plan") && request.method() === "POST") {
+    const body = PreparationInput.parse(request.postDataJSON());
+    return route.fulfill({
+      json: PreparationPreview.parse({
+        family: "fixture",
+        integration: body.integration ?? "primary",
+        directory: body.directory,
+        registrationNames: ["existing-fixture"],
+        mode: body.integration === "secondary" ? "import" : "recipe",
+        fields: [],
+        resources: [],
+        pending: ["Fixture input needed"],
+        checks: ["Fixture verification"],
+        actions: [],
+      }),
+    });
+  }
   if (path.endsWith("/prepare") && request.method() === "POST") {
     submissions++;
     requests.push(request.postDataJSON());
@@ -254,6 +276,27 @@ try {
   );
   checks.push(
     "Missing records expose retry and a new draft without cancelling or submitting a Run",
+  );
+
+  await go("family=fixture&integration=secondary");
+  const alternate = page.getByRole("combobox", { name: "Integration" });
+  await alternate.waitFor();
+  assert.equal(await alternate.inputValue(), "secondary");
+  assert.equal(await page.getByLabel("Simulator image", { exact: false }).count(), 0);
+  assert(
+    await page.getByRole("button", { name: "Check setup and register", exact: true }).isDisabled(),
+  );
+  await page.getByRole("button", { name: "Preview preparation", exact: true }).click();
+  await page.getByText("Preparation preview · secondary", { exact: true }).waitFor();
+  await page.getByText("Fixture input needed", { exact: true }).waitFor();
+  await page
+    .getByLabel("Import an existing benchmark JSON definition", { exact: true })
+    .fill("/tmp/import.json");
+  assert.equal(await page.getByText("Fixture input needed", { exact: true }).count(), 0);
+  assert.equal(submissions, 0);
+  await go("family=fixture");
+  checks.push(
+    "Alternate paths preview an import only and changing the form drops the preview without a Run",
   );
 
   failCatalog = true;
