@@ -1,14 +1,15 @@
 # Orbit for pip and uv
 
-Orbit connects benchmark datasets and agent CLIs to evaluate agent capabilities and schedule
-resources for recursive self-improvement (RSI). This package provides the same CLI, daemon and
-local Web UI as the npm distribution.
+[Project website](https://zjunlp.github.io/Orbit/?lang=en) · [Quickstart](https://github.com/zjunlp/Orbit#quickstart)
+
+Orbit evaluates agents on your own machines and schedules CPU, memory and GPU resources for
+recursive self-improvement (RSI). This package includes the same CLI, daemon and local Web UI
+as the npm distribution.
 
 Requires **Linux, Python 3.10+, Git and Docker** usable without sudo. GPU experiments also need
 NVIDIA drivers and the NVIDIA Container Toolkit or CDI.
 
-Install directly from [PyPI](https://pypi.org/project/zjunlp-orbit/); no repository clone is needed.
-Choose either:
+Choose one of the following commands to install directly from [PyPI](https://pypi.org/project/zjunlp-orbit/).
 
 ```bash
 uv tool install zjunlp-orbit
@@ -27,8 +28,10 @@ orbit resources
 orbit web --open
 ```
 
+The Web UI runs locally. Keep the printed login URL private.
+
 For a one-off invocation, use `uvx --from zjunlp-orbit orbit doctor`.
-The distribution name is `zjunlp-orbit`; `orbit` on PyPI is a different project.
+The PyPI distribution is `zjunlp-orbit`. The package named `orbit` belongs to a different project.
 
 The wheel contains the existing JavaScript CLI, daemon, Web UI, skills, benchmark assets and
 locked production dependencies. The separately maintained
