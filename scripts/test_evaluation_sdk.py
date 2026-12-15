@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packages/orbit/assets/python'))
 from orbit_evals import EvaluationClient, EvaluationConflict, EvaluationError, EvaluationRejected, source_digest, snapshot
+from orbit_evals import evaluation_request, evaluation_samples
 from orbit_evals.protocol import encode
 import orbit_evals.protocol as protocol
 
@@ -77,6 +78,35 @@ class EvaluationTests(unittest.TestCase):
         entries=[{'trial':'job-1.00001','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','evaluation':'valid','value':0}]
         self.client.report={'jobId':'job-1','revision':1,'metric':'score','official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0,'entries':entries}]}
         return self.client.submit(self.client.prepare(self.body))
+
+    def test_generic_harness_and_ordered_selection(self):
+        catalog = {"benchmarkDigest": "sha256:" + "b"*64, "tasks": [{"id": "a"}, {"id": "b"}]}
+        method = {"name": "h1", "agent": "custom", "auth": "demo"}
+        parent = {"job": "old", "method": "h0", "identity": "sha256:" + "c"*64}
+        saved = {"methods": [method], "expectedIdentities": {"h1": "sha256:" + "a"*64}}
+        body = evaluation_request("example", saved, ["b", "a"], catalog=catalog, repetitions=2, parent=parent)
+        self.assertEqual(body["lineage"]["h1"]["parentRef"], parent)
+        self.assertEqual(body["expectedIdentities"], saved["expectedIdentities"])
+        self.assertEqual(body["tasks"], ["b", "a"])
+        self.assertEqual(body["seeds"], 2)
+        self.assertEqual(body["expectedBenchmarkDigest"], catalog["benchmarkDigest"])
+        with self.assertRaisesRegex(ValueError, "different Agent"):
+            evaluation_request("example", method, ["a"], catalog={**catalog, "checkedMethod":"other"})
+        for tasks in ([], ["a", "a"], ["z"], "a"):
+            with self.assertRaises(ValueError):
+                evaluation_request("example", method, tasks, catalog=catalog)
+        with self.assertRaisesRegex(EvaluationRejected, "upgrade the CLI"):
+            self.client.prepare(body)
+        self.assertEqual(self.client.jobs, {})
+
+    def test_feedback_references_are_bound_to_the_report(self):
+        result = self.client.wait(self.ready())
+        row, = evaluation_samples(result)
+        self.assertEqual((row["reportRevision"], row["value"], row["seed"]), (1, 0, 1))
+        self.assertEqual([a["run_id"] for a in row["artifacts"]], ["run-s", "run-v"])
+        result["trials"][0]["solveRunId"] = "other"
+        with self.assertRaisesRegex(EvaluationError, "adopted trial"):
+            evaluation_samples(result)
 
     def test_rejected_submission_never_recovers_old_result(self):
         ticket=self.ready()

@@ -88,8 +88,19 @@ class EvaluationClient:
                     raise
                 time.sleep(attempt + 1)
 
-    def catalog(self, benchmark):
-        return json.loads(self._read("bench", "info", benchmark, "--json").stdout)
+    def catalog(self, benchmark, *, agent=None):
+        """List every task, with structural restrictions for the selected Agent when specified."""
+        options = [] if agent is None else ["--method", agent]
+        return json.loads(self._read("bench", "info", benchmark, *options, "--json").stdout)
+
+    def job(self, job_id):
+        """Read a submitted job with its frozen methods and trials, including plugin submissions."""
+        return json.loads(self._read("bench", "show", job_id, "--json").stdout)
+
+    def check(self, body):
+        """Resolve the current selection on the daemon without reserving a job."""
+        return json.loads(self._call("bench", "submit", "-", "--check", "--json",
+                                     "--folder", self.folder, payload=encode(body).decode()).stdout)
 
     def _plan(self, body, folder):
         plan = json.loads(self._call("bench", "submit", "-", "--plan", "--json",
@@ -97,6 +108,10 @@ class EvaluationClient:
         if (not isinstance(plan.get("body"), dict) or plan.get("folder") != folder
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", plan.get("payloadDigest", ""))):
             raise EvaluationError("invalid benchmark plan; use the CLI packaged with this SDK")
+        if body.get("expectedIdentities") and (
+                "bench.expectedIdentities" not in plan.get("enforcedChecks", [])
+                or plan["body"].get("expectedIdentities") != body["expectedIdentities"]):
+            raise EvaluationRejected("CLI cannot enforce the selected Harness identity; upgrade the CLI")
         return plan
 
     def prepare(self, body, *, request_id=None, context=None):
@@ -304,6 +319,10 @@ class EvaluationClient:
                 raise EvaluationError("the report for the latest results is not published yet",
                                       job_id=job["id"], retryable=True)
         return entries
+
+    def read_trajectory(self, run_id):
+        """Read the adopted Run's ATIF, or None when no trajectory was recorded."""
+        return json.loads(self._read("trajectory", "show", run_id, "--json").stdout)
 
     def read_artifact(self, run_id, path):
         return self._read("artifact", run_id, path).stdout

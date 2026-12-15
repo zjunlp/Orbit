@@ -6,25 +6,28 @@ import re
 from pathlib import Path
 import shutil
 
-from orbit_evals import EvaluationClient, EvaluationError, source_digest, snapshot
+from orbit_evals import (EvaluationClient, EvaluationError, evaluation_request, evaluation_samples,
+                         source_digest, snapshot)
+from ._binding import HarnessBinding, selected_agent
 
 
 class HarnessGradProvider:
     def __init__(self, options):
         allowed = {'benchmark', 'work_root', 'orbit', 'folder', 'python', 'env', 'pass_env',
-                   'mounts', 'requirements_digest', 'python_version'}
+                   'mounts', 'requirements_digest', 'python_version', 'harness', 'bundle_from'}
         if set(options) - allowed:
             raise ValueError('unknown HarnessGrad evaluation settings: ' + ', '.join(sorted(set(options) - allowed)))
         if not options.get('benchmark') or not options.get('work_root'):
             raise ValueError('HarnessGrad Orbit provider requires benchmark and work_root')
+        self.binding = HarnessBinding(options)
         self.options = dict(options)
         self.client = EvaluationClient(work_root=options['work_root'],
             orbit=options.get('orbit', ['orbit']), folder=options.get('folder', ''))
         self.catalogs = {}
 
     def catalog(self, dataset):
-        native = self.client.catalog(self.options['benchmark'])
-        if (native.get('capabilities') or {}).get('candidateProtocol') != 'orbit.candidate/1':
+        native = self.client.catalog(self.options['benchmark'], agent=selected_agent(self.options))
+        if self.binding.harness is None and (native.get('capabilities') or {}).get('candidateProtocol') != 'orbit.candidate/1':
             raise ValueError('benchmark does not support the Orbit candidate protocol')
         official = native.get('official')
         if not official:
@@ -94,41 +97,47 @@ class HarnessGradProvider:
         if context.get('jobs', 1) != 1:
             raise ValueError('HarnessGrad jobs is a native worker limit; configure concurrency through Orbit resource policies instead')
         native, catalog = self.catalogs[context['dataset']]
-        execution = self._candidate(candidate, context)
-        body = {'benchmark': self.options['benchmark'], 'tasks': task_ids, 'seeds': trials,
-                'methods': [{'name': 'candidate', 'agent': 'external', 'candidate': execution}],
-                'expectedBenchmarkDigest': native['benchmarkDigest']}
+        if self.binding.harness is None:
+            execution = self._candidate(candidate, context)
+            method = {'name': 'candidate', 'agent': 'external', 'candidate': execution}
+            body = evaluation_request(self.options['benchmark'], method, task_ids, catalog=native,
+                                      repetitions=trials)
+        else:
+            body = self.binding.request(self.client, self.options['benchmark'], native, task_ids,
+                                        candidate['digest'], source=candidate['source'], repetitions=trials)
         result = self.client.evaluate(body, context=context)
         report = result['report']
-        methods = report['methods']
-        if len(methods) != 1 or methods[0]['method'] != 'candidate':
+        name = body['methods'][0]['name']
+        if len(report['methods']) != 1 or report['methods'][0]['method'] != name:
             raise EvaluationError('unexpected method in Orbit benchmark report')
-        method = methods[0]
+        method = report['methods'][0]
         scores, traces, verdicts = defaultdict(list), defaultdict(list), defaultdict(list)
-        artifact_map = {entry['run_id']: entry['files'] for entry in result['artifacts']}
-        trials_by_id = {trial['id']: trial for trial in result.get('trials', [])}
-        for entry in method['entries']:
+        for entry in evaluation_samples(result, method=name):
             if entry['task'] not in task_ids or entry['evaluation'] != 'valid' or entry['value'] is None:
                 raise EvaluationError('Orbit report contains unexpected or unmeasured task evidence')
             tid = entry['task']
             scores[tid].append(entry['value'])
             trace = ''
-            for file in artifact_map.get(entry['solveRunId'], []):
-                path = file.get('path', '') if isinstance(file, dict) else str(file)
-                if path.endswith('candidate-trace.jsonl'):
-                    trace = self.client.read_artifact(entry['solveRunId'], path)
-                    break
+            solve = next((a for a in entry['artifacts'] if a['run_id'] == entry['solveRunId']), {})
+            if 'candidate' in body['methods'][0]:
+                for file in solve.get('files', []):
+                    path = file.get('path', '') if isinstance(file, dict) else str(file)
+                    if path.endswith('candidate-trace.jsonl'):
+                        trace = self.client.read_artifact(entry['solveRunId'], path)
+                        break
+            if not trace and self.binding.harness is not None:
+                trajectory = self.client.read_trajectory(entry['solveRunId'])
+                if trajectory is not None:
+                    trace = json.dumps(trajectory, ensure_ascii=False)
             traces[tid].append(trace)
-            trial = trials_by_id.get(entry['trial'])
-            if trial and (trial.get('solveRunId'), trial.get('verifyRunId')) != (entry['solveRunId'], entry['verifyRunId']):
-                raise EvaluationError('Orbit trial feedback differs from the sealed report execution')
-            outcome = (trial or {}).get('outcome') or {}
+            outcome = entry['outcome']
             review = outcome.get('review') or {}
             public_review = {key: review[key] for key in ('items', 'details') if key in review}
             evidence = {'benchmark': catalog['benchmark'], 'job_id': result['job']['id'],
                 'trial': entry['trial'], 'solve_run_id': entry['solveRunId'],
                 'verify_run_id': entry['verifyRunId'], 'metric': report['metric'],
-                'value': entry['value'], 'evaluation': entry['evaluation'], 'review': public_review}
+                'value': entry['value'], 'evaluation': entry['evaluation'], 'review': public_review,
+                'report_revision': entry['reportRevision'], 'method': name, 'identity': entry['identity']}
             detail = f"Benchmark {report['metric']}: {entry['value']}."
             if public_review:
                 detail += '\n' + json.dumps(public_review, ensure_ascii=False, sort_keys=True)

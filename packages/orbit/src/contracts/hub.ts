@@ -78,6 +78,8 @@ export type AgentCatalog = z.infer<typeof AgentCatalog>;
  */
 export const CompatibilityCell = z.object({
   state: z.enum(["ran", "allowed", "needs-auth", "blocked", "unknown"]),
+  eligibleTasks: z.number().int().nonnegative().optional(),
+  totalTasks: z.number().int().nonnegative().optional(),
   reason: z.string().optional(),
   valid: z.number().int().optional(),
   trials: z.number().int().optional(),
@@ -95,6 +97,7 @@ export type BenchCompatibility = z.infer<typeof BenchCompatibility>;
 
 /** One revision of a method line (a method name), with its results per benchmark. */
 export const MethodRevisionEntry = z.object({
+  identity: z.string().optional(),
   revision: z.string(),
   basis: MethodBasis,
   approximate: z.boolean(),
@@ -107,6 +110,7 @@ export const MethodRevisionEntry = z.object({
       method: z.string(),
       at: z.string(),
       tasks: z.number().int(),
+      lineage: MethodLineage.nullable().optional(),
       /** Same benchmark source, execution conditions, seeds and scoring rule. */
       condition: z.string(),
       taskSet: z.string(),

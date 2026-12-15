@@ -4,12 +4,15 @@ import {
   type BenchJobDetail,
   BenchJobSubmission,
   BenchSubmissionRequestId,
+  CHECK_EXPECTED_IDENTITIES,
   Folder,
   isTerminal,
+  MethodAgent,
   RunSubmissionFailure,
   trialRunIds,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
+import { requireIdentityChecks } from "./bench-jobs.ts";
 import { readBounded } from "./task-file.ts";
 
 const MAX_SUBMISSION_BYTES = 1024 * 1024;
@@ -122,15 +125,18 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
   bench
     .command("info <benchmark>")
     .description("read benchmark tasks, capabilities and public problem data")
+    .option("--method <agent>", "include per-task method restrictions in the catalog")
     .option("--json", "print JSON")
-    .action(async (name: string) => {
-      console.log(JSON.stringify(await (await client()).benchInfo(name), null, 2));
+    .action(async (name: string, options: { method?: string }) => {
+      const agent = MethodAgent.optional().parse(options.method);
+      console.log(JSON.stringify(await (await client()).benchInfo(name, agent), null, 2));
     });
   bench
     .command("submit <file>")
     .description("submit a benchmark evaluation JSON file (- reads stdin)")
     .option("-f, --folder <path>", "file the evaluation and its runs in this logical folder")
     .option("--request-id <uuid>", "recoverable identity; retry only with identical inputs")
+    .option("--check", "check the selected tasks and methods on the daemon without creating a job")
     .option("--plan", "normalize and fingerprint the submission without contacting the daemon")
     .option("-w, --wait", "wait for evaluation and confirmed resource cleanup")
     .option("--json", "print JSON")
@@ -140,6 +146,7 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
         options: {
           folder?: string;
           requestId?: string;
+          check?: boolean;
           plan?: boolean;
           wait?: boolean;
           json?: boolean;
@@ -157,13 +164,31 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
           const folder = Folder.parse(options.folder ?? "");
           // HTTP fingerprints its received body before defaults. Always send this normalized body,
           // so omitted and explicit defaults have identical CLI plans and actual submission digests.
-          const plan = { body, folder, payloadDigest: contentDigest({ body, folder }) };
+          const pinned = !!Object.keys(body.expectedIdentities ?? {}).length;
+          const plan = {
+            body,
+            folder,
+            payloadDigest: contentDigest({ body, folder }),
+            ...(pinned && { enforcedChecks: [CHECK_EXPECTED_IDENTITIES] }),
+          };
+          if (options.check && (options.plan || options.wait))
+            throw new Error("--check cannot be combined with --plan or --wait");
           if (options.plan) {
             if (options.wait) throw new Error("--plan cannot be combined with --wait");
             console.log(JSON.stringify(plan, null, 2));
             return;
           }
           const c = await client();
+          if (pinned) requireIdentityChecks(await c.health());
+          if (options.check) {
+            const result = await c.benchCheck(body, folder);
+            console.log(
+              options.json
+                ? JSON.stringify(result, null, 2)
+                : `${result.benchmark}: ${result.tasks.length} task(s) passed submission checks. No job created.`,
+            );
+            return;
+          }
           submitting = true;
           const job = await c.benchSubmit({ ...body, ...(requestId ? { requestId } : {}) }, folder);
           submitting = false;

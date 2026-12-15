@@ -6,7 +6,7 @@ import type { AuthStore } from "../auth/index.ts";
 import type { RunDirs } from "../config/paths.ts";
 import type { Run } from "../contracts/index.ts";
 import { agentParts } from "../harness/identity.ts";
-import { installBundle, type Prepared, prepareAgent } from "../harness/index.ts";
+import { effectiveModel, installBundle, type Prepared, prepareAgent } from "../harness/index.ts";
 import type { AgentRegistry } from "../harness/registry.ts";
 import type { Store } from "../store/index.ts";
 
@@ -29,7 +29,15 @@ export async function prepareRunAgent(
     if (changed.length)
       throw new Error(`the Agent changed since submission: ${changed.join(", ")}`);
   }
-  const h = await prepareAgent(def, entry, dirs.agent, { hostCli: (d) => deps.agents.host(d) });
+  const model = effectiveModel(run.spec.agentOptions ?? {}, entry.profile);
+  const h = await prepareAgent(
+    def,
+    { ...entry, profile: { ...entry.profile, model } },
+    dirs.agent,
+    {
+      hostCli: (d) => deps.agents.host(d),
+    },
+  );
   if (run.spec.agentBundle) {
     installBundle(run.spec.agentBundle, dirs.agent, def, run.spec.agentBundleDigest);
     deps.store.addEvent(run.id, "bundle", `method bundle ${run.spec.agentBundle}`);

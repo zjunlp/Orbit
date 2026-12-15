@@ -66,7 +66,7 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     return c.json({ ok: true });
   });
   api.get("/benchmarks/:name/tasks", async (c) =>
-    c.json(await bench.library.taskList(c.req.param("name"))),
+    c.json(await bench.taskList(c.req.param("name"), c.req.query("method"))),
   );
   api.post("/benchmarks/:name/split", async (c) =>
     c.json(await bench.split(c.req.param("name"), await c.req.json())),
@@ -98,6 +98,9 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     });
     return c.json(bench.jobs(filter.limit, filter));
   });
+  api.post("/bench/jobs/check", async (c) =>
+    c.json(await bench.check(await c.req.json(), { folder: c.req.query("folder") })),
+  );
   api.post("/bench/jobs", async (c) => {
     try {
       return c.json(await bench.submit(await c.req.json(), { folder: c.req.query("folder") }), 201);

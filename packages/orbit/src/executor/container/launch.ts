@@ -90,8 +90,10 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     const secretEnv = passEnv(ctx, run);
     if (run.spec.auth) {
       const h = await ctx.prepareAgent(run, dirs);
-      const imagePath = run.spec.env.PATH ?? (await docker.imagePath(image));
-      if (h.cli) h.env.PATH = containerPath(h.cli.pathDirs, imagePath);
+      if (h.pathDirs.length) {
+        const imagePath = h.env.PATH ?? run.spec.env.PATH ?? (await docker.imagePath(image));
+        h.env.PATH = containerPath(h.pathDirs, imagePath);
+      }
       if (h.setup) {
         // An Agent that installs inside the run: the install script runs before the command, and a
         // failure is recorded as the environment's (see `AGENT_INSTALL_FAILED`), not the method's.

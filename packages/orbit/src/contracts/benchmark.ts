@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { EnvName, ProfileName } from "./common.ts";
 import { ContentDigest, EmbodiedCapabilities } from "./embodied.ts";
-import { CapabilityMethod } from "./method.ts";
+import { CapabilityMethod, MethodAgent } from "./method.ts";
 import { TAXONOMY_VALUES } from "./taxonomy.ts";
 
 /** Adapters shipped with Orbit (`orbit __adapter <name>`). */
@@ -254,6 +254,8 @@ export const CALIBRATION_DEFAULTS = {
 
 export const BenchCapabilities = z.object({
   candidateProtocol: z.literal("orbit.candidate/1").optional(),
+  /** Input delivered by this adapter to an orbit.candidate/1 command. */
+  candidateInputKind: z.enum(["text", "workspace"]).optional(),
   embodied: EmbodiedCapabilities.optional(),
   /** What the benchmark is (source, version); registrations with the same id are one benchmark. */
   identity: BenchIdentity.optional(),
@@ -345,6 +347,8 @@ export type ResourceOverride = z.infer<typeof ResourceOverride>;
 export const BenchmarkList = z.object({ benchmarks: z.array(Benchmark) });
 
 export const BenchTaskList = z.object({
+  /** Set only for coverage filtered by the daemon against its local Agent registry. */
+  checkedMethod: MethodAgent.optional(),
   tasks: z.array(BenchTask),
   metrics: z.array(MetricSpec).default([]),
   capabilities: BenchCapabilities.optional(),

@@ -141,6 +141,26 @@ describe("docker shim", () => {
     );
   });
 
+  it("prefixes the Agent's configured PATH with its mounted runtimes", () => {
+    const out = rewriteDockerArgs(
+      ["run", "img", "sh"],
+      {
+        ...cfg,
+        auth: {
+          mounts: [],
+          agentDir: "/run/agent",
+          env: { PATH: "/private/bin:/bin" },
+          envFile: null,
+          pathDirs: ["/orbit/cli/bin"],
+        },
+      },
+      () => "/usr/bin:/bin",
+    );
+    expect(out.filter((a) => a.startsWith("PATH="))).toEqual([
+      "PATH=/orbit/cli/bin:/private/bin:/bin",
+    ]);
+  });
+
   it("keeps Orbit's Agent home when a native runner sets its own home", () => {
     const out = rewriteDockerArgs(
       [
@@ -1124,6 +1144,22 @@ describe("aggregation", () => {
       { job: { ...job, id: "k", spec: { ...job.spec, name: "rerun" } } as BenchJob, trials },
     ]);
     expect(two.columns.map((x) => x.key)).toEqual(["j/x", "j/y", "rerun/x", "rerun/y"]);
+    const prompt = { originalDigest: "digest" };
+    const conditions = (id: string, selected: string) => ({
+      job: {
+        ...job,
+        id,
+        spec: {
+          ...job.spec,
+          methods: job.spec.methods.slice(0, 1),
+          taskPrompts: { a: { ...prompt, selected }, b: prompt },
+        },
+      } as BenchJob,
+      trials,
+    });
+    const changed = compareJobs([conditions("one", "original"), conditions("two", "changed")]);
+    expect(changed.stats.score?.pairedTaskIds).toEqual(["b"]);
+    expect(changed.stats.score?.columns["two/x"]?.diff?.tasks).toBe(1);
     const named = { ...job, spec: { ...job.spec, name: "same" } } as BenchJob;
     const dup = compareJobs([
       { job: named, trials },

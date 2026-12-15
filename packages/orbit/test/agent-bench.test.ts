@@ -78,7 +78,7 @@ describe("bench methods name registered Agents", () => {
 
   it("renders a registered Agent's command for an agentTask", () => {
     const b = { name: "x", adapter: "harbor", path: dir, config: {}, env: {}, passEnv: [] };
-    const m = { name: "k", agent: "kimi-cli", auth: "p", model: "kimi-k2" };
+    const m = { name: "k", agent: "kimi-cli", auth: "p" };
     const spec = toRunSpec(
       { image: "img", agentTask: { instruction: "do it" } },
       m,
@@ -89,6 +89,15 @@ describe("bench methods name registered Agents", () => {
     expect(spec.command?.[0]).toBe("kimi");
     expect(spec.command).toContain("do it");
     expect(spec.auth).toBe("p");
+    expect(() =>
+      toRunSpec(
+        { image: "img", agentTask: { instruction: "do it" } },
+        { ...m, model: "kimi-k2" },
+        b as unknown as Benchmark,
+        "solve",
+        () => requireAgent("kimi-cli"),
+      ),
+    ).toThrow(/cannot apply the selected model/);
   });
 
   it("refuses Agents ASI's native runner does not launch instead of routing them to Claude", () => {

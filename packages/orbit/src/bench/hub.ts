@@ -9,7 +9,9 @@ import {
   type BenchCapabilities,
   type BenchCompatibility,
   type BenchJob,
+  type Benchmark,
   type BenchReport,
+  type BenchTask,
   type CatalogEntry,
   type CompatibilityCell,
   capabilityAllows,
@@ -52,6 +54,8 @@ export function agentBlocker(
   const lacking = requires.filter((k) => !def.capabilities[k]);
   if (lacking.length)
     return `this benchmark needs Agent capabilities ${lacking.join(", ")}, which ${def.name} does not declare`;
+  if (requires.includes("multiTurn") && !wired(def, "multiTurn"))
+    return `this benchmark needs multiTurn, but ${def.name} has no resume command`;
   return null;
 }
 
@@ -59,7 +63,7 @@ export function agentBlocker(
 export function wired(def: AgentDefinition, cap: Cap): boolean {
   if (!def.capabilities[cap]) return false;
   if (cap === "mcp" || cap === "gui") return def.command.mcp.kind !== "none";
-  if (cap === "multiTurn") return Boolean(def.command.resume?.length) || def.capabilities.multiTurn;
+  if (cap === "multiTurn") return Boolean(def.command.resume?.length);
   return true;
 }
 
@@ -202,18 +206,45 @@ export function agentCatalog(
   return { agents, external: [...ext.values()].sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1)) };
 }
 
+export function taskMethodBlocker(task: BenchTask, agent: string): string | null {
+  const limit = task.methodLimit;
+  return limit && !capabilityAllows(limit.methods, agent)
+    ? limit.reason || `task does not support ${agent}`
+    : null;
+}
+
 /** Declared admission and existence of a compatible profile; not model connectivity. */
 export function agentCompatibility(
   def: AgentDefinition,
   caps: BenchCapabilities | null | undefined,
   profiles: AuthProfile[],
+  tasks?: readonly BenchTask[],
 ): CompatibilityCell {
   if (!caps) return { state: "unknown", reason: "benchmark capabilities are not available" };
   const reason = agentBlocker(def, caps.methods, caps.requires, caps.solveBackend);
   if (reason) return { state: "blocked", reason };
+  const coverage: Pick<CompatibilityCell, "eligibleTasks" | "totalTasks"> = {};
+  if (tasks) {
+    let eligible = 0;
+    let firstReason: string | null = null;
+    for (const task of tasks) {
+      if (!task.supported) continue;
+      const blocker = taskMethodBlocker(task, def.name);
+      if (blocker) firstReason ??= blocker;
+      else eligible++;
+    }
+    coverage.eligibleTasks = eligible;
+    coverage.totalTasks = tasks.length;
+    if (!eligible)
+      return { ...coverage, state: "blocked", reason: firstReason ?? "no supported tasks" };
+  }
   if (!profiles.some((p) => p.harness === def.name && def.auth.kinds.includes(p.kind)))
-    return { state: "needs-auth", reason: `no compatible auth profile for ${def.name}` };
-  return { state: "allowed" };
+    return {
+      ...coverage,
+      state: "needs-auth",
+      reason: `no compatible auth profile for ${def.name}`,
+    };
+  return { ...coverage, state: "allowed" };
 }
 
 /** Agent × benchmark: what a submission would say, and what already ran. */
@@ -222,9 +253,11 @@ export function compatibility(
   entries: CatalogEntry[],
   jobs: JobWithSummary[],
   profiles: AuthProfile[],
+  tasksOf?: (benchmark: Benchmark) => readonly BenchTask[] | undefined,
 ): BenchCompatibility {
   const rows = entries.map((e) => {
     const caps = e.capabilities;
+    const tasks = tasksOf?.(e.benchmark);
     const cells: Record<string, CompatibilityCell> = {};
     const matching = jobs.filter(
       (job) => !job.spec.calibration && jobMatchesRegistration(job, e.benchmark),
@@ -247,7 +280,7 @@ export function compatibility(
               job: latest?.j.id,
             }
           : {};
-      const cell = agentCompatibility(def, caps, profiles);
+      const cell = agentCompatibility(def, caps, profiles, tasks);
       cells[def.name] = {
         ...evidence,
         ...cell,
@@ -309,6 +342,7 @@ export function methodLines(
       tasks: Set<string>;
       means: ReturnType<typeof taskMeans>;
       resources: BenchJob["resources"];
+      prompts: BenchJob["spec"]["taskPrompts"];
     }
   >();
   const ordered = [...jobs].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -357,9 +391,17 @@ export function methodLines(
             (trials ?? []).filter((t) => t.method === m.name && t.outcome?.evaluation === "valid"),
             metric.name,
           );
-      records.set(`${j.id}/${m.name}`, { tasks, means, resources: j.resources });
+      records.set(`${j.id}/${m.name}`, {
+        tasks,
+        means,
+        resources: j.resources,
+        prompts: j.spec.taskPrompts,
+      });
       const line = lines.get(m.name) ?? new Map<string, MethodRevisionEntry>();
-      const entry = line.get(rev.revision) ?? {
+      const identity = rev.identity?.exact ? rev.identity.digest : undefined;
+      const key = identity ?? rev.revision;
+      const entry = line.get(key) ?? {
+        identity,
         revision: rev.revision,
         basis: rev.basis,
         approximate: rev.approximate,
@@ -369,6 +411,7 @@ export function methodLines(
       };
       if (!entry.lineage && j.spec.lineage[m.name]) entry.lineage = j.spec.lineage[m.name] ?? null;
       entry.results.push({
+        lineage: j.spec.lineage[m.name] ?? null,
         benchmark: j.spec.benchmark,
         job: j.id,
         method: m.name,
@@ -382,7 +425,7 @@ export function methodLines(
         summary,
         versus: null,
       });
-      line.set(rev.revision, entry);
+      line.set(key, entry);
       lines.set(m.name, line);
       agents.set(m.name, (agents.get(m.name) ?? new Set()).add(m.agent));
     }
@@ -392,15 +435,20 @@ export function methodLines(
     const list = [...revs.values()];
     for (const entry of list) {
       for (const r of entry.results) {
-        const parent = entry.lineage?.parent;
-        const candidates = parent
-          ? all.filter((x) => x.revision === parent)
-          : list.filter((x) => x.revision !== entry.revision);
+        const { parent, parentRef } = r.lineage ?? {};
+        const candidates = parentRef
+          ? all.filter((x) => x.identity === parentRef.identity)
+          : parent
+            ? all.filter((x) => x.revision === parent)
+            : list.filter((x) => x !== entry);
         const earlier = candidates
           .flatMap((x) => x.results.map((res) => ({ x, res })))
           .filter(
             ({ res }) =>
-              res.benchmark === r.benchmark && res.condition === r.condition && res.at < r.at,
+              (!parentRef || (res.job === parentRef.job && res.method === parentRef.method)) &&
+              res.benchmark === r.benchmark &&
+              res.condition === r.condition &&
+              res.at < r.at,
           )
           .sort((a, b) => b.res.at.localeCompare(a.res.at));
         const current = records.get(`${r.job}/${r.method}`);
@@ -408,13 +456,15 @@ export function methodLines(
         for (const pick of earlier) {
           const previous = records.get(`${pick.res.job}/${pick.res.method}`);
           if (!previous) continue;
-          const resourceMismatch = [...current.tasks].some(
+          const conditionsDiffer = [...current.tasks].some(
             (task) =>
               previous.tasks.has(task) &&
-              stableDigest(current.resources?.[task] ?? {}) !==
-                stableDigest(previous.resources?.[task] ?? {}),
+              (stableDigest(current.resources?.[task] ?? {}) !==
+                stableDigest(previous.resources?.[task] ?? {}) ||
+                stableDigest(current.prompts?.[task] ?? {}) !==
+                  stableDigest(previous.prompts?.[task] ?? {})),
           );
-          if (resourceMismatch) continue;
+          if (conditionsDiffer) continue;
           const diff = pairedDiff(previous.means, current.means);
           if (!diff) continue;
           r.versus = {

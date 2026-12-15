@@ -158,6 +158,12 @@ def main():
         assert frozen_result['mode']=='evaluate' and frozen_result['test_score']==100,frozen_result
         assert frozen_result['source']['snapshot_id']==flash_result['snapshot_id'],frozen_result
         assert not list(frozen.rglob('*worker*.json'))
+        tickets = [json.loads(path.read_text()) for path in (out/'flash-evaluations').glob('*/ticket.json')]
+        selected = [item['body'] for item in tickets
+                    if item['context']['candidate_id'] == flash_result['snapshot_id']]
+        assert len({tuple(body['tasks']) for body in selected}) >= 2
+        assert len({body['methods'][0]['candidate']['digest'] for body in selected}) == 1
+        assert all(set(body['taskPrompts']) == set(body['tasks']) for body in selected)
         print('FlashRSI formal OPRO improvement + held-out frozen evaluation passed',flush=True)
     runs=[run for run in orbit('ps','-a','--limit','1000','--json') if run['id'] not in before]
     assert runs and all(run['cleanup']=='done' for run in runs),runs

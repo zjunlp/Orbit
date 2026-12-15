@@ -46,6 +46,11 @@ export function CompatibilityStatus({
       aria-label={`Compatibility for ${draft.name || draft.agent}`}
     >
       <p role={blocker ? "alert" : "status"}>{message}</p>
+      {cli && cell?.eligibleTasks !== undefined && cell.totalTasks !== undefined && (
+        <p>
+          {cell.eligibleTasks} of {cell.totalTasks} listed tasks admit this Agent.
+        </p>
+      )}
       {cli && registryNotice && <p>{registryNotice}</p>}
       {cli && (
         <div className="bench-compatibility-links">

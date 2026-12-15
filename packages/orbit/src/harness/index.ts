@@ -1,10 +1,11 @@
 import { copyFileSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { type AuthEntry, parseCodexLogin, secretValues } from "../auth/index.ts";
-import type { AgentDefinition, Method } from "../contracts/index.ts";
+import type { AgentDefinition, AuthProfile, Method } from "../contracts/index.ts";
 import { AGENT_HOME } from "../executor/layout.ts";
 import { copyInspectedBundle } from "../lib/bundle.ts";
 import { copyTreeInto, readRegular, realDirs, writePrivateFile } from "../lib/safe-fs.ts";
+import { renderTemplate } from "./definitions.ts";
 import { installAgentTools, preserveCodexMcp } from "./mcp.ts";
 import { AgentError, type HostCli, renderCommand } from "./registry.ts";
 
@@ -18,6 +19,7 @@ export function agentHomeDir(def: AgentDefinition, agentDir: string): string {
 
 export interface Prepared {
   mounts: { source: string; target: string; mode: "ro" }[];
+  pathDirs: string[];
   /** Non-secret environment. */
   env: Record<string, string>;
   /** Secret environment, passed through a private `--env-file`. */
@@ -31,6 +33,39 @@ export interface Prepared {
 }
 
 const tomlString = (s: string) => JSON.stringify(s);
+
+export function effectiveModel(
+  method: Pick<Method, "model">,
+  profile?: Pick<AuthProfile, "model"> | null,
+): string | undefined {
+  return method.model ?? profile?.model;
+}
+
+/** Validate options only when Orbit owns the invocation. Adapters may build their own command. */
+export function agentOptionProblem(
+  def: AgentDefinition,
+  method: Pick<Method, "model" | "effort">,
+  phase: "run" | "resume" = "run",
+): string | null {
+  if (method.model !== undefined && !method.model.trim()) return "model must not be empty";
+  const argv = renderTemplate(def.command[phase] ?? [], {
+    instruction: "_",
+    home: "_",
+    session: phase === "resume" ? "_" : undefined,
+    model: method.model ? "{model}" : undefined,
+    effort: method.effort ? "{effort}" : undefined,
+  });
+  if (
+    method.model &&
+    !def.auth.modelEnv &&
+    !Object.values(def.auth.env).some((v) => v.includes("{model}")) &&
+    !argv.some((v) => v.includes("{model}"))
+  )
+    return `${def.name} cannot apply the selected model in its ${phase} command or environment`;
+  if (method.effort && !argv.some((v) => v.includes("{effort}")))
+    return `${def.name} cannot apply the selected effort in its ${phase} command`;
+  return null;
+}
 
 /** Codex config: the container is the sandbox, so Codex itself runs without approvals or sandboxing. */
 export function codexConfig(entry: AuthEntry): string {
@@ -57,11 +92,9 @@ const writePrivate = writePrivateFile;
 /** Fill `{model}`, `{baseUrl}` and `{home}` in a definition's declared environment. */
 function agentEnv(def: AgentDefinition, entry: AuthEntry, home: string): Record<string, string> {
   const p = entry.profile;
+  const values = { model: p.model, baseUrl: p.baseUrl, home };
   const fill = (v: string) =>
-    v
-      .replace(/\{model\}/g, p.model ?? "")
-      .replace(/\{baseUrl\}/g, p.baseUrl ?? "")
-      .replace(/\{home\}/g, home);
+    v.replace(/\{(model|baseUrl|home)\}/g, (_, name: keyof typeof values) => values[name] ?? "");
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(def.auth.env)) env[k] = fill(v);
   if (def.auth.homeEnv && def.auth.home) env[def.auth.homeEnv] = home;
@@ -97,7 +130,7 @@ export async function prepareAgent(
   mkdirSync(agentDir, { recursive: true });
   realDirs(agentDir, dir);
   const home = def.auth.home ?? `${AGENT_HOME}/${def.name}`;
-  const env: Record<string, string> = { ...p.env, DISABLE_AUTOUPDATER: "1" };
+  const env: Record<string, string> = { ...def.env, ...p.env, DISABLE_AUTOUPDATER: "1" };
   const secretEnv: Record<string, string> = {};
   let setup: string | null = null;
   let cli: HostCli | null = null;
@@ -130,6 +163,7 @@ export async function prepareAgent(
   }
 
   const mounts: Prepared["mounts"] = [];
+  const pathDirs = def.install.kind === "image" ? [...def.install.pathDirs] : [];
   if (def.install.kind === "host") {
     cli = await opts.hostCli(def);
     if (!cli)
@@ -137,13 +171,19 @@ export async function prepareAgent(
         `${def.name} not found on the daemon's PATH${def.install.pathEnv ? ` (set ${def.install.pathEnv})` : ""}`,
       );
     mounts.push({ source: cli.source, target: cli.target, mode: "ro" });
+    if (cli.node) {
+      const nodeDir = "/opt/orbit/node/bin";
+      mounts.push({ source: cli.node, target: join(nodeDir, "node"), mode: "ro" });
+      pathDirs.push(nodeDir);
+    }
+    pathDirs.push(...cli.pathDirs);
   } else if (def.install.kind === "install") {
     setup = def.install.script;
     // Global npm installs go to the Agent home, which the (non-root) run user can write.
     env.NPM_CONFIG_PREFIX = `${home}/.prefix`;
   }
 
-  return { mounts, env, secretEnv, secrets: secretValues(entry), cli, setup };
+  return { mounts, pathDirs, env, secretEnv, secrets: secretValues(entry), cli, setup };
 }
 
 const RELAY_MODEL_VARS = [
@@ -205,6 +245,8 @@ export function agentCommand(
   mcp = false,
 ): string[] {
   if (!def.command.run) throw new AgentError(`${def.name} cannot run an instruction`);
+  const problem = agentOptionProblem(def, method);
+  if (problem) throw new AgentError(problem);
   return renderCommand(def, "run", {
     instruction,
     mcp,
@@ -223,6 +265,8 @@ export function resumeAgentCommand(
 ): string[] {
   if (!def.command.resume)
     throw new AgentError(`${def.name} cannot continue a session; provide a command instead`);
+  const problem = agentOptionProblem(def, method, "resume");
+  if (problem) throw new AgentError(problem);
   return renderCommand(def, "resume", {
     mcp,
     instruction:

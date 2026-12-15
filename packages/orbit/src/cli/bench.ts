@@ -8,7 +8,6 @@ import {
   BenchSplitRequest,
   BenchTaxonomy,
   benchCoverage,
-  capabilityAllows,
   formatCalibration,
   MethodAgent,
   PolicyDefinition,
@@ -34,16 +33,7 @@ import { readBounded } from "./task-file.ts";
 async function listedTasks(client: OrbitClient, name: string, method?: string) {
   if (method === undefined) return client.benchTasks(name);
   const agent = MethodAgent.parse(method);
-  const { tasks, capabilities } = await client.benchInfo(name);
-  const allowed = !capabilities || capabilityAllows(capabilities.methods, agent);
-  return tasks.map((task) => {
-    if (!task.supported) return task;
-    if (!allowed)
-      return { ...task, supported: false, reason: `${name} does not support ${agent} methods` };
-    if (task.methodLimit && !capabilityAllows(task.methodLimit.methods, agent))
-      return { ...task, supported: false, reason: task.methodLimit.reason };
-    return task;
-  });
+  return (await client.benchInfo(name, agent)).tasks;
 }
 
 export function registerBench(program: Command, client: () => Promise<OrbitClient>, print: Print) {

@@ -93,17 +93,14 @@ async def solve(directory, task, output):
         raise TypeError("text benchmark input must contain a question id and prompt")
     identity = task.get("task_id")
     payload = json.loads((directory / "config.json").read_text())
-    if not isinstance(identity, str) or identity not in payload["prompts"]:
-        raise ValueError("benchmark task_id must match a selected public catalog task")
-    original = payload["prompts"][identity]["original"]
-    if question["prompt"] != original:
-        raise ValueError("benchmark prompt differs from the pinned public catalog")
+    if not isinstance(identity, str):
+        raise ValueError("benchmark task_id is required")
     selected = Snapshot.load(directory / "snapshot.json")
     if selected.id != payload["snapshot_id"]:
         raise ValueError("candidate Snapshot identity changed")
     config = credentials(payload["config"], payload["credential_env"], resolve=True)
     agent = load_agent(payload["agent_class"]).from_snapshot(selected, config)
-    prompt = payload["prompts"][identity]["selected"]
+    prompt = question["prompt"]
     trajectory = await agent.run(prompt, working_dir=Path(task["workdir"]))
     record = _trajectory_record(trajectory)
     record.pop("task", None)

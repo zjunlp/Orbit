@@ -12,7 +12,9 @@ from types import MappingProxyType
 from flashrsi.benchmarks._data import _split_tasks
 from flashrsi.core import Benchmark, Task, Trajectory
 
-from orbit_evals import EvaluationError, candidate_flashrsi, source_digest
+from orbit_evals import (EvaluationError, candidate_flashrsi, evaluation_request,
+                         evaluation_samples, source_digest)
+from ._binding import HarnessBinding
 from orbit_evals.candidate_flashrsi import credentials, load_agent, plain
 from orbit_evals.protocol import write_json
 
@@ -24,6 +26,7 @@ class FlashRSIBenchmark(Benchmark):
         super().__init__()
         self.options, self.config = plain(options), plain(benchmark_config)
         self.client, self.catalog = client, catalog
+        self.binding = HarnessBinding(self.options)
         self.name = self.config["name"]
         primary = next(
             (m for m in catalog.get("metrics", []) if m.get("primary")),
@@ -40,15 +43,17 @@ class FlashRSIBenchmark(Benchmark):
             raise ValueError(
                 "FlashRSI requires an official mean of a higher-is-better primary metric with one trial per task"
             )
-        if (
-            catalog.get("capabilities", {}).get("candidateProtocol")
-            != "orbit.candidate/1"
-        ):
-            raise ValueError("benchmark must support the orbit.candidate/1 protocol")
+        if self.binding.harness is None:
+            capabilities = catalog.get("capabilities") or {}
+            if (capabilities.get("candidateProtocol") != "orbit.candidate/1"
+                    or capabilities.get("candidateInputKind") != "text"):
+                raise ValueError("FlashRSI requires an orbit.candidate/1 single-question text benchmark")
         if not catalog.get("benchmarkDigest"):
             raise ValueError("benchmark catalog must include its pinned digest")
         self._tasks = {}
         for descriptor in catalog["tasks"]:
+            if not descriptor.get("supported", True):
+                continue
             public = descriptor.get("public") or {}
             prompt = public.get("prompt")
             if not isinstance(prompt, str) or not prompt.strip():
@@ -138,6 +143,33 @@ class FlashRSIBenchmark(Benchmark):
                     "only the public solve prompt may be changed; benchmark task identity and scoring stay fixed"
                 )
         selected = snapshot or target.snapshot
+        body = await asyncio.to_thread(self._request, target, selected, tasks)
+        result = await self.client.evaluate_async(
+            body,
+            context={"framework": "flashrsi", "candidate_id": selected.id},
+        )
+        trajectories = await asyncio.to_thread(
+            self._trajectories, tasks, selected.id, result, body["methods"][0]
+        )
+        if on_rollout is not None:
+            on_rollout(trajectories)
+        return self.validate_results(tasks, trajectories)
+
+    def _request(self, target, selected, tasks):
+        ids = [task.task_id for task in tasks]
+        if self.binding.harness is not None:
+            if any(t.question != self._tasks[t.task_id].question for t in tasks):
+                raise ValueError("prompt edits require FlashRSI text candidate mode")
+            if self.binding.bundle_from is not None:
+                with selected.check_out() as source:
+                    return self.binding.request(self.client, self.name, self.catalog, ids,
+                                                selected.id, source=source)
+            return self.binding.request(self.client, self.name, self.catalog, ids, selected.id)
+        method = {"name": "candidate", "agent": "external", "candidate": self._candidate(target, selected)}
+        return evaluation_request(self.name, method, ids, catalog=self.catalog,
+                                  task_prompts={task.task_id: task.question for task in tasks})
+
+    def _candidate(self, target, selected):
         cls = type(target)
         entry = f"{cls.__module__}:{cls.__qualname__}"
         if cls.__module__ == "__main__" or load_agent(entry) is not cls:
@@ -156,17 +188,11 @@ class FlashRSIBenchmark(Benchmark):
                 "snapshot_id": selected.id,
                 "config": config,
                 "credential_env": self.credential_env,
-                "prompts": {
-                    task.task_id: {
-                        "original": self._tasks[task.task_id].question,
-                        "selected": task.question,
-                    }
-                    for task in tasks
-                },
             },
         )
         shutil.copyfile(candidate_flashrsi.__file__, directory / "entry.py")
-        candidate = {
+        return {
+            "inputKind": "text",
             "source": str(directory),
             "digest": source_digest(directory),
             "command": self.options.get(
@@ -180,44 +206,30 @@ class FlashRSIBenchmark(Benchmark):
             ),
             "mounts": self.options.get("mounts", []),
         }
-        result = await self.client.evaluate_async(
-            {
-                "benchmark": self.name,
-                "tasks": [task.task_id for task in tasks],
-                "seeds": 1,
-                "methods": [
-                    {"name": "candidate", "agent": "external", "candidate": candidate}
-                ],
-                "expectedBenchmarkDigest": self.catalog["benchmarkDigest"],
-            },
-            context={"framework": "flashrsi", "candidate_id": selected.id},
-        )
-        trajectories = await asyncio.to_thread(
-            self._trajectories, tasks, selected.id, result
-        )
-        if on_rollout is not None:
-            on_rollout(trajectories)
-        return self.validate_results(tasks, trajectories)
 
-    def _trajectories(self, tasks, snapshot_id, result):
-        if result.get("cleanup", {}).get("complete") is not True:
-            raise EvaluationError(
-                "evaluation cleanup must complete before returning trajectories"
-            )
+    def _trajectories(self, tasks, snapshot_id, result, submitted=None):
         report = result["report"]
         if report["metric"] != self.primary_metric or len(report["methods"]) != 1:
             raise EvaluationError(
                 "evaluation report changed its metric or candidate method"
             )
         method = report["methods"][0]
-        entries = method["entries"]
+        entries = evaluation_samples(result, method=submitted["name"] if submitted else None)
+        native = self.binding.harness is None
+        candidate = (submitted or {}).get("candidate")
+        if not native and candidate:
+            source = Path(candidate["source"])
+            if all((source / f).is_file() for f in ("snapshot.json", "entry.py", "config.json")):
+                config = json.loads((source / "config.json").read_text())
+                if "snapshot_id" in config and "agent_class" in config:
+                    snapshot_id = config["snapshot_id"]
+                    native = True
         ids = [task.task_id for task in tasks]
         if len(entries) != len(ids) or {entry["task"] for entry in entries} != set(ids):
             raise EvaluationError(
                 "evaluation must return exactly one trial per requested task"
             )
         by_task = {entry["task"]: entry for entry in entries}
-        trials = {trial["id"]: trial for trial in result["trials"]}
         traces, trajectories = {}, []
         for task in tasks:
             entry = by_task[task.task_id]
@@ -226,20 +238,24 @@ class FlashRSIBenchmark(Benchmark):
                     "invalid evaluation cannot become FlashRSI fitness"
                 )
             run_id = entry["solveRunId"]
-            if run_id not in traces:
-                traces[run_id] = json.loads(
-                    self.client.read_artifact(run_id, "flashrsi-trajectories.json")
-                )
-            evidence = traces[run_id]
-            if (
-                evidence.get("schema") != "orbit.flashrsi-trajectories/1"
-                or evidence.get("snapshot_id") != snapshot_id
-            ):
-                raise EvaluationError(
-                    "solver trajectory belongs to a different candidate"
-                )
-            raw = evidence["trajectories"][task.task_id]
-            outcome = trials[entry["trial"]]["outcome"]
+            if native:
+                if run_id not in traces:
+                    traces[run_id] = json.loads(
+                        self.client.read_artifact(run_id, "flashrsi-trajectories.json")
+                    )
+                evidence = traces[run_id]
+                if (evidence.get("schema") != "orbit.flashrsi-trajectories/1"
+                        or evidence.get("snapshot_id") != snapshot_id):
+                    raise EvaluationError("solver trajectory belongs to a different candidate")
+                raw = evidence["trajectories"][task.task_id]
+            else:
+                if run_id not in traces:
+                    traces[run_id] = self.client.read_trajectory(run_id)
+                atif = traces[run_id]
+                raw = {"status": "finished", "output": "", "messages": [
+                    {"type": "OrbitTrajectory", "atif": atif, "available": atif is not None}
+                ]}
+            outcome = entry["outcome"]
             metrics = {
                 **outcome.get("metrics", {}),
                 self.primary_metric: entry["value"],
@@ -254,11 +270,9 @@ class FlashRSIBenchmark(Benchmark):
                     "trial_id": entry["trial"],
                     "official": method.get("official"),
                     "benchmark_digest": self.catalog["benchmarkDigest"],
-                    "artifacts": [
-                        item
-                        for item in result.get("artifacts", [])
-                        if item["run_id"] in {run_id, entry["verifyRunId"]}
-                    ],
+                    "method": entry["method"],
+                    "identity": entry["identity"],
+                    "artifacts": entry["artifacts"],
                 },
             )
             trajectories.append(

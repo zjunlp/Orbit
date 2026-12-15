@@ -131,6 +131,16 @@ const CommonBenchJobSpec = z.object({
   /** Task ids; default: every supported task. */
   tasks: z.array(z.string()).default([]),
   methods: z.array(Method).min(1),
+  /** Per-sample text variations are evaluation inputs, never part of the executable snapshot. */
+  taskPrompts: z
+    .record(
+      z.string().min(1),
+      z.strictObject({
+        originalDigest: ContentDigest,
+        selected: z.string().min(1).optional(),
+      }),
+    )
+    .optional(),
   /** Adapter options, e.g. asi `promptLevel` (default b1). */
   options: z.record(z.string(), z.string()).default({}),
   checkpoint: CheckpointPolicy.optional(),
@@ -567,6 +577,15 @@ export const BenchJob = z.object({
 });
 
 export type BenchJob = z.infer<typeof BenchJob>;
+
+/** Current admission result. A check reserves no request, job or resources. */
+export const BenchJobCheck = z.object({
+  benchmark: ProfileName,
+  tasks: z.array(z.string()),
+  taskSet: TaskSetDigest,
+  revisions: BenchJob.shape.revisions,
+});
+export type BenchJobCheck = z.infer<typeof BenchJobCheck>;
 
 /** Null means no retained Job was found; a request may still be in flight. */
 export const BenchSubmissionLookup = z.strictObject({ job: BenchJob.nullable() });

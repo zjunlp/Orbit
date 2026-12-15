@@ -197,6 +197,10 @@ export function rewriteDockerArgs(
     for (const m of cfg.auth.mounts) inject.push("-v", `${m.source}:${m.target}:${m.mode}`);
     inject.push("-v", `${cfg.auth.agentDir}:${AGENT_HOME}`);
     for (const [k, v] of Object.entries(cfg.auth.env)) {
+      if (k === "PATH") {
+        if (!pathSet) inject.push("-e", envValue(`PATH=${v}`));
+        continue;
+      }
       const target = k === "CODEX_HOME" || k === "CLAUDE_CONFIG_DIR" ? agentHome : inject;
       target.push("-e", `${k}=${v}`);
     }

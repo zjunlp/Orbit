@@ -422,6 +422,7 @@ function UnavailableSelection({
 }
 
 function RevisionRow({ r, x }: { r: MethodRevisionEntry; x: Result }) {
+  const lineage = x.lineage === undefined ? r.lineage : x.lineage;
   const metric = x.metric ?? SCORE;
   const s = x.summary.metrics[metric.name];
   const v = x.versus;
@@ -432,7 +433,12 @@ function RevisionRow({ r, x }: { r: MethodRevisionEntry; x: Result }) {
     <tr>
       <td>
         <span className="mono rev">{r.revision}</span> <CopyButton text={r.revision} />
-        {r.approximate && (
+        {r.identity && (
+          <div className="mono catalog-sub" title={r.identity}>
+            {r.identity.slice(0, 19)} <CopyButton text={r.identity} />
+          </div>
+        )}
+        {r.approximate && !r.identity && (
           <div
             className="faint catalog-sub"
             title="Some execution details were unavailable when this configuration version was recorded"
@@ -446,13 +452,17 @@ function RevisionRow({ r, x }: { r: MethodRevisionEntry; x: Result }) {
         {basisText(r)}
       </td>
       <td>
-        {r.lineage?.parent ? (
-          <span className="mono">Based on {r.lineage.parent}</span>
+        {lineage?.parentRef ? (
+          <span className="mono" title={lineage.parentRef.identity}>
+            Based on {lineage.parentRef.job}/{lineage.parentRef.method}
+          </span>
+        ) : lineage?.parent ? (
+          <span className="mono">Based on {lineage.parent}</span>
         ) : (
           <span className="faint">no source configuration recorded</span>
         )}
-        {r.lineage?.note && <div className="catalog-sub">{r.lineage.note}</div>}
-        {(r.lineage?.informedBy ?? []).map((t) => (
+        {lineage?.note && <div className="catalog-sub">{lineage.note}</div>}
+        {(lineage?.informedBy ?? []).map((t) => (
           <Link key={t} className="chip link mono" href={trialPath(t.split(".")[0] ?? "", t)}>
             {t.split(".").pop()}
           </Link>

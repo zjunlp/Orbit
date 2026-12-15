@@ -196,6 +196,104 @@ const post = (url: string, input: BenchJobSubmissionInput, folder = "", signal?:
     signal,
   });
 
+it("checks a concrete submission through the CLI and HTTP without reserving a request or creating jobs", async () => {
+  const f = await fixture();
+  const cli = join(f.root, "fixture-cli");
+  writeFileSync(cli, "synthetic CLI content");
+  vi.spyOn(f.agents, "host").mockResolvedValue({
+    name: "codex",
+    source: cli,
+    hostBin: cli,
+    target: "/fixture/cli",
+    pathDirs: ["/fixture"],
+    version: "fixture-1",
+  });
+  expect(await f.client.benchInfo("fixture", "codex")).toMatchObject({
+    checkedMethod: "codex",
+    tasks: [{ supported: true }, { supported: true }],
+  });
+  await expect(f.client.benchInfo("fixture", "missing-cli")).rejects.toThrow("unknown Agent");
+  const file = join(f.root, "submission.json");
+  writeFileSync(file, JSON.stringify(f.input));
+  const program = new Command().exitOverride();
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  registerBench(program, async () => f.client, vi.fn());
+  await program.parseAsync(["bench", "submit", "--check", "--json", file], { from: "user" });
+  const check = JSON.parse(log.mock.calls[0]?.[0]);
+  expect(check).toMatchObject({
+    benchmark: "fixture",
+    tasks: ["one", "two"],
+    revisions: {
+      candidate: { identity: { digest: expect.stringMatching(/^sha256:/), exact: true } },
+    },
+  });
+  expect(check).not.toHaveProperty("id");
+  const mismatch = { ...f.input, tasks: ["missing"] };
+  await expect(f.client.benchCheck(mismatch)).rejects.toThrow("missing");
+  await expect(f.client.benchSubmit(mismatch)).rejects.toThrow("missing");
+  expect(f.store.listJobs()).toHaveLength(0);
+  expect(f.store.listRuns()).toHaveLength(0);
+  expect(f.advance).not.toHaveBeenCalled();
+  vi.mocked(f.agents.info).mockImplementationOnce(async (definition) => ({
+    definition,
+    available: false,
+    detail: "fixture host CLI missing",
+    version: null,
+  }));
+  await expect(f.client.benchCheck(f.input)).rejects.toThrow("fixture host CLI missing");
+  const job = await f.client.benchSubmit(f.input);
+  expect(check.taskSet).toBe(job.taskSet);
+  expect(check.revisions).toEqual(job.revisions);
+});
+
+it("keeps structural coverage, preflight and submission consistent on incompatible tasks", async () => {
+  const f = await fixture();
+  const cases = [
+    { agent: "dsh", caps: { solveBackend: "process" }, reason: "process Runs" },
+    { agent: "dsh", caps: { requires: ["mcp"] }, reason: "no MCP wiring" },
+    {
+      agent: "codex",
+      caps: {},
+      limit: { methods: ["oracle"], reason: "oracle only" },
+      reason: "oracle only",
+    },
+  ];
+  for (const { agent, caps, limit, reason } of cases) {
+    const listing = {
+      tasks: [{ id: "one", title: null, supported: true, reason: null, methodLimit: limit }],
+      capabilities: {
+        methods: ["cli", "oracle"],
+        conditions: {},
+        scoreKind: "binary",
+        rescore: "score",
+        ...caps,
+      },
+    };
+    writeFileSync(
+      join(f.root, "adapter.mjs"),
+      `#!${process.execPath}\nconsole.log(JSON.stringify(${JSON.stringify(listing)}));\n`,
+    );
+    const input = {
+      benchmark: "fixture",
+      tasks: ["one"],
+      methods: [{ name: "candidate", agent, auth: "fixture" }],
+    };
+    const coverage = await f.client.benchInfo("fixture", agent);
+    expect(coverage.tasks[0]).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining(reason),
+    });
+    const rejection = await f.client.benchCheck(input).catch((error: Error) => error);
+    expect(rejection).toMatchObject({ status: 400, message: expect.stringContaining(reason) });
+    await expect(f.client.benchSubmit(input)).rejects.toMatchObject({
+      status: 400,
+      message: (rejection as Error).message,
+    });
+  }
+  expect(f.store.listJobs()).toHaveLength(0);
+  expect(f.store.listRuns()).toHaveLength(0);
+});
+
 it("merges concurrent requests, rejects a different in-flight body, and creates one trial matrix", async () => {
   const f = await fixture();
   writeFileSync(f.hold, "hold");

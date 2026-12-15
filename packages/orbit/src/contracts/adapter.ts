@@ -56,6 +56,8 @@ export const ORBIT_OWNED_SPEC_FIELDS = [
   "auth",
   "agentBundle",
   "agentBundleDigest",
+  "agentOptions",
+  "agentPin",
   "agent",
   "parentId",
   "priority",

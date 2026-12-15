@@ -13,6 +13,7 @@ import {
   type Benchmark,
   type BenchReport,
   fitRunName,
+  isCliMethod,
   isTerminal,
   type Method,
   type Outcome,
@@ -461,13 +462,16 @@ export class TrialMachine {
     const spec = applyOverride(
       toRunSpec(
         reply.spec,
-        trial.method,
+        reply.spec.agentTask && isCliMethod(trial.method)
+          ? { ...trial.method, model: job.revisions[t.method]?.basis.model ?? trial.method.model }
+          : trial.method,
         b,
         "solve",
         () => this.deps.agentDef(trial.method),
         trial.staging,
         job.revisions[trial.method.name]?.basis.bundleDigest,
         trial,
+        job.spec.taskPrompts?.[t.task],
       ),
       runnerVerified
         ? { ...override, timeoutMin: undefined }

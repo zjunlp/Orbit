@@ -76,7 +76,10 @@ def _connector_class():
                     if sep:
                         env[key] = value
             lines = [f"export {k}={shlex.quote(v)}" for k, v in env.items() if k != "PATH"]
-            if h["pathDirs"]:
+            if env.get("PATH"):
+                path = ":".join([*h["pathDirs"], env["PATH"]])
+                lines.append(f"export PATH={shlex.quote(path)}")
+            elif h["pathDirs"]:
                 lines.append(f'export PATH={shlex.quote(":".join(h["pathDirs"]))}:"$PATH"')
             return "\n".join(lines) + "\n"
 
@@ -91,7 +94,7 @@ def _connector_class():
                 local.write_text(self._env_script())
                 local.chmod(0o600)
                 await environment.upload_file(local, remote)
-            command = f". {remote}; rm -f {remote}; exec {shlex.join(argv)}"
+            command = f". {remote}; command -p rm -f {remote}; exec {shlex.join(argv)}"
             try:
                 result = await environment.exec(command)
             finally:

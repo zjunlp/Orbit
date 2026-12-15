@@ -91,6 +91,7 @@ function fixture() {
 it("captures immutable output and native session, clears credentials and resets phase markers on restore", async () => {
   const { ctx, run } = fixture();
   run.spec.auth = "fixture";
+  run.spec.agentOptions = { model: "fixture", effort: "low" };
   run.spec.agentBundle = "/original-method-bundle";
   run.spec.agentBundleDigest = "a".repeat(64);
   await capture(ctx, run.id, "container");
@@ -116,6 +117,9 @@ it("captures immutable output and native session, clears credentials and resets 
   expect(statSync(join(ctx.dirs(next.id).output, "progress")).mtimeMs).toBe(946684800000);
   expect(next.spec.timeoutMin).toBe(25);
   expect(next.spec.command.slice(0, 3)).toEqual(["codex", "exec", "resume"]);
+  expect(next.spec.command).toContain("fixture");
+  expect(next.spec.command).toContain("model_reasoning_effort=low");
+  expect(next.spec.agentOptions).toEqual(run.spec.agentOptions);
   expect(next.spec.tags).toEqual({ resumedFrom: run.id });
   expect(next.spec.group).toBeUndefined();
   expect(next.spec.agentBundle).toBeUndefined();

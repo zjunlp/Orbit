@@ -112,10 +112,21 @@ describe("structured benchmark input", () => {
         rescore: "score",
       },
     });
-    vi.spyOn(client, "benchInfo").mockResolvedValue(listing);
+    const info = vi.spyOn(client, "benchInfo").mockResolvedValue(listing);
     const output = capture();
     await program().parseAsync(["node", "orbit", "bench", "info", "fixture", "--json"]);
     expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toEqual(listing);
+    await program().parseAsync([
+      "node",
+      "orbit",
+      "bench",
+      "info",
+      "fixture",
+      "--method",
+      "codex",
+      "--json",
+    ]);
+    expect(info).toHaveBeenLastCalledWith("fixture", "codex");
   });
 
   it("reads files and chunked stdin with identical normalization", async () => {
@@ -139,6 +150,34 @@ describe("structured benchmark input", () => {
     writeFileSync(oversized, Buffer.alloc(1024 * 1024 + 1));
     await expect(readBenchSubmission(oversized)).rejects.toThrow(/exceeds/);
   });
+  it("refuses a pinned SDK or JSON request on a daemon without identity checks", async () => {
+    const output = capture();
+    const health = vi
+      .spyOn(client, "health")
+      .mockResolvedValue({ ok: true, pid: 1, version: "old", startedAt: time });
+    const submit = vi.spyOn(client, "benchSubmit");
+    const args = [
+      "node",
+      "orbit",
+      "bench",
+      "submit",
+      inputFile({ ...spec, expectedIdentities: { candidate: `sha256:${"a".repeat(64)}` } }),
+      "--json",
+    ];
+    await program().parseAsync([...args, "--plan"]);
+    expect(health).not.toHaveBeenCalled();
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0])).enforcedChecks).toContain(
+      "bench.expectedIdentities",
+    );
+    await program().parseAsync(args);
+    expect(health).toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0])).error).toMatchObject({
+      kind: "rejected",
+      message: expect.stringMatching(/does not check/),
+    });
+  });
+
   it("plans offline and submits exactly the fingerprinted body with equivalent defaults", async () => {
     const output = capture();
     const connect = vi.fn(async () => client);

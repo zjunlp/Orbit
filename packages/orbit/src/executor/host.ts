@@ -14,12 +14,14 @@ import type { UsageSampler } from "./usage.ts";
 /** The Agent CLI and credentials prepared for a run's `spec.auth` (see harness `prepareAgent`). */
 export interface PreparedAgent {
   mounts: { source: string; target: string; mode: "ro" }[];
+  /** Search paths for the CLI and any supplied runtime, including image installs. */
+  pathDirs: string[];
   /** Non-secret environment. */
   env: Record<string, string>;
   /** Secret environment, passed through a private env file. */
   secretEnv: Record<string, string>;
   /** The host CLI when the definition mounts one. */
-  cli: { pathDirs: string[]; version: string } | null;
+  cli: { version: string } | null;
   /** Shell command the run executes before the Agent (`install` Agents). */
   setup: string | null;
 }

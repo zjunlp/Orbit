@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { BUILTIN_SEEDS } from "../src/harness/definitions.ts";
 import { AgentRegistry, locateCodex, locateHost } from "../src/harness/registry.ts";
 
 const roots: string[] = [];
@@ -34,6 +35,38 @@ function info(env: NodeJS.ProcessEnv) {
   if (!def) throw new Error("Codex definition is missing");
   return registry.info(def);
 }
+
+it("reserves every shipped Agent name, including installer definitions", () => {
+  const registry = new AgentRegistry(join(temp(), "agents.json"));
+  for (const seed of BUILTIN_SEEDS) {
+    expect(() => registry.put(seed)).toThrow(/built in/);
+    expect(() => registry.remove(seed.name)).toThrow(/built in/);
+  }
+  expect(registry.list()).toHaveLength(BUILTIN_SEEDS.length);
+});
+
+it("uses the current host program when replacing or recreating a registered Harness", async () => {
+  const root = temp();
+  const registry = new AgentRegistry(join(root, "agents.json"));
+  const register = (version: string) => {
+    const binary = file(join(root, version, "demo"), `#!/bin/sh\necho ${version}\n`);
+    return registry.put({
+      name: "demo",
+      install: { kind: "host", binary, mount: "/opt/demo" },
+      command: { run: ["demo", "{instruction}"] },
+    });
+  };
+  const first = register("v0");
+  expect((await registry.host(first))?.version).toBe("v0");
+  const second = register("v1");
+  expect(await registry.host(second)).toMatchObject({
+    version: "v1",
+    source: join(root, "v1", "demo"),
+  });
+  expect((await registry.host(first))?.version).toBe("v0");
+  registry.remove("demo");
+  expect((await registry.host(register("v2")))?.version).toBe("v2");
+});
 
 it("mounts an absolute host CLI as its basename in the container PATH", () => {
   const root = temp();
