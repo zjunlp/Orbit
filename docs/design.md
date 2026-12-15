@@ -20,7 +20,7 @@
 取消、恢复与确认清理）、一个资源账本和一个记录库（日志、指标、产物、ATIF、评测证据）。
 
 **与 RSI 框架的边界。** 框架通过 SDK 与插件（§7.11）提交候选评测，决定 H₀、修改范围、数据划分、采样、反馈使用与下一轮选择。
-Benchmark 定义任务环境和评分。Orbit 执行、核验并交付报告与获准产物。插件只转换输入和反馈，不另行调用框架的 benchmark setup、verifier 或 grade。
+Benchmark 定义任务环境和评分。Orbit 执行、核验并交付报告与可见证据。插件只转换输入和反馈，不另行调用框架的 benchmark setup、verifier 或 grade。
 Orbit 记录来源与血缘，不维护进化状态机。改进计算可单独使用普通 Run，参数 Sweep 仍为通用执行接口。
 
 **核心不变量**
@@ -596,6 +596,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 
 ### 7.12 轨迹
 
+- **交付边界**。Orbit 按报告关联样本和采用的 Run，框架决定如何使用反馈。已有可见证据无需另设审批。按需查询的[目标接口](architecture.md#evidence-api)列入[阶段 D](refactoring.md#phase-d)。
 - **ATIF**：Agent 侧直接采用 Harbor 的 ATIF（`contracts/atif.ts`，读 v1.5–v1.8，原生转换写 v1.7），不另建事件格式。
   Orbit 扩展放在 `extra.orbit`（来源摘要、导入器版本、完整度等）。原生会话始终是真源。
 - **转换**：`sessions/codex.ts`、`sessions/claude.ts` 是纯函数（原生 JSONL → `{ trajectory, media }`）；损坏或未知记录标 `truncated` 并保留诊断，
@@ -640,7 +641,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 
 | 主线 | 下一步 | 验收 |
 | --- | --- | --- |
-| A. Benchmark 接入与评测 | 先固定被测版本与报告证据，再验证工作区协议和外部 Harbor Trial。沿用现有协议的新接入可并行 | [八组组合验收](architecture.md#migration)及 H₁ 独立复测。逐项校准并列出未验证能力，官方口径与有效性分开 |
+| A. Benchmark 接入与评测 | [阶段 D](refactoring.md#phase-d) 从 Agent / Harness 开始，逐模块验证 RSI 多轮评测、恢复与证据交付 | [八组组合验收](architecture.md#migration)及 H₁ 独立复测。逐项校准并列出未验证能力，官方口径与有效性分开 |
 | B. 评测与大规模 RSI 的资源调度 | 按[调度方案](scheduling.md)并行推进画像与回放、启动与准入、结构感知调度、多节点和预算 | 逐项开关，对照冻结条件、实跑吞吐和清理。跨 Job 只交错排队。改变覆盖、复用成绩或异步使用反馈须由发起方授权并记录 |
 
 历史阶段（R0–R5、P1–P8）与已退役工作流的开发记录保留在 `docs/tasks/` 和 Git 历史中，不再构成路线。
