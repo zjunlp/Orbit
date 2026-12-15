@@ -326,10 +326,11 @@ export const api = {
     req<BenchUsage>(`/bench/usage?jobs=${ids.map(enc).join(",")}`, { signal }),
   benchTimeline: (id: string, signal?: AbortSignal) =>
     req<BenchTimeline>(`/bench/jobs/${enc(id)}/timeline`, { signal }),
-  benchReports: (id: string, signal?: AbortSignal) =>
-    req<{ reports: BenchReport[] }>(`/bench/jobs/${enc(id)}/reports`, { signal }).then(
-      (r) => r.reports,
-    ),
+  benchReports: (id: string, signal?: AbortSignal, revision?: string) =>
+    req<{ reports: BenchReport[] }>(
+      `/bench/jobs/${enc(id)}/reports${revision === undefined ? "" : `?revision=${enc(revision)}`}`,
+      { signal },
+    ).then((r) => r.reports),
   benchCancel: (id: string) => req<BenchJob>(`/bench/jobs/${enc(id)}/cancel`, { method: "POST" }),
   /** Pass the preview digest as `expect` when applying. */
   benchConsolidate: (id: string, body: BenchConsolidateInput) =>

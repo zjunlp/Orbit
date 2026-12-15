@@ -165,7 +165,7 @@ it("does not roll back committed data or drop later callbacks when a listener th
   store.tx(() => store.putRun({ ...run, note: "next transaction" }));
 });
 
-it("repairs finished cleanup at startup, includes history, and is idempotent", () => {
+it("repairs adopted cleanup at startup independently of pending history and is idempotent", () => {
   const f = fixture();
   f.store.putJob(f.job);
   f.store.putRun(f.run);
@@ -181,12 +181,13 @@ it("repairs finished cleanup at startup, includes history, and is idempotent", (
   f.store.putTrial({ ...f.trial, id: "failed", solveRunId: "bad", verifyRunId: null });
   f.bench.start();
   expect(f.store.getTrial(f.trial.id)?.outcome?.cleanup).toBe("done");
-  expect(f.store.getTrial("history")?.outcome?.cleanup).toBe("pending");
+  expect(f.store.getTrial("history")?.outcome?.cleanup).toBe("done");
+  expect(f.store.getTrial("history")?.history[0]?.outcome.cleanup).toBe("pending");
   expect(f.store.getTrial("failed")?.outcome?.cleanup).toBe("failed");
   expect(f.log).toHaveBeenCalledWith(expect.stringContaining(f.trial.id));
-  expect(f.log).toHaveBeenCalledTimes(2);
+  expect(f.log).toHaveBeenCalledTimes(3);
   f.bench.start();
-  expect(f.log).toHaveBeenCalledTimes(2);
+  expect(f.log).toHaveBeenCalledTimes(3);
 });
 
 it.each(["startup", "run event"])(
@@ -199,15 +200,20 @@ it.each(["startup", "run event"])(
       outcome,
       history: [{ verifyRunId: "old", outcome, endedAt: f.trial.endedAt }],
     };
-    f.store.putJob(f.job);
+    f.store.putJob({ ...f.job, reportDue: { reason: "rescore" } });
     f.store.putRun(f.run);
-    f.store.putRun({ ...f.run, id: "verify" });
+    f.store.putRun({ ...f.run, id: "verify", cleanup: "failed" });
     f.store.putRun({ ...f.run, id: "old", cleanup: "failed" });
     f.store.putTrial(trial);
     f.bench.start();
     expect(f.store.getTrial(trial.id)?.outcome).toEqual(outcome);
 
-    const recovered = { ...f.run, id: "old", spec: { ...f.run.spec, tags: { bench: "fixture" } } };
+    expect(f.bench.report(trial.jobId)?.deliverable).toBe(false);
+    const recovered = {
+      ...f.run,
+      id: "verify",
+      spec: { ...f.run.spec, tags: { bench: "fixture" } },
+    };
     f.store.putRun(recovered);
     if (trigger === "startup") f.bench.start();
     else f.runs.emit("change", { run: recovered });
@@ -217,6 +223,8 @@ it.each(["startup", "run event"])(
       outcome: { ...outcome, cleanup: "done" },
     });
     expect(f.store.pendingTrialCleanup()).toEqual([]);
+    expect(f.bench.report(trial.jobId)).toMatchObject({ revision: 2, deliverable: true });
+    expect(f.store.getRun("old")?.cleanup).toBe("failed");
     f.bench.start();
     expect(f.store.getTrial(trial.id)?.outcome?.cleanup).toBe("done");
   },
@@ -267,7 +275,7 @@ it("backs up committed WAL before migrating and restores legacy jobs, trials and
   const migrated = new Store(file);
   stores.push(migrated);
   legacy.close();
-  expect(migrated.getJob(changed.id)).toEqual(changed);
+  expect(migrated.getJob(changed.id)).toEqual({ ...changed, reportDue: { reason: "backfill" } });
   expect(migrated.getTrial(trial.id)).toEqual(trial);
   expect(migrated.trialsByRun("old-verify", "verify")).toEqual([trial]);
   expect(migrated.trialsByRun("solve", "solve")).toEqual([trial]);
@@ -284,7 +292,7 @@ it("backs up committed WAL before migrating and restores legacy jobs, trials and
   copyFileSync(backup, restored);
   const recovery = new Store(restored);
   stores.push(recovery);
-  expect(recovery.getJob(changed.id)).toEqual(changed);
+  expect(recovery.getJob(changed.id)).toEqual(migrated.getJob(changed.id));
   expect(recovery.getTrial(trial.id)).toEqual(trial);
 });
 

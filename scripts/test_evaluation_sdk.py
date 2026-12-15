@@ -51,11 +51,14 @@ class FakeCLI(EvaluationClient):
                 result=self.jobs[identity]
         elif args[:2] == ('bench','submission'):
             result={'job':self.jobs.get(args[2])}
-        elif args[:2] == ('bench','wait'):
+        elif args[:2] in (('bench','wait'), ('bench','show')):
             result=copy.deepcopy(self.detail)
             result['job']=next(iter(self.jobs.values()))
         elif args[:2] == ('bench','report'):
-            result=[] if self.report is False else [self.report]
+            if "--latest" in args:
+                result=None if self.report is False else self.report
+            else:
+                result=[] if self.report is False else [self.report]
         elif args[0]=='artifacts':
             result={'files':[{'path':'result.json','bytes':12}],'truncated':False}
         elif args[:2] == ('bench','cancel'):
@@ -252,6 +255,55 @@ class EvaluationTests(unittest.TestCase):
         ticket=self.ready(); self.client.report=False
         with self.assertRaisesRegex(EvaluationError,'no sealed evaluation report yet') as caught: self.client.wait(ticket)
         self.assertTrue(caught.exception.retryable)
+
+    def test_publication_retries_same_ticket_without_reading_history(self):
+        ticket = self.ready()
+        job = next(iter(self.client.jobs.values()))
+        job["reportDue"] = {"reason": "rescore"}
+        self.client.calls.clear()
+        def publish(_):
+            self.assertFalse(any(c[:2] == ("bench", "report") for c in self.client.calls))
+            job.pop("reportDue")
+            self.client.detail["trials"][0]["history"] = [{}]
+            self.client.report["revision"] = 2
+            self.client.report["methods"][0]["entries"][0].update(attempt=1, scoring=2, cleanup="done")
+        with patch("time.sleep", side_effect=publish):
+            result = self.client.wait(ticket)
+        self.assertEqual(result["report"]["revision"], 2)
+        self.assertEqual(len(result["trials"][0]["history"]), 1)
+        self.assertEqual([c for c in self.client.calls if c[:2] == ("bench", "report")],
+                         [("bench", "report", "job-1", "--latest", "--json")])
+        self.assertFalse(any(c[:2] == ("bench", "submit") and "--plan" not in c for c in self.client.calls))
+
+    def test_report_requires_adopted_attempt_scoring_cleanup_and_verdict(self):
+        for change in (dict(attempt=2), dict(scoring=2), dict(cleanup="pending"),
+                       dict(verdict=dict(execution="succeeded", score=0, maxScore=2))):
+            with self.subTest(change=change):
+                self.client = FakeCLI(self.root / next(iter(change)))
+                ticket = self.ready()
+                self.client.report["methods"][0]["entries"][0].update(change)
+                with self.assertRaisesRegex(EvaluationError, "not published yet") as caught:
+                    self.client.wait(ticket)
+                self.assertTrue(caught.exception.retryable)
+                self.assertFalse(any(c[0] == "artifacts" for c in self.client.calls))
+
+    def test_report_with_unconfirmed_cleanup_is_not_delivered(self):
+        ticket = self.ready()
+        self.client.report["deliverable"] = False
+        with self.assertRaisesRegex(EvaluationError, "cleanup"):
+            self.client.wait(ticket)
+        self.assertFalse(any(c[0] == "artifacts" for c in self.client.calls))
+
+    def test_legacy_cli_falls_back_only_on_unknown_latest_option(self):
+        ticket = self.ready()
+        original = self.client._call
+        def old_cli(*args, **kwargs):
+            if "--latest" in args:
+                raise EvaluationError("error: unknown option '--latest'")
+            return original(*args, **kwargs)
+        with patch.object(self.client, "_call", side_effect=old_cli):
+            self.assertEqual(self.client.wait(ticket)["report"]["revision"], 1)
+        self.assertIn(("bench", "report", "job-1", "--json"), self.client.calls)
 
     def test_report_entries_must_be_exactly_this_jobs_trials(self):
         extra={'trial':'job-1.00002','task':'two','seed':1,'solveRunId':'run-x','verifyRunId':'run-y','evaluation':'valid','value':100}

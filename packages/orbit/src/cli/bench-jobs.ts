@@ -369,15 +369,21 @@ export function registerBenchJobs(
       "report revisions of a job: planned samples, attempts used, Orbit and official values",
     )
     .option("-r, --revision <n>", "show one revision in full (default: list all)")
+    .option("--latest", "show the current report, or null while awaiting publication")
     .option("--json", "print JSON")
-    .action(async (id: string, o: { revision?: string; json?: boolean }) => {
-      const reports = await (await client()).benchReports(id);
-      if (o.revision) {
-        const r = reports.find((x) => x.revision === Number(o.revision));
-        if (!r) throw new Error(`no revision ${o.revision} of ${id}`);
-        print(o.json, r, () => formatReport(r));
+    .action(async (id: string, o: { revision?: string; latest?: boolean; json?: boolean }) => {
+      if (o.latest && o.revision !== undefined)
+        throw new Error("--latest and --revision are mutually exclusive");
+      if (o.latest || o.revision !== undefined) {
+        const revision = o.revision === undefined ? undefined : Number(o.revision);
+        if (revision !== undefined && (!Number.isSafeInteger(revision) || revision <= 0))
+          throw new Error("--revision must be a positive integer");
+        const r = await (await client()).benchReport(id, revision);
+        if (!r && revision !== undefined) throw new Error(`no revision ${o.revision} of ${id}`);
+        print(o.json, r, () => (r ? formatReport(r) : "no current report published yet"));
         return;
       }
+      const reports = await (await client()).benchReports(id);
       print(o.json, reports, () =>
         reports.length
           ? table([
@@ -395,7 +401,7 @@ export function registerBenchJobs(
                   .join(" · "),
               ]),
             ])
-          : "no report yet (the job is still running)",
+          : "no report published yet",
       );
     });
 

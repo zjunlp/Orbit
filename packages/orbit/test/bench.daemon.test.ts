@@ -732,7 +732,8 @@ describe("bench jobs", () => {
       }
       return d;
     };
-    const d = await settled((x) => x.job.state === "done");
+    const d = await settled((x) => x.job.state === "done" && !x.job.reportDue);
+    expect(await client.benchReport(job.id)).toMatchObject({ revision: 1, deliverable: true });
     const t = d.trials[0];
     expect(t).toMatchObject({ verifyRunId: null });
     expect(t?.outcome).toMatchObject({ execution: "failed", evaluation: "invalid", score: null });
@@ -743,7 +744,8 @@ describe("bench jobs", () => {
     expect(d.summary[0]?.valid).toBe(0);
     // An explicit rescore still verifies; the score is kept but not trusted.
     await client.benchRescore(job.id, {});
-    const r = await settled((x) => x.trials.every((y) => y.state === "done"));
+    const r = await settled((x) => !x.job.reportDue && x.trials.every((y) => y.state === "done"));
+    expect(await client.benchReport(job.id)).toMatchObject({ revision: 2, deliverable: true });
     expect(r.trials[0]?.verifyRunId).toBeTruthy();
     expect(r.trials[0]?.outcome).toMatchObject({ evaluation: "invalid", score: 0 });
   }, 30_000);

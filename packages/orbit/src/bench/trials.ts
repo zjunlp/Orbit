@@ -11,7 +11,6 @@ import {
   type AgentDefinition,
   type BenchJob,
   type Benchmark,
-  type BenchReport,
   fitRunName,
   isCliMethod,
   isTerminal,
@@ -59,7 +58,7 @@ export interface TrialMachineDeps {
   adapter: (b: Benchmark) => AdapterClient;
   agentDef: (m: Method) => AgentDefinition;
   /** Append a report revision once a job's last trial has ended. */
-  report: (jobId: string, reason: BenchReport["reason"]) => void;
+  report: (jobId: string) => void;
 }
 
 /** Verification could not be set up: keep the solve's issues and add why. */
@@ -89,8 +88,8 @@ export class TrialMachine {
   private readonly busy = new Set<string>();
   private readonly again = new Set<string>();
   private readonly batchBusy = new Set<string>();
-  /** Solves still live from the previous daemon, by job: the only Runs a restart may need to claim. */
-  private readonly liveAtStart = new Map<string, Run[]>();
+  /** Live Runs from before Run submission and Trial linkage became atomic. */
+  private readonly liveAtStart = new Map<string, Map<string, string>>();
 
   constructor(deps: TrialMachineDeps) {
     this.deps = deps;
@@ -101,18 +100,22 @@ export class TrialMachine {
     return this.busy.has(id);
   }
 
-  /** Remember solves live at daemon start, before RunService schedules recovered work. */
-  captureLiveSolves(): void {
+  /** Remember active Runs before RunService schedules recovered work. */
+  captureLiveRuns(): void {
     this.liveAtStart.clear();
     const live = RunState.options.filter((state) => !isTerminal(state));
     for (const run of this.deps.runs.storeList({ states: live, limit: 100_000 })) {
-      const job = run.spec.tags.job;
-      if (job && run.spec.tags.phase === "solve" && run.spec.group === benchGroup(job))
-        this.liveAtStart.set(job, [...(this.liveAtStart.get(job) ?? []), run]);
+      const { job, phase, trial, execution_batch } = run.spec.tags;
+      if (!job || run.spec.group !== benchGroup(job)) continue;
+      const runs = this.liveAtStart.get(job) ?? new Map<string, string>();
+      const key =
+        phase === "solve" && execution_batch ? `batch:${execution_batch}` : `${phase}:${trial}`;
+      if (!runs.has(key)) runs.set(key, run.id);
+      this.liveAtStart.set(job, runs);
     }
   }
 
-  hasLiveSolves(jobId: string): boolean {
+  hasLiveRuns(jobId: string): boolean {
     return this.liveAtStart.has(jobId);
   }
 
@@ -191,6 +194,7 @@ export class TrialMachine {
     t: Trial,
     phase: "solve" | "verify",
     spec: RunSpecInput,
+    onAccepted: (run: Run) => undefined,
     verification?: TrialVerification,
   ) {
     const fresh = this.deps.store.getJob(job.id) ?? job;
@@ -205,7 +209,7 @@ export class TrialMachine {
     // Read again: the job may have been moved to another folder meanwhile.
     const folder = this.deps.store.getJob(job.id)?.folder ?? job.folder;
     const sample = t.sampleRef || (job.spec.seeds ?? 1) > 1 ? ` #${sampleLabel(t)}` : "";
-    return this.deps.runs.submit(
+    const submitted = this.deps.runs.submit(
       {
         ...spec,
         ...(phase === "verify" && job.benchmarkContent && { inputPins: trialInputs(job, t.task) }),
@@ -241,35 +245,62 @@ export class TrialMachine {
           ...(t.batch && phase === "solve" ? { batchDigest: t.batch.plan.digest } : {}),
         },
       },
-      { folder },
+      {
+        folder,
+        onAccepted: (run) => {
+          // Preflight is asynchronous. A concurrent cancellation can still veto admission.
+          if (
+            this.cancelled(job.id, t) &&
+            !(phase === "verify" && t.batch && job.spec.calibration?.mode !== "policy")
+          )
+            throw new UserError("job cancelled before Run submission");
+          onAccepted(run);
+        },
+      },
     );
+    return submitted.catch((error) => {
+      // An after-commit observer can fail after both writes are durable.
+      const current = this.deps.store.getTrial(t.id);
+      const id = phase === "solve" ? current?.solveRunId : current?.verifyRunId;
+      const committed = id && this.deps.runs.get(id);
+      if (!committed) throw error;
+      this.deps.log?.(`bench trial ${t.id}: Run ${id} committed before error: ${String(error)}`);
+      return committed;
+    });
   }
 
   private finish(t: Trial, outcome: Outcome): void {
     t.state = "done";
     t.outcome = outcome;
     t.endedAt = nowIso();
-    this.deps.store.putTrial(t);
-    const job = this.deps.store.getJob(t.jobId);
-    if (job) {
-      try {
-        rmSync(join(this.deps.paths.bench, job.id, t.id), { recursive: true, force: true });
-      } catch (e) {
-        this.deps.log?.(`bench trial ${t.id}: staging cleanup: ${(e as Error).message}`);
+    const { store } = this.deps;
+    store.tx(() => {
+      store.putTrial(t);
+      if (store.hasOpenTrials(t.jobId)) return;
+      const job = store.getJob(t.jobId);
+      if (!job) return;
+      const reason =
+        job.state === "running"
+          ? "finished"
+          : t.history.length
+            ? "rescore"
+            : job.state === "cancelled"
+              ? "cancelled"
+              : "finished";
+      if (job.state === "running") {
+        job.state = "done";
+        job.endedAt = t.endedAt;
       }
-      if (!this.deps.store.hasOpenTrials(job.id)) {
-        let reason: BenchReport["reason"] =
-          job.state === "cancelled" ? "cancelled" : t.history.length ? "rescore" : "finished";
-        if (job.state === "running") {
-          job.state = "done";
-          job.endedAt = nowIso();
-          this.deps.store.putJob(job);
-          reason = "finished";
-        }
-        this.deps.report(job.id, reason);
-        // After this trial's advance has let go of it, so the rescore can take it too.
-        if (job.spec.calibration) setImmediate(() => this.deps.calibrations.afterTrials(job.id));
-      }
+      job.reportDue = { reason };
+      store.putJob(job);
+      // End the execution budget on the last verdict, even if publication still awaits cleanup.
+      if (job.spec.calibration?.mode === "policy") this.deps.calibrations.settle(job);
+      store.afterCommit(() => this.deps.report(job.id));
+    });
+    try {
+      rmSync(join(this.deps.paths.bench, t.jobId, t.id), { recursive: true, force: true });
+    } catch (e) {
+      this.deps.log?.(`bench trial ${t.id}: staging cleanup: ${(e as Error).message}`);
     }
   }
 
@@ -288,24 +319,34 @@ export class TrialMachine {
 
   /**
    * Runs a cancelled job must stop: policy checks stop everything they own; ordinary jobs stop
-   * their active solve/verify Runs and solves submitted but not yet linked to a Trial. Completed
-   * ordinary batch evidence is still verified after cancellation.
+   * their active Runs, including unlinked legacy submissions. Explicit later rescores and
+   * verification of completed batch evidence are allowed on cancelled jobs.
    */
   private stopRunIds(job: BenchJob, all: Trial[]): string[] {
     const owned = ownedRuns(this.deps.runs, job, all);
     const live = (run: Run | null | undefined): run is Run =>
       Boolean(run && !isTerminal(run.state) && run.stopRequested !== "cancel");
     if (job.spec.calibration?.mode === "policy")
-      return [...owned.values()].filter(live).map((run) => run.id);
+      return job.calibrationExecutionEndedAt
+        ? []
+        : [...owned.values()].filter(live).map((run) => run.id);
     const linked = new Set(all.flatMap(trialRunIds));
     const active = all
-      .filter((t) => t.state !== "done" && !(t.batch && t.state === "verifying"))
+      .filter(
+        (t) => t.state !== "done" && !t.history.length && !(t.batch && t.state === "verifying"),
+      )
       .map((t) =>
         t.state === "solving" ? t.solveRunId : t.state === "verifying" ? t.verifyRunId : null,
       )
       .filter((id): id is string => id !== null);
     const unlinked = [...owned.values()]
-      .filter((run) => live(run) && !linked.has(run.id) && run.spec.tags.phase === "solve")
+      .filter((run) => {
+        if (!live(run) || linked.has(run.id)) return false;
+        if (run.spec.tags.phase === "solve") return true;
+        if (run.spec.tags.phase !== "verify") return false;
+        const owner = all.find((t) => t.id === run.spec.tags.trial);
+        return owner && !owner.batch && !owner.history.length;
+      })
       .map((run) => (run as Run).id);
     return [...new Set([...active, ...unlinked])];
   }
@@ -316,20 +357,15 @@ export class TrialMachine {
   }
 
   /**
-   * A solve Run that was live at startup, submitted for this pending Trial (or its batch) before
-   * the previous daemon wrote the linkage. Read from the startup snapshot, not a scan per step.
+   * Adopt an unlinked legacy Run once. Never reuse a previous scoring of the same solve.
    */
-  private claimedSolve(job: BenchJob, t: Trial): Run | null {
-    const own = new Set(trialRunIds(t));
-    const run = (this.liveAtStart.get(job.id) ?? []).find(
-      (r) =>
-        !own.has(r.id) &&
-        (t.batch
-          ? r.spec.tags.execution_batch === t.batch.plan.id &&
-            r.spec.params.batchDigest === t.batch.plan.digest
-          : r.spec.tags.trial === t.id),
-    );
-    return run ? (this.deps.runs.get(run.id) ?? run) : null;
+  private claimedRun(job: BenchJob, t: Trial, phase: "solve" | "verify"): Run | null {
+    const batch = phase === "solve" ? t.batch?.plan : undefined;
+    const key = batch ? `batch:${batch.id}` : `${phase}:${t.id}`;
+    const id = this.liveAtStart.get(job.id)?.get(key);
+    if (!id || trialRunIds(t).includes(id)) return null;
+    const run = this.deps.runs.get(id);
+    return batch && run?.spec.params.batchDigest !== batch.digest ? null : run;
   }
 
   /** A job cancelled while a run was being submitted: cancel that run too. */
@@ -373,10 +409,25 @@ export class TrialMachine {
 
   reconcileCleanup(t: Trial): boolean {
     if (t.state !== "done" || !t.outcome || t.outcome.cleanup === "done") return false;
-    const cleanup = cleanupOf(...trialRunIds(t).map((id) => this.deps.runs.get(id)));
+    // Archived verifiers retain their own status. Only the adopted pair gates this revision.
+    const runs = [t.solveRunId, t.verifyRunId]
+      .filter((id): id is string => !!id)
+      .map((id) => this.deps.runs.get(id));
+    const cleanup = runs.includes(null) ? "failed" : cleanupOf(...runs);
     if (cleanup === "pending" || cleanup === t.outcome.cleanup) return false;
     t.outcome.cleanup = cleanup;
-    this.deps.store.putTrial(t);
+    const { store } = this.deps;
+    store.tx(() => {
+      store.putTrial(t);
+      if (store.hasOpenTrials(t.jobId)) return;
+      const job = store.getJob(t.jobId);
+      if (!job) return;
+      if (!job.reportDue) {
+        job.reportDue = { reason: "backfill" };
+        store.putJob(job);
+      }
+      store.afterCommit(() => this.deps.report(job.id));
+    });
     return true;
   }
 
@@ -397,7 +448,7 @@ export class TrialMachine {
 
   private async stepPending(job: BenchJob, t: Trial): Promise<void> {
     if (job.state === "cancelled") {
-      const claimed = this.claimedSolve(job, t);
+      const claimed = this.claimedRun(job, t, "solve");
       if (!claimed) return this.skipped(t, "unknown", "job cancelled");
       if (!isTerminal(claimed.state) && claimed.stopRequested !== "cancel")
         await this.deps.runs.cancel(claimed.id).catch(() => undefined);
@@ -405,7 +456,7 @@ export class TrialMachine {
       return this.skipped(t, "unknown", "job cancelled", this.deps.runs.get(claimed.id) ?? claimed);
     }
     if (t.batch) return this.stepBatchPending(job, t);
-    const claimed = this.claimedSolve(job, t);
+    const claimed = this.claimedRun(job, t, "solve");
     if (claimed) {
       // Submitted before a restart, linkage not yet written: adopt it instead of solving twice.
       t.solveRunId = claimed.id;
@@ -418,13 +469,19 @@ export class TrialMachine {
     try {
       const { spec, issues, verification } = await this.solveSpec(job, t);
       t.issues.push(...issues);
-      const run = await this.submitRun(job, t, "solve", spec, verification);
-      t.solveRunId = run.id;
-      t.verification = verification;
-      t.state = "solving";
-      this.deps.store.putTrial(t);
+      const run = await this.submitRun(
+        job,
+        t,
+        "solve",
+        spec,
+        (solve) => {
+          this.deps.store.putTrial({ ...t, solveRunId: solve.id, verification, state: "solving" });
+        },
+        verification,
+      );
       await this.cancelIfJobCancelled(job.id, t, run.id);
     } catch (e) {
+      if (this.cancelled(job.id, t)) return this.skipped(t, "unknown", "job cancelled");
       return this.skipped(t, "invalid", `solve rejected: ${(e as Error).message}`);
     }
   }
@@ -537,19 +594,7 @@ export class TrialMachine {
             run.spec.params.batchDigest === plan.digest,
         );
       if (existing.length > 1) throw new Error("multiple runs claim one fixed batch attempt");
-      let run = existing[0];
-      let issues: string[] = [];
-      if (!run) {
-        const reply = await this.solveSpec(job, trials[0] as Trial, {
-          plan,
-          trials: trials.map((member) => this.context(job, member).trial),
-        });
-        if (this.deps.store.getJob(job.id)?.state === "cancelled") return;
-        issues = reply.issues;
-        run = await this.submitRun(job, trials[0] as Trial, "solve", reply.spec);
-      }
-      const solve = this.deps.runs.get(run.id) ?? run;
-      this.deps.store.tx(() => {
+      const bind = (solve: Run, issues: string[]) => {
         for (const member of trials) {
           const fresh = this.deps.store.getTrial(member.id) as Trial;
           fresh.solveRunId = solve.id;
@@ -559,13 +604,40 @@ export class TrialMachine {
           fresh.issues = [...new Set([...fresh.issues, ...issues])];
           this.deps.store.putTrial(fresh);
         }
-      });
+      };
+      let run: Run;
+      const previous = existing[0];
+      if (previous) {
+        this.deps.store.tx(() => bind(previous, []));
+        run = previous;
+      } else {
+        const first = trials[0] as Trial;
+        const reply = await this.solveSpec(job, first, {
+          plan,
+          trials: trials.map((member) => this.context(job, member).trial),
+        });
+        if (this.deps.store.getJob(job.id)?.state === "cancelled") return;
+        run = await this.submitRun(
+          job,
+          first,
+          "solve",
+          reply.spec,
+          (solve) => {
+            bind(solve, reply.issues);
+          },
+          reply.verification,
+        );
+      }
       await this.cancelIfJobCancelled(job.id, t, run.id);
       this.advanceAll(trials.map((member) => member.id));
     } catch (e) {
       for (const member of this.deps.store.trials(job.id))
         if (member.batch?.plan.id === plan.id && member.state === "pending")
-          this.skipped(member, "invalid", `batch solve rejected: ${(e as Error).message}`);
+          this.skipped(
+            member,
+            this.cancelled(job.id, member) ? "unknown" : "invalid",
+            `batch solve rejected: ${(e as Error).message}`,
+          );
     } finally {
       this.batchBusy.delete(plan.id);
     }
@@ -620,6 +692,12 @@ export class TrialMachine {
       );
       return this.finish(t, outcome);
     }
+    const claimed = this.claimedRun(job, t, "verify");
+    if (claimed) {
+      this.deps.store.putTrial({ ...t, verifyRunId: claimed.id, state: "verifying" });
+      this.again.add(t.id);
+      return;
+    }
     const batchEvidence = this.hasEpisodeEvidence(t, solve);
     if (!batchEvidence && this.batchEpisodeNotStarted(t, solve))
       return this.skipped(t, "unknown", "shared batch stopped before this episode started", solve);
@@ -630,14 +708,15 @@ export class TrialMachine {
     const agent = t.history.length === 0 && !runner ? await this.agentFailure(solve) : null;
     if (agent && !solve.spec.after)
       return this.finish(t, classify(solve, null, null, t.issues, agent));
-    if ((!sv.verify || this.cancelled(job.id, t)) && !batchEvidence) {
+    const withoutVerify = () => {
       const outcome = classify(solve, null, null, t.issues);
       if (sv.verify) {
         outcome.evaluation = "unknown";
         outcome.issues.push("job cancelled before verification");
       }
       return this.finish(t, outcome);
-    }
+    };
+    if ((!sv.verify || this.cancelled(job.id, t)) && !batchEvidence) return withoutVerify();
     // The verifier ran in the solve container (its after phase) or inside the upstream runner:
     // score from the solve run.
     if (solve.spec.after || runner) return this.score(job, t, solve, solve);
@@ -655,12 +734,12 @@ export class TrialMachine {
       return this.finish(t, failed(solve, t.issues, `verify spec: ${(e as Error).message}`));
     }
     try {
-      const run = await this.submitRun(job, t, "verify", spec);
-      t.verifyRunId = run.id;
-      t.state = "verifying";
-      this.deps.store.putTrial(t);
-      await this.cancelIfJobCancelled(job.id, t, run.id);
+      const run = await this.submitRun(job, t, "verify", spec, (verify) => {
+        this.deps.store.putTrial({ ...t, verifyRunId: verify.id, state: "verifying" });
+      });
+      await this.cancelIfJobCancelled(job.id, { ...t, verifyRunId: run.id }, run.id);
     } catch (e) {
+      if (this.cancelled(job.id, t) && !batchEvidence) return withoutVerify();
       return this.finish(t, failed(solve, t.issues, `verify rejected: ${(e as Error).message}`));
     }
   }

@@ -425,9 +425,9 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   跨 job 对比给出全部均值、配对均值和相对基线的配对差（CI 不含 0 才判为更好/更差）。参照 Anthropic《A statistical approach to model evaluations》。
 - **官方口径**：adapter 声明的 `OfficialRule`（`errors: exclude|fail`、`unit: sample|task`、`failValue`、`metric`）在提交时冻结，
   在 job × method 层计算并与 Orbit 口径并列显示、分别命名；有样本未计入即标 `partial`。不以重算值冒充官方分数。
-- **报告修订**：`bench_reports` 按 `(job, revision)` 追加不可变报告（`orbit-report/1`；原生样本计划为 `orbit-report/2`），记录计划、
-  采用的尝试与聚合规则。结果变化时尝试追加，旧报告保留。写失败时记入待发布并每 30 s 重试；读取已结束作业时，若最新修订采用的 Run 或判定与当前 Trial 不符则补写（成本后到不产生新修订），旧修订不能代表新结果。`orbit bench report`。
-- attempt 与 retry 分开：attempt 进入 pass@k；retry 只修复基础设施失败，且条件完全相同。
+- **采用关系**。独立计划样本进入统计，同条件重试和重判不增加分母。报告中 `attempt` 为 Trial 内执行序号，`scoring` 为本次执行内评分序号，均从 1 开始。Run 与单个或同批所有 Trial 的关联在 Run 接受事务中写入。
+- **报告修订**。末个 Trial 和 Job 的 `reportDue` 同事务写入。[发布器](evaluation-engine.md)等待本次采用的 Run 终结与清理，按 `(job, revision)` 追加裁决快照并原子清标。清理失败或已引用 Run 缺失时标记 `deliverable=false`。费用后到不改版。
+- **恢复与读取**。启动和定时只补发待发项，待发期间阻止覆盖结果。GET 只读，`orbit bench report JOB_ID --latest --json` 在结果未就绪时返回 `null`，历史版用 `--revision N`。
 - 证据信任：产物区分生产者（agent / sidecar / verifier / monitor）与信任级（trusted / self-reported）；可信证据由 service 或 verifier 写出并核验。
 
 ### 7.4 重评分、归并与用量建议
@@ -438,7 +438,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   配置版本、options 与指标，按 task × method × seed 对齐。原则是**有效重试只替换无效位置**，不覆盖真正有效的成绩（包括 0 分），
   不从多份有效成绩中挑选。归并前重新复核 solve 的模型访问故障，可把旧 valid / unknown 改为 invalid（原始分数保留）。
   显式选项：`--replace-failed`（采用 solve 正常成功的新尝试替换 solve 失败的位置，不按分数选）、`--prune-invalid`、`--append-tasks`、
-  `--allow-transport-differences`（只放宽代理与 hostNetwork 差异）。单事务更新归属后删除废弃 Run。
+  `--allow-transport-differences`（只放宽代理与 hostNetwork 差异）。默认归档被替换尝试、来源和旧验证。单事务更新归属，随后清除未保留的 Run。显式裁剪不重排尝试或评分序号。
 - **用量建议**（`orbit bench usage <job>... [--suggest]`）：汇总 Agent 配置 solve Run 的实测峰值（不含 oracle/empty），多 job 须执行条件一致。
   RAM 建议 = 峰值 × 1.2 向上取档，OOM 时建议超过失败限制；调低 RAM 须有至少两个成功且有采样的 Run；超时建议 = 最长耗时 × 1.5。
   含服务容器时不对主容器 CPU/RAM 做增减建议；GPU 只建议提高门槛，不建议数量或自动共享。`--suggest` 只打印资源文件片段，不写回。

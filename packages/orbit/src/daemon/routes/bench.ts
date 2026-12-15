@@ -124,9 +124,20 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     return c.json(bench.taskFile(c.req.param("id")));
   });
   api.get("/bench/jobs/:id/timeline", (c) => c.json(bench.timeline(c.req.param("id"))));
-  api.get("/bench/jobs/:id/reports", (c) =>
-    c.json<{ reports: BenchReport[] }>({ reports: bench.reports(c.req.param("id")) }),
-  );
+  api.get("/bench/jobs/:id/reports", (c) => {
+    c.header("Cache-Control", "no-store");
+    const id = c.req.param("id");
+    const revision = c.req.query("revision");
+    if (revision === undefined)
+      return c.json<{ reports: BenchReport[] }>({ reports: bench.reports(id) });
+    if (
+      revision !== "latest" &&
+      (!/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))
+    )
+      throw new UserError("revision must be latest or a positive integer");
+    const report = bench.report(id, revision === "latest" ? undefined : Number(revision));
+    return c.json<{ reports: BenchReport[] }>({ reports: report ? [report] : [] });
+  });
   api.post("/bench/jobs/:id/cancel", async (c) => c.json(await bench.cancel(c.req.param("id"))));
   api.post("/bench/jobs/:id/consolidate", async (c) =>
     c.json(await bench.consolidate(c.req.param("id"), await c.req.json())),

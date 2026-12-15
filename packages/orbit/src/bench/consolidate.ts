@@ -8,6 +8,7 @@ import {
   type BenchJob,
   type BenchJobDetail,
   type Benchmark,
+  type ExecutionAttempt,
   type Run,
   sampleKey,
   sampleLabel,
@@ -122,6 +123,29 @@ export interface Transport {
   profiles: ReadonlyMap<string, AuthEntry>;
 }
 
+const origin = (t: Trial) => t.source ?? { jobId: t.jobId, trialId: t.id };
+
+function priorAttempt(t: Trial): ExecutionAttempt {
+  return {
+    source: origin(t),
+    solveRunId: t.solveRunId,
+    verifyRunId: t.verifyRunId,
+    ...(t.batch && { batch: t.batch }),
+    ...(t.verification && { verification: t.verification }),
+    outcome: t.outcome,
+    history: t.history,
+  };
+}
+
+/** Drop only invalid artifacts. Keep each scoring and attempt in its original position. */
+function pruneInvalidRuns(attempt: ExecutionAttempt) {
+  for (const h of attempt.history) if (h.outcome.evaluation === "invalid") h.verifyRunId = null;
+  if (attempt.outcome?.evaluation === "invalid") {
+    attempt.verifyRunId = null;
+    if (attempt.history.every((h) => h.outcome.evaluation === "invalid")) attempt.solveRunId = null;
+  }
+}
+
 export function planConsolidation(input: {
   target: BenchJobDetail;
   donors: BenchJobDetail[];
@@ -214,7 +238,7 @@ export function planConsolidation(input: {
         taskIds.add(t.task);
         const override = d.job.resources?.[t.task];
         if (override) resources[t.task] = override;
-        trials.set(key(t), { ...t, id: newId, jobId: id });
+        trials.set(key(t), { ...t, source: origin(t), id: newId, jobId: id });
         adopted.push({ task: t.task, sourceJob: d.job.id, sourceTrial: t.id, trial: newId });
         adoptedKeys.add(key(t));
         continue;
@@ -248,30 +272,17 @@ export function planConsolidation(input: {
           );
         if (protectedTarget && !replaceFailed)
           throw new UserError(`refusing to replace valid trial ${prev.id}`);
-        const priorAttempts =
-          t.batch || prev.batch
-            ? [
-                ...(prev.priorAttempts ?? []),
-                ...(prev.solveRunId
-                  ? [
-                      {
-                        solveRunId: prev.solveRunId,
-                        verifyRunId: prev.verifyRunId,
-                        batch: prev.batch,
-                        outcome: prev.outcome,
-                        history: prev.history,
-                      },
-                    ]
-                  : []),
-                ...(t.priorAttempts ?? []),
-              ]
-            : undefined;
         trials.set(key(t), {
           ...t,
+          source: origin(t),
           id: prev.id,
           jobId: id,
           createdAt: prev.createdAt,
-          ...(priorAttempts?.length ? { priorAttempts } : {}),
+          priorAttempts: [
+            ...(prev.priorAttempts ?? []),
+            priorAttempt(prev),
+            ...(t.priorAttempts ?? []),
+          ],
         });
         adopted.push({ task: t.task, sourceJob: d.job.id, sourceTrial: t.id, trial: prev.id });
         adoptedKeys.add(key(t));
@@ -307,11 +318,8 @@ export function planConsolidation(input: {
     const before = solveOwners(all.flatMap((detail) => detail.trials));
     for (const t of trials.values()) {
       if (newlyInvalid.has(t.id)) continue;
-      t.history = t.history.filter((h) => h.outcome.evaluation !== "invalid");
-      if (t.outcome?.evaluation === "invalid") {
-        t.verifyRunId = null;
-        if (!t.history.length) t.solveRunId = null;
-      }
+      pruneInvalidRuns(t);
+      for (const attempt of t.priorAttempts ?? []) pruneInvalidRuns(attempt);
     }
     for (const [run, members] of solveOwners(trials.values())) {
       const original = before.get(run);
@@ -343,14 +351,15 @@ export function planConsolidation(input: {
     leftovers: [],
   };
   const moved: Run[] = [];
-  const movedIds = new Set<string>();
+  const movedIds = new Set(target.trials.flatMap(trialRunIds));
+  const byId = new Map([...trials.values()].map((t) => [t.id, t]));
+  const benchmarks = new Map(donors.map((d) => [d.job.id, d.job.spec.benchmark]));
   for (const a of adopted) {
-    const t = [...trials.values()].find((t) => t.id === a.trial) as Trial;
+    const t = byId.get(a.trial) as Trial;
     for (const rid of trialRunIds(t)) {
       if (movedIds.has(rid)) continue;
       movedIds.add(rid);
       const r = structuredClone(oldRuns.get(rid) as Run);
-      if (t.batch && r.spec.tags.job === id) continue;
       r.folder = target.job.folder;
       r.spec.group = benchGroup(id);
       r.spec.tags = {
@@ -366,9 +375,9 @@ export function planConsolidation(input: {
           : {}),
         job: id,
         trial: t.id,
-        source_job: a.sourceJob,
-        source_trial: a.sourceTrial,
-        source_benchmark: donors.find((d) => d.job.id === a.sourceJob)?.job.spec.benchmark ?? "",
+        source_job: r.spec.tags.source_job ?? a.sourceJob,
+        source_trial: r.spec.tags.source_trial ?? a.sourceTrial,
+        source_benchmark: r.spec.tags.source_benchmark ?? benchmarks.get(a.sourceJob) ?? "",
       };
       r.note = [
         r.note,

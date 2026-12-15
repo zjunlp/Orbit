@@ -441,10 +441,19 @@ export class OrbitClient {
   benchJobs = (limit = 200) => this.benchJobsPage({ limit }).then((r) => r.jobs);
   benchJob = (id: string) => this.call(BenchJobDetail, `/bench/jobs/${enc(id)}`);
   benchTimeline = (id: string) => this.call(BenchTimeline, `/bench/jobs/${enc(id)}/timeline`);
-  benchReports = (id: string) =>
-    this.call(z.object({ reports: z.array(BenchReport) }), `/bench/jobs/${enc(id)}/reports`).then(
-      (r) => r.reports,
+  benchReports = (id: string, revision?: number | "latest") =>
+    this.call(
+      z.object({ reports: z.array(BenchReport) }),
+      `/bench/jobs/${enc(id)}/reports${revision === undefined ? "" : `?revision=${revision}`}`,
+    ).then((r) => r.reports);
+  benchReport = async (id: string, revision?: number): Promise<BenchReport | null> => {
+    // Older daemons ignore the selector and return all revisions, oldest first.
+    const reports = await this.benchReports(id, revision ?? "latest");
+    return (
+      (revision === undefined ? reports.at(-1) : reports.find((r) => r.revision === revision)) ??
+      null
     );
+  };
   benchCancel = (id: string) =>
     this.call(BenchJob, `/bench/jobs/${enc(id)}/cancel`, { method: "POST" });
   benchCompare = (ids: string[]) =>

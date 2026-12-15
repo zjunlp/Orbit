@@ -127,7 +127,9 @@ it.each(["valid", "unknown"] as const)(
       dryRun: false,
       expect: later.digest,
     });
-    expect(f.store.getTrial(t.id)?.history).toEqual([]);
+    expect(f.store.getTrial(t.id)?.history).toMatchObject([
+      { verifyRunId: null, outcome: { evaluation: "invalid" } },
+    ]);
     expect(f.store.getRun(run.id)).toBeNull();
   },
 );
@@ -414,6 +416,99 @@ function fixture(planned = false) {
   return { paths, store, runs, bench, job, trial, auth, registry };
 }
 
+it("archives the whole rescore selection or none of it", () => {
+  const f = fixture();
+  const before = f.store.trials("target");
+  f.store.db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE ON trials
+    WHEN NEW.id='target.b' BEGIN SELECT RAISE(ABORT,'interrupted'); END`);
+  expect(() => f.bench.rescore("target")).toThrow(/interrupted/);
+  expect(f.store.trials("target")).toEqual(before);
+});
+
+it.each(["target", "source"])(
+  "does not consume a pending %s revision during adoption",
+  async (id) => {
+    const f = fixture();
+    const job = f.store.getJob(id);
+    if (!job) throw new Error("missing job");
+    f.store.putJob({ ...job, reportDue: { reason: "finished" } });
+    f.store.db.exec(`CREATE TRIGGER unavailable BEFORE INSERT ON bench_reports
+    BEGIN SELECT RAISE(ABORT,'offline'); END`);
+    const flags = { sources: ["source"], dryRun: false };
+    await expect(f.bench.consolidate("target", flags)).rejects.toThrow(/publication pending/);
+    expect(f.store.getJob(id)?.reportDue?.reason).toBe("finished");
+    expect(f.store.getTrial("target.a")?.solveRunId).toBe("target.a-solve");
+    expect(f.store.getTrial("source.a")?.solveRunId).toBe("source.a-solve");
+    f.store.db.exec("DROP TRIGGER unavailable");
+    await f.bench.consolidate("target", flags);
+    expect(f.store.getTrial("target.a")?.solveRunId).toBe("source.a-solve");
+    expect(f.bench.reports("target").map((r) => r.reason)).toEqual(
+      id === "target" ? ["finished", "consolidate"] : ["consolidate"],
+    );
+  },
+);
+
+it("retains attempt origins and verify history across multiple ordinary adoptions", async () => {
+  const f = fixture();
+  const previous = f.store.getTrial("target.a");
+  if (!previous?.outcome) throw new Error("missing fixture");
+  f.store.putTrial({
+    ...previous,
+    verification: { by: "orbit", environment: "separate" },
+    history: [{ verifyRunId: null, outcome: previous.outcome, endedAt: at }],
+  });
+  f.job("middle");
+  f.trial("middle", "a", false);
+  await f.bench.consolidate("middle", { sources: ["source"], dryRun: false });
+  await f.bench.consolidate("target", { sources: ["middle"], dryRun: false });
+  const t = f.store.getTrial("target.a");
+  expect(t).toMatchObject({
+    source: { jobId: "source", trialId: "source.a" },
+    priorAttempts: [
+      {
+        source: { jobId: "target", trialId: "target.a" },
+        solveRunId: previous.solveRunId,
+        verifyRunId: previous.verifyRunId,
+        verification: { by: "orbit", environment: "separate" },
+        history: [{ outcome: previous.outcome }],
+      },
+      { source: { jobId: "middle", trialId: "middle.a" }, solveRunId: "middle.a-solve" },
+    ],
+  });
+  for (const name of ["target", "middle", "source"])
+    for (const phase of ["solve", "verify"])
+      expect(f.store.trialByRun(`${name}.a-${phase}`)?.id).toBe("target.a");
+  expect(f.store.getRun("target.a-solve")?.spec.tags.source_job).toBeUndefined();
+  expect(f.store.getRun("source.a-solve")?.spec.tags.source_job).toBe("source");
+  const report = f.store.reports("target").at(-1);
+  expect(report?.methods[0]?.entries[0]).toMatchObject({ attempt: 3, scoring: 1 });
+  expect(report?.methods[0]?.costs?.map((c) => c.run)).toEqual([
+    "middle.a-solve",
+    "source.a-solve",
+    "target.a-solve",
+    "target.b-solve",
+    "target.c-solve",
+  ]);
+  await f.bench.consolidate("target", { pruneInvalid: true, dryRun: false });
+  expect(f.store.getTrial("target.a")?.priorAttempts).toMatchObject([
+    { solveRunId: null, verifyRunId: null, history: [{ outcome: previous.outcome }] },
+    { solveRunId: null, verifyRunId: null },
+  ]);
+  expect(f.store.reports("target").at(-1)?.methods[0]?.entries[0]?.attempt).toBe(3);
+});
+
+it("retains an attempt that failed before creating any Run", async () => {
+  const f = fixture();
+  const t = f.store.getTrial("target.a");
+  if (!t?.outcome) throw new Error("missing fixture");
+  f.store.putTrial({ ...t, solveRunId: null, verifyRunId: null });
+  await f.bench.consolidate("target", { sources: ["source"], dryRun: false });
+  expect(f.store.getTrial(t.id)?.priorAttempts).toMatchObject([
+    { solveRunId: null, verifyRunId: null, outcome: t.outcome },
+  ]);
+  expect(f.store.reports("target").at(-1)?.methods[0]?.entries[0]?.attempt).toBe(2);
+});
+
 it("previews without changes; merges zero scores over HTTP while retaining the target matrix and deleting only invalid artifacts", async () => {
   const f = fixture();
   const original = f.bench.job("target");
@@ -511,7 +606,10 @@ it("prunes invalid scoring history but preserves valid histories and effective z
   const out = await f.bench.consolidate("target", { pruneInvalid: true, dryRun: false });
   expect(out.removedRuns).toContain(rid);
   expect(out.removedRuns).not.toContain("target.b-solve");
-  expect(f.store.getTrial(old.id)?.history).toHaveLength(1);
+  expect(f.store.getTrial(old.id)?.history).toMatchObject([
+    { verifyRunId: null, outcome: { evaluation: "invalid" } },
+    { verifyRunId: null, outcome: { evaluation: "valid" } },
+  ]);
 });
 
 it("appends completed tasks over HTTP, retaining invalid scores and artifacts without changing old trials", async () => {
@@ -545,6 +643,7 @@ it("appends completed tasks over HTTP, retaining invalid scores and artifacts wi
   const imported = after.trials.find((t) => t.task === "e");
   expect(imported).toMatchObject({
     solveRunId: invalid.solveRunId,
+    source: { jobId: "extra", trialId: invalid.id },
     outcome: { ...invalid.outcome, score: 1 },
   });
   expect(await c.get("extra.e-solve")).toMatchObject({
@@ -872,7 +971,20 @@ it("replaces a scored failed solve only by opt-in over HTTP, regardless of score
     "retained artifact",
   );
   expect((await c.get("retry-b.b-solve")).spec.tags.source_job).toBe("retry-b");
-  expect(existsSync(join(f.paths.runs, run.id))).toBe(false);
+  expect(existsSync(join(f.paths.runs, run.id))).toBe(true);
+  expect((await c.get(run.id)).spec.tags).toEqual(run.spec.tags);
+  expect(after.trials.find((t) => t.task === "b")).toMatchObject({
+    source: { jobId: "retry-b", trialId: "retry-b.b" },
+    priorAttempts: [
+      {
+        source: { jobId: "target", trialId: trial.id },
+        solveRunId: run.id,
+        verifyRunId: trial.verifyRunId,
+        outcome,
+        history: [{ verifyRunId: null, outcome, endedAt: at }],
+      },
+    ],
+  });
 });
 
 it.each(["succeeded", "failed"] as const)(

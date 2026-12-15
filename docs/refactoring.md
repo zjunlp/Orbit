@@ -196,7 +196,7 @@ runner 验证只由适配器在 solve 回复中声明。TrialMachine 据此从 s
 ### 4.4 证据按报告修订交付（阶段 3 设计）
 
 `(jobId, revision)` → `ReportEntry`（含 `solveRunId/verifyRunId/batch`）→ Run → 文件。轨迹导出可指定单个 Job 的报告修订。
-SDK 的 `wait` 只接受与本轮 Trial 逐条匹配的最高修订，`writeReport` 失败可重试。按需查询历史修订见[目标接口](architecture.md#evidence-api)。
+SDK 的 `wait` 只接受与本轮 Trial 逐条匹配的当前修订。[D3](evaluation-engine.md) 负责发布、补发和只读查询。证据视图见 [D4 设计](architecture.md#evidence-api)。
 
 ## 5. Harbor 专项
 
@@ -284,7 +284,7 @@ TS 执行与验证路径已删除。旧登记更新后可提交新作业，历�
 | --- | --- | --- |
 | D1 Agent / Harness | [D1.1–D1.4](tasks/20261215-d1-harness-core.md) 已实现，按[细化设计](architecture.md#d1-harness)继续验证 Harbor 工具能力 | 见下方 D1 清单与[八组合](#d1-matrix)，真实框架插件和通用 SDK 分开验收 |
 | [D2 Benchmark 与运行时](benchmark-design.md) | 先校准实验要用的原生、官方 Harbor 各一个工作区任务，再按需求扩展家族 | 逐任务记录可用方法、公开输入、空解与参考解、验证隔离、评分和清理。仅登记或发现任务不算通过 |
-| D3 Evaluation Engine | 明确 Trial 各次尝试及采用关系，显式发布报告，消除查询补写 | 注入重试、重判、报告写入失败和重启，旧修订不变，补发不重复执行，基础设施故障不计有效零分 |
+| [D3 Evaluation Engine](evaluation-engine.md) | 已实现尝试归档、原子关联、报告显式发布和定版读取。与 D4 共用裁决快照 | 注入重试、重判、报告写入失败和重启，旧修订不变，补发不重复执行，基础设施故障不计有效零分 |
 | D4 轨迹与证据 | 实现[统一查询和导出接口](architecture.md#evidence-api)，先交付分数和 Agent 轨迹，再覆盖环境、产物、验证摘要与用量 | 按下方清单验收 SDK、API 和导出，保留原有结果字典兼容性 |
 | D5 RSI SDK 与框架插件 | 把框架检查点关联到 Ticket，恢复同一个请求。让插件复用 D4 的选择与读取逻辑 | 中断提交、等待或反馈读取后恢复，核对原任务、重复次数和报告修订。无重复提交或漏读，H₁ 可被兼容框架选作新 H₀ |
 | 主线 B 并行 | 用已有时间线做[画像与回放](scheduling.md)，按实测瓶颈优化启动与预约 | 固定同一负载，比较每轮耗时、有效 Trial/小时、排队和资源峰值。改变调度顺序后，同步反馈的样本、顺序与评分口径不变 |

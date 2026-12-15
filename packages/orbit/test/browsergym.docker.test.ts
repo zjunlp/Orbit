@@ -109,6 +109,7 @@ def waiting(context):
         const detail = await client.benchJob(id);
         expect(detail.job.state).toBe("done");
         expect(detail.trials.every((trial) => trial.state === "done")).toBe(true);
+        expect((await client.benchReport(id))?.deliverable).toBe(true);
       },
       { timeout: 180_000, interval: 500 },
     );
@@ -196,11 +197,22 @@ def waiting(context):
       "ORBIT_GUI_TEST_GRADER_KEY",
     ]);
     rmSync(join(paths.bench, job.id), { recursive: true, force: true });
+    const first = await client.benchReport(job.id);
+    expect(first?.revision).toBe(1);
     await client.benchRescore(job.id, { trials: [scripted.id] });
     const rescored = (await finish(job.id)).trials.find((t) => t.id === scripted.id);
     expect(rescored?.outcome).toMatchObject({ evaluation: "valid", score: 1 });
     expect(rescored?.solveRunId).toBe(scripted.solveRunId);
     expect(rescored?.history).toHaveLength(1);
+    const second = await client.benchReport(job.id);
+    expect(second?.revision).toBe(2);
+    expect(second?.methods.find((m) => m.method === "scripted")?.entries[0]).toMatchObject({
+      attempt: 1,
+      scoring: 2,
+      solveRunId: scripted.solveRunId,
+      verifyRunId: rescored?.verifyRunId,
+    });
+    expect(await client.benchReport(job.id, 1)).toEqual(first);
     expect(readFileSync(join(output, "result.json"), "utf8")).toBe(before);
   }, 200_000);
 

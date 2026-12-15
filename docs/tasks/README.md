@@ -167,6 +167,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Bench core: protocol, validity, metrics, reports
 
+- [20261215](20261215-d3-evaluation-engine.md) D3 attempt adoption, recovery and report publication
 - [20261215](20261215-d2-benchmark-core.md) D2.1–D2.5 integration paths, preparation plans, benchmark input pins and framework controls
 - [20261215](20261215-d2-benchmark-design.md) D2 benchmark audit, 65 integration paths and plan for real RSI evaluation
 

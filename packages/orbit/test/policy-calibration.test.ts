@@ -130,7 +130,7 @@ function fixture(fixedBatch = true) {
     issues: [],
   });
   let sequence = 0;
-  const submit = vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+  const submit = vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
     const run = Run.parse({
       id: `run-${++sequence}`,
       spec,
@@ -149,6 +149,7 @@ function fixture(fixedBatch = true) {
       endedAt: null,
     });
     store.putRun(run);
+    options?.onAccepted?.(run);
     mkdirSync(runs.dirs(run.id).output, { recursive: true });
     return run;
   });
@@ -588,6 +589,28 @@ it.each([0, 10_001])(
   },
 );
 
+it("preserves publication after recovering a cancelled policy job during startup", async () => {
+  const f = fixture();
+  const job = await f.bench.calibrate(f.request);
+  await expect.poll(() => f.store.trials(job.id).every((t) => t.state === "solving")).toBe(true);
+  f.bench.stop();
+  f.store.putJob({ ...job, state: "cancelled" });
+  const write = vi.spyOn(f.store, "addReport").mockImplementation(() => {
+    throw new Error("offline");
+  });
+  const recovered = new BenchService(f.deps);
+  const active = fixtures[0];
+  if (!active) throw new Error("missing fixture");
+  active.bench = recovered;
+  await recovered.enforceCalibrationBudgets();
+  await expect.poll(() => f.store.hasOpenTrials(job.id)).toBe(false);
+  expect(f.store.getJob(job.id)?.reportDue).toEqual({ reason: "cancelled" });
+  write.mockRestore();
+  recovered.start();
+  expect(recovered.report(job.id)).toMatchObject({ revision: 1, reason: "cancelled" });
+  expect(f.submit).toHaveBeenCalledTimes(1);
+});
+
 it("restores an older calibration timer after restart", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const f = fixture();
@@ -642,8 +665,9 @@ it("stops an older cancelled evaluation's unlinked solve before scheduling newer
   const f = fixture();
   const submit = f.submit.getMockImplementation();
   if (!submit) throw new Error("missing synthetic submission");
-  f.submit.mockImplementation(async (...args) => {
-    await submit(...args);
+  f.submit.mockImplementation(async (spec) => {
+    // Simulate an older daemon that persisted only the Run.
+    await submit(spec);
     return new Promise<Run>(() => {});
   });
   const job = await f.bench.calibrate(f.request);
@@ -670,8 +694,9 @@ it("cancels an unlinked durable solve on restart and waits for its cleanup witho
   const f = fixture();
   const submit = f.submit.getMockImplementation();
   if (!submit) throw new Error("missing synthetic submission");
-  f.submit.mockImplementation(async (...args) => {
-    await submit(...args);
+  f.submit.mockImplementation(async (spec) => {
+    // Simulate an older daemon that persisted only the Run.
+    await submit(spec);
     return new Promise<Run>(() => {});
   });
   const job = await f.bench.calibrate(f.request);
@@ -734,7 +759,7 @@ it("cancels a durable CPU verifier whose Trial linkage was interrupted", async (
 });
 
 it.each(["pending", "failed"] as const)(
-  "waits for a historical verifier with %s cleanup, then finishes on its cleanup event",
+  "gates automatic rescoring on publication for %s cleanup",
   async (cleanup) => {
     const f = fixture();
     const job = await f.bench.calibrate(f.request);
@@ -755,10 +780,23 @@ it.each(["pending", "failed"] as const)(
     f.store.putRun(pending);
     f.runs.emit("change", { run: pending });
     f.finish(f.store.trials(job.id)[1]?.verifyRunId ?? null);
+    if (cleanup === "pending") {
+      await expect.poll(() => f.store.getJob(job.id)?.reportDue?.reason).toBe("finished");
+      expect(f.bench.report(job.id)).toBeNull();
+      expect(f.store.trials(job.id)[0]?.history).toHaveLength(0);
+      expect(f.submit).toHaveBeenCalledTimes(3);
+      f.finish(original.id);
+    }
     await expect.poll(() => f.store.trials(job.id)[0]?.history.length).toBe(1);
     await expect.poll(() => f.store.trials(job.id)[0]?.state).toBe("verifying");
     f.finish(f.store.trials(job.id)[0]?.verifyRunId ?? null);
     await expect.poll(() => f.store.trials(job.id).every((t) => t.state === "done")).toBe(true);
+    if (cleanup === "pending") {
+      await expect.poll(() => f.bench.job(job.id).calibration?.phase).toBe("done");
+      expect(f.bench.reports(job.id).map((r) => r.reason)).toEqual(["finished", "rescore"]);
+      expect(f.submit).toHaveBeenCalledTimes(4);
+      return;
+    }
     const report = f.bench.job(job.id).calibration;
     expect(report).toMatchObject({ phase: "rescoring", calibrated: false });
     expect(report?.checks.find((c) => c.name === "cleanup confirmed")?.result).not.toBe("passed");
@@ -835,7 +873,7 @@ it.each([false, true])(
 );
 
 it.each([false, true])(
-  "keeps on-time acceptance while historical cleanup crosses the deadline (restart: %s)",
+  "keeps on-time acceptance while final verifier cleanup crosses the deadline (restart: %s)",
   async (restart) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const f = fixture();
@@ -845,8 +883,11 @@ it.each([false, true])(
     await expect
       .poll(() => f.store.trials(job.id).every((t) => t.state === "verifying"))
       .toBe(true);
+    for (const t of f.store.trials(job.id)) f.finish(t.verifyRunId);
+    await expect.poll(() => f.store.trials(job.id)[0]?.history.length).toBe(1);
+    await expect.poll(() => f.store.trials(job.id)[0]?.state).toBe("verifying");
     const original = f.store.getRun(f.store.trials(job.id)[0]?.verifyRunId ?? "");
-    if (!original) throw new Error("missing original verifier");
+    if (!original) throw new Error("missing final verifier");
     const pending = {
       ...original,
       state: "succeeded" as const,
@@ -856,10 +897,6 @@ it.each([false, true])(
     };
     f.store.putRun(pending);
     f.runs.emit("change", { run: pending });
-    f.finish(f.store.trials(job.id)[1]?.verifyRunId ?? null);
-    await expect.poll(() => f.store.trials(job.id)[0]?.history.length).toBe(1);
-    await expect.poll(() => f.store.trials(job.id)[0]?.state).toBe("verifying");
-    f.finish(f.store.trials(job.id)[0]?.verifyRunId ?? null);
     await expect.poll(() => f.store.getJob(job.id)?.calibrationExecutionEndedAt).toBeTruthy();
     const executionEndedAt = f.store.getJob(job.id)?.calibrationExecutionEndedAt;
     expect(f.bench.job(job.id).calibration).toMatchObject({

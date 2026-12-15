@@ -101,6 +101,13 @@ export interface RunChange {
   event?: RunEvent;
 }
 
+interface SubmitOptions {
+  folder?: string;
+  restoreFrom?: Run;
+  /** Synchronous local linkage in the same transaction as a new Run, before events. */
+  onAccepted?: (run: Run) => undefined;
+}
+
 const PROBE_TTL_MS = 2000;
 const SubmissionEnvelope = RunSubmissionEnvelope.extend({ spec: z.unknown() });
 /** Group of the runs created by `testAuth`. */
@@ -433,12 +440,11 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return this.store.events(id, afterSeq);
   }
 
-  async submit(
-    input: RunSubmissionInput,
-    opts: { folder?: string; restoreFrom?: Run } = {},
-  ): Promise<Run> {
+  async submit(input: RunSubmissionInput, opts: SubmitOptions = {}): Promise<Run> {
     if (input?.requestId === undefined) return this.createSubmission(input, opts);
     if (opts.restoreFrom) throw new UserError("requestId cannot be used with checkpoint restore");
+    if (opts.onAccepted)
+      throw new UserError("requestId cannot be used with an acceptance callback");
     const envelope = SubmissionEnvelope.parse(structuredClone(input));
     const folder = Folder.parse(opts.folder ?? "");
     const submission = {
@@ -477,7 +483,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   private async createSubmission(
     input: unknown,
-    opts: { folder?: string; restoreFrom?: Run },
+    opts: SubmitOptions,
     submission?: RunSubmissionIdentity,
   ): Promise<Run> {
     const spec = RunSpec.parse(input);
@@ -553,6 +559,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
             ? `snapshot ${code.commit?.slice(0, 8) ?? "(no commit)"}${code.dirty ? " +dirty" : ""}, ${code.fileCount} files`
             : "no snapshot",
         );
+        opts.onAccepted?.(run);
         return null;
       });
     } catch (error) {

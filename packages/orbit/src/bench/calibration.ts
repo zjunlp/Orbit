@@ -34,7 +34,7 @@ export function ownedRuns(
   trials: Trial[],
 ): Map<string, Run | null> {
   const owned = new Map(trials.flatMap(trialRunIds).map((id) => [id, runs.get(id)] as const));
-  // A submitted Run is durable before its Trial linkage is written.
+  // Older daemons could persist a Run before linking it to its Trials.
   for (const run of runs.storeList({ group: benchGroup(job.id), limit: 100_000 }))
     if (run.spec.tags.job === job.id) owned.set(run.id, run);
   return owned;
@@ -91,7 +91,10 @@ export class CalibrationLifecycle {
   }
 
   /** Settle a stored job and expire it if its budget ran out while the daemon was down. */
-  async expireIfDue(stored: BenchJob): Promise<void> {
+  async expireIfDue(id: string): Promise<void> {
+    // Restoring cancellation can finish the last Trial while awaiting stopRuns.
+    const stored = this.deps.store.getJob(id);
+    if (!stored) return;
     const deadline = policyDeadline(this.settle(stored));
     if (deadline !== null && Date.now() >= deadline) await this.expire(stored.id);
   }
@@ -118,7 +121,7 @@ export class CalibrationLifecycle {
     const c = job?.spec.calibration;
     if (!job || !c || this.deps.store.hasOpenTrials(id)) return;
     if (c.mode === "policy" && this.settle(job).calibrationExecutionEndedAt) return;
-    if (job.rescore?.state === "done") return;
+    if (job.reportDue || job.rescore?.state === "done") return;
     const done = (note?: string) => {
       const fresh = this.deps.store.getJob(id) ?? job;
       fresh.rescore = { state: "done", ...(note ? { note } : {}) };
@@ -139,11 +142,13 @@ export class CalibrationLifecycle {
       done(skip ?? undefined);
       return;
     }
-    job.rescore = { state: "started" };
-    this.deps.store.putJob(job);
     try {
       const first = c.mode === "policy" ? this.deps.store.trials(id)[0]?.id : undefined;
-      const r = this.deps.rescore(id, first ? { trials: [first] } : {});
+      const r = this.deps.store.tx(() => {
+        job.rescore = { state: "started" };
+        this.deps.store.putJob(job);
+        return this.deps.rescore(id, first ? { trials: [first] } : {});
+      });
       if (r.skipped.length) {
         const fresh = this.deps.store.getJob(id) ?? job;
         fresh.rescore = {

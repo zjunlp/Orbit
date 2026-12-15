@@ -77,7 +77,7 @@ function plan() {
 
 function recordQueuedRuns(runs: RunService, store: Store) {
   let ordinal = 0;
-  return vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+  return vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
     const run = Run.parse({
       id: `synthetic-${++ordinal}`,
       spec,
@@ -96,6 +96,7 @@ function recordQueuedRuns(runs: RunService, store: Store) {
       endedAt: null,
     });
     store.putRun(run);
+    options?.onAccepted?.(run);
     mkdirSync(runs.dirs(run.id).output, { recursive: true });
     return run;
   });

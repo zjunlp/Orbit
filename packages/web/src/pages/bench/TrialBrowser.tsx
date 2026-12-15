@@ -1,3 +1,4 @@
+import type { ReportEntry } from "@zjunlp/orbit/contracts";
 import { fmtMetric, type MetricDef } from "@zjunlp/orbit/metrics";
 import { sampleLabel } from "@zjunlp/orbit/naming";
 import { useRef } from "react";
@@ -21,6 +22,8 @@ import {
 } from "./inspection.ts";
 import { JobMatrix } from "./JobMatrix.tsx";
 import { RunLinks } from "./TrialCell.tsx";
+
+type TrialRow = ReviewRow & Pick<ReportEntry, "attempt" | "scoring" | "cleanup">;
 
 function Outcome({ row, job }: { row: ReviewRow; job: BenchJob }) {
   const passed = binaryResult(row, job);
@@ -230,9 +233,15 @@ export function TrialBrowser({
               </tr>
             </thead>
             <tbody>
-              {page.rows.map((row) => {
+              {page.rows.map((row: TrialRow) => {
                 const t = row.trial;
                 const o = t?.outcome;
+                const live = query.has("report") ? undefined : t;
+                const attempt =
+                  row.attempt ?? (live ? (live.priorAttempts?.length ?? 0) + 1 : undefined);
+                const scoring =
+                  row.scoring ?? (live?.outcome ? live.history.length + 1 : undefined);
+                const cleanup = row.cleanup ?? o?.cleanup;
                 const reason = row.unavailable ?? (o?.issues.join(" · ") || row.failure);
                 return (
                   <tr key={row.id}>
@@ -253,11 +262,21 @@ export function TrialBrowser({
                       <Outcome row={row} job={job} />
                     </td>
                     <td>{o?.execution ?? t?.state ?? "—"}</td>
-                    <td className={o?.cleanup === "failed" ? "inspection-alert" : ""}>
-                      {o?.cleanup ?? "—"}
+                    <td
+                      className={
+                        cleanup === "failed" || cleanup === "missing" ? "inspection-alert" : ""
+                      }
+                    >
+                      {cleanup ?? "—"}
                     </td>
                     <td>
                       <RunLinks row={row} query={query} />
+                      {attempt && (
+                        <small>
+                          Attempt {attempt}
+                          {scoring && ` · Scoring ${scoring}`}
+                        </small>
+                      )}
                     </td>
                     <td className="r">
                       {row.evaluation === "valid" ? fmtMetric(row.value, metric) : "—"}

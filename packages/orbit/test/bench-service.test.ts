@@ -102,9 +102,10 @@ function fixture(adapter = "harbor") {
     createdAt: at,
     endedAt: null,
   });
-  const submit = vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+  const submit = vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
     const queued = Run.parse({ ...run, id: "submitted", spec, state: "queued", startedAt: null });
     store.putRun(queued);
+    options?.onAccepted?.(queued);
     return queued;
   });
   return { home, paths, source, store, runs, registry, bench, run, job, trial, submit, auth, log };
@@ -755,7 +756,7 @@ process.stdin.on("end", () => {
   stores.push(store);
   const runs = new RunService({ store, paths: f.paths, probe: vi.fn() });
   let count = 0;
-  vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+  vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
     const queued = Run.parse({
       ...f.run,
       id: `verify-${++count}`,
@@ -764,6 +765,7 @@ process.stdin.on("end", () => {
       startedAt: null,
     });
     store.putRun(queued);
+    options?.onAccepted?.(queued);
     return queued;
   });
   const bench = new BenchService({
@@ -1365,7 +1367,7 @@ process.stdin.on("end", () => {
     const secret = "fixture-not-a-real-model-key";
     f.auth.put({ name: "fixture", harness: agent, kind: "api-key", secret });
     let runCount = 0;
-    f.submit.mockImplementation(async (spec) => {
+    f.submit.mockImplementation(async (spec, options) => {
       const queued = Run.parse({
         ...f.run,
         id: `run-${++runCount}`,
@@ -1374,6 +1376,7 @@ process.stdin.on("end", () => {
         startedAt: null,
       });
       f.store.putRun(queued);
+      options?.onAccepted?.(queued);
       return queued;
     });
     const job = await f.bench.submit({
@@ -1500,9 +1503,10 @@ process.stdin.on("end", () => {
   chmodSync(executable, 0o755);
   f.registry.put({ name: "fixture", path: f.source, adapter: executable });
   let n = 0;
-  f.submit.mockImplementation(async (spec) => {
+  f.submit.mockImplementation(async (spec, options) => {
     const queued = Run.parse({ ...f.run, id: `r${++n}`, spec, state: "queued", startedAt: null });
     f.store.putRun(queued);
+    options?.onAccepted?.(queued);
     return queued;
   });
   // Every submitted run succeeds as soon as it is seen.

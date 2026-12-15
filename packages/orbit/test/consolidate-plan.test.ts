@@ -178,7 +178,7 @@ describe.each(flags)("planner flags %o", (flags) => {
       expect(out.adopted).toEqual([
         { task: "a", sourceJob: "donor", sourceTrial: "donor.a", trial: "target.a" },
       ]);
-      expect(out.removedRuns).toContain("target.a-solve");
+      expect(out.removedRuns.includes("target.a-solve")).toBe(flags.pruneInvalid);
       expect(out.removedRuns.includes("target.old-solve")).toBe(flags.pruneInvalid);
       expect(out.moved.map((r) => r.spec.tags.trial)).toEqual(["target.a", "target.a"]);
       expect(out.digest).toBe(plan().digest);
