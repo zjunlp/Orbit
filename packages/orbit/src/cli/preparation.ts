@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
-import type { PreparationRecipe } from "../contracts/index.ts";
+import type { PreparationPreview, PreparationRecipe } from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
 import { kv } from "./options.ts";
 
@@ -9,6 +9,10 @@ export function formatRecipe(recipe: PreparationRecipe): string {
   return [
     recipe.name,
     recipe.description,
+    ...(recipe.integrations ?? []).map(
+      (r) =>
+        `  --integration ${r.id} · ${r.name}${r.preparation === "import" ? " (import only)" : ""}`,
+    ),
     recipe.resources.some((r) => r.kind !== "manual")
       ? "Resources: download or reuse; complete any manual prerequisites separately."
       : "Resources: manual setup; no automatic resource downloads.",
@@ -34,6 +38,27 @@ export function formatRecipe(recipe: PreparationRecipe): string {
     "Import an existing definition: --registration-file /absolute/benchmark.json",
     "Importing a complete definition skips resource downloads and preparation commands.",
     "Paths refer to the daemon's machine; credentials are passed by environment variable name only.",
+  ].join("\n");
+}
+
+function formatPreview(plan: PreparationPreview): string {
+  return [
+    `${plan.family} · ${plan.integration} · ${plan.mode} · preview only`,
+    `Directory: ${plan.directory}`,
+    ...plan.registrationNames.map((n) => `Existing registration: ${n}`),
+    ...plan.fields.map((f) => `Setting ${f.id}: ${f.source}`),
+    ...plan.resources.map(
+      (r) =>
+        `${r.id}: ${r.action}${r.path ? ` ${r.path}` : ""}${r.version ? ` @ ${r.version}` : ""}`,
+    ),
+    ...(plan.imageMap
+      ? [
+          `Image map: ${plan.imageMap.pinned}/${plan.imageMap.entries} immutable entries${plan.imageMap.minimumMissing === undefined ? "" : `, at least ${plan.imageMap.minimumMissing} missing for full Verified coverage`}`,
+        ]
+      : []),
+    ...plan.actions.map((action) => `Prepare: ${action}`),
+    ...plan.pending.map((item) => `Action needed: ${item}`),
+    ...plan.checks.map((item) => `At execution: ${item}`),
   ].join("\n");
 }
 
@@ -77,6 +102,8 @@ export function registerPreparation(
   bench
     .command("prepare <family>")
     .description("download or reuse official resources, prepare and validate registration")
+    .option("--plan", "preview resource reuse, missing settings and checks without starting a Run")
+    .option("--integration <id>", "select a catalog integration within the family")
     .option("--name <name>", "registration name (single-suite recipes)")
     .option("--directory <path>", "persistent resource directory on the daemon's machine")
     .option(
@@ -114,6 +141,8 @@ export function registerPreparation(
       async (
         family: string,
         o: {
+          plan?: boolean;
+          integration?: string;
           name?: string;
           directory?: string;
           reuse: string[];
@@ -125,7 +154,9 @@ export function registerPreparation(
           json?: boolean;
         },
       ) => {
-        const run = await (await client()).benchPrepare(family, {
+        const api = await client();
+        const body = {
+          integration: o.integration,
           name: o.name,
           directory: o.directory ? resolve(o.directory) : undefined,
           reuse: Object.fromEntries(
@@ -136,7 +167,13 @@ export function registerPreparation(
           registrationFile: o.registrationFile ? resolve(o.registrationFile) : undefined,
           proxy: o.proxy,
           tokenEnv: o.tokenEnv,
-        });
+        };
+        if (o.plan) {
+          const preview = await api.benchPreparePlan(family, body);
+          print(o.json, preview, () => formatPreview(preview));
+          return;
+        }
+        const run = await api.benchPrepare(family, body);
         print(
           o.json,
           run,
@@ -155,6 +192,9 @@ export function registerPreparation(
         [
           status.state,
           ...status.registrations.map((n) => `Registered: ${n}`),
+          ...Object.entries(status.sourceRevisions ?? {}).map(
+            ([id, commit]) => `Source ${id}: ${commit}`,
+          ),
           ...status.pending.map((p) => `Action needed: ${p}`),
         ].join("\n"),
       );

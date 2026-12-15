@@ -238,7 +238,7 @@ it("admits only explicitly capable benchmarks and checks source identity before 
   const runs = new RunService({ store, paths, auth, probe: vi.fn() });
   const registry = new BenchmarkRegistry(paths.benchmarks);
   const adapter = join(f.root, "adapter.mjs");
-  const script = (support: boolean, kind?: string) => {
+  const script = (support: boolean, kind?: string, candidateRequired?: true) => {
     const result = {
       tasks: [
         {
@@ -257,6 +257,7 @@ it("admits only explicitly capable benchmarks and checks source identity before 
         rescore: "score",
         candidateProtocol: support ? "orbit.candidate/1" : undefined,
         candidateInputKind: kind,
+        candidateRequired,
       },
     };
     return `#!${process.execPath}\nconsole.log(JSON.stringify(${JSON.stringify(result)}));\n`;
@@ -293,6 +294,10 @@ it("admits only explicitly capable benchmarks and checks source identity before 
     methods: [{ ...f.method, candidate: { ...f.candidate, inputKind: "text" as const } }],
     taskPrompts: { one: { originalDigest: contentDigest("Compute 2+2"), selected: "Try again" } },
   };
+  writeFileSync(adapter, script(true, "text", true));
+  const plain = { ...input, methods: [{ name: "plain", agent: "external", entrypoint: "model" }] };
+  await expect(bench.check(plain)).rejects.toThrow(/requires an orbit.candidate/);
+  await expect(bench.submit(plain)).rejects.toThrow(/requires an orbit.candidate/);
   await expect(bench.check(text)).resolves.toMatchObject({ tasks: ["one"] });
   const invalid: NonNullable<BenchJobSpec["taskPrompts"]>[] = [
     {},

@@ -368,6 +368,8 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 
 - **登记**：`~/.orbit/benchmarks.json` 存 `{ name, adapter, path, config, env, passEnv[] }`。`adapter` 为内置名（`harbor`、`asi`、`manifest`）
   或适配器可执行文件的绝对路径；登记的 `passEnv` 只给验证阶段（独立 verify 或 `after`）。登记时先调用一次 `tasks`，失败不保存。
+- **内容固定**。可信适配器可在 `tasks` 返回 `contentFiles`。daemon 对声明的共享文件、任务输入、题目描述与评分条件计算 `benchmarkContentDigest`，与登记配置摘要分开。请求可带 `expectedBenchmarkContentDigest`，排队后的 Run 仅复核共享和本次选中输入。
+  有摘要的作业只与相同内容配对。复核失败的作业不作为其他作业的可比证据。旧记录不补填版本。范围和限制见 [RSI 指南](guides/rsi-evaluation.md#benchmark-content)。
 - **Job / Trial**（sqlite `bench_jobs`、`trials`、`trial_runs`）：每个 trial 独立推进 `pending → solving → verifying → done`。
   新 job 保存登记快照 `benchmarkSnapshot` 与适配器 `capabilities`，执行、重启恢复与重查都用同一快照。
   独立验证按需提交 solve 和 verify Run（`group = bench-<job>`，tags `{bench, job, trial, phase}`，verify 的 `priority = 1`）。
@@ -423,10 +425,9 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   跨 job 对比给出全部均值、配对均值和相对基线的配对差（CI 不含 0 才判为更好/更差）。参照 Anthropic《A statistical approach to model evaluations》。
 - **官方口径**：adapter 声明的 `OfficialRule`（`errors: exclude|fail`、`unit: sample|task`、`failValue`、`metric`）在提交时冻结，
   在 job × method 层计算并与 Orbit 口径并列显示、分别命名；有样本未计入即标 `partial`。不以重算值冒充官方分数。
-- **报告修订**：`bench_reports` 按 `(job, revision)` 追加不可变报告（`orbit-report/1`；原生样本计划为 `orbit-report/2`），记录计划、
-  采用的尝试与聚合规则。结果变化时尝试追加，旧报告保留。写失败时记入待发布并每 30 s 重试；读取已结束作业时，若最新修订采用的 Run 或判定与当前 Trial 不符则补写（成本后到不产生新修订），旧修订不能代表新结果。`orbit bench report`。
-  每个条目冻结采用的裁决 `verdict`（执行结果、原始分与满分、具名指标、公开评审的摘要），同一组 Run 原地改判也会产生新修订。此前写入的修订没有 `verdict`，按原字段比较，读取时不为格式补写。
-- attempt 与 retry 分开：attempt 进入 pass@k；retry 只修复基础设施失败，且条件完全相同。
+- **采用关系**。独立计划样本进入统计，同条件重试和重判不增加分母。报告中 `attempt` 为 Trial 内执行序号，`scoring` 为本次执行内评分序号，均从 1 开始。Run 与单个或同批所有 Trial 的关联在 Run 接受事务中写入。
+- **报告修订**。末个 Trial 和 Job 的 `reportDue` 同事务写入。[发布器](evaluation-engine.md)等待本次采用的 Run 终结与清理，按 `(job, revision)` 追加裁决快照并原子清标。清理失败或已引用 Run 缺失时标记 `deliverable=false`。费用后到不改版。
+- **恢复与读取**。启动和定时只补发待发项，待发期间阻止覆盖结果。GET 只读，`orbit bench report JOB_ID --latest --json` 在结果未就绪时返回 `null`，历史版用 `--revision N`。
 - 证据信任：产物区分生产者（agent / sidecar / verifier / monitor）与信任级（trusted / self-reported）；可信证据由 service 或 verifier 写出并核验。
 
 ### 7.4 重评分、归并与用量建议
@@ -437,7 +438,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   配置版本、options 与指标，按 task × method × seed 对齐。原则是**有效重试只替换无效位置**，不覆盖真正有效的成绩（包括 0 分），
   不从多份有效成绩中挑选。归并前重新复核 solve 的模型访问故障，可把旧 valid / unknown 改为 invalid（原始分数保留）。
   显式选项：`--replace-failed`（采用 solve 正常成功的新尝试替换 solve 失败的位置，不按分数选）、`--prune-invalid`、`--append-tasks`、
-  `--allow-transport-differences`（只放宽代理与 hostNetwork 差异）。单事务更新归属后删除废弃 Run。
+  `--allow-transport-differences`（只放宽代理与 hostNetwork 差异）。默认归档被替换尝试、来源和旧验证。单事务更新归属，随后清除未保留的 Run。显式裁剪不重排尝试或评分序号。
 - **用量建议**（`orbit bench usage <job>... [--suggest]`）：汇总 Agent 配置 solve Run 的实测峰值（不含 oracle/empty），多 job 须执行条件一致。
   RAM 建议 = 峰值 × 1.2 向上取档，OOM 时建议超过失败限制；调低 RAM 须有至少两个成功且有采样的 Run；超时建议 = 最长耗时 × 1.5。
   含服务容器时不对主容器 CPU/RAM 做增减建议；GPU 只建议提高门槛，不建议数量或自动共享。`--suggest` 只打印资源文件片段，不写回。
@@ -535,10 +536,12 @@ calibration  empty / oracle / 重复的期望，及其依据
 - **身份**：`capabilities.identity`（`id`、`name`、`version?`、`variant?`）声明 benchmark 身份；无声明时按 adapter 与数据路径派生。
   标签（`orbit bench label`）只改展示，不改执行。
 - **产品目录**（`bench/library/benchmarks/<family>.ts` 汇总于 `index.ts`，`GET /bench/catalog` 的 `supported[]`）：随源码发布的已适配 benchmark 家族，
+  用家族 ID 和 `integrations[].id` 定位路径。目录和准备页共用登记关联，区分家族配方、另行导入和已发现的任务范围。`?static=1` 仅读随包目录。
   `integrations[].execution` 区分直连 Harbor、经适配器委托 Harbor、原生任务和原生 Policy。实际运行仍由登记配置决定。
   本机没有登记时也能浏览；一个家族一条记录，接入路径、suite、recipe 与验证事实放在详情。`entries[]` 是本地登记及其证据
   （最近校准、真实运行），两者分开呈现，本机证据不推广到整个家族。目录不是运行注册表或成绩库。见 [catalog](catalog.md)。
 - **资源准备**（`bench/library/preparation-recipes.ts`，`contracts/preparation.ts`）：每个家族有准备配方（官方来源、版本/校验和、许可入口、步骤）。
+  `orbit bench prepare <family> --plan` 只读本地元数据，列出缺项与待执行的校验。显式解释器优先于节点 `ORBIT_HARBOR_PYTHON`，执行时仍校验并固定版本。
   `orbit bench prepare <family>` 创建普通 process Run 执行下载与准备，成功且清理完成后由 daemon 校验并写登记；不托管或再分发上游数据，
   需要人工申请或许可时明确提示。指南随包分发（`bench resources <family> --guide`）。见[资源准备](guides/benchmark-resources.md)。
 
@@ -610,7 +613,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   不静默跳过；加密思考只标 opaque。Harbor / Cua 原生 ATIF 直通导入（`sessions/import.ts`，`RunSpec.trajectory`）。
 - **持久化**：Run 清理完成前生成 `<run>/orbit/trajectory/trajectory.json` 与 `media/`，摘要写回 `Run.trajectory`；读取有总量上限，
   文本经脱敏。摘要含内容摘要 `digest`（按键排序 JSON 的 sha256，与文件格式和传输无关）；重建或导入替换文档时，旧文档移入 `versions/<sha256>.json`，不覆盖、不共享文件。
-  报告条目记录写入时 solve Run 的 `trajectory` 摘要（`null` 表示当时没有轨迹），按修订读取只取该版本，版本缺失时报告不可交付，不以当前文档替代。转换失败记 `trajectory_error`，不改变执行结果、分数或资源释放。`orbit trajectory show|rebuild|import`。
+  D3 发布报告时，条目同时记录采用的 solve Run 的 `trajectory` 摘要：`null` 表示发布时明确没有轨迹，缺省表示旧版未记录。该字段不参与报告判等，重建轨迹或成本更新都不产生新修订。按修订读取只取该版本，版本缺失时报告不可交付，不以当前文档替代；`null` 的修订也不用之后生成的 ATIF 对齐环境轨迹。转换失败记 `trajectory_error`，不改变执行结果、分数或资源释放。`orbit trajectory show|rebuild|import`。
 - **Token 记账**（`sessions/tokens.ts`）：从 ATIF 生成 `Run.tokens`；未记录的字段为 null，不把缺失计作 0；费用只采纳 CLI 自报值，不估价。
   只供查看，不参与分数或有效性。
 - **环境关联**：GUI step、episode sample 与 conversation turn 通过显式 `sessionStepIds` / 动作 ID 关联到 ATIF 步骤，不按时钟或文本猜测；
@@ -618,7 +621,9 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **导出**（`POST /trajectory/export`，`orbit trajectory export`）：按 Run / trial / job 与有效性筛选，导出 ATIF 或 Chat JSONL 与 manifest；
   trial / job 取当前选中的 solve；`--report <revision>`（单个 job）按该报告修订采用的 solve 与判定导出，修订引用而 Trial 已不再记录的证据使导出失败。
   样本选择与 pass/fail 只在 `bench/evidence/selection.ts` 按报告条目判定：当前结果也先组成未发布的报告。有冻结裁决的修订按其原始分判定；更早的修订只在主指标为 `score` 时由数值推出，其余标为不可验证，不进入任何一类。筛选掉共享 Run 内任一样本时拒绝导出，不按任务 ID 拆会话。默认扫描密钥，命中即失败（可显式脱敏），整体成功或整体失败。见[轨迹](guides/trajectories.md)与[导出](guides/trajectory-export.md)。
-- **证据查询**（`POST /evidence/query`，`orbit evidence query`，SDK `EvaluationResult`）：绑定一个已发布修订，按报告顺序分页返回样本、冻结裁决、pass/fail 与所选证据（Agent 轨迹、环境轨迹、产物、验证、用量），统计整个选择的计划、命中与排除原因。
+- **证据查询**（`POST /evidence/query`，`orbit evidence query`，SDK `EvaluationResult`）：绑定一个已发布修订，按报告顺序分页返回样本、冻结裁决、`attempt`/`scoring`/`cleanup`、pass/fail 与所选证据（Agent 轨迹、环境轨迹、产物、验证、用量），统计整个选择的计划、命中与排除原因。
+  不指定修订时读取 D3 的当前报告，运行、重判或待发布期间拒绝，不退回旧版；指定修订总可读取。按 D3 的一基序号在 `priorAttempts` 与 `history` 中定位采用项，旧报告缺序号时才按 Run 引用匹配；验证方式与归并来源取自该尝试，清理状态取冻结值。
+  SDK `client.result(job, report_revision)` 用 `--latest`/`--revision` 读单一修订，其 `trials` 由该修订的查询行组成，`scores`、`evaluation_samples` 与导出看到同一组样本、尝试、裁决与清理状态。
   游标绑定 job、修订和选择摘要，改条件或修订即拒绝。列出只读记录；`content` 才内联轨迹，按页限 100 个样本或约 32 MiB。每件证据单独给出状态（可交付、截断、缺失、无法转换、不可读、已替换、越界、不支持、被扣留），与评测有效性分开，不以当前版本补洞。
   导出 `include` 可加 `scores` 等类型，写成与同一选择查询结果相同的 `samples.jsonl`，仅含分数时不要求 Agent 轨迹。共享 Run 只在其全部样本都在选择内时交付。交付内容复用导出的推理策略、脱敏与密钥扫描（`sessions/export/deliver.ts`）。本地与 worker 的读取统一在 `daemon/evidence-sources.ts`。
 

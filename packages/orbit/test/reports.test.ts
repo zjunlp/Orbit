@@ -5,9 +5,10 @@ import { afterAll, describe, expect, it } from "vitest";
 import { classify } from "../src/bench/classify.ts";
 import {
   buildReport,
+  compareJobs,
   officialValue,
   planDigest,
-  sameReport,
+  sameResults,
   summarize,
 } from "../src/bench/summary.ts";
 import { orbitPaths } from "../src/config/paths.ts";
@@ -62,6 +63,33 @@ const job = (official?: object) =>
     createdAt: at,
     endedAt: at,
   });
+
+it("does not pair seed jobs across different or unresolved input versions", () => {
+  const make = (id: string, digest?: string): BenchJob => ({
+    ...job(),
+    id,
+    ...(digest
+      ? { benchmarkContent: { digest, shared: [], tasks: {} } }
+      : { benchmarkContentIssue: "missing" }),
+  });
+  const a = make("a", "1");
+  const compare = (left: BenchJob, right: BenchJob) =>
+    compareJobs([
+      { job: left, trials: [trial("l", "a", 1, outcome("valid", 0))] },
+      { job: right, trials: [trial("r", "a", 1, outcome("valid", 100))] },
+    ]).stats.score;
+  expect(compare(a, make("b", "1"))?.pairedTasks).toBe(1);
+  for (const [left, right] of [
+    [a, make("b", "2")],
+    [a, job()],
+    [make("x"), make("y")],
+  ] as const) {
+    expect(planDigest(left)).not.toBe(planDigest(right));
+    const stats = compare(left, right);
+    expect(stats?.pairedTasks).toBe(0);
+    expect(Object.values(stats?.columns ?? {})[1]?.diff).toBeNull();
+  }
+});
 
 describe("official aggregation", () => {
   const e = (
@@ -204,10 +232,10 @@ describe("reports", () => {
     const r1 = buildReport(job(), ts, "finished", 1, at);
     store.addReport(r1);
     expect(() => store.addReport(r1)).toThrow();
-    expect(sameReport(r1, buildReport(job(), ts, "rescore", 2, "later"))).toBe(true);
+    expect(sameResults(r1, buildReport(job(), ts, "rescore", 2, "later"))).toBe(true);
     const rescored = [trial("1", "a", 1, outcome("valid", 0))];
     const r2 = buildReport(job(), rescored, "rescore", 2, at);
-    expect(sameReport(r1, r2)).toBe(false);
+    expect(sameResults(r1, r2)).toBe(false);
     store.addReport(r2);
     expect(
       store.reports("job").map((r) => [r.revision, r.reason, r.methods[0]?.orbit?.mean]),
@@ -218,6 +246,76 @@ describe("reports", () => {
     store.deleteJob("job");
     expect(store.reports("job")).toEqual([]);
     store.close();
+  });
+});
+
+describe("report adoption", () => {
+  it("tracks attempts and scorings independently, including pre-launch failures", () => {
+    const t = trial("one", "a", 1, outcome("invalid", null, { failure: "infra" }));
+    t.solveRunId = null;
+    const original = buildReport(job(), [t], "finished", 1, at, () => null);
+    expect(original.methods[0]?.entries[0]).toMatchObject({
+      attempt: 1,
+      scoring: 1,
+      evaluation: "invalid",
+      failure: "infra",
+      cleanup: "done",
+    });
+    expect(original.deliverable).toBe(true);
+    t.priorAttempts = [{ solveRunId: null, verifyRunId: null, outcome: t.outcome, history: [] }];
+    const retried = buildReport(job(), [t], "consolidate", 2, at, () => null);
+    expect(sameResults(original, retried)).toBe(false);
+    t.history = [{ verifyRunId: null, outcome: outcome("invalid", null), endedAt: at }];
+    const rescored = buildReport(job(), [t], "rescore", 3, at, () => null);
+    expect(rescored.methods[0]).toMatchObject({
+      planned: 1,
+      invalid: 1,
+      entries: [{ attempt: 2, scoring: 2 }],
+      costs: [],
+    });
+    expect(sameResults(retried, rescored)).toBe(false);
+    const legacy = structuredClone(rescored);
+    delete legacy.deliverable;
+    for (const e of legacy.methods[0]?.entries ?? []) {
+      delete e.attempt;
+      delete e.scoring;
+      delete e.cleanup;
+      delete e.verdict;
+    }
+    expect(sameResults(legacy, rescored)).toBe(true);
+    expect(sameResults(rescored, legacy)).toBe(true);
+  });
+
+  it("distinguishes method, sample, failure, metrics and review even at the same primary value", () => {
+    const t = trial(
+      "one",
+      "a",
+      1,
+      outcome("valid", 1, {
+        metrics: { latency: 3 },
+        review: { details: { grader: "first" } },
+      }),
+    );
+    const before = buildReport(job(), [t], "finished", 1, at);
+    const next = () => buildReport(job(), [t], "rescore", 2, at);
+    const changed = next();
+    if (!changed.methods[0]) throw new Error("fixture");
+    changed.methods[0].method = "other";
+    expect(sameResults(before, changed)).toBe(false);
+    t.seed = 2;
+    expect(sameResults(before, next())).toBe(false);
+    t.seed = 1;
+    if (!t.outcome?.metrics || !t.outcome.review) throw new Error("fixture");
+    t.outcome.metrics.latency = 4;
+    expect(before.methods[0]?.entries[0]?.verdict?.metrics?.latency).toBe(3);
+    expect(sameResults(before, next())).toBe(false);
+    t.outcome.metrics.latency = 3;
+    t.outcome.review.details.grader = "second";
+    expect(sameResults(before, next())).toBe(false);
+    t.outcome = outcome("invalid", null, { failure: "scorer_error" });
+    const rejected = next();
+    t.outcome.failure = "infra";
+    expect(sameResults(rejected, next())).toBe(false);
   });
 });
 
@@ -241,6 +339,32 @@ describe("failure kinds", () => {
       endedAt: at,
       ...over,
     });
+
+  it("waits for every adopted Run even if another is missing or failed", () => {
+    const t = trial("one", "a", 1, outcome("valid", 1));
+    t.verifyRunId = "verify";
+    const report = (solve: Run | null, verify: Run | null) =>
+      buildReport(job(), [t], "finished", 1, at, (id) => (id === t.solveRunId ? solve : verify));
+    const done = run({});
+    const failed = run({ cleanup: "failed" });
+    const pending = run({ cleanup: "pending" });
+    const complete = report(done, done);
+    expect(complete.deliverable).toBe(true);
+    for (const [solve, verify, expected] of [
+      [done, null, "missing"],
+      [null, done, "missing"],
+      [failed, done, "failed"],
+      [done, failed, "failed"],
+      [pending, null, "pending"],
+      [failed, pending, "pending"],
+      [done, run({ state: "running" }), "pending"],
+    ] as const) {
+      const r = report(solve, verify);
+      expect(r.methods[0]?.entries[0]).toMatchObject({ cleanup: expected, evaluation: "valid" });
+      expect(r.deliverable).toBe(false);
+      expect(sameResults(complete, r)).toBe(false);
+    }
+  });
 
   it("records why a trial is invalid and keeps the adapter's kind and episode", () => {
     expect(classify(run({ startedAt: null, state: "failed" }), null, null).failure).toBe("infra");
@@ -324,7 +448,10 @@ describe("immutable solve-cost evidence", () => {
     expect(first.methods[0]?.costs?.[1]?.tokens?.input).toBe(10);
     expect(first.methods[0]?.entries[0]?.tokens?.input).toBe(10);
     const next = buildReport(j, [a, b], "rescore", 2, at, lookup);
-    expect(sameReport(first, next)).toBe(false);
+    expect(first.methods[0]?.costs).not.toEqual(next.methods[0]?.costs);
+    expect(sameResults(first, next)).toBe(true);
+    expect(first.deliverable).toBe(true);
+    expect(first.methods[0]?.entries[0]?.attempt).toBe(2);
     run.endedAt = "2025-01-01T00:00:00Z";
     expect(
       buildReport(j, [a], "rescore", 3, at, lookup).methods[0]?.costs?.find(

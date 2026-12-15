@@ -8,7 +8,11 @@ export const route = (
   path: string,
   scope: string,
   execution: BenchmarkExecution = "native",
+  options: { id?: string; preparation?: "family" | "import"; suites?: string[] } = {},
 ) => ({
+  id: options.id ?? execution,
+  preparation: options.preparation ?? ("family" as const),
+  suites: options.suites,
   name,
   execution,
   url: source(path),

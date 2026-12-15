@@ -646,6 +646,16 @@ describe("benchmark candidate configurations", () => {
     expect(buildMethods(drafts, supported)[0]).not.toHaveProperty("config");
   });
 
+  it("requires imported source for candidate-only external methods while retaining controls", () => {
+    const required = { ...supported, candidateRequired: true as const };
+    const plain = methodDraft({ name: "p", agent: "external", entrypoint: "p:factory" });
+    expect(() => buildMethods([plain], required)).toThrow("orbit.candidate/1");
+    expect(buildMethods(importMethods(JSON.stringify([method])), required)).toEqual([method]);
+    expect(buildMethods([methodDraft({ name: "empty", agent: "empty" })], required)).toEqual([
+      { name: "empty", agent: "empty" },
+    ]);
+  });
+
   it("checks an imported candidate input constraint against the selected benchmark", () => {
     const candidate = { ...method.candidate, inputKind: "text" };
     const drafts = importMethods(JSON.stringify([{ ...method, candidate }]));

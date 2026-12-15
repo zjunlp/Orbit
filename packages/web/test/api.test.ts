@@ -146,3 +146,13 @@ it("reads exact task files without cache and requests generated partition conten
   });
   expect(JSON.parse(fetch.mock.calls[1]?.[1].body).includeContent).toBe(true);
 });
+
+it("can fetch one saved report revision without loading the full history", async () => {
+  const fetch = vi.fn(() => Promise.resolve(Response.json({ reports: [] })));
+  vi.stubGlobal("fetch", fetch);
+  expect(await api.benchReports("sample", undefined, "3")).toEqual([]);
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/v1/bench/jobs/sample/reports?revision=3",
+    expect.anything(),
+  );
+});

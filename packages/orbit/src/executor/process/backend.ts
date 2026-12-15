@@ -13,6 +13,7 @@ import type { RunDirs } from "../../config/paths.ts";
 import type { Run } from "../../contracts/index.ts";
 import { which } from "../../lib/exec.ts";
 import { nowIso } from "../../lib/ids.ts";
+import { verifyInputs } from "../../lib/input-pins.ts";
 import { cleanupServices } from "../container/services.ts";
 import {
   type Control,
@@ -135,6 +136,7 @@ export async function launchProcess(
         ...(run.spec.auth ? { ORBIT_AGENT_HANDOFF: handoffFile(dirs) } : {}),
       },
     });
+    await verifyInputs(run.spec.inputPins);
     if (ctl.cancel)
       return void (await ctx.finalize(
         ctx.mustGet(id),

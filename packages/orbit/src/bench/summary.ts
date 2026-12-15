@@ -41,7 +41,17 @@ export const REPORT_AGGREGATOR = "orbit-report/1";
 
 type PlanConditions = Pick<BenchJob, "spec"> &
   Partial<
-    Pick<BenchJob, "benchmarkSnapshot" | "capabilities" | "source" | "resources" | "official">
+    Pick<
+      BenchJob,
+      | "benchmarkSnapshot"
+      | "benchmarkContent"
+      | "id"
+      | "benchmarkContentIssue"
+      | "capabilities"
+      | "source"
+      | "resources"
+      | "official"
+    >
   >;
 
 /** Effective submitted overrides; the job timeout takes precedence over the task timeout. */
@@ -63,6 +73,12 @@ export function executionBudget(
   };
 }
 
+/** Preserve legacy plan digests. A failed review cannot identify a shared dataset version. */
+export function contentCondition(job: PlanConditions) {
+  if (job.benchmarkContentIssue) return { unreviewedJob: job.id };
+  return job.benchmarkContent ? { benchmarkContentDigest: job.benchmarkContent.digest } : {};
+}
+
 /** Frozen execution conditions, excluding registration metadata and resource-file locations. */
 export function evaluationConditions(job: PlanConditions, tasks: string[]) {
   const snapshot = job.benchmarkSnapshot;
@@ -76,6 +92,7 @@ export function evaluationConditions(job: PlanConditions, tasks: string[]) {
           passEnv: [...snapshot.passEnv].sort(),
         }
       : null,
+    ...contentCondition(job),
     source: job.source ?? null,
     contract: job.capabilities?.embodied ?? null,
     conditions: job.capabilities?.conditions ?? {},
@@ -121,6 +138,7 @@ export function planDigest(
   }
   const plan = {
     benchmark: s.benchmark,
+    ...contentCondition(job),
     tasks: [...s.tasks].sort(),
     seeds: s.seeds,
     methods: s.methods.map((m) => [m.name, m.agent]).sort(),
@@ -142,13 +160,48 @@ export function reportVerdict(o: Outcome): ReportVerdict {
   };
 }
 
+type MetricEntry = Pick<ReportEntry, "task" | "evaluation" | "value">;
+
+function metricEntry(t: Trial, metric: string): MetricEntry {
+  return {
+    task: t.task,
+    evaluation: t.outcome?.evaluation ?? "pending",
+    value: t.outcome ? metricValue(t.outcome, metric) : null,
+  };
+}
+
+/** Only the adopted solve and verify gate publication. Costs can include other attempts. */
+function adoptedCleanup(t: Trial, getRun: (id: string) => Run | null): ReportEntry["cleanup"] {
+  let status: ReportEntry["cleanup"] = "done";
+  for (const id of [t.solveRunId, t.verifyRunId]) {
+    if (!id) continue;
+    const run = getRun(id);
+    if (!run) status = "missing";
+    else if (!isTerminal(run.state) || run.cleanup === "pending") return "pending";
+    else if (run.cleanup === "failed" && status !== "missing") status = "failed";
+  }
+  return status;
+}
+
+/**
+ * The adopted solve's saved trajectory version when the revision is written: null without one,
+ * absent for a Run summarized before digests existed. Not part of result equality.
+ */
+function solveTrajectory(run: Run | null): Pick<ReportEntry, "trajectory"> {
+  if (!run?.trajectory) return { trajectory: null };
+  return run.trajectory.digest ? { trajectory: run.trajectory.digest } : {};
+}
+
 /** One trial as a report entry; `value` is the given metric. */
 function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): ReportEntry {
   return {
     trial: t.id,
     sample: sampleKey(t),
-    task: t.task,
+    ...metricEntry(t, metric),
     ...sampleIdentity(t),
+    attempt: (t.priorAttempts?.length ?? 0) + 1,
+    scoring: t.history.length + 1,
+    ...(t.outcome && { verdict: reportVerdict(t.outcome) }),
     solveRunId: t.solveRunId,
     verifyRunId: t.verifyRunId,
     ...(t.batch
@@ -163,20 +216,12 @@ function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): R
           },
         }
       : {}),
-    evaluation: t.outcome?.evaluation ?? "pending",
     ...(t.outcome?.failure ? { failure: t.outcome.failure } : {}),
-    value: t.outcome ? metricValue(t.outcome, metric) : null,
-    ...(t.outcome ? { verdict: reportVerdict(t.outcome) } : {}),
-    ...(getRun ? solveEvidence(t.solveRunId ? getRun(t.solveRunId) : null) : {}),
-  };
-}
-
-/** What the adopted solve Run had saved when the revision was written. */
-function solveEvidence(run: Run | null): Pick<ReportEntry, "tokens" | "trajectory"> {
-  const digest = run?.trajectory ? run.trajectory.digest : null;
-  return {
-    tokens: structuredClone(run?.tokens ?? null),
-    ...(digest !== undefined ? { trajectory: digest } : {}),
+    ...(getRun && {
+      cleanup: adoptedCleanup(t, getRun),
+      tokens: structuredClone(t.solveRunId ? (getRun(t.solveRunId)?.tokens ?? null) : null),
+      ...solveTrajectory(t.solveRunId ? getRun(t.solveRunId) : null),
+    }),
   };
 }
 
@@ -186,7 +231,7 @@ function solveEvidence(run: Run | null): Pick<ReportEntry, "tokens" | "trajector
  * Valid ones without the metric are excluded. Either kind of omission makes the value partial.
  */
 export function officialValue(
-  entries: ReportEntry[],
+  entries: MetricEntry[],
   rule: OfficialRule,
   metric: string,
 ): OfficialValue {
@@ -248,7 +293,7 @@ export function summarize(
       ...(official
         ? {
             official: officialValue(
-              ts.map((t) => entry(t, officialMetric(official, metrics))),
+              ts.map((t) => metricEntry(t, officialMetric(official, metrics))),
               official,
               officialMetric(official, metrics),
             ),
@@ -274,7 +319,14 @@ export function buildReport(
   const metric = primaryMetric(resolveMetrics(job.metrics)).name;
   const rule = job.official ?? null;
   const rank = planRank(job.spec.samplePlan);
-  return {
+  const runs = new Map<string, Run | null>();
+  const lookup =
+    getRun &&
+    ((id: string) => {
+      if (!runs.has(id)) runs.set(id, getRun(id));
+      return runs.get(id) ?? null;
+    });
+  const report: BenchReport = {
     jobId: job.id,
     revision,
     createdAt: at,
@@ -287,13 +339,13 @@ export function buildReport(
       const ts = trials
         .filter((t) => t.method === name)
         .sort((a, b) => a.task.localeCompare(b.task) || sampleOrder(a, b, rank));
-      const entries = ts.map((t) => entry(t, metric, getRun));
+      const entries = ts.map((t) => entry(t, metric, lookup));
       const count = (e: ReportEntry["evaluation"]) =>
         entries.filter((x) => x.evaluation === e).length;
       const failures: Record<string, number> = {};
       for (const e of entries) if (e.failure) failures[e.failure] = (failures[e.failure] ?? 0) + 1;
       const officialEntries = rule
-        ? ts.map((t) => entry(t, officialMetric(rule, job.metrics)))
+        ? ts.map((t) => metricEntry(t, officialMetric(rule, job.metrics)))
         : [];
       return {
         method: name,
@@ -309,12 +361,16 @@ export function buildReport(
           ? officialValue(officialEntries, rule, officialMetric(rule, job.metrics))
           : null,
         entries,
-        ...(getRun
-          ? { tokenUsage: tokenUsage(solveRuns(ts, getRun)), costs: reportCosts(job, ts, getRun) }
-          : {}),
+        ...(lookup && {
+          tokenUsage: tokenUsage(solveRuns(ts, lookup)),
+          costs: reportCosts(job, ts, lookup),
+        }),
       };
     }),
   };
+  if (lookup)
+    report.deliverable = report.methods.every((m) => m.entries.every((e) => e.cleanup === "done"));
+  return report;
 }
 
 /** Freeze every solve attempt, including missing records, and deduplicate shared batch Runs. */
@@ -368,37 +424,44 @@ export function reportRunCost(run: Run | null) {
   return { wallSeconds, tokens: run?.tokens ? { ...run.tokens } : null };
 }
 
-/** Whether two reports say the same thing (plan, rule and every entry); then no new revision. */
-export function sameReport(a: BenchReport, b: BenchReport): boolean {
-  const body = (r: BenchReport) =>
-    JSON.stringify([r.planDigest, r.aggregator, r.metric, r.official, r.methods]);
-  return body(a) === body(b);
+/** Legacy reports may lack adoption counters, a frozen verdict or cleanup status. */
+function sameEntry(a: ReportEntry, b: ReportEntry): boolean {
+  return (
+    a.trial === b.trial &&
+    a.task === b.task &&
+    a.sample === b.sample &&
+    a.seed === b.seed &&
+    a.sampleRef === b.sampleRef &&
+    a.solveRunId === b.solveRunId &&
+    a.verifyRunId === b.verifyRunId &&
+    isDeepStrictEqual(a.batch, b.batch) &&
+    a.evaluation === b.evaluation &&
+    a.failure === b.failure &&
+    a.value === b.value &&
+    (a.cleanup ?? "done") === (b.cleanup ?? "done") &&
+    (["attempt", "scoring", "verdict"] as const).every(
+      (key) => a[key] === undefined || b[key] === undefined || isDeepStrictEqual(a[key], b[key]),
+    )
+  );
 }
 
-/**
- * Whether two reports adopt the same attempts with the same verdicts (costs may still settle). A
- * revision written before verdicts were frozen is compared on what it recorded, so reading an old
- * job does not append a revision for the format alone.
- */
+/** Compare adopted results, excluding costs and later evidence enrichment. */
 export function sameResults(a: BenchReport, b: BenchReport): boolean {
-  const body = (r: BenchReport, verdicts: boolean) =>
-    JSON.stringify([
-      r.planDigest,
-      r.official,
-      r.methods.map((m) =>
-        m.entries.map((e) => [
-          e.trial,
-          e.solveRunId,
-          e.verifyRunId,
-          e.evaluation,
-          e.value,
-          verdicts ? (e.verdict ?? null) : null,
-        ]),
-      ),
-    ]);
-  const frozen = (r: BenchReport) => r.methods.some((m) => m.entries.some((e) => e.verdict));
-  const verdicts = frozen(a) && frozen(b);
-  return body(a, verdicts) === body(b, verdicts);
+  return (
+    a.planDigest === b.planDigest &&
+    a.aggregator === b.aggregator &&
+    a.metric === b.metric &&
+    isDeepStrictEqual(a.official, b.official) &&
+    a.methods.length === b.methods.length &&
+    a.methods.every((m, i) => {
+      const other = b.methods[i];
+      return (
+        other?.method === m.method &&
+        other.entries.length === m.entries.length &&
+        m.entries.every((e, j) => sameEntry(e, other.entries[j] as ReportEntry))
+      );
+    })
+  );
 }
 
 /** Metrics shared by all jobs, as the first job declares them; its primary stays primary. */
@@ -468,7 +531,11 @@ export function compareJobs(
     ),
   }));
   const planned = comparedJobs.some((job) => Boolean(job.spec.samplePlan));
-  const constrained = planned || comparedJobs.some((job) => job.spec.taskPrompts);
+  const first = comparedJobs[0];
+  const sameContent =
+    first &&
+    comparedJobs.every((job) => isDeepStrictEqual(contentCondition(job), contentCondition(first)));
+  const constrained = !sameContent || planned || comparedJobs.some((job) => job.spec.taskPrompts);
   const matchingPrompt = (task: string) =>
     comparedJobs.every((job) =>
       isDeepStrictEqual(job.spec.taskPrompts?.[task], comparedJobs[0]?.spec.taskPrompts?.[task]),
@@ -491,6 +558,7 @@ export function compareJobs(
     const paired = new Set(
       tasks.filter(
         (task) =>
+          sameContent &&
           ms.every((x) => x.has(task)) &&
           matchingPrompt(task) &&
           (!planned || matchedSamples(task)),

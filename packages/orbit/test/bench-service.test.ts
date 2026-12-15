@@ -102,9 +102,10 @@ function fixture(adapter = "harbor") {
     createdAt: at,
     endedAt: null,
   });
-  const submit = vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+  const submit = vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
     const queued = Run.parse({ ...run, id: "submitted", spec, state: "queued", startedAt: null });
     store.putRun(queued);
+    options?.onAccepted?.(queued);
     return queued;
   });
   return { home, paths, source, store, runs, registry, bench, run, job, trial, submit, auth, log };
@@ -164,6 +165,68 @@ it("serves the supported benchmark library before any local registration or run"
   expect(catalog.supported.every((row) => row.registrationNames.length === 0)).toBe(true);
   expect(listing).not.toHaveBeenCalled();
   expect(f.submit).not.toHaveBeenCalled();
+});
+
+it("uses the same cached task-to-route links in static discovery and preparation without dispatch", async () => {
+  const f = fixture("manifest");
+  const capabilities = {
+    identity: { id: "cua-lite", name: "CUA-Lite collection" },
+    conditions: {},
+    methods: ["cli", "external", "empty"],
+    scoreKind: "binary",
+    rescore: "none",
+  };
+  const listing = vi.spyOn(AdapterClient.prototype, "tasks").mockResolvedValue(
+    AdapterTasksResponse.parse({
+      tasks: ["browsergym.miniwob", "webharbor.webvoyager"].map((suite) => ({
+        id: `${suite}@case`,
+        tags: { suite },
+        title: null,
+        supported: true,
+        reason: null,
+      })),
+      capabilities,
+    }),
+  );
+  const app = createApp({ token: "fixture", runs: f.runs, bench: f.bench } as AppDeps);
+  const discover = async () => {
+    const response = await app.request("/api/v1/bench/catalog?static=1", {
+      headers: { authorization: "Bearer fixture" },
+    });
+    expect(response.status).toBe(200);
+    return BenchCatalog.parse(await response.json());
+  };
+  const initial = await discover();
+  expect(initial.supported).toHaveLength(63);
+  expect(initial.entries).toEqual([]);
+  expect(initial.supported.every((row) => !row.registrationNames.length)).toBe(true);
+  f.bench.library.preparation.catalog();
+  expect(listing).not.toHaveBeenCalled();
+
+  await f.bench.library.register(f.bench.library.benchmark("fixture"));
+  const cached = await discover();
+  const recipes = f.bench.library.preparation.catalog().recipes;
+  expect(cached.supported.find((f) => f.id === "miniwob")?.integrations).toMatchObject([
+    { id: "browsergym", registrationNames: [] },
+    { id: "cua-lite", registrationNames: ["fixture"] },
+  ]);
+  expect(recipes.find((r) => r.id === "miniwob")?.registrationNames).toEqual([]);
+  expect(recipes.find((r) => r.id === "webvoyager")?.registrationNames).toEqual(["fixture"]);
+  expect(
+    f.bench.library.preparation.preview("miniwob", { integration: "cua-lite" }).registrationNames,
+  ).toEqual(["fixture"]);
+  expect(f.bench.library.preparation.preview("miniwob", {}).registrationNames).toEqual([]);
+  expect(listing).toHaveBeenCalledOnce();
+  await f.bench.library.currentInfo(f.bench.library.benchmark("fixture"));
+  expect(await discover()).toEqual(cached);
+  f.registry.put({
+    name: "fixture",
+    path: f.source,
+    adapter: "manifest",
+    config: { changed: "yes" },
+  });
+  expect((await discover()).supported.every((row) => !row.registrationNames.length)).toBe(true);
+  expect(listing).toHaveBeenCalledTimes(2);
 });
 
 it("retains the successful task-list timestamp after a failed refresh while backing off retries", async () => {
@@ -693,7 +756,7 @@ process.stdin.on("end", () => {
   stores.push(store);
   const runs = new RunService({ store, paths: f.paths, probe: vi.fn() });
   let count = 0;
-  vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+  vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
     const queued = Run.parse({
       ...f.run,
       id: `verify-${++count}`,
@@ -702,6 +765,7 @@ process.stdin.on("end", () => {
       startedAt: null,
     });
     store.putRun(queued);
+    options?.onAccepted?.(queued);
     return queued;
   });
   const bench = new BenchService({
@@ -1303,7 +1367,7 @@ process.stdin.on("end", () => {
     const secret = "fixture-not-a-real-model-key";
     f.auth.put({ name: "fixture", harness: agent, kind: "api-key", secret });
     let runCount = 0;
-    f.submit.mockImplementation(async (spec) => {
+    f.submit.mockImplementation(async (spec, options) => {
       const queued = Run.parse({
         ...f.run,
         id: `run-${++runCount}`,
@@ -1312,6 +1376,7 @@ process.stdin.on("end", () => {
         startedAt: null,
       });
       f.store.putRun(queued);
+      options?.onAccepted?.(queued);
       return queued;
     });
     const job = await f.bench.submit({
@@ -1438,9 +1503,10 @@ process.stdin.on("end", () => {
   chmodSync(executable, 0o755);
   f.registry.put({ name: "fixture", path: f.source, adapter: executable });
   let n = 0;
-  f.submit.mockImplementation(async (spec) => {
+  f.submit.mockImplementation(async (spec, options) => {
     const queued = Run.parse({ ...f.run, id: `r${++n}`, spec, state: "queued", startedAt: null });
     f.store.putRun(queued);
+    options?.onAccepted?.(queued);
     return queued;
   });
   // Every submitted run succeeds as soon as it is seen.

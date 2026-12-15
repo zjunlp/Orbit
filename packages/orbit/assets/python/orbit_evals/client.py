@@ -88,10 +88,30 @@ class EvaluationClient:
                     raise
                 time.sleep(attempt + 1)
 
+    def integrations(self, family=None, *, integration=None):
+        """Discover supported families and cached registration links without listing tasks."""
+        selected = [] if family is None else [family]
+        if integration is not None:
+            selected.extend(["--integration", integration])
+        return json.loads(self._read("bench", "catalog", *selected, "--static", "--json").stdout)["supported"]
+
     def catalog(self, benchmark, *, agent=None):
         """List every task, with structural restrictions for the selected Agent when specified."""
         options = [] if agent is None else ["--method", agent]
         return json.loads(self._read("bench", "info", benchmark, *options, "--json").stdout)
+
+    def preparation_plan(self, family, *, integration=None, directory=None, registration_file=None,
+                         reuse=None, values=None, authorized=()):
+        """Preview daemon-local preparation requirements without executing or downloading."""
+        args = ["bench", "prepare", family, "--plan", "--json"]
+        for flag, value in (("--integration", integration), ("--directory", directory),
+                            ("--registration-file", registration_file)):
+            if value is not None:
+                args.extend([flag, str(value)])
+        for flag, fields in (("--reuse", reuse), ("--set", values)):
+            args.extend(f"{flag}={key}={value}" for key, value in (fields or {}).items())
+        args.extend(f"--authorized={key}" for key in authorized)
+        return json.loads(self._read(*args).stdout)
 
     def job(self, job_id):
         """Read a submitted job with its frozen methods and trials, including plugin submissions."""
@@ -99,6 +119,8 @@ class EvaluationClient:
 
     def check(self, body):
         """Resolve the current selection on the daemon without reserving a job."""
+        if body.get("expectedBenchmarkContentDigest"):
+            self._plan(body, self.folder)
         return json.loads(self._call("bench", "submit", "-", "--check", "--json",
                                      "--folder", self.folder, payload=encode(body).decode()).stdout)
 
@@ -108,6 +130,10 @@ class EvaluationClient:
         if (not isinstance(plan.get("body"), dict) or plan.get("folder") != folder
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", plan.get("payloadDigest", ""))):
             raise EvaluationError("invalid benchmark plan; use the CLI packaged with this SDK")
+        if body.get("expectedBenchmarkContentDigest") and (
+                "bench.expectedBenchmarkContentDigest" not in plan.get("enforcedChecks", [])
+                or plan["body"].get("expectedBenchmarkContentDigest") != body["expectedBenchmarkContentDigest"]):
+            raise EvaluationError("CLI cannot enforce the benchmark content pin")
         if body.get("expectedIdentities") and (
                 "bench.expectedIdentities" not in plan.get("enforcedChecks", [])
                 or plan["body"].get("expectedIdentities") != body["expectedIdentities"]):
@@ -215,15 +241,28 @@ class EvaluationClient:
             raise EvaluationError("evaluation has not been acknowledged; submit the retained ticket")
         self._match(job, data["request_id"], digest)
         detail, code = self._wait_job(job["id"])
-        self._match(detail["job"], data["request_id"], digest)
-        trials = detail["trials"]
-        if code or detail["job"].get("state") != "done" or not trials or any((t.get("outcome") or {}).get("evaluation") != "valid"
-                                     or (t.get("outcome") or {}).get("execution") not in ("succeeded", "skipped")
-                                     for t in trials):
-            raise EvaluationError("benchmark evaluation did not produce valid completed trials",
-                                  job_id=job["id"], detail=detail)
         for attempt in range(self.report_attempts):
             try:
+                if attempt:
+                    # Publication can race a rescore. Recheck cleanup only if the trials changed.
+                    refreshed = self.job(job["id"])
+                    if refreshed.get("job", {}).get("id") != job["id"]:
+                        raise EvaluationError("mismatched evaluation result", job_id=job["id"])
+                    if refreshed.get("trials") != detail["trials"] or refreshed["job"]["state"] == "running":
+                        detail, code = self._wait_job(job["id"])
+                    else:
+                        detail = refreshed
+                self._match(detail["job"], data["request_id"], digest)
+                trials = detail["trials"]
+                if (code or detail["job"].get("state") != "done" or not trials
+                        or any(t["outcome"].get("evaluation") != "valid"
+                               or t["outcome"].get("execution") not in ("succeeded", "skipped")
+                               for t in trials)):
+                    raise EvaluationError("benchmark evaluation did not produce valid completed trials",
+                                          job_id=job["id"], detail=detail)
+                if detail["job"].get("reportDue"):
+                    raise EvaluationError("the report for the latest results is not published yet",
+                                          job_id=job["id"], retryable=True)
                 report, entries = self._published_report(job, detail, trials)
                 break
             except EvaluationError as exc:
@@ -296,16 +335,24 @@ class EvaluationClient:
 
     def _published_report(self, job, detail, trials):
         """The latest report, only when it covers exactly these results (else retryable)."""
-        reports = json.loads(self._read("bench", "report", job["id"], "--json").stdout)
-        if not isinstance(reports, list):
-            raise EvaluationError("invalid benchmark report revisions", job_id=job["id"])
-        if not reports:
-            # The first revision is written when the last trial ends; it may not be there yet.
+        try:
+            response = self._read("bench", "report", job["id"], "--latest", "--json")
+        except EvaluationError as exc:
+            if "unknown option '--latest'" not in str(exc):
+                raise
+            response = self._read("bench", "report", job["id"], "--json")
+        report = json.loads(response.stdout)
+        if isinstance(report, list):  # Older CLI returns the revision history.
+            if any(not isinstance(r, dict) or not isinstance(r.get("revision"), int) for r in report):
+                raise EvaluationError("invalid benchmark report revisions", job_id=job["id"])
+            report = max(report, key=lambda r: r["revision"], default=None)
+        if report is None:
             raise EvaluationError("benchmark has no sealed evaluation report yet", job_id=job["id"],
                                   retryable=True)
-        if any(not isinstance(r, dict) or not isinstance(r.get("revision"), int) for r in reports):
-            raise EvaluationError("invalid benchmark report revisions", job_id=job["id"])
-        report = max(reports, key=lambda r: r["revision"])
+        if not isinstance(report, dict) or not isinstance(report.get("revision"), int):
+            raise EvaluationError("invalid benchmark report revision", job_id=job["id"])
+        if report.get("deliverable") is False:
+            raise EvaluationError("benchmark report cleanup is not confirmed", job_id=job["id"], detail=detail)
         if report.get("jobId") != job["id"] or not report.get("official"):
             raise EvaluationError("benchmark must declare its official aggregation rule", job_id=job["id"])
         methods = report.get("methods")
@@ -362,7 +409,16 @@ class EvaluationClient:
                 raise EvaluationError(f"benchmark report entry {trial.get('id')} names another sample",
                                       job_id=job["id"], detail=detail)
             current = value(outcome)
-            if (not entry or entry.get("solveRunId") != trial.get("solveRunId")
+            verdict = (entry or {}).get("verdict")
+            attempt = 1 + len(trial.get("priorAttempts") or [])
+            scoring = 1 + len(trial.get("history") or [])
+            if (not entry or entry.get("attempt", attempt) != attempt
+                    or entry.get("scoring", scoring) != scoring
+                    or entry.get("cleanup", "done") != outcome.get("cleanup")
+                    or (verdict is not None and (
+                        any(verdict.get(k) != outcome.get(k) for k in ("execution", "score", "maxScore"))
+                        or (verdict.get("metrics") or {}) != (outcome.get("metrics") or {})))
+                    or entry.get("solveRunId") != trial.get("solveRunId")
                     or entry.get("verifyRunId") != trial.get("verifyRunId")
                     or entry.get("evaluation") != outcome.get("evaluation")
                     or (entry.get("value") is None) != (current is None)

@@ -145,6 +145,19 @@ const MIGRATIONS = [
   `CREATE INDEX bench_jobs_created ON bench_jobs(created_at, id);`,
   // Establish a backed-up upgrade boundary before retiring workflows; keep their evidence intact.
   `SELECT 1;`,
+  // Audit legacy terminal results once. Backfill preserves existing report bytes.
+  `UPDATE bench_jobs SET state = 'done',
+       doc = json_set(doc, '$.state', 'done', '$.endedAt',
+         COALESCE((SELECT MAX(json_extract(doc, '$.endedAt')) FROM trials WHERE job_id = bench_jobs.id), created_at))
+     WHERE state = 'running' AND EXISTS (SELECT 1 FROM trials WHERE job_id = bench_jobs.id)
+       AND NOT EXISTS (SELECT 1 FROM trials WHERE job_id = bench_jobs.id AND state != 'done');
+   UPDATE bench_jobs
+     SET doc = json_set(doc, '$.reportDue', json_object('reason', 'backfill'))
+     WHERE json_extract(doc, '$.reportDue') IS NULL
+       AND EXISTS (SELECT 1 FROM trials WHERE job_id = bench_jobs.id)
+       AND NOT EXISTS (SELECT 1 FROM trials WHERE job_id = bench_jobs.id AND state != 'done');
+   CREATE INDEX IF NOT EXISTS bench_reports_due ON bench_jobs(id)
+     WHERE json_type(doc, '$.reportDue') = 'object';`,
 ];
 
 /** Mirroring progress of a run placed on another node (primary only). */
@@ -739,12 +752,29 @@ export class Store {
     ).map((r) => BenchReportSchema.parse(JSON.parse(r.doc)));
   }
 
-  /** One stored revision, without parsing the job's others. */
+  /** Both lookups use the existing (job_id, revision) primary key. */
   report(jobId: string, revision: number): BenchReport | null {
     const row = this.db
       .prepare("SELECT doc FROM bench_reports WHERE job_id = ? AND revision = ?")
       .get(jobId, revision) as { doc: string } | undefined;
     return row ? BenchReportSchema.parse(JSON.parse(row.doc)) : null;
+  }
+
+  latestReport(jobId: string): BenchReport | null {
+    const row = this.db
+      .prepare("SELECT doc FROM bench_reports WHERE job_id = ? ORDER BY revision DESC LIMIT 1")
+      .get(jobId) as { doc: string } | undefined;
+    return row ? BenchReportSchema.parse(JSON.parse(row.doc)) : null;
+  }
+
+  dueReportIds(after: string, limit: number): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM bench_jobs WHERE json_type(doc, '$.reportDue') = 'object'
+       AND id > ? ORDER BY id LIMIT ?`,
+      )
+      .all(after, limit) as { id: string }[];
+    return rows.map((row) => row.id);
   }
 
   /** Append a revision; fails if that revision already exists (no overwrite). */

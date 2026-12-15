@@ -290,6 +290,8 @@ export function buildMethods(
       return m;
     }
     if (d.agent === "external") {
+      if (capabilities?.candidateRequired)
+        throw new Error(`${name}: import an orbit.candidate/1 source for this environment.`);
       if (!d.entrypoint.trim()) throw new Error(`${name}: enter the installed policy entrypoint.`);
       m.entrypoint = d.entrypoint.trim();
       m.config = stringMap(d.config, `${name} configuration`);

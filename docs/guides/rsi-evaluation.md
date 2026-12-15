@@ -148,6 +148,37 @@ with EvaluationClient(work_root="./study") as client:
   Only the current question reaches the candidate. The public question digest is checked both at
   submission and against the adapter's actual question. Edits change the evaluation conditions.
 
+### Benchmark content
+
+`client.integrations()` queries the static product catalog. Use a local registration name with
+`client.catalog()` to list tasks, restrictions and reviewed inputs. `evaluation_request` copies the
+registration digest and, when available, the content digest into the request. Use the same request
+for `check` and submission. A pinned request requires a compatible CLI and daemon. If your study
+requires content identity, check for it explicitly before starting a round.
+
+```python
+catalog = client.catalog("my-benchmark")
+if not catalog.get("benchmarkContentDigest"):
+    raise ValueError(catalog.get("benchmarkContentIssue") or "No declared input manifest")
+```
+
+The Harbor adapter, SWE-bench and HumanEval declare local inputs. The daemon hashes the declared
+files and task descriptors, including scoring information. It checks the selected inputs again
+when preparing runs, at launch and before scoring. A changed task outside the selected batch
+affects future catalog digests while the current batch can finish. A changed shared file affects
+every task. A fresh submission needs a fresh review. Keep data and scorer directories immutable.
+
+The digest covers declared inputs only. It cannot prove external service state, GPU behavior or
+every installed dependency. Symlinks, special files and trees over 200,000 entries or 8 GiB in
+total prevent content review. Legacy adapters can still run without a content assertion.
+`evaluation_samples` exposes `benchmarkContentDigest` and `verification` when recorded. HarnessGrad
+uses a combined catalog revision when both digests exist. FlashRSI exposes the separate
+`benchmark_content_digest` in provider metadata and in Orbit evaluation messages.
+
+For a source candidate that consumes a single question, use the
+[HumanEval text variant](../../examples/bench-adapters/humaneval/README.md). The default model
+variant keeps its existing completion interface.
+
 ### Moving a Harness between frameworks
 
 For a plugin submission use `save_harness(client.job(job_id), "./saved-h1", method="h1")` while
@@ -280,6 +311,8 @@ with EvaluationClient(work_root="/srv/experiments/evaluations") as client:
             },
         }],
     }
+    if catalog.get("benchmarkContentDigest"):
+        request["expectedBenchmarkContentDigest"] = catalog["benchmarkContentDigest"]
     ticket = client.prepare(request)
     result = client.wait(client.submit(ticket))
     print(result["report"]["methods"][0]["official"])
@@ -290,10 +323,17 @@ with EvaluationClient(work_root="/srv/experiments/evaluations") as client:
 other submission settings require a new request. Explicit conflicts are never recovered as old
 successes. Framework automatic checkpoint-to-Ticket association is not implemented.
 
-`wait` returns a report only when it is exactly the job's current results: one entry per trial, in
-its method's group, with the same sample, adopted Runs, verdict and metric value. Otherwise it
-raises without reading any artifact; a report older than the results (not yet published) is
-retryable, a malformed one is not.
+`wait` checks that each Trial appears once under its own method with the same sample, adopted Runs,
+attempt number, scoring number, verdict and metric value. If publication or rescoring is still in
+progress it rechecks the same job. A malformed or undeliverable report stops delivery before any
+artifacts are read. Use matching CLI, SDK and daemon versions for all checks. Older reports can
+only be checked against fields they contain.
+
+`bench wait` checks Run completion and cleanup. To check publication separately, use
+`bench report JOB_ID --latest --json`. It returns `null` while the current result is pending.
+A report with `deliverable: false` indicates failed cleanup or a missing Run at publication.
+Use `--revision N` to inspect a saved revision. The full history remains available without a
+selector. A new rescore or consolidation can proceed once the preceding result is published.
 
 The SDK retries transient catalog, submission-lookup, report and artifact reads up to three times.
 It does not retry definite authorization, missing-resource or conflict rejections, and does not
@@ -308,6 +348,8 @@ orbit bench submit evaluation.json --check --json
 orbit bench submit evaluation.json --request-id UUID --wait --json
 orbit bench submission UUID --json
 orbit bench wait JOB_ID --json
+orbit bench report JOB_ID --latest --json
+orbit bench report JOB_ID --revision 1 --json
 orbit bench report JOB_ID --json
 orbit artifacts RUN_ID --json
 orbit artifact RUN_ID result.json

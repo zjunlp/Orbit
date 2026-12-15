@@ -78,7 +78,7 @@ import {
   methodLines,
   taskMethodBlocker,
 } from "./hub.ts";
-import { supportedBenchmarks } from "./library/benchmarks/index.ts";
+import { contentReview } from "./library/content.ts";
 import { BenchmarkLibrary } from "./library/index.ts";
 import { usesHarbor } from "./library/preparation-recipes.ts";
 import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
@@ -95,7 +95,7 @@ import { CalibrationLifecycle } from "./calibration.ts";
 import type { BenchmarkRegistry } from "./library/registry.ts";
 import { loadResources, resolveResources } from "./library/resources.ts";
 import { trialSlots } from "./planning.ts";
-import { buildReport, sameReport, sameResults } from "./summary.ts";
+import { ReportPublisher } from "./publication.ts";
 import {
   readJobTaskFile,
   saveJobTaskFile,
@@ -133,9 +133,7 @@ export class BenchService {
   private readonly trials: TrialMachine;
   private stopped = false;
   private readonly submissions = new Map<string, { digest: string; promise: Promise<BenchJob> }>();
-  /** Jobs whose latest report could not be written, with the reason it was due; retried. */
-  private readonly unpublished = new Map<string, BenchReport["reason"]>();
-  private publishTimer: NodeJS.Timeout | null = null;
+  private readonly publisher: ReportPublisher;
 
   constructor(deps: BenchServiceDeps) {
     this.deps = deps;
@@ -157,6 +155,12 @@ export class BenchService {
       cancel: (id) => this.cancel(id),
       rescore: (id, input) => this.rescore(id, input),
     });
+    this.publisher = new ReportPublisher({
+      store: deps.store,
+      getRun: (id) => deps.runs.get(id),
+      calibration: (id) => this.calibrations.afterTrials(id),
+      log: deps.log,
+    });
     this.trials = new TrialMachine({
       store: deps.store,
       runs: deps.runs,
@@ -168,9 +172,7 @@ export class BenchService {
       benchmark: (name) => this.library.benchmark(name),
       adapter: (b) => this.library.adapter(b),
       agentDef: (m) => this.agentDef(m),
-      report: (jobId, reason) => {
-        this.writeReport(jobId, reason);
-      },
+      report: (id) => this.publisher.publish(id),
     });
     deps.runs.on("change", ({ run }) => this.trials.onRun(run));
   }
@@ -188,10 +190,7 @@ export class BenchService {
         this.deps.log?.(`bench trial ${t.id}: repaired outcome cleanup`);
     }
     this.trials.advanceAll(this.deps.store.openTrials().map((t) => t.id));
-    this.publishTimer = setInterval(() => {
-      for (const [jobId, reason] of this.unpublished) this.writeReport(jobId, reason);
-    }, 30_000);
-    this.publishTimer.unref();
+    this.publisher.start();
     // A calibration job that ended while the daemon was down still gets its rescore step.
     for (const j of this.deps.store.recoveryJobs())
       if (j.spec.calibration && j.state !== "running" && j.rescore?.state !== "done")
@@ -200,26 +199,29 @@ export class BenchService {
 
   stop(): void {
     this.stopped = true;
-    if (this.publishTimer) clearInterval(this.publishTimer);
-    this.publishTimer = null;
+    this.publisher.stop();
     this.library.preparation.stop();
     this.calibrations.stop();
   }
 
   /** Restore cancellation and budget stop intent before RunService schedules recovered work. */
   async enforceCalibrationBudgets(): Promise<void> {
-    this.trials.captureLiveSolves();
+    this.trials.captureLiveRuns();
     for (const stored of this.deps.store.recoveryJobs()) {
       const adapter =
         stored.benchmarkSnapshot?.adapter ??
         this.library.registry.get(stored.spec.benchmark)?.adapter;
-      if (stored.state === "cancelled" && this.trials.hasLiveSolves(stored.id))
+      if (
+        stored.state === "cancelled" &&
+        (this.trials.hasLiveRuns(stored.id) || this.deps.store.hasOpenTrials(stored.id))
+      )
         await this.trials.stopRuns(stored, this.deps.store.trials(stored.id));
       if (adapter === "scenario") {
         await this.cancel(stored.id);
         continue;
       }
-      await this.calibrations.expireIfDue(stored);
+      if (stored.spec.calibration?.mode === "policy")
+        await this.calibrations.expireIfDue(stored.id);
     }
   }
 
@@ -269,6 +271,7 @@ export class BenchService {
   ): Promise<BenchJobCheck> {
     const { job } = await freezePlan(this.planning, input, opts);
     return BenchJobCheck.parse({
+      ...contentReview(job),
       benchmark: job.spec.benchmark,
       tasks: job.spec.tasks,
       taskSet: job.taskSet,
@@ -482,6 +485,9 @@ export class BenchService {
       : null;
     return {
       expectedBenchmarkDigest: benchmarkReviewDigest(b, overrides),
+      ...(info.benchmarkContent && {
+        expectedBenchmarkContentDigest: info.benchmarkContent.digest,
+      }),
       name: `calibrate ${r.benchmark}`,
       benchmark: r.benchmark,
       tasks,
@@ -503,7 +509,10 @@ export class BenchService {
     const entries = benchmarks.map((b) => {
       this.library.refreshListing(b, refresh.includes(b.name));
       const own = jobs.filter((j) => j.spec.benchmark === b.name);
-      const matching = own.filter((job) => jobMatchesRegistration(job, b));
+      const listed = this.library.listing(b).data;
+      const matching = own.filter((job) =>
+        jobMatchesRegistration(job, b, listed ? contentReview(listed) : undefined),
+      );
       const selected = [
         ...matching
           .filter((j) => j.spec.calibration && j.spec.calibration.mode !== "policy")
@@ -515,7 +524,7 @@ export class BenchService {
         .filter((r) => r !== null);
       return catalogEntry(b, this.library.listing(b), own, calibrations);
     });
-    return { catalog: { entries, supported: supportedBenchmarks(entries) }, jobs };
+    return { catalog: { entries, supported: this.library.supported(benchmarks) }, jobs };
   }
 
   /** Every Agent with its wiring, profiles, evidence and use (design §5). */
@@ -587,7 +596,10 @@ export class BenchService {
       methods: methodLines(
         this.withSummaries(this.deps.store.methodJobs()),
         (id) => this.deps.store.trials(id),
-        (id) => this.deps.store.reports(id),
+        (id) => {
+          const latest = this.report(id);
+          return latest ? [latest] : [];
+        },
         metric,
       ),
     };
@@ -789,8 +801,10 @@ export class BenchService {
     });
     if (f.dryRun) return out;
     // No await between validation and this transaction: concurrent HTTP mutations cannot interleave.
+    for (const { job: original } of all) this.publisher.beforeChange(original);
+    job.reportDue = { reason: "consolidate" };
     this.deps.store.consolidateJob(job, trials, sources, moved);
-    this.writeReport(id, "consolidate");
+    this.publisher.publish(id);
     const deleted = await this.deps.runs.delete(out.removedRuns);
     out.leftovers = deleted.leftovers;
     for (const source of sources) {
@@ -844,6 +858,9 @@ export class BenchService {
     )
       throw new UserError(`bench job ${id} does not support rescoring`);
     const f = BenchRescore.parse(input);
+    if (this.deps.store.hasOpenTrials(id))
+      throw new UserError(`bench job ${id} has active trials; wait for them to finish`);
+    this.publisher.beforeChange(job);
     const all = this.deps.store.trials(id);
     const unknown = [
       ...f.tasks.filter((x) => !all.some((t) => t.task === x)).map((x) => `task ${x}`),
@@ -859,28 +876,34 @@ export class BenchService {
         (!f.trials.length || f.trials.includes(t.id)),
     );
     const out: BenchRescoreResult = { trials: [], skipped: [] };
+    const ready: Trial[] = [];
     for (const t of picked) {
       const why = this.rescoreBlocker(t);
       if (why) {
         out.skipped.push({ trial: t.id, reason: why });
         continue;
       }
-      t.history = [
-        ...t.history,
-        { verifyRunId: t.verifyRunId, outcome: t.outcome as Outcome, endedAt: t.endedAt },
-      ];
-      t.verifyRunId = null;
-      t.outcome = null;
-      t.endedAt = null;
-      t.state = "solving";
-      this.deps.store.putTrial(t);
-      out.trials.push(t.id);
+      ready.push(t);
     }
-    if (out.trials.length === 0)
-      throw new UserError(
-        `nothing to rescore${out.skipped.length ? `: ${out.skipped.map((x) => `${x.trial} ${x.reason}`).join("; ")}` : ""}`,
-      );
-    this.trials.advanceAll(out.trials);
+    this.deps.store.tx(() => {
+      for (const t of ready) {
+        t.history = [
+          ...t.history,
+          { verifyRunId: t.verifyRunId, outcome: t.outcome as Outcome, endedAt: t.endedAt },
+        ];
+        t.verifyRunId = null;
+        t.outcome = null;
+        t.endedAt = null;
+        t.state = "solving";
+        this.deps.store.putTrial(t);
+        out.trials.push(t.id);
+      }
+      if (out.trials.length === 0)
+        throw new UserError(
+          `nothing to rescore${out.skipped.length ? `: ${out.skipped.map((x) => `${x.trial} ${x.reason}`).join("; ")}` : ""}`,
+        );
+      this.deps.store.afterCommit(() => this.trials.advanceAll(out.trials));
+    });
     return out;
   }
 
@@ -917,51 +940,18 @@ export class BenchService {
     return job;
   }
 
-  /**
-   * Append a report revision when the job's results changed since the last one (design §7.3).
-   * Earlier revisions are never rewritten. A failed write is retried (every 30 s and on read) rather
-   * than leaving an earlier revision to stand for the new results.
-   */
-  private writeReport(
-    jobId: string,
-    reason: BenchReport["reason"],
-    same: (a: BenchReport, b: BenchReport) => boolean = sameReport,
-  ): BenchReport | null {
-    try {
-      const job = this.deps.store.getJob(jobId);
-      if (!job) return null;
-      const last = this.deps.store.reports(jobId).at(-1);
-      const next = buildReport(
-        job,
-        this.deps.store.trials(jobId),
-        reason,
-        (last?.revision ?? 0) + 1,
-        nowIso(),
-        (id) => this.deps.runs.get(id),
-      );
-      this.unpublished.delete(jobId);
-      if (last && same(last, next)) return null;
-      this.deps.store.addReport(next);
-      return next;
-    } catch (e) {
-      // Never let the previous revision stand for these results: publish it again later.
-      this.unpublished.set(jobId, reason);
-      this.deps.log?.(`bench job ${jobId}: report: ${(e as Error).message}`);
-      return null;
-    }
+  /** Historical revisions remain readable while a newer result is pending. */
+  reports(id: string): BenchReport[] {
+    if (!this.deps.store.getJob(id)) throw new NotFoundError(`bench job not found: ${id}`);
+    return this.deps.store.reports(id);
   }
 
-  /**
-   * Report revisions of a job, oldest first. A finished job from before reports existed, or one whose
-   * last write failed, gets its revision (`backfill`, or the reason it was due) on read.
-   */
-  reports(id: string): BenchReport[] {
-    const job = this.deps.store.getJob(id);
+  report(id: string, revision?: number): BenchReport | null {
+    const { store } = this.deps;
+    const job = store.getJob(id);
     if (!job) throw new NotFoundError(`bench job not found: ${id}`);
-    // An ended job whose latest revision does not match its trials (a write failed, also before a
-    // restart) gets the missing revision now; writeReport appends nothing when they match.
-    if (job.state !== "running" && !this.deps.store.hasOpenTrials(id))
-      this.writeReport(id, this.unpublished.get(id) ?? "backfill", sameResults);
-    return this.deps.store.reports(id);
+    if (revision !== undefined) return store.report(id, revision);
+    if (job.state === "running" || job.reportDue || store.hasOpenTrials(id)) return null;
+    return store.latestReport(id);
   }
 }

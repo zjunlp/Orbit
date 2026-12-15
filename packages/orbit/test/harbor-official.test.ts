@@ -392,7 +392,7 @@ it("scores a runner-verified trial from its solve Run without a verify Run", asy
   stores.push(store);
   const runs = new RunService({ store, paths, probe: vi.fn() });
   const submitted: Run[] = [];
-  vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+  vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
     const queued = Run.parse({
       id: `run-${submitted.length + 1}`,
       spec,
@@ -411,6 +411,7 @@ it("scores a runner-verified trial from its solve Run without a verify Run", asy
       endedAt: null,
     });
     store.putRun(queued);
+    options?.onAccepted?.(queued);
     submitted.push(queued);
     return queued;
   });
@@ -472,7 +473,7 @@ it("keeps runner verification when a restart adopts an unlinked solve", async ()
   stores.push(store);
   const runs = new RunService({ store, paths, probe: vi.fn() });
   const submitted: Run[] = [];
-  vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+  vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
     const queued = Run.parse({
       id: `run-${submitted.length + 1}`,
       spec,
@@ -491,6 +492,7 @@ it("keeps runner verification when a restart adopts an unlinked solve", async ()
       endedAt: null,
     });
     store.putRun(queued);
+    options?.onAccepted?.(queued);
     submitted.push(queued);
     return queued;
   });
@@ -559,7 +561,7 @@ it.each([
     stores.push(store);
     const runs = new RunService({ store, paths, probe: vi.fn() });
     const submitted: RunSpecInput[] = [];
-    vi.spyOn(runs, "submit").mockImplementation(async (spec) => {
+    vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
       submitted.push(spec as RunSpecInput);
       const queued = Run.parse({
         id: "run-1",
@@ -579,6 +581,7 @@ it.each([
         endedAt: null,
       });
       store.putRun(queued);
+      options?.onAccepted?.(queued);
       return queued;
     });
     const resources = join(r, "resources.json");

@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { RunDirs } from "../../config/paths.ts";
 import type { Run } from "../../contracts/index.ts";
 import { nowIso } from "../../lib/ids.ts";
+import { verifyInputs } from "../../lib/input-pins.ts";
 import { pathDigest } from "../../lib/path-digest.ts";
 import {
   type Control,
@@ -57,6 +58,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     const imageId = await docker.imageId(image);
     ctx.store.addEvent(id, "image_ready", "execution image prepared");
     run = ctx.mustGet(id);
+    await verifyInputs(run.spec.inputPins);
     if (ctl.cancel)
       return void (await ctx.finalize(run, "cancelled", null, "cancelled before start"));
     const changed = changedMounts(run);

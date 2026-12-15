@@ -5,10 +5,12 @@ import type { OrbitPaths } from "../../config/paths.ts";
 import {
   type Benchmark,
   BenchmarkInput,
+  type BenchRegistrationCheck,
   fitRunName,
   type PreparationCatalog,
   PreparationGuide,
   PreparationInput,
+  type PreparationPreview,
   type PreparationStatus,
   PreparedResources,
   type Run,
@@ -20,6 +22,8 @@ import { writePrivateJson } from "../../lib/private-json.ts";
 import type { RunService } from "../../runs/service.ts";
 import type { Store } from "../../store/index.ts";
 import type { DatasetRegistry } from "../../workspace/datasets.ts";
+import { matchesListing } from "./benchmarks/index.ts";
+import { preparationIntegrations, previewImport, resolvePreparation } from "./preparation-plan.ts";
 import {
   preparationBundle,
   preparationDefinition,
@@ -34,8 +38,9 @@ interface Deps {
   store: Store;
   datasets: DatasetRegistry;
   self: string[];
-  validate: (input: BenchmarkInput) => Promise<BenchmarkInput>;
-  commit: (input: BenchmarkInput) => Benchmark;
+  validate: (input: BenchmarkInput) => Promise<Omit<BenchRegistrationCheck, "existing">>;
+  registrationLinks?: (integration?: string) => Map<string, string[]>;
+  commit: (checked: Omit<BenchRegistrationCheck, "existing">) => Benchmark;
   registrations: () => Benchmark[];
 }
 
@@ -60,21 +65,13 @@ export class BenchmarkPreparation {
   }
 
   catalog(): PreparationCatalog {
+    const links = this.deps.registrationLinks?.();
     return {
       directory: join(this.deps.paths.data, "bench-resources"),
       recipes: preparationRecipes().map((recipe) => ({
         ...recipe,
-        registrationNames: this.deps
-          .registrations()
-          .filter(
-            (b) =>
-              b.labels?.identity?.id === recipe.id ||
-              (b.labels?.identity?.id === "cua-lite" &&
-                (recipe.id === "webvoyager"
-                  ? Boolean(b.config.webVoyagerImage)
-                  : recipe.id === "online-mind2web" && Boolean(b.config.onlineMind2WebImage))),
-          )
-          .map((b) => b.name),
+        integrations: preparationIntegrations.get(recipe.id),
+        registrationNames: links?.get(recipe.id) ?? [],
       })),
     };
   }
@@ -112,18 +109,30 @@ export class BenchmarkPreparation {
     this.stopped = true;
   }
 
-  async submit(family: string, value: unknown): Promise<Run> {
-    const recipe = this.catalog().recipes.find((r) => r.id === family);
-    if (!recipe) throw new NotFoundError(`Unknown supported benchmark: ${family}`);
+  private resolve(family: string, value: unknown) {
     const input = PreparationInput.parse(value);
-    const allowedResources = new Set(recipe.resources.map((r) => r.id));
-    const allowedFields = new Set(recipe.fields.map((f) => f.id));
-    for (const key of Object.keys(input.reuse))
-      if (!allowedResources.has(key)) throw new UserError(`Unknown resource: ${key}`);
-    for (const key of input.authorized)
-      if (!allowedResources.has(key)) throw new UserError(`Unknown resource: ${key}`);
-    for (const key of Object.keys(input.values))
-      if (!allowedFields.has(key)) throw new UserError(`Unknown preparation setting: ${key}`);
+    const recipe = preparationRecipes().find((r) => r.id === family);
+    if (!recipe) throw new NotFoundError(`Unknown supported benchmark: ${family}`);
+    recipe.integrations = preparationIntegrations.get(family);
+    const directory = resolve(
+      input.directory ?? join(this.deps.paths.data, "bench-resources", family),
+    );
+    const registrations = this.deps.registrationLinks?.(input.integration).get(family) ?? [];
+    return { ...resolvePreparation(recipe, input, directory, registrations), recipe };
+  }
+
+  preview(family: string, value: unknown): PreparationPreview {
+    const { preview, input } = this.resolve(family, value);
+    if (preview.mode === "import") previewImport(preview, input);
+    return preview;
+  }
+
+  async submit(family: string, value: unknown): Promise<Run> {
+    const { recipe, input, preview, importOnly } = this.resolve(family, value);
+    if (importOnly && !input.registrationFile)
+      throw new UserError(
+        `${preview.integration} requires --registration-file. No family preparation recipe applies.`,
+      );
     if (!this.deps.self.length)
       throw new UserError(
         "This daemon cannot launch resource preparation; restart it with the installed Orbit CLI.",
@@ -131,9 +140,7 @@ export class BenchmarkPreparation {
     if (this.submitting) throw new UserError("Another preparation is being submitted; try again.");
     this.submitting = true;
     try {
-      const directory = resolve(
-        input.directory ?? join(this.deps.paths.data, "bench-resources", family),
-      );
+      const { directory } = preview;
       const assets = preparationBundle();
       const bundle = basename(assets) === "bench-assets" ? dirname(dirname(assets)) : assets;
       if (directory === bundle || directory.startsWith(`${bundle}/`))
@@ -188,7 +195,11 @@ export class BenchmarkPreparation {
         group: GROUP,
         resources: { cpus: 2, memGB: 4, gpus: 0, node: this.deps.runs.nodeName },
         timeoutMin: 1440,
-        tags: { preparationFamily: family, preparationDirectory: canonical },
+        tags: {
+          preparationFamily: family,
+          preparationDirectory: canonical,
+          preparationIntegration: preview.integration,
+        },
         env: input.proxy
           ? { http_proxy: input.proxy, https_proxy: input.proxy, no_proxy: "localhost,127.0.0.1" }
           : {},
@@ -265,15 +276,21 @@ export class BenchmarkPreparation {
         throw new Error("Preparation ended without a resource manifest; inspect its run log.");
       const result = PreparedResources.parse(JSON.parse(readFileSync(resultFile, "utf8")));
       outcome.resources = result.resources;
+      outcome.sourceRevisions = result.sourceRevisions;
       outcome.pending = result.pending;
       if (!result.pending.length) {
         const validated = [];
-        for (const definition of result.definitions)
-          validated.push(BenchmarkInput.parse(await this.deps.validate(definition)));
+        for (const definition of result.definitions) {
+          const checked = await this.deps.validate(definition);
+          const { preparationFamily: family, preparationIntegration: integration } = run.spec.tags;
+          if (family && integration && !matchesListing(checked, family, integration))
+            throw new UserError(`Adapter task listing does not match ${family}/${integration}.`);
+          validated.push(checked);
+        }
         if (this.stopped) return;
         // Precheck every name before changing any registration. Never replace a different setup.
         const names = new Set<string>();
-        for (const definition of validated) {
+        for (const { definition } of validated) {
           if (names.has(definition.name))
             throw new Error(`Duplicate registration name: ${definition.name}`);
           names.add(definition.name);
@@ -292,7 +309,7 @@ export class BenchmarkPreparation {
               `Dataset ${dataset.name} already points elsewhere; its existing path was kept.`,
             );
         }
-        for (const definition of validated) {
+        for (const { definition } of validated) {
           if (!definition.config.reference) continue;
           const reference = JSON.parse(definition.config.reference) as {
             environment?: { assets?: { dataset?: string } };
@@ -309,11 +326,11 @@ export class BenchmarkPreparation {
         }
         // No await between this final conflict check and commit: API requests cannot interleave.
         for (const dataset of result.datasets) this.deps.datasets.put(dataset);
-        for (const definition of validated)
+        for (const checked of validated)
           outcome.registrations.push(
             (
-              this.deps.registrations().find((b) => b.name === definition.name) ??
-              this.deps.commit(definition)
+              this.deps.registrations().find((b) => b.name === checked.definition.name) ??
+              this.deps.commit(checked)
             ).name,
           );
         outcome.state = outcome.registrations.length ? "registered" : "needs_input";

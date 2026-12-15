@@ -3,15 +3,16 @@ import { Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
 import { useAsync } from "../../lib/use.ts";
 
-export function useReports(id: string, query: URLSearchParams, browse = false, finished = 0) {
+export function useReports(id: string, query: URLSearchParams, browse = false, generation = 0) {
   const requested = query.get("report");
   const enabled = browse || requested !== null;
+  const revision = browse ? undefined : (requested ?? undefined);
   const state = useAsync(
     async (signal) => ({
-      reports: enabled ? await api.benchReports(id, signal) : [],
+      reports: enabled ? await api.benchReports(id, signal, revision) : [],
       receivedAt: new Date().toISOString(),
     }),
-    [id, enabled, finished],
+    [id, enabled, revision, generation],
     { resetKey: enabled ? id : null },
   );
   const versions = (state.data?.reports ?? [])

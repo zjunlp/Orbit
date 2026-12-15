@@ -69,6 +69,18 @@ class ProviderTests(unittest.TestCase):
         self.context = {'dataset': 'external-fixture', 'round': 0, 'artifacts_dir': str(self.root / 'round')}
         (self.root / 'round').mkdir()
 
+    def test_framework_revision_tracks_reviewed_benchmark_content(self):
+        native = self.provider.client.catalog("fixture")
+        self.provider.client.catalog = lambda name, agent=None: native
+        def revision():
+            return self.provider.catalog("fixture")["benchmark"]["revision"]
+        self.assertEqual(revision(), native["benchmarkDigest"])
+        native["benchmarkContentDigest"] = "sha256:" + "b" * 64
+        first = revision()
+        self.assertEqual(first, revision())
+        native["benchmarkContentDigest"] = "sha256:" + "c" * 64
+        self.assertNotEqual(first, revision())
+
     def test_official_score_and_raw_trials_are_preserved(self):
         result = self.provider.evaluate(self.candidate, ['one'], 2, self.context)
         self.assertEqual(result['aggregate']['value'], 0.125)

@@ -35,9 +35,16 @@ export function BenchJobDetail({ id }: { id: string }) {
   const trials = d.data?.trials ?? [];
   const active = trials.filter((t) => t.state !== "done").length;
   const finished = trials.length - active;
-  const saved = useReports(id, query, !!job && job.state !== "running", finished);
+  const generation = job?.reportDue
+    ? -1
+    : trials.reduce(
+        (count, t) => count + (t.priorAttempts?.length ?? 0) + t.history.length,
+        finished,
+      );
+  const saved = useReports(id, query, !!job && job.state !== "running", generation);
   const { report, requested, versions } = saved;
   const live = requested === null;
+  const displayed = live && job?.state !== "running" ? versions[0] : report;
   const metrics = useMemo(() => resolveMetrics(job?.metrics ?? []), [job]);
   const [selectedMetric, setMetric] = useMetric(metrics);
   const metric = report ? metrics.find((m) => m.name === report.metric) : selectedMetric;
@@ -219,6 +226,13 @@ export function BenchJobDetail({ id }: { id: string }) {
                     </>
                   )
                 )}
+                {live && job.reportDue ? (
+                  <span role="status">Report pending · {job.reportDue.reason}</span>
+                ) : displayed?.deliverable === false ? (
+                  <span className="inspection-alert">
+                    Cleanup unconfirmed · SDK delivery blocked
+                  </span>
+                ) : null}
                 {job.folder && (
                   <Link href={`/runs?folder=${encodeURIComponent(job.folder)}`}>{job.folder}/</Link>
                 )}

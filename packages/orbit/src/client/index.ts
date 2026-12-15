@@ -74,6 +74,7 @@ import {
   PreparationCatalog,
   PreparationGuide,
   type PreparationInput,
+  PreparationPreview,
   PreparationStatus,
   ReconcileReport,
   Run,
@@ -400,6 +401,7 @@ export class OrbitClient {
     this.call(BenchUsage, `/bench/usage?jobs=${ids.map(enc).join(",")}`);
   benchDeleteJob = (id: string) =>
     this.call(RunDeletion, `/bench/jobs/${enc(id)}`, { method: "DELETE", timeoutMs: 600_000 });
+  benchCatalogStatic = () => this.call(BenchCatalog, "/bench/catalog?static=1");
   benchCatalog = (refresh: string[] = []) =>
     this.call(
       BenchCatalog,
@@ -408,6 +410,8 @@ export class OrbitClient {
   benchResources = () => this.call(PreparationCatalog, "/bench/resources");
   benchGuide = (family: string) =>
     this.call(PreparationGuide, `/bench/resources/${enc(family)}/guide`);
+  benchPreparePlan = (family: string, body: PreparationInput = {}) =>
+    this.call(PreparationPreview, `/bench/resources/${enc(family)}/plan`, { method: "POST", body });
   benchPrepare = (family: string, body: PreparationInput) =>
     this.call(Run, `/bench/resources/${enc(family)}/prepare`, { method: "POST", body });
   benchPreparation = (id: string) =>
@@ -441,10 +445,19 @@ export class OrbitClient {
   benchJobs = (limit = 200) => this.benchJobsPage({ limit }).then((r) => r.jobs);
   benchJob = (id: string) => this.call(BenchJobDetail, `/bench/jobs/${enc(id)}`);
   benchTimeline = (id: string) => this.call(BenchTimeline, `/bench/jobs/${enc(id)}/timeline`);
-  benchReports = (id: string) =>
-    this.call(z.object({ reports: z.array(BenchReport) }), `/bench/jobs/${enc(id)}/reports`).then(
-      (r) => r.reports,
+  benchReports = (id: string, revision?: number | "latest") =>
+    this.call(
+      z.object({ reports: z.array(BenchReport) }),
+      `/bench/jobs/${enc(id)}/reports${revision === undefined ? "" : `?revision=${revision}`}`,
+    ).then((r) => r.reports);
+  benchReport = async (id: string, revision?: number): Promise<BenchReport | null> => {
+    // Older daemons ignore the selector and return all revisions, oldest first.
+    const reports = await this.benchReports(id, revision ?? "latest");
+    return (
+      (revision === undefined ? reports.at(-1) : reports.find((r) => r.revision === revision)) ??
+      null
     );
+  };
   benchCancel = (id: string) =>
     this.call(BenchJob, `/bench/jobs/${enc(id)}/cancel`, { method: "POST" });
   benchCompare = (ids: string[]) =>

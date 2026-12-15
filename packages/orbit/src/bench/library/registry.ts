@@ -30,8 +30,15 @@ export function benchmarkExecutionDigest(b: Benchmark): string {
 }
 
 /** Registration settings only; changing checkout contents still requires fresh evidence. */
-export function jobMatchesRegistration(job: BenchJob, benchmark: Benchmark): boolean {
+export function jobMatchesRegistration(
+  job: BenchJob,
+  benchmark: Benchmark,
+  content?: { benchmarkContentDigest?: string; benchmarkContentIssue?: string },
+): boolean {
   return (
+    !job.benchmarkContentIssue &&
+    !content?.benchmarkContentIssue &&
+    job.benchmarkContent?.digest === content?.benchmarkContentDigest &&
     job.spec.benchmark === benchmark.name &&
     job.benchmarkSnapshot !== undefined &&
     benchmarkExecutionDigest(job.benchmarkSnapshot) === benchmarkExecutionDigest(benchmark)

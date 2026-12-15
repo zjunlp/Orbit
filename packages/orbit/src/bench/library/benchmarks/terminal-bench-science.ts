@@ -1,4 +1,5 @@
 import type { SupportedBenchmark } from "../../../contracts/index.ts";
+import { harborTasks } from "../recipe.ts";
 import { checked, group, route, workspace } from "./shared.ts";
 
 export const terminalBenchScience: Omit<SupportedBenchmark, "registrationNames"> = {
@@ -62,3 +63,8 @@ export const terminalBenchScience: Omit<SupportedBenchmark, "registrationNames">
   ),
   suites: ["Science task catalog"],
 };
+
+export const terminalBenchScienceRecipe = harborTasks(
+  "harbor-framework/terminal-bench-science",
+  "f81afac4f11048e77a15dfc8fb1dbfb897fea0ce",
+);

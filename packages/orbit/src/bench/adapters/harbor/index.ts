@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { type AdapterRequest, isCliMethod, type ScoreResult } from "../../../contracts/index.ts";
 import type { AdapterHandlers, TrialRequest } from "../handlers.ts";
 import { HARBOR_EXTENSIONS } from "./extensions.ts";
-import { officialScore, officialSolve, TRIALS_DIR } from "./official-runtime.ts";
+import { officialScore, officialSolve, runnerScript, TRIALS_DIR } from "./official-runtime.ts";
 import {
   findHarborTasks,
   type HarborTask,
@@ -53,6 +53,10 @@ export const harborAdapter: AdapterHandlers = {
     const orgs = new Set(listing(req).map((t) => t.extension));
     const declared = HARBOR_EXTENSIONS.filter((e) => orgs.has(e.org) && e.capabilities);
     return {
+      contentFiles: {
+        shared: [runnerScript()],
+        tasks: Object.fromEntries(listing(req).map((task) => [task.id, task.dir])),
+      },
       capabilities: {
         ...Object.assign({}, ...declared.map((e) => e.capabilities)),
         methods: ["oracle", "empty", "cli"],

@@ -1,4 +1,5 @@
 import type { SupportedBenchmark } from "../../../contracts/index.ts";
+import { harborTasks } from "../recipe.ts";
 import { checked, group, route, workspace } from "./shared.ts";
 
 export const terminalBench4: Omit<SupportedBenchmark, "registrationNames"> = {
@@ -21,3 +22,8 @@ export const terminalBench4: Omit<SupportedBenchmark, "registrationNames"> = {
   ),
   suites: ["4.0 task catalog (supported subset)"],
 };
+
+export const terminalBench4Recipe = harborTasks(
+  "harbor-framework/terminal-bench",
+  "452bf305c6daa62fc59061d22133a7cbc7c1572e",
+);

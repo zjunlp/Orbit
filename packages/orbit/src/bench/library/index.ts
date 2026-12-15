@@ -20,6 +20,8 @@ import type { RunService } from "../../runs/service.ts";
 import type { Store } from "../../store/index.ts";
 import { DatasetRegistry } from "../../workspace/datasets.ts";
 import { AdapterClient } from "./adapter-client.ts";
+import { supportedBenchmarks } from "./benchmarks/index.ts";
+import { contentReview, type ReviewedListing, reviewContent } from "./content.ts";
 import { BenchmarkPreparation } from "./preparation.ts";
 import {
   type BenchmarkRegistry,
@@ -33,7 +35,7 @@ export interface Listing {
   at: string | null;
   /** Last completed attempt, including failures; controls refresh backoff. */
   attemptedAt?: string;
-  data: AdapterTasksResponse | null;
+  data: ReviewedListing | null;
   error: string | null;
   refreshing: boolean;
 }
@@ -52,6 +54,8 @@ const LISTING_TTL_MS = 10 * 60_000;
 
 interface CachedListing extends Listing {
   registrationKey: string;
+  /** Keep route hints from validation until the first full task list is refreshed. */
+  discovery?: Pick<BenchRegistrationCheck, "capabilities" | "coverage">;
 }
 
 const listingKey = (b: Benchmark) => `${b.createdAt}:${benchmarkExecutionDigest(b)}`;
@@ -71,10 +75,35 @@ export class BenchmarkLibrary {
       ...deps,
       self: deps.self ?? [],
       datasets: new DatasetRegistry(deps.paths.datasets),
-      validate: async (input) => (await this.validate(input)).definition,
-      commit: (input) => this.put(input),
+      validate: (input) => this.validate(input),
+      commit: (checked) => this.put(checked),
       registrations: () => deps.registry.list(),
+      registrationLinks: (integration) =>
+        new Map(
+          this.supported().map((family) => {
+            const route = family.integrations.find((r) =>
+              integration === undefined ? r.preparation === "family" : r.id === integration,
+            );
+            return [family.id, route?.registrationNames ?? []];
+          }),
+        ),
     });
+  }
+
+  /** Discovery may use a retained listing, but never starts one or reads jobs. */
+  supported(benchmarks = this.registry.list()) {
+    return supportedBenchmarks(
+      benchmarks.map((benchmark) => {
+        const cached = this.listings.get(benchmark.name);
+        const discovery =
+          cached?.registrationKey === listingKey(benchmark) ? cached.discovery : null;
+        return {
+          benchmark,
+          capabilities: discovery?.capabilities ?? null,
+          listing: discovery,
+        };
+      }),
+    );
   }
 
   async register(value: unknown, options: { createOnly?: boolean } = {}): Promise<Benchmark> {
@@ -86,7 +115,7 @@ export class BenchmarkLibrary {
     checkName();
     const checked = await this.validate(input);
     checkName();
-    return this.put(checked.definition);
+    return this.put(checked);
   }
 
   unregister(name: string): boolean {
@@ -117,10 +146,10 @@ export class BenchmarkLibrary {
   }
 
   /** Tasks and metrics as the adapter lists them; adapter failures are the user's to fix. */
-  async infoOf(b: Benchmark): Promise<AdapterTasksResponse> {
+  async infoOf(b: Benchmark): Promise<ReviewedListing> {
     if (!existsSync(b.path)) throw new UserError(`benchmark path not found: ${b.path}`);
     try {
-      return await this.adapter(b).tasks();
+      return await reviewContent(await this.adapter(b).tasks());
     } catch (e) {
       throw new UserError((e as Error).message);
     }
@@ -133,7 +162,8 @@ export class BenchmarkLibrary {
   async taskList(name: string): Promise<BenchTaskList> {
     const registration = this.benchmark(name);
     const info = await this.infoOf(registration);
-    const listing = { ...info, registration };
+    const { benchmarkContent: _pins, ...publicInfo } = info;
+    const listing = { ...publicInfo, ...contentReview(info), registration };
     const ids = info.tasks.map((task) => task.id);
     try {
       const overrides = registration.resources
@@ -151,7 +181,7 @@ export class BenchmarkLibrary {
   }
 
   /** List the tasks now and cache them; null when the registration changed meanwhile. */
-  async currentInfo(b: Benchmark): Promise<AdapterTasksResponse | null> {
+  async currentInfo(b: Benchmark): Promise<ReviewedListing | null> {
     const listing = this.listing(b);
     const info = await this.infoOf(b);
     if (!this.registrationMatches(b)) return null;
@@ -195,9 +225,16 @@ export class BenchmarkLibrary {
     });
   }
 
-  private put(input: BenchmarkInput): Benchmark {
-    const b = this.registry.put(input);
-    this.listings.delete(b.name);
+  private put(checked: Omit<BenchRegistrationCheck, "existing">): Benchmark {
+    const b = this.registry.put(checked.definition);
+    this.listings.set(b.name, {
+      registrationKey: listingKey(b),
+      at: null,
+      data: null,
+      error: null,
+      refreshing: false,
+      discovery: { capabilities: checked.capabilities, coverage: checked.coverage },
+    });
     return b;
   }
 
@@ -259,6 +296,7 @@ export class BenchmarkLibrary {
     this.listings.set(b.name, {
       registrationKey: listingKey(b),
       at: nowIso(),
+      discovery: { capabilities: data.capabilities, coverage: benchCoverage(data.tasks) },
       data,
       error: null,
       refreshing: false,

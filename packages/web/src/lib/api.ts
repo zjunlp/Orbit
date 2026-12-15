@@ -49,6 +49,7 @@ import type {
   PreparationCatalog,
   PreparationGuide,
   PreparationInput,
+  PreparationPreview,
   PreparationStatus,
   Run,
   RunCursor,
@@ -295,6 +296,8 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(labels),
     }),
+  benchCatalogStatic: (signal?: AbortSignal) =>
+    req<BenchCatalog>("/bench/catalog?static=1", { signal }),
   benchCatalog: (refresh: string[] = [], signal?: AbortSignal) =>
     req<BenchCatalog>(
       `/bench/catalog${refresh.length ? `?refresh=${refresh.map(enc).join(",")}` : ""}`,
@@ -303,6 +306,11 @@ export const api = {
   benchResources: (signal?: AbortSignal) => req<PreparationCatalog>("/bench/resources", { signal }),
   benchGuide: (family: string, signal?: AbortSignal) =>
     req<PreparationGuide>(`/bench/resources/${enc(family)}/guide`, { signal }),
+  benchPreparePlan: (family: string, body: PreparationInput) =>
+    req<PreparationPreview>(`/bench/resources/${enc(family)}/plan`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   benchPrepare: (family: string, body: PreparationInput) =>
     req<Run>(`/bench/resources/${enc(family)}/prepare`, {
       method: "POST",
@@ -318,10 +326,11 @@ export const api = {
     req<BenchUsage>(`/bench/usage?jobs=${ids.map(enc).join(",")}`, { signal }),
   benchTimeline: (id: string, signal?: AbortSignal) =>
     req<BenchTimeline>(`/bench/jobs/${enc(id)}/timeline`, { signal }),
-  benchReports: (id: string, signal?: AbortSignal) =>
-    req<{ reports: BenchReport[] }>(`/bench/jobs/${enc(id)}/reports`, { signal }).then(
-      (r) => r.reports,
-    ),
+  benchReports: (id: string, signal?: AbortSignal, revision?: string) =>
+    req<{ reports: BenchReport[] }>(
+      `/bench/jobs/${enc(id)}/reports${revision === undefined ? "" : `?revision=${enc(revision)}`}`,
+      { signal },
+    ).then((r) => r.reports),
   benchCancel: (id: string) => req<BenchJob>(`/bench/jobs/${enc(id)}/cancel`, { method: "POST" }),
   /** Pass the preview digest as `expect` when applying. */
   benchConsolidate: (id: string, body: BenchConsolidateInput) =>

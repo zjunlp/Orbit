@@ -20,7 +20,7 @@ import {
 } from "./embodied.ts";
 import { Folder } from "./folders.ts";
 import { Method, MethodLineage, MethodRevision } from "./method.ts";
-import { CheckpointPolicy, RunTokens, TokenUsage } from "./runs.ts";
+import { CheckpointPolicy, InputPin, RunTokens, TokenUsage } from "./runs.ts";
 import { TaskFileInput, TaskFileRecord, TaskSetDigest } from "./task-sets.ts";
 
 /**
@@ -205,6 +205,7 @@ export const BenchJobSubmission = BenchJobSpec.and(
     expectedPolicyDigests: z.record(ProfileName, ContentDigest).optional(),
     /** Reviewed benchmark registration digest, for submission only. */
     expectedBenchmarkDigest: ContentDigest.optional(),
+    expectedBenchmarkContentDigest: ContentDigest.optional(),
   }),
 );
 
@@ -403,16 +404,6 @@ export const Scoring = z.object({
 
 export type Scoring = z.infer<typeof Scoring>;
 
-export const ExecutionAttempt = z.object({
-  solveRunId: z.string(),
-  verifyRunId: z.string().nullable(),
-  batch: BatchEpisode.optional(),
-  outcome: Outcome.nullable(),
-  history: z.array(Scoring),
-});
-
-export type ExecutionAttempt = z.infer<typeof ExecutionAttempt>;
-
 export const TrialState = z.enum(["pending", "solving", "verifying", "done"]);
 
 /**
@@ -427,6 +418,20 @@ export const TrialVerification = z.strictObject({
 
 export type TrialVerification = z.infer<typeof TrialVerification>;
 
+const AttemptSource = z.object({ jobId: z.string(), trialId: z.string() });
+
+export const ExecutionAttempt = z.object({
+  solveRunId: z.string().nullable(),
+  verification: TrialVerification.optional(),
+  source: AttemptSource.optional(),
+  verifyRunId: z.string().nullable(),
+  batch: BatchEpisode.optional(),
+  outcome: Outcome.nullable(),
+  history: z.array(Scoring),
+});
+
+export type ExecutionAttempt = z.infer<typeof ExecutionAttempt>;
+
 export const Trial = z
   .object({
     id: z.string(),
@@ -439,7 +444,9 @@ export const Trial = z
     batch: BatchEpisode.optional(),
     /** How the current solve is verified; absent on trials recorded before it was kept. */
     verification: TrialVerification.optional(),
-    /** Earlier executions retained when a compatible batch retry is adopted. */
+    /** Original execution identity when imported from another job. */
+    source: AttemptSource.optional(),
+    /** Earlier attempts in adoption order, including failures before a Run was accepted. */
     priorAttempts: z.array(ExecutionAttempt).optional(),
     /** Notes gathered before the outcome (e.g. artifacts the solve run did not produce). */
     issues: z.array(z.string()).default([]),
@@ -530,7 +537,18 @@ export const BenchRescoreResult = z.object({
 
 export type BenchRescoreResult = z.infer<typeof BenchRescoreResult>;
 
+export const BenchmarkContent = z.object({
+  digest: ContentDigest,
+  shared: z.array(InputPin),
+  tasks: z.record(z.string(), InputPin),
+});
+export type BenchmarkContent = z.infer<typeof BenchmarkContent>;
+
+const ReportReason = z.enum(["finished", "cancelled", "rescore", "consolidate", "backfill"]);
+
 export const BenchJob = z.object({
+  /** Set atomically with the result change and removed when the report is durable. */
+  reportDue: z.object({ reason: ReportReason }).optional(),
   id: z.string(),
   submission: BenchSubmissionIdentity.optional(),
   taskSet: TaskSetDigest.optional(),
@@ -538,6 +556,8 @@ export const BenchJob = z.object({
   spec: BenchJobSpec,
   /** Non-secret registration fixed at submission; absent only for legacy jobs. */
   benchmarkSnapshot: Benchmark.optional(),
+  benchmarkContent: BenchmarkContent.optional(),
+  benchmarkContentIssue: z.string().optional(),
   resolvedBindings: z.record(z.string(), ResolvedBinding).optional(),
   /** Checkpoint scope advisories recorded when this job was submitted. */
   policyWarnings: z.array(z.string()).optional(),
@@ -580,6 +600,8 @@ export type BenchJob = z.infer<typeof BenchJob>;
 
 /** Current admission result. A check reserves no request, job or resources. */
 export const BenchJobCheck = z.object({
+  benchmarkContentDigest: ContentDigest.optional(),
+  benchmarkContentIssue: z.string().optional(),
   benchmark: ProfileName,
   tasks: z.array(z.string()),
   taskSet: TaskSetDigest,
@@ -636,19 +658,15 @@ export const MethodSummary = z.object({
 
 export type MethodSummary = z.infer<typeof MethodSummary>;
 
-/**
- * The scoring a report adopted, frozen with the revision: a later in-place reclassification of the
- * same Runs must not change what this revision said. Absent in reports written before it existed.
- */
+/** The adopted verdict, including changes that do not affect the primary metric. */
 export const ReportVerdict = z.object({
   execution: z.string(),
   score: z.number().nullable(),
   maxScore: z.number(),
   metrics: z.record(z.string(), z.number()).optional(),
-  /** contentDigest of the outcome's public review (`files`, `items`, `details`), when it has one. */
+  /** Content digest of the public review, when available. */
   review: z.string().optional(),
 });
-
 export type ReportVerdict = z.infer<typeof ReportVerdict>;
 
 /** One planned sample in a report: the trial (attempt) whose result was used and its value. */
@@ -675,6 +693,10 @@ export const ReportEntry = z
     failure: FailureKind.optional(),
     /** The primary metric (Orbit's view uses valid entries only). */
     value: z.number().nullable(),
+    /** One-based position in the retained attempts, then within that attempt's scorings. */
+    attempt: z.number().int().positive().optional(),
+    scoring: z.number().int().positive().optional(),
+    cleanup: z.enum(["done", "pending", "failed", "missing"]).optional(),
     verdict: ReportVerdict.optional(),
     /**
      * Content digest of the solve Run's saved Agent trajectory when this revision was written: null
@@ -696,7 +718,9 @@ export const BenchReport = z.object({
   jobId: z.string(),
   revision: z.number().int().min(1),
   createdAt: z.string(),
-  reason: z.enum(["finished", "cancelled", "rescore", "consolidate", "backfill"]),
+  reason: ReportReason,
+  /** All referenced executions were present and cleaned up at publication. */
+  deliverable: z.boolean().optional(),
   /** sha256 of the planned samples (tasks × seeds × methods); appending tasks changes it. */
   planDigest: z.string(),
   aggregator: z.string(),
@@ -843,6 +867,8 @@ export const CatalogEntry = z.object({
     .object({
       /** Time the retained task list succeeded; failed rechecks do not advance it. */
       at: z.string(),
+      benchmarkContentDigest: ContentDigest.optional(),
+      benchmarkContentIssue: z.string().optional(),
       capabilities: BenchCapabilities.nullable(),
       metrics: z.array(MetricSpec),
       official: OfficialRule.nullable(),
@@ -919,6 +945,11 @@ export const SupportedBenchmark = z.object({
         name: z.string(),
         url: z.url(),
         scope: z.string(),
+        /** Stable within the family. Legacy daemons may omit per-route metadata. */
+        id: BenchIdentity.shape.id.optional(),
+        preparation: z.enum(["family", "import"]).optional(),
+        suites: z.array(z.string()).optional(),
+        registrationNames: z.array(z.string()).optional(),
         /** Absent on older daemons. Never infer this from an integration's display name. */
         execution: BenchmarkExecution.optional(),
       }),

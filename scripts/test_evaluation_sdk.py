@@ -54,11 +54,18 @@ class FakeCLI(EvaluationClient):
                 result=self.jobs[identity]
         elif args[:2] == ('bench','submission'):
             result={'job':self.jobs.get(args[2])}
-        elif args[:2] == ('bench','wait'):
+        elif args[:2] in (('bench','wait'), ('bench','show')):
             result=copy.deepcopy(self.detail)
             result['job']=next(iter(self.jobs.values()))
         elif args[:2] == ('bench','report'):
-            result=[] if self.report is False else (self.reports or [self.report])
+            reports=[] if self.report is False else (self.reports or [self.report])
+            if "--latest" in args:
+                result=reports[-1] if reports else None
+            elif "--revision" in args:
+                wanted=int(args[args.index("--revision")+1])
+                result=next((r for r in reports if r['revision']==wanted),None)
+            else:
+                result=reports
         elif args[0]=='artifacts':
             result={'files':[{'path':'result.json','bytes':12}],'truncated':False}
         elif args[:2] == ('evidence','query'):
@@ -96,8 +103,12 @@ class FakeCLI(EvaluationClient):
                 evidence['agent_trajectory']={'status':self.trajectory_status,'run':e.get('solveRunId'),
                     'pinned':True,'shared':False,
                     **({'content':{'steps':[{'step_id':1}]}} if body.get('content') and self.trajectory_status=='available' else {})}
-            samples.append({'position':i,'method':m,'trial':e['trial'],'task':e['task'],'evaluation':e['evaluation'],
-                            'value':e['value'],'outcome':'fail','solveRunId':e.get('solveRunId'),
+            if 'verification' in body.get('include',[]):
+                evidence['verification']={'status':'available','verdict':e.get('verdict'),'by':'orbit','environment':'separate'}
+            samples.append({'position':i,'method':m,'trial':e['trial'],'task':e['task'],'sample':e.get('sample',''),
+                            **{k:e[k] for k in ('seed','sampleRef','attempt','scoring','cleanup','failure') if k in e},
+                            'evaluation':e['evaluation'],'value':e['value'],'verdict':e.get('verdict'),
+                            'outcome':'fail','solveRunId':e.get('solveRunId'),
                             'verifyRunId':e.get('verifyRunId'),'evidence':evidence})
         more=start+limit<len(selected)
         return {'job':report['jobId'],'reportRevision':report['revision'],'metric':report['metric'],
@@ -113,11 +124,36 @@ class EvaluationTests(unittest.TestCase):
         self.client=FakeCLI(self.root/'work')
         self.body={'benchmark':'control','tasks':['one'],'seeds':1,'methods':[{'name':'candidate','agent':'external','candidate':{'env':{'MODEL':'A'}}}]}
 
+    def test_static_integration_discovery(self):
+        rows = [{"id": "libero", "integrations": [{"id": "vla-eval", "suites": ["Spatial"]}]}]
+        reply = subprocess.CompletedProcess([], 0, json.dumps({"supported": rows, "entries": []}))
+        with patch.object(self.client, "_read", return_value=reply) as read:
+            self.assertEqual(self.client.integrations("libero", integration="vla-eval"), rows)
+            read.assert_called_once_with("bench", "catalog", "libero", "--integration", "vla-eval", "--static", "--json")
+
     def ready(self):
         self.client.detail={'trials':[{'id':'job-1.00001','method':'candidate','state':'done','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','outcome':{'execution':'succeeded','evaluation':'valid','cleanup':'done','score':0,'maxScore':1}}]}
         entries=[{'trial':'job-1.00001','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','evaluation':'valid','value':0}]
         self.client.report={'jobId':'job-1','revision':1,'metric':'score','official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0,'entries':entries}]}
         return self.client.submit(self.client.prepare(self.body))
+
+    def test_preparation_plan_is_read_only(self):
+        with patch.object(self.client, "_read") as read:
+            read.return_value.stdout = '{"family":"miniwob","mode":"import"}'
+            preview = self.client.preparation_plan("miniwob", integration="cua-lite",
+                                                   registration_file="/tmp/fixture.json")
+            self.assertEqual(preview["mode"], "import")
+            read.assert_called_once_with("bench", "prepare", "miniwob", "--plan", "--json",
+                                         "--integration", "cua-lite", "--registration-file", "/tmp/fixture.json")
+
+    def test_declared_content_pin_requires_support_before_submission(self):
+        catalog = {"benchmarkDigest": "sha256:" + "b"*64, "tasks": [{"id": "one"}],
+                   "benchmarkContentDigest": "sha256:" + "c"*64}
+        body = evaluation_request("demo", {"name": "h0", "agent": "demo"}, ["one"], catalog=catalog)
+        self.assertEqual(body["expectedBenchmarkContentDigest"], catalog["benchmarkContentDigest"])
+        with self.assertRaisesRegex(EvaluationError, "benchmark content"):
+            self.client.prepare(body)
+        self.assertEqual(self.client.jobs, {})
 
     def test_generic_harness_and_ordered_selection(self):
         catalog = {"benchmarkDigest": "sha256:" + "b"*64, "tasks": [{"id": "a"}, {"id": "b"}]}
@@ -141,7 +177,11 @@ class EvaluationTests(unittest.TestCase):
 
     def test_feedback_references_are_bound_to_the_report(self):
         result = self.client.wait(self.ready())
+        result["job"]["benchmarkContent"] = {"digest": "sha256:" + "c" * 64}
+        result["trials"][0]["verification"] = {"by": "orbit", "environment": "separate"}
         row, = evaluation_samples(result)
+        self.assertEqual(row["benchmarkContentDigest"], result["job"]["benchmarkContent"]["digest"])
+        self.assertEqual(row["verification"], result["trials"][0]["verification"])
         self.assertEqual((row["reportRevision"], row["value"], row["seed"]), (1, 0, 1))
         self.assertEqual([a["run_id"] for a in row["artifacts"]], ["run-s", "run-v"])
         result["trials"][0]["solveRunId"] = "other"
@@ -264,6 +304,55 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(EvaluationError,'no sealed evaluation report yet') as caught: self.client.wait(ticket)
         self.assertTrue(caught.exception.retryable)
 
+    def test_publication_retries_same_ticket_without_reading_history(self):
+        ticket = self.ready()
+        job = next(iter(self.client.jobs.values()))
+        job["reportDue"] = {"reason": "rescore"}
+        self.client.calls.clear()
+        def publish(_):
+            self.assertFalse(any(c[:2] == ("bench", "report") for c in self.client.calls))
+            job.pop("reportDue")
+            self.client.detail["trials"][0]["history"] = [{}]
+            self.client.report["revision"] = 2
+            self.client.report["methods"][0]["entries"][0].update(attempt=1, scoring=2, cleanup="done")
+        with patch("time.sleep", side_effect=publish):
+            result = self.client.wait(ticket)
+        self.assertEqual(result["report"]["revision"], 2)
+        self.assertEqual(len(result["trials"][0]["history"]), 1)
+        self.assertEqual([c for c in self.client.calls if c[:2] == ("bench", "report")],
+                         [("bench", "report", "job-1", "--latest", "--json")])
+        self.assertFalse(any(c[:2] == ("bench", "submit") and "--plan" not in c for c in self.client.calls))
+
+    def test_report_requires_adopted_attempt_scoring_cleanup_and_verdict(self):
+        for change in (dict(attempt=2), dict(scoring=2), dict(cleanup="pending"),
+                       dict(verdict=dict(execution="succeeded", score=0, maxScore=2))):
+            with self.subTest(change=change):
+                self.client = FakeCLI(self.root / next(iter(change)))
+                ticket = self.ready()
+                self.client.report["methods"][0]["entries"][0].update(change)
+                with self.assertRaisesRegex(EvaluationError, "not published yet") as caught:
+                    self.client.wait(ticket)
+                self.assertTrue(caught.exception.retryable)
+                self.assertFalse(any(c[0] == "artifacts" for c in self.client.calls))
+
+    def test_report_with_unconfirmed_cleanup_is_not_delivered(self):
+        ticket = self.ready()
+        self.client.report["deliverable"] = False
+        with self.assertRaisesRegex(EvaluationError, "cleanup"):
+            self.client.wait(ticket)
+        self.assertFalse(any(c[0] == "artifacts" for c in self.client.calls))
+
+    def test_legacy_cli_falls_back_only_on_unknown_latest_option(self):
+        ticket = self.ready()
+        original = self.client._call
+        def old_cli(*args, **kwargs):
+            if "--latest" in args:
+                raise EvaluationError("error: unknown option '--latest'")
+            return original(*args, **kwargs)
+        with patch.object(self.client, "_call", side_effect=old_cli):
+            self.assertEqual(self.client.wait(ticket)["report"]["revision"], 1)
+        self.assertIn(("bench", "report", "job-1", "--json"), self.client.calls)
+
     def test_report_entries_must_be_exactly_this_jobs_trials(self):
         extra={'trial':'job-1.00002','task':'two','seed':1,'solveRunId':'run-x','verifyRunId':'run-y','evaluation':'valid','value':100}
         cases={
@@ -346,6 +435,30 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(len(old['artifacts']),2)
         self.assertTrue(old['cleanup']['complete'])
         with self.assertRaisesRegex(EvaluationError,'no report revision 3'): self.client.result('job-1',report_revision=3)
+
+    def test_a_historical_result_never_mixes_in_the_current_trial(self):
+        self.ready()
+        first=copy.deepcopy(self.client.report)
+        first['methods'][0]['entries'][0].update(value=100,attempt=1,scoring=1,cleanup='done',
+            verdict={'execution':'succeeded','score':1,'maxScore':1})
+        second=copy.deepcopy(first); second['revision']=2
+        second['methods'][0]['entries'][0].update(value=0,scoring=2,
+            verdict={'execution':'succeeded','score':0,'maxScore':1})
+        self.client.reports=[first,second]
+        # The current trial was judged again to 0; revision 1 said 1.
+        old=self.client.result('job-1',report_revision=1)
+        self.assertEqual([s['verdict']['score'] for s in old.scores],[1])
+        self.assertEqual([t['outcome']['score'] for t in old['trials']],[1])
+        self.assertEqual(old['trials'][0]['verification'],{'by':'orbit','environment':'separate'})
+        row,=evaluation_samples(old)
+        self.assertEqual((row['value'],row['outcome']['score'],row['reportRevision'],row['attempt'],row['scoring']),
+                         (100,1,1,1,1))
+        self.assertNotIn('summary',old)
+        current=self.client.result('job-1')
+        self.assertEqual(current.report_revision,2)
+        self.assertEqual(evaluation_samples(current)[0]['outcome']['score'],0)
+        reads=[c for c in self.client.calls if c[:2]==('bench','report')]
+        self.assertTrue(all('--latest' in c or '--revision' in c for c in reads))
 
     def test_export_keeps_the_revision_and_selection(self):
         result=self.client.wait(self.ready())

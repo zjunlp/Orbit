@@ -323,7 +323,7 @@ CLI 与自定义 Harness 使用同一个连接器，按冻结配置交付实现�
 [报告](../packages/orbit/src/bench/summary.ts) 按作业追加修订。正常重复采样进入统计，基础设施重试只修复同条件失败位置，归并默认不能以高分替换有效零分。
 重评保留 solve，更新验证尝试与报告，旧评分进入历史。报告可查不保证旧文件永久存在，归并或清理后必须明确标记缺失。
 
-**报告何时可以交付。** [writeReport](../packages/orbit/src/bench/service.ts) 写入失败后会定期重试，查询已结束的作业也可能补写修订。[SDK](../packages/orbit/assets/python/orbit_evals/client.py) 在结果尚未发布时重试读取，禁止用旧报告代替本轮结果。目标是由评测引擎显式发布报告和证据引用，查询只读，发布失败无需重跑 Agent。
+**报告何时可以交付。** [评测引擎](evaluation-engine.md)在末个 Trial 结束时记录待发原因，在采用的 Run 终结并清理后发布。引用的 Run 缺失或清理失败会写出不可交付的版本。GET 只读，发布失败由 daemon 自动补发。[SDK](../packages/orbit/assets/python/orbit_evals/client.py)按当前报告核对样本、尝试与裁决后读取产物。
 
 <a id="evidence-api"></a>
 ### 6.2 从原始证据到统一导出
