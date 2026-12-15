@@ -328,9 +328,7 @@ CLI 与自定义 Harness 使用同一个连接器，按冻结配置交付实现�
 <a id="evidence-api"></a>
 ### 6.2 从原始证据到统一导出
 
-**已有能力（2026-12-15）。** [轨迹导出](guides/trajectory-export.md) 可按 Run、Trial 或 Job 写入 daemon 所在机器的目录。单个 Job 可用 `--report` 固定修订。SDK 的 `wait` 和 `evaluate` 返回 `orbit.evaluation-result/1` 字典，含报告与产物清单，`read_artifact` 逐文件读取。框架插件仍需自己定位轨迹文件。
-
-**[阶段 D](refactoring.md#phase-d) 待实现。** Orbit Evaluation SDK 提供按报告修订查询的结果视图，保留现有字典调用方式。默认返回分数、有效性、身份和证据引用，大文件按需分批读取。下面是目标用法，方法名待实现时确定。
+**D4 已实现（2026-12-15）。** 报告条目冻结裁决与 solve 轨迹摘要，轨迹替换后旧版本按摘要保留。[证据查询](guides/evidence.md)（`POST /evidence/query`、`orbit evidence query`、SDK `EvaluationResult`）与导出共用一套样本选择，下面的用法已可用，方法名见指南。框架插件尚未改用这些视图，仍按 Run 读取（D5）。
 
 ```python
 result.scores
@@ -358,7 +356,7 @@ result.export(output="./dataset", include=["agent_trajectory", "scores"],
 3. 查询和导出共用选择逻辑。清单给出请求、有效、可交付数量及排除原因，逐件记录来源、格式、摘要、脱敏与完整度。缺失、截断和不支持分别标明。严格导出缺件时失败，仍可查诊断。无法拆分的共享会话若含筛选外样本，拒绝交付该会话。
 4. 用户或 RSI 框架决定数据划分与反馈用途。读取已有可见证据无需额外审批。保留 API 身份校验、敏感信息检查和验证隔离，候选只读公开输入，参考答案、隐藏测试和凭据不随反馈交付。导出不改变上游数据的使用限制。
 
-**落点。** `bench` 负责报告与样本选择，`records` 和 `sessions` 负责原始记录、转换和打包。daemon 统一提供查询，CLI、Web 和 SDK 共用语义。框架插件只做格式映射，无需解析运行时目录。沿用现有记录库。
+**落点。** `bench/evidence` 负责样本选择、证据描述与修订绑定，`sessions` 负责转换、版本保留和交付检查，`daemon/evidence-sources.ts` 统一本地与 worker 的读取。CLI 和 SDK 共用查询，Web 的报告视图仍自行核对证据归属。框架插件只做格式映射。沿用现有记录库。
 
 ### 6.3 故障怎样影响交付
 

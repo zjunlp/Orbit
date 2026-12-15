@@ -36,7 +36,8 @@ orbit trajectory export --run <run> --reasoning none --out /path/new-export --js
 ```
 
 Choose exactly one selector category (`--run`, `--trial` or `--job`); repeat that flag to select
-multiple IDs. Trial/job selectors use the currently selected solve Runs. `--run` can also select
+multiple IDs. `--include` chooses the contents (repeatable): `agent_trajectory` (the default),
+`scores` and other [evidence kinds](evidence.md) as `samples.jsonl` rows for job or trial selections. Trial/job selectors use the currently selected solve Runs. `--run` can also select
 standalone, verification or retained prior execution Runs. Their manifest contexts refer to that
 execution's scoring, including old verification revisions, rather than a later retry's outcome.
 Missing configuration revisions remain `null`; approximate revisions are identified explicitly.

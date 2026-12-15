@@ -168,6 +168,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 ## Bench core: protocol, validity, metrics, reports
 
 - [20261215](20261215-evidence-api-plan.md) Phase D priorities for RSI experiments and acceptance criteria for on-demand evidence queries
+- [20261215](20261215-d4-evidence.md) D4 report-pinned verdicts, trajectory versions and evidence queries for CLI, HTTP and SDK
 
 - [20261123](20261123-bench-seed-preflight.md) Validate seed-based benchmark submissions
 

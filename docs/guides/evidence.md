@@ -44,6 +44,8 @@ environment trajectories are also returned inline (at most 100 samples or about 
 Delivered content uses the same reasoning policy, redaction and secret scan as
 [trajectory export](trajectory-export.md). Reference answers, hidden tests and credentials are not
 part of any kind. Review items and details are whatever the adapter publishes on the trial page.
+Artifact listings give names and sizes only. Files of the verify Run are verifier output and may
+contain test details: do not pass them to a candidate unless the benchmark allows it.
 
 ## From the CLI
 
@@ -77,3 +79,11 @@ old = client.result("job-id", report_revision=2)
 
 `trajectories(..., strict=True)` raises instead of yielding an undeliverable sample. `export`
 writes a [trajectory export](trajectory-export.md) package on the daemon host for that revision.
+
+## Export
+
+`orbit trajectory export --job <job> --report <revision> --include scores --include verification`
+(SDK `result.export(output, include=[...])`) writes `samples.jsonl`: the rows this query returns for
+the same selection, one per sample in report order, with environment traces inline. Scores-only
+exports do not need Agent trajectories. Add `agent_trajectory` (the default) for ATIF files or Chat
+JSONL; then every selected sample's trajectory must be deliverable, or the export fails.

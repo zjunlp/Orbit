@@ -620,7 +620,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   样本选择与 pass/fail 只在 `bench/evidence/selection.ts` 按报告条目判定：当前结果也先组成未发布的报告。有冻结裁决的修订按其原始分判定；更早的修订只在主指标为 `score` 时由数值推出，其余标为不可验证，不进入任何一类。筛选掉共享 Run 内任一样本时拒绝导出，不按任务 ID 拆会话。默认扫描密钥，命中即失败（可显式脱敏），整体成功或整体失败。见[轨迹](guides/trajectories.md)与[导出](guides/trajectory-export.md)。
 - **证据查询**（`POST /evidence/query`，`orbit evidence query`，SDK `EvaluationResult`）：绑定一个已发布修订，按报告顺序分页返回样本、冻结裁决、pass/fail 与所选证据（Agent 轨迹、环境轨迹、产物、验证、用量），统计整个选择的计划、命中与排除原因。
   游标绑定 job、修订和选择摘要，改条件或修订即拒绝。列出只读记录；`content` 才内联轨迹，按页限 100 个样本或约 32 MiB。每件证据单独给出状态（可交付、截断、缺失、无法转换、不可读、已替换、越界、不支持、被扣留），与评测有效性分开，不以当前版本补洞。
-  共享 Run 只在其全部样本都在选择内时交付。交付内容复用导出的推理策略、脱敏与密钥扫描（`sessions/export/deliver.ts`）。本地与 worker 的读取统一在 `daemon/evidence-sources.ts`。
+  导出 `include` 可加 `scores` 等类型，写成与同一选择查询结果相同的 `samples.jsonl`，仅含分数时不要求 Agent 轨迹。共享 Run 只在其全部样本都在选择内时交付。交付内容复用导出的推理策略、脱敏与密钥扫描（`sessions/export/deliver.ts`）。本地与 worker 的读取统一在 `daemon/evidence-sources.ts`。
 
 ## 8. 多节点
 
