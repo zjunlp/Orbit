@@ -115,7 +115,16 @@ def tasks(req):
         descriptions.append({"id": row["instance_id"], "title": row["instance_id"], "supported": reason is None,
             "reason": reason, "public": {"prompt": row["problem_statement"] + "\n\nBenchmark execution policy:\n" + EXECUTION_POLICY},
             "tags": {"repo": row["repo"]}})
-    return {"official": {"name": "SWE-bench resolved rate", "metric": "score", "unit": "task", "errors": "exclude"},
+    cfg = req["benchmark"].get("config") or {}
+    root = Path(req["benchmark"]["path"])
+    default = "swebench-verified.json" if identity["variant"] == "Verified-test" else "swebench-lite.json"
+    files = [HERE / "adapter.py", HERE / "runtime.py", HERE / "release.json",
+             root / "swebench", Path(cfg.get("data", root / default))]
+    files.extend(Path(cfg[key]) for key in ("imageMap", "caBundle") if cfg.get(key))
+    if cfg.get("harnessDeps"):
+        files.append(Path(cfg["harnessDeps"]) / "swebench/harness")
+    return {"contentFiles": {"shared": [str(p.absolute()) for p in files]},
+        "official": {"name": "SWE-bench resolved rate", "metric": "score", "unit": "task", "errors": "exclude"},
         "tasks": descriptions,
         "capabilities": {"identity": {"id": "swebench", "name": "SWE-bench", "version": RELEASE["revision"], "variant": identity["variant"]},
             "candidateProtocol": "orbit.candidate/1", "candidateInputKind": "workspace", "methods": ["cli", "external", "oracle", "empty"], "scoreKind": "scalar", "rescore": "evidence",

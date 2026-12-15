@@ -58,6 +58,7 @@ export const ORBIT_OWNED_SPEC_FIELDS = [
   "agentBundleDigest",
   "agentOptions",
   "agentPin",
+  "inputPins",
   "agent",
   "parentId",
   "priority",
@@ -179,6 +180,13 @@ export const AdapterRequest = z.object({
 export type AdapterRequest = z.infer<typeof AdapterRequest>;
 
 export const AdapterTasksResponse = z.object({
+  /** Host inputs declared by the trusted adapter. Orbit computes the hashes. */
+  contentFiles: z
+    .object({
+      shared: z.array(z.string().startsWith("/")).min(1),
+      tasks: z.record(z.string(), z.string().startsWith("/")).optional(),
+    })
+    .optional(),
   tasks: z.array(BenchTask).superRefine((tasks, ctx) => {
     const seen = new Set<string>();
     for (const [index, task] of tasks.entries()) {

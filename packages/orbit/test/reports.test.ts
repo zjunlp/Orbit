@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { classify } from "../src/bench/classify.ts";
 import {
   buildReport,
+  compareJobs,
   officialValue,
   planDigest,
   sameReport,
@@ -62,6 +63,33 @@ const job = (official?: object) =>
     createdAt: at,
     endedAt: at,
   });
+
+it("does not pair seed jobs across different or unresolved input versions", () => {
+  const make = (id: string, digest?: string): BenchJob => ({
+    ...job(),
+    id,
+    ...(digest
+      ? { benchmarkContent: { digest, shared: [], tasks: {} } }
+      : { benchmarkContentIssue: "missing" }),
+  });
+  const a = make("a", "1");
+  const compare = (left: BenchJob, right: BenchJob) =>
+    compareJobs([
+      { job: left, trials: [trial("l", "a", 1, outcome("valid", 0))] },
+      { job: right, trials: [trial("r", "a", 1, outcome("valid", 100))] },
+    ]).stats.score;
+  expect(compare(a, make("b", "1"))?.pairedTasks).toBe(1);
+  for (const [left, right] of [
+    [a, make("b", "2")],
+    [a, job()],
+    [make("x"), make("y")],
+  ] as const) {
+    expect(planDigest(left)).not.toBe(planDigest(right));
+    const stats = compare(left, right);
+    expect(stats?.pairedTasks).toBe(0);
+    expect(Object.values(stats?.columns ?? {})[1]?.diff).toBeNull();
+  }
+});
 
 describe("official aggregation", () => {
   const e = (

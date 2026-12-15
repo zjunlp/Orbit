@@ -73,11 +73,36 @@ class EvaluationTests(unittest.TestCase):
         self.client=FakeCLI(self.root/'work')
         self.body={'benchmark':'control','tasks':['one'],'seeds':1,'methods':[{'name':'candidate','agent':'external','candidate':{'env':{'MODEL':'A'}}}]}
 
+    def test_static_integration_discovery(self):
+        rows = [{"id": "libero", "integrations": [{"id": "vla-eval", "suites": ["Spatial"]}]}]
+        reply = subprocess.CompletedProcess([], 0, json.dumps({"supported": rows, "entries": []}))
+        with patch.object(self.client, "_read", return_value=reply) as read:
+            self.assertEqual(self.client.integrations("libero", integration="vla-eval"), rows)
+            read.assert_called_once_with("bench", "catalog", "libero", "--integration", "vla-eval", "--static", "--json")
+
     def ready(self):
         self.client.detail={'trials':[{'id':'job-1.00001','method':'candidate','state':'done','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','outcome':{'execution':'succeeded','evaluation':'valid','cleanup':'done','score':0,'maxScore':1}}]}
         entries=[{'trial':'job-1.00001','task':'one','seed':1,'solveRunId':'run-s','verifyRunId':'run-v','evaluation':'valid','value':0}]
         self.client.report={'jobId':'job-1','revision':1,'metric':'score','official':{'name':'control','unit':'task','errors':'exclude'},'methods':[{'method':'candidate','official':{'value':0,'partial':False},'missing':0,'invalid':0,'unknown':0,'entries':entries}]}
         return self.client.submit(self.client.prepare(self.body))
+
+    def test_preparation_plan_is_read_only(self):
+        with patch.object(self.client, "_read") as read:
+            read.return_value.stdout = '{"family":"miniwob","mode":"import"}'
+            preview = self.client.preparation_plan("miniwob", integration="cua-lite",
+                                                   registration_file="/tmp/fixture.json")
+            self.assertEqual(preview["mode"], "import")
+            read.assert_called_once_with("bench", "prepare", "miniwob", "--plan", "--json",
+                                         "--integration", "cua-lite", "--registration-file", "/tmp/fixture.json")
+
+    def test_declared_content_pin_requires_support_before_submission(self):
+        catalog = {"benchmarkDigest": "sha256:" + "b"*64, "tasks": [{"id": "one"}],
+                   "benchmarkContentDigest": "sha256:" + "c"*64}
+        body = evaluation_request("demo", {"name": "h0", "agent": "demo"}, ["one"], catalog=catalog)
+        self.assertEqual(body["expectedBenchmarkContentDigest"], catalog["benchmarkContentDigest"])
+        with self.assertRaisesRegex(EvaluationError, "benchmark content"):
+            self.client.prepare(body)
+        self.assertEqual(self.client.jobs, {})
 
     def test_generic_harness_and_ordered_selection(self):
         catalog = {"benchmarkDigest": "sha256:" + "b"*64, "tasks": [{"id": "a"}, {"id": "b"}]}
@@ -101,7 +126,11 @@ class EvaluationTests(unittest.TestCase):
 
     def test_feedback_references_are_bound_to_the_report(self):
         result = self.client.wait(self.ready())
+        result["job"]["benchmarkContent"] = {"digest": "sha256:" + "c" * 64}
+        result["trials"][0]["verification"] = {"by": "orbit", "environment": "separate"}
         row, = evaluation_samples(result)
+        self.assertEqual(row["benchmarkContentDigest"], result["job"]["benchmarkContent"]["digest"])
+        self.assertEqual(row["verification"], result["trials"][0]["verification"])
         self.assertEqual((row["reportRevision"], row["value"], row["seed"]), (1, 0, 1))
         self.assertEqual([a["run_id"] for a in row["artifacts"]], ["run-s", "run-v"])
         result["trials"][0]["solveRunId"] = "other"

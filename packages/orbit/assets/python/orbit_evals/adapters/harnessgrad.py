@@ -36,8 +36,12 @@ class HarnessGradProvider:
         name = official.get('metric', 'score')
         spec = next((value for value in specs if value['name'] == name), {})
         metric = {'name': name, 'direction': 'maximize' if spec.get('higherIsBetter', True) else 'minimize'}
+        revision = native['benchmarkDigest']
+        if native.get('benchmarkContentDigest'):
+            pair = json.dumps([revision, native['benchmarkContentDigest']], separators=(',', ':'))
+            revision = 'sha256:' + hashlib.sha256(pair.encode()).hexdigest()
         result = {'schema': 'harnessgrad.evaluation-catalog/1',
-            'benchmark': {'id': self.options['benchmark'], 'revision': native['benchmarkDigest']},
+            'benchmark': {'id': self.options['benchmark'], 'revision': revision},
             'metric': metric,
             'tasks': [{'task_id': task['id'], 'goal': (task.get('public') or {}).get('prompt') or task.get('title', task['id']),
                        'metadata': {'tags': task.get('tags', [])}}
@@ -134,6 +138,9 @@ class HarnessGradProvider:
             review = outcome.get('review') or {}
             public_review = {key: review[key] for key in ('items', 'details') if key in review}
             evidence = {'benchmark': catalog['benchmark'], 'job_id': result['job']['id'],
+                'benchmark_digest': native['benchmarkDigest'],
+                'benchmark_content_digest': entry['benchmarkContentDigest'],
+                'verification': entry['verification'],
                 'trial': entry['trial'], 'solve_run_id': entry['solveRunId'],
                 'verify_run_id': entry['verifyRunId'], 'metric': report['metric'],
                 'value': entry['value'], 'evaluation': entry['evaluation'], 'review': public_review,

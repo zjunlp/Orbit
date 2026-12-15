@@ -178,6 +178,28 @@ describe("structured benchmark input", () => {
     });
   });
 
+  it("rejects a content pin if the daemon only supports Harness pins", async () => {
+    const output = capture();
+    vi.spyOn(client, "health").mockResolvedValue({
+      ok: true,
+      pid: 1,
+      version: "old",
+      startedAt: time,
+      checks: ["bench.expectedIdentities"],
+    });
+    const submit = vi.spyOn(client, "benchSubmit");
+    const file = inputFile({ ...spec, expectedBenchmarkContentDigest: `sha256:${"b".repeat(64)}` });
+    const args = ["node", "orbit", "bench", "submit", file, "--json"];
+    await program().parseAsync([...args, "--plan"]);
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0])).enforcedChecks).toContain(
+      "bench.expectedBenchmarkContentDigest",
+    );
+    await program().parseAsync(args);
+    expect(submit).not.toHaveBeenCalled();
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0])).error.message).toMatch(
+      /cannot check pinned benchmark content/,
+    );
+  });
   it("plans offline and submits exactly the fingerprinted body with equivalent defaults", async () => {
     const output = capture();
     const connect = vi.fn(async () => client);

@@ -10,6 +10,7 @@ import type { ClusterService } from "../cluster/service.ts";
 import type { OrbitPaths } from "../config/paths.ts";
 import {
   API_PREFIX,
+  CHECK_BENCHMARK_CONTENT,
   CHECK_EXPECTED_IDENTITIES,
   type Health,
   type LoginCode,
@@ -72,7 +73,7 @@ export function createApp(deps: AppDeps): Hono {
       version: VERSION,
       pid: process.pid,
       startedAt: deps.startedAt,
-      checks: [CHECK_EXPECTED_IDENTITIES],
+      checks: [CHECK_EXPECTED_IDENTITIES, CHECK_BENCHMARK_CONTENT],
     }),
   );
   api.post("/login-code", (c) => {

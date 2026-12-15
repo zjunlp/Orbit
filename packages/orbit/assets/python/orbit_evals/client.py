@@ -88,10 +88,30 @@ class EvaluationClient:
                     raise
                 time.sleep(attempt + 1)
 
+    def integrations(self, family=None, *, integration=None):
+        """Discover supported families and cached registration links without listing tasks."""
+        selected = [] if family is None else [family]
+        if integration is not None:
+            selected.extend(["--integration", integration])
+        return json.loads(self._read("bench", "catalog", *selected, "--static", "--json").stdout)["supported"]
+
     def catalog(self, benchmark, *, agent=None):
         """List every task, with structural restrictions for the selected Agent when specified."""
         options = [] if agent is None else ["--method", agent]
         return json.loads(self._read("bench", "info", benchmark, *options, "--json").stdout)
+
+    def preparation_plan(self, family, *, integration=None, directory=None, registration_file=None,
+                         reuse=None, values=None, authorized=()):
+        """Preview daemon-local preparation requirements without executing or downloading."""
+        args = ["bench", "prepare", family, "--plan", "--json"]
+        for flag, value in (("--integration", integration), ("--directory", directory),
+                            ("--registration-file", registration_file)):
+            if value is not None:
+                args.extend([flag, str(value)])
+        for flag, fields in (("--reuse", reuse), ("--set", values)):
+            args.extend(f"{flag}={key}={value}" for key, value in (fields or {}).items())
+        args.extend(f"--authorized={key}" for key in authorized)
+        return json.loads(self._read(*args).stdout)
 
     def job(self, job_id):
         """Read a submitted job with its frozen methods and trials, including plugin submissions."""
@@ -99,6 +119,8 @@ class EvaluationClient:
 
     def check(self, body):
         """Resolve the current selection on the daemon without reserving a job."""
+        if body.get("expectedBenchmarkContentDigest"):
+            self._plan(body, self.folder)
         return json.loads(self._call("bench", "submit", "-", "--check", "--json",
                                      "--folder", self.folder, payload=encode(body).decode()).stdout)
 
@@ -108,6 +130,10 @@ class EvaluationClient:
         if (not isinstance(plan.get("body"), dict) or plan.get("folder") != folder
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", plan.get("payloadDigest", ""))):
             raise EvaluationError("invalid benchmark plan; use the CLI packaged with this SDK")
+        if body.get("expectedBenchmarkContentDigest") and (
+                "bench.expectedBenchmarkContentDigest" not in plan.get("enforcedChecks", [])
+                or plan["body"].get("expectedBenchmarkContentDigest") != body["expectedBenchmarkContentDigest"]):
+            raise EvaluationError("CLI cannot enforce the benchmark content pin")
         if body.get("expectedIdentities") and (
                 "bench.expectedIdentities" not in plan.get("enforcedChecks", [])
                 or plan["body"].get("expectedIdentities") != body["expectedIdentities"]):

@@ -14,6 +14,8 @@ Discover the same product library from the CLI:
 
 ```bash
 orbit bench catalog
+orbit bench catalog --static --json
+orbit bench catalog miniwob --static --integration cua-lite
 orbit bench catalog --search "browser tool"
 orbit bench catalog --execution harbor
 orbit bench catalog --execution harbor-bridge --json
@@ -21,6 +23,11 @@ orbit bench catalog --filter domains=software --filter interfaces=terminal
 orbit bench catalog humaneval
 orbit bench catalog --registered --json
 ```
+
+Use `--static` for product definitions and cached registration links only. The underlying
+`GET /api/v1/bench/catalog?static=1` returns families in `supported` and an empty `entries`
+array. This request does not refresh adapter listings. A route can lack a link until a trusted
+task listing confirms its scope. Use the ordinary catalog for local coverage and evidence.
 
 The Web execution filter and `--execution` match any integration and retain the whole family.
 The catalog has **63 families and 65 integrations**. MiniWoB++ has two browser routes. LIBERO
@@ -37,6 +44,22 @@ These categories describe Orbit's execution dependencies. They say nothing about
 similarly named Harbor Hub dataset has equivalent tasks, tools or grading. Check the local
 registration and [method-specific coverage](guides/benchmark-resources.md#harbor-task-registrations)
 before selecting samples. Older daemons can omit `execution`. Such routes remain visible without a filter.
+
+To inspect one route, use `--integration <id>` with a family. It narrows the reported suites and
+registration names to that route. Each `integrations[]` entry identifies the path, its execution
+kind and whether it uses the family recipe (`preparation: "family"`) or needs a complete definition
+(`"import"`). See [previewing a specific integration](guides/benchmark-resources.md#preview-a-specific-integration).
+
+| Family | Default path | Import path and limits |
+| --- | --- | --- |
+| `miniwob` | `browsergym` | `cua-lite` has a separate step budget. Only six MiniWoB tasks admit CLI agents. WebVoyager and Online-Mind2Web on this adapter admit external and empty methods only. |
+| `libero` | `policy` covers five suites | `vla-eval` covers Spatial only, with external and empty methods. |
+
+For a trusted setup named `my-miniwob`, run `orbit bench coverage my-miniwob --method codex --all`
+to see how many tasks admit that method and why others were excluded. Use
+`orbit bench info my-miniwob --method codex --json` for individual task IDs. These checks apply
+declared restrictions. Use `orbit bench submit request.json --check` to validate a specific request
+without submitting it. None of these checks establishes real model availability or scoring parity.
 
 Lists stay compact; a family detail shows profiles, integration scope, verification facts and
 source links, local registrations, and resource commands. Filters use the field/value IDs below
@@ -66,8 +89,11 @@ reads, not checks the daemon already accepted.
 Calibration, policy checks, method results and Agent execution evidence refer to jobs whose saved
 registration settings match the current setup. History from other settings and older jobs without
 a saved setup remains available under **View evaluation history** and `orbit bench jobs`; Web and
-the detailed CLI catalog show their separate counts. Matching settings do not detect files edited
-inside the same checkout: rerun calibration after changing those files.
+the detailed CLI catalog show their separate counts. For adapters that declare their inputs,
+`orbit bench info NAME --json` also reports `benchmarkContentDigest` when hashing succeeds.
+The catalog matches this digest against the retained listing. A `benchmarkContentIssue` means the content
+could not be pinned. Older or untracked setups may only have registration settings. Refresh the
+listing and recalibrate after changing data, scoring code or execution conditions.
 
 In Web cards, select up to four families and choose **Compare selected**. The `compare` URL
 parameter keeps the selection when search, taxonomy or local setup filters change; hidden selected

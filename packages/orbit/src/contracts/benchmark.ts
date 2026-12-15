@@ -254,6 +254,8 @@ export const CALIBRATION_DEFAULTS = {
 
 export const BenchCapabilities = z.object({
   candidateProtocol: z.literal("orbit.candidate/1").optional(),
+  /** External methods must provide a source candidate. Controls are unaffected. */
+  candidateRequired: z.literal(true).optional(),
   /** Input delivered by this adapter to an orbit.candidate/1 command. */
   candidateInputKind: z.enum(["text", "workspace"]).optional(),
   embodied: EmbodiedCapabilities.optional(),
@@ -357,6 +359,8 @@ export const BenchTaskList = z.object({
   resourceOverrides: z.record(z.string(), ResourceOverride).optional(),
   resourceError: z.string().optional(),
   benchmarkDigest: ContentDigest.optional(),
+  benchmarkContentDigest: ContentDigest.optional(),
+  benchmarkContentIssue: z.string().optional(),
 });
 
 export type BenchTaskList = z.infer<typeof BenchTaskList>;

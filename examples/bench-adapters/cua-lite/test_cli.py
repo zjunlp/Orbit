@@ -32,6 +32,26 @@ class NativeFixture:
         pass
 
 
+def fixture_listing(root):
+    html_dir = root / 'miniwob/html/miniwob'
+    html_dir.mkdir(parents=True)
+    for name in adapter.CLI_TASKS | {'click-tab'}:
+        (html_dir / f'{name}.html').write_text('')
+    reviewed_web = {}
+    for suite, detail in adapter.WEB_SUITES.items():
+        reviewed = min(detail['tasks'])
+        reviewed_web[suite] = reviewed
+        path = root / 'lite/gym/envs' / detail['path'] / 'data/tasks.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        adapter.write(path, {reviewed: {'instruction': 'reviewed fixture'},
+                             'unreviewed-fixture': {'instruction': 'unreviewed fixture'}})
+    with patch.object(adapter, 'settings', return_value=(root, {}, 10)), \
+         patch.object(adapter, 'miniwob', return_value=root), \
+         patch.object(adapter, 'readiness', return_value=None), \
+         patch.object(adapter, 'web_readiness', return_value=None):
+        return adapter.tasks({}), reviewed_web
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -73,6 +93,27 @@ class CliTests(unittest.TestCase):
             self.req['trial']['task'] = task
             with self.assertRaisesRegex(ValueError, 'CLI unsupported'):
                 self.solve()
+
+    def test_tasks_declares_method_limit_for_uncalibrated_miniwob_and_web(self):
+        listing, reviewed_web = fixture_listing(self.root)
+        rows = {row['id']: row for row in listing['tasks']}
+        expected_limit = {'methods': ['external', 'empty'], 'reason': adapter.CLI_UNSUPPORTED}
+        self.assertEqual(len(adapter.CLI_TASKS), 6)
+        for name in adapter.CLI_TASKS:
+            row = rows[f'browsergym.miniwob@{name}']
+            self.assertTrue(row['supported'])
+            self.assertNotIn('methodLimit', row)
+        click_tab = rows['browsergym.miniwob@click-tab']
+        self.assertTrue(click_tab['supported'])
+        self.assertEqual(click_tab['methodLimit'], expected_limit)
+        for suite, reviewed in reviewed_web.items():
+            row = rows[f'{suite}@{reviewed}']
+            self.assertTrue(row['supported'])
+            self.assertEqual(row['methodLimit'], expected_limit)
+            unreviewed = rows[f'{suite}@unreviewed-fixture']
+            self.assertFalse(unreviewed['supported'])
+            self.assertEqual(unreviewed['methodLimit'], expected_limit)
+        self.assertFalse(rows[f'suite:{adapter.OTHER_SUITES[0]}']['supported'])
 
     def capture(self):
         spec = self.solve()

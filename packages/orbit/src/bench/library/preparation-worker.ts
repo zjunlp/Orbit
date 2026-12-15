@@ -22,6 +22,12 @@ import {
 } from "../../contracts/index.ts";
 import { fileSha256 } from "../../lib/content-digest.ts";
 import { exec } from "../../lib/exec.ts";
+import { matchesIntegration } from "./benchmarks/index.ts";
+import {
+  checkPreparationSettings,
+  preparationIntegrations,
+  resourceStep,
+} from "./preparation-plan.ts";
 import { preparationBundle, preparationDefinition } from "./preparation-recipes.ts";
 
 export const PreparationPlan = z.object({
@@ -247,9 +253,7 @@ export async function prepareResources(
   definition = preparationDefinition(plan.family),
 ): Promise<PreparedResources> {
   const { family, directory, input } = plan;
-  const importFile = input.registrationFile ?? input.values.registration;
-  if (input.values.harborPython !== undefined && (importFile || !input.values.harborPython.trim()))
-    throw new Error("Use harborPython with an absolute path and a generated registration only.");
+  const importFile = checkPreparationSettings(family, input);
   const runtimeField = definition.fields?.find((f) => f.id === "harborPython");
   if (!importFile && runtimeField && !input.values.harborPython) {
     return PreparedResources.parse({
@@ -260,14 +264,8 @@ export async function prepareResources(
     });
   }
   const namespaces = input.values.hostNamespaces;
-  if (
-    namespaces !== undefined &&
-    (importFile || family !== "embodied-first-exam" || namespaces !== "allow")
-  )
-    throw new Error(
-      "hostNamespaces requires allow on a generated Embodied First Exam registration",
-    );
   const resources: Record<string, string> = {};
+  const sourceRevisions: Record<string, string> = {};
   const pending: string[] = [];
   const variables: Record<string, string> = {
     bundle: preparationBundle(),
@@ -298,29 +296,26 @@ export async function prepareResources(
   const token = input.tokenEnv ? process.env[input.tokenEnv] : undefined;
   if (token && /[\r\n]/.test(token)) throw new Error("Download token contains a line break");
   for (const resource of importFile ? [] : definition.resources) {
-    const supplied = input.reuse[resource.id];
-    if (supplied) {
-      await validateResource(resource, supplied);
-      resources[resource.id] = resolve(supplied);
-      console.log(`Using existing ${resource.label}: ${supplied}`);
-    } else if (
-      resource.kind === "manual" ||
-      (resource.access === "authorization" && !input.authorized.includes(resource.id))
-    ) {
+    const step = resourceStep(resource, input, directory);
+    if (!step.path) {
       pending.push(
         `${resource.label}: ${resource.instructions} ${resource.authorizationUrl ?? resource.url}`,
       );
+    } else if (step.action === "reuse") {
+      await validateResource(resource, step.path);
+      resources[resource.id] = resolve(step.path);
+      console.log(`Using existing ${resource.label}: ${step.path}`);
     } else {
       resources[resource.id] = await acquireResource(
         resource,
-        join(
-          directory,
-          "resources",
-          resource.id,
-          ...(resource.filename ? [resource.filename] : []),
-        ),
+        step.path,
         resource.access === "authorization" ? token : undefined,
       );
+    }
+    if (resource.kind === "git" && step.path && !/^[0-9a-f]{40}$/.test(resource.revision ?? "")) {
+      const git = await exec("git", ["-C", step.path, "rev-parse", "HEAD"]);
+      if (git.code !== 0) throw new Error(`Cannot record Git revision of ${resource.id}.`);
+      sourceRevisions[resource.id] = git.stdout.trim();
     }
   }
   Object.assign(variables, resources);
@@ -432,6 +427,7 @@ export async function prepareResources(
             ]),
           ),
           ...harbor,
+          ...(family === "humaneval" && input.values.variant === "text" ? { variant: "text" } : {}),
           ...(family === "wandr" && input.values.image ? { image: input.values.image } : {}),
           ...(family === "rle-bench" && input.values.orbit ? { orbit: input.values.orbit } : {}),
           ...(namespaces ? { hostNamespaces: namespaces } : {}),
@@ -449,7 +445,16 @@ export async function prepareResources(
     );
   for (const registration of definitions) {
     if (input.name) registration.name = input.name;
-    const identity = definition.identity ?? { id: family, name: family };
+    const explicit = importFile && input.integration;
+    if (explicit && !matchesIntegration(registration, family, explicit))
+      throw new Error(`Imported definition does not match ${family}/${explicit}`);
+    const alternate =
+      explicit &&
+      preparationIntegrations
+        .get(family)
+        ?.some((r) => r.id === explicit && r.preparation === "import");
+    const identity = (alternate && registration.labels?.identity) ||
+      definition.identity || { id: family, name: family };
     if (registration.labels?.identity && registration.labels.identity.id !== identity.id)
       throw new Error(
         `Imported registration identifies ${registration.labels.identity.id}, not ${identity.id}`,
@@ -461,6 +466,9 @@ export async function prepareResources(
     registration.labels = {
       ...registration.labels,
       identity: {
+        ...(!importFile && family === "humaneval" && input.values.variant === "text"
+          ? { variant: "text" }
+          : {}),
         ...(!importFile && taskSource?.revision
           ? { version: taskSource.revision, variant: "Git source" }
           : {}),
@@ -484,6 +492,7 @@ export async function prepareResources(
       datasets.push({ name, path: expand(value, variables) });
   return PreparedResources.parse({
     resources,
+    ...(Object.keys(sourceRevisions).length ? { sourceRevisions } : {}),
     definitions,
     datasets,
     pending: [...new Set(pending)],

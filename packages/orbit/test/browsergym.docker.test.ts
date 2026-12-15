@@ -129,8 +129,17 @@ def waiting(context):
     });
     const detail = await finish(job.id);
     expect(detail.trials).toHaveLength(5);
+    const catalog = await client.benchCatalogStatic();
+    const routes = catalog.supported.find((entry) => entry.id === "miniwob")?.integrations;
+    expect(routes?.find((route) => route.id === "browsergym")?.registrationNames).toEqual([
+      "bid",
+      "coord",
+    ]);
+    expect(routes?.find((route) => route.id === "cua-lite")?.registrationNames).toEqual([]);
     expect(detail.job.capabilities).toMatchObject({
-      kind: "browser",
+      identity: { id: "miniwob", variant: "browsergym" },
+      requires: ["gui"],
+      conditions: { Actions: "coord", "Step limit": "3" },
       scoreKind: "binary",
       rescore: "evidence",
     });

@@ -90,11 +90,19 @@ export async function freezePlan(
     expectedBundleDigests,
     expectedPolicyDigests,
     expectedBenchmarkDigest,
+    expectedBenchmarkContentDigest,
     ...spec
   } = parsed.data;
   checkBundleExpectations(spec, { expectedBundleDigests });
   const b = deps.library.benchmark(spec.benchmark);
   const info = await deps.library.infoOf(b);
+  if (
+    expectedBenchmarkContentDigest &&
+    info.benchmarkContent?.digest !== expectedBenchmarkContentDigest
+  )
+    throw new UserError(
+      `${b.name}: benchmark content changed or cannot be verified. Refresh the task catalog and review it again.`,
+    );
   const all = info.tasks;
   const taskIds = all.map((task) => task.id);
   const resourceFile = b.resources ? loadResources(b.resources) : null;
@@ -176,6 +184,8 @@ export async function freezePlan(
     taskSet,
     ...(file ? { taskFile: file.record } : {}),
     benchmarkSnapshot: structuredClone(b),
+    ...(info.benchmarkContent && { benchmarkContent: info.benchmarkContent }),
+    ...(info.benchmarkContentIssue && { benchmarkContentIssue: info.benchmarkContentIssue }),
     ...(spec.samplePlan ? { resolvedBindings } : {}),
     ...(policyWarnings.length ? { policyWarnings } : {}),
     ...(info.capabilities ? { capabilities: structuredClone(info.capabilities) } : {}),
@@ -229,6 +239,10 @@ export function checkConfigurations(
     names.add(m.name);
     if (capabilities && !capabilityAllows(capabilities.methods, m.agent))
       throw new UserError(`${benchmark.name} does not support ${m.agent} methods`);
+    if (m.agent === "external" && capabilities?.candidateRequired && !m.candidate)
+      throw new UserError(
+        `${benchmark.name} requires an orbit.candidate/1 source for external methods`,
+      );
     if (m.candidate) {
       if (capabilities?.candidateProtocol !== "orbit.candidate/1")
         throw new UserError(`${benchmark.name} does not support the orbit.candidate/1 protocol`);

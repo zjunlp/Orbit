@@ -43,6 +43,15 @@ export const PreparationRecipe = z.object({
   resources: z.array(PreparationResource),
   fields: z.array(PreparationField),
   steps: z.array(z.string()),
+  integrations: z
+    .array(
+      z.object({
+        id: BenchIdentity.shape.id,
+        name: z.string(),
+        preparation: z.enum(["family", "import"]),
+      }),
+    )
+    .optional(),
   registrationNames: z.array(z.string()).default([]),
 });
 export type PreparationRecipe = z.infer<typeof PreparationRecipe>;
@@ -62,6 +71,7 @@ export const PreparationGuide = z.object({
 });
 export type PreparationGuide = z.infer<typeof PreparationGuide>;
 export const PreparationInput = z.strictObject({
+  integration: BenchIdentity.shape.id.optional(),
   name: ProfileName.optional(),
   directory: AbsolutePath.optional(),
   reuse: z.record(z.string(), AbsolutePath).default({}),
@@ -78,8 +88,43 @@ export const PreparationInput = z.strictObject({
   tokenEnv: EnvName.optional(),
 });
 export type PreparationInput = z.input<typeof PreparationInput>;
+/** A static preview only. Verification and registration stay in the preparation Run. */
+export const PreparationPreview = z.object({
+  family: BenchIdentity.shape.id,
+  integration: BenchIdentity.shape.id,
+  directory: AbsolutePath,
+  mode: z.enum(["recipe", "import"]),
+  registrationNames: z.array(z.string()),
+  fields: z.array(
+    z.object({
+      id: z.string(),
+      source: z.enum(["explicit", "node", "recipe", "missing", "optional"]),
+    }),
+  ),
+  resources: z.array(
+    z.object({
+      id: z.string(),
+      action: z.enum(["reuse", "cached", "download", "manual", "authorize"]),
+      path: AbsolutePath.optional(),
+      version: z.string().optional(),
+    }),
+  ),
+  imageMap: z
+    .object({
+      entries: z.number().int().nonnegative(),
+      pinned: z.number().int().nonnegative(),
+      minimumMissing: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
+  actions: z.array(z.string()),
+  pending: z.array(z.string()),
+  checks: z.array(z.string()),
+});
+export type PreparationPreview = z.infer<typeof PreparationPreview>;
+const SourceRevisions = z.record(z.string(), z.string().regex(/^[a-f0-9]{40,64}$/)).optional();
 export const PreparedResources = z.object({
   resources: z.record(z.string(), z.string()),
+  sourceRevisions: SourceRevisions,
   definitions: z.array(BenchmarkInput),
   datasets: z.array(z.object({ name: ProfileName, path: AbsolutePath })),
   pending: z.array(z.string()),
@@ -93,5 +138,6 @@ export const PreparationStatus = z.object({
   registrations: z.array(z.string()),
   pending: z.array(z.string()),
   resources: z.record(z.string(), z.string()),
+  sourceRevisions: SourceRevisions,
 });
 export type PreparationStatus = z.infer<typeof PreparationStatus>;

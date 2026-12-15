@@ -11,6 +11,7 @@ export * from "./cluster.ts";
 export {
   API_PREFIX,
   ApiError,
+  CHECK_BENCHMARK_CONTENT,
   CHECK_EXPECTED_IDENTITIES,
   Health,
   LoginCode,

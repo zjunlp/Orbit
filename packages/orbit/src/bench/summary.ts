@@ -40,7 +40,17 @@ export const REPORT_AGGREGATOR = "orbit-report/1";
 
 type PlanConditions = Pick<BenchJob, "spec"> &
   Partial<
-    Pick<BenchJob, "benchmarkSnapshot" | "capabilities" | "source" | "resources" | "official">
+    Pick<
+      BenchJob,
+      | "benchmarkSnapshot"
+      | "benchmarkContent"
+      | "id"
+      | "benchmarkContentIssue"
+      | "capabilities"
+      | "source"
+      | "resources"
+      | "official"
+    >
   >;
 
 /** Effective submitted overrides; the job timeout takes precedence over the task timeout. */
@@ -62,6 +72,12 @@ export function executionBudget(
   };
 }
 
+/** Preserve legacy plan digests. A failed review cannot identify a shared dataset version. */
+export function contentCondition(job: PlanConditions) {
+  if (job.benchmarkContentIssue) return { unreviewedJob: job.id };
+  return job.benchmarkContent ? { benchmarkContentDigest: job.benchmarkContent.digest } : {};
+}
+
 /** Frozen execution conditions, excluding registration metadata and resource-file locations. */
 export function evaluationConditions(job: PlanConditions, tasks: string[]) {
   const snapshot = job.benchmarkSnapshot;
@@ -75,6 +91,7 @@ export function evaluationConditions(job: PlanConditions, tasks: string[]) {
           passEnv: [...snapshot.passEnv].sort(),
         }
       : null,
+    ...contentCondition(job),
     source: job.source ?? null,
     contract: job.capabilities?.embodied ?? null,
     conditions: job.capabilities?.conditions ?? {},
@@ -120,6 +137,7 @@ export function planDigest(
   }
   const plan = {
     benchmark: s.benchmark,
+    ...contentCondition(job),
     tasks: [...s.tasks].sort(),
     seeds: s.seeds,
     methods: s.methods.map((m) => [m.name, m.agent]).sort(),
@@ -436,7 +454,11 @@ export function compareJobs(
     ),
   }));
   const planned = comparedJobs.some((job) => Boolean(job.spec.samplePlan));
-  const constrained = planned || comparedJobs.some((job) => job.spec.taskPrompts);
+  const first = comparedJobs[0];
+  const sameContent =
+    first &&
+    comparedJobs.every((job) => isDeepStrictEqual(contentCondition(job), contentCondition(first)));
+  const constrained = !sameContent || planned || comparedJobs.some((job) => job.spec.taskPrompts);
   const matchingPrompt = (task: string) =>
     comparedJobs.every((job) =>
       isDeepStrictEqual(job.spec.taskPrompts?.[task], comparedJobs[0]?.spec.taskPrompts?.[task]),
@@ -459,6 +481,7 @@ export function compareJobs(
     const paired = new Set(
       tasks.filter(
         (task) =>
+          sameContent &&
           ms.every((x) => x.has(task)) &&
           matchingPrompt(task) &&
           (!planned || matchedSamples(task)),

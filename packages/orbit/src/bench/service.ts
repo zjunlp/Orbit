@@ -78,7 +78,7 @@ import {
   methodLines,
   taskMethodBlocker,
 } from "./hub.ts";
-import { supportedBenchmarks } from "./library/benchmarks/index.ts";
+import { contentReview } from "./library/content.ts";
 import { BenchmarkLibrary } from "./library/index.ts";
 import { usesHarbor } from "./library/preparation-recipes.ts";
 import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
@@ -269,6 +269,7 @@ export class BenchService {
   ): Promise<BenchJobCheck> {
     const { job } = await freezePlan(this.planning, input, opts);
     return BenchJobCheck.parse({
+      ...contentReview(job),
       benchmark: job.spec.benchmark,
       tasks: job.spec.tasks,
       taskSet: job.taskSet,
@@ -482,6 +483,9 @@ export class BenchService {
       : null;
     return {
       expectedBenchmarkDigest: benchmarkReviewDigest(b, overrides),
+      ...(info.benchmarkContent && {
+        expectedBenchmarkContentDigest: info.benchmarkContent.digest,
+      }),
       name: `calibrate ${r.benchmark}`,
       benchmark: r.benchmark,
       tasks,
@@ -503,7 +507,10 @@ export class BenchService {
     const entries = benchmarks.map((b) => {
       this.library.refreshListing(b, refresh.includes(b.name));
       const own = jobs.filter((j) => j.spec.benchmark === b.name);
-      const matching = own.filter((job) => jobMatchesRegistration(job, b));
+      const listed = this.library.listing(b).data;
+      const matching = own.filter((job) =>
+        jobMatchesRegistration(job, b, listed ? contentReview(listed) : undefined),
+      );
       const selected = [
         ...matching
           .filter((j) => j.spec.calibration && j.spec.calibration.mode !== "policy")
@@ -515,7 +522,7 @@ export class BenchService {
         .filter((r) => r !== null);
       return catalogEntry(b, this.library.listing(b), own, calibrations);
     });
-    return { catalog: { entries, supported: supportedBenchmarks(entries) }, jobs };
+    return { catalog: { entries, supported: this.library.supported(benchmarks) }, jobs };
   }
 
   /** Every Agent with its wiring, profiles, evidence and use (design §5). */

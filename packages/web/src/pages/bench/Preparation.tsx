@@ -1,4 +1,8 @@
-import type { PreparationRecipe, PreparationStatus } from "@zjunlp/orbit/contracts";
+import type {
+  PreparationPreview,
+  PreparationRecipe,
+  PreparationStatus,
+} from "@zjunlp/orbit/contracts";
 import { useEffect, useRef, useState } from "react";
 import { Link, Loading, toast } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
@@ -35,7 +39,9 @@ export function PreparationView() {
             <select
               className="input"
               value={family}
-              onChange={(e) => setQuery({ family: e.target.value || null, preparation: null })}
+              onChange={(e) =>
+                setQuery({ family: e.target.value || null, integration: null, preparation: null })
+              }
             >
               <option value="">
                 Choose from {catalog.data.recipes.length} supported benchmarks
@@ -66,7 +72,7 @@ export function PreparationView() {
           )}
           {recipe && (
             <PreparationForm
-              key={`${recipe.id}:${query.get("preparation") ?? "new"}`}
+              key={`${recipe.id}:${query.get("integration") ?? "default"}:${query.get("preparation") ?? "new"}`}
               recipe={recipe}
               directory={`${catalog.data.directory}/${recipe.id}`}
             />
@@ -126,7 +132,6 @@ export function PreparationForm({
   const [destination, setDestination] = useState(directory);
   const [name, setName] = useState("");
   const [registrationFile, setRegistrationFile] = useState("");
-  const hasDownloads = recipe.resources.some((r) => r.kind !== "manual");
   const hasRegistrationField = recipe.fields.some((f) => f.id === "registration");
   const importing = Boolean(registrationFile.trim());
   const steps = importing
@@ -138,7 +143,8 @@ export function PreparationForm({
     : recipe.steps;
   const [proxy, setProxy] = useState("");
   const [tokenEnv, setTokenEnv] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"plan" | "run" | null>(null);
+  const [preview, setPreview] = useState<PreparationPreview | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const operation = useRef(false);
   const mounted = useRef(false);
@@ -162,6 +168,13 @@ export function PreparationForm({
   );
   const current =
     status.data?.run.id === runId && status.data.family === recipe.id ? status.data : null;
+  const integration = current?.input?.integration ?? query.get("integration") ?? undefined;
+  const route = recipe.integrations?.find((i) =>
+    integration ? i.id === integration : i.preparation === "family",
+  );
+  const unavailable = Boolean(integration && !route);
+  const importOnly = route?.preparation === "import";
+  const hasDownloads = !importOnly && recipe.resources.some((r) => r.kind !== "manual");
   const canSubmit =
     !runId ||
     Boolean(
@@ -209,13 +222,16 @@ export function PreparationForm({
   }, [current, directory]);
   const nonempty = (record: Record<string, string>) =>
     Object.fromEntries(Object.entries(record).filter(([, value]) => value.trim()));
-  const submit = async () => {
-    if (operation.current || !canSubmit) return;
+  const submit = async (plan = false) => {
+    if (operation.current || !canSubmit || unavailable || (!plan && importOnly && !importing))
+      return;
     operation.current = true;
-    setBusy(true);
+    setBusy(plan ? "plan" : "run");
+    setPreview(null);
     setError(null);
     try {
-      const run = await api.benchPrepare(recipe.id, {
+      const body = {
+        integration,
         directory: destination,
         name: name || undefined,
         reuse: importing ? {} : nonempty(reuse),
@@ -224,14 +240,20 @@ export function PreparationForm({
         registrationFile: registrationFile.trim() || undefined,
         proxy: !importing && hasDownloads ? proxy || undefined : undefined,
         tokenEnv: !importing && hasDownloads ? tokenEnv || undefined : undefined,
-      });
+      };
+      if (plan) {
+        const result = await api.benchPreparePlan(recipe.id, body);
+        if (inContext()) setPreview(result);
+        return;
+      }
+      const run = await api.benchPrepare(recipe.id, body);
       if (inContext()) setQuery({ preparation: run.id });
       else toast(`Preparation started: ${run.id}. Find it in Runs.`);
     } catch (e) {
       if (inContext()) setError((e as Error).message);
     } finally {
       operation.current = false;
-      if (inContext()) setBusy(false);
+      if (inContext()) setBusy(null);
     }
   };
   const cancel = async () => {
@@ -251,6 +273,7 @@ export function PreparationForm({
   };
   return (
     <form
+      onChange={() => setPreview(null)}
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -297,20 +320,48 @@ export function PreparationForm({
           {current && <PreparationResult status={current} />}
         </section>
       )}
-      <PreparationGuide recipe={recipe} />
+      {recipe.integrations && (recipe.integrations.length > 1 || unavailable) && (
+        <label className="preparation-field preparation-choice">
+          Integration
+          <select
+            className="input"
+            value={integration ?? route?.id}
+            disabled={!!busy || !!runId}
+            onChange={(e) => setQuery({ integration: e.target.value })}
+          >
+            {unavailable && <option value={integration}>{integration} — unavailable</option>}
+            {recipe.integrations.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+                {r.preparation === "import" ? " · import only" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {unavailable && (
+        <div className="callout" role="alert">
+          This integration is unavailable. Choose another integration.
+        </div>
+      )}
+      {!importOnly && !unavailable && <PreparationGuide recipe={recipe} />}
       <fieldset
         className="preparation-fields"
-        disabled={busy || cancelling || Boolean(runId && !current)}
+        disabled={!!busy || cancelling || unavailable || Boolean(runId && !current)}
       >
         <legend>Resources and inputs</legend>
         <div className="preparation-intro">
           <h2>{recipe.name}</h2>
-          <p>{recipe.description}</p>
+          <p>
+            {importOnly
+              ? "Import a complete definition for this integration. Orbit will check its task listing before registration."
+              : recipe.description}
+          </p>
           <p className="muted">
             Paths refer to the machine running Orbit. Existing files are checked and reused in
             place.
           </p>
-          {!hasDownloads && (
+          {!hasDownloads && !importOnly && (
             <div className="preparation-mode">
               <strong>Manual setup required</strong>
               <p>
@@ -325,7 +376,7 @@ export function PreparationForm({
               Orbit validates the definition and task listing before registration.
             </p>
           )}
-          {steps.length > 0 && (
+          {!importOnly && steps.length > 0 && (
             <ol>
               {[...new Set(steps)].map((step) => (
                 <li key={step}>{step}</li>
@@ -333,72 +384,74 @@ export function PreparationForm({
             </ol>
           )}
         </div>
-        <section aria-label="Official resources" className="preparation-resources">
-          {recipe.resources.map((resource) => (
-            <article key={resource.id} className="preparation-resource">
-              <div className="preparation-resource-title">
-                <h3>{resource.label}</h3>
-                <span className="chip">
-                  {resource.access === "authorization"
-                    ? "Access required"
-                    : resource.kind === "manual"
-                      ? "Follow official setup"
-                      : "Official download"}
-                </span>
-              </div>
-              <a href={resource.url} target="_blank" rel="noreferrer">
-                View official source ↗
-              </a>
-              {resource.revision && (
-                <p className="muted">
-                  Version: <code>{resource.revision}</code>
-                </p>
-              )}
-              <p>{resource.instructions}</p>
-              {resource.access === "authorization" && (
-                <div className="preparation-access">
-                  <a
-                    href={resource.authorizationUrl ?? resource.url}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Open access / license instructions ↗
-                  </a>
-                  {!importing && resource.kind !== "manual" && (
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={authorized.includes(resource.id)}
-                        onChange={(e) =>
-                          setAuthorized(
-                            e.target.checked
-                              ? [...authorized, resource.id]
-                              : authorized.filter((id) => id !== resource.id),
-                          )
-                        }
-                      />{" "}
-                      I have completed the official access requirements
-                    </label>
-                  )}
+        {!importOnly && (
+          <section aria-label="Official resources" className="preparation-resources">
+            {recipe.resources.map((resource) => (
+              <article key={resource.id} className="preparation-resource">
+                <div className="preparation-resource-title">
+                  <h3>{resource.label}</h3>
+                  <span className="chip">
+                    {resource.access === "authorization"
+                      ? "Access required"
+                      : resource.kind === "manual"
+                        ? "Follow official setup"
+                        : "Official download"}
+                  </span>
                 </div>
-              )}
-              {!importing && (
-                <label className="preparation-field">
-                  {resource.kind === "manual"
-                    ? "Prepared local path"
-                    : "Reuse an existing local path (optional)"}
-                  <input
-                    className="input"
-                    value={reuse[resource.id] ?? ""}
-                    placeholder="/absolute/path"
-                    onChange={(e) => setReuse({ ...reuse, [resource.id]: e.target.value })}
-                  />
-                </label>
-              )}
-            </article>
-          ))}
-        </section>
-        {recipe.fields.length > 0 && (
+                <a href={resource.url} target="_blank" rel="noreferrer">
+                  View official source ↗
+                </a>
+                {resource.revision && (
+                  <p className="muted">
+                    Version: <code>{resource.revision}</code>
+                  </p>
+                )}
+                <p>{resource.instructions}</p>
+                {resource.access === "authorization" && (
+                  <div className="preparation-access">
+                    <a
+                      href={resource.authorizationUrl ?? resource.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Open access / license instructions ↗
+                    </a>
+                    {!importing && resource.kind !== "manual" && (
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={authorized.includes(resource.id)}
+                          onChange={(e) =>
+                            setAuthorized(
+                              e.target.checked
+                                ? [...authorized, resource.id]
+                                : authorized.filter((id) => id !== resource.id),
+                            )
+                          }
+                        />{" "}
+                        I have completed the official access requirements
+                      </label>
+                    )}
+                  </div>
+                )}
+                {!importing && (
+                  <label className="preparation-field">
+                    {resource.kind === "manual"
+                      ? "Prepared local path"
+                      : "Reuse an existing local path (optional)"}
+                    <input
+                      className="input"
+                      value={reuse[resource.id] ?? ""}
+                      placeholder="/absolute/path"
+                      onChange={(e) => setReuse({ ...reuse, [resource.id]: e.target.value })}
+                    />
+                  </label>
+                )}
+              </article>
+            ))}
+          </section>
+        )}
+        {!importOnly && recipe.fields.length > 0 && (
           <section className="preparation-settings" aria-label="Preparation inputs">
             <h3>Environment and preparation inputs</h3>
             <p>
@@ -445,7 +498,7 @@ export function PreparationForm({
             onChange={(e) => setDestination(e.target.value)}
           />
         </label>
-        <details className="preparation-settings">
+        <details className="preparation-settings" open={importOnly || undefined}>
           <summary>
             {hasDownloads && !importing
               ? "Registration and download settings"
@@ -499,9 +552,22 @@ export function PreparationForm({
           {error}
         </div>
       )}
+      {preview && <PreparationPlanView preview={preview} />}
       <div className="preparation-actions">
-        <button className="btn primary" type="submit" disabled={busy || cancelling || !canSubmit}>
-          {busy
+        <button
+          className="btn"
+          type="button"
+          disabled={!!busy || cancelling || !canSubmit || unavailable}
+          onClick={() => void submit(true)}
+        >
+          {busy === "plan" ? "Checking…" : "Preview preparation"}
+        </button>
+        <button
+          className="btn primary"
+          type="submit"
+          disabled={!!busy || cancelling || !canSubmit || unavailable || (importOnly && !importing)}
+        >
+          {busy === "run"
             ? "Starting…"
             : runId
               ? "Continue preparation"
@@ -515,7 +581,7 @@ export function PreparationForm({
           <button
             className="btn"
             type="button"
-            disabled={busy || cancelling}
+            disabled={!!busy || cancelling}
             onClick={() => {
               void cancel();
             }}
@@ -525,6 +591,60 @@ export function PreparationForm({
         )}
       </div>
     </form>
+  );
+}
+
+export function PreparationPlanView({ preview }: { preview: PreparationPreview }) {
+  return (
+    <section className="preparation-result" aria-live="polite">
+      <h3>Preparation preview · {preview.integration}</h3>
+      <p>Local metadata only. No downloads, adapter execution or registration.</p>
+      <ul>
+        {preview.registrationNames.map((n) => (
+          <li key={n}>
+            Existing registration{" "}
+            <Link href={`/benchmarks?mode=local&setup=${encodeURIComponent(n)}`}>{n}</Link>
+          </li>
+        ))}
+        {preview.resources.map((r) => (
+          <li key={r.id}>
+            {r.id} · {r.action} {r.path && <code>{r.path}</code>}{" "}
+            {r.version && <code>{r.version}</code>}
+          </li>
+        ))}
+        {preview.fields.map((f) => (
+          <li key={`field-${f.id}`}>
+            {f.id} · {f.source}
+          </li>
+        ))}
+        {[...new Set(preview.actions)].map((action) => (
+          <li key={action}>{action}</li>
+        ))}
+      </ul>
+      {preview.imageMap && (
+        <p>
+          Image map · {preview.imageMap.pinned}/{preview.imageMap.entries} immutable entries
+          {preview.imageMap.minimumMissing !== undefined &&
+            `, at least ${preview.imageMap.minimumMissing} missing for full Verified coverage`}
+        </p>
+      )}
+      {preview.pending.length > 0 && (
+        <>
+          <strong>Action needed</strong>
+          <ul>
+            {preview.pending.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      <strong>Checks at execution</strong>
+      <ul>
+        {preview.checks.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -547,6 +667,11 @@ export function PreparationResult({ status }: { status: PreparationStatus }) {
           ))}
         </ul>
       )}
+      {Object.entries(status.sourceRevisions ?? {}).map(([id, commit]) => (
+        <p key={id}>
+          Source {id} · <code>{commit}</code>
+        </p>
+      ))}
       {status.registrations.map((name) => (
         <p key={name}>
           <strong>{name}</strong>{" "}

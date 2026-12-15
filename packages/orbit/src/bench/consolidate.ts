@@ -37,6 +37,12 @@ function benchmarkSettings(b: Benchmark) {
 }
 
 export const sameMethodSetup = (a: BenchJob, b: BenchJob) => {
+  if (
+    a.benchmarkContent?.digest !== b.benchmarkContent?.digest ||
+    a.benchmarkContentIssue ||
+    b.benchmarkContentIssue
+  )
+    return false;
   if (!isDeepStrictEqual(a.revisions, b.revisions)) return false;
   if (a.spec.benchmark !== b.spec.benchmark || !isDeepStrictEqual(a.spec.methods, b.spec.methods))
     return false;
@@ -72,6 +78,12 @@ export function consolidateOptions(id: string, input: BenchConsolidateInput) {
 }
 
 export function equivalentTransport(a: BenchJob, b: BenchJob, transport: Transport): boolean {
+  if (
+    a.benchmarkContent?.digest !== b.benchmarkContent?.digest ||
+    a.benchmarkContentIssue ||
+    b.benchmarkContentIssue
+  )
+    return false;
   if (!isDeepStrictEqual(a.revisions, b.revisions)) return false;
   if (Boolean(a.benchmarkSnapshot) !== Boolean(b.benchmarkSnapshot)) return false;
   const left = a.benchmarkSnapshot ?? transport.benchmarks.get(a.spec.benchmark);

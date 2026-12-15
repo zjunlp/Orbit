@@ -75,7 +75,7 @@ export function BenchmarkLibrary() {
   });
   const catalog = useAsync(
     async (signal) => ({
-      ...(await api.benchCatalog([], signal)),
+      ...(await api.benchCatalogStatic(signal)),
       receivedAt: new Date().toISOString(),
     }),
     [],
@@ -109,6 +109,7 @@ export function BenchmarkLibrary() {
           ...entry.suites,
           ...entry.integrations.flatMap((route) => [
             route.name,
+            route.id ?? "",
             route.scope,
             route.execution ? EXECUTION_LABELS[route.execution] : "",
           ]),
@@ -124,6 +125,19 @@ export function BenchmarkLibrary() {
   const base = useMemo(
     () =>
       index
+        .map(({ entry, text }) => {
+          const matching = entry.integrations.filter((route) => route.execution === path);
+          if (!path || !matching.length || matching.some((r) => !r.registrationNames))
+            return { entry, text };
+          const names = new Set(matching.flatMap((r) => r.registrationNames ?? []));
+          return {
+            entry: {
+              ...entry,
+              registrationNames: entry.registrationNames.filter((name) => names.has(name)),
+            },
+            text,
+          };
+        })
         .filter(
           ({ entry, text }) =>
             text.includes(q) &&
@@ -677,7 +691,17 @@ function LocalSetups({ entry }: { entry: ReturnType<typeof libraryEntry> }) {
           <ul>
             {names.map((name) => (
               <li key={name}>
-                <span>{name}</span>
+                <span>
+                  {name}
+                  {entry.integrations.length > 1 && (
+                    <small>
+                      {" "}
+                      ·{" "}
+                      {entry.integrations.find((r) => r.registrationNames?.includes(name))?.name ??
+                        "Integration unknown"}
+                    </small>
+                  )}
+                </span>
                 <Link
                   className="btn ghost sm"
                   href={`/benchmarks?mode=local&setup=${encodeURIComponent(name)}&open=${encodeURIComponent(name)}`}
@@ -794,7 +818,7 @@ function SupportedDetail({
                 </h3>
                 <p>{entry.suites.join(" · ")}</p>
                 {entry.integrations.map((route) => (
-                  <div className="supported-route" key={route.name}>
+                  <div className="supported-route" key={route.id ?? route.name}>
                     <a href={route.url} target="_blank" rel="noreferrer">
                       {route.name} <span aria-hidden="true">↗</span>
                     </a>
@@ -802,6 +826,24 @@ function SupportedDetail({
                       {route.execution && <strong>{EXECUTION_LABELS[route.execution]} · </strong>}
                       {route.scope}
                     </p>
+                    {route.id && (
+                      <p>
+                        <code>{route.id}</code> · {route.registrationNames?.length ?? 0} local
+                        setups
+                        {entry.integrations.length > 1 && (
+                          <>
+                            {" · "}
+                            <Link
+                              href={`/benchmarks?mode=resources&family=${encodeURIComponent(entry.id)}&integration=${encodeURIComponent(route.id)}`}
+                            >
+                              {route.preparation === "import"
+                                ? "Import definition"
+                                : "Prepare resources"}
+                            </Link>
+                          </>
+                        )}
+                      </p>
+                    )}
                   </div>
                 ))}
               </section>

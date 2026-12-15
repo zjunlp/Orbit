@@ -45,6 +45,26 @@ orbit bench prepare humaneval --help
 
 ## 3. 没有现成接入时选择路线
 
+先在本机静态查看陌生仓库，选择包含入口文件的目录。
+
+```bash
+orbit bench inspect /absolute/path/my-bench
+orbit bench inspect /absolute/path/my-bench --json
+```
+
+`inspect` 只检查目录项和文件类型，不连接 daemon、不解析文件内容、不执行仓库代码，不下载或写入文件。
+它识别所选目录的 `orbit-bench.yaml`、`adapter.py`，以及 Harbor 的 `task.toml`。
+Harbor 优先从 `tasks/` 开始，否则从所选目录开始，最多向下四层，跳过隐藏子目录和符号链接。
+`matches` 给出匹配数和最多五个任务路径示例。多个 Harbor 任务合为一个入口。
+
+唯一匹配时，`status` 为 `draft`，请按 `checklist` 核对上游版本、数据许可、可执行代码、
+容器配置、挂载和评分规则。请单独取出 `draft` 对象，修正登记名称、实际数据路径与依赖。
+Harbor 草稿还需填写运行节点上官方解释器的 `config.harborPython` 绝对路径。
+只在确认可信后保存为 JSON 并按第 4 节执行 `bench add-file --check`，该命令会执行适配器。
+
+多种入口同时存在（`ambiguous`）、没有匹配（`unknown`）或遍历超过 10,000 个目录项（`incomplete`）时，
+`draft` 为 `null`。改为检查具体子目录，或按下表手工选择。静态识别无法确认协议兼容或任务可运行。
+
 | 路线 | 适用情况 | 优先复用 |
 | --- | --- | --- |
 | `harbor` | 已有 Harbor 任务目录与 verifier | 官方任务、环境和 verifier |

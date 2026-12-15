@@ -119,6 +119,7 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         self.client = FakeClient(self.root)
         self.catalog = {
             "benchmarkDigest": "sha256:" + "a" * 64,
+            "benchmarkContentDigest": "sha256:" + "b" * 64,
             "capabilities": {"candidateProtocol": "orbit.candidate/1", "candidateInputKind": "text"},
             "metrics": [],
             "official": {
@@ -160,6 +161,10 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         self.assertEqual(
             body["expectedBenchmarkDigest"], self.catalog["benchmarkDigest"]
         )
+        digest = self.catalog["benchmarkContentDigest"]
+        self.assertEqual(body["expectedBenchmarkContentDigest"], digest)
+        self.assertEqual(self.provider.metadata["benchmark_content_digest"], digest)
+        self.assertEqual(tasks[0].metadata["orbit_benchmark_content_digest"], digest)
         candidate = body["methods"][0]["candidate"]
         saved = json.loads((Path(candidate["source"]) / "config.json").read_text())
         self.assertEqual(saved["config"]["llm"]["model_name"], "effective-model")
