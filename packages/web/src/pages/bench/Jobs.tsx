@@ -357,10 +357,13 @@ export function BenchJobs() {
           </div>
         )}
         <footer className="ev-footer">
-          <Link href="/benchmarks?mode=local">
-            Benchmarks{registered !== undefined ? ` (${registered} registered)` : ""}
-          </Link>
-          {!error && statusLine}
+          <span className="ev-registrations">
+            <Link href="/benchmarks?mode=local">
+              Benchmarks{registered !== undefined ? ` (${registered} registered)` : ""}
+            </Link>
+            {!error && <ReadStatus state={benchmarks} label="registrations" compact />}
+          </span>
+          {!error && <ReadStatus state={jobs} label="evaluations" compact />}
         </footer>
       </div>
     </div>

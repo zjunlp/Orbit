@@ -52,27 +52,6 @@
   align-items: center;
   gap: 6px;
 }
-.bench-more {
-  position: relative;
-}
-.bench-more summary {
-  list-style: none;
-  cursor: pointer;
-}
-.bench-more-actions {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 5;
-  min-width: 168px;
-  padding: 6px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
-  display: grid;
-  gap: 4px;
-}
 @media (max-width: 640px) {
   .bench-condition-list > div {
     grid-template-columns: 1fr;

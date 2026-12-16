@@ -292,11 +292,16 @@
 .ev-pages .row {
   flex-wrap: wrap;
 }
+/* Freshness belongs right under the list it describes, not at the bottom of the window. */
 .ev-footer {
-  margin-top: auto;
-  padding-top: 10px;
+  padding-top: 4px;
 }
-.ev-footer > a {
+.ev-registrations {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.ev-registrations > a {
   color: var(--text-2);
 }
 .ev-sync {
@@ -311,10 +316,10 @@
   justify-content: flex-start;
 }
 .ev-sync .btn {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding-inline: 6px;
 }
-.ev-footer .read-status-toolbar .sub {
+.ev-registrations .read-status-toolbar .sub {
   display: none;
 }
 .ev-welcome {

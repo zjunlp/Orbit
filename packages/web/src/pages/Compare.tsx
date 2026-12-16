@@ -233,7 +233,13 @@ export function Compare() {
   const tableKeys = pageKeys;
   return (
     <>
-      <TopBar crumbs={[{ label: "Compare", href: "/compare" }, { label: title }]}>
+      <TopBar
+        crumbs={[
+          { label: "Runs", href: "/runs" },
+          { label: "Compare runs", href: "/compare" },
+          { label: title },
+        ]}
+      >
         {paramKeys.length > 0 && (
           <label className="row muted" style={{ gap: 6, fontSize: 12 }}>
             Aggregate over
@@ -881,7 +887,7 @@ function ComparePicker({ runs }: { runs: Run[] }) {
   }, [runs]);
   return (
     <>
-      <TopBar crumbs={[{ label: "Compare" }]} />
+      <TopBar crumbs={[{ label: "Runs", href: "/runs" }, { label: "Compare runs" }]} />
       <div className="page">
         <div className="page-pad">
           {groups.length === 0 ? (

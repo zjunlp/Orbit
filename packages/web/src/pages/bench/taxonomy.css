@@ -118,10 +118,11 @@
 .dimension-status {
   display: none;
 }
+/* Six compact facet chips on one line, not a second row of full-width selects. */
 .dimension-bar {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .dimension-button {
   display: flex;
@@ -192,15 +193,7 @@
     display: none;
   }
 }
-@container (max-width: 900px) {
-  .dimension-bar {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
 @container (max-width: 535px) {
-  .dimension-bar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .dimension-button {
     padding: 6px 8px;
   }

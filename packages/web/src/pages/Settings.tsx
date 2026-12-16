@@ -1,6 +1,6 @@
 import type { DoctorCheck, DoctorReport } from "@zjunlp/orbit/contracts";
 import { Fragment, useState } from "react";
-import { IconBell, IconBot, IconKey, IconLoader, IconRefresh } from "../components/icons.tsx";
+import { IconBell, IconKey, IconLoader, IconRefresh } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { CopyButton, Link, toast } from "../components/ui.tsx";
 import { type AuthProfile, api, type NotifyTarget } from "../lib/api.ts";
@@ -53,11 +53,7 @@ export function Settings() {
         <PageHeader
           title="Settings"
           description="System checks, credentials and notifications. Add secrets using the CLI."
-        >
-          <Link className="btn" href="/agents">
-            <IconBot size={15} /> Agents
-          </Link>
-        </PageHeader>
+        />
         <SystemChecks state={doctor} />
 
         {storage && storage.length > 0 && (

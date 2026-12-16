@@ -1096,6 +1096,41 @@ textarea.input {
   align-items: stretch;
 }
 
+/* ---- more menu ---- */
+.more-menu {
+  position: relative;
+}
+.more-menu summary {
+  list-style: none;
+  cursor: pointer;
+}
+.more-menu summary::-webkit-details-marker {
+  display: none;
+}
+.more-menu-actions {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 8;
+  min-width: 192px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 4px;
+}
+.more-menu-actions .btn {
+  justify-content: flex-start;
+}
+@media (max-width: 700px) {
+  .more-menu-actions {
+    left: 0;
+    right: auto;
+  }
+}
+
 /* ---- tables ---- */
 .table {
   width: 100%;

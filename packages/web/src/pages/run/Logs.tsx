@@ -455,9 +455,9 @@ export function LogsTab({ run }: { run: Run }) {
           className={`btn sm${hideSys ? "" : " on"}`}
           aria-pressed={!hideSys}
           onClick={() => setHideSys(!hideSys)}
-          title="Show Orbit system lines"
+          title="Show Orbit's own [orbit] lines alongside the program output"
         >
-          [orbit]
+          Orbit lines
         </button>
         <button
           type="button"

@@ -404,7 +404,7 @@ function NewJobForm({
   const stepsList = [
     "Environment & tasks",
     planned ? "Policies & models" : "Agents & models",
-    "Review",
+    "Options & review",
   ];
   const copying = !planned && stage === 1;
   const jobs = useAsync(

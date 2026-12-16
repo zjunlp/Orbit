@@ -2,6 +2,7 @@ import { resolveMetrics } from "@zjunlp/orbit/metrics";
 import { useMemo, useState } from "react";
 import { useMetric } from "../../components/BenchMetrics.tsx";
 import { ExportMenu } from "../../components/ExportMenu.tsx";
+import { MoreMenu } from "../../components/MoreMenu.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { ConfirmDialog, Empty, Link, Loading, toast } from "../../components/ui.tsx";
@@ -98,77 +99,6 @@ export function BenchJobDetail({ id }: { id: string }) {
         <Link className="btn sm ghost" href={`/runs?q=${encodeURIComponent(`bench-${job.id}`)}`}>
           Runs
         </Link>
-        <details
-          className="bench-more"
-          key={id}
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.currentTarget.open = false;
-              e.currentTarget.querySelector("summary")?.focus();
-            }
-          }}
-        >
-          <summary className="btn sm">More</summary>
-          <div
-            className="bench-more-actions"
-            onClickCapture={(e) => {
-              if (e.target instanceof HTMLElement && e.target.closest("button,a"))
-                e.currentTarget.closest("details")?.removeAttribute("open");
-            }}
-          >
-            <Link className="btn sm" href={`/bench/compare?jobs=${encodeURIComponent(job.id)}`}>
-              Compare current results
-            </Link>
-            <button
-              type="button"
-              className="btn sm"
-              onClick={() => {
-                saved.state.reload();
-                d.reload();
-              }}
-            >
-              Refresh results
-            </button>
-            {live &&
-              (job.state === "running" ? (
-                <button type="button" className="btn sm danger" onClick={cancel}>
-                  Cancel job
-                </button>
-              ) : (
-                <>
-                  {job.capabilities?.rescore !== "none" && (
-                    <button
-                      type="button"
-                      className="btn sm"
-                      disabled={active > 0}
-                      onClick={rescore}
-                    >
-                      {evidence ? "Recheck evidence" : "Rescore"}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn sm"
-                    disabled={active > 0}
-                    onClick={() => setMerging(true)}
-                  >
-                    Merge retries
-                  </button>
-                  <button
-                    type="button"
-                    className="btn sm danger"
-                    disabled={active > 0}
-                    onClick={() => setDeleting(true)}
-                  >
-                    Delete job
-                  </button>
-                </>
-              ))}
-          </div>
-        </details>
       </TopBar>
       {merging && (
         <ConsolidateDialog
@@ -277,6 +207,56 @@ export function BenchJobDetail({ id }: { id: string }) {
                   }}
                 />
               )}
+              <MoreMenu>
+                <Link className="btn sm" href={`/bench/compare?jobs=${encodeURIComponent(job.id)}`}>
+                  Compare current results
+                </Link>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => {
+                    saved.state.reload();
+                    d.reload();
+                  }}
+                >
+                  Refresh results
+                </button>
+                {live &&
+                  (job.state === "running" ? (
+                    <button type="button" className="btn sm danger" onClick={cancel}>
+                      Cancel job
+                    </button>
+                  ) : (
+                    <>
+                      {job.capabilities?.rescore !== "none" && (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={active > 0}
+                          onClick={rescore}
+                        >
+                          {evidence ? "Recheck evidence" : "Rescore"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={active > 0}
+                        onClick={() => setMerging(true)}
+                      >
+                        Merge retries
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm danger"
+                        disabled={active > 0}
+                        onClick={() => setDeleting(true)}
+                      >
+                        Delete job
+                      </button>
+                    </>
+                  ))}
+              </MoreMenu>
             </div>
           </header>
           {d.error && <ReadStatus state={d} label="evaluation" />}

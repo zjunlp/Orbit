@@ -9,6 +9,7 @@ import {
   IconGit,
   IconLayers,
 } from "../components/icons.tsx";
+import { MoreMenu } from "../components/MoreMenu.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import {
   ConfirmDialog,
@@ -269,51 +270,6 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
             <IconLayers size={13} /> Compare group
           </Link>
         )}
-        {!pinned && (active || lostRemote) && (
-          <button
-            type="button"
-            className="btn danger sm"
-            disabled={cancelling || (cancelRequested && run.remote)}
-            onClick={async () => {
-              const scope = run.spec.tags.batch_size
-                ? ` This stops all unfinished episodes in its ${run.spec.tags.batch_size}-episode batch. Completed evidence will still be verified.`
-                : "";
-              if (
-                !confirm(
-                  `Cancel run ${run.id}?${scope}${lostRemote ? ` This asks ${run.node} to stop any remaining execution when it is connected.` : ""}`,
-                )
-              )
-                return;
-              setCancelling(true);
-              try {
-                upsertRun(await api.cancel(run.id), run);
-              } catch (e) {
-                toast(`Cancel failed: ${(e as Error).message}`);
-              } finally {
-                setCancelling(false);
-              }
-            }}
-          >
-            {cancelling
-              ? "Requesting cancellation…"
-              : cancelRequested
-                ? run.remote
-                  ? "Cancellation requested"
-                  : "Retry cancellation"
-                : lostRemote
-                  ? "Cancel on worker"
-                  : "Cancel run"}
-          </button>
-        )}
-        {!pinned &&
-          !active &&
-          !recordsPending &&
-          run.cleanup === "done" &&
-          !run.spec.tags.bench && (
-            <button type="button" className="btn danger sm" onClick={() => setDeleting(true)}>
-              Delete run
-            </button>
-          )}
       </TopBar>
       {deleting && (
         <ConfirmDialog
@@ -362,6 +318,53 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
                 }
               />
             )}
+            {!pinned && (active || lostRemote) && (
+              <button
+                type="button"
+                className="btn danger"
+                disabled={cancelling || (cancelRequested && run.remote)}
+                onClick={async () => {
+                  const scope = run.spec.tags.batch_size
+                    ? ` This stops all unfinished episodes in its ${run.spec.tags.batch_size}-episode batch. Completed evidence will still be verified.`
+                    : "";
+                  if (
+                    !confirm(
+                      `Cancel run ${run.id}?${scope}${lostRemote ? ` This asks ${run.node} to stop any remaining execution when it is connected.` : ""}`,
+                    )
+                  )
+                    return;
+                  setCancelling(true);
+                  try {
+                    upsertRun(await api.cancel(run.id), run);
+                  } catch (e) {
+                    toast(`Cancel failed: ${(e as Error).message}`);
+                  } finally {
+                    setCancelling(false);
+                  }
+                }}
+              >
+                {cancelling
+                  ? "Requesting cancellation…"
+                  : cancelRequested
+                    ? run.remote
+                      ? "Cancellation requested"
+                      : "Retry cancellation"
+                    : lostRemote
+                      ? "Cancel on worker"
+                      : "Cancel run"}
+              </button>
+            )}
+            {!pinned &&
+              !active &&
+              !recordsPending &&
+              run.cleanup === "done" &&
+              !run.spec.tags.bench && (
+                <MoreMenu>
+                  <button type="button" className="btn sm danger" onClick={() => setDeleting(true)}>
+                    Delete run
+                  </button>
+                </MoreMenu>
+              )}
           </div>
         </div>
         <div className="meta">

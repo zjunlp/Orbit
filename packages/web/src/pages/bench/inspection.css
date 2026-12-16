@@ -426,10 +426,6 @@
   }
 }
 
-.inspection-bar .bench-more-actions {
-  z-index: 8;
-  min-width: 192px;
-}
 .inspection-list tbody tr {
   position: relative;
 }
@@ -457,10 +453,6 @@
   flex: none;
 }
 @media (max-width: 700px) {
-  .inspection-bar .bench-more-actions {
-    left: 0;
-    right: auto;
-  }
   .trial-workspace-bar .trial-nav {
     margin: 0;
     padding: 0;
