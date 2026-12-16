@@ -3,7 +3,7 @@
   flex-direction: column;
   gap: 19px;
   container: inspection / inline-size;
-  font-size: 13px;
+  font-size: var(--fs-base);
   overflow-wrap: anywhere;
 }
 .inspection-head,
@@ -40,7 +40,7 @@
 .inspection-meta {
   margin-top: 6px;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .inspection-head select.input,
 .inspection-controls .input {
@@ -75,8 +75,8 @@
 }
 .inspection-tabs button {
   display: block;
-  color: var(--text-3);
-  font-size: 13px;
+  color: var(--text-2);
+  font-size: var(--fs-base);
   background: none;
   cursor: pointer;
   border: none;
@@ -93,14 +93,14 @@
   border-bottom-color: var(--leaf);
 }
 .inspection-caption {
-  font-size: 14px;
+  font-size: var(--fs-md);
   font-weight: 600;
   letter-spacing: -0.018em;
 }
 .inspection-caption > span,
 .evaluation-detail small {
-  font-size: 12px;
-  font-weight: 430;
+  font-size: var(--fs-sm);
+  font-weight: 400;
   letter-spacing: normal;
   color: var(--text-3);
 }
@@ -139,13 +139,13 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .inspection-measures dt {
   color: var(--text-2);
 }
 .inspection-measures dd {
-  font-weight: 570;
+  font-weight: 600;
   margin: 0;
 }
 .inspection-alert {
@@ -197,19 +197,19 @@
 }
 .inspection-measures strong {
   font-size: clamp(19px, 2.25cqi, 22px);
-  font-weight: 630;
+  font-weight: 600;
   letter-spacing: -0.045em;
 }
 .inspection-stat {
   max-width: 50%;
 }
 .inspection-stat strong {
-  font-size: 29px;
+  font-size: var(--fs-2xl);
   display: block;
 }
 .inspection-official {
   margin-top: 12px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .inspection-histogram {
@@ -219,7 +219,7 @@
   gap: 0 8px;
   margin: 12px 0 5px;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   text-align: right;
 }
 .inspection-bins {
@@ -236,7 +236,7 @@
 }
 .inspection-bins div {
   flex: 1;
-  border-radius: 3px 3px 0 0;
+  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
   background: var(--leaf-chart);
 }
 .inspection-histogram > span {
@@ -302,7 +302,7 @@
   box-shadow: inset 3px 0 var(--leaf);
 }
 .inspection-list td {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .inspection-outcome > span {
   display: flex;
@@ -337,7 +337,7 @@
   max-width: min(100%, 245px);
 }
 .inspection-runs {
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 @container inspection (max-width: 700px) {
   .inspection-browser-toolbar {
@@ -352,8 +352,8 @@
 }
 
 .inspection-setup h2 {
-  font-size: 16px;
-  font-weight: 610;
+  font-size: var(--fs-lg);
+  font-weight: 600;
   margin: 0;
 }
 .inspection-setup section {
@@ -371,7 +371,7 @@
   padding-top: 18px;
 }
 .inspection-execution {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-2);
 }
 .trial-workspace-bar {
@@ -403,7 +403,7 @@
     flex: 1 1 150px;
   }
   .inspection-setup h2 {
-    font-size: 15px;
+    font-size: var(--fs-md);
   }
   .inspection-list td:nth-child(3),
   .inspection-list td:nth-child(4),
@@ -416,7 +416,7 @@
   .inspection-list td,
   .inspection-list th {
     padding-inline: 5px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .inspection-list .inspection-outcome > span {
     gap: 4px;
@@ -473,7 +473,7 @@
     padding-inline: 6px;
   }
   .trial-workspace-bar .trial-nav small {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .run-head.trial-head {
     padding: 12px 16px;
@@ -481,7 +481,7 @@
     overflow-y: auto;
   }
   .run-head.trial-head h1 {
-    font-size: 17px;
+    font-size: var(--fs-lg);
   }
   .run-head.trial-head .meta {
     align-items: center;

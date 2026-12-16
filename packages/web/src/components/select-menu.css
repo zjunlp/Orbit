@@ -70,7 +70,7 @@
   outline: 0;
   background: transparent;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.4;
 }
 
@@ -89,7 +89,7 @@
 
 .orbit-select-group {
   padding: 7px 10px 4px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -112,10 +112,10 @@
   min-height: 34px;
   padding: 6px 10px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-2);
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
@@ -164,7 +164,7 @@
 .orbit-select-empty {
   padding: 16px 12px;
   text-align: center;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text-3);
 }
 

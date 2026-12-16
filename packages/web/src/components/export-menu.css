@@ -12,7 +12,7 @@
   border-left: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-base);
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
 }
@@ -23,7 +23,7 @@
 }
 
 .export-drawer::backdrop {
-  background: rgb(12 13 16 / 32%);
+  background: var(--scrim);
 }
 
 .export-drawer header,
@@ -41,7 +41,7 @@
 
 .export-drawer h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--fs-xl);
   letter-spacing: -0.025em;
 }
 
@@ -78,7 +78,7 @@
 .export-source .mono,
 .export-drawer p {
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   margin: 0;
 }
 
@@ -121,12 +121,12 @@
 
 .export-drawer label {
   gap: 6px;
-  font-weight: 520;
+  font-weight: 500;
 }
 
 .export-drawer .input {
   width: 100%;
-  font-weight: 420;
+  font-weight: 400;
 }
 
 .export-drawer label + p {
@@ -136,7 +136,7 @@
 .export-drawer summary {
   color: var(--text-2);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .export-drawer details label {
@@ -151,7 +151,7 @@
 }
 
 .export-result strong {
-  font-size: 16px;
+  font-size: var(--fs-lg);
 }
 
 .export-result .btn {

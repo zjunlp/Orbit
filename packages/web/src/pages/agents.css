@@ -56,7 +56,7 @@
   gap: 8px;
   padding: 4px 8px 4px 12px;
   margin-top: 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--bg-sunken);
 }
 .agent-add-profile code {
@@ -109,7 +109,7 @@
 .agent-cap-details p {
   margin: 4px 0 0;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .agent-refresh {
   display: flex;
@@ -117,11 +117,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 .agent-refresh .sub {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 .agent-read-status {
@@ -150,7 +150,7 @@
 .agent-filters .sub {
   margin-left: auto;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .agent-cards {
   min-width: 0;
@@ -168,19 +168,19 @@
   grid-template-columns: var(--cols);
   gap: 18px;
   padding: 13px 12px;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .agent-list-heading {
   padding-block: 9px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--text-3);
   background: var(--surface-header);
   border-block: 1px solid var(--border);
 }
 .agent-card-row h3 {
-  font-size: 13.5px;
-  font-weight: 590;
+  font-size: var(--fs-base);
+  font-weight: 600;
   margin: 0;
   min-width: 0;
 }
@@ -221,14 +221,14 @@
   height: 1px;
   overflow: hidden;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .agent-card-row dd {
   min-width: 0;
 }
 .agent-card-row small {
   display: block;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 400;
   color: var(--text-3);
   margin-top: 2px;
@@ -269,7 +269,7 @@
 }
 .agent-card-detail .catalog-h {
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
 }
 .agent-card-detail .chip {

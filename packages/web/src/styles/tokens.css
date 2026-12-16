@@ -2,9 +2,18 @@
   --font-sans: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono:
     "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* One scale each for type, weight (400/500/600/700) and corners; CSS uses only these values. */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-base: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 26px;
+  --radius-xs: 4px;
   --radius-sm: 6px;
-  --radius: 7px;
-  --radius-lg: 9px;
+  --radius: 8px;
+  --radius-lg: 10px;
   --radius-pill: 999px;
   --ctrl-sm: 30px;
   --ctrl-md: 35px;
@@ -48,6 +57,7 @@
   --shadow-card: 0 0 transparent;
   --shadow-card-hover: 0 2px 8px rgb(20 25 30 / 5%);
   --shadow: 0 12px 40px rgb(15 18 24 / 14%);
+  --scrim: rgb(15 18 24 / 40%);
   --st-queued: #626976;
   --st-starting: #6245a0;
   --st-running: #2159ae;
@@ -97,6 +107,7 @@
   --accent-soft: #213047;
   --focus: #aacbf6;
   --shadow: 0 16px 40px rgb(0 0 0 / 44%);
+  --scrim: rgb(0 0 0 / 55%);
   --st-queued: #adb4be;
   --st-starting: #b69ce9;
   --st-running: #96bdff;

@@ -13,7 +13,7 @@
   box-shadow: inset 2px 0 var(--border-strong);
 }
 .runs-table .run-resources {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
 @container (min-width: 660px) {

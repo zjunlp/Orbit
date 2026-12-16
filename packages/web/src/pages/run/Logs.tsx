@@ -596,7 +596,7 @@ export function LogsTab({ run }: { run: Run }) {
           borderTop: "1px solid var(--border)",
           borderBottom: 0,
           padding: "4px 16px",
-          fontSize: 11.5,
+          fontSize: 11,
         }}
       >
         <span className="num">

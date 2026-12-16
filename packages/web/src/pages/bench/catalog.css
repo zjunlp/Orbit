@@ -14,11 +14,11 @@
   background: var(--surface);
   color: var(--text-2);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 .catalog-stat b {
-  font-size: 16px;
+  font-size: var(--fs-lg);
   color: var(--text);
   font-weight: 600;
 }
@@ -38,7 +38,7 @@
 }
 
 .catalog-group .card-h {
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .catalog-table td {
   vertical-align: top;
@@ -49,14 +49,14 @@
   background: var(--selected);
 }
 .catalog-sub {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-2);
 }
 .catalog-bar {
   height: 4px;
   width: 90px;
   margin-top: 5px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   background: var(--surface-3);
   overflow: hidden;
 }
@@ -100,7 +100,7 @@
 .cal-history span {
   width: 9px;
   height: 9px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   background: var(--text-3);
 }
 .cal-history .cal-passed {
@@ -197,7 +197,7 @@
 .table .catalog-group-row td {
   background: var(--surface-2);
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   padding: 7px 14px;
   border-top: 1px solid var(--border);
 }
@@ -224,7 +224,7 @@ tr.click:hover .catalog-toggle {
   flex-wrap: wrap;
   gap: 4px 18px;
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .catalog-table td,
 .catalog-detail,
@@ -247,13 +247,13 @@ tr.click:hover .catalog-toggle {
 .catalog-detail,
 .catalog-detail p,
 .catalog-detail td {
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .catalog-note {
   padding: 8px 10px;
   border-left: 3px solid var(--accent);
   background: var(--accent-soft);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 
 .calibration-plan-review {
@@ -265,7 +265,7 @@ tr.click:hover .catalog-toggle {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
 .calibration-plan-review p,
@@ -326,7 +326,7 @@ tr.click:hover .catalog-toggle {
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
 }
 .catalog-selection-content {
@@ -337,17 +337,17 @@ tr.click:hover .catalog-toggle {
   display: block;
   margin-bottom: 5px;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .catalog-selection strong {
   display: block;
-  font-size: 14px;
+  font-size: var(--fs-md);
   overflow-wrap: anywhere;
 }
 .catalog-selection p {
   margin: 5px 0 0;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .catalog-selection-actions {
   display: flex;

@@ -25,15 +25,15 @@
 }
 .library-heading h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: var(--fs-2xl);
   line-height: 1.2;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.03em;
 }
 .library-heading p {
   color: var(--text-2);
   margin: 6px 0 0;
-  font-size: 14px;
+  font-size: var(--fs-md);
 }
 .library-eyebrow,
 .library-title-dot {
@@ -43,7 +43,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 18px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text-2);
 }
 .library-totals strong {
@@ -56,7 +56,7 @@
   margin-top: 12px;
   border-top: 1px solid var(--border);
   padding-top: 20px;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .library-guide p {
   color: var(--text-2);
@@ -98,7 +98,7 @@
   border: 0;
   outline: 0;
   background: transparent;
-  font-size: 14px;
+  font-size: var(--fs-md);
   color: var(--text);
 }
 .library-search input::placeholder {
@@ -108,7 +108,7 @@
   height: var(--ctrl-md);
   min-width: 190px;
   max-width: 100%;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
 }
 .dimension-categories {
   container-type: inline-size;
@@ -126,12 +126,13 @@
 .dimension-button {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  padding: 7px 10px;
-  min-height: 36px;
+  padding: 0 10px;
+  min-height: var(--ctrl-sm);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-base);
   background: var(--surface);
   color: var(--text);
   text-align: left;
@@ -151,11 +152,12 @@
 .dimension-action b {
   margin-right: 3px;
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .dimension-button.selected {
-  border-color: var(--leaf);
-  background: var(--leaf-soft);
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+  font-weight: 600;
 }
 .dimension-button:focus-visible {
   outline: 2px solid var(--accent);
@@ -174,7 +176,7 @@
 }
 .dimension-name {
   flex: 1;
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.3;
   font-weight: 500;
   overflow-wrap: anywhere;
@@ -222,11 +224,11 @@
   margin-bottom: 18px;
 }
 .dimension-panel-head b {
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: 600;
 }
 .dimension-panel-head p {
-  font-size: 13px;
+  font-size: var(--fs-base);
   margin: 4px 0 0;
   color: var(--text-2);
 }
@@ -245,7 +247,7 @@
   padding: 0;
   margin-bottom: 10px;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
 .dimension-options {
@@ -265,8 +267,8 @@
   border: 0;
   background: transparent;
   padding: 8px 10px;
-  border-radius: 6px;
-  font-size: 13px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-base);
   text-align: left;
   cursor: pointer;
 }
@@ -291,7 +293,7 @@
   width: 15px;
   height: 15px;
   border: 1px solid var(--border-strong);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 .on .filter-check {
   border-color: var(--leaf);
@@ -310,10 +312,10 @@
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   background: var(--card-bg);
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   color: var(--text);
 }
@@ -328,7 +330,7 @@
   border: 0;
   background: transparent;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 .filter-clear:hover {
@@ -340,7 +342,7 @@
   justify-content: space-between;
   gap: 12px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: var(--fs-base);
   flex-wrap: wrap;
 }
 .library-results-bar b {
@@ -369,7 +371,7 @@
 }
 .library-view-toggle button {
   gap: 6px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   display: flex;
   align-items: center;
@@ -377,7 +379,7 @@
   background: transparent;
   border: 0;
   padding: 6px 8px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
   color: var(--text-3);
 }
@@ -462,7 +464,7 @@
   align-items: center;
   gap: 5px;
   padding: 5px 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -485,7 +487,7 @@
   margin-top: 11px;
 }
 .protocol-match {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-2);
   line-height: 1.5;
   margin: 0 0 12px;
@@ -571,7 +573,7 @@
     display: none;
   }
   .as-list .supported-benchmark .benchmark-card-name h2 {
-    font-size: 14px;
+    font-size: var(--fs-md);
   }
   .as-list .supported-benchmark .protocol-match {
     grid-column: 1 / -1;
@@ -608,15 +610,15 @@
 }
 .benchmark-card-name h2 {
   margin: 0;
-  font-size: 16px;
-  font-weight: 650;
+  font-size: var(--fs-lg);
+  font-weight: 600;
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
 }
 .benchmark-card-name > div {
   margin-top: 4px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
 .benchmark-expand {
@@ -625,7 +627,7 @@
 }
 .benchmark-description {
   color: var(--text-2);
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   line-height: 1.55;
   margin: 14px 0 0;
   display: -webkit-box;
@@ -648,7 +650,7 @@
 .benchmark-facet-label {
   width: 82px;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   line-height: 26px;
   color: var(--text-3);
@@ -663,8 +665,8 @@
 .taxonomy-tag {
   padding: 3px 9px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
   line-height: 18px;
   color: var(--text-2);
   background: var(--surface-2);
@@ -674,12 +676,12 @@
   font-weight: 500;
 }
 .taxonomy-unknown {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
   line-height: 26px;
 }
 .taxonomy-more {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   padding: 2px 4px;
 }
@@ -697,14 +699,14 @@
   background: transparent;
   border: 0;
   padding: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-2);
 }
 .benchmark-conditions-strip .taxonomy-tags {
   gap: 8px;
 }
 .benchmark-conditions-strip .taxonomy-unknown {
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .condition-separator {
   width: 1px;
@@ -718,20 +720,20 @@
   align-items: center;
   gap: 12px;
   padding: 12px 0 16px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .benchmark-task-count {
   color: var(--text-2);
 }
 .benchmark-task-count b {
-  font-size: 14.5px;
+  font-size: var(--fs-md);
   font-weight: 600;
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 .benchmark-task-count > span {
   margin-left: 8px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 .benchmark-evaluate {
@@ -739,7 +741,7 @@
   align-items: center;
   gap: 5px;
   color: var(--accent);
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
 }
 .benchmark-evaluate:hover {
@@ -755,7 +757,7 @@
   background: var(--surface-header);
   border-top: 1px solid var(--border);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .evidence-status {
   display: inline-flex;
@@ -805,7 +807,7 @@
 }
 .benchmark-scope-note {
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .classification-grid {
   display: grid;
@@ -814,8 +816,8 @@
   padding: 8px 0;
 }
 .classification-grid h3 {
-  font-size: 12px;
-  font-weight: 550;
+  font-size: var(--fs-sm);
+  font-weight: 500;
   margin: 0 0 12px;
 }
 .classification-grid h3 > span {
@@ -830,7 +832,7 @@
   margin: 0;
 }
 .classification-grid dt {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   line-height: 23px;
 }
@@ -844,15 +846,15 @@
   align-items: center;
   gap: 10px;
   margin: 8px 0 18px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .classification-profile select {
   width: auto;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .classification-profile > span {
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .classification-integration {
   display: flex;
@@ -862,7 +864,7 @@
   margin-top: 20px;
   padding-top: 16px;
   border-top: 1px solid var(--border);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 .classification-integration b {
@@ -884,7 +886,7 @@
 .library-footnote {
   margin: 2px 0;
   text-align: center;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 .library-empty {
@@ -894,7 +896,7 @@
   align-items: center;
   justify-content: center;
   border: 1px dashed var(--border-strong);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   padding: 65px 24px;
   text-align: center;
   color: var(--text-3);
@@ -902,7 +904,7 @@
 .library-empty h2 {
   color: var(--text);
   font-weight: 500;
-  font-size: 18px;
+  font-size: var(--fs-lg);
   margin: 0;
 }
 .library-empty p {
@@ -915,7 +917,7 @@
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .library-matrix {
   overflow: hidden;
@@ -929,13 +931,13 @@ dialog.taxonomy-editor {
   max-height: min(88vh, 900px);
   padding: 0;
   border: 1px solid var(--border-strong);
-  border-radius: 13px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow);
 }
 .taxonomy-editor::backdrop {
-  background: rgb(0 0 0 / 55%);
+  background: var(--scrim);
   backdrop-filter: blur(3px);
 }
 .taxonomy-editor-head {
@@ -947,15 +949,15 @@ dialog.taxonomy-editor {
   border-bottom: 1px solid var(--border);
 }
 .taxonomy-editor-head h2 {
-  font-size: 18px;
+  font-size: var(--fs-lg);
   letter-spacing: -0.4px;
   margin: 0 0 5px;
-  font-weight: 550;
+  font-weight: 500;
 }
 .taxonomy-editor-head p {
   margin: 0;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .taxonomy-editor-body {
   padding: 22px 26px;
@@ -969,8 +971,8 @@ dialog.taxonomy-editor {
   margin: 16px 0;
 }
 .taxonomy-editor-identity legend {
-  font-weight: 550;
-  font-size: 13px;
+  font-weight: 500;
+  font-size: var(--fs-base);
 }
 .taxonomy-editor-identity .form-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -983,7 +985,7 @@ dialog.taxonomy-editor {
 }
 .taxonomy-editor-eyebrow {
   color: var(--text-3);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   letter-spacing: 1px;
   text-transform: uppercase;
 }
@@ -1004,12 +1006,12 @@ dialog.taxonomy-editor {
   display: block;
   margin-top: 3px;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 400;
 }
 .taxonomy-editor-status {
   margin-left: auto;
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -1020,17 +1022,17 @@ dialog.taxonomy-editor {
 }
 .taxonomy-editor-source .input {
   width: auto;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .taxonomy-editor-field-head .taxonomy-editor-help {
   flex: 1;
   margin: 0;
   min-width: 180px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .taxonomy-editor-field legend {
   padding: 0 5px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
 }
 .taxonomy-editor-identity label {
@@ -1038,18 +1040,18 @@ dialog.taxonomy-editor {
   flex-direction: column;
   gap: 5px;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .taxonomy-editor-help {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.6;
 }
 .taxonomy-editor-groups {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   margin-top: 20px;
 }
 .taxonomy-editor-group + .taxonomy-editor-group {
@@ -1058,13 +1060,13 @@ dialog.taxonomy-editor {
 .taxonomy-editor-summary {
   padding: 14px 16px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
 }
 .taxonomy-editor-summary small,
 .taxonomy-editor-summary p {
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 400;
 }
 .taxonomy-editor-field {
@@ -1083,11 +1085,11 @@ dialog.taxonomy-editor {
 }
 .taxonomy-editor-field-head label,
 .taxonomy-editor-field-head span {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-2);
 }
 .taxonomy-editor-source {
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .taxonomy-editor-options {
   display: grid;
@@ -1098,7 +1100,7 @@ dialog.taxonomy-editor {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
 }
 .taxonomy-editor-option input {
@@ -1108,7 +1110,7 @@ dialog.taxonomy-editor {
   color: var(--st-failed);
   background: var(--del-bg);
   padding: 10px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   margin-top: 14px;
 }
 .taxonomy-editor-footer {
@@ -1213,7 +1215,7 @@ dialog.taxonomy-editor {
   color: var(--text);
 }
 .benchmark-panel::backdrop {
-  background: rgb(18 24 33 / 30%);
+  background: var(--scrim);
 }
 .supported-detail {
   display: flex;
@@ -1228,7 +1230,7 @@ dialog.taxonomy-editor {
 }
 .supported-detail h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--fs-xl);
   letter-spacing: -0.025em;
   overflow-wrap: anywhere;
 }
@@ -1255,17 +1257,17 @@ dialog.taxonomy-editor {
 }
 .supported-detail h3 {
   margin: 0 0 10px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
 }
 .supported-detail p {
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.6;
   color: var(--text-2);
   margin: 6px 0 12px;
 }
 .supported-detail a:not(.btn) {
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .supported-route {
   margin-top: 14px;
@@ -1277,7 +1279,7 @@ dialog.taxonomy-editor {
   padding: 10px 12px;
   background: var(--surface-2);
   border-left: 2px solid var(--border-strong);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 .setup-search {
   display: flex;
@@ -1288,7 +1290,7 @@ dialog.taxonomy-editor {
   background: var(--surface);
   padding: 10px 0;
   margin: -10px 0 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
@@ -1311,7 +1313,7 @@ dialog.taxonomy-editor {
 .supported-local-setups li > span {
   flex: 1;
   font-weight: 500;
-  font-size: 13px;
+  font-size: var(--fs-base);
   overflow-wrap: anywhere;
   min-width: 0;
 }
@@ -1335,7 +1337,7 @@ dialog.taxonomy-editor {
   .library-subtabs a {
     white-space: normal;
     padding: 0 4px;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
 }
 
@@ -1353,7 +1355,7 @@ dialog.taxonomy-editor {
   padding: 14px 16px;
   margin: 0;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
 }
 .catalog-task-checks > div:first-child {
@@ -1376,8 +1378,8 @@ dialog.taxonomy-editor {
   padding: 10px 12px;
   border-left: 3px solid var(--accent);
   background: var(--accent-soft);
-  border-radius: 4px;
-  font-size: 12px;
+  border-radius: var(--radius-xs);
+  font-size: var(--fs-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -1388,7 +1390,7 @@ dialog.taxonomy-editor {
 .catalog-evidence-scope {
   padding: 12px 20px;
   border-top: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.6;
   color: var(--text-2);
   overflow-wrap: anywhere;

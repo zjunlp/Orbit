@@ -43,7 +43,7 @@
 }
 .bench-resource-overrides dt {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .bench-resource-overrides dd {
   margin: 0;
@@ -110,7 +110,7 @@
 }
 .bench-launch .muted,
 .bench-launch .faint {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .bench-launch-steps {
   display: flex;
@@ -128,8 +128,8 @@
   background: none;
   border: 0;
   cursor: pointer;
-  font-size: 13px;
-  font-weight: 520;
+  font-size: var(--fs-base);
+  font-weight: 500;
 }
 .bench-launch-steps button:disabled {
   cursor: default;
@@ -147,10 +147,10 @@
   height: 24px;
   flex: none;
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .bench-launch-steps button[aria-current] {
-  font-weight: 620;
+  font-weight: 600;
   color: var(--text);
 }
 .bench-launch-steps button[aria-current]::after {
@@ -190,7 +190,7 @@
 }
 .bench-launch .input[type="file"]::file-selector-button {
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
   color: var(--text);
   padding: 8px 12px;
@@ -208,7 +208,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
   min-width: 0;
 }
@@ -237,12 +237,12 @@
   flex-wrap: wrap;
   gap: 4px 16px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
 .bench-task-counts strong {
   color: var(--text);
-  font-weight: 550;
+  font-weight: 500;
 }
 .bench-task-match-count {
   margin-left: auto;
@@ -266,11 +266,11 @@
 .bench-trial-count {
   border-bottom: 1px solid var(--border);
   padding-bottom: 14px;
-  font-weight: 520;
+  font-weight: 500;
 }
 .bench-trial-count strong {
-  font-size: 27px;
-  font-weight: 630;
+  font-size: var(--fs-2xl);
+  font-weight: 600;
   letter-spacing: -0.03em;
 }
 .bench-trial-count p {
@@ -300,8 +300,8 @@
 }
 .bench-launch details summary {
   cursor: pointer;
-  font-size: 13px;
-  font-weight: 550;
+  font-size: var(--fs-base);
+  font-weight: 500;
 }
 .bench-launch .bench-preset dl {
   margin: 12px 0 0;
@@ -309,7 +309,7 @@
 }
 .bench-launch .bench-preset {
   padding: 9px 12px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .bench-review-methods > div {
   border-top: 1px solid var(--border);
@@ -352,10 +352,10 @@
   }
   .bench-launch-summary .kv {
     gap: 3px 10px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .bench-launch-summary .kv dt {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .bench-launch-summary .kv dt:not(:first-of-type, :last-of-type),
   .bench-launch-summary .kv dd:not(:first-of-type, :last-of-type) {
@@ -370,7 +370,7 @@
     flex-wrap: wrap;
   }
   .bench-trial-count strong {
-    font-size: 18px;
+    font-size: var(--fs-lg);
   }
   .bench-trial-count p {
     margin: 0 0 0 auto;
@@ -387,7 +387,7 @@
     text-align: center;
     gap: 5px;
     padding-bottom: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .bench-launch .bench-field-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -398,7 +398,7 @@
     padding: 12px;
   }
   .bench-launch .bench-trial-count p {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .bench-launch .bench-preset dl {
     grid-template-columns: minmax(0, 1fr);
@@ -408,7 +408,7 @@
     margin-bottom: 6px;
   }
   .bench-launch .bench-field .input {
-    font-size: 16px;
+    font-size: var(--fs-lg);
   }
   .bench-launch .btn,
   .bench-launch .btn.sm {

@@ -319,7 +319,7 @@ function NodeDetail({
             {res.admission ? (
               <>
                 <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
-                  <strong className="num" style={{ fontSize: 15 }}>
+                  <strong className="num" style={{ fontSize: 14 }}>
                     {res.admission.starting} / {res.admission.maxStarting} starting
                   </strong>
                   <span className={res.admission.reason ? "warn-text" : "muted"}>

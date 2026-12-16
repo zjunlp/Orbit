@@ -205,7 +205,7 @@ export function ConfirmDialog(props: {
         <div className="dialog-b">
           {props.children}
           <div className="warnbox">This cannot be undone.</div>
-          <label htmlFor="confirm-input" className="faint" style={{ fontSize: 12.5 }}>
+          <label htmlFor="confirm-input" className="faint" style={{ fontSize: 12 }}>
             To confirm, type <b className="mono">{props.expected}</b> below
           </label>
           <input

@@ -401,7 +401,7 @@ function ReadStatus({ state, label }: { state: Async<{ receivedAt: string }>; la
           onClick={state.reload}
         >
           <IconRefresh size={14} className={state.loading ? "spin" : ""} />
-          {state.error && "Retry " + label}
+          {state.error && `Retry ${label}`}
         </button>
       </div>
       {state.error && (

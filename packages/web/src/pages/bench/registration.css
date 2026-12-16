@@ -3,7 +3,7 @@
   max-width: 900px;
   padding: 20px;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   line-height: 1.7;
 }
@@ -55,7 +55,7 @@
   margin: 20px 0;
   padding: 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface-2);
 }
 .registration-resources h4,
@@ -63,7 +63,7 @@
   margin: 0 0 8px;
 }
 .registration-resources h5 {
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .registration-resource-values {
   display: grid;
