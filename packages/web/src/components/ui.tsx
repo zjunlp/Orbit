@@ -92,7 +92,7 @@ export function CopyButton({
       title={title ?? "Copy"}
       onClick={(e) => {
         e.stopPropagation();
-        void copy(text, `Copied ${label ?? ""}`.trim());
+        void copy(text, `Copied ${label?.replace(/^copy\s+/i, "") ?? ""}`.trim());
       }}
     >
       <IconCopy size={13} />

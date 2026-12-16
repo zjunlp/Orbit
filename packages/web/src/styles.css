@@ -560,18 +560,18 @@ progress {
   border-radius: 999px;
   overflow: hidden;
   background: var(--surface-3);
-  color: var(--leaf);
+  color: var(--leaf-fill);
 }
 progress::-webkit-progress-bar {
   background: var(--surface-3);
   border-radius: 999px;
 }
 progress::-webkit-progress-value {
-  background: var(--leaf);
+  background: var(--leaf-fill);
   border-radius: 999px;
 }
 progress::-moz-progress-bar {
-  background: var(--leaf);
+  background: var(--leaf-fill);
   border-radius: 999px;
 }
 
@@ -668,6 +668,13 @@ details.card > summary:hover::after {
   opacity: 0.46;
   cursor: default;
   box-shadow: none;
+}
+/* A disabled primary must not read as a filled grey button that still works. */
+.btn.primary:disabled {
+  opacity: 1;
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-3);
 }
 .btn.primary {
   background: var(--primary);
@@ -1070,6 +1077,17 @@ textarea.input {
 .callout svg {
   color: var(--c, var(--accent));
   flex: none;
+}
+/* Tone: alerts are failures, .warn needs attention, everything else informs. */
+.callout[role="alert"],
+.callout.danger {
+  --c: var(--st-failed);
+}
+.callout.warn {
+  --c: var(--st-cancelled);
+}
+.callout.col {
+  align-items: stretch;
 }
 
 /* ---- tables ---- */
@@ -3545,6 +3563,13 @@ a.card.phase:hover {
 }
 .read-status time {
   font-variant-numeric: tabular-nums;
+}
+.read-status.is-quiet .read-status-toolbar {
+  justify-content: flex-end;
+  gap: 4px;
+}
+.read-status.is-quiet .read-status-toolbar .btn {
+  color: var(--text-3);
 }
 .read-status .callout {
   margin-top: 8px;

@@ -87,8 +87,8 @@
   flex-wrap: wrap;
   margin: 14px 0;
 }
-.preparation-read-status time {
-  font-variant-numeric: tabular-nums;
+.preparation-read-status > .read-status {
+  flex: 1;
 }
 .preparation-choice,
 .preparation-record,

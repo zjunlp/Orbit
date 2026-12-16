@@ -4,9 +4,10 @@ import type {
   PreparationStatus,
 } from "@zjunlp/orbit/contracts";
 import { useEffect, useRef, useState } from "react";
+import { ReadStatus as SharedReadStatus } from "../../components/ReadStatus.tsx";
 import { Link, Loading, toast } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
-import { dateTime, runPath } from "../../lib/format.ts";
+import { runPath } from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { type Async, useAsync } from "../../lib/use.ts";
 import { PreparationGuide } from "./PreparationGuide.tsx";
@@ -91,30 +92,9 @@ function ReadStatus({
   label: string;
 }) {
   return (
-    <>
-      <div className="preparation-read-status">
-        <span className="sub" role="status">
-          {state.loading ? (
-            `Loading ${label}…`
-          ) : state.data ? (
-            <>
-              Loaded <time dateTime={state.data.receivedAt}>{dateTime(state.data.receivedAt)}</time>
-            </>
-          ) : (
-            `No ${label} loaded`
-          )}
-        </span>
-        <button type="button" className="btn sm" disabled={state.loading} onClick={state.reload}>
-          {state.error ? "Retry" : "Refresh"} {label}
-        </button>
-      </div>
-      {state.error && (
-        <div className="callout" role="alert">
-          {state.data ? `Showing the last loaded ${label}. ` : ""}
-          {state.error}
-        </div>
-      )}
-    </>
+    <div className="preparation-read-status">
+      <SharedReadStatus state={state} label={label} />
+    </div>
   );
 }
 
@@ -313,7 +293,7 @@ export function PreparationForm({
             </div>
           )}
           {current && current.state !== "running" && current.run.cleanup !== "done" && (
-            <p className="callout" role="status">
+            <p className="callout warn" role="status">
               Cleanup is not confirmed. Review the Run before continuing preparation.
             </p>
           )}

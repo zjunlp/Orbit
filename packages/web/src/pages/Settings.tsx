@@ -1,6 +1,6 @@
 import type { DoctorCheck, DoctorReport } from "@zjunlp/orbit/contracts";
 import { Fragment, useState } from "react";
-import { IconBell, IconBot, IconKey, IconLoader } from "../components/icons.tsx";
+import { IconBell, IconBot, IconKey, IconLoader, IconRefresh } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { CopyButton, Link, toast } from "../components/ui.tsx";
 import { type AuthProfile, api, type NotifyTarget } from "../lib/api.ts";
@@ -137,17 +137,43 @@ export function Settings() {
 type ListState = Async<{ items: unknown[]; receivedAt: string }>;
 
 function ListRefresh({ state, label }: { state: ListState; label: string }) {
+  const action = state.loading
+    ? `${state.data ? "Refreshing" : "Loading"} ${label}…`
+    : `${state.error ? "Retry" : "Refresh"} ${label}`;
+  return (
+    <RefreshButton
+      action={action}
+      failed={Boolean(state.error)}
+      loading={state.loading}
+      onClick={state.reload}
+    />
+  );
+}
+
+/** Healthy sections refresh from a quiet icon; a failed read shows the labelled retry. */
+function RefreshButton({
+  action,
+  failed,
+  loading,
+  onClick,
+}: {
+  action: string;
+  failed: boolean;
+  loading: boolean;
+  onClick: () => void;
+}) {
   return (
     <button
       type="button"
-      className="btn sm"
-      disabled={state.loading}
-      aria-busy={state.loading}
-      onClick={state.reload}
+      className={failed ? "btn sm" : "btn ghost sm icon"}
+      disabled={loading}
+      aria-busy={loading}
+      aria-label={action}
+      title={action}
+      onClick={onClick}
     >
-      {state.loading
-        ? `${state.data ? "Refreshing" : "Loading"} ${label}…`
-        : `${state.error ? "Retry" : "Refresh"} ${label}`}
+      <IconRefresh size={14} className={loading ? "spin" : ""} />
+      {failed && action}
     </button>
   );
 }
@@ -186,13 +212,18 @@ function SystemChecks({ state }: { state: Async<{ report: DoctorReport; received
     <section className="card" aria-label="System checks">
       <div className="card-h system-checks-heading">
         <span>System checks</span>
-        <button className="btn sm" type="button" onClick={state.reload} disabled={state.loading}>
-          {state.loading
-            ? "Checking…"
-            : state.error
-              ? "Retry system checks"
-              : "Refresh system checks"}
-        </button>
+        <RefreshButton
+          action={
+            state.loading
+              ? "Checking…"
+              : state.error
+                ? "Retry system checks"
+                : "Refresh system checks"
+          }
+          failed={Boolean(state.error)}
+          loading={state.loading}
+          onClick={state.reload}
+        />
       </div>
       <div className="card-b col" style={{ gap: 12 }}>
         <p className="system-check-detail muted">

@@ -14,11 +14,13 @@
   --page-pad-x: clamp(22px, 3vw, 44px);
   --page-pad-y: 28px;
 
-  /* Leaf is a fill or marker. Text, links and focus rings need independent contrast. */
+  /* Leaf is a fill or marker. Text, links and focus rings need independent contrast.
+     Data fills (progress, rings, bars) use --leaf-fill, which keeps 3:1 against the page. */
   --leaf: #a7e67a;
   --leaf-ink: #18181b;
   --leaf-soft: #e5f7d8;
-  --leaf-chart: #ccf2b0;
+  --leaf-fill: #5a9a2a;
+  --leaf-chart: #86c255;
   --bg: #fff;
   --surface: #fff;
   --bg-rail: #f8f9fa;
@@ -88,6 +90,7 @@
   --primary: #f3f4f5;
   --on-primary: #151617;
   --leaf-soft: #2a3822;
+  --leaf-fill: #a7e67a;
   --leaf-chart: #668c50;
   --accent: #a8c9f7;
   --accent-strong: #87b8f5;

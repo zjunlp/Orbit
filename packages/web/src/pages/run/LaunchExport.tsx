@@ -66,7 +66,7 @@ function LaunchExportDialog({ run, onClose }: { run: Run; onClose: () => void })
       <div className="dialog-b">
         <p>Keep the full saved configuration, including services and resource requests.</p>
         {spec.warm !== undefined && (
-          <p className="callout">
+          <p className="callout warn">
             Warm has been retired. This historical configuration can be exported for inspection, but
             cannot be resubmitted.
           </p>

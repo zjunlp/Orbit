@@ -17,7 +17,7 @@ export function Conditions({ jobs }: { jobs: BenchJob[] }) {
       </summary>
       <div className="card-b col" style={{ gap: 12 }}>
         {differences.length > 0 && (
-          <p className="callout">
+          <p className="callout warn">
             Different conditions: {differences.join(", ")}. Interpret score changes in this context.
           </p>
         )}
