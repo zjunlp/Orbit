@@ -279,6 +279,36 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fixed Harness"):
             provider.evaluate({**self.candidate, "digest": "edited"}, ["one"], 2, next_round)
 
+    def test_harbor_cli_preserves_public_goal_and_fractional_reward_on_recovery(self):
+        options = {**self.provider.options, "harness": {"name": "h0", "agent": "custom"}}
+        provider = harnessgrad.create_provider(options)
+        client = provider.client
+        client.primary = "resolved"
+        client.official.update(unit="sample", errors="fail", failValue=0)
+        catalog = client.catalog("fixture")
+        catalog["capabilities"] = {"methods": ["cli"], "solveBackend": "process"}
+        catalog["tasks"][1].update(supported=False, reason="control methods only")
+        client.catalog = lambda name, agent=None: catalog
+        public = provider.catalog(self.context["dataset"])
+        self.assertEqual([(t["task_id"], t["goal"]) for t in public["tasks"]], [("one", "Solve this.")])
+        submit = client.evaluate
+
+        def single_run(*args, **kwargs):
+            result = submit(*args, **kwargs)
+            entry, = client.entries
+            entry.update(verifyRunId=None, value=0, verdict={"score": 0.25, "maxScore": 1})
+            result["report"]["methods"][0]["official"]["value"] = 25
+            return result
+
+        client.evaluate = single_run
+        args = (self.candidate, ["one"], 1, self.context)
+        result = provider.evaluate(*args)
+        self.assertEqual(provider.recover(*args), result)
+        self.assertEqual(result["aggregate"]["value"], 25)
+        self.assertEqual(result["measurement"]["per_task"], {"one": 25})
+        self.assertIsNone(result["measurement"]["verdicts"]["one"]["verify_run_id"])
+        self.assertEqual(client.submissions, 1)
+
     def test_missing_or_unpinned_trajectory_never_replaces_a_revision(self):
         for status, pinned, expected in [('available', False, 'unpinned'), ('withheld', True, 'withheld'),
                                           ('changed', True, 'changed')]:

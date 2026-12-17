@@ -26,6 +26,41 @@ evaluation:
   feedback and cannot be used for fitness. Missing native feedback stops delivery. CLI traces have an explicit availability flag. Shared or incomplete token
   totals are omitted.
 
+## Workspace benchmarks and fixed task IDs
+
+For SWE-bench Verified and single-step Terminal-Bench 4.1.1, select a registered CLI
+with a reviewed profile. For an editable CLI, choose a Snapshot directory containing
+the instruction file that the CLI actually reads. The following example assumes
+that the editable file is `instructions/AGENTS.md`. Replace the benchmark and profile
+names with your registrations.
+
+```yaml
+benchmark:
+  name: terminal-bench-4
+  split_manifest: /srv/study/roles.json
+evaluation:
+  factory: orbit_rsi.flashrsi:create_evaluator
+  options:
+    work_root: /srv/study/flash
+    score_scale: unit
+    harness: {name: solver, agent: codex, auth: reviewed-profile}
+    bundle_from: instructions
+```
+
+Use FlashRSI's ordered JSON manifest, for example
+`{"train":["task-b","task-a"],"dev":["task-c"],"test":["task-d"]}`.
+Use the exact supported IDs from `orbit bench info NAME --method codex --json`.
+The plugin uses the manifest reader shipped with FlashRSI `9f0faa1`, preserves order,
+and refuses missing, unsupported or overlapping IDs. Omit `split_counts`, ratios
+and `limit`. A changed partition invalidates reuse of a call ID even if the selected
+minibatch is unchanged. For HarnessGrad, supply the same train IDs and map the
+test IDs to `eval` in its separate `--split` file. Keep GEPA development tasks apart.
+
+The public question comes from the adapter. Orbit executes the registered CLI in
+the task environment and owns grading. Terminal-Bench uses one Harbor Trial per
+attempt. Its official mean reward can include fractional credit even when the
+full-resolution rate is zero. A missing separate verification Run is expected.
+
 ## Resume a measurement
 
 Pass a stable, experiment-scoped ID to `await evaluator.evaluate(target, tasks, call_id="exp7-step-1")`.

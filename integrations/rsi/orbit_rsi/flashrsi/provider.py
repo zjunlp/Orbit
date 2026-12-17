@@ -1,6 +1,7 @@
 """FlashRSI chooses candidates and tasks; Orbit executes the benchmark and scorer."""
 
 import asyncio
+import hashlib
 import json
 import re
 import shutil
@@ -64,16 +65,24 @@ class FlashRSIBenchmark(Benchmark):
                     "orbit_benchmark_content_digest": catalog.get("benchmarkContentDigest"),
                 },
             )
-        self.metadata = MappingProxyType(
-            {
-                "provider": "orbit",
-                "benchmark": self.name,
-                "benchmark_digest": catalog["benchmarkDigest"],
-                "benchmark_content_digest": catalog.get("benchmarkContentDigest"),
-                "official": catalog["official"],
-                "score_scale": scale,
-            }
-        )
+        metadata = {
+            "provider": "orbit",
+            "benchmark": self.name,
+            "benchmark_digest": catalog["benchmarkDigest"],
+            "benchmark_content_digest": catalog.get("benchmarkContentDigest"),
+            "official": catalog["official"],
+            "score_scale": scale,
+        }
+        if self.config.get("split_manifest") is not None:
+            # FlashRSI's ordered manifest selects from the checked catalog, without resampling.
+            from flashrsi.benchmarks.terminal_bench._splits import _manifest_splits
+
+            self._splits = _manifest_splits(self._tasks.values(), self.config)
+            self._tasks = {t.task_id: t for tasks in self._splits.values() for t in tasks}
+            ids = {role: [t.task_id for t in tasks] for role, tasks in self._splits.items()}
+            encoded = json.dumps(ids, sort_keys=True, separators=(",", ":")).encode()
+            metadata["split_digest"] = "sha256:" + hashlib.sha256(encoded).hexdigest()
+        self.metadata = MappingProxyType(metadata)
         references = self.options.get("credential_env", [])
         self.credential_env = {}
         for reference in references:

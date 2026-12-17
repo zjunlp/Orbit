@@ -15,6 +15,7 @@ import {
 } from "../../../contracts/index.ts";
 import { agentResponded } from "../../../sessions/index.ts";
 import type { RunDescription, ScoreReply, TrialRequest } from "../handlers.ts";
+import type { ComposePlan } from "./compose.ts";
 import { extensionOf } from "./extensions.ts";
 import { harborReward, rewardScaleIssue } from "./reward.ts";
 import type { HarborRegistration, HarborTask } from "./task.ts";
@@ -24,8 +25,8 @@ const RUNNER = "orbit_harbor_trial.py";
 export const TRIALS_DIR = "harbor";
 /** The runner process itself (Python, Harbor, compose clients), next to its environments. */
 const RUNNER_MEM_GB = 1;
-/** Harbor's default environment build and agent setup limits, inside Orbit's outer deadline. */
-const HARBOR_SETUP_SEC = 600 + 360;
+/** Harbor's default agent setup limit, inside Orbit's outer deadline. */
+const HARBOR_AGENT_SETUP_SEC = 360;
 
 /**
  * Stands for the instruction in the Agent argv Orbit renders. The runner substitutes the instruction
@@ -54,30 +55,32 @@ export function runnerScript(): string {
   throw new Error(`${RUNNER} is missing; reinstall the complete Orbit package`);
 }
 
-/**
- * What the Trial holds at once. A single-step Trial (and the last step) stops the agent environment
- * before a separate verifier starts (the shim refuses to start it otherwise), so phases take the
- * larger of the two; earlier steps of a multi-step task verify next to it, so they add up.
- * A compose service without limits counts as 1 CPU / 1 GB like Orbit's own services, and so does
- * the egress-control sidecar Harbor adds to an environment with any non-public network phase; GPU
- * reservations share one set of cards as in single-host Compose.
- */
-export function trialResources(t: HarborTask) {
-  const services = t.compose?.services ?? [];
-  const separate = t.verifier.mode === "separate";
-  const agentEgress = !t.env.network || (!separate && !t.verifier.network) ? 1 : 0;
-  const solve = {
-    cpus: t.env.cpus + services.reduce((n, s) => n + (s.cpus ?? 1), 0) + agentEgress,
-    memGB: t.env.memGB + services.reduce((n, s) => n + (s.memGB ?? 1), 0) + agentEgress,
-    gpus: t.env.gpus,
+/** Unbounded services, including Harbor's egress sidecar, count as 1 CPU / 1 GB each. */
+function phaseResources(env: HarborTask["env"], compose: ComposePlan | null, egress: boolean) {
+  const services = compose?.services ?? [];
+  return {
+    cpus:
+      Math.max(env.cpus, compose?.mainCpus ?? 0) +
+      services.reduce((n, s) => n + (s.cpus ?? 1), 0) +
+      Number(egress),
+    memGB:
+      Math.max(env.memGB, compose?.mainMemGB ?? 0) +
+      services.reduce((n, s) => n + (s.memGB ?? 1), 0) +
+      Number(egress),
+    gpus: env.gpus,
   };
-  const verifyEgress = separate && !t.verifier.network ? 1 : 0;
+}
+
+/** The final step releases its agent environment before starting the separate verifier. */
+export function trialResources(t: HarborTask) {
+  const separate = t.verifier.mode === "separate";
+  const solve = phaseResources(
+    t.env,
+    t.compose,
+    !t.env.network || (!separate && !t.verifier.network),
+  );
   const verify = separate
-    ? {
-        cpus: t.verifier.cpus + verifyEgress,
-        memGB: t.verifier.memGB + verifyEgress,
-        gpus: t.verifier.gpus,
-      }
+    ? phaseResources(t.verifier, t.verifier.compose, !t.verifier.network)
     : { cpus: 0, memGB: 0, gpus: 0 };
   const models = [...new Set([...(t.env.gpuModels ?? []), ...(t.verifier.gpuModels ?? [])])];
   // A step before the last one verifies while the agent environment stays up: both at once.
@@ -129,6 +132,8 @@ export function officialSolve(
   const phases = Math.max(1, t.steps);
   const agentSec = phases * (trial.timeoutMin ? trial.timeoutMin * 60 : (t.agentTimeoutSec ?? 600));
   const verifierSec = phases * (t.verifierTimeoutSec ?? 600);
+  // Harbor applies the task build timeout to every independent environment start.
+  const buildSec = t.buildTimeoutSec * (t.verifier.mode === "separate" ? 1 + phases : 1);
   const runner = [opts.harborPython, "-I", runnerScript(), request];
   const spec: RunDescription = {
     backend: "process",
@@ -139,7 +144,7 @@ export function officialSolve(
     composeProjects: overlapping(t) ? "concurrent" : "sequential",
     resources: trialResources(t),
     // Harbor enforces the task's own limits; Orbit's deadline only bounds a stuck runner.
-    timeoutMin: Math.ceil((agentSec + verifierSec + HARBOR_SETUP_SEC) / 60) + 10,
+    timeoutMin: Math.ceil((agentSec + verifierSec + buildSec + HARBOR_AGENT_SETUP_SEC) / 60) + 10,
   };
   return {
     spec,

@@ -1,6 +1,17 @@
 // Read the metadata Orbit needs for listing, compatibility and resource admission.
 // Harbor owns the environment, lifecycle, artifacts and verifier.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { basename, join, relative, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import type { BenchTask } from "../../../contracts/index.ts";
@@ -15,6 +26,7 @@ export interface HarborTask {
   reason: string | null;
   /** Service containers from environment/docker-compose.yaml. */
   compose: ComposePlan | null;
+  buildTimeoutSec: number;
   agentTimeoutSec: number | null;
   verifierTimeoutSec: number | null;
   env: Resources & {
@@ -23,6 +35,7 @@ export interface HarborTask {
   verifier: Resources & {
     network: boolean;
     mode: "separate" | "shared";
+    compose: ComposePlan | null;
   };
   tags: Record<string, string>;
   /** Conditions that differ from Harbor's, allowed by the registration and recorded on trials. */
@@ -198,25 +211,24 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
   const envDir = join(dir, "environment");
   if (!image && !existsSync(join(envDir, "Dockerfile")))
     problems.push("environment/Dockerfile missing");
-  const composePath = composeFile(envDir);
-  const memMb = num(environment.memory_mb);
-  const compose = composePath
-    ? parseCompose(
-        composePath,
-        {
-          ...vars(environment.env),
-          CONTEXT_DIR: envDir,
-          ...(num(environment.cpus) !== null ? { CPUS: String(environment.cpus) } : {}),
-          ...(memMb !== null ? { MEMORY: `${memMb}M` } : {}),
-        },
-        problems,
-        opts.hostNamespaces === "allow",
-      )
-    : null;
-  if (compose?.hostNamespaces && opts.hostNamespaces === "allow")
-    deviations.push(
-      "a compose service shares the host PID/cgroup namespace (registration allows it)",
-    );
+  const plan = (directory: string, env: Table) => {
+    const composePath = composeFile(directory);
+    const memMb = num(env.memory_mb);
+    return composePath
+      ? parseCompose(
+          composePath,
+          {
+            ...vars(env.env),
+            CONTEXT_DIR: directory,
+            ...(num(env.cpus) !== null ? { CPUS: String(env.cpus) } : {}),
+            ...(memMb !== null ? { MEMORY: `${memMb}M` } : {}),
+          },
+          problems,
+          opts.hostNamespaces === "allow",
+        )
+      : null;
+  };
+  const compose = plan(envDir, environment);
   const knownService = (name: string) =>
     name === "main" || compose?.services.some((s) => s.name === name);
   for (const raw of Array.isArray(toml.artifacts) ? toml.artifacts : []) {
@@ -259,6 +271,15 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     (str(table(verifier.environment).docker_image) ||
       existsSync(join(tests, "Dockerfile")) ||
       composeFile(tests));
+  // Bundled verifiers run from tests/. Otherwise Harbor starts another copy of environment/.
+  const verifierCompose = mode === "separate" ? plan(bundled ? tests : envDir, verifierEnv) : null;
+  if (
+    (compose?.hostNamespaces || verifierCompose?.hostNamespaces) &&
+    opts.hostNamespaces === "allow"
+  )
+    deviations.push(
+      "a compose service shares the host PID/cgroup namespace (registration allows it)",
+    );
   if (!steps && !bundled && !existsSync(join(tests, "test.sh")))
     problems.push("tests/test.sh missing");
   checkEnvironment(toml, problems);
@@ -273,6 +294,8 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     else envRes.gpuModels = gpuModels;
   }
   const verifyRes = resources(verifierEnv, envRes);
+  if (verifierCompose?.mainGpus)
+    verifyRes.gpus = Math.max(verifyRes.gpus, verifierCompose.mainGpus);
   const verifierModels = gpuTypes(verifierEnv.gpu_types, problems, "[verifier.environment]");
   if (verifierModels.length && mode === "separate") {
     if (!verifyRes.gpus)
@@ -319,12 +342,14 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     reason: problems.length ? [...new Set(problems)].join("; ") : null,
     steps,
     compose,
+    buildTimeoutSec: num(environment.build_timeout_sec) ?? 600,
     agentTimeoutSec: num(agent.timeout_sec),
     verifierTimeoutSec: num(verifier.timeout_sec),
     env: { ...envRes, network: publicNetwork(agent, environment) },
     verifier: {
       ...verifyRes,
       network: publicNetwork(verifier, verifierEnv),
+      compose: verifierCompose,
       mode: mode === "shared" ? "shared" : "separate",
     },
     tags: deviations.length ? { ...tags, deviations: deviations.join("; ") } : tags,
@@ -390,10 +415,11 @@ function brokenTask(dir: string, id: string, reason: string): HarborTask {
     supported: false,
     reason,
     compose: null,
+    buildTimeoutSec: 600,
     agentTimeoutSec: null,
     verifierTimeoutSec: null,
     env: r,
-    verifier: { ...r, mode: "separate" },
+    verifier: { ...r, mode: "separate", compose: null },
     tags: {},
     deviations: [],
     extension: null,
@@ -401,14 +427,56 @@ function brokenTask(dir: string, id: string, reason: string): HarborTask {
   };
 }
 
-export const toBenchTask = (t: HarborTask): BenchTask => ({
-  id: t.id,
-  title: t.title,
-  supported: t.supported,
-  reason: t.reason,
-  ...(t.methodLimit ? { methodLimit: t.methodLimit } : {}),
-  tags: t.tags,
-});
+/** Harbor's single-step Task.instruction, including universal newlines and strip_canary.
+ * No solution, test or later step may supply a catalog prompt. Never publish a partial prompt.
+ */
+function publicPrompt(t: HarborTask, scope: { root: string; remaining: number }) {
+  if (!t.supported || t.steps || scope.remaining <= 0) return;
+  let fd: number | undefined;
+  try {
+    const file = join(t.dir, "instruction.md");
+    const path = relative(scope.root, file);
+    if (path.startsWith(`..${sep}`)) return;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > 128 * 1024) return;
+    if (realpathSync(`/proc/self/fd/${fd}`) !== join(realpathSync(scope.root), path)) return;
+    const bytes = Buffer.alloc(stat.size);
+    if (readSync(fd, bytes, 0, stat.size, 0) !== stat.size) return;
+    if (fstatSync(fd).ctimeMs !== stat.ctimeMs) return;
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    let start = 0;
+    while (/^(<!--.*canary.*-->|#.*canary.*)$/i.test(lines[start]?.trim() ?? "")) start++;
+    while (start < lines.length && !lines[start]?.trim()) start++;
+    const prompt = lines.slice(start).join("\n");
+    const size = Buffer.byteLength(JSON.stringify({ public: { prompt } }));
+    if (!prompt || size > scope.remaining) return;
+    scope.remaining -= size;
+    return prompt;
+  } catch {
+    // This optional field must not prevent other tasks or control methods from running.
+    return;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+export function toBenchTask(
+  t: HarborTask,
+  scope = { root: t.dir, remaining: Infinity },
+): BenchTask {
+  const prompt = publicPrompt(t, scope);
+  return {
+    id: t.id,
+    title: t.title,
+    supported: t.supported,
+    reason: t.reason,
+    ...(t.methodLimit ? { methodLimit: t.methodLimit } : {}),
+    ...(prompt ? { public: { prompt } } : {}),
+    tags: t.tags,
+  };
+}
 
 export function harborTask(root: string, id: string, opts: HarborOptions = {}): HarborTask {
   const base = taskBase(root);

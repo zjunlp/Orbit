@@ -10,7 +10,7 @@ const AbsolutePath = z
 export const PreparationResource = z.object({
   id: ProfileName,
   label: z.string(),
-  kind: z.enum(["git", "file", "huggingface", "manual"]),
+  kind: z.enum(["git", "file", "huggingface", "harbor", "manual"]),
   url: z.url(),
   revision: z.string().optional(),
   /** Git recipes can omit submodules unrelated to their evaluation. */

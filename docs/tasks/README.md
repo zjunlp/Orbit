@@ -209,6 +209,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Harbor and code / research benchmarks
 
+- [SWE-bench Verified and Terminal-Bench 4.1.1](20261217-swe-tb411.md) — pinned preparation, image inventories, Harbor resources and fixed RSI splits.
 - [20261214](20261214-retire-ts-harbor.md) Retire TS Harbor execution and preserve historical reports
 - [20261214](20261214-harbor-migration.md) Official Harbor preparation, direct evidence and native bridges
 - [20261214](20261214-benchmark-routes.md) Execution paths, Harbor source identity and Terminal-Bench comparisons

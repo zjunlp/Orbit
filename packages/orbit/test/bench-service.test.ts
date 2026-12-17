@@ -1204,8 +1204,8 @@ process.stdin.on("end", () => {
     const effective = cli ?? taskTimeout ?? defaults;
     if (adapter === "harbor") {
       expect(spec?.backend).toBe("process");
-      // The Run also covers setup, verification and cleanup.
-      expect(spec?.timeoutMin).toBe((effective ?? 10) + 28);
+      // Separate environments each get a build budget, plus setup, verification and cleanup.
+      expect(spec?.timeoutMin).toBe((effective ?? 10) + 2 * 10 + 6 + 2 + 10);
       const request = JSON.parse(readFileSync(spec?.command?.[3] ?? "", "utf8"));
       expect(request.agent.overrideTimeoutSec).toBe(
         effective === undefined ? undefined : effective * 60,

@@ -10,6 +10,8 @@ orbit data search                        # every dataset with its versions (* ma
 orbit data search swe bench              # all words must match
 orbit data info swe-bench-verified       # versions, sources, license, pull commands
 orbit pull swe-bench-verified            # default version into <data>/datasets/<id>/<version>
+orbit pull swebench                      # Verified test Parquet and the matching harness source
+orbit pull terminal-bench-4@4.1.1 --harbor-python /opt/harbor-venv/bin/python
 orbit pull swe-bench-verified@2026-08-16 --to /data/swe-verified-new
 orbit pull longmemeval --include longmemeval_oracle.json   # only some Hugging Face files
 orbit pull swe-bench-lite --plan         # sources, destination and next steps; downloads nothing
@@ -34,6 +36,11 @@ The catalog has two kinds of entries:
 - **Recipe** entries mirror each benchmark family's preparation sources (`orbit bench resources`),
   at the revision the recipe pins. Two upstream recipes track a moving branch; their version is
   `unpinned` and the pulled commit is recorded.
+
+For Terminal-Bench 4.1.1, use the official Harbor interpreter on the daemon host or set
+`ORBIT_HARBOR_PYTHON` on the daemon. Orbit checks Hub revision 6, its configuration and each
+task digest. The previous Git snapshot is available as `terminal-bench-4@452bf30` for
+historical comparisons. Keep its registration separate. See [preparation and image checks](benchmark-resources.md#harbor-task-registrations).
 
 Hugging Face files are downloaded from one resolved commit and each file is checked against the
 Hub's SHA-256 (LFS files) or Git blob ID; a mismatching file is deleted, never accepted. Files and

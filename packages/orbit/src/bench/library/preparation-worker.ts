@@ -63,9 +63,36 @@ async function command(
   });
 }
 
-export async function validateResource(resource: PreparationResource, path: string): Promise<void> {
+async function harborDataset(
+  python: string | undefined,
+  resource: PreparationResource,
+  path: string,
+  operation: "download" | "check",
+) {
+  if (!python?.startsWith("/") || !resource.sha256 || !resource.revision)
+    throw new Error(
+      "A Harbor dataset requires an absolute Harbor Python path, revision and content hash.",
+    );
+  await command([
+    python,
+    "-I",
+    "-B",
+    join(preparationBundle(), "examples/tools/terminal_bench_4.py"),
+    operation,
+    path,
+    resource.revision,
+    resource.sha256,
+  ]);
+}
+
+export async function validateResource(
+  resource: PreparationResource,
+  path: string,
+  harborPython?: string,
+): Promise<void> {
   const st = statSync(path, { throwIfNoEntry: false });
   if (!st) throw new Error(`${resource.label}: local path does not exist: ${path}`);
+  if (resource.kind === "harbor") return harborDataset(harborPython, resource, path, "check");
   if (resource.kind === "git") {
     if (!st.isDirectory()) throw new Error(`${resource.label}: expected a Git checkout`);
     const git = async (...args: string[]) => {
@@ -105,10 +132,14 @@ export async function acquireResource(
   resource: PreparationResource,
   destination: string,
   token?: string,
-  opts: { hfEndpoint?: string; onResolved?: (revision: string) => void } = {},
+  opts: {
+    hfEndpoint?: string;
+    harborPython?: string;
+    onResolved?: (revision: string) => void;
+  } = {},
 ): Promise<string> {
   if (existsSync(destination)) {
-    await validateResource(resource, destination);
+    await validateResource(resource, destination, opts.harborPython);
     if (resource.kind === "huggingface")
       opts.onResolved?.(
         await hfCheck(resource.url, resource.revision ?? "main", destination, {
@@ -181,6 +212,8 @@ export async function acquireResource(
       rmSync(partial);
       throw new Error(`${resource.label}: downloaded SHA-256 mismatch; no resource was installed.`);
     }
+  } else if (resource.kind === "harbor") {
+    await harborDataset(opts.harborPython, resource, partial, "download");
   } else if (resource.kind === "huggingface") {
     const result = await hfDownload(resource.url, resource.revision ?? "main", partial, {
       endpoint: hfEndpoint(opts.hfEndpoint),
@@ -193,7 +226,7 @@ export async function acquireResource(
     throw new Error(
       `${resource.label}: follow the official access instructions and supply its local path.`,
     );
-  await validateResource(resource, partial);
+  await validateResource(resource, partial, opts.harborPython);
   renameSync(partial, destination);
   return destination;
 }
@@ -301,7 +334,7 @@ export async function prepareResources(
         `${resource.label}: ${resource.instructions} ${resource.authorizationUrl ?? resource.url}`,
       );
     } else if (step.action === "reuse") {
-      await validateResource(resource, step.path);
+      await validateResource(resource, step.path, harbor?.harborPython);
       resources[resource.id] = resolve(step.path);
       console.log(`Using existing ${resource.label}: ${step.path}`);
     } else {
@@ -309,6 +342,7 @@ export async function prepareResources(
         resource,
         step.path,
         resource.access === "authorization" ? token : undefined,
+        { harborPython: harbor?.harborPython },
       );
     }
     if (resource.kind === "git" && step.path && !/^[0-9a-f]{40}$/.test(resource.revision ?? "")) {
@@ -470,6 +504,9 @@ export async function prepareResources(
           : {}),
         ...(!importFile && taskSource?.revision
           ? { version: taskSource.revision, variant: "Git source" }
+          : {}),
+        ...(!importFile && family === "terminal-bench-4" && resources.hub
+          ? { version: "4.1.1", variant: "Harbor Hub revision 6" }
           : {}),
         ...registration.labels?.identity,
         id: identity.id,

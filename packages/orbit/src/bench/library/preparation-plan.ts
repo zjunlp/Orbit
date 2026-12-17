@@ -54,6 +54,9 @@ export function checkPreparationSettings(family: string, input: Input) {
     (file || !["model", "text"].includes(input.values.variant))
   )
     throw new UserError("HumanEval variant must be model or text on a generated registration.");
+  const preparePython = input.values.preparePython;
+  if (preparePython !== undefined && preparePython !== "python3" && !preparePython.startsWith("/"))
+    throw new UserError("preparePython must be python3 or an absolute interpreter path.");
   const namespaces = input.values.hostNamespaces;
   if (
     namespaces !== undefined &&
@@ -85,7 +88,9 @@ export function resolvePreparation(
       throw new UserError(`Unknown preparation setting: ${key}`);
   const file = checkPreparationSettings(family, input);
   const importing = Boolean(
-    file || route.preparation === "import" || recipe.fields.some((f) => f.id === "registration"),
+    file ||
+      route.preparation === "import" ||
+      recipe.fields.some((f) => f.id === "registration" && f.required),
   );
   const preview: PreparationPreview = {
     family,
@@ -149,6 +154,11 @@ export function resolvePreparation(
       );
     if (step.action === "reuse" && step.path && !existsSync(step.path))
       preview.pending.push(`${resource.id}: local reuse path not found.`);
+  }
+  if (family === "swebench") {
+    previewInstanceImages({ ...input.values, variant: "Verified-test" }, readMetadata, preview);
+    if (input.values.checkImages && !["local", "defer"].includes(input.values.checkImages))
+      throw new UserError("checkImages must be local or defer.");
   }
   for (const action of preparationDefinition(family).actions ?? [])
     if (!action.unless || !input.values[action.unless]) preview.actions.push(action.label);

@@ -12,7 +12,7 @@ import {
   resolveDatasetTarget,
   resourcePaths,
 } from "../src/bench/library/datasets.ts";
-import { hfDownload, parseHfUrl, selectFiles } from "../src/bench/library/huggingface.ts";
+import { hfCheck, hfDownload, parseHfUrl, selectFiles } from "../src/bench/library/huggingface.ts";
 import { preparationRecipes } from "../src/bench/library/preparation-recipes.ts";
 import { formatCatalog } from "../src/cli/datasets.ts";
 import { type OrbitClient, tryConnect } from "../src/client/index.ts";
@@ -58,6 +58,18 @@ describe("dataset catalog", () => {
   });
 
   it("resolves catalog versions and direct sources", () => {
+    const hub = resolveDatasetTarget("terminal-bench-4@4.1.1").version;
+    expect(resolveDatasetTarget("terminal-bench-4").version).toEqual(hub);
+    expect(hub.resources).toEqual(
+      preparationRecipes().find((r) => r.id === "terminal-bench-4")?.resources,
+    );
+    expect(hub.resources[0]).toMatchObject({
+      kind: "harbor",
+      revision: "6",
+      sha256: "bdba8bc617c2c6564db8745ace4339142e1a2c72d134ac7573d806be98980aa6",
+    });
+    expect(resolveDatasetTarget("terminal-bench-4@452bf30").version.resources[0]?.kind).toBe("git");
+    expect(DatasetPullInput.safeParse({ harborPython: "relative/path" }).success).toBe(false);
     expect(resolveDatasetTarget("swe-bench-verified").version.version).toBe("2025-02-18");
     expect(resolveDatasetTarget("swe-bench-verified@2026-08-16").version.default).toBe(false);
     expect(() => resolveDatasetTarget("swe-bench-verified@nope")).toThrow("available: 2025-02-18");
@@ -203,6 +215,13 @@ describe("Hugging Face downloads (local Hub fixture)", () => {
       await hfDownload(url, "main", dir, { endpoint, includes: ["data/*"] });
       expect(hub.requests.filter((p) => p.includes("/resolve/")).length).toBe(downloads);
       writeFileSync(join(dir, "data/dev.parquet"), "bad");
+      await expect(hfCheck(url, "main", dir, { endpoint, includes: ["data/*"] })).rejects.toThrow(
+        "Git blob mismatch",
+      );
+      await expect(hfCheck(url, "main", dir, { endpoint, includes: ["none/*"] })).rejects.toThrow(
+        "No files",
+      );
+      expect(readFileSync(join(dir, "data/dev.parquet"), "utf8")).toBe("bad");
       await hfDownload(url, "main", dir, { endpoint, includes: ["data/*"] });
       expect(readFileSync(join(dir, "data/dev.parquet"), "utf8")).toBe("dev");
     } finally {
@@ -278,6 +297,18 @@ describe("daemon pulls (local Hub fixture)", () => {
   });
 
   it("previews without side effects and refuses gated pulls without accepted terms", async () => {
+    const absent = await client.datasetPullPlan("terminal-bench-4", {
+      harborPython: join(root, "absent"),
+    });
+    expect(absent.pending.join(" ")).toContain("--harbor-python");
+    const available = await client.datasetPullPlan("terminal-bench-4", {
+      harborPython: process.execPath,
+    });
+    expect(available).toMatchObject({
+      version: "4.1.1",
+      resources: [{ kind: "harbor", revision: "6" }],
+      pending: [],
+    });
     const plan = await client.datasetPullPlan("hle");
     expect(plan.pending.join("\n")).toContain("--accept-terms");
     await expect(client.datasetPull("hle")).rejects.toThrow("--accept-terms");
@@ -287,13 +318,18 @@ describe("daemon pulls (local Hub fixture)", () => {
     expect(await client.list()).toEqual([]);
   });
 
-  it("pulls through a Run, registers the version and recognizes a repeat", async () => {
-    const run = await client.datasetPull("hf:org/demo", { hfEndpoint: endpoint });
-    let status = await client.datasetPullStatus(run.id);
+  async function waitForPull(id: string) {
+    let status = await client.datasetPullStatus(id);
     for (let i = 0; i < 600 && status.state === "running"; i++) {
       await new Promise((r) => setTimeout(r, 100));
-      status = await client.datasetPullStatus(run.id);
+      status = await client.datasetPullStatus(id);
     }
+    return status;
+  }
+
+  it("pulls through a Run, registers the version and recognizes a repeat", async () => {
+    const run = await client.datasetPull("hf:org/demo", { hfEndpoint: endpoint });
+    const status = await waitForPull(run.id);
     expect(status.state, status.pending.join("\n")).toBe("pulled");
     expect(status.dataset).toMatchObject({ name: "demo", version: hub.sha.slice(0, 12) });
     expect(status.dataset?.source?.resources.data).toMatchObject({
@@ -317,5 +353,44 @@ describe("daemon pulls (local Hub fixture)", () => {
     expect(
       (await client.datasetPullPlan("hf:org/demo", { directory: other })).pending[0],
     ).toContain("Dataset name demo already points to");
+  }, 60_000);
+
+  it("recovers an unregistered pinned Hub export only after a read-only check", async () => {
+    const directory = join(root, "interrupted-hub");
+    const harborPython = join(root, "fixture-hub-interpreter");
+    const config = join(directory, "official-config.yaml");
+    const ref = "terminal-bench-4@4.1.1";
+    const options = { directory, harborPython };
+    mkdirSync(directory);
+    writeFileSync(
+      harborPython,
+      `#!/bin/sh
+set -e
+test "$4" = check
+test "$6" = 6
+test "$7" = "$(cat "$5/official-config.yaml")"
+`,
+      { mode: 0o700 },
+    );
+    writeFileSync(config, "incomplete");
+    await expect(client.datasetPull("terminal-bench-4@452bf30", options)).rejects.toThrow(
+      "already contains other files",
+    );
+    const failed = await waitForPull((await client.datasetPull(ref, options)).id);
+    expect(failed.state).toBe("failed");
+    expect(readFileSync(config, "utf8")).toBe("incomplete");
+    expect((await client.datasetPullPlan(ref, options)).registered).toBe(false);
+    const digest = resolveDatasetTarget(ref).version.resources[0]?.sha256;
+    if (!digest) throw new Error("missing Hub pin");
+    writeFileSync(config, digest);
+    const restored = await waitForPull((await client.datasetPull(ref, options)).id);
+    expect(restored.state, restored.pending.join("\n")).toBe("pulled");
+    expect(restored.dataset?.source?.resources.hub).toMatchObject({
+      kind: "harbor",
+      sha256: digest,
+      path: directory,
+    });
+    expect(readFileSync(config, "utf8")).toBe(digest);
+    expect(existsSync(`${directory}.partial`)).toBe(false);
   }, 60_000);
 });

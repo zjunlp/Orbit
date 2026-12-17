@@ -105,7 +105,7 @@ Orbit 先对每个任务的有效结果求均值，再对各任务求均值。�
 
 | 方向 | 示例 |
 | --- | --- |
-| 代码与终端 | HumanEval、SWE-bench、Terminal-Bench 4.0 |
+| 代码与终端 | HumanEval、SWE-bench、Terminal-Bench 4.1.1 |
 | 科研与模型开发 | ASI-Bench、LongDS-Bench、ResearchClawBench、PostTrainBench |
 | 工具、交互与游戏 | BFCL、τ²-bench、AppWorld、AgentDojo、TextArena |
 | 浏览器、桌面与移动端 | MiniWoB++、WebVoyager、Online-Mind2Web、OSWorld-V2、MobileWorld |

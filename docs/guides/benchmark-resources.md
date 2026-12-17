@@ -141,13 +141,30 @@ If an imported native definition references a named dataset, register its existi
 automatically. Existing registrations with different settings are kept; use `--name` for a new
 single-suite setup, or a separate generated definition for a multi-suite setup.
 
-LegalBench, LawBench, HealthBench, LongMemEval, FinanceBench, AgentDojo, SWE-bench, AppWorld,
+LegalBench, LawBench, HealthBench, LongMemEval, FinanceBench, AgentDojo, AppWorld,
 miniF2F and MMAU currently provide setup guidance and definition import in this workflow.
 Complete the original adapter guide first, then pass `--registration-file` or set the
 `registration` input. These entries do not automate source downloads, image preparation,
 judge configuration or toolchain installation. Missing setup stays pending.
 
-For a SWE-bench import, `--plan` inspects the definition and image map (up to 1 MiB each).
+## SWE-bench Verified
+
+Use the [Verified setup and image inventory](../../examples/bench-adapters/swebench/README.md)
+to prepare the scoring dependencies and a map of immutable images for the selected tasks.
+The preparation interpreter needs Python 3.11 with PyArrow.
+
+```bash
+orbit pull swebench
+orbit bench prepare swebench --name swe-verified --plan \
+  --set preparePython=/opt/swe-venv/bin/python \
+  --set harnessDeps=/datasets/harness-deps --set imageMap=/datasets/instance-images.json
+```
+
+After the pull finishes, remove `--plan` to convert and check the 500 original test rows,
+check the harness and inspect the mapped local images. Use a fresh registration for a
+different selection. Run controls on the execution host before submitting a batch.
+
+For a Lite or Verified `--registration-file` import, `--plan` inspects the definition and image map (up to 1 MiB each).
 `imageMap.pinned` counts immutable references. For Verified, `minimumMissing` is a lower bound
 against 500 tasks. The map may contain unrelated IDs. Check actual task coverage after registration
 and confirm the images are present on the execution node.
@@ -175,7 +192,7 @@ orbit bench prepare terminal-bench-science --name science-official \
   --set harborPython=/opt/harbor-venv/bin/python
 ```
 
-Use `--reuse source=/absolute/path/to/checkout` to reuse the pinned checkout. Generated
+For Git recipes such as Terminal-Bench Science, use `--reuse source=/absolute/path/to/checkout` to reuse the pinned checkout. Generated
 registrations of upstream Git task directories identify the revision and require a clean
 `tasks/` tree, including untracked files. Preparation checks that the interpreter imports
 Harbor Trial and records the Harbor version. A version change stops execution before the
@@ -198,20 +215,27 @@ listing includes controls-only tasks. Neither view checks credentials, resources
 Select task IDs explicitly when any chosen method has restrictions. Orbit rejects incompatible
 submissions without discarding samples.
 
-The two Terminal-Bench recipes run **Git source snapshots**. With Harbor 0.27.0, the 4.0
-checkout lists 66 tasks, of which two require MCP or Skills unavailable to the CLI connector.
-Only one 4.0 task digest matches the bundled `dataset.toml`, and none match Hub revision 4.
-The release workflow pins prebuilt images and regenerates the task manifest. Keep 4.0 Git and
-Hub results separate. All 70 Science task digests match the bundled manifest and Hub revision 10.
-Matching task content alone does not establish full-suite scoring parity. [Scope and comparison procedure](../tasks/20261214-benchmark-routes.md).
-
-Register downloaded Hub tasks separately from Git sources. For example, use the directory
-containing the extracted task directories and keep the package digests for comparison.
+Terminal-Bench 4.1.1 uses the **Harbor Hub release at revision 6**. The recipe can download it,
+reuse a matching `orbit pull`, or check a complete export supplied with `--reuse hub=/data/tb411`.
+The export root must contain the 66 task directories and `official-config.yaml`. The official
+packager checks task contents. Keep inventory files outside the export. Orbit checks the config
+digest and uses the experiment's own sampling and retry settings. Keep historical Git snapshot
+results separate. Two tasks require MCP or Skills unavailable to the CLI connector. Check GPU
+requirements separately from method coverage.
 
 ```bash
-orbit bench add tb4-hub-r4 /data/tb4-hub-r4/tasks --adapter harbor \
-  -c harborPython=/opt/harbor-venv/bin/python -c harborVersion=0.27.0
+orbit pull terminal-bench-4@4.1.1 --harbor-python /opt/harbor-venv/bin/python
+# After the pull, use its reported export directory and a JSON array of selected task IDs.
+/opt/harbor-venv/bin/python -I -B examples/tools/terminal_bench_4.py images \
+  /data/tb411 --tasks /data/selected.json --out /data/tb411-check
 ```
+
+The helper writes `required-images.json` for the task, verifier and Compose services.
+Add `--plan` to skip Docker inspection. Otherwise, missing local digests are written to
+`missing-images.json` and cause exit code 2. Use a new output directory for each check.
+The helper checks only the digests listed by Docker. It never pulls images. Confirm platform
+compatibility, check disk capacity and run the controls on the execution
+host. [Earlier Git comparisons and scope](../tasks/20261214-benchmark-routes.md).
 
 [TextArena](textarena.md) records supported game conversations on the official path.
 [Embodied First Exam](embodied-first-exam.md) excludes tasks requiring host namespaces by default.

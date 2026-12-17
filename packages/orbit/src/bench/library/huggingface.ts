@@ -123,13 +123,12 @@ async function digest(file: string, algorithm: "sha256" | "sha1", prefix?: strin
   return hash.digest("hex");
 }
 
-/** Size always; content (SHA-256 for LFS files, Git blob ID otherwise) when `content` is set. */
-export async function checkFile(root: string, file: HfFile, content: boolean): Promise<void> {
+/** Check both new and cached files against the same published content IDs. */
+async function checkFile(root: string, file: HfFile): Promise<void> {
   const path = join(root, file.path);
   const st = statSync(path, { throwIfNoEntry: false });
   if (!st?.isFile()) throw new Error(`missing ${file.path}`);
   if (st.size !== file.size) throw new Error(`${file.path}: expected ${file.size} bytes`);
-  if (!content) return;
   if (file.sha256) {
     if ((await digest(path, "sha256")) !== file.sha256)
       throw new Error(`${file.path}: SHA-256 mismatch`);
@@ -162,7 +161,7 @@ export async function hfDownload(
   for (const file of files) {
     const target = join(directory, file.path);
     try {
-      await checkFile(directory, file, true);
+      await checkFile(directory, file);
       continue;
     } catch {}
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
@@ -172,7 +171,7 @@ export async function hfDownload(
     const resume = existsSync(target) && statSync(target).size < file.size;
     await curl([...(resume ? ["--continue-at", "-"] : []), "--output", target, source], opts.token);
     try {
-      await checkFile(directory, file, true);
+      await checkFile(directory, file);
     } catch (e) {
       rmSync(target, { force: true });
       throw e;
@@ -181,15 +180,18 @@ export async function hfDownload(
   return { resolved: listing.sha, files: files.length, bytes };
 }
 
-/** Recheck an existing download against the Hub listing (sizes only, without re-hashing). */
+/** Recheck an existing download without changing the user's files. */
 export async function hfCheck(
   url: string,
   revision: string,
   directory: string,
   opts: { endpoint: string; token?: string; includes?: string[] },
 ): Promise<string> {
-  const listing = await hfListing(parseHfUrl(url), revision, opts);
-  for (const file of selectFiles(listing.files, opts.includes))
-    await checkFile(directory, file, false);
+  const repo = parseHfUrl(url);
+  const listing = await hfListing(repo, revision, opts);
+  const files = selectFiles(listing.files, opts.includes);
+  if (!files.length)
+    throw new Error(`No files of ${repo.repo}@${revision} match ${opts.includes?.join(", ")}`);
+  for (const file of files) await checkFile(directory, file);
   return listing.sha;
 }

@@ -16,6 +16,7 @@ export const PullPlan = z.object({
   directory: z.string(),
   paths: z.record(z.string(), z.string()),
   hfEndpoint: z.string(),
+  harborPython: z.string().optional(),
   tokenEnv: z.string().optional(),
 });
 export type PullPlan = z.infer<typeof PullPlan>;
@@ -54,6 +55,7 @@ export async function pullDataset(plan: PullPlan): Promise<PullResult> {
     let resolved: string | undefined;
     await acquireResource(resource, path, resource.access === "authorization" ? token : undefined, {
       hfEndpoint: plan.hfEndpoint,
+      harborPython: plan.harborPython,
       onResolved: (r) => (resolved = r),
     });
     if (resource.kind === "git") {
