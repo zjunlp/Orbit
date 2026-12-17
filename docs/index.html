@@ -5,21 +5,33 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Orbit · Agent 评测与资源调度</title>
     <meta name="description" content="Orbit 是 ZJUNLP 的开源 Agent 评测与资源调度平台。在自己的机器上运行基准测试，查看轨迹并为 RSI 实验调度计算资源。">
+    <meta name="theme-color" content="#ffffff">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Orbit">
     <meta property="og:title" content="Orbit · Agent evaluation and resource scheduling">
     <meta property="og:description" content="Run agent benchmarks on your own machines. Trace each score to the task, run and evidence behind it.">
     <meta property="og:image" content="https://zjunlp.github.io/Orbit/assets/home/moon.webp">
+    <meta property="og:image:alt" content="A satellite orbiting the Moon">
+    <meta name="twitter:card" content="summary_large_image">
     <meta property="og:url" content="https://zjunlp.github.io/Orbit/">
     <link rel="canonical" href="https://zjunlp.github.io/Orbit/">
     <link rel="alternate" hreflang="en" href="https://zjunlp.github.io/Orbit/?lang=en">
     <link rel="alternate" hreflang="zh-CN" href="https://zjunlp.github.io/Orbit/">
     <link rel="preload" href="assets/home/inter.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="assets/home/moon.webp" as="image" type="image/webp" fetchpriority="high">
     <link rel="icon" href="assets/home/orbit.webp">
     <link rel="stylesheet" href="assets/home/home.css">
     <script defer src="assets/home/home.js"></script>
   </head>
   <body id="overview">
     <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="symbols" aria-hidden="true">
-      <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+      <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></symbol>
+      <symbol id="topic-software" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5"/><path class="accent" d="m14 4-4 16"/></symbol>
+      <symbol id="topic-research" viewBox="0 0 24 24"><path d="M8 3h8m-6 0v6L4 19q-1 2 2 2h12q3 0 2-2L14 9V3"/><path class="accent" d="M8 15q2-1 4 0t4 0"/></symbol>
+      <symbol id="topic-tools" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path class="accent" d="M17.5 3v7M14 6.5h7"/></symbol>
+      <symbol id="topic-web" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20"/><path class="accent" d="M6 7h.2M9 7h.2"/></symbol>
+      <symbol id="topic-knowledge" viewBox="0 0 24 24"><path d="m2 15 10 5 10-5M2 10l10-5 10 5-10 5z"/><path class="accent" d="M12 10h.1" stroke-width="3"/></symbol>
+      <symbol id="topic-embodied" viewBox="0 0 24 24"><path d="M12 7V3m-2 0h4M2 13v3m20-3v3"/><rect x="5" y="7" width="14" height="13" rx="4"/><path class="accent" d="M10 12v3m4-3v3"/></symbol>
       <symbol id="clipboard" viewBox="0 0 24 24">
         <rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1.5 1.5 0 0 0-1.5-1.5h-10A1.5 1.5 0 0 0 2 4v10a1.5 1.5 0 0 0 1.5 1.5H5"/>
       </symbol>
@@ -39,8 +51,8 @@
         <a class="brand" href="#overview"><img src="assets/home/orbit.webp" alt="" width="48" height="48">Orbit</a>
         <nav id="nav" aria-label="主导航">
           <a href="#overview" aria-current="location" data-en="Overview">概览</a>
-          <a href="#workflow" data-en="Workflow">评测流程</a>
           <a href="#integrations" data-en="Integrations">集成目录</a>
+          <a href="#workflow" data-en="Example">评测示例</a>
           <a href="#start" data-en="Quickstart">快速开始</a>
           <a href="guide/" data-en="Docs">文档</a>
         </nav>
@@ -72,13 +84,19 @@
             </div>
             <h1 id="title" tabindex="-1">Orbit<span>.</span></h1>
             <p class="tagline" data-en="Agent evaluation and scheduling">Agent 评测与资源调度</p>
-            <p class="summary" data-en="Compare agents on the same tasks and trace each score back to its evidence. Orbit schedules CPU, memory and GPUs on your machines.">在同一组任务上对比 Agent，追溯每个分数的依据。由 Orbit 在本地调度 CPU、内存和 GPU。</p>
+            <p class="summary"><span data-en="Compare agents on the same tasks and inspect their traces.">对比 Agent 表现，回看任务执行轨迹。</span> <span data-en="Orbit schedules CPU, memory and GPUs on your machines.">在本地调度 CPU、内存和 GPU。</span></p>
             <div class="actions">
               <a class="primary" href="#start"><span data-en="Get started">快速开始</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
-              <a class="secondary" href="#workflow"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#book"/></svg><span data-en="View example">查看评测示例</span></a>
+              <a class="secondary" href="guide/"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#book"/></svg><span data-en="User guide">使用手册</span></a>
             </div>
             <div class="install">
-              <span aria-hidden="true">$</span>
+              <label class="installer">
+                <select id="installer" aria-label="安装方式">
+                  <option value="npm">npm</option>
+                  <option value="pip">pip</option>
+                  <option value="uv">uv</option>
+                </select><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#down"/></svg>
+              </label>
               <code id="install-command">npm install -g @zjunlp/orbit</code>
               <button type="button" class="copy" data-copy="install-command" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button>
             </div>
@@ -139,7 +157,7 @@
                   <path class="play" d="M6 3.5v13L16 10z"/>
                 </svg>
               </button>
-              <input id="phase" type="range" min="0" max="360" value="315" aria-label="调整卫星位置">
+              <input id="phase" type="range" min="0" max="360" value="315" aria-valuetext="315°" aria-label="调整卫星位置">
               <span class="degrees" aria-hidden="true">315°</span>
             </div>
           </div>
@@ -152,7 +170,7 @@
             <svg viewBox="0 0 48 48" aria-hidden="true">
                 <path d="m4 15 20-10 20 10-20 10Z"/><path class="accent" d="m5 24 19 10 19-10"/><path d="m5 33 19 10 19-10"/>
               </svg>
-            <span><strong>63</strong><span data-en="Benchmarks">评测基准家族</span></span>
+            <span><strong>63</strong><span data-en="Benchmark families">基准家族</span></span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
           </a>
           <a href="#agents">
@@ -182,104 +200,22 @@
         </div>
       </div>
 
-      <section id="workflow" class="section wrap" aria-labelledby="flow-title">
-        <div class="eyebrow">Workflow</div>
-        <h2 id="flow-title" data-en="Behind every score">从一个分数看懂评测</h2>
-        <div class="flow-grid">
-          <div class="stages">
-            <button type="button" data-stage="report" aria-controls="report" aria-pressed="true">
-              <span class="index">01</span>
-              <span><strong data-en="Compare results">对比评测结果</strong><span data-en="Compare two attempts per method on the same addition task. Select a row to inspect its score.">同一道加法题，空答案和参考答案各运行两次。选中一行，查看它为什么得到这个分数。</span></span>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
-            </button>
-            <button type="button" data-stage="evidence" aria-controls="evidence" aria-pressed="false">
-              <span class="index">02</span>
-              <span><strong data-en="Trace a score">追溯验证证据</strong><span data-en="Pin a report revision and find valid trials below full credit. Distinguish wrong answers from missing evidence or execution errors.">固定报告版本，筛选未得满分的有效样本。区分答错、执行失败和缺少验证证据。</span></span>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
-            </button>
-            <button type="button" data-stage="schedule" aria-controls="schedule" aria-pressed="false">
-              <span class="index">03</span>
-              <span><strong data-en="Inspect scheduling">了解资源调度</strong><span data-en="Queue runs by CPU, memory and GPU needs. Inspect time spent waiting and running. Orbit releases reservations after cleanup.">任务按 CPU、内存和 GPU 需求排队，确认清理后释放资源。查看每次运行的排队与执行耗时。</span></span>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
-            </button>
-          </div>
-
-          <p class="stage-hint"></p>
-          <div class="demo">
-            <div class="demo-head">
-              <span><img src="assets/home/orbit.webp" width="32" height="32" alt="">Orbit <i>/</i> demo <i>/</i> addition</span>
-              <span data-en="Tutorial example">教程示例</span>
-            </div>
-            <div id="report">
-              <div class="paper">
-                <div class="paper-title"><h3 data-en="Evaluation report">评测报告</h3><span>REV. 01</span></div>
-                <div class="report-row labels">
-                  <span data-en="Method">对照方法</span><span data-en="Valid">有效试验</span><span data-en="Score">得分</span>
-                </div>
-                <button class="report-row" data-method="empty" aria-pressed="false" type="button">
-                  <span>empty</span><span>2 / 2</span><span><i></i>0%</span>
-                </button>
-                <button class="report-row" data-method="oracle" aria-pressed="true" type="button">
-                  <span>oracle</span><span>2 / 2</span><span><i></i>100%</span>
-                </button>
-                <div aria-live="polite" class="verdict">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg>
-                  <p id="oracle-note" data-en="17 + 25 = 42. The reference solver writes 42 to answer.txt. Each raw score of 1/1 appears as 100% in the report.">17 + 25 = 42。参考程序将 42 写入 answer.txt。两次原始判分都是 1/1，报告显示为 100%。</p>
-                  <p id="empty-note" hidden data-en="The empty control writes no answer. The grader completed both trials. Each 0/1 is a valid score of 0%.">空答案对照没有提交答案。评分器正常执行，两次原始判分都是 0/1，报告显示为有效的 0%。</p>
-                </div>
-              </div>
-              <div class="demo-foot">
-                <div class="command"><code id="report-cmd">orbit bench report JOB_ID --revision 1</code><button type="button" class="copy" data-copy="report-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
-                <a class="guide" href="guide/#reports-web"><span data-en="Evaluation history">评测历史</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
-              </div>
-            </div>
-            <div id="evidence" hidden>
-              <div class="paper">
-                <div class="paper-title"><h3 data-en="Trials below full credit">未得满分的样本</h3><span>REV. 01</span></div>
-                <dl class="facts">
-                  <div><dt data-en="Task">任务</dt><dd>addition</dd></div>
-                  <div><dt data-en="Filter">筛选条件</dt><dd>--outcome fail</dd></div>
-                  <div><dt data-en="Matched trials">匹配的试验</dt><dd>empty #1 · empty #2</dd></div>
-                  <div><dt data-en="Raw verdict">原始判分</dt><dd>valid · 0 / 1</dd></div>
-                </dl>
-                <p data-en="Replace JOB_ID with the calibration job ID to read verification evidence for both trials.">用校准得到的作业 ID 替换 JOB_ID，即可查询两个样本的验证记录。</p>
-              </div>
-              <div class="demo-foot">
-                <div class="command"><code id="evidence-cmd">orbit evidence query JOB_ID --report 1 --outcome fail --include verification --json</code><button type="button" class="copy" data-copy="evidence-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
-                <a class="guide" href="guide/#reports-evidence"><span data-en="Evidence queries">证据查询</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
-              </div>
-            </div>
-            <div id="schedule" hidden>
-              <div class="paper">
-                <div class="paper-title"><h3 data-en="Solve request">解题资源申请</h3><span>resources.json</span></div>
-                <div class="budgets">
-                  <span><b>1</b> CPU</span><span><b>1</b> GiB RAM</span><span><b>0</b> GPU</span>
-                </div>
-                <p data-en="Each tutorial solve requests these resources. Check the timeline for phase durations. For jobs that ran an agent, use orbit bench usage JOB_ID to see measured usage.">这是示例中每次解题申请的资源。用时间线查看各阶段耗时。对于运行了 Agent 的作业，可用 orbit bench usage JOB_ID 查看实测用量。</p>
-              </div>
-              <div class="demo-foot">
-                <div class="command"><code id="timeline-cmd">orbit bench timeline JOB_ID</code><button type="button" class="copy" data-copy="timeline-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
-                <a class="guide" href="guide/#resources-gpu"><span data-en="GPU scheduling">GPU 调度指南</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-
       <section id="integrations" class="section wrap" aria-labelledby="library-title">
+        <span id="benchmarks" class="jump" aria-hidden="true"></span>
+        <span id="agents" class="jump" aria-hidden="true"></span>
+        <span id="rsi" class="jump" aria-hidden="true"></span>
         <div class="eyebrow">Integrations</div>
         <div class="section-head">
-          <h2 id="library-title" data-en="Explore integrations">探索集成目录</h2>
+          <h2 id="library-title" data-en="Explore integrations">集成目录</h2>
           <div class="tabs">
-            <button type="button" data-group="benchmarks" aria-pressed="true" aria-controls="benchmarks"><span data-en="Benchmarks">评测基准</span></button>
-            <button type="button" data-group="agents" aria-pressed="false" aria-controls="agents"><span data-en="Agents">Agent</span></button>
-            <button type="button" data-group="rsi" aria-pressed="false" aria-controls="rsi"><span data-en="RSI frameworks">RSI 框架</span></button>
+            <button type="button" data-group="benchmarks" aria-pressed="true" aria-controls="benchmarks-panel"><span data-en="Benchmarks">评测基准</span></button>
+            <button type="button" data-group="agents" aria-pressed="false" aria-controls="agents-panel"><span data-en="Agents">Agent</span></button>
+            <button type="button" data-group="rsi" aria-pressed="false" aria-controls="rsi-panel"><span data-en="RSI frameworks">RSI 框架</span></button>
           </div>
         </div>
-        <div id="benchmarks">
+        <div id="benchmarks-panel">
           <div class="tools">
-            <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#search"/></svg><input type="search" id="query" aria-label="搜索基准" placeholder="搜索名称或 ID" autocomplete="off"></label>
+            <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#search"/></svg><input type="search" id="query" aria-label="搜索基准" placeholder="搜索名称或 ID" aria-controls="families" aria-keyshortcuts="/" autocomplete="off"><kbd aria-hidden="true">/</kbd></label>
             <div class="filters">
               <button type="button" data-category="all" aria-pressed="true" data-en="All">全部</button>
               <button type="button" data-category="software" aria-pressed="false" data-en="Coding">代码与终端</button>
@@ -357,45 +293,136 @@
           </div>
           <div id="no-match" hidden>
             <span data-en="No matching benchmarks. Try another name or category.">没有匹配的基准。试试其他名称或分类。</span>
-            <button type="button" id="clear" data-en="Clear filters">重置筛选</button>
           </div>
           <div class="results">
-            <span id="count" aria-live="polite"></span>
+            <div class="result-count"><span id="count" role="status"></span><button type="button" id="clear" hidden data-en="Reset">重置</button></div>
             <button id="more" type="button" aria-controls="families" aria-expanded="false" hidden><span></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#down"/></svg></button>
             <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/catalog.md"><span data-en="Integration scope">接入与验证范围</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
           </div>
-          <p class="hint"><span data-en="Explore 65 integrations or use Harbor, a manifest, the Python SDK or a native adapter to ">已有 65 条接入路径。也可通过 Harbor、Manifest、Python SDK 或原生适配器</span><a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/bench-adapter.md" data-en="add your own benchmark.">接入自己的基准。</a></p>
+          <p class="hint"><span data-en="MiniWoB++ and LIBERO each have two integrations, bringing the total to 65.">63 个基准家族共有 65 条接入路径，其中 MiniWoB++ 和 LIBERO 各有两种。</span> <a href="guide/#benchmarks-harbor"><span data-en="Add your own benchmark">接入自己的基准</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a></p>
         </div>
-        <div id="agents" hidden>
+        <div id="agents-panel" hidden>
           <dl class="entries">
-            <div><dt data-en="Verified in the registry">注册表已验证</dt><dd>Codex · Claude Code</dd></div>
-            <div><dt data-en="Recorded run, verification flag pending">有实跑记录，尚未标为已验证</dt><dd>DeepSeek Harness (dsh)</dd></div>
-            <div><dt data-en="Definitions awaiting real runs">已提供定义，待实跑</dt><dd>pi · OpenCode · Kimi CLI · Gemini CLI · Qwen Code · Aider · Goose · GitHub Copilot CLI · Mini-SWE-agent</dd></div>
+            <div><dt data-en="Verified">已验证</dt><dd>Codex · Claude Code</dd></div>
+            <div><dt data-en="Tested, awaiting verification">已运行，待验证</dt><dd>DeepSeek Harness (dsh)</dd></div>
+            <div><dt data-en="Defined, awaiting real runs">已提供配置，待运行</dt><dd>pi · OpenCode · Kimi CLI · Gemini CLI · Qwen Code · Aider · Goose · GitHub Copilot CLI · Mini-SWE-agent</dd></div>
           </dl>
           <a class="guide" href="guide/#agents"><span data-en="Agent setup and credentials">查看安装与认证方式</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
         </div>
-        <div id="rsi" hidden>
+        <div id="rsi-panel" hidden>
           <dl class="entries">
             <div><dt>HarnessGrad</dt><dd><span data-en="Read scores and traces per round. Reopen a retained round to recover its evaluation.">按轮次读取分数和轨迹，中断后可恢复已保存的评测。</span></dd></div>
             <div><dt>FlashRSI</dt><dd><span data-en="Use public text tasks with a higher-is-better mean score. Supply a stable call_id for replay.">使用公开文本任务，主指标越高越好，按均值汇总。复用稳定的 call_id 可回放评测。</span></dd></div>
           </dl>
           <p data-en="Recursive self-improvement frameworks select candidates and tasks. The benchmark defines scoring. Both reference plugins require a framework hook. You can also call the Python SDK directly.">递归自我改进（RSI）框架选择候选和任务，基准定义评分规则。两种参考插件都需要框架的评测接口，也可以直接调用 Python SDK。</p>
-          <a class="guide" href="guide/#sdk"><span data-en="RSI evaluation SDK">RSI 评测 SDK 指南</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a class="guide" href="guide/#sdk-plugins"><span data-en="RSI evaluation SDK">RSI 评测 SDK 指南</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
         </div>
       </section>
 
+      <section id="workflow" class="section wrap" aria-labelledby="flow-title">
+        <span id="report" class="jump" aria-hidden="true"></span>
+        <span id="evidence" class="jump" aria-hidden="true"></span>
+        <span id="schedule" class="jump" aria-hidden="true"></span>
+        <div class="eyebrow">Example</div>
+        <div class="section-head">
+          <h2 id="flow-title" data-en="A local evaluation">本地评测示例</h2>
+          <a class="guide" href="#start"><span data-en="Run this example">运行这个示例</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+        </div>
+        <div class="flow-grid">
+          <div class="stages">
+            <button type="button" data-stage="report" aria-controls="report-panel" aria-pressed="true">
+              <span class="index">01</span>
+              <span><strong data-en="Compare results">对比结果</strong><span data-en="Two controls each run twice on the same task. Select a row to see how the grader treats an empty answer and a reference answer.">同一道题，空答案和参考答案各运行两次。选择报告中的一行，查看对应的判分说明。</span></span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
+            </button>
+            <button type="button" data-stage="evidence" aria-controls="evidence-panel" aria-pressed="false">
+              <span class="index">02</span>
+              <span><strong data-en="Check the verdict">核对判分</strong><span data-en="Inspect the recorded verdicts for the selected control in revision 1. A valid trial can still score zero.">查看第 1 版报告中所选对照方法的判分记录。即使试验有效，答案也可能得零分。</span></span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
+            </button>
+            <button type="button" data-stage="schedule" aria-controls="schedule-panel" aria-pressed="false">
+              <span class="index">03</span>
+              <span><strong data-en="Inspect resources">查看资源</strong><span data-en="Each solve queues until its CPU and memory requests can be met. Orbit releases the reservation once cleanup is confirmed.">每次解题按申请的 CPU 和内存排队，资源就绪后开始运行。确认清理完成后，Orbit 释放预留资源。</span></span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
+            </button>
+          </div>
+
+          <p class="stage-hint"></p>
+          <div class="demo">
+            <div class="demo-head">
+              <span><img src="assets/home/orbit.webp" width="32" height="32" alt="">Orbit <i>/</i> demo <i>/</i> addition</span>
+              <span data-en="CPU example">CPU 示例</span>
+            </div>
+            <div id="report-panel">
+              <div class="paper">
+                <div class="paper-title"><h3 data-en="Evaluation report">评测报告</h3><span>REV. 01</span></div>
+                <div class="report-row labels">
+                  <span data-en="Method">对照方法</span><span data-en="Valid">有效试验</span><span data-en="Score / 100">得分 / 100</span>
+                </div>
+                <button class="report-row" data-method="empty" aria-pressed="false" type="button">
+                  <span>empty</span><span>2 / 2</span><span><i></i>0.00</span>
+                </button>
+                <button class="report-row" data-method="oracle" aria-pressed="true" type="button">
+                  <span>oracle</span><span>2 / 2</span><span><i></i>100.00</span>
+                </button>
+                <div aria-live="polite" class="verdict">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#info"/></svg>
+                  <p id="oracle-note" data-en="The reference solver writes 42 to answer.txt for 17 + 25. Both trials earn 1/1, or 100 on the report’s scale.">参考程序将 17 + 25 的结果 42 写入 answer.txt。两次判分都是 1/1，换算为百分制是 100 分。</p>
+                  <p id="empty-note" hidden data-en="The empty control submits no answer. Grading completes successfully on both trials and awards 0/1 each time.">空答案对照没有提交答案。评分器正常完成了两次判分，两次试验均有效，得分都是 0 分。</p>
+                </div>
+              </div>
+              <div class="demo-foot">
+                <div class="command"><code id="report-cmd">orbit bench report JOB_ID <span>--revision 1</span></code><button type="button" class="copy" data-copy="report-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <a class="guide" href="guide/#reports-revision"><span data-en="Read a report">解读报告</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+              </div>
+            </div>
+            <div id="evidence-panel" hidden>
+              <div class="paper">
+                <div class="paper-title"><h3 data-en="Grading evidence">判分记录</h3><span>REV. 01</span></div>
+                <dl class="facts">
+                  <div><dt data-en="Task">任务</dt><dd>addition</dd></div>
+                  <div><dt data-en="Filter">筛选条件</dt><dd id="outcome">--outcome pass</dd></div>
+                  <div><dt data-en="Matched trials">匹配的试验</dt><dd id="matched">oracle #1 · oracle #2</dd></div>
+                  <div><dt data-en="Raw verdict">原始判分</dt><dd id="raw-score">valid · 1 / 1</dd></div>
+                </dl>
+                <p data-en="The filter follows your selection in the report. Replace JOB_ID with the ID printed by calibration to inspect both trials.">筛选条件会随报告中选中的行变化。将 JOB_ID 换成校准得到的作业 ID，即可查询这两次试验的判分依据。</p>
+              </div>
+              <div class="demo-foot">
+                <div class="command"><code id="evidence-cmd">orbit evidence query JOB_ID <span>--report 1</span> <span id="evidence-filter">--outcome pass</span> <span>--include verification</span> <span>--json</span></code><button type="button" class="copy" data-copy="evidence-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <a class="guide" href="guide/#reports-evidence"><span data-en="Evidence queries">证据查询</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+              </div>
+            </div>
+            <div id="schedule-panel" hidden>
+              <div class="paper">
+                <div class="paper-title"><h3 data-en="Resources per solve">单次解题资源申请</h3><span>CPU</span></div>
+                <div class="budgets">
+                  <span><b>1</b> CPU</span><span><b>1</b> GiB RAM</span><span><b>0</b> GPU</span>
+                </div>
+                <p data-en="Use the timeline to review queue, startup, execution and cleanup times. The CPU example uses two controls, so it has no agent usage report.">时间线会列出排队、启动、执行和清理各阶段的耗时。这个示例只运行两种对照方法，不产生 Agent 用量报告。</p>
+              </div>
+              <div class="demo-foot">
+                <div class="command"><code id="timeline-cmd">orbit bench timeline JOB_ID</code><button type="button" class="copy" data-copy="timeline-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <a class="guide" href="guide/#resources-timing"><span data-en="Timing and usage">耗时与用量</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <section id="start" class="start" aria-labelledby="start-title">
         <div class="section wrap">
           <div class="eyebrow">Quickstart</div>
           <div class="section-head">
-            <h2 id="start-title" data-en="Run your first evaluation">在本地完成第一次评测</h2>
+            <h2 id="start-title" data-en="Run your first evaluation">在本地运行评测</h2>
             <a class="guide" href="guide/#start"><span data-en="Full tutorial">完整教程</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
           </div>
           <div class="setup">
             <div>
               <h3><span class="index">01</span><span data-en="Install Orbit">安装 Orbit</span></h3>
-              <p data-en="Use Linux, Git and Docker available without sudo. Pick one installer.">准备 Linux、Git 和无需 sudo 即可使用的 Docker。任选一种安装方式。</p>
+              <p data-en="Use Linux with Git, Python 3 and Docker available without sudo. Choose one installer.">需要 Linux、Git 和 Python 3。请确认无需 sudo 就能运行 Docker。</p>
+              <a class="guide" href="guide/#install-upgrade"><span data-en="Upgrade an existing installation">升级已有安装</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+            </div>
+            <div>
               <div class="tabs">
                 <button type="button" data-tool="npm" aria-pressed="true" aria-controls="npm"><span data-en="npm">npm</span></button>
                 <button type="button" data-tool="pip" aria-pressed="false" aria-controls="pip"><span data-en="pip">pip</span></button>
@@ -414,19 +441,39 @@
                 <small data-en="Requires uv and Python 3.10+. Node is included.">需要 uv 和 Python 3.10+，自动提供 Node。</small>
               </div>
             </div>
+          </div>
+          <div class="setup">
             <div>
-              <h3><span class="index">02</span><span data-en="Calibrate the CPU example">校准 CPU 示例</span></h3>
-              <p data-en="Have Python 3 and the python:3.12-slim image ready. Choose a new directory and name. No GPU or model account required.">准备 Python 3 和 python:3.12-slim 镜像，无需 GPU 或模型账号。使用新目录和未登记过的名称。</p>
-              <div class="command"><pre><code id="tutorial">orbit doctor
-orbit bench init demo "$HOME/orbit-demo"</code></pre><button type="button" class="copy" data-copy="tutorial" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
-              <small data-en="Review the generated definition. Follow the printed commands to register and calibrate. Look for demo: calibrated and save the job ID.">检查生成的定义，再按终端提示登记并校准。看到 demo: calibrated 后，记下作业 ID。</small>
+              <h3><span class="index">02</span><span data-en="Create the CPU example">创建 CPU 示例</span></h3>
+              <p data-en="Use a new directory and an unused name. Once the environment check passes, init creates the example files. No GPU or model account required.">使用新目录和未登记的基准名。检查通过后，init 会生成示例文件。无需 GPU 或模型账号。</p>
+              <a class="guide" href="guide/#install-check"><span data-en="Check your environment">检查运行环境</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+            </div>
+            <div>
+              <div class="command"><pre><code id="tutorial">orbit doctor &amp;&amp;
+orbit bench init demo <span>"$HOME/orbit-demo"</span></code></pre><button type="button" class="copy" data-copy="tutorial" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+              <small data-en="If the image is missing, run docker pull python:3.12-slim before calibration.">若本机没有示例镜像，请先运行 docker pull python:3.12-slim。</small>
             </div>
           </div>
-          <div class="review-block">
+          <div class="setup">
             <div>
-              <h3><span class="index">03</span><span data-en="Read the report">读取报告</span></h3>
-              <p data-en="Replace JOB_ID with your calibration job ID. Inspect trials locally or read the same report revision from Python.">将 JOB_ID 换成校准作业 ID。可在本地工作台查看每次试验，也可以通过 Python 读取同一版报告。</p>
-              <a class="guide" href="guide/#reports-evidence"><span data-en="Query sample evidence">查询样本证据</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+              <h3><span class="index">03</span><span data-en="Register and calibrate">登记并校准</span></h3>
+              <p data-en="Review benchmark.json, then run the commands printed by init. For the default path and name you can copy this block. Run it just once.">检查生成的 benchmark.json，再按终端提示登记并校准。使用上面的默认路径和名称时，可以直接复制这组命令。只需运行一次。</p>
+              <a class="guide" href="guide/#start-calibrate"><span data-en="How calibration works">了解校准过程</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+            </div>
+            <div>
+              <div class="command"><pre><code id="calibrate">orbit bench add-file <span>"$HOME/orbit-demo/benchmark.json"</span> <span>--check --json</span> &amp;&amp;
+orbit bench add-file <span>"$HOME/orbit-demo/benchmark.json"</span> <span>--create-only</span> &amp;&amp;
+orbit bench coverage demo &amp;&amp;
+orbit bench calibrate demo <span>--sample 1</span></code></pre><button type="button" class="copy" data-copy="calibrate" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+              <small data-en="Save the job ID in parentheses when calibration finishes.">校准完成后，记下括号内的作业 ID。</small>
+              <samp>demo: calibrated (job <mark>JOB_ID</mark>)</samp>
+            </div>
+          </div>
+          <div class="setup">
+            <div>
+              <h3><span class="index">04</span><span data-en="Read the report">读取报告</span></h3>
+              <p data-en="Replace JOB_ID with your job ID. Revision 1 should show four valid trials. The empty control scores 0 twice and the reference solver scores 100 twice.">把 JOB_ID 换成上一步的作业 ID。第 1 版报告应有四次有效试验，空答案两次得 0 分，参考答案两次得 100 分。</p>
+              <a class="guide" href="guide/#reports-evidence"><span data-en="Inspect grading evidence">核对判分记录</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
             </div>
             <div>
               <div class="tabs">
@@ -434,14 +481,14 @@ orbit bench init demo "$HOME/orbit-demo"</code></pre><button type="button" class
                 <button type="button" data-reader="python" aria-pressed="false" aria-controls="python"><span data-en="Python SDK">Python SDK</span></button>
               </div>
               <div id="cli">
-                <div class="command"><pre><code id="read-cli">orbit bench report JOB_ID --revision 1
+                <div class="command"><pre><code id="read-cli">orbit bench report JOB_ID <span>--revision 1</span>
 orbit web --open</code></pre><button type="button" class="copy" data-copy="read-cli" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
                 <small data-en="Keep the local Web login link private. It contains a credential.">本地 Web 登录链接包含访问凭据，请勿分享。</small>
               </div>
               <div id="python" hidden>
                 <small data-en="Install the SDK in a Python 3.11+ environment, then run the example. Scores in this tutorial use a 0–100 scale.">在 Python 3.11+ 环境安装 SDK，然后运行下方示例。教程的报告分数采用百分制。</small>
                 <div class="command"><pre><code id="sdk-install">python -m pip install "$(orbit sdk-path)"</code></pre><button type="button" class="copy" data-copy="sdk-install" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
-                <div class="command"><pre><code id="read-python">from pathlib import Path
+                <div class="command"><pre><code id="read-python" tabindex="0">from pathlib import Path
 from orbit_evals import EvaluationClient
 
 root = Path.home() / "orbit-study"
@@ -466,6 +513,7 @@ with EvaluationClient(work_root=root) as client:
         <a href="guide/" data-en="Docs">文档</a>
         <a href="https://github.com/zjunlp/Orbit/issues" data-en="Issues">问题反馈</a>
         <a href="https://github.com/zjunlp/Orbit">GitHub</a>
+        <a class="back-top" href="#overview"><span data-en="Back to top">回到顶部</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
     </footer>
     <div id="notice" role="status"></div>

@@ -97,3 +97,23 @@ it("keeps homepage documentation links and user guide sections reachable", () =>
     expect(path && existsSync(join(repoRoot, path)), path).toBe(true);
   }
 });
+
+it("connects homepage controls and keeps the calibration steps in sync with the guide", () => {
+  const home = readFileSync(join(repoRoot, "docs/index.html"), "utf8");
+  const guide = readFileSync(join(repoRoot, "docs/guide/index.html"), "utf8");
+  const ids = [...home.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  const targets = new Set(ids);
+  expect(targets.size).toBe(ids.length);
+  for (const [, id] of home.matchAll(/(?:href="#|aria-controls="|data-copy=")([^"]+)"/g)) {
+    expect(targets.has(id), id).toBe(true);
+  }
+  for (const [, tool] of home.matchAll(/<option value="([^"]+)"/g)) {
+    expect(home).toContain(`data-tool="${tool}"`);
+    expect(targets.has(`cmd-${tool}`)).toBe(true);
+  }
+  const commands = home
+    .match(/<code id="calibrate">(.*?)<\/code>/s)?.[1]
+    ?.replace(/<\/?span>/g, "");
+  expect(commands).toBeTruthy();
+  expect(guide).toContain(`<code class="language-bash">${commands}</code>`);
+});

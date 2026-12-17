@@ -6,6 +6,7 @@ const english = () => document.documentElement.lang === "en";
 const label = (zh, en) => (english() ? en : zh);
 
 function toggleMenu(open) {
+  if (open === nav.classList.contains("open")) return;
   menu.setAttribute("aria-expanded", String(open));
   nav.classList.toggle("open", open);
   if (open) nav.querySelector("a").focus({ preventScroll: true });
@@ -54,6 +55,15 @@ const normal = (text) =>
     .replaceAll("²", "2")
     .replace(/[^\p{L}\p{N}+]/gu, "");
 const limit = 12;
+const reset = document.querySelector("#clear");
+for (const item of families) {
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS(icon.namespaceURI, "use");
+  use.setAttribute("href", `#topic-${item.dataset.topic}`);
+  icon.setAttribute("aria-hidden", "true");
+  icon.append(use);
+  item.prepend(icon);
+}
 let expanded = false;
 
 function filterCatalog() {
@@ -67,15 +77,16 @@ function filterCatalog() {
     if (match) count++;
     item.hidden = !match || (!expanded && count > limit);
   }
+  reset.hidden = !search.value && category === "all";
   more.hidden = count <= limit;
   more.setAttribute("aria-expanded", String(expanded));
   more.querySelector("span").textContent = expanded
     ? label("收起", "Show fewer")
     : label(`查看全部 ${count} 项`, `Show all ${count}`);
-  document.querySelector("#count").textContent = label(
-    `${count} 个基准家族`,
-    `${count} benchmark ${count === 1 ? "family" : "families"}`,
-  );
+  document.querySelector("#count").textContent =
+    !expanded && count > limit
+      ? label(`显示 ${limit} / ${count} 项`, `Showing ${limit} of ${count}`)
+      : label(`${count} 个基准家族`, `${count} benchmark ${count === 1 ? "family" : "families"}`);
   document.querySelector("#no-match").hidden = count !== 0;
 }
 
@@ -89,7 +100,7 @@ search.addEventListener("input", () => {
   expanded = false;
   filterCatalog();
 });
-document.querySelector("#clear").addEventListener("click", () => {
+reset.addEventListener("click", () => {
   search.value = "";
   selectCategory(categories[0]);
   search.focus();
@@ -111,6 +122,8 @@ function updateStageHint() {
   ).textContent;
 }
 
+const installer = document.querySelector("#installer");
+
 function switchPanel(button) {
   for (const item of button.parentElement.querySelectorAll("button")) {
     item.setAttribute("aria-pressed", String(item === button));
@@ -118,6 +131,7 @@ function switchPanel(button) {
   }
   if (button.dataset.stage) updateStageHint();
   if (button.dataset.tool) {
+    installer.value = button.dataset.tool;
     document.querySelector("#install-command").textContent = document.getElementById(
       `cmd-${button.dataset.tool}`,
     ).textContent;
@@ -127,39 +141,83 @@ function switchPanel(button) {
   markSection();
 }
 
+const panels = document.querySelectorAll("[data-stage],[data-group]");
+function showPanel(hash) {
+  const target =
+    hash === "#integrations" ? "benchmarks" : hash === "#workflow" ? "report" : hash.slice(1);
+  for (const button of panels) {
+    if ((button.dataset.group || button.dataset.stage) === target) switchPanel(button);
+  }
+}
+function selectPanel(button) {
+  switchPanel(button);
+  const hash = button.dataset.group || button.dataset.stage;
+  if (hash && location.protocol !== "file:") {
+    const url = new URL(location.href);
+    url.hash = hash;
+    history.replaceState(null, "", url);
+  }
+}
+
 for (const button of document.querySelectorAll(
   "[data-stage],[data-group],[data-tool],[data-reader]",
 )) {
-  button.addEventListener("click", () => {
-    switchPanel(button);
-    if (button.dataset.group && location.protocol !== "file:") {
-      const url = new URL(location.href);
-      url.hash = button.dataset.group;
-      history.replaceState(null, "", url);
-    }
+  button.addEventListener("click", () => selectPanel(button));
+}
+installer.addEventListener("change", () => {
+  switchPanel(document.querySelector(`[data-tool="${installer.value}"]`));
+});
+for (const link of document.querySelectorAll('a[href^="#"]')) {
+  link.addEventListener("click", (event) => {
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) showPanel(link.hash);
   });
 }
-function showLibrary(hash) {
-  const key = hash === "#integrations" ? "benchmarks" : hash.slice(1);
-  for (const button of document.querySelectorAll("[data-group]")) {
-    if (button.dataset.group === key) switchPanel(button);
-  }
-}
-for (const link of document.querySelectorAll('a[href^="#"]')) {
-  link.addEventListener("click", () => showLibrary(link.hash));
-}
 window.addEventListener("popstate", () => {
-  showLibrary(location.hash);
+  showPanel(location.hash);
   if (location.protocol !== "file:") {
     const en = new URLSearchParams(location.search).get("lang") === "en";
     if (en !== english()) setLanguage(en);
   }
 });
-showLibrary(location.hash);
+showPanel(location.hash);
 
+document.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target === search) {
+    if (event.key === "Escape" && !reset.hidden) {
+      event.preventDefault();
+      reset.click();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      families.find((item) => !item.hidden)?.focus();
+    }
+  } else if (
+    event.key === "/" &&
+    !event.target.matches("input,select,textarea,[contenteditable]")
+  ) {
+    event.preventDefault();
+    selectPanel(document.querySelector('[data-group="benchmarks"]'));
+    search.focus({ preventScroll: true });
+    const section = document.querySelector("#integrations");
+    const bounds = search.getBoundingClientRect();
+    if (bounds.top < bar.offsetHeight || bounds.bottom > window.innerHeight)
+      section.scrollIntoView();
+  }
+});
+
+const evidence = document.querySelector("#evidence-cmd");
 const methods = document.querySelectorAll("[data-method]");
 for (const button of methods)
   button.addEventListener("click", () => {
+    const method = button.dataset.method;
+    const correct = method === "oracle";
+    const filter = correct ? "--outcome pass" : "--outcome fail";
+    document.querySelector("#outcome").textContent = filter;
+    document.querySelector("#matched").textContent = `${method} #1 · ${method} #2`;
+    document.querySelector("#raw-score").textContent = correct ? "valid · 1 / 1" : "valid · 0 / 1";
+    document.querySelector("#evidence-filter").textContent = filter;
+    document.querySelector('[data-copy="evidence-cmd"]').ariaLabel =
+      label("复制 ", "Copy ") + evidence.textContent;
     for (const row of methods) {
       row.setAttribute("aria-pressed", String(button === row));
       document.getElementById(`${row.dataset.method}-note`).hidden = button !== row;
@@ -206,6 +264,7 @@ function setLanguage(en) {
   nav.ariaLabel = label("主导航", "Main navigation");
   menu.ariaLabel = label("菜单", "Menu");
   language.ariaLabel = label("Switch to English", "切换到中文");
+  installer.ariaLabel = label("安装方式", "Installer");
   search.ariaLabel = label("搜索基准", "Search benchmarks");
   search.placeholder = label("搜索名称或 ID", "Search name or ID");
   slider.title = slider.ariaLabel = label(
@@ -249,7 +308,10 @@ function positionSatellite() {
   const degree = Math.round(360 * phase);
   if (slider.valueAsNumber !== degree) slider.valueAsNumber = degree;
   const angleLabel = `${String(degree).padStart(3, "0")}°`;
-  if (degrees.textContent !== angleLabel) degrees.textContent = angleLabel;
+  if (degrees.textContent !== angleLabel) {
+    degrees.textContent = angleLabel;
+    slider.setAttribute("aria-valuetext", angleLabel);
+  }
   const angle = phase * 2 * Math.PI;
   const depth = Math.sin(angle);
   const turn = Math.cos(angle) ** 6;
@@ -261,7 +323,8 @@ function positionSatellite() {
   );
   // The solar arrays turn edge-on as the satellite rounds each end of the orbit.
   panel.setAttribute("transform", `scale(${1 - 0.65 * turn} 1)`);
-  flight.setAttribute("clip-path", depth < 0 ? "url(#far-side)" : "none");
+  const clip = depth < 0 ? "url(#far-side)" : "none";
+  if (flight.getAttribute("clip-path") !== clip) flight.setAttribute("clip-path", clip);
 }
 
 function orbit(time) {
