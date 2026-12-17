@@ -813,6 +813,7 @@ process.stdin.on("end", () => {
   const store = new Store(f.paths.db);
   stores.push(store);
   const runs = new RunService({ store, paths: f.paths, probe: vi.fn() });
+  runs.observeEvaluation = vi.fn();
   let count = 0;
   vi.spyOn(runs, "submit").mockImplementation(async (spec, options) => {
     const queued = Run.parse({
@@ -857,6 +858,7 @@ process.stdin.on("end", () => {
   bench.rescore(submitted.id);
   await finishVerification();
   expect(store.getTrial(trial.id)?.history).toHaveLength(1);
+  expect(runs.observeEvaluation).toHaveBeenCalledExactlyOnceWith(solve.id, true);
   const recorded = readFileSync(requests, "utf8")
     .trim()
     .split("\n")
@@ -872,8 +874,53 @@ process.stdin.on("end", () => {
   ]);
 });
 
+it("observes a valid zero-score trial once after cleanup commits while other trials remain open", async () => {
+  const f = fixture();
+  f.runs.observeEvaluation = vi.fn();
+  const verify = Run.parse({
+    ...f.run,
+    id: "verify",
+    spec: { ...f.run.spec, tags: { bench: "fixture" } },
+    cleanup: "pending",
+  });
+  f.store.putJob(f.job);
+  f.store.putRun(f.run);
+  f.store.putRun(verify);
+  f.store.putTrial({
+    ...f.trial,
+    state: "verifying",
+    solveRunId: f.run.id,
+    verifyRunId: verify.id,
+  });
+  f.store.putRun({ ...f.run, id: "second", state: "running" });
+  f.store.putTrial({ ...f.trial, id: "job.2", state: "solving", solveRunId: "second" });
+  vi.spyOn(AdapterClient.prototype, "score").mockResolvedValue({
+    score: 0,
+    maxScore: 1,
+    invalid: false,
+    issues: [],
+  });
+  f.bench.start();
+  const outcome = () => f.store.getTrial(f.trial.id)?.outcome;
+  await expect.poll(outcome).toMatchObject({ evaluation: "valid", score: 0, cleanup: "pending" });
+  expect(f.runs.observeEvaluation).not.toHaveBeenCalled();
+  const cleaned = { ...verify, cleanup: "done" as const };
+  f.store.tx(() => {
+    f.store.putRun(cleaned);
+    f.runs.emit("change", { run: cleaned });
+    expect(outcome()?.cleanup).toBe("done");
+    expect(f.runs.observeEvaluation).not.toHaveBeenCalled();
+  });
+  expect(f.runs.observeEvaluation).toHaveBeenCalledExactlyOnceWith(f.run.id, true);
+  await setImmediate();
+  f.runs.emit("change", { run: cleaned });
+  expect(f.runs.observeEvaluation).toHaveBeenCalledTimes(1);
+  expect(f.store.hasOpenTrials(f.job.id)).toBe(true);
+});
+
 it("finishes a job only after its last open trial without loading all its trials", async () => {
   const f = fixture();
+  f.runs.observeEvaluation = vi.fn();
   f.store.putJob(f.job);
   f.store.putRun({ ...f.run, state: "cancelled" });
   const second = Run.parse({
@@ -904,6 +951,7 @@ it("finishes a job only after its last open trial without loading all its trials
   expect(trials).toHaveBeenCalledTimes(1);
   expect(trials).toHaveBeenCalledWith(f.job.id);
   expect(f.store.reports(f.job.id).map((r) => r.reason)).toEqual(["finished"]);
+  expect(f.runs.observeEvaluation).not.toHaveBeenCalled();
 });
 
 it("lists jobs with one trial aggregate query and the same counts and task-weighted metrics", () => {
@@ -1336,6 +1384,7 @@ it.each([
 
 it.each([false, true])("scores an Agent failure with an after phase: %s", async (inline) => {
   const f = fixture();
+  f.runs.observeEvaluation = vi.fn();
   const solve = Run.parse({
     ...f.run,
     spec: {
@@ -1372,6 +1421,7 @@ it.each([false, true])("scores an Agent failure with an after phase: %s", async 
     score: 0.5,
     issues: [agentIssue],
   });
+  expect(f.runs.observeEvaluation).toHaveBeenCalledExactlyOnceWith(solve.id, false);
 });
 
 it.each([

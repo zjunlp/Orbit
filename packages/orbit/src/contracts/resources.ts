@@ -88,6 +88,40 @@ export const DeviceAllocation = DeviceRequest.extend({
 });
 export type DeviceAllocation = z.infer<typeof DeviceAllocation>;
 
+export const AdaptiveWindow = z.object({
+  at: z.string(),
+  elapsedMs: z.number().positive(),
+  from: z.int().positive(),
+  to: z.int().positive(),
+  reason: z.string().min(1),
+  backlogged: z.boolean(),
+  activeDockerRuns: z.int().nonnegative(),
+  validTrials: z.int().nonnegative(),
+  invalidTrials: z.int().nonnegative(),
+  completedRuns: z.int().nonnegative(),
+  ooms: z.int().nonnegative(),
+  cpuPct: z.number().nonnegative(),
+  memoryAvailablePct: z.number().nonnegative(),
+  ioPct: z.number().nonnegative().optional(),
+  startupMs: z.number().nonnegative().optional(),
+  waiting: z.int().nonnegative().optional(),
+  latencyMs: z.number().positive().optional(),
+  stale: z.boolean().optional(),
+  metric: z.enum(["trials", "runs"]),
+  ratePerMinute: z.number().nonnegative(),
+});
+export type AdaptiveWindow = z.infer<typeof AdaptiveWindow>;
+
+export const AdaptiveConcurrency = z.object({
+  limit: z.int().positive(),
+  ceiling: z.int().positive(),
+  initial: z.int().positive(),
+  step: z.int().positive(),
+  windowSec: z.int().positive(),
+  last: AdaptiveWindow.optional(),
+});
+export type AdaptiveConcurrency = z.infer<typeof AdaptiveConcurrency>;
+
 export const NodeResources = z.object({
   node: z.string(),
   probedAt: z.string(),
@@ -100,6 +134,7 @@ export const NodeResources = z.object({
       maxStarting: z.number().int().positive(),
       activeDockerRuns: z.number().int().nonnegative().optional(),
       maxConcurrentDockerRuns: z.number().int().positive().optional(),
+      adaptive: AdaptiveConcurrency.optional(),
       staticSplit: z
         .object({
           dockerPerChain: z.int().nonnegative().nullable(),

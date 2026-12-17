@@ -287,6 +287,12 @@ export function JobTiming({ id, active }: { id: string; active: boolean }) {
                       <div className="muted">
                         {r.method} · {r.trials.length} trials
                       </div>
+                      {r.scheduling?.adaptive && (
+                        <div className="muted">
+                          Docker limit at dispatch {r.scheduling.adaptive.limit} · Ceiling{" "}
+                          {r.scheduling.adaptive.ceiling}
+                        </div>
+                      )}
                       {r.scheduling?.forecast && (
                         <DispatchEstimates forecast={r.scheduling.forecast} />
                       )}

@@ -29,6 +29,26 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 
 调度只比较连续的同优先级本机请求。未声明提示、已达到排队保护时限、从主节点接收或需要跨机选址的 Run 保持原队列位置。独立验证保留较高优先级。硬件资源、启动位、Docker 并发、认证及容量保护照常生效，获租前复核，确认清理后释放。
 
+### 自适应并发
+
+只想改变并发时，保留原排序开关，给独立 daemon 设置 `ORBIT_ADAPTIVE_CONCURRENCY=1`。以下示例用 Shared FIFO，换成 `caas-adapted`、`feedback-first` 或 `lookahead` 时使用同一套控制器。
+
+```sh
+export ORBIT_HOME="$(mktemp -d)"
+pnpm orbit config max-docker-runs 24
+ORBIT_SCHEDULING_POLICY=fifo ORBIT_ADAPTIVE_CONCURRENCY=1 pnpm orbit daemon
+```
+
+- 不设或设为 `0` 保持固定并发。自适应模式以本机 `max-docker-runs` 为硬上界，未设时取 48，最低为 1。修改上界会限制下一次准入，控制器不回写配置。固定配额 `static-split` 与自适应互斥。
+- `ORBIT_ADAPTIVE_INITIAL`、`ORBIT_ADAPTIVE_WINDOW_SEC`、`ORBIT_ADAPTIVE_STEP` 为正整数，默认分别是 8、60、4。初值受上界限制。每个 daemon 独立计数，重启从初值开始。比较各策略时使用相同的上界、初值、窗口、步长、压力来源和 `ORBIT_MAX_STARTING`，每组独立启动。
+- 有本地 Docker 或 Compose 请求等待时，调度器在满一个窗口后按实际经过的时间结算一次。启动、运行和清理均占位。并发下调只延后新准入，现有租约照常执行。有效上限低于持租数时禁止回升。队列短暂为空且仍有持租任务时保留观测。完全空闲时保留上限，清空比较历史，尚未处理的 OOM 留到下次决策。
+- 评测窗口以每分钟有效 Trial 数为吞吐。只有确认清理并提交结果后才计数，零分有效，独立验证不重复计数，取消、重判和归并的历史结果不计。普通任务窗口用每分钟成功且已清理的 Run 数。两种速率分开比较。
+- 若出现 OOM、可用内存 ≤10%、CPU 忙碌 ≥95%、Linux I/O PSI 的 `some avg10` ≥20%、网关有请求排队，或推理延迟超过上窗的 1.5 倍，上限乘 0.75 向下取整。Docker 平均启动耗时同时超过 1 秒和上窗的 1.5 倍也会下调。启动耗时从获租到容器启动，Compose 的进程启动时间不作为容器启动样本。
+- 没有观察到满额排队、存在无效评测、配置的推理信号不可用或没有成功样本时，不按吞吐升降。连续可比窗口中，两窗各至少 2 个样本且速率下降 ≥20% 时同样下调，增长不足 5% 时维持。其余有需求和有效吞吐的窗口按步长上调，包括首次取得有效样本时。降并发后的首窗不与降前速率比较。
+- 可选的 `ORBIT_ADAPTIVE_INFERENCE_FILE` 指向一个本机常规文件的绝对路径。由网关采集程序原子替换 JSON 文件，例如 `{"observedAtMs":1800000000000,"waiting":0,"latencyMs":120}`，时间戳应替换为采样时的 Unix 毫秒。超过 30 秒、未来时间、缺失、无效、符号链接或超过 64 KiB 时暂停增长，其他压力信号仍可降并发。未配置时不读取网关，也不改变模型服务并发。
+- 在 `orbit resources --json` 中查看 `resources.admission.adaptive`。其中 `limit` 是当前准入值，`ceiling` 是硬上界，`last` 是最近一次结算，含原因及当时的实际持租数。Web Resources 同步显示。每个窗口还在当时首个本机候选 Run 的事件中保存一条 `concurrency` 记录，可用 `OrbitClient.events(id)` 汇总。即使降并发时未能派发也会留记录。
+- `orbit bench timeline <job> --json` 的 `runs[].scheduling.adaptive` 只覆盖有排序决策的派发。原生队列、无提示或已受排队保护的 Run 可能没有此项。CLI 的派发限额范围和 Web Job Timing 采用同一口径。重建并发轨迹时结合窗口事件和租约时间。
+
 ### 固定配额
 
 `static-split` 适用于单机，启动时用 `ORBIT_STATIC_CHAINS` 指定一次完整链名单，逗号分隔且不重复。示例中每条链有两个 Docker 名额。

@@ -101,6 +101,11 @@ it("shows decision-time estimates separately from the observed duration", () => 
   const runs = [
     { ...row, runId: "first" },
     { ...row, runId: "second", scheduling: { forecast } },
+    {
+      ...row,
+      runId: "third",
+      scheduling: { adaptive: { limit: 4, ceiling: 16, initial: 4, step: 2, windowSec: 120 } },
+    },
   ];
   vi.mocked(useAsync).mockReturnValueOnce({
     data: { timeline: { runs }, receivedAt: "2026-12-17T01:00:00Z" },
@@ -109,6 +114,8 @@ it("shows decision-time estimates separately from the observed duration", () => 
     reload: vi.fn(),
   });
   const html = renderToStaticMarkup(<JobTiming id="j" active={false} />);
+  expect(html.match(/Docker limit at dispatch/g)).toHaveLength(1);
+  expect(html).toContain("Docker limit at dispatch 4 · Ceiling 16");
   expect(html.match(/Estimates at dispatch/g)).toHaveLength(1);
   expect(html).toContain("Solve 1500 ms · 2 local samples");
   expect(html).toContain("Verify —");

@@ -167,5 +167,10 @@ export async function propose(
   const computeStart = performance.now();
   const choice = chooseRun(policy, ready, active, pending, Math.floor(slots), last, caas);
   const end = performance.now();
-  return { ...choice, planningMs: end - started, computeMs: end - computeStart };
+  return {
+    ...choice,
+    ...(snapshot.admission?.adaptive && { adaptive: snapshot.admission.adaptive }),
+    planningMs: end - started,
+    computeMs: end - computeStart,
+  };
 }

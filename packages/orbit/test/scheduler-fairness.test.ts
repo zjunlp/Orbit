@@ -11,8 +11,10 @@ import {
   NodeResources,
   Run,
   type RunSpec,
+  SchedulingDecision,
 } from "../src/contracts/index.ts";
 import * as docker from "../src/executor/docker.ts";
+import * as pressure from "../src/resources/pressure.ts";
 import * as cleanupModule from "../src/runs/cleanup.ts";
 import type { RemoteNode } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
@@ -1017,6 +1019,154 @@ function withPolicy(policy: string, maxStarting = 1) {
 const hinted = (chain: string, gapMs: number) => ({
   workload: { chain, batch: "0", solveMs: 100, verifyMs: 15, next: { gapMs, workMs: 10 } },
   resources: { cpus: 1, memGB: 1 },
+});
+
+it.each(["fifo", "caas-adapted", "feedback-first", "lookahead"])(
+  "shares adaptive admission and leaves registered leases intact for %s",
+  async (policy) => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const signals = vi.spyOn(pressure, "readPressure").mockResolvedValue({});
+    vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "1");
+    vi.stubEnv("ORBIT_ADAPTIVE_INITIAL", "1");
+    const f = withPolicy(policy, 6);
+    writeConfig(f.paths.config, { maxConcurrentDockerRuns: 3 });
+    for (let i = 0; i < 6; i++)
+      queue(f, `work-${i}`, 0, 1000 - i, {
+        ...hinted(`chain-${i}`, 20),
+        tags: { bench: "test", phase: "solve" },
+      });
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledTimes(1);
+    const [id] = f.launch.mock.calls[0] ?? [];
+    if (!id) throw new Error("expected a lease");
+    const holder = f.store.getRun(id);
+    if (!holder?.lease) throw new Error("missing lease");
+    f.runs.observeEvaluation?.(id, true); // unstarted
+    f.runs.observeEvaluation?.("missing", false);
+    f.store.putRun({ ...holder, startedAt: new Date(now).toISOString(), state: "running" });
+    f.runs.observeEvaluation?.(id, true);
+    clock.mockReturnValue(now + 60_000);
+    const before = await f.runs.resources(true);
+    expect(before.admission?.adaptive).toEqual({
+      initial: 1,
+      ceiling: 3,
+      limit: 1,
+      step: 4,
+      windowSec: 60,
+    });
+    expect(signals).not.toHaveBeenCalled();
+    await f.runs.tick();
+    expect(signals).toHaveBeenCalledTimes(1);
+    expect(f.launch).toHaveBeenCalledTimes(3);
+    const second = f.launch.mock.calls[1]?.[0] ?? "";
+    const event = f.store.events(second).find((e) => e.kind === "scheduling");
+    expect(SchedulingDecision.parse(JSON.parse(event?.message ?? "{}"))).toMatchObject({
+      policy,
+      slots: 3,
+      adaptive: {
+        limit: 3,
+        ceiling: 3,
+        last: {
+          reason: "grow",
+          validTrials: 1,
+          invalidTrials: 0,
+          metric: "trials",
+          activeDockerRuns: 1,
+        },
+      },
+    });
+    signals.mockResolvedValue({ waiting: 2, latencyMs: 120 });
+    clock.mockReturnValue(now + 120_000);
+    await f.runs.tick();
+    await f.runs.tick();
+    expect(signals).toHaveBeenCalledTimes(2);
+    expect((await f.runs.resources()).admission).toMatchObject({
+      activeDockerRuns: 3,
+      maxConcurrentDockerRuns: 2,
+      maxStarting: 6,
+      adaptive: { limit: 2, last: { from: 3, to: 2, waiting: 2, reason: "inference-queue" } },
+    });
+    expect(f.store.queuedRuns()).toHaveLength(3);
+    expect(f.launch).toHaveBeenCalledTimes(3);
+    writeConfig(f.paths.config, { maxConcurrentDockerRuns: 1 });
+    await f.runs.tick();
+    expect((await f.runs.resources()).admission).toMatchObject({
+      activeDockerRuns: 3,
+      adaptive: { limit: 1, ceiling: 1 },
+    });
+    expect(f.launch).toHaveBeenCalledTimes(3);
+  },
+);
+
+it("keeps an active Docker window across an empty queue and counts a leased start failure", async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  vi.spyOn(pressure, "readPressure").mockResolvedValue({});
+  vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "1");
+  vi.stubEnv("ORBIT_ADAPTIVE_INITIAL", "1");
+  const f = withPolicy("fifo", 3);
+  queue(f, "starting", 0, 1000, hinted("first", 1));
+  await f.runs.tick();
+  expect(f.store.queuedRuns()).toHaveLength(0);
+  await f.runs.tick();
+  f.runs.observeEvaluation?.("starting", false);
+  queue(f, "queued", 0, 0, hinted("second", 1));
+  await f.runs.tick();
+  clock.mockReturnValue(now + 60_000);
+  await f.runs.tick();
+  expect((await f.runs.resources()).admission?.adaptive?.last).toMatchObject({
+    invalidTrials: 1,
+    reason: "invalid",
+    to: 1,
+  });
+});
+
+it("preserves child OOM evidence on the last cleanup of a successful Run", async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  vi.spyOn(pressure, "readPressure").mockResolvedValue({});
+  vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "1");
+  const f = withPolicy("fifo", 4);
+  queue(f, "holder", 0, 1000, hinted("first", 1));
+  await f.runs.tick();
+  const holder = f.store.getRun("holder");
+  if (!holder?.lease) throw new Error("expected a lease");
+  const releasedAt = new Date(now + 1000).toISOString();
+  const lease: Lease = { ...holder.lease, state: "released", releasedAt };
+  const finished = Run.parse({
+    ...holder,
+    state: "succeeded",
+    startedAt: holder.lease.createdAt,
+    endedAt: releasedAt,
+    lease,
+    cleanup: "done",
+    usage: {
+      samples: 1,
+      peakMemGB: 1,
+      peakCpus: 1,
+      meanCpus: 1,
+      peakGpuMemGB: null,
+      oomKills: 2,
+      oomKilled: false,
+    },
+  });
+  const lifecycle = f.runs as unknown as { save(run: Run, kind: string): void };
+  f.store.tx(() => {
+    f.store.putLease(lease);
+    lifecycle.save(finished, "cleanup");
+  });
+  await f.runs.tick();
+  clock.mockReturnValue(now + 60_000);
+  queue(f, "next", 0, 0, hinted("second", 1));
+  await f.runs.tick();
+  expect((await f.runs.resources()).admission?.adaptive?.last).toMatchObject({
+    completedRuns: 1,
+    ooms: 1,
+    reason: "oom",
+    from: 8,
+    to: 6,
+  });
 });
 
 it("compares only feasible peers and rechecks hard constraints after ranking", async () => {

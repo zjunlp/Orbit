@@ -6,6 +6,7 @@ import type { Command } from "commander";
 import {
   canCompareSchedulingChoices,
   type OrbitClient,
+  schedulingAdaptiveLimits,
   schedulingForecastCoverage,
 } from "../client/index.ts";
 import {
@@ -408,6 +409,13 @@ export function registerBenchJobs(
           `Scheduling · ${decisions.length} decisions · ${multi.length} with ≥2 feasible chains · ${total.toFixed(2)} ms planning total`,
           compare("lookahead", "feedback-first"),
         ];
+        const limits = schedulingAdaptiveLimits(decisions);
+        if (limits) {
+          const { min, max, count } = limits;
+          lines.push(
+            `Adaptive Docker limit at dispatch · ${min === max ? min : `${min}–${max}`} · ${count}/${decisions.length} decisions`,
+          );
+        }
         const coverage = Object.entries(schedulingForecastCoverage(t))
           .filter(([, counts]) => counts.total > 0)
           .map(([name, counts]) => `${name} ${counts.estimated}/${counts.total}`);

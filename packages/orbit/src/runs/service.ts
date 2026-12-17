@@ -65,7 +65,7 @@ import * as checkpoint from "./checkpoint.ts";
 import * as cleanup from "./cleanup.ts";
 import type { RunContext } from "./context.ts";
 import { RunSubmissionConflict } from "./errors.ts";
-import type { RemoteNode, RemotePlacement } from "./placement.ts";
+import { holdsDocker, type RemoteNode, type RemotePlacement } from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import { type ReconcileResult, reconcile as reconcileRuns } from "./reconcile.ts";
 import * as remoteRuns from "./remote.ts";
@@ -161,6 +161,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   private readonly context: RunContext;
   private readonly scheduler: Scheduler;
+  observeEvaluation?: (solveRunId: string, valid: boolean) => void;
 
   constructor(deps: RunServiceDeps) {
     super();
@@ -260,6 +261,14 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       lease: (run, roles, decision) => this.leaseLocal(run, roles, decision),
       cancel: (id) => this.cancel(id),
     });
+    const controller = this.scheduler.adaptive;
+    if (controller) {
+      this.observeEvaluation = (solveRunId, valid) => {
+        const solve = this.store.getRun(solveRunId);
+        if (solve?.lease && (!valid || solve.startedAt) && !solve.remote && holdsDocker(solve.spec))
+          controller.observeTrial(valid);
+      };
+    }
   }
 
   // ---- public API ----
@@ -1122,6 +1131,18 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     const change = { run: structuredClone(run.remote ? (this.get(run.id) ?? run) : run), event };
     this.store.afterCommit(() => {
       if (change.run.spec.workload?.online) this.scheduler.forecasts.observe(change.run);
+      const { run } = change;
+      const controller = this.scheduler.adaptive;
+      if (controller && !run.remote && run.lease && holdsDocker(run.spec)) {
+        if (event?.kind === "started" && run.spec.backend === "docker" && run.startedAt)
+          controller.observeStart(Date.parse(run.startedAt) - Date.parse(run.lease.createdAt));
+        if (event?.kind === "cleanup" && run.cleanup === "done" && run.lease.state === "released")
+          controller.observeCleanup(
+            Boolean(run.spec.tags.bench),
+            run.state === "succeeded",
+            Boolean(run.usage?.oomKilled || run.usage?.oomKills),
+          );
+      }
       this.emit("change", change);
     });
   }

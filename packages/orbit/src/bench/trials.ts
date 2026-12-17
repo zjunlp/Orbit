@@ -273,15 +273,40 @@ export class TrialMachine {
     });
   }
 
+  /** Observe a new evaluation only once cleanup is confirmed. Only the last trial can publish. */
+  private saveOutcome(t: Trial): BenchJob | null {
+    const { store, runs } = this.deps;
+    store.putTrial(t);
+    const open = store.hasOpenTrials(t.jobId);
+    const { observeEvaluation } = runs;
+    if (open && !observeEvaluation) return null;
+    const job = store.getJob(t.jobId);
+    if (!job) return null;
+    const { solveRunId, outcome } = t;
+    if (
+      observeEvaluation &&
+      solveRunId &&
+      !t.history.length &&
+      !t.source &&
+      !t.priorAttempts?.length &&
+      job.state !== "cancelled" &&
+      outcome?.cleanup === "done" &&
+      (outcome.execution === "succeeded" || outcome.execution === "failed") &&
+      outcome.evaluation !== "unknown"
+    ) {
+      const valid = outcome.evaluation === "valid";
+      store.afterCommit(() => observeEvaluation(solveRunId, valid));
+    }
+    return open ? null : job;
+  }
+
   private finish(t: Trial, outcome: Outcome): void {
     t.state = "done";
     t.outcome = outcome;
     t.endedAt = nowIso();
     const { store } = this.deps;
     store.tx(() => {
-      store.putTrial(t);
-      if (store.hasOpenTrials(t.jobId)) return;
-      const job = store.getJob(t.jobId);
+      const job = this.saveOutcome(t);
       if (!job) return;
       const reason =
         job.state === "running"
@@ -426,9 +451,7 @@ export class TrialMachine {
     t.outcome.cleanup = cleanup;
     const { store } = this.deps;
     store.tx(() => {
-      store.putTrial(t);
-      if (store.hasOpenTrials(t.jobId)) return;
-      const job = store.getJob(t.jobId);
+      const job = this.saveOutcome(t);
       if (!job) return;
       if (!job.reportDue) {
         job.reportDue = { reason: "backfill" };

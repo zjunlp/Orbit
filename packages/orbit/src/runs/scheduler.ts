@@ -22,6 +22,8 @@ import {
   MEM_LEASABLE_FRACTION,
   memoryCapacity,
 } from "../resources/allocate.ts";
+import { adaptiveController } from "../resources/concurrency.ts";
+import { readPressure } from "../resources/pressure.ts";
 import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import type { RunContext } from "./context.ts";
 import { caasConfig, propose, schedulingPolicy } from "./feedback.ts";
@@ -62,6 +64,7 @@ export class Scheduler {
   private readonly ctx: RunContext;
   private readonly host: SchedulerHost;
   private readonly policy = schedulingPolicy();
+  readonly adaptive = adaptiveController(this.policy);
   readonly staticChains = this.policy === "static-split" ? splitChains() : undefined;
   private readonly caas = this.policy ? caasConfig() : undefined;
   readonly forecasts = new OnlineForecasts();
@@ -80,7 +83,9 @@ export class Scheduler {
     const starting = this.starting;
     const maxStarting = this.maxStarting;
     const { store, paths } = this.ctx;
-    const maxConcurrentDockerRuns = readConfig(paths.config).maxConcurrentDockerRuns;
+    const configured = readConfig(paths.config).maxConcurrentDockerRuns;
+    const adaptive = this.adaptive?.snapshot(configured);
+    const maxConcurrentDockerRuns = adaptive?.limit ?? configured;
     const shares =
       this.staticChains &&
       new Map(this.staticChains.map((chain) => [chain, { chain, docker: 0, cpus: 0, memGB: 0 }]));
@@ -119,6 +124,7 @@ export class Scheduler {
       starting,
       maxStarting,
       activeDockerRuns,
+      ...(adaptive && { adaptive }),
       ...(staticSplit && { staticSplit }),
       ...(maxConcurrentDockerRuns === undefined ? {} : { maxConcurrentDockerRuns }),
       reason: hostProtection(value, starting, maxStarting),
@@ -134,9 +140,45 @@ export class Scheduler {
     const ctx = this.ctx;
     if (ctx.stopped) return;
     const queued = ctx.store.queuedRuns();
-    if (queued.length === 0) return;
+    if (queued.length === 0) {
+      if (
+        this.adaptive &&
+        !ctx.store.activeLeases().some((l) => {
+          const active = ctx.store.getRun(l.runId);
+          return active && holdsDocker(active.spec);
+        })
+      )
+        this.adaptive.idle();
+      return;
+    }
     let res = await ctx.resources(true);
     if (ctx.stopped) return;
+    if (this.adaptive && res.admission?.adaptive) {
+      const candidate = queued.find(
+        (r) =>
+          r.spec.warm === undefined &&
+          holdsDocker(r.spec) &&
+          (!r.spec.resources.node || r.spec.resources.node === ctx.node),
+      );
+      if (!candidate) {
+        if (!res.admission.activeDockerRuns) this.adaptive.idle();
+      } else if (
+        this.adaptive.due(Date.now(), res.admission.adaptive, Boolean(candidate.spec.tags.bench))
+      ) {
+        const signals = await readPressure(Date.now(), this.adaptive.config.inferenceFile);
+        if (ctx.stopped) return;
+        res = await ctx.resources();
+        if (ctx.stopped) return;
+        if (ctx.store.getRun(candidate.id)?.state === "queued") {
+          const window = this.adaptive.advance(Date.now(), res, signals);
+          if (window) {
+            ctx.store.addEvent(candidate.id, "concurrency", JSON.stringify(window));
+            res = await ctx.resources();
+            if (ctx.stopped) return;
+          }
+        }
+      }
+    }
     // After an allocation fails the same snapshot can reject another request,
     // never grant one. Recheck any potential winner against the live ledger.
     let rejectedLeases: Lease[] | undefined;
@@ -169,6 +211,14 @@ export class Scheduler {
         owner && ctx.store.getRun(owner)?.state === "queued"
           ? `waiting for static-split chain ${chain} share protected for queued run ${owner}`
           : startBlocker(res, q.spec);
+      if (
+        this.adaptive &&
+        res.admission?.adaptive &&
+        holdsDocker(q.spec) &&
+        (!q.spec.resources.node || q.spec.resources.node === ctx.node) &&
+        (res.admission.activeDockerRuns ?? 0) >= res.admission.adaptive.limit
+      )
+        this.adaptive.saturated();
       // A large aged request must be able to drain its own share without
       // reserving resources from other chains.
       if (

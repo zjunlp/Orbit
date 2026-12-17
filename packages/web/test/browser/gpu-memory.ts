@@ -207,7 +207,39 @@ const resources = NodeResources.parse({
 for (const gpu of resources.gpus) gpu.scheduling = gpuCapacity(gpu, leases);
 resources.cpu.scheduling = cpuCapacity(resources.cpu, leases);
 resources.memory.scheduling = memoryCapacity(resources.memory, leases);
-resources.admission = { starting: 4, maxStarting: 4, reason: hostProtection(resources, 4, 4) };
+resources.admission = {
+  starting: 4,
+  maxStarting: 4,
+  reason: hostProtection(resources, 4, 4),
+  maxConcurrentDockerRuns: 6,
+  activeDockerRuns: 5,
+  adaptive: {
+    limit: 6,
+    initial: 4,
+    ceiling: 16,
+    step: 2,
+    windowSec: 120,
+    last: {
+      at: resources.probedAt,
+      elapsedMs: 120000,
+      from: 4,
+      to: 6,
+      reason: "grow",
+      backlogged: true,
+      activeDockerRuns: 4,
+      validTrials: 0,
+      invalidTrials: 0,
+      completedRuns: 3,
+      metric: "runs",
+      ratePerMinute: 1.5,
+      ooms: 0,
+      cpuPct: 42,
+      memoryAvailablePct: 45,
+      waiting: 0,
+      latencyMs: 210,
+    },
+  },
+};
 const legacyResources = structuredClone(resources);
 delete legacyResources.admission;
 delete legacyResources.cpu.scheduling;
@@ -537,8 +569,13 @@ try {
   await startup.getByText("4 / 4 starting", { exact: true }).waitFor();
   await startup.getByText("New starts are waiting", { exact: true }).waitFor();
   await startup.getByText(/at most 4 start at once/).waitFor();
+  await startup.getByText("Docker Runs: 5 / 6 active", { exact: false }).waitFor();
+  await startup.getByText("Adaptive Docker limit 6 · Ceiling 16").waitFor();
+  await startup.getByText("4 → 6 · grow").waitFor();
+  await startup.getByText("Backlogged · 1.50 successful runs/min").waitFor();
+  await startup.getByText("Inference waiting 0 · Latency 210 ms").waitFor();
   checks.push(
-    "Resource reports explain concurrent startup protection separately from GPU/RAM capacity",
+    "Resources distinguish the startup gate from adaptive Docker limits, last window throughput and inference signals",
   );
   const search = queue.getByRole("searchbox", { name: "Find a waiting run", exact: true });
   assert.equal(await queue.locator("li.queue-entry").count(), 10);
@@ -662,6 +699,7 @@ try {
     .getByText("CPU scheduling capacity not reported by this node.", { exact: true })
     .waitFor();
   await startup.getByText("Startup capacity not reported by this node.", { exact: true }).waitFor();
+  assert.equal(await startup.getByText(/Adaptive Docker limit/).count(), 0);
   await nodePicker.selectOption("worker-partial");
   await page
     .locator(".stat")

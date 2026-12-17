@@ -5,7 +5,7 @@ import { FeedbackPath, FeedbackRef } from "./candidate.ts";
 import { EnvName, ProfileName } from "./common.ts";
 import { Folder } from "./folders.ts";
 import { RUN_NAME_MAX_LENGTH } from "./naming.ts";
-import { DeviceRequest, Lease, ResourceRequest } from "./resources.ts";
+import { AdaptiveConcurrency, DeviceRequest, Lease, ResourceRequest } from "./resources.ts";
 
 const hasDotDot = (p: string) => p.split("/").includes("..");
 const ContainerPath = z
@@ -411,6 +411,7 @@ export const SchedulingDecision = z
     id: z.string().min(1),
     policy: z.string().min(1),
     fallback: SchedulingFallback.optional(),
+    adaptive: AdaptiveConcurrency.optional(),
     forecast: z
       .object({
         solveSamples: z.int().nonnegative(),

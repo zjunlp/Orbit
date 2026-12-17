@@ -1,3 +1,4 @@
+import type { AdaptiveConcurrency } from "@zjunlp/orbit/contracts";
 import { useEffect, useId, useRef, useState } from "react";
 import { PALETTE } from "../components/Chart.tsx";
 import { IconAlert, IconChip, IconRefresh, IconSearch } from "../components/icons.tsx";
@@ -223,6 +224,47 @@ const NodeDot = ({ online }: { online: boolean }) => (
   />
 );
 
+function AdaptiveLimit({ state }: { state: AdaptiveConcurrency }) {
+  const { limit, ceiling, initial, step, windowSec, last } = state;
+  return (
+    <div className="col" style={{ gap: 4 }}>
+      <strong>
+        Adaptive Docker limit {limit} · Ceiling {ceiling}
+      </strong>
+      <span className="muted">
+        Initial {initial} · Step {step} · Window {windowSec} s
+      </span>
+      {last ? (
+        <>
+          <span title={last.at}>
+            {last.from} → {last.to} · {last.reason} · {dateTime(last.at)}
+          </span>
+          <span className="muted">
+            {(last.elapsedMs / 1000).toFixed(1)} s · {last.backlogged ? "Backlogged" : "No backlog"}{" "}
+            · {last.ratePerMinute.toFixed(2)}{" "}
+            {last.metric === "trials" ? "valid trials" : "successful runs"}/min
+          </span>
+          <span className="muted">
+            Successful Runs {last.completedRuns} · Trials {last.validTrials} valid,{" "}
+            {last.invalidTrials} invalid
+          </span>
+          <span className="muted">
+            CPU {last.cpuPct.toFixed(1)}% · RAM available {last.memoryAvailablePct.toFixed(1)}% ·{" "}
+            OOM events {last.ooms}
+            {last.ioPct !== undefined && ` · I/O pressure ${last.ioPct.toFixed(1)}%`}
+            {last.startupMs !== undefined && ` · Mean startup ${Math.round(last.startupMs)} ms`}
+            {last.waiting !== undefined && ` · Inference waiting ${last.waiting}`}
+            {last.latencyMs !== undefined && ` · Latency ${Math.round(last.latencyMs)} ms`}
+          </span>
+          {last.stale && <span className="warn-text">Inference data stale or unavailable</span>}
+        </>
+      ) : (
+        <span className="muted">Awaiting first window</span>
+      )}
+    </div>
+  );
+}
+
 /**
  * One node's resources: stat cards, GPU cards and active leases. Leases of runs this node does not
  * know (a worker's own runs, or runs from another primary) are listed without a link.
@@ -335,6 +377,7 @@ function NodeDetail({
                     {res.admission.maxConcurrentDockerRuns} active, including startup and cleanup.
                   </p>
                 )}
+                {res.admission.adaptive && <AdaptiveLimit state={res.admission.adaptive} />}
                 {res.admission.staticSplit && (
                   <div className="muted">
                     <p>

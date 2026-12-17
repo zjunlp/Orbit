@@ -529,6 +529,20 @@ export function schedulingForecastCoverage({ runs }: BenchTimeline) {
   return coverage;
 }
 
+/** Dispatch snapshots can omit windows in which no Run was admitted. */
+export function schedulingAdaptiveLimits(decisions: readonly SchedulingDecision[]) {
+  let min = Infinity;
+  let max = 0;
+  let count = 0;
+  for (const { adaptive } of decisions) {
+    if (!adaptive) continue;
+    min = Math.min(min, adaptive.limit);
+    max = Math.max(max, adaptive.limit);
+    count++;
+  }
+  return count ? { min, max, count } : undefined;
+}
+
 /** Older timelines recorded a single fallback for the whole decision. */
 export function canCompareSchedulingChoices(
   { choices, fallback, fallbacks }: SchedulingDecision,

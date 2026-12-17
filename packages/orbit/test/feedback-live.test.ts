@@ -43,11 +43,18 @@ async function finished(client: OrbitClient, id: string): Promise<Run> {
   return client.get(id);
 }
 
-async function liveDaemon(policy?: string) {
+async function liveDaemon(policy?: string, adaptive = false) {
   const home = mkdtempSync(join(tmpdir(), "orbit-feedback-real-"));
   const paths = orbitPaths({ ORBIT_HOME: home });
   const ready = join(home, "ready");
-  writeConfig(paths.config, { maxConcurrentDockerRuns: policy === "static-split" ? 2 : 1 });
+  writeConfig(paths.config, {
+    maxConcurrentDockerRuns: adaptive || policy === "static-split" ? 2 : 1,
+  });
+  if (adaptive) {
+    vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "1");
+    vi.stubEnv("ORBIT_ADAPTIVE_WINDOW_SEC", "1");
+    vi.stubEnv("ORBIT_ADAPTIVE_INFERENCE_FILE", join(home, "signal.json"));
+  }
   vi.stubEnv("ORBIT_SCHEDULING_POLICY", policy);
   vi.stubEnv("ORBIT_STATIC_CHAINS", "a,b");
   vi.stubEnv("ORBIT_QUEUE_GRACE_SEC", "300");
@@ -74,10 +81,86 @@ async function liveDaemon(policy?: string) {
       if (cleaned) rmSync(home, { recursive: true, force: true });
     }
   }
-  return { client, ready, close };
+  return { client, ready, close, home };
 }
 
 describe.runIf(process.env.ORBIT_FEEDBACK_E2E === "1")("live feedback scheduling", () => {
+  it("drains active leases before admitting Docker after an adaptive decrease", async () => {
+    expect(await imageExists(image), "cache alpine:latest before running this check").toBe(true);
+    const { client, ready, close, home } = await liveDaemon("caas-adapted", true);
+    const resources = { gpus: 0, cpus: 1, memGB: 0.25 };
+    try {
+      const holders = [];
+      for (let i = 0; i < 2; i++) {
+        const gate = await client.submit({
+          backend: "process",
+          composeProjects: "sequential",
+          command: ["sh", "-c", 'while [ ! -f "$1" ]; do sleep 0.1; done', "gate", ready],
+          resources,
+          timeoutMin: 2,
+        });
+        await expect
+          .poll(async () => (await client.get(gate.id)).state, { timeout: 20000 })
+          .toBe("running");
+        holders.push(gate);
+      }
+      // Synthetic gateway pressure, real daemon, process leases and Docker cleanup.
+      writeFileSync(
+        join(home, "signal.json"),
+        JSON.stringify({ observedAtMs: Date.now(), waiting: 2, latencyMs: 120 }),
+      );
+      const next = await client.submit({
+        image,
+        network: false,
+        command: ["true"],
+        resources,
+        timeoutMin: 1,
+        workload: {
+          chain: "a",
+          batch: "0",
+          progress: { rounds: 0, sumMs: 0, releasedAtMs: Date.now() },
+        },
+      });
+      await expect
+        .poll(async () => (await client.resources()).admission, { timeout: 20000 })
+        .toMatchObject({
+          maxConcurrentDockerRuns: 1,
+          activeDockerRuns: 2,
+          adaptive: { ceiling: 2, limit: 1, last: { waiting: 2 } },
+        });
+      expect((await client.get(next.id)).state).toBe("queued");
+      writeFileSync(ready, "release");
+      const done = await finished(client, next.id);
+      expect(done).toMatchObject({
+        state: "succeeded",
+        cleanup: "done",
+        lease: { state: "released" },
+      });
+      expect(done.containerId).toBeTruthy();
+      if (done.containerId) expect(await inspectContainer(done.containerId)).toBeNull();
+      for (const holder of holders) {
+        const result = await finished(client, holder.id);
+        expect(result.state).toBe("succeeded");
+        expect(Date.parse(String(done.lease?.createdAt))).toBeGreaterThanOrEqual(
+          Date.parse(String(result.lease?.releasedAt)),
+        );
+      }
+      const events = await client.events(next.id);
+      expect(events.some((e) => e.kind === "concurrency" && JSON.parse(e.message).from === 2)).toBe(
+        true,
+      );
+      const event = events.find((e) => e.kind === "scheduling");
+      expect(SchedulingDecision.parse(JSON.parse(event?.message ?? "{}"))).toMatchObject({
+        policy: "caas-adapted",
+        adaptive: { limit: 1, ceiling: 2 },
+        slots: 1,
+      });
+      expect((await client.ledger()).leases).toEqual([]);
+    } finally {
+      await close();
+    }
+  }, 120_000);
+
   it("holds a static-split slot until native cleanup while another chain starts", async () => {
     const { client, ready, close } = await liveDaemon("static-split");
     const submit = (chain: string, batch: string, wait: boolean) =>
