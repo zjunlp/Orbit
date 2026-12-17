@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Command } from "commander";
-import type { OrbitClient } from "../client/index.ts";
+import { canCompareSchedulingChoices, type OrbitClient } from "../client/index.ts";
 import {
   BenchJobFilter,
   BenchSubmissionRequestId,
@@ -11,6 +11,7 @@ import {
   CHECK_EXPECTED_IDENTITIES,
   type Health,
   SamplePlan,
+  type SchedulingPolicy,
   SchedulingWorkload,
   trialRunIds,
 } from "../contracts/index.ts";
@@ -106,7 +107,10 @@ export function registerBenchJobs(
       numericOption("integer"),
     )
     .option("--timeout <min>", "solve timeout per trial in minutes", numericOption("float"))
-    .option("--workload <json>", "optional scheduling hints for this chain and feedback batch")
+    .option(
+      "--workload <json>",
+      "declare chain and batch with optional progress, solveMs, verifyMs and next",
+    )
     .option(
       "--checkpoint <GB>",
       "save failed solve filesystem and session up to this size",
@@ -386,21 +390,24 @@ export function registerBenchJobs(
         const decisions = t.runs.flatMap((r) => r.scheduling ?? []);
         if (!decisions.length) return text;
         const multi = decisions.filter((d) => d.feasibleChains >= 2);
-        const comparable = multi.filter(
-          (d) => !d.fallback && d.choices.lookahead && d.choices["feedback-first"],
-        );
-        const differences = comparable.filter(
-          (d) => d.choices.lookahead !== d.choices["feedback-first"],
-        );
+        const compare = (left: SchedulingPolicy, right: SchedulingPolicy) => {
+          const comparable = multi.filter((d) => canCompareSchedulingChoices(d, left, right));
+          const differences = comparable.filter((d) => d.choices[left] !== d.choices[right]);
+          const summary = comparable.length
+            ? `differ in ${differences.length}/${comparable.length} comparisons`
+            : "no comparable decisions";
+          return `${left} vs ${right} · ${summary}`;
+        };
         const total = decisions.reduce((ms, d) => ms + d.planningMs, 0);
-        const comparison = comparable.length
-          ? `differ in ${differences.length}/${comparable.length} comparisons`
-          : "no comparable decisions";
-        return [
+        const lines = [
           text,
           `Scheduling · ${decisions.length} decisions · ${multi.length} with ≥2 feasible chains · ${total.toFixed(2)} ms planning total`,
-          `lookahead vs feedback-first · ${comparison}`,
-        ].join("\n");
+          compare("lookahead", "feedback-first"),
+        ];
+        for (const policy of ["online-lpt", "caas-adapted"] as const) {
+          if (decisions.some((d) => d.choices[policy])) lines.push(compare(policy, "fifo"));
+        }
+        return lines.join("\n");
       });
     });
 

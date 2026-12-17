@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages/orbit/assets/python"))
-from orbit_evals import SchedulingObservation, predict_workload, prediction_errors
+from orbit_evals import SchedulingObservation, predict_workload, prediction_errors, scheduling_progress
 
 
 class PredictionTests(unittest.TestCase):
@@ -15,13 +15,42 @@ class PredictionTests(unittest.TestCase):
         self.final = SchedulingObservation(2000, 4500, (2000,))
 
     def test_cold_start_and_strict_causality(self):
-        self.assertIsNone(predict_workload([], **self.request))
+        metadata = {"chain": "gepa.1", "batch": "b-2"}
+        self.assertEqual(predict_workload([], **self.request), metadata)
         rows = [self.expanded, SchedulingObservation(800, 5000, (3000,), continued=False),
                 SchedulingObservation(3000, 6500, (1000,), (500,), True, 90, 600)]
+        initial = scheduling_progress([], released_at_ms=100)
+        self.assertEqual(initial, {"rounds": 0, "sumMs": 0, "releasedAtMs": 100})
+        self.assertEqual(predict_workload(rows[1:], progress=initial, **self.request),
+                         {**metadata, "progress": initial})
         self.assertEqual(predict_workload(rows, **self.request), {
             "chain": "gepa.1", "batch": "b-2", "solveMs": 150, "verifyMs": 20,
             "next": {"gapMs": 0, "workMs": 300, "probability": 1},
         })
+
+    def test_progress_is_independent_of_forecast_history_and_batch_count(self):
+        progress = scheduling_progress([900, 1300], released_at_ms=100)
+        screen = predict_workload([], progress=progress, **self.request)
+        expand = predict_workload([self.expanded], progress=progress, terminal=True,
+                                  **{**self.request, "batch": "b-2-expand"})
+        progress["rounds"] += 1
+        self.assertEqual(screen["progress"], {"rounds": 2, "sumMs": 2200, "releasedAtMs": 100})
+        self.assertEqual(expand["progress"], screen["progress"])
+        self.assertNotIn("solveMs", screen)
+        self.assertEqual(expand["solveMs"], 150)
+        self.assertNotIn("next", expand)
+
+    def test_invalid_progress_rejected_even_on_cold_start(self):
+        initial = scheduling_progress([], released_at_ms=0)
+        for progress in ([], {}, {"rounds": 1, "sumMs": 100}, {**initial, "sumMs": 1},
+                         {**initial, "rounds": -1}, {**initial, "rounds": True},
+                         {**initial, "sumMs": 0.5}, {**initial, "releasedAtMs": 2**53},
+                         {**initial, "extra": 1}):
+            with self.subTest(progress=progress), self.assertRaises(ValueError):
+                predict_workload([], progress=progress, **self.request)
+        for durations in ([False], [-1], [2**52, 2**52]):
+            with self.subTest(durations=durations), self.assertRaises(ValueError):
+                scheduling_progress(durations, released_at_ms=0)
 
     def test_expansion_rate_excludes_final_batches_and_unknown_edges(self):
         rows = [self.skipped, self.final, self.expanded]

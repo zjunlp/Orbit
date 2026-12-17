@@ -1,4 +1,5 @@
-"""Causal scheduling hints from one caller-selected, comparable workload bucket."""
+"""Measured chain progress and causal forecasts from a comparable workload bucket."""
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 import re
@@ -90,13 +91,26 @@ def _successor(rows, estimate):
     }
 
 
+def scheduling_progress(improvement_ms, *, released_at_ms):
+    """Snapshot one chain's completed improvement rounds since the common Unix-ms release.
+
+    Pass one measured duration per round that produced evaluable candidates,
+    including the current round. Start with an empty sequence. Reuse the same
+    snapshot for siblings, screening, expansion, verification and retries.
+    """
+    durations = tuple(_integer(ms) for ms in improvement_ms)
+    return {"rounds": len(durations), "sumMs": _integer(sum(durations)),
+            "releasedAtMs": _integer(released_at_ms)}
+
+
 def predict_workload(history, *, chain, batch, as_of_ms, terminal=False, next_runs=None,
-                     statistic="median"):
-    """Return request['workload'], or None on cold start. Never read scores.
+                     statistic="median", progress=None):
+    """Return request['workload'], keeping identifiers and explicit progress on cold start.
 
     Supply a single comparable history (e.g. method, benchmark, stage and
     execution conditions). next_runs=(solves, verifies) gives the known
     physical counts *if* the next batch arrives, with the same service profile.
+    Pass scheduling_progress(...) independently of this forecast history.
     Freeze this hint for the whole batch and reuse the request on retries.
     """
     for label in (chain, batch):
@@ -111,11 +125,18 @@ def predict_workload(history, *, chain, batch, as_of_ms, terminal=False, next_ru
             raise ValueError("expected positive total counts for a possible successor")
 
     _integer(as_of_ms)
+    hint = {"chain": chain, "batch": batch}
+    if progress is not None:
+        if not isinstance(progress, Mapping) or progress.keys() != {"rounds", "sumMs", "releasedAtMs"}:
+            raise ValueError("expected rounds, sumMs and releasedAtMs in progress")
+        snapshot = {key: _integer(value) for key, value in progress.items()}
+        if snapshot["rounds"] == 0 and snapshot["sumMs"] != 0:
+            raise ValueError("zero improvement rounds require zero sumMs")
+        hint["progress"] = snapshot
     rows = [row for row in history if row.known_ms < as_of_ms]
     if not rows:
-        return None
-    hint = {"chain": chain, "batch": batch,
-            "solveMs": estimate(ms for row in rows for ms in row.solve_ms)}
+        return hint
+    hint["solveMs"] = estimate(ms for row in rows for ms in row.solve_ms)
     verify = [ms for row in rows for ms in row.verify_ms]
     if verify:
         hint["verifyMs"] = estimate(verify)

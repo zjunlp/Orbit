@@ -4,9 +4,9 @@ from .evaluation import evaluation_metric, evaluation_request, evaluation_sample
 from .portable import load_harness, save_harness
 from .results import EVIDENCE_KINDS, EvaluationResult
 from .protocol import source_digest, snapshot
-from .scheduling import SchedulingObservation, predict_workload, prediction_errors
+from .scheduling import SchedulingObservation, predict_workload, prediction_errors, scheduling_progress
 
 __all__ = ["EvaluationClient", "EvaluationError", "EvaluationRejected", "EvaluationConflict", "Ticket",
            "evaluation_metric", "evaluation_request", "evaluation_samples", "feedback_samples", "source_digest", "snapshot", "load_harness", "save_harness",
            "EvaluationResult", "EVIDENCE_KINDS", "SchedulingObservation", "predict_workload",
-           "prediction_errors"]
+           "prediction_errors", "scheduling_progress"]

@@ -1041,6 +1041,74 @@ it("compares only feasible peers and rechecks hard constraints after ranking", a
   });
 });
 
+it("ranks feasible Runs by total current work across batches despite conflicting forecasts", async () => {
+  const f = withPolicy("online-lpt");
+  const first = hinted("a", 1);
+  first.workload.solveMs = 140;
+  queue(f, "first", 0, 4000, first);
+  queue(f, "sibling", 0, 3000, hinted("a", 2));
+  queue(f, "longest", 0, 2000, {
+    ...hinted("b", 1),
+    tags: { phase: "solve", verification: "orbit:separate", batch_size: "3" },
+  });
+  queue(f, "oversize", 0, 1000, {
+    workload: { chain: "b", batch: "0", solveMs: 1000 },
+    resources: { cpus: 15, memGB: 1 },
+  });
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("longest");
+  const event = f.store.events("longest").find((e) => e.kind === "scheduling");
+  const decision = JSON.parse(event?.message ?? "{}");
+  expect(decision).toMatchObject({
+    policy: "online-lpt",
+    feasibleRuns: 3,
+    choices: { fifo: "first", "sjf-cp": "first", "online-lpt": "longest" },
+    fallbacks: { lookahead: "inconsistent" },
+  });
+  expect(decision.fallback).toBeUndefined();
+});
+
+it.each([
+  { band: 30, winner: "before" },
+  { band: 300, winner: "after" },
+  { band: "inf", winner: "after" },
+])(
+  "uses the Run enqueue time and release origin at cold start (CAAS B=$band)",
+  async ({ band, winner }) => {
+    vi.stubEnv("ORBIT_CAAS_BAND_SEC", String(band));
+    const f = withPolicy("caas-adapted");
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const releasedAtMs = now - 40_000;
+    for (const [id, age, rounds] of [
+      ["initial", 20_000, 0],
+      ["before", 10_001, 1],
+      ["after", 10_000, 2],
+    ] as const) {
+      queue(f, id, 0, age, {
+        workload: {
+          chain: id,
+          batch: "verify",
+          progress: { rounds, sumMs: rounds * 1000, releasedAtMs },
+        },
+        tags: { phase: "verify" },
+        resources: { cpus: 1, memGB: 1 },
+      });
+    }
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith(winner);
+    const event = f.store.events(winner).find((e) => e.kind === "scheduling");
+    const decision = JSON.parse(event?.message ?? "{}");
+    expect(decision).toMatchObject({
+      policy: "caas-adapted",
+      choices: { fifo: "initial", "caas-adapted": winner },
+      caas: { bandSec: band, arrivalBand: 0, depthOpportunity: true },
+      fallbacks: { "online-lpt": "missing-duration" },
+    });
+    expect(decision.fallback).toBeUndefined();
+  },
+);
+
 it.each(["ordinary", "aged", "priority"])("does not overtake an %s head", async (mode) => {
   const f = withPolicy("feedback-first");
   queue(f, "first", 0, mode === "aged" ? 600000 : 5000, {
@@ -1062,9 +1130,10 @@ it("preserves capacity protection even with a long predicted feedback gap", asyn
   expect(f.runs.get("next")?.queue?.blockedBy[0]?.runId).toBe("old");
 });
 
-it("replans after each grant, rotating chains within one pass", async () => {
+it.each([false, true])("rotates chains after each grant (cold head: %s)", async (cold) => {
   const f = withPolicy("chain-rr", 3);
-  queue(f, "a1", 0, 5000, hinted("a", 100));
+  const first = hinted("a", 100);
+  queue(f, "a1", 0, 5000, cold ? { ...first, workload: { chain: "a", batch: "0" } } : first);
   queue(f, "a2", 0, 4000, hinted("a", 100));
   queue(f, "b", 0, 3000, hinted("b", 1));
   await f.runs.tick();

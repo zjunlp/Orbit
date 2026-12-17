@@ -311,11 +311,21 @@ export const RunCheckpoint = z.object({
 });
 export type RunCheckpoint = z.infer<typeof RunCheckpoint>;
 
-/** Estimates for queue order only. Times are milliseconds of lease occupancy or feedback delay. */
+/** Frozen on submission, independent of any predicted durations. */
+const SchedulingProgress = z
+  .strictObject({
+    releasedAtMs: z.int().nonnegative(),
+    rounds: z.int().nonnegative(),
+    sumMs: z.int().nonnegative(),
+  })
+  .refine((p) => p.rounds !== 0 || p.sumMs === 0, "initial progress must have zero elapsed time");
+
+/** Queue order only. Cold starts can declare identity and progress without forecasts. */
 export const SchedulingWorkload = z.strictObject({
   chain: ProfileName,
   batch: ProfileName,
-  solveMs: z.int().positive(),
+  progress: SchedulingProgress.optional(),
+  solveMs: z.int().positive().optional(),
   verifyMs: z.int().positive().optional(),
   next: z
     .strictObject({
@@ -334,8 +344,9 @@ export function workloadDuration(
   tags: RunSpec["tags"],
   elapsed: number,
   ended: boolean,
-): number {
+): number | undefined {
   const ms = tags.phase === "verify" ? (hint.verifyMs ?? hint.solveMs) : hint.solveMs;
+  if (ms === undefined) return;
   const remaining = Math.max(1, ms - elapsed);
   if (ended || tags.phase !== "solve" || tags.verification !== "orbit:separate") return remaining;
   const members = Number(tags.batch_size ?? 1);
@@ -348,6 +359,8 @@ export const SchedulingPolicy = z.enum([
   "fifo",
   "chain-rr",
   "sjf-cp",
+  "online-lpt",
+  "caas-adapted",
   "ready-best-fit",
   "gap-only",
   "feedback-first",
@@ -356,13 +369,32 @@ export const SchedulingPolicy = z.enum([
 ]);
 export type SchedulingPolicy = z.infer<typeof SchedulingPolicy>;
 
+const SchedulingFallback = z.enum([
+  "inconsistent",
+  "budget",
+  "missing-duration",
+  "missing-progress",
+  "invalid-release",
+]);
+
 /** The policy set belongs to the daemon that issued the decision. Older events
  * retain their own alternatives as strategies are added or retired. */
 export const SchedulingDecision = z
   .object({
     id: z.string().min(1),
     policy: z.string().min(1),
-    fallback: z.enum(["inconsistent", "budget"]).optional(),
+    fallback: SchedulingFallback.optional(),
+    fallbacks: z.record(z.string().min(1), SchedulingFallback).optional(),
+    caas: z
+      .object({
+        bandSec: z.union([z.int().positive(), z.literal("inf")]),
+        bucketSec: z.int().positive(),
+        arrivalBand: z.int().nonnegative(),
+        rounds: z.int().nonnegative(),
+        durationBucket: z.int().nonnegative(),
+        depthOpportunity: z.boolean(),
+      })
+      .optional(),
     choices: z.record(z.string().min(1), z.string().min(1)),
     projections: z.array(
       z.object({

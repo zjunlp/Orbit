@@ -20,7 +20,7 @@ sys.path[:0] = [
     str(ROOT / "integrations/rsi"),
 ]
 
-from orbit_evals import EvaluationError, EvaluationResult
+from orbit_evals import EvaluationError, EvaluationResult, predict_workload, scheduling_progress
 from orbit_rsi.flashrsi import create_evaluator
 from orbit_rsi.flashrsi.candidate import credentials, solve
 from orbit_rsi.flashrsi.feedback import _cli, _native, project, scoring
@@ -354,6 +354,22 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         asyncio.run(self.provider.evaluate(self.target, [task], call_id="experiment-2"))
         asyncio.run(self.provider.evaluate(self.target, [task]))
         self.assertEqual(len(self.client.calls), 3)
+
+    def test_call_id_binds_progress_even_on_cold_start(self):
+        task = self.provider._tasks["alpha"]
+        workload = predict_workload([], chain="gepa", batch="screen", as_of_ms=1000,
+                                    progress=scheduling_progress([400], released_at_ms=100))
+        def invoke():
+            return asyncio.run(self.provider.evaluate(
+                self.target, [task], call_id="screen-1", workload=workload
+            ))
+        original = invoke()
+        self.assertEqual(invoke(), original)
+        workload["progress"]["releasedAtMs"] += 1
+        self.assertEqual(self.client.calls[0][0]["workload"]["progress"]["releasedAtMs"], 100)
+        with self.assertRaisesRegex(EvaluationError, "intent"):
+            invoke()
+        self.assertEqual(len(self.client.calls), 1)
 
     def test_call_id_binds_forecasts_without_changing_the_target_or_context(self):
         task = self.provider._tasks["alpha"]

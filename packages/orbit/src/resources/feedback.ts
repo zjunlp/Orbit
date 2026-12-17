@@ -9,15 +9,17 @@ import type {
 export type Work = {
   id: string;
   hint: SchedulingWorkload;
-  ms: number;
+  ms?: number;
+  createdAtMs?: number;
   fit: number;
 };
+type TimedWork = Work & { ms: number };
 type Forecast = NonNullable<SchedulingWorkload["next"]>;
 type Batch = {
   activeMs: number;
   remainingMs: number;
   next?: Forecast;
-  ready: Work[];
+  ready: TimedWork[];
   pending: number[];
 };
 
@@ -54,7 +56,7 @@ export function expectedFinish(
   return visit(0, 0, base);
 }
 
-type Candidate = Batch & { ready: [Work, ...Work[]] };
+type Candidate = Batch & { ready: [TimedWork, ...TimedWork[]] };
 const selectable = (b: Batch): b is Candidate => b.ready.length > 0;
 
 function project(first: Candidate, order: Batch[], initial: number[], masked: boolean) {
@@ -84,6 +86,62 @@ function project(first: Candidate, order: Batch[], initial: number[], masked: bo
   };
 }
 
+type Fallbacks = Partial<Record<SchedulingPolicy, NonNullable<SchedulingDecision["fallback"]>>>;
+export type CaasConfig = Pick<NonNullable<SchedulingDecision["caas"]>, "bandSec" | "bucketSec">;
+export const defaultCaas: CaasConfig = { bandSec: 30, bucketSec: 1 };
+
+function caasOrder(ready: Work[], config: CaasConfig, fallbacks: Fallbacks) {
+  const origin = ready[0]?.hint.progress?.releasedAtMs;
+  let first:
+    | { id: string; arrivalBand: number; rounds: number; durationBucket: number }
+    | undefined;
+  let depthOpportunity = false;
+  for (const x of ready) {
+    const progress = x.hint.progress;
+    if (!progress) {
+      fallbacks["caas-adapted"] = "missing-progress";
+      return;
+    }
+    const { rounds, sumMs, releasedAtMs } = progress;
+    const arrival = x.createdAtMs;
+    if (
+      releasedAtMs !== origin ||
+      arrival === undefined ||
+      !Number.isSafeInteger(arrival) ||
+      arrival < releasedAtMs
+    ) {
+      fallbacks["caas-adapted"] = "invalid-release";
+      return;
+    }
+    // Arrival and progress belong to the physical Run. Waiting never changes its key.
+    const arrivalBand =
+      config.bandSec === "inf" ? 0 : Math.floor((arrival - releasedAtMs) / (1000 * config.bandSec));
+    const durationBucket = rounds ? Math.ceil(sumMs / (rounds * 1000 * config.bucketSec)) : 0;
+    if (!first || arrivalBand < first.arrivalBand) depthOpportunity = false;
+    else if (arrivalBand === first.arrivalBand && rounds !== first.rounds) depthOpportunity = true;
+    if (
+      !first ||
+      arrivalBand < first.arrivalBand ||
+      (arrivalBand === first.arrivalBand &&
+        (rounds > first.rounds ||
+          (rounds === first.rounds && durationBucket < first.durationBucket)))
+    ) {
+      first = { id: x.id, arrivalBand, rounds, durationBucket };
+    }
+  }
+  if (!first) return;
+  const { id, ...key } = first;
+  return { id, caas: { ...config, ...key, depthOpportunity } };
+}
+
+function timed(x: Work): x is TimedWork {
+  return x.ms !== undefined;
+}
+
+function longest(ready: TimedWork[]) {
+  return ready.reduce((a, b) => (b.ms > a.ms ? b : a)).id;
+}
+
 /** FIFO input. Active work has already been reduced by elapsed lease time.
  * Pending work contributes to the barrier but is not a dispatch action. */
 export function chooseRun(
@@ -93,30 +151,92 @@ export function chooseRun(
   pending: Work[],
   freeSlots: number,
   lastDispatch: ReadonlyMap<string, number>,
+  config = defaultCaas,
 ): Omit<SchedulingDecision, "planningMs" | "computeMs"> {
   const oldest = ready[0];
   if (!oldest) throw new Error("expected a feasible run");
+  const fallbacks: Fallbacks = {};
+  const caas = caasOrder(ready, config, fallbacks);
+  const last = (x: Work) => lastDispatch.get(x.hint.chain) ?? -1;
+  const rrFirst = ready.reduce((a, b) => (last(a) <= last(b) ? a : b));
+  const rrKey = key(rrFirst);
+  const rr = ready.filter((x) => key(x) === rrKey);
+  const prefix: TimedWork[] = [];
+  for (const x of ready) {
+    if (!timed(x)) {
+      fallbacks["online-lpt"] = "missing-duration";
+      break;
+    }
+    prefix.push(x);
+  }
+  const choices = {
+    fifo: oldest.id,
+    "chain-rr": rr.every(timed) ? longest(rr) : rrFirst.id,
+    "online-lpt": prefix.length ? longest(prefix) : oldest.id,
+    "caas-adapted": caas?.id ?? oldest.id,
+    "ready-best-fit": ready.reduce((a, b) => (b.fit > a.fit ? b : a)).id,
+    "sjf-cp": oldest.id,
+    "gap-only": oldest.id,
+    "feedback-first": oldest.id,
+    "no-feedback": oldest.id,
+    lookahead: oldest.id,
+  } satisfies Record<SchedulingPolicy, string>;
+  const idle = Math.max(1, Math.min(freeSlots, ready.length + pending.length));
+  const projections = batchChoices(ready, active, pending, idle, choices, fallbacks);
+  return {
+    id: choices[policy],
+    policy,
+    fallback: fallbacks[policy],
+    fallbacks,
+    caas: caas?.caas,
+    choices,
+    projections,
+    feasibleRuns: ready.length,
+    feasibleChains: new Set(ready.map((x) => x.hint.chain)).size,
+    slots: active.length + idle,
+  };
+}
+
+function batchChoices(
+  ready: Work[],
+  active: Work[],
+  pending: Work[],
+  idle: number,
+  choices: Record<SchedulingPolicy, string>,
+  fallbacks: Fallbacks,
+): SchedulingDecision["projections"] {
   const groups = new Map<string, Batch>();
-  let consistent = true;
-  function batch(x: Work) {
+  function batch(x: TimedWork) {
     const k = key(x);
     let b = groups.get(k);
     const n = x.hint.next;
     if (!b) {
       b = { activeMs: 0, remainingMs: 0, ready: [], pending: [], next: n };
       groups.set(k, b);
-    } else if (
-      b.next?.gapMs !== n?.gapMs ||
-      b.next?.workMs !== n?.workMs ||
-      b.next?.probability !== n?.probability
-    )
-      consistent = false;
+    } else {
+      const gap = b.next?.gapMs !== n?.gapMs;
+      const demand = gap || b.next?.workMs !== n?.workMs;
+      if (b.ready.length && gap) fallbacks["gap-only"] = "inconsistent";
+      if (b.ready.length && demand) fallbacks["feedback-first"] = "inconsistent";
+      if (demand || b.next?.probability !== n?.probability) fallbacks.lookahead = "inconsistent";
+    }
     b.remainingMs += x.ms;
     return b;
   }
+
+  // Only rollouts use work outside the candidate batches. Never give unknown
+  // work a zero duration or let an unrelated straggler disable a short-batch pick.
+  const competing = new Set(ready.map(key));
+  const unknown = [...active, ...pending].filter((x) => !timed(x));
+  if (!ready.every(timed) || unknown.some((x) => competing.has(key(x)))) {
+    for (const p of ["sjf-cp", "gap-only", "feedback-first", "no-feedback", "lookahead"] as const)
+      fallbacks[p] = "missing-duration";
+    return [];
+  }
   for (const x of ready) batch(x).ready.push(x);
-  for (const x of pending) batch(x).pending.push(x.ms);
+  for (const x of pending) if (timed(x)) batch(x).pending.push(x.ms);
   for (const x of active) {
+    if (!timed(x)) continue;
     const b = batch(x);
     b.activeMs = Math.max(b.activeMs, x.ms);
   }
@@ -125,20 +245,25 @@ export function chooseRun(
   for (const b of candidates) b.ready.sort((a, b) => b.ms - a.ms);
   const pick = (compare: (a: Candidate, b: Candidate) => number) =>
     candidates.reduce((a, b) => (compare(a, b) <= 0 ? a : b)).ready[0].id;
-  const last = (b: Candidate) => lastDispatch.get(b.ready[0].hint.chain) ?? -1;
-  const byFeedback = pick(feedback);
-  const bySize = pick(shortest);
-  const lanes = [
-    ...active.map((x) => x.ms),
-    ...Array<number>(Math.max(1, Math.min(freeSlots, ready.length + pending.length))).fill(0),
-  ];
+  choices["sjf-cp"] = pick(shortest);
+  if (!fallbacks["gap-only"])
+    choices["gap-only"] = pick(
+      (a, b) => (b.next?.gapMs ?? 0) - (a.next?.gapMs ?? 0) || shortest(a, b),
+    );
+  if (!fallbacks["feedback-first"]) choices["feedback-first"] = pick(feedback);
+  if (unknown.length) {
+    fallbacks.lookahead = fallbacks["no-feedback"] = "missing-duration";
+    return [];
+  }
+  const lanes = [...active.filter(timed).map((x) => x.ms), ...Array<number>(idle).fill(0)];
   const uncertain = all.filter(
     (b) => b.next && b.next.probability > 0 && b.next.probability < 1,
   ).length;
   const tooLarge = all.length > 16 || lanes.length > 128 || ready.length + pending.length > 1024;
-  const fallback = !consistent ? "inconsistent" : tooLarge || uncertain > 8 ? "budget" : undefined;
+  if (tooLarge) fallbacks["no-feedback"] = "budget";
+  if (tooLarge || uncertain > 8) fallbacks.lookahead ??= "budget";
   function evaluate(masked: boolean) {
-    if (tooLarge || (!masked && fallback) || candidates.length < 2) return [];
+    if (tooLarge || (!masked && fallbacks.lookahead) || candidates.length < 2) return [];
     const order = [...all].sort(masked ? shortest : feedback);
     return order
       .filter(selectable)
@@ -146,24 +271,8 @@ export function chooseRun(
       .sort((a, b) => a.finishMs - b.finishMs);
   }
   const projections = evaluate(false);
-  const choices = {
-    fifo: oldest.id,
-    "chain-rr": pick((a, b) => last(a) - last(b)),
-    "sjf-cp": bySize,
-    "ready-best-fit": ready.reduce((a, b) => (b.fit > a.fit ? b : a)).id,
-    "gap-only": pick((a, b) => (b.next?.gapMs ?? 0) - (a.next?.gapMs ?? 0) || shortest(a, b)),
-    "feedback-first": byFeedback,
-    "no-feedback": evaluate(true)[0]?.id ?? bySize,
-    lookahead: projections[0]?.id ?? byFeedback,
-  } satisfies Record<SchedulingPolicy, string>;
-  return {
-    id: consistent || policy === "no-feedback" ? choices[policy] : oldest.id,
-    policy,
-    fallback,
-    choices,
-    projections,
-    feasibleRuns: ready.length,
-    feasibleChains: new Set(ready.map((x) => x.hint.chain)).size,
-    slots: lanes.length,
-  };
+  choices["no-feedback"] = evaluate(true)[0]?.id ?? choices["sjf-cp"];
+  if (fallbacks.lookahead !== "inconsistent")
+    choices.lookahead = projections[0]?.id ?? choices["feedback-first"];
+  return projections;
 }

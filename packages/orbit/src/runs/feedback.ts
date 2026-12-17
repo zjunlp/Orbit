@@ -14,7 +14,7 @@ import {
   hostProtection,
   memoryCapacity,
 } from "../resources/allocate.ts";
-import { chooseRun, type Work } from "../resources/feedback.ts";
+import { type CaasConfig, chooseRun, defaultCaas, type Work } from "../resources/feedback.ts";
 import type { RunContext } from "./context.ts";
 import { dockerSlots, holdsDocker, startBlocker } from "./placement.ts";
 
@@ -28,11 +28,30 @@ export function schedulingPolicy(value = process.env.ORBIT_SCHEDULING_POLICY) {
   return policy;
 }
 
+export function caasConfig(): CaasConfig {
+  const band = process.env.ORBIT_CAAS_BAND_SEC?.toLowerCase();
+  const bucket = process.env.ORBIT_CAAS_BUCKET_SEC;
+  function seconds(name: string, value: string | undefined, fallback: number) {
+    if (value === undefined) return fallback;
+    const n = Number(value);
+    if (!/^\d+$/.test(value) || n < 1 || !Number.isSafeInteger(n * 1000))
+      throw new Error(`Invalid ${name} (expected positive integer seconds)`);
+    return n;
+  }
+  return {
+    bandSec:
+      band === "inf" || band === "infinity" || band === "∞"
+        ? "inf"
+        : seconds("ORBIT_CAAS_BAND_SEC", band, Number(defaultCaas.bandSec)),
+    bucketSec: seconds("ORBIT_CAAS_BUCKET_SEC", bucket, defaultCaas.bucketSec),
+  };
+}
+
 function work(run: Run, elapsed = 0): Work {
   const hint = run.spec.workload;
   if (!hint) throw new Error("missing workload");
   const ms = workloadDuration(hint, run.spec.tags, elapsed, Boolean(run.endedAt));
-  return { id: run.id, hint, ms, fit: 0 };
+  return { id: run.id, hint, ms, fit: 0, createdAtMs: Date.parse(run.createdAt) };
 }
 
 /** Only local, consecutive, equally ranked, unprotected Runs may trade places.
@@ -47,6 +66,7 @@ export async function propose(
   graceMs: number,
   checked: Map<string, boolean>,
   last: ReadonlyMap<string, number>,
+  caas: CaasConfig | undefined,
 ): Promise<SchedulingDecision | undefined> {
   const first = queue[index];
   if (!first?.spec.workload || startBlocker(res, first.spec)) return;
@@ -131,7 +151,7 @@ export async function propose(
       : [],
   );
   const computeStart = performance.now();
-  const choice = chooseRun(policy, ready, active, pending, Math.floor(slots), last);
+  const choice = chooseRun(policy, ready, active, pending, Math.floor(slots), last, caas);
   const end = performance.now();
   return { ...choice, planningMs: end - started, computeMs: end - computeStart };
 }

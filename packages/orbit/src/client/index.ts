@@ -96,6 +96,8 @@ import {
   type RunSubmissionInput,
   RunSubmissionLookup,
   RunSubmissionRequestId,
+  type SchedulingDecision,
+  type SchedulingPolicy,
   TaskFileInput,
   type TrajectoryExportInput,
   TrajectoryExportResult,
@@ -505,6 +507,16 @@ export class OrbitClient {
 
 const enc = encodeURIComponent;
 const folderQuery = (f?: string) => (f ? `?folder=${enc(f)}` : "");
+
+/** Older timelines recorded a single fallback for the whole decision. */
+export function canCompareSchedulingChoices(
+  { choices, fallback, fallbacks }: SchedulingDecision,
+  left: SchedulingPolicy,
+  right: SchedulingPolicy,
+) {
+  if (!choices[left] || !choices[right]) return false;
+  return fallbacks ? !fallbacks[left] && !fallbacks[right] : !fallback;
+}
 
 /** Return a client for a live daemon, or null when none is reachable. */
 export async function tryConnect(paths: OrbitPaths): Promise<OrbitClient | null> {

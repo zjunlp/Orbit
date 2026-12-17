@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'integrations/rsi'), str(ROOT / 'packages/orbit/assets/python')]
 
 from orbit_evals import EvaluationConflict, EvaluationError, EvaluationResult, source_digest
+from orbit_evals import predict_workload, scheduling_progress
 from orbit_rsi.harnessgrad import provider as harnessgrad
 
 
@@ -191,6 +192,18 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(EvaluationConflict):
             self.provider.recover(*args)
         self.assertEqual(client.submissions, 1)
+
+    def test_cold_start_progress_is_bound_on_recovery(self):
+        workload = predict_workload([], chain="dgm", batch="r1", as_of_ms=1000,
+                                    progress=scheduling_progress([400], released_at_ms=100))
+        args = (self.candidate, ["one"], 1, self.context)
+        original = self.provider.evaluate(*args, workload=workload)
+        self.assertEqual(self.provider.recover(*args, workload=workload), original)
+        workload["progress"]["sumMs"] += 1
+        self.assertEqual(self.provider.client.body["workload"]["progress"]["sumMs"], 400)
+        with self.assertRaises(EvaluationConflict):
+            self.provider.recover(*args, workload=workload)
+        self.assertEqual(self.provider.client.submissions, 1)
 
     def test_invalid_repetition_preserves_diagnostics_and_valid_neighbors(self):
         self.provider.client.invalid.add(('two', 2))

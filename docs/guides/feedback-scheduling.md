@@ -16,8 +16,10 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 | 策略 | 如何挑选同优先级的可行 Run |
 | --- | --- |
 | `fifo` | 原队列顺序，额外计算并记录同状态对照 |
-| `chain-rr` | 优先选择等待队列中最久未获租的链，轮次记录只在本 daemon 内有效 |
+| `chain-rr` | 优先最久未获租的链。首个可行批次内有估时缺失就按 FIFO，否则先发长任务。轮转记录只在本 daemon 内有效 |
 | `sjf-cp` | 短批优先。当前批次剩余持租总量升序，批内先处理预计耗时长的 Run |
+| `online-lpt` | 跨链、跨批选择当前预计持租工作量最大的可行 Run，同分按原序。遇到首个无估时项只重排其前面的可行项 |
+| `caas-adapted` | 先比较到达时间桶，同桶时优先已完成改进轮数多的链，再按平均改进耗时桶升序，最后按原序 |
 | `ready-best-fit` | CPU 和内存需求占当前可用量的比例，加 GPU 需求占设备总数的比例，取最大值 |
 | `gap-only` | 预计改进间隔降序，同分先选短批 |
 | `feedback-first` | 预计改进间隔加下一批总工作量降序，同分先选短批，不乘到达概率 |
@@ -25,6 +27,18 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 | `lookahead` | 逐批推算先发该批时的预计整组完工时间，取最小值，同分按简单反馈优先 |
 
 调度只比较连续的同优先级本机请求。未声明提示、已达到排队保护时限、从主节点接收或需要跨机选址的 Run 保持原队列位置。独立验证保留较高优先级。硬件资源、启动位、Docker 并发、认证及容量保护照常生效，获租前复核，确认清理后释放。
+
+### CAAS 的时钟与进度
+
+启动时可设 `ORBIT_CAAS_BAND_SEC`（到达桶宽 B，默认 30 秒）与 `ORBIT_CAAS_BUCKET_SEC`（耗时桶宽 D，默认 1 秒）。两者接受正整数秒，B 也支持 `inf`，此时到达桶恒为 0。用同一配置启动和恢复，所有策略的同状态对照也使用这组参数。
+
+指定 `ORBIT_SCHEDULING_POLICY=caas-adapted` 时，每条链应在 `workload.progress` 提供以下三个整数。启动方统一记录放行时间，框架在提交前冻结快照。
+
+- `releasedAtMs` 为本次负载各链共同放行时刻的 Unix 毫秒数，与 daemon 在同一时钟域。
+- `rounds` 为本链已产生可评测新候选的逻辑改进轮数，计入当前批。同轮多个候选只计一次。筛选、扩评、验证和重试沿用原快照。
+- `sumMs` 为这些轮从开始改进到首个可评测候选就绪的实测总毫秒数。初始轮的计数和耗时都为零。
+
+到达桶取 `floor((Run.createdAt 的毫秒值 − releasedAtMs) / (1000 × B))`。同一物理 Run 等待或重连时保留原始到达时刻，新验证或重试 Run 用各自的创建时间。耗时桶取 `ceil(sumMs / (rounds × 1000 × D))`，初始轮为 0。该策略不读取预测。可行项缺少进度、共同起点不一致或到达早于放行时，CAAS 保留原序并记录原因。
 
 ## 提交提示
 
@@ -34,6 +48,7 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 {
   "chain": "search-1",
   "batch": "round-2",
+  "progress": {"releasedAtMs": 1700000000000, "rounds": 2, "sumMs": 9200},
   "solveMs": 60000,
   "verifyMs": 15000,
   "next": {"gapMs": 90000, "workMs": 450000, "probability": 0.35}
@@ -41,7 +56,7 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 ```
 
 - 同时运行的链使用不同的 `chain`。一条链内共享一次反馈的 Job 使用相同的 `batch` 和 `next`，切换反馈轮次时换批次名。两个标识都限 1–64 个字符，首字符为英文字母或数字，之后还允许点、下划线和连字符。请使用公开代号。
-- `solveMs` 是每个物理解题 Run 从获租到清理释放的估计毫秒数。独立验证另给每个验证 Run 的 `verifyMs`。未提供时，尚未提交的验证不追加预测，实际排队的验证按 `solveMs` 估计。共享解题只计一次，后续独立验证按成员数估计。同一容器内的评分和受托 runner 的内部验证不拆分。
+- `progress` 和估时均可省略。上例的时间仅为示例，使用 CAAS 时换成本次实测值。`solveMs` 是每个物理解题 Run 从获租到清理释放的估计毫秒数。独立验证另给每个验证 Run 的 `verifyMs`。未提供时，尚未提交的验证不追加预测，实际排队的验证按 `solveMs` 估计。共享解题只计一次，后续独立验证按成员数估计。同一容器内的评分和受托 runner 的内部验证不拆分。
 - `next` 描述一次可能的后继。反馈收齐后预计经过 `gapMs` 才能就绪。若发生，`workMs` 是其全部物理 Run 的持租毫秒之和，不能填并行墙钟。省略概率表示 1。末轮或没有后继估计时省略 `next`。所有时长均为正整数毫秒，间隔允许为零。
 - 提示纳入提交幂等校验。候选身份和评分协议保持不变。两个框架入口均可在 `evaluate(..., workload=hint)` 显式传入，使用检查点时重复传同一份提示。HarnessGrad 的 `recover` 同样需要该提示。旧调用和 SDK 的 `context` 不自动产生调度声明。
 
@@ -50,30 +65,36 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 按方法、任务类型、阶段和执行条件选同类历史。以下是可运行的合成样例，时间使用同一毫秒时钟。实际数据可以用 `SchedulingObservation.from_timelines([job1, job2], issued_ms=..., known_ms=..., continued=True, gap_ms=..., work_ms=...)` 读取同批的完整本地 `orbit bench timeline <job> --json`。框架单独记录真实改进间隔和下一批工作量，不能从排队时间推断。
 
 ```python
-from orbit_evals import SchedulingObservation, predict_workload, prediction_errors
+from orbit_evals import SchedulingObservation, predict_workload, prediction_errors, scheduling_progress
 
 history = [
     SchedulingObservation(0, 800, (100, 120), (30, 40),
                           continued=True, gap_ms=50, work_ms=260),
     SchedulingObservation(900, 1300, (90,), (35,), continued=False),
 ]
-hint = predict_workload(history, chain="c1", batch="r3", as_of_ms=1400)
+initial = scheduling_progress([], released_at_ms=0)
+cold = predict_workload([], chain="c1", batch="r0", as_of_ms=0, progress=initial)
+assert cold == {"chain": "c1", "batch": "r0", "progress": initial}
+progress = scheduling_progress([50, 70], released_at_ms=0)
+hint = predict_workload(history, chain="c1", batch="r3", as_of_ms=1400, progress=progress)
 assert hint["next"] == {"gapMs": 50, "workMs": 260, "probability": 0.5}
 assert prediction_errors(history)["brier"] == 1.0
 ```
 
-只有 `known_ms < as_of_ms` 的样本可用。已知时刻要覆盖该条观测的所有标签，包括后继执行结束。没有可用历史时返回 None，省略请求提示。末轮用 `terminal=True`。已知后继的解题、验证数量时用 `next_runs=(n_solve, n_verify)`，按同类历史的单次时长估计总量。默认取中位数，均值对照用 `statistic="mean"`。条件概率按有标签历史的实际扩评比例估计。终局和未知边用 `continued=None`，实际未触发扩评用 False。用 `prediction_errors` 按时间检查条件概率 Brier 分数、间隔 MAE 和工作量 WAPE，核对样本数，缺少可比样本时指标为空。
+只有 `known_ms < as_of_ms` 的样本可用。已知时刻要覆盖该条观测的所有标签，包括后继执行结束。没有可用历史时仍返回链、批次和调用方提供的进度，省略未知预测。末轮用 `terminal=True`。已知后继的解题、验证数量时用 `next_runs=(n_solve, n_verify)`，按同类历史的单次时长估计总量。默认取中位数，均值对照用 `statistic="mean"`。条件概率按有标签历史的实际扩评比例估计。终局和未知边用 `continued=None`，实际未触发扩评用 False。用 `prediction_errors` 按时间检查条件概率 Brier 分数、间隔 MAE 和工作量 WAPE，核对样本数，缺少可比样本时指标为空。
 
 ## 前瞻计算和限制
 
 1. 以链和批次为键，汇总队列中已可见的工作及正在持租的剩余时间。批次中的每个可行首派动作取该批预计最长的就绪 Run。未提交的兄弟 Job 不可见，提交偏移和报告延迟会影响预测。
 2. 轮流假设一个批次优先，其他批按反馈优先顺序接续。按最早空闲的并行位置放入各 Run，受阻兄弟只加入后续工作量。该批最后一项完成的时刻是反馈就绪估计。空位数按 CPU、内存、Docker 剩余额度和可见需求估计，已占位置用扣除已过时长后的持租估计。模型近似位置同质，真实准入仍按原资源分配器。
 3. 为每种独立后继组合计算完工时间。设当前工作占用各位置至 `L[j]`，后继到达时刻为 `t[i]`，工作量为 `W[i]`。先计入最晚的 `L[j]`。对每个到达时刻 t，再取 `(Σj max(t, L[j]) + Σ{i: t[i] ≥ t} W[i]) / 位置数`，所有值中取最大。按组合概率加权。这是假设后继工作可拆分、优先完成当前可见工作的近似，长尾不可分、条件相关或资源争用都会引入误差。
-4. 只提交排名第一的 Run 供原调度器复核，下一次按新状态重算。超过 16 批、8 个不确定后继、128 个估计位置或 1024 个可见排队项时，前瞻回退到简单反馈优先。同批后继提示冲突时按原序。屏蔽后继的对照不使用后继概率和提示一致性。
+4. 只提交排名第一的 Run 供原调度器复核，下一次按新状态重算。超过 16 批、8 个不确定后继、128 个估计位置或 1024 个可见排队项时，前瞻回退到简单反馈优先。屏蔽后继的对照只受批数、位置和排队项上限影响，超限退到短批优先。
+
+同一批的后继声明冲突时，`gap-only` 检查间隔，`feedback-first` 还检查工作量，`lookahead` 另检查概率，只有读到冲突字段的策略才保留原序。比较候选批剩余量需要该批就绪、受阻和持租项的估时，两种推演还需要其他可见批的估时。缺少所需估时时保序，不将未知工作量计作零。
 
 ## 核查
 
-`orbit bench timeline <job>` 显示决策数量、规划总耗时，以及至少两条链可行且无需回退时，前瞻与简单反馈优先有多少次选择不同。JSON 的 `runs[].scheduling` 保留各策略选择、预计反馈与完工时间、回退原因和耗时。Web 的 Job Setup 可核对输入。直接提交的 Run 可用 HTTP 客户端的 `events(id)` 读取 `scheduling` 事件。未参与排序的 Run 没有该事件。比较整组时合并所有 Job，按物理 Run 去重。
+`orbit bench timeline <job>` 显示决策数量、规划总耗时，以及前瞻与简单反馈优先、Online LPT 与 FIFO、CAAS 与 FIFO 的选择差异。各自的分母仅包含至少两条链可行且对比双方都未回退的决策。JSON 的 `runs[].scheduling` 保留各策略选择、预计反馈与完工时间、回退原因和耗时。`fallback` 表示当前策略的回退原因，`fallbacks` 按策略记录所有原因。历史事件沿用旧的单个标记。`caas` 记录有效对照的参数、胜者排序键和 `depthOpportunity`（最早到达桶中是否有不同深度）。Web 的 Job Setup 可核对输入。直接提交的 Run 可用 HTTP 客户端的 `events(id)` 读取 `scheduling` 事件。未参与排序的 Run 没有该事件。比较整组时合并所有 Job，按物理 Run 去重。
 
 在本机已缓存 Alpine 镜像时可执行以下集成检查。测试使用私有 daemon 和合成预测，检查真实进程、Docker 顺序及清理。评估加速仍需等预算随机配对的真实闭环，同时核对最终质量、有效覆盖、最慢链和超时。
 

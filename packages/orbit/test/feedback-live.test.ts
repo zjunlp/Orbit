@@ -12,12 +12,24 @@ import { imageExists, inspectContainer } from "../src/executor/docker.ts";
 
 const image = "alpine:latest";
 const workloads = [
-  { chain: "terminal", solveMs: 5000 },
-  { chain: "conditional", solveMs: 10000, next: { gapMs: 40000, workMs: 1000, probability: 0.1 } },
-  { chain: "certain", solveMs: 1000, next: { gapMs: 30000, workMs: 1000, probability: 1 } },
-  { chain: "urgent", solveMs: 1000 },
+  { chain: "terminal", rounds: 1, solveMs: 5000 },
+  {
+    chain: "conditional",
+    rounds: 0,
+    solveMs: 10000,
+    next: { gapMs: 40000, workMs: 1000, probability: 0.1 },
+  },
+  {
+    chain: "certain",
+    rounds: 2,
+    solveMs: 1000,
+    next: { gapMs: 30000, workMs: 1000, probability: 1 },
+  },
+  { chain: "urgent", rounds: 0, solveMs: 1000 },
 ];
 const fifo = ["urgent", "terminal", "conditional", "certain"];
+const lpt = ["urgent", "conditional", "terminal", "certain"];
+const caas = ["urgent", "certain", "terminal", "conditional"];
 const feedback = ["urgent", "conditional", "certain", "terminal"];
 const lookahead = ["urgent", "certain", "conditional", "terminal"];
 
@@ -36,6 +48,8 @@ describe.runIf(process.env.ORBIT_FEEDBACK_E2E === "1")("live feedback scheduling
     { native: false, policy: undefined, order: fifo },
     { native: false, policy: "feedback-first", order: feedback },
     { native: true, policy: "fifo", order: fifo },
+    { native: true, policy: "online-lpt", order: lpt },
+    { native: true, policy: "caas-adapted", order: caas },
     { native: true, policy: "lookahead", order: lookahead },
     { native: false, policy: "lookahead", order: lookahead },
   ])(
@@ -51,6 +65,7 @@ describe.runIf(process.env.ORBIT_FEEDBACK_E2E === "1")("live feedback scheduling
       writeConfig(paths.config, { maxConcurrentDockerRuns: 1 });
       vi.stubEnv("ORBIT_SCHEDULING_POLICY", policy);
       vi.stubEnv("ORBIT_QUEUE_GRACE_SEC", "300");
+      vi.stubEnv("ORBIT_CAAS_BAND_SEC", "inf");
       vi.stubEnv("ORBIT_MAX_STARTING", "4");
       const daemon = await startDaemon(paths, {
         port: 0,
@@ -72,8 +87,16 @@ describe.runIf(process.env.ORBIT_FEEDBACK_E2E === "1")("live feedback scheduling
           .poll(async () => (await client.get(gate.id)).state, { timeout: 15_000 })
           .toBe("running");
         const queued: Run[] = [];
-        for (const hint of workloads) {
-          const workload = { ...hint, batch: "round-1" };
+        const releasedAtMs = Date.now() - 2000;
+        for (const { rounds, ...hint } of workloads) {
+          const workload =
+            policy === "caas-adapted"
+              ? {
+                  chain: hint.chain,
+                  batch: "round-1",
+                  progress: { rounds, sumMs: 1000 * rounds, releasedAtMs },
+                }
+              : { ...hint, batch: "round-1" };
           const run = await client.submit({
             ...(native
               ? { backend: "process" as const, composeProjects: "sequential" as const }
@@ -129,10 +152,16 @@ describe.runIf(process.env.ORBIT_FEEDBACK_E2E === "1")("live feedback scheduling
             slots: 1,
             choices: {
               fifo: queued[0]?.id,
-              "feedback-first": queued[1]?.id,
-              lookahead: queued[2]?.id,
+              ...(policy === "caas-adapted"
+                ? { "caas-adapted": queued[2]?.id }
+                : {
+                    "online-lpt": queued[1]?.id,
+                    "feedback-first": queued[1]?.id,
+                    lookahead: queued[2]?.id,
+                  }),
             },
           });
+          expect(decision.fallback).toBeUndefined();
           expect(decision.planningMs).toBeGreaterThanOrEqual(0);
         }
         for (const [i, run] of done.entries()) {

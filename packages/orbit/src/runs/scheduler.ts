@@ -18,7 +18,7 @@ import { STARTED } from "../executor/process/shim.ts";
 import { allocateRoles, hostProtection } from "../resources/allocate.ts";
 import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import type { RunContext } from "./context.ts";
-import { propose, schedulingPolicy } from "./feedback.ts";
+import { caasConfig, propose, schedulingPolicy } from "./feedback.ts";
 import {
   holdsDocker,
   joinReasons,
@@ -41,6 +41,7 @@ export class Scheduler {
   private readonly ctx: RunContext;
   private readonly host: SchedulerHost;
   private readonly policy = schedulingPolicy();
+  private readonly caas = this.policy ? caasConfig() : undefined;
   private readonly lastDispatch = new Map<string, number>();
   private sequence = 0;
   /** Process runs whose first compose environment is known to be up (the marker never goes away). */
@@ -125,6 +126,7 @@ export class Scheduler {
               this.queueGraceMs,
               checked,
               this.lastDispatch,
+              this.caas,
             )
           : undefined;
       if (ctx.stopped) return;

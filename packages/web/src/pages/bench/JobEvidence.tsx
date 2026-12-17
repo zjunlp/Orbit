@@ -104,10 +104,17 @@ export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport 
           <p>
             Chain {workload.chain} · Batch {workload.batch}
           </p>
-          <p>
-            Estimated lease per solve {workload.solveMs} ms
-            {workload.verifyMs && ` · Per verification ${workload.verifyMs} ms`}
-          </p>
+          {workload.progress && (
+            <p>
+              Completed rounds {workload.progress.rounds} · Total improvement time{" "}
+              {workload.progress.sumMs} ms · Shared release{" "}
+              {new Date(workload.progress.releasedAtMs).toJSON() ?? "—"}
+            </p>
+          )}
+          {workload.solveMs !== undefined && <p>Estimated lease per solve {workload.solveMs} ms</p>}
+          {workload.verifyMs !== undefined && (
+            <p>Estimated lease per verification {workload.verifyMs} ms</p>
+          )}
           {workload.next && (
             <p>
               Next batch · Probability {workload.next.probability} · Delay {workload.next.gapMs} ms{" "}
