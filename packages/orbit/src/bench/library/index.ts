@@ -63,6 +63,7 @@ const listingKey = (b: Benchmark) => `${b.createdAt}:${benchmarkExecutionDigest(
 
 export class BenchmarkLibrary {
   readonly registry: BenchmarkRegistry;
+  readonly datasets: DatasetRegistry;
   readonly preparation: BenchmarkPreparation;
   readonly pulls: DatasetPulls;
   private readonly self: string[] | undefined;
@@ -73,7 +74,8 @@ export class BenchmarkLibrary {
   constructor(deps: BenchmarkLibraryDeps) {
     this.registry = deps.registry;
     this.self = deps.self;
-    const datasets = new DatasetRegistry(deps.paths.datasets);
+    this.datasets = new DatasetRegistry(deps.paths.datasets);
+    const { datasets } = this;
     this.pulls = new DatasetPulls({ ...deps, self: deps.self ?? [], datasets });
     this.preparation = new BenchmarkPreparation({
       ...deps,

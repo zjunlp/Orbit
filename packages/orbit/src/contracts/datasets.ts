@@ -78,6 +78,17 @@ export const DatasetSource = z.object({
 });
 export type DatasetSource = z.infer<typeof DatasetSource>;
 
+/** A dataset an evaluation read: matched by path against this node's named datasets. */
+export const ExperimentDataset = z.object({
+  name: ProfileName.optional(),
+  path: z.string(),
+  version: z.string().optional(),
+  source: DatasetSource.omit({ run: true }).optional(),
+  /** Registration fields that point into it: `path`, `config.<key>`, `resources`. */
+  usedBy: z.array(z.string()),
+});
+export type ExperimentDataset = z.infer<typeof ExperimentDataset>;
+
 export const DatasetPullInput = z.strictObject({
   /** Catalog version (default: the entry's default) or an ad-hoc revision. */
   version: DatasetVersionName.optional(),

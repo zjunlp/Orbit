@@ -2,20 +2,9 @@ import { z } from "zod";
 import { BenchJobSubmission } from "./bench.ts";
 import { BenchIdentity } from "./benchmark.ts";
 import { ProfileName } from "./common.ts";
-import { DatasetSource } from "./datasets.ts";
+import { ExperimentDataset } from "./datasets.ts";
 import { ContentDigest } from "./embodied.ts";
 import { MethodLineage } from "./method.ts";
-
-/** A dataset an evaluation read: matched by path against this node's named datasets. */
-export const ExperimentDataset = z.object({
-  name: ProfileName.optional(),
-  path: z.string(),
-  version: z.string().optional(),
-  source: DatasetSource.omit({ run: true }).optional(),
-  /** Registration fields that point into it: `path`, `config.<key>`, `resources`. */
-  usedBy: z.array(z.string()),
-});
-export type ExperimentDataset = z.infer<typeof ExperimentDataset>;
 
 export const ExperimentMethod = z.object({
   name: ProfileName,

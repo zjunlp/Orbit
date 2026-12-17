@@ -41,6 +41,7 @@ import { UserError } from "../lib/errors.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import type { Store } from "../store/index.ts";
 import { gitSource } from "../workspace/snapshot.ts";
+import { datasetsOf } from "./experiment.ts";
 import { agentBlocker, jobRevision, taskMethodBlocker } from "./hub.ts";
 import type { BenchmarkLibrary } from "./library/index.ts";
 import { benchmarkReviewDigest } from "./library/registry.ts";
@@ -107,7 +108,8 @@ export async function freezePlan(
   const taskIds = all.map((task) => task.id);
   const resourceFile = b.resources ? loadResources(b.resources) : null;
   const overrides = resourceFile ? resolveResources(resourceFile, taskIds, taskIds) : null;
-  if (expectedBenchmarkDigest && benchmarkReviewDigest(b, overrides) !== expectedBenchmarkDigest)
+  const benchmarkDigest = benchmarkReviewDigest(b, overrides);
+  if (expectedBenchmarkDigest && benchmarkDigest !== expectedBenchmarkDigest)
     throw new UserError(
       `${b.name}: the environment changed since review. Refresh the environment and review it again.`,
     );
@@ -184,6 +186,8 @@ export async function freezePlan(
     taskSet,
     ...(file ? { taskFile: file.record } : {}),
     benchmarkSnapshot: structuredClone(b),
+    benchmarkDigest,
+    datasets: datasetsOf(b, deps.library.datasets.list()),
     ...(info.benchmarkContent && { benchmarkContent: info.benchmarkContent }),
     ...(info.benchmarkContentIssue && { benchmarkContentIssue: info.benchmarkContentIssue }),
     ...(spec.samplePlan ? { resolvedBindings } : {}),

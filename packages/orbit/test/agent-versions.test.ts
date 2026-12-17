@@ -5,10 +5,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
-import { experimentConfig } from "../src/bench/experiment.ts";
+import { datasetsOf, experimentConfig } from "../src/bench/experiment.ts";
+import { type PlanningDeps, resolveRevisions } from "../src/bench/planning.ts";
 import { parseMethod } from "../src/cli/bench-jobs.ts";
 import { rerunBody } from "../src/cli/experiment.ts";
-import { BenchJob, type BenchJobDetail, ExperimentConfig, Method } from "../src/contracts/index.ts";
+import {
+  BenchJob,
+  type BenchJobDetail,
+  BenchJobSubmission,
+  ExperimentConfig,
+  Method,
+} from "../src/contracts/index.ts";
 import { BUILTIN_SEEDS } from "../src/harness/definitions.ts";
 import { definitionDigest } from "../src/harness/identity.ts";
 import { AgentRegistry } from "../src/harness/registry.ts";
@@ -164,8 +171,55 @@ describe("experiment config", () => {
     },
   };
 
+  const meta = { version: "0.3.0", node: "n", exportedAt: at };
+  it("round trips the same host executable, but requires exact identities for all agents", async () => {
+    const cli = join(root, "codex");
+    writeFileSync(cli, "#!/bin/sh\necho codex-cli 0.177.0\n", { mode: 0o755 });
+    const agents = new AgentRegistry(join(root, "agents.json"), {
+      ORBIT_CODEX_DIR: cli,
+      PATH: "/usr/bin:/bin",
+    });
+    const deps = { agents } as PlanningDeps;
+    const revisions = await resolveRevisions(deps, job.spec, {});
+    const exp = experimentConfig([{ ...detail, job: { ...job, revisions } }], meta).jobs[0];
+    if (!exp) throw new Error("missing job");
+    const body = BenchJobSubmission.parse(rerunBody(exp, true));
+    expect(body.expectedIdentities?.cx).toBe(revisions.cx?.identity?.digest);
+    await expect(resolveRevisions(deps, body, body)).resolves.toBeDefined();
+    exp.rerun.methods.push(Method.parse({ name: "other", agent: "pi", auth: "p" }));
+    expect(() => rerunBody(exp, true)).toThrow("j1/other");
+    exp.methods.push({
+      ...(exp.methods[0] as (typeof exp.methods)[number]),
+      name: "other",
+      agent: "pi",
+      identity: { ...identity, exact: false },
+    });
+    expect(() => rerunBody(exp, true)).toThrow("j1/other");
+    expect(rerunBody(exp, false)).not.toHaveProperty("expectedIdentities");
+  });
+
+  it("reports observed versions without requesting unsupported host installs", () => {
+    const spec = {
+      ...job.spec,
+      methods: [Method.parse({ name: "cx", agent: "my-agent", auth: "p" })],
+    };
+    const exported = experimentConfig([{ ...detail, job: { ...job, spec } }], meta).jobs[0];
+    if (!exported) throw new Error("missing job");
+    expect(exported.methods[0]?.agentVersion).toBe("0.177.0");
+    expect(exported.rerun.methods[0]).not.toHaveProperty("agentVersion");
+    expect(exported.datasets).toEqual([]);
+    expect(exported.warnings.join(" ")).toContain("predates dataset snapshots");
+  });
+
   it("records releases, dataset versions and a guarded rerun", () => {
-    const config = experimentConfig([detail], [dataset], {
+    const benchmarkDigest = identity.digest;
+    const b = job.benchmarkSnapshot;
+    if (!b) throw new Error("missing benchmark");
+    const datasets = datasetsOf(b, [
+      dataset,
+      { ...dataset, name: "child", path: `${b.path}/child` },
+    ]);
+    const config = experimentConfig([{ ...detail, job: { ...job, benchmarkDigest, datasets } }], {
       version: "0.3.0",
       node: "n",
       exportedAt: at,
@@ -192,6 +246,7 @@ describe("experiment config", () => {
     expect(exported.rerun).toMatchObject({
       tasks: ["t1", "t2"],
       seeds: 2,
+      expectedBenchmarkDigest: benchmarkDigest,
       expectedBenchmarkContentDigest: job.benchmarkContent?.digest,
       lineage: {},
     });
@@ -222,7 +277,7 @@ describe("experiment config", () => {
         revisions: {},
       },
     } as unknown as BenchJobDetail;
-    const [exported] = experimentConfig([unpinned], [], {
+    const [exported] = experimentConfig([unpinned], {
       version: "0.3.0",
       node: "n",
       exportedAt: at,

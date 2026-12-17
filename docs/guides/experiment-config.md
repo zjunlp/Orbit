@@ -31,8 +31,9 @@ How a pin is honoured depends on the Agent (`pinning` in `orbit agent versions`)
 - **none** (aider, goose, copilot-cli, image-provided and most custom Agents): a pin is refused.
   Define a separate Agent whose installer names the release.
 
-A pinned release is part of the method's exact identity, and a Run whose pinned CLI changed
-after submission does not start. Without a pin, Orbit records the default CLI's `--version` at
+For a host CLI the executable bytes determine the identity. Naming the same release explicitly
+keeps that identity. A changed executable after submission blocks launch. A versioned installer
+is part of the definition, but the installed program's bytes are unknown at submission. Without a pin, Orbit records the default CLI's `--version` at
 submission (`CLI` in the job's Setup view). Installer Agents without a pin record no release.
 
 ## Export an experiment config
@@ -56,7 +57,7 @@ Each job in the file lists:
 | `tasks` | Task IDs, seeds or planned samples |
 | `methods` | Agent, release (`agentVersion`, `pinned`), CLI `--version`, model, effort, auth profile name and kind, bundle digest, revision, exact identity, lineage |
 | `results` | Per-method trials, valid/invalid counts, metric means and the benchmark's official value |
-| `rerun` | A submission with the same tasks, methods, sample plan and settings, every CLI method pinned to the release that ran, and the benchmark content digest as a guard |
+| `rerun` | A submission with the same tasks, methods, sample plan and settings, explicit release pins, observed Codex and Claude Code versions, registration and resource settings digest, and any benchmark content digest |
 | `warnings` | What could not be pinned (unknown release, unreadable content, uncommitted benchmark source) |
 
 `setup` lists commands that prepare another node: `orbit pull` for each dataset,
@@ -72,8 +73,16 @@ orbit bench rerun study.yaml --job JOB1 -f reruns/round3
 orbit bench rerun study.yaml --strict         # also require the exact method identities
 ```
 
-The rerun is refused when the benchmark content differs from the export (for example a different
-dataset version), when a pinned release is unavailable, or when the daemon cannot check these pins.
-`--strict` additionally requires the same Agent definition, CLI bytes and endpoint settings; it
-usually holds only on the same node with the same auth profiles. The rerun uses the auth profile
-names from the export; create profiles with the same names on another node.
+New jobs freeze their linked datasets at submission. Changing a dataset registration later cannot
+rewrite an earlier export. For older jobs missing this snapshot, the export warns that versions
+are unknown. A dataset name or version alone does not prove that local bytes stayed the same.
+
+Reruns check the registered execution settings (including local paths), resolved resource overrides
+and any saved digest of the adapter's declared inputs. Different paths on another node can require a
+new review. Custom CLIs without release selection keep their observed version as metadata.
+
+`--strict` also requires an exact, matching identity for every evaluated method. An installer or
+an unpinned external entrypoint can lack an exact identity. Use `--check --strict` to see why.
+Empty and oracle controls need no Agent identity. The CLI checks the file for missing identities
+before the first submission. The daemon checks the actual settings for each job separately.
+Create auth profiles with the same names when moving to another node.

@@ -4,6 +4,7 @@
 import {
   type BenchJobDetail,
   BenchJobSubmission,
+  type Benchmark,
   type Dataset,
   ExperimentConfig,
   type ExperimentDataset,
@@ -18,9 +19,7 @@ import { supportedBenchmarks } from "./library/benchmarks/index.ts";
 const within = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
 
 /** Named datasets the registration points into (longest match per path). */
-function datasetsOf(detail: BenchJobDetail, datasets: Dataset[]): ExperimentDataset[] {
-  const b = detail.job.benchmarkSnapshot;
-  if (!b) return [];
+export function datasetsOf(b: Benchmark, datasets: Dataset[]): ExperimentDataset[] {
   const refs: [string, string][] = [
     ["path", b.path],
     ...Object.entries(b.config)
@@ -30,13 +29,21 @@ function datasetsOf(detail: BenchJobDetail, datasets: Dataset[]): ExperimentData
   ];
   const found = new Map<string, ExperimentDataset>();
   for (const [field, path] of refs) {
-    const owners = datasets.filter(
-      (d) =>
-        within(path, d.path) ||
-        Object.values(d.source?.resources ?? {}).some((r) => within(path, r.path)) ||
-        within(d.path, path),
-    );
-    const d = owners.sort((x, y) => y.path.length - x.path.length)[0];
+    // Only paths inside a dataset (or one of its resources) establish a link.
+    let d: Dataset | undefined;
+    let longest = -1;
+    for (const candidate of datasets) {
+      const roots = [
+        candidate.path,
+        ...Object.values(candidate.source?.resources ?? {}).map((r) => r.path),
+      ];
+      for (const root of roots) {
+        if (root.length > longest && within(path, root)) {
+          d = candidate;
+          longest = root.length;
+        }
+      }
+    }
     if (!d) continue;
     const entry = found.get(d.name) ?? {
       name: d.name,
@@ -103,7 +110,10 @@ function rerunOf(detail: BenchJobDetail, methods: ExperimentMethod[]) {
     tasks,
     methods: s.methods.map(({ policySnapshot: _snapshot, ...m }) => {
       const version = methods.find((x) => x.name === m.name)?.agentVersion;
-      return isCliMethod(m) && version ? { ...m, agentVersion: version } : m;
+      // An observed --version is only a usable selector for supported host packages.
+      return isCliMethod(m) && version && Object.hasOwn(HOST_PACKAGES, m.agent)
+        ? { ...m, agentVersion: version }
+        : m;
     }),
     ...(s.taskPrompts ? { taskPrompts: s.taskPrompts } : {}),
     options: s.options,
@@ -112,18 +122,23 @@ function rerunOf(detail: BenchJobDetail, methods: ExperimentMethod[]) {
     ...(s.samplePlan
       ? { samplePlan: s.samplePlan, ...(s.batchSize ? { batchSize: s.batchSize } : {}) }
       : { seeds: s.seeds }),
+    ...(job.benchmarkDigest ? { expectedBenchmarkDigest: job.benchmarkDigest } : {}),
     ...(job.benchmarkContent
       ? { expectedBenchmarkContentDigest: job.benchmarkContent.digest }
       : {}),
   });
 }
 
-export function experimentJob(detail: BenchJobDetail, datasets: Dataset[]): ExperimentJob {
+function experimentJob(detail: BenchJobDetail): ExperimentJob {
   const { job } = detail;
   const b = job.benchmarkSnapshot;
   const warnings: string[] = [];
   if (!b)
     warnings.push("This job predates registration snapshots; benchmark settings are unknown.");
+  if (!job.datasets)
+    warnings.push("This job predates dataset snapshots. Its dataset versions are unknown.");
+  if (!job.benchmarkDigest)
+    warnings.push("The original registration and resource settings were not pinned for replay.");
   if (!job.benchmarkContent)
     warnings.push(
       `Benchmark content was not pinned${job.benchmarkContentIssue ? `: ${job.benchmarkContentIssue}` : ""}; a rerun cannot prove it reads the same data.`,
@@ -152,7 +167,7 @@ export function experimentJob(detail: BenchJobDetail, datasets: Dataset[]): Expe
       source: job.source,
       config: b?.config ?? {},
     },
-    datasets: datasetsOf(detail, datasets),
+    datasets: job.datasets ?? [],
     tasks: {
       count: ids.length,
       ids,
@@ -181,10 +196,9 @@ export function experimentJob(detail: BenchJobDetail, datasets: Dataset[]): Expe
 
 export function experimentConfig(
   details: BenchJobDetail[],
-  datasets: Dataset[],
   orbit: { version: string; node: string; exportedAt: string },
 ): ExperimentConfig {
-  const jobs = details.map((d) => experimentJob(d, datasets));
+  const jobs = details.map(experimentJob);
   const families = new Set(supportedBenchmarks([]).map((f) => f.id));
   const setup = new Set<string>();
   for (const job of jobs) {
@@ -194,7 +208,7 @@ export function experimentConfig(
           `orbit pull ${d.source.ref}@${d.source.catalog ? d.source.version : (Object.values(d.source.resources)[0]?.resolved ?? d.source.version)}${d.name && d.name !== d.source.ref ? ` --name ${d.name}` : ""}`,
         );
     for (const m of job.methods)
-      if (m.agentVersion && HOST_PACKAGES[m.agent])
+      if (m.agentVersion && Object.hasOwn(HOST_PACKAGES, m.agent))
         setup.add(
           `orbit agent install ${m.agent}@${m.agentVersion}   # unless it is the default CLI`,
         );

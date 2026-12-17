@@ -12,6 +12,7 @@ import {
 } from "./benchmark.ts";
 import { FeedbackRef } from "./candidate.ts";
 import { ProfileName } from "./common.ts";
+import { ExperimentDataset } from "./datasets.ts";
 import {
   BatchEpisode,
   ContentDigest,
@@ -565,6 +566,9 @@ export const BenchJob = z.object({
   spec: BenchJobSpec,
   /** Non-secret registration fixed at submission; absent only for legacy jobs. */
   benchmarkSnapshot: Benchmark.optional(),
+  /** Registration with resolved overrides, and dataset associations at submission. */
+  benchmarkDigest: ContentDigest.optional(),
+  datasets: z.array(ExperimentDataset).optional(),
   benchmarkContent: BenchmarkContent.optional(),
   benchmarkContentIssue: z.string().optional(),
   resolvedBindings: z.record(z.string(), ResolvedBinding).optional(),

@@ -62,7 +62,6 @@ import { dirBytes } from "../records/index.ts";
 import { AUTH_TEST_GROUP, type RunService } from "../runs/service.ts";
 import type { AgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
-import { DatasetRegistry } from "../workspace/datasets.ts";
 import { gitSource } from "../workspace/snapshot.ts";
 import { catalogEntry } from "./catalog.ts";
 import { solveVerdict } from "./classify.ts";
@@ -439,7 +438,6 @@ export class BenchService {
     if (!ids.length) throw new UserError("name at least one job");
     return experimentConfig(
       [...new Set(ids)].map((id) => this.job(id)),
-      new DatasetRegistry(this.deps.paths.datasets).list(),
       { version: VERSION, node: this.deps.runs.nodeName, exportedAt: nowIso() },
     );
   }

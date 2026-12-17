@@ -9,6 +9,7 @@ import {
   ExperimentConfig,
   type ExperimentJob,
   Folder,
+  isAgentMethod,
 } from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
 import { requireAgentVersionChecks, requireIdentityChecks } from "./bench-jobs.ts";
@@ -44,15 +45,23 @@ export function readExperiment(file: string): ExperimentConfig {
   return ExperimentConfig.parse(parse(text));
 }
 
-/** The rerun submission of one exported job; `strict` also pins every exact method identity. */
+/** Strict replay requires every evaluated method to have an exact identity. */
 export function rerunBody(job: ExperimentJob, strict: boolean) {
-  const identities = Object.fromEntries(
-    job.methods.filter((m) => m.identity?.exact).map((m) => [m.name, m.identity?.digest as string]),
-  );
+  const identities: Record<string, string> = {};
+  if (strict) {
+    for (const method of job.rerun.methods.filter(isAgentMethod)) {
+      const original = job.methods.find((m) => m.name === method.name);
+      if (!original?.identity?.exact || original.agent !== method.agent)
+        throw new Error(
+          `${job.id}/${method.name}: strict rerun requires an exact identity for ${method.agent}`,
+        );
+      identities[method.name] = original.identity.digest;
+    }
+  }
   return {
     ...job.rerun,
     requestId: randomUUID(),
-    ...(strict && Object.keys(identities).length ? { expectedIdentities: identities } : {}),
+    ...(Object.keys(identities).length ? { expectedIdentities: identities } : {}),
   };
 }
 
@@ -135,8 +144,8 @@ export function registerExperiment(
         const health = await c.health();
         const results: unknown[] = [];
         const lines: string[] = [];
-        for (const job of jobs) {
-          const body = rerunBody(job, Boolean(o.strict));
+        const requests = jobs.map((job) => ({ job, body: rerunBody(job, Boolean(o.strict)) }));
+        for (const { body } of requests) {
           requireAgentVersionChecks(health, body.methods);
           if (body.expectedIdentities) requireIdentityChecks(health);
           if (
@@ -144,6 +153,8 @@ export function registerExperiment(
             !health.checks?.includes(CHECK_BENCHMARK_CONTENT)
           )
             throw new Error("the daemon cannot check pinned benchmark content; upgrade it first");
+        }
+        for (const { job, body } of requests) {
           if (o.check) {
             const r = await c.benchCheck(body, folder);
             results.push(r);
