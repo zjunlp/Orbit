@@ -252,6 +252,9 @@ SHA-256 `2cf10babba653310606f8b49876cfb679928669e7ddaa1fb41fb00ce73e64f66`.
 Orbit verifies the bytes before uploading them. After the Agent stops, the
 Harbor verification hook unpacks the archive in a fresh location in the
 container and appends it to the verifier's PATH. Existing tools take precedence.
+The unpack command can take up to 300 seconds under concurrent disk activity.
+It counts against the outer runner deadline. The task's Agent and verifier
+timeouts remain unchanged. Setup failure invalidates the trial.
 This requires tar and an executable temporary directory. The cache can let
 a verifier run its original tests even when a package installation was
 interrupted. It does not repair package state, change the Agent or rerun the

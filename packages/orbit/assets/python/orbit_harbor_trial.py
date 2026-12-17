@@ -255,7 +255,8 @@ def _add_verifier_cache(trial, archive: Path) -> None:
             f"tar -xzf {remote}.tar.gz --strip-components=1 -C {remote}; "
             f"test -x {remote}/uvx && test -x {remote}/uv || exit 1; "
             f"rm -f {remote}.tar.gz; printf '%s' \"$PATH\"",
-            user="root", timeout_sec=60,
+            # Staging shares the outer runner allowance. Harbor starts its verifier timer later.
+            user="root", timeout_sec=300,
         )
         if result.return_code or not result.stdout or "\n" in result.stdout:
             raise RuntimeError("Could not stage verifier uv cache")

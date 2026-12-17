@@ -52,6 +52,15 @@ class VerifierCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.verifier.env["PATH"].startswith("/bin:/usr/bin:/tmp/.orbit-verifier-"))
         self.assertEqual(self.env.upload_file.await_count, 1)
         self.assertEqual(self.env.exec.await_count, 1)
+        self.assertEqual(self.env.exec.await_args.kwargs["timeout_sec"], 300)
+
+    async def test_staging_timeout_cannot_publish_an_incomplete_cache(self):
+        self.env.exec.side_effect = RuntimeError("Command timed out")
+        with patch.object(runner, "UV_ARCHIVE_SHA256", hashlib.sha256(b"test fixture").hexdigest()):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                await self.hooks["verify"](None)
+        self.assertNotIn("PATH", self.verifier.env)
+        self.assertEqual(self.env.upload_file.await_count, 1)
 
     async def test_wrong_archive_never_leaves_host(self):
         with self.assertRaisesRegex(ValueError, "uv 0.9.5"):
