@@ -8,6 +8,10 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261217](20261217-adaptive-concurrency.md) Shared adaptive Docker admission and window evidence
+- [20261217](20261217-online-forecasts.md) Shared online scheduling estimates from a cold start
+- [20261217](20261217-static-split-progress.md) Static chain quotas and measured framework progress
+- [20261217](20261217-online-lpt-caas.md) Online LPT, adapted CAAS, cold starts and independent scheduling fallbacks
 - [20261217](20261217-core-quality.md) Integration audit, reproducible replay, evidence and queue scaling
 - [20261217](20261217-feedback-scheduling.md) Feedback-aware local Run ordering, causal SDK estimates and decision traces
 - [20261215](20261215-release-030.md) Orbit 0.3.0 release checks, installation guides and evaluation overview

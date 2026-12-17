@@ -11,12 +11,33 @@ from types import MappingProxyType
 
 from flashrsi.benchmarks._data import _split_tasks
 from flashrsi.core import Benchmark, Task, Trajectory
-from orbit_evals import EvaluationError, evaluation_request, source_digest
+from orbit_evals import ChainSchedule, EvaluationError, evaluation_request, source_digest
 
 from .._binding import HarnessBinding
 from . import candidate
 from .candidate import credentials, load_agent, plain
 from .feedback import NATIVE_FILE, project, scoring
+
+
+class _FlashSchedule(ChainSchedule):
+    def _transition(self, previous, batch):
+        if batch in ("test", "frozen-test"):
+            return None, None
+        if batch == "gepa-baseline":
+            return "baseline", None
+        match = re.fullmatch(r"gepa-(\d+)-(parent|screen|dev)", batch)
+        if not match:
+            return super()._transition(previous, batch)
+        index, stage = match.groups()
+        if stage == "parent":
+            if index == "0":
+                return stage, True if previous == "gepa-baseline" else None
+            prior = f"gepa-{int(index) - 1}"
+            if previous in (f"{prior}-parent", f"{prior}-screen"):
+                return stage, False
+            return stage, True if previous == f"{prior}-dev" else None
+        source = "parent" if stage == "screen" else "screen"
+        return stage, True if previous == f"gepa-{index}-{source}" else None
 
 
 class FlashRSIBenchmark(Benchmark):
@@ -27,6 +48,10 @@ class FlashRSIBenchmark(Benchmark):
         self.options, self.config = plain(options), plain(benchmark_config)
         self.client, self.catalog = client, catalog
         scale = self.options.pop("score_scale", "native")
+        scheduling = self.options.pop("scheduling", None)
+        self.scheduling_workload = (
+            _FlashSchedule(client.work_root, **scheduling) if scheduling is not None else None
+        )
         self.binding = HarnessBinding(self.options)
         self.name = self.config["name"]
         self.primary_metric, self.bounds = scoring(catalog, scale)
@@ -147,6 +172,10 @@ class FlashRSIBenchmark(Benchmark):
         selected = snapshot or target.snapshot
         config = self._target(target) if self.binding.harness is None else None
         workload = plain(workload)
+        if self.scheduling_workload is not None:
+            self.scheduling_workload.check(workload)
+            if call_id is None:
+                raise EvaluationError("scheduled FlashRSI evaluations require a stable call_id")
         checkpoint = None
         intent = None
         if call_id is not None:

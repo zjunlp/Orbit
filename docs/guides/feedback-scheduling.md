@@ -11,13 +11,16 @@ export ORBIT_HOME="$(mktemp -d)"
 ORBIT_SCHEDULING_POLICY=lookahead pnpm orbit daemon
 ```
 
-daemon 启动时读取开关。未设置时维持原队列，也不计算候选顺序。设置成不认识的名称会报错。做对照时，各组都显式设定策略，保持相同硬件、历史样本、并发上限、准备方式和提交窗口。
+daemon 启动时读取开关。未设置时维持原队列，也不计算候选顺序。设置成不认识的名称会报错。做对照时，各组都显式设定策略，保持相同硬件、并发上限、准备方式和提交窗口。每组可从空历史开始，使用独立的 Orbit home、放行时刻和框架工作目录。
 
 | 策略 | 如何挑选同优先级的可行 Run |
 | --- | --- |
+| `static-split` | 每链等份且不可借用，份额内仍按原队列顺序 |
 | `fifo` | 原队列顺序，额外计算并记录同状态对照 |
-| `chain-rr` | 优先选择等待队列中最久未获租的链，轮次记录只在本 daemon 内有效 |
+| `chain-rr` | 优先最久未获租的链。首个可行批次内有估时缺失就按 FIFO，否则先发长任务。轮转记录只在本 daemon 内有效 |
 | `sjf-cp` | 短批优先。当前批次剩余持租总量升序，批内先处理预计耗时长的 Run |
+| `online-lpt` | 跨链、跨批选择当前预计持租工作量最大的可行 Run，同分按原序。遇到首个无估时项只重排其前面的可行项 |
+| `caas-adapted` | 先比较到达时间桶，同桶时优先已完成改进轮数多的链，再按平均改进耗时桶升序，最后按原序 |
 | `ready-best-fit` | CPU 和内存需求占当前可用量的比例，加 GPU 需求占设备总数的比例，取最大值 |
 | `gap-only` | 预计改进间隔降序，同分先选短批 |
 | `feedback-first` | 预计改进间隔加下一批总工作量降序，同分先选短批，不乘到达概率 |
@@ -25,6 +28,65 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 | `lookahead` | 逐批推算先发该批时的预计整组完工时间，取最小值，同分按简单反馈优先 |
 
 调度只比较连续的同优先级本机请求。未声明提示、已达到排队保护时限、从主节点接收或需要跨机选址的 Run 保持原队列位置。独立验证保留较高优先级。硬件资源、启动位、Docker 并发、认证及容量保护照常生效，获租前复核，确认清理后释放。
+
+### 自适应并发
+
+只想改变并发时，保留原排序开关，给独立 daemon 设置 `ORBIT_ADAPTIVE_CONCURRENCY=1`。以下示例用 Shared FIFO，换成 `caas-adapted`、`feedback-first` 或 `lookahead` 时使用同一套控制器。
+
+```sh
+export ORBIT_HOME="$(mktemp -d)"
+pnpm orbit config max-docker-runs 24
+ORBIT_SCHEDULING_POLICY=fifo ORBIT_ADAPTIVE_CONCURRENCY=1 pnpm orbit daemon
+```
+
+- 不设或设为 `0` 保持固定并发。自适应模式以本机 `max-docker-runs` 为硬上界，未设时取 48，最低为 1。修改上界会限制下一次准入，控制器不回写配置。固定配额 `static-split` 与自适应互斥。
+- `ORBIT_ADAPTIVE_INITIAL`、`ORBIT_ADAPTIVE_WINDOW_SEC`、`ORBIT_ADAPTIVE_STEP` 为正整数，默认分别是 8、60、4。初值受上界限制。每个 daemon 独立计数，重启从初值开始。比较各策略时使用相同的上界、初值、窗口、步长、压力来源和 `ORBIT_MAX_STARTING`，每组独立启动。
+- 有本地 Docker 或 Compose 请求等待时，调度器在满一个窗口后按实际经过的时间结算一次。启动、运行和清理均占位。并发下调只延后新准入，现有租约照常执行。有效上限低于持租数时禁止回升。队列短暂为空且仍有持租任务时保留观测。完全空闲时保留上限，清空比较历史，尚未处理的 OOM 留到下次决策。
+- 评测窗口以每分钟有效 Trial 数为吞吐。只有确认清理并提交结果后才计数，零分有效，独立验证不重复计数，取消、重判和归并的历史结果不计。普通任务窗口用每分钟成功且已清理的 Run 数。两种速率分开比较。
+- 若出现 OOM、可用内存 ≤10%、CPU 忙碌 ≥95%、Linux I/O PSI 的 `some avg10` ≥20%、网关有请求排队，或推理延迟超过上窗的 1.5 倍，上限乘 0.75 向下取整。Docker 平均启动耗时同时超过 1 秒和上窗的 1.5 倍也会下调。启动耗时从获租到容器启动，Compose 的进程启动时间不作为容器启动样本。
+- 没有观察到满额排队、存在无效评测、配置的推理信号不可用或没有成功样本时，不按吞吐升降。连续可比窗口中，两窗各至少 2 个样本且速率下降 ≥20% 时同样下调，增长不足 5% 时维持。其余有需求和有效吞吐的窗口按步长上调，包括首次取得有效样本时。降并发后的首窗不与降前速率比较。
+- 可选的 `ORBIT_ADAPTIVE_INFERENCE_FILE` 指向一个本机常规文件的绝对路径。由网关采集程序原子替换 JSON 文件，例如 `{"observedAtMs":1800000000000,"waiting":0,"latencyMs":120}`，时间戳应替换为采样时的 Unix 毫秒。超过 30 秒、未来时间、缺失、无效、符号链接或超过 64 KiB 时暂停增长，其他压力信号仍可降并发。未配置时不读取网关，也不改变模型服务并发。
+- 在 `orbit resources --json` 中查看 `resources.admission.adaptive`。其中 `limit` 是当前准入值，`ceiling` 是硬上界，`last` 是最近一次结算，含原因及当时的实际持租数。Web Resources 同步显示。每个窗口还在当时首个本机候选 Run 的事件中保存一条 `concurrency` 记录，可用 `OrbitClient.events(id)` 汇总。即使降并发时未能派发也会留记录。
+- `orbit bench timeline <job> --json` 的 `runs[].scheduling.adaptive` 只覆盖有排序决策的派发。原生队列、无提示或已受排队保护的 Run 可能没有此项。CLI 的派发限额范围和 Web Job Timing 采用同一口径。重建并发轨迹时结合窗口事件和租约时间。
+
+### 固定配额
+
+`static-split` 适用于单机，启动时用 `ORBIT_STATIC_CHAINS` 指定一次完整链名单，逗号分隔且不重复。示例中每条链有两个 Docker 名额。
+
+```sh
+export ORBIT_HOME="$(mktemp -d)"
+pnpm orbit config max-docker-runs 4
+ORBIT_STATIC_CHAINS=search-a,search-b ORBIT_SCHEDULING_POLICY=static-split pnpm orbit daemon
+```
+
+- 设链数为 k，全局 Docker 并发上限为 C。每链最多占 `floor(C/k)` 个 Docker 或 Compose Run。余数和其他链暂时空闲的名额不能借用。启动和清理都占位。全局启动保护仍共享。
+- 每链最多申请当前可租 CPU、内存各 1/k。CPU 从总核数扣除估计的外部占用。内存取总量 90% 与可用量加已计入主机使用的租约内存两者中的较小值。所有角色合计，按活跃租约计账。背景负载上升时只限制新准入。超出保护时限的大请求可以等待本链份额腾出，其他链照常运行。
+- 带 `workload` 的 Run 只在本机执行。链名必须在名单中，Docker 请求需要 C ≥ k。超过本机理论单链上限的请求在 Run 提交时被拒绝。普通未带提示的任务走原准入路径，做对照时使用隔离环境，确保每个实验 Job 都带提示。
+- 用 `orbit resources` 查看每链上限和占用，JSON 为 `resources.admission.staticSplit`。队列原因区分链内名额、CPU、内存和全局限制。静态配额改变了可行集合，只有实际启用该策略的决策才记录它的选择。
+
+### CAAS 的时钟与进度
+
+启动时可设 `ORBIT_CAAS_BAND_SEC`（到达桶宽 B，默认 30 秒）与 `ORBIT_CAAS_BUCKET_SEC`（耗时桶宽 D，默认 1 秒）。两者接受正整数秒，B 也支持 `inf`，此时到达桶恒为 0。用同一配置启动和恢复，所有策略的同状态对照也使用这组参数。
+
+指定 `ORBIT_SCHEDULING_POLICY=caas-adapted` 时，每条链应在 `workload.progress` 提供以下三个整数。启动方统一记录放行时间，框架在提交前冻结快照。
+
+- `releasedAtMs` 为本次负载各链共同放行时刻的 Unix 毫秒数，与 daemon 在同一时钟域。
+- `rounds` 为本链已产生可评测新候选的逻辑改进轮数，计入当前批。同轮多个候选只计一次。筛选、扩评、验证和重试沿用原快照。
+- `sumMs` 为这些轮从开始改进到首个可评测候选就绪的实测总毫秒数。初始轮的计数和耗时都为零。
+
+到达桶取 `floor((Run.createdAt 的毫秒值 − releasedAtMs) / (1000 × B))`。同一物理 Run 等待或重连时保留原始到达时刻，新验证或重试 Run 用各自的创建时间。耗时桶取 `ceil(sumMs / (rounds × 1000 × D))`，初始轮为 0。该策略不读取预测。可行项缺少进度、共同起点不一致或到达早于放行时，CAAS 保留原序并记录原因。
+
+DGM、RRSI、GEPA、OPRO 可由[框架插件自动采集](rsi-evaluation.md#measured-progress-for-concurrent-chains)。手工提交时也可直接给出下述快照。
+
+## 从空历史自动学习
+
+使用[框架插件](rsi-evaluation.md#measured-progress-for-concurrent-chains)时，只需配置链名和共同放行时刻。从零开始时省略 `history`。调度器每次决策对就绪、受阻和正在运行的请求使用同一时刻的观测。所有候选策略共享估计。FIFO、静态配额和 CAAS 的排序不使用耗时预测。
+
+1. 每个搜索链对应一个方法和数据集。估计按本机 Orbit home、`progress.releasedAtMs` 和 `chain` 隔离。每个成功且已确认清理的本机 Run 只计一次，按 `tags.phase` 分别取 solve 和 verify 的实际持租毫秒中位数。释放时间须早于本次决策。排队时间、失败执行和未释放的租约不进入样本。耗时测量独立于评测得分。
+2. 首批无样本时保留原序，Chain RR 仍可轮转。已入队的同批任务也会使用新估计。验证第一次独立排队时若尚无验证观测，在线模式保持验证耗时未知。尚未入队的独立验证只在已有估计时计入解题工作量。
+3. 框架在新批就绪时冻结前一批的转移标签。改进间隔取已发生的同类转移耗时中位数，直接扩评不增加改进时间。后继工作量取这些转移所到达的已闭合批次的成功持租毫秒总量的中位数，包含所有兄弟 Job。概率为同类已确认机会中发生的比例。没有消息时不计负例。GEPA 的父代检查到筛选、筛选到扩评分开统计。
+4. 例如 H0、H1、H2 依次提交时，H1 到达后已有一次改进间隔。H2 到达时 H1 的工作量才完整，首次可预测完整后继。缺少后继估计时，简单反馈优先按当前短批排序，前瞻只推演可见任务，记录 `missing-successor`。仅需间隔的消融可更早使用间隔。
+5. 恢复同一实验时保留原有 Orbit home 和框架检查点。daemon 从 Run 记录重建缓存。提交时的提示不变，派发估计单独记录。若传入历史先验，按字段在有本地样本后替换。手工提示未启用 `online` 时仍使用固定估计。
 
 ## 提交提示
 
@@ -34,46 +96,54 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 {
   "chain": "search-1",
   "batch": "round-2",
+  "progress": {"releasedAtMs": 1700000000000, "rounds": 2, "sumMs": 9200},
   "solveMs": 60000,
   "verifyMs": 15000,
   "next": {"gapMs": 90000, "workMs": 450000, "probability": 0.35}
 }
 ```
 
+- 手工接入在线估计时必须提供 `progress`，并保证同链批次串行、同批提示一致。首批加 `"online":{"stage":"step"}`。若从 `r0` 经过 320 毫秒改进到下一批，新批加 `"online":{"stage":"step","previous":"r0","continued":true,"gapMs":320}`。`stage` 表示当前批的后继机会类型，其他字段描述从前一批到当前批的转移。明确跳过条件分支时填 `continued:false` 并省略间隔。未知时只给阶段和前批标识。独立验证与重试沿用同批提示。最终独立评分省略 `online` 和预测。
 - 同时运行的链使用不同的 `chain`。一条链内共享一次反馈的 Job 使用相同的 `batch` 和 `next`，切换反馈轮次时换批次名。两个标识都限 1–64 个字符，首字符为英文字母或数字，之后还允许点、下划线和连字符。请使用公开代号。
-- `solveMs` 是每个物理解题 Run 从获租到清理释放的估计毫秒数。独立验证另给每个验证 Run 的 `verifyMs`。未提供时，尚未提交的验证不追加预测，实际排队的验证按 `solveMs` 估计。共享解题只计一次，后续独立验证按成员数估计。同一容器内的评分和受托 runner 的内部验证不拆分。
+- `progress` 和估时均可省略。上例的时间仅为示例，使用 CAAS 时换成本次实测值。`solveMs` 是每个物理解题 Run 从获租到清理释放的估计毫秒数。独立验证另给每个验证 Run 的 `verifyMs`。未启用在线估计且缺少 `verifyMs` 时，尚未提交的验证不追加预测，实际排队的验证按 `solveMs` 估计。共享解题只计一次，后续独立验证按成员数估计。同一容器内的评分和受托 runner 的内部验证不拆分。
 - `next` 描述一次可能的后继。反馈收齐后预计经过 `gapMs` 才能就绪。若发生，`workMs` 是其全部物理 Run 的持租毫秒之和，不能填并行墙钟。省略概率表示 1。末轮或没有后继估计时省略 `next`。所有时长均为正整数毫秒，间隔允许为零。
 - 提示纳入提交幂等校验。候选身份和评分协议保持不变。两个框架入口均可在 `evaluate(..., workload=hint)` 显式传入，使用检查点时重复传同一份提示。HarnessGrad 的 `recover` 同样需要该提示。旧调用和 SDK 的 `context` 不自动产生调度声明。
 
-## 从已知历史预测
+## 可选的历史初始化与离线分析
 
 按方法、任务类型、阶段和执行条件选同类历史。以下是可运行的合成样例，时间使用同一毫秒时钟。实际数据可以用 `SchedulingObservation.from_timelines([job1, job2], issued_ms=..., known_ms=..., continued=True, gap_ms=..., work_ms=...)` 读取同批的完整本地 `orbit bench timeline <job> --json`。框架单独记录真实改进间隔和下一批工作量，不能从排队时间推断。
 
 ```python
-from orbit_evals import SchedulingObservation, predict_workload, prediction_errors
+from orbit_evals import SchedulingObservation, predict_workload, prediction_errors, scheduling_progress
 
 history = [
     SchedulingObservation(0, 800, (100, 120), (30, 40),
                           continued=True, gap_ms=50, work_ms=260),
     SchedulingObservation(900, 1300, (90,), (35,), continued=False),
 ]
-hint = predict_workload(history, chain="c1", batch="r3", as_of_ms=1400)
+initial = scheduling_progress([], released_at_ms=0)
+cold = predict_workload([], chain="c1", batch="r0", as_of_ms=0, progress=initial)
+assert cold == {"chain": "c1", "batch": "r0", "progress": initial}
+progress = scheduling_progress([50, 70], released_at_ms=0)
+hint = predict_workload(history, chain="c1", batch="r3", as_of_ms=1400, progress=progress)
 assert hint["next"] == {"gapMs": 50, "workMs": 260, "probability": 0.5}
 assert prediction_errors(history)["brier"] == 1.0
 ```
 
-只有 `known_ms < as_of_ms` 的样本可用。已知时刻要覆盖该条观测的所有标签，包括后继执行结束。没有可用历史时返回 None，省略请求提示。末轮用 `terminal=True`。已知后继的解题、验证数量时用 `next_runs=(n_solve, n_verify)`，按同类历史的单次时长估计总量。默认取中位数，均值对照用 `statistic="mean"`。条件概率按有标签历史的实际扩评比例估计。终局和未知边用 `continued=None`，实际未触发扩评用 False。用 `prediction_errors` 按时间检查条件概率 Brier 分数、间隔 MAE 和工作量 WAPE，核对样本数，缺少可比样本时指标为空。
+只有 `known_ms < as_of_ms` 的样本可用。已知时刻要覆盖该条观测的所有标签，包括后继执行结束。没有可用历史时仍返回链、批次和调用方提供的进度，省略未知预测。末轮用 `terminal=True`。已知后继的解题、验证数量时用 `next_runs=(n_solve, n_verify)`，按同类历史的单次时长估计总量。默认取中位数，均值对照用 `statistic="mean"`。条件概率按有标签历史的实际扩评比例估计。终局和未知边用 `continued=None`，实际未触发扩评用 False。用 `prediction_errors` 按时间检查条件概率 Brier 分数、间隔 MAE 和工作量 WAPE，核对样本数，缺少可比样本时指标为空。
 
 ## 前瞻计算和限制
 
 1. 以链和批次为键，汇总队列中已可见的工作及正在持租的剩余时间。批次中的每个可行首派动作取该批预计最长的就绪 Run。未提交的兄弟 Job 不可见，提交偏移和报告延迟会影响预测。
 2. 轮流假设一个批次优先，其他批按反馈优先顺序接续。按最早空闲的并行位置放入各 Run，受阻兄弟只加入后续工作量。该批最后一项完成的时刻是反馈就绪估计。空位数按 CPU、内存、Docker 剩余额度和可见需求估计，已占位置用扣除已过时长后的持租估计。模型近似位置同质，真实准入仍按原资源分配器。
 3. 为每种独立后继组合计算完工时间。设当前工作占用各位置至 `L[j]`，后继到达时刻为 `t[i]`，工作量为 `W[i]`。先计入最晚的 `L[j]`。对每个到达时刻 t，再取 `(Σj max(t, L[j]) + Σ{i: t[i] ≥ t} W[i]) / 位置数`，所有值中取最大。按组合概率加权。这是假设后继工作可拆分、优先完成当前可见工作的近似，长尾不可分、条件相关或资源争用都会引入误差。
-4. 只提交排名第一的 Run 供原调度器复核，下一次按新状态重算。超过 16 批、8 个不确定后继、128 个估计位置或 1024 个可见排队项时，前瞻回退到简单反馈优先。同批后继提示冲突时按原序。屏蔽后继的对照不使用后继概率和提示一致性。
+4. 只提交排名第一的 Run 供原调度器复核，下一次按新状态重算。超过 16 批、8 个不确定后继、128 个估计位置或 1024 个可见排队项时，前瞻回退到简单反馈优先。屏蔽后继的对照只受批数、位置和排队项上限影响，超限退到短批优先。
+
+同一批的后继声明冲突时，`gap-only` 检查间隔，`feedback-first` 还检查工作量，`lookahead` 另检查概率，只有读到冲突字段的策略才保留原序。比较候选批剩余量需要该批就绪、受阻和持租项的估时，两种推演还需要其他可见批的估时。缺少所需估时时保序，不将未知工作量计作零。
 
 ## 核查
 
-`orbit bench timeline <job>` 显示决策数量、规划总耗时，以及至少两条链可行且无需回退时，前瞻与简单反馈优先有多少次选择不同。JSON 的 `runs[].scheduling` 保留各策略选择、预计反馈与完工时间、回退原因和耗时。Web 的 Job Setup 可核对输入。直接提交的 Run 可用 HTTP 客户端的 `events(id)` 读取 `scheduling` 事件。未参与排序的 Run 没有该事件。比较整组时合并所有 Job，按物理 Run 去重。
+`orbit bench timeline <job>` 显示决策数量、规划总耗时，以及前瞻与简单反馈优先、Online LPT 与 FIFO、CAAS 与 FIFO 的选择差异。各自的分母仅包含至少两条链可行且对比双方都未回退的决策。JSON 的 `runs[].scheduling` 保留各策略选择、预计反馈与完工时间、回退原因和耗时。`fallback` 表示当前策略的回退原因，`fallbacks` 按策略记录所有原因。历史事件沿用旧的单个标记。`caas` 记录有效对照的参数、胜者排序键和 `depthOpportunity`（最早到达桶中是否有不同深度）。有在线决策时，命令还按解题、验证、完整后继列出可估计数和总数，分母包括冷启动和回退。`runs[].scheduling.forecast` 记录实际派发项的本地样本数、估时、机会数、改进间隔、概率与可用的完整后继。Web 的 Job Setup 可核对输入，Timing 可展开派发估计。直接提交的 Run 可用 HTTP 客户端的 `events(id)` 读取 `scheduling` 事件。未参与排序的 Run 没有该事件。比较整组时合并所有 Job，按物理 Run 去重。
 
 在本机已缓存 Alpine 镜像时可执行以下集成检查。测试使用私有 daemon 和合成预测，检查真实进程、Docker 顺序及清理。评估加速仍需等预算随机配对的真实闭环，同时核对最终质量、有效覆盖、最慢链和超时。
 

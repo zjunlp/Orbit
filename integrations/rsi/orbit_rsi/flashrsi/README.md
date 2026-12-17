@@ -61,13 +61,21 @@ the task environment and owns grading. Terminal-Bench uses one Harbor Trial per
 attempt. Its official mean reward can include fractional credit even when the
 full-resolution rate is zero. A missing separate verification Run is expected.
 
+## Measured scheduling progress
+
+FlashRSI `f8110f4` supports a [scheduling object](../../../../docs/guides/rsi-evaluation.md#measured-progress-for-concurrent-chains)
+under `evaluation.options`. GEPA and OPRO send measured proposal times and stable call IDs.
+The daemon learns from zero history. GEPA labels conditional transitions separately and
+held-out scoring stays out of the search history.
+Retain the work root on replay. This revision already includes call ID support, so skip the patch below.
+
 ## Resume a measurement
 
 Pass a stable, experiment-scoped ID to `await evaluator.evaluate(target, tasks, call_id="exp7-step-1")`.
 A retry with the same ID and intent reads the original job and report from the SDK checkpoint.
 A new ID or no ID requests another measurement. Keep the same work directory.
 
-For the FlashRSI runner, the optional [call site patch](call-ids.patch) forwards IDs when
+For the older runner at `9f0faa1`, the optional [call site patch](call-ids.patch) forwards IDs when
 `run.evaluation_id` is set. From the Orbit checkout, apply it to a compatible framework checkout.
 
 ```sh

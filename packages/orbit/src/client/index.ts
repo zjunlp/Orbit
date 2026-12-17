@@ -96,6 +96,8 @@ import {
   type RunSubmissionInput,
   RunSubmissionLookup,
   RunSubmissionRequestId,
+  type SchedulingDecision,
+  type SchedulingPolicy,
   TaskFileInput,
   type TrajectoryExportInput,
   TrajectoryExportResult,
@@ -505,6 +507,51 @@ export class OrbitClient {
 
 const enc = encodeURIComponent;
 const folderQuery = (f?: string) => (f ? `?folder=${enc(f)}` : "");
+
+/** Each dispatched Run contributes once, including cold starts and fallbacks. */
+export function schedulingForecastCoverage({ runs }: BenchTimeline) {
+  const coverage = {
+    solve: { estimated: 0, total: 0 },
+    verify: { estimated: 0, total: 0 },
+    next: { estimated: 0, total: 0 },
+  };
+  for (const { scheduling, phase } of runs) {
+    const forecast = scheduling?.forecast;
+    if (!forecast) continue;
+    if (phase === "solve" || phase === "verify") {
+      coverage[phase].total++;
+      const ms = phase === "solve" ? forecast.solveMs : forecast.verifyMs;
+      if (ms !== undefined) coverage[phase].estimated++;
+    }
+    coverage.next.total++;
+    if (forecast.next) coverage.next.estimated++;
+  }
+  return coverage;
+}
+
+/** Dispatch snapshots can omit windows in which no Run was admitted. */
+export function schedulingAdaptiveLimits(decisions: readonly SchedulingDecision[]) {
+  let min = Infinity;
+  let max = 0;
+  let count = 0;
+  for (const { adaptive } of decisions) {
+    if (!adaptive) continue;
+    min = Math.min(min, adaptive.limit);
+    max = Math.max(max, adaptive.limit);
+    count++;
+  }
+  return count ? { min, max, count } : undefined;
+}
+
+/** Older timelines recorded a single fallback for the whole decision. */
+export function canCompareSchedulingChoices(
+  { choices, fallback, fallbacks }: SchedulingDecision,
+  left: SchedulingPolicy,
+  right: SchedulingPolicy,
+) {
+  if (!choices[left] || !choices[right]) return false;
+  return fallbacks ? !fallbacks[left] && !fallbacks[right] : !fallback;
+}
 
 /** Return a client for a live daemon, or null when none is reachable. */
 export async function tryConnect(paths: OrbitPaths): Promise<OrbitClient | null> {

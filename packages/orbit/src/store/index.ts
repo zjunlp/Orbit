@@ -349,6 +349,19 @@ export class Store {
     return rows.map(runOf);
   }
 
+  /** Rebuild the release-scoped scheduling cache without the public list page limit. */
+  *onlineRuns(chain: string, releasedAtMs: number): Iterable<Run> {
+    const rows = this.db
+      .prepare(
+        `SELECT doc FROM runs WHERE created_at >= ? AND state = 'succeeded'
+       AND json_extract(doc, '$.spec.workload.chain') = ?
+       AND json_extract(doc, '$.spec.workload.progress.releasedAtMs') = ?
+       AND json_type(doc, '$.spec.workload.online') = 'object'`,
+      )
+      .iterate(new Date(releasedAtMs).toISOString(), chain, releasedAtMs);
+    for (const row of rows) yield Run.parse(JSON.parse(String(row.doc)));
+  }
+
   /** Cleaned-up local runs whose directory size has not been measured. */
   unmeasuredRuns(): Run[] {
     const rows = this.db

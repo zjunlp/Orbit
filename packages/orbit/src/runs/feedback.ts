@@ -14,8 +14,9 @@ import {
   hostProtection,
   memoryCapacity,
 } from "../resources/allocate.ts";
-import { chooseRun, type Work } from "../resources/feedback.ts";
+import { type CaasConfig, chooseRun, defaultCaas, type Work } from "../resources/feedback.ts";
 import type { RunContext } from "./context.ts";
+import type { OnlineForecasts } from "./forecast.ts";
 import { dockerSlots, holdsDocker, startBlocker } from "./placement.ts";
 
 export function schedulingPolicy(value = process.env.ORBIT_SCHEDULING_POLICY) {
@@ -28,11 +29,23 @@ export function schedulingPolicy(value = process.env.ORBIT_SCHEDULING_POLICY) {
   return policy;
 }
 
-function work(run: Run, elapsed = 0): Work {
-  const hint = run.spec.workload;
-  if (!hint) throw new Error("missing workload");
-  const ms = workloadDuration(hint, run.spec.tags, elapsed, Boolean(run.endedAt));
-  return { id: run.id, hint, ms, fit: 0 };
+export function caasConfig(): CaasConfig {
+  const band = process.env.ORBIT_CAAS_BAND_SEC?.toLowerCase();
+  const bucket = process.env.ORBIT_CAAS_BUCKET_SEC;
+  function seconds(name: string, value: string | undefined, fallback: number) {
+    if (value === undefined) return fallback;
+    const n = Number(value);
+    if (!/^\d+$/.test(value) || n < 1 || !Number.isSafeInteger(n * 1000))
+      throw new Error(`Invalid ${name} (expected positive integer seconds)`);
+    return n;
+  }
+  return {
+    bandSec:
+      band === "inf" || band === "infinity" || band === "∞"
+        ? "inf"
+        : seconds("ORBIT_CAAS_BAND_SEC", band, Number(defaultCaas.bandSec)),
+    bucketSec: seconds("ORBIT_CAAS_BUCKET_SEC", bucket, defaultCaas.bucketSec),
+  };
 }
 
 /** Only local, consecutive, equally ranked, unprotected Runs may trade places.
@@ -47,6 +60,9 @@ export async function propose(
   graceMs: number,
   checked: Map<string, boolean>,
   last: ReadonlyMap<string, number>,
+  caas: CaasConfig | undefined,
+  protectedShares: ReadonlyMap<string, string>,
+  forecasts: OnlineForecasts,
 ): Promise<SchedulingDecision | undefined> {
   const first = queue[index];
   if (!first?.spec.workload || startBlocker(res, first.spec)) return;
@@ -74,6 +90,8 @@ export async function propose(
   for (let i = index; i < queue.length; i++) {
     const r = queue[i];
     if (!r || !eligible(r)) break;
+    const owner = r.spec.workload && protectedShares.get(r.spec.workload.chain);
+    if (owner && ctx.store.getRun(owner)?.state === "queued") continue;
     if (!checked.has(r.id)) {
       checked.set(r.id, !(await ctx.localBlocker(r.spec, res)));
       if (ctx.stopped) return;
@@ -91,11 +109,28 @@ export async function propose(
       : leases;
   const cpu = cpuCapacity(snapshot.cpu, guarded).freeCpus;
   const memory = memoryCapacity(snapshot.memory, guarded).freeGB;
+  const now = Date.now();
+  function work(run: Run, elapsed = 0): Work {
+    const submitted = run.spec.workload;
+    if (!submitted) throw new Error("missing workload");
+    const createdAtMs = Date.parse(run.createdAt);
+    const forecast = forecasts.estimate(ctx.store, submitted, createdAtMs, now);
+    const hint = forecast
+      ? {
+          ...submitted,
+          solveMs: forecast.solveMs,
+          verifyMs: forecast.verifyMs,
+          next: forecast.next,
+        }
+      : submitted;
+    const ms = workloadDuration(hint, run.spec.tags, elapsed, Boolean(run.endedAt));
+    return { id: run.id, hint, ms, fit: 0, createdAtMs, forecast };
+  }
   const ready: Work[] = [];
   let slots = Infinity;
   for (const r of candidates) {
     const docker = holdsDocker(r.spec);
-    if (docker && dockerSlots(snapshot) <= 0) continue;
+    if (startBlocker(snapshot, r.spec)) continue;
     if (
       !allocateRoles(roleRequests(r.spec), snapshot, guarded).ok ||
       ctx.store.getRun(r.id)?.state !== "queued"
@@ -113,7 +148,6 @@ export async function propose(
     ready.push(x);
   }
   if (!ready.length) return;
-  const now = Date.now();
   const active: Work[] = [];
   for (const l of leases) {
     const r = ctx.store.getRun(l.runId);
@@ -131,7 +165,12 @@ export async function propose(
       : [],
   );
   const computeStart = performance.now();
-  const choice = chooseRun(policy, ready, active, pending, Math.floor(slots), last);
+  const choice = chooseRun(policy, ready, active, pending, Math.floor(slots), last, caas);
   const end = performance.now();
-  return { ...choice, planningMs: end - started, computeMs: end - computeStart };
+  return {
+    ...choice,
+    ...(snapshot.admission?.adaptive && { adaptive: snapshot.admission.adaptive }),
+    planningMs: end - started,
+    computeMs: end - computeStart,
+  };
 }

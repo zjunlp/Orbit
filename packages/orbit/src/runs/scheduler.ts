@@ -13,18 +13,28 @@ import type {
   Run,
   SchedulingDecision,
 } from "../contracts/index.ts";
-import { roleRequests } from "../contracts/index.ts";
+import { ProfileName, roleRequests } from "../contracts/index.ts";
 import { STARTED } from "../executor/process/shim.ts";
-import { allocateRoles, hostProtection } from "../resources/allocate.ts";
+import {
+  allocateRoles,
+  cpuCapacity,
+  hostProtection,
+  MEM_LEASABLE_FRACTION,
+  memoryCapacity,
+} from "../resources/allocate.ts";
+import { adaptiveController } from "../resources/concurrency.ts";
+import { readPressure } from "../resources/pressure.ts";
 import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import type { RunContext } from "./context.ts";
-import { propose, schedulingPolicy } from "./feedback.ts";
+import { caasConfig, propose, schedulingPolicy } from "./feedback.ts";
+import { OnlineForecasts } from "./forecast.ts";
 import {
   holdsDocker,
   joinReasons,
   nodeLeases,
   remoteBlocker,
   remoteStartBlocker,
+  splitBlocker,
   startBlocker,
 } from "./placement.ts";
 import * as preflight from "./preflight.ts";
@@ -37,10 +47,27 @@ export interface SchedulerHost {
   cancel(id: string): Promise<unknown>;
 }
 
+function splitChains() {
+  const chains = process.env.ORBIT_STATIC_CHAINS?.split(",").map((x) => x.trim());
+  if (
+    !chains ||
+    chains.some((x) => !ProfileName.safeParse(x).success) ||
+    new Set(chains).size !== chains.length
+  )
+    throw new Error(
+      "static-split requires ORBIT_STATIC_CHAINS with unique comma-separated chain names",
+    );
+  return chains;
+}
+
 export class Scheduler {
   private readonly ctx: RunContext;
   private readonly host: SchedulerHost;
   private readonly policy = schedulingPolicy();
+  readonly adaptive = adaptiveController(this.policy);
+  readonly staticChains = this.policy === "static-split" ? splitChains() : undefined;
+  private readonly caas = this.policy ? caasConfig() : undefined;
+  readonly forecasts = new OnlineForecasts();
   private readonly lastDispatch = new Map<string, number>();
   private sequence = 0;
   /** Process runs whose first compose environment is known to be up (the marker never goes away). */
@@ -56,15 +83,49 @@ export class Scheduler {
     const starting = this.starting;
     const maxStarting = this.maxStarting;
     const { store, paths } = this.ctx;
-    const maxConcurrentDockerRuns = readConfig(paths.config).maxConcurrentDockerRuns;
-    const activeDockerRuns = leases.filter((lease) => {
+    const configured = readConfig(paths.config).maxConcurrentDockerRuns;
+    const adaptive = this.adaptive?.snapshot(configured);
+    const maxConcurrentDockerRuns = adaptive?.limit ?? configured;
+    const shares =
+      this.staticChains &&
+      new Map(this.staticChains.map((chain) => [chain, { chain, docker: 0, cpus: 0, memGB: 0 }]));
+    let activeDockerRuns = 0;
+    for (const lease of leases) {
       const spec = store.getRun(lease.runId)?.spec;
-      return spec !== undefined && holdsDocker(spec);
-    }).length;
+      if (!spec) continue;
+      const docker = holdsDocker(spec) ? 1 : 0;
+      activeDockerRuns += docker;
+      const share = spec.workload && shares?.get(spec.workload.chain);
+      if (share) {
+        share.docker += docker;
+        share.cpus += lease.cpus;
+        share.memGB += lease.memGB;
+      }
+    }
+    let staticSplit: NonNullable<NodeResources["admission"]>["staticSplit"];
+    if (shares) {
+      const k = shares.size;
+      const cpu = cpuCapacity(value.cpu, leases);
+      const ram = memoryCapacity(value.memory, leases);
+      // Divide total leasable capacity, not the residual after the first chains start.
+      staticSplit = {
+        dockerPerChain:
+          maxConcurrentDockerRuns === undefined ? null : Math.floor(maxConcurrentDockerRuns / k),
+        cpusPerChain: Math.max(0, value.cpu.count - cpu.outsideCpus) / k,
+        memGBPerChain:
+          Math.min(
+            value.memory.totalGB * MEM_LEASABLE_FRACTION,
+            value.memory.availableGB + ram.reservedGB - ram.pendingGB,
+          ) / k,
+        chains: [...shares.values()],
+      };
+    }
     return {
       starting,
       maxStarting,
       activeDockerRuns,
+      ...(adaptive && { adaptive }),
+      ...(staticSplit && { staticSplit }),
       ...(maxConcurrentDockerRuns === undefined ? {} : { maxConcurrentDockerRuns }),
       reason: hostProtection(value, starting, maxStarting),
     };
@@ -79,13 +140,50 @@ export class Scheduler {
     const ctx = this.ctx;
     if (ctx.stopped) return;
     const queued = ctx.store.queuedRuns();
-    if (queued.length === 0) return;
+    if (queued.length === 0) {
+      if (
+        this.adaptive &&
+        !ctx.store.activeLeases().some((l) => {
+          const active = ctx.store.getRun(l.runId);
+          return active && holdsDocker(active.spec);
+        })
+      )
+        this.adaptive.idle();
+      return;
+    }
     let res = await ctx.resources(true);
     if (ctx.stopped) return;
+    if (this.adaptive && res.admission?.adaptive) {
+      const candidate = queued.find(
+        (r) =>
+          r.spec.warm === undefined &&
+          holdsDocker(r.spec) &&
+          (!r.spec.resources.node || r.spec.resources.node === ctx.node),
+      );
+      if (!candidate) {
+        if (!res.admission.activeDockerRuns) this.adaptive.idle();
+      } else if (
+        this.adaptive.due(Date.now(), res.admission.adaptive, Boolean(candidate.spec.tags.bench))
+      ) {
+        const signals = await readPressure(Date.now(), this.adaptive.config.inferenceFile);
+        if (ctx.stopped) return;
+        res = await ctx.resources();
+        if (ctx.stopped) return;
+        if (ctx.store.getRun(candidate.id)?.state === "queued") {
+          const window = this.adaptive.advance(Date.now(), res, signals);
+          if (window) {
+            ctx.store.addEvent(candidate.id, "concurrency", JSON.stringify(window));
+            res = await ctx.resources();
+            if (ctx.stopped) return;
+          }
+        }
+      }
+    }
     // After an allocation fails the same snapshot can reject another request,
     // never grant one. Recheck any potential winner against the live ledger.
     let rejectedLeases: Lease[] | undefined;
     const protections = new Map<string, Lease>();
+    const protectedShares = new Map<string, string>();
     const checked = new Map<string, boolean>();
     if (this.policy) {
       const chains = new Set(queued.map((r) => r.spec.workload?.chain));
@@ -107,7 +205,31 @@ export class Scheduler {
         continue;
       }
       const reasons: [string, string][] = [];
-      const gate = startBlocker(res, q.spec);
+      const chain = this.staticChains && q.spec.workload?.chain;
+      const owner = chain && protectedShares.get(chain);
+      const gate =
+        owner && ctx.store.getRun(owner)?.state === "queued"
+          ? `waiting for static-split chain ${chain} share protected for queued run ${owner}`
+          : startBlocker(res, q.spec);
+      if (
+        this.adaptive &&
+        res.admission?.adaptive &&
+        holdsDocker(q.spec) &&
+        (!q.spec.resources.node || q.spec.resources.node === ctx.node) &&
+        (res.admission.activeDockerRuns ?? 0) >= res.admission.adaptive.limit
+      )
+        this.adaptive.saturated();
+      // A large aged request must be able to drain its own share without
+      // reserving resources from other chains.
+      if (
+        chain &&
+        !owner &&
+        gate &&
+        Date.now() - Date.parse(q.createdAt) >= this.queueGraceMs &&
+        splitBlocker(res, q.spec) &&
+        !splitBlocker(res, q.spec, true)
+      )
+        protectedShares.set(chain, q.id);
       const preview =
         !gate && rejectedLeases
           ? allocateRoles(roleRequests(q.spec), res, rejectedLeases)
@@ -125,6 +247,9 @@ export class Scheduler {
               this.queueGraceMs,
               checked,
               this.lastDispatch,
+              this.caas,
+              protectedShares,
+              this.forecasts,
             )
           : undefined;
       if (ctx.stopped) return;
@@ -141,7 +266,7 @@ export class Scheduler {
         rejectedLeases = undefined;
       }
       if (ctx.stopped) return;
-      const nodes = remoteRuns.remoteNodes(ctx);
+      const nodes = this.staticChains && q.spec.workload ? [] : remoteRuns.remoteNodes(ctx);
       const waiting = blocked ?? rejection?.reason;
       if (
         waiting &&

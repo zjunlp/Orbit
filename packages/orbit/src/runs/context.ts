@@ -8,6 +8,7 @@ import type { RunServiceDeps } from "./service.ts";
 
 export interface RunContext extends ExecutionHost {
   readonly deps: RunServiceDeps;
+  readonly staticChains?: readonly string[];
   /** Worker nodes; null until the cluster module starts. */
   readonly remote: RemotePlacement | null;
   /** `<run>@<node>` pairs whose node refused the run: not placed there again for a while. */

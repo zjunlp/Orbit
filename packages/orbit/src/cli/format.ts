@@ -285,6 +285,39 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
     lines.push(
       `docker  ${r.admission.activeDockerRuns ?? 0}/${r.admission.maxConcurrentDockerRuns} active (includes startup and cleanup)`,
     );
+  const adaptive = r.admission?.adaptive;
+  if (adaptive) {
+    const { limit, ceiling, initial, step, windowSec, last } = adaptive;
+    lines.push(
+      `adaptive  Docker limit ${limit}, ceiling ${ceiling}, initial ${initial}, step ${step}, window ${windowSec}s`,
+    );
+    if (last) {
+      const signals = [
+        `CPU ${last.cpuPct.toFixed(1)}%`,
+        `RAM available ${last.memoryAvailablePct.toFixed(1)}%`,
+        `OOM events ${last.ooms}`,
+      ];
+      if (last.ioPct !== undefined) signals.push(`I/O pressure ${last.ioPct.toFixed(1)}%`);
+      if (last.startupMs !== undefined)
+        signals.push(`mean startup ${Math.round(last.startupMs)} ms`);
+      if (last.waiting !== undefined) signals.push(`inference waiting ${last.waiting}`);
+      if (last.latencyMs !== undefined) signals.push(`latency ${Math.round(last.latencyMs)} ms`);
+      if (last.stale) signals.push("inference data stale or unavailable");
+      lines.push(
+        `          ${last.at} · ${last.from} → ${last.to} (${last.reason}) · ${last.backlogged ? "backlogged" : "no backlog"}`,
+        `          ${(last.elapsedMs / 1000).toFixed(1)}s · ${last.ratePerMinute.toFixed(2)} ${last.metric === "trials" ? "valid trials" : "successful runs"}/min · successful Runs ${last.completedRuns} · trials ${last.validTrials} valid, ${last.invalidTrials} invalid`,
+        `          ${signals.join(" · ")}`,
+      );
+    } else lines.push("          awaiting first window");
+  }
+  const split = r.admission?.staticSplit;
+  if (split) {
+    lines.push(
+      `static-split  ${split.chains.length} chains; per chain ${split.dockerPerChain ?? "unset"} Docker slots, ${split.cpusPerChain.toFixed(2)} CPUs, ${split.memGBPerChain.toFixed(2)} GB`,
+    );
+    for (const u of split.chains)
+      lines.push(`    ${u.chain}  ${u.docker} Docker, ${u.cpus} CPUs, ${u.memGB} GB reserved`);
+  }
   return lines;
 }
 

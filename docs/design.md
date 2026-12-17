@@ -211,7 +211,10 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
   都不能运行时记录按节点列出的排队原因（`Run.reason`、`Run.queue`）。无抢占，只影响准入。
   预检和调度共用启动与 Docker 并发限制，Compose 进程 Run 也占用 Docker 名额。长队列可沿用本轮快照排除暂时不可行的请求，获租前仍按当前账本复核。
   当轮分段让出事件循环期间腾出的启动位留给下一轮从队首分配。历史决策按当时记录的策略和可选项读取。
-- **[反馈排序](guides/feedback-scheduling.md)** 由 daemon 的 `ORBIT_SCHEDULING_POLICY` 显式启用。BenchJob 的可选 `workload` 随请求冻结并传给 Run，只对同优先级、未老化的可行本地队列给出顺序建议。硬约束照常复核，决策事件和租约同事务写入，时间线可读取。
+- **固定配额** 在本机按启动时的链名单等分可租 CPU、内存和 Docker 名额。所有角色及清理中占用按活跃租约计入，准入快照 `admission.staticSplit` 由同一账本派生。框架插件可按链冻结实测进度和批次提示，恢复使用原快照。
+- **[自适应并发](guides/feedback-scheduling.md#自适应并发)** 由 `ORBIT_ADAPTIVE_CONCURRENCY=1` 独立启用，与固定配额互斥。每个 daemon 按本机已提交的评测与持租观测调整 Docker 准入值，配置值为硬上界，未配置时上界 48。只影响新准入，重启重置。窗口和派发上限分别进入 Run 事件与调度快照。
+- **在线估时** 随 `workload.online` 启用。提交时冻结批次转移，获租前按共同放行时刻和链名，从本机已释放的成功 Run 记录派生同一份阶段耗时和后继估计。估计只进入决策记录，缓存可丢弃，恢复不改变请求身份。
+- **[反馈排序](guides/feedback-scheduling.md)** 由 daemon 的 `ORBIT_SCHEDULING_POLICY` 显式启用。BenchJob 的可选 `workload` 随请求冻结并传给 Run，只对同优先级、未老化的可行本地队列给出顺序建议。框架声明的实测进度与可选耗时、后继预测相互独立。各策略只因自身所需信息缺失或冲突而保序。硬约束照常复核，实际选择与同状态各策略的回退原因随租约同事务写入，旧时间线可读。
 - **排队容量保护**：等待超过 `ORBIT_QUEUE_GRACE_SEC`（默认 300 s）的请求在资源不足时，用联合分配器推算活动租约清理后的
   可容纳分配并保护该容量；每节点最多保护一个请求。保护只在本轮调度内以临时分配表示，不写租约、不承诺开始时间。
 - **对账回收**（`runs/reconcile.ts`）：每 10 分钟（或 `orbit reconcile`）列出带本 home 标签的容器、网络与卷，只删除其 Run

@@ -152,15 +152,21 @@ describe("structured benchmark input", () => {
   });
   it("checks workload estimates and rejects undeclared feedback fields", async () => {
     const workload = { chain: "a", batch: "b", solveMs: 500, next: { gapMs: 0, workMs: 200 } };
+    const progress = { rounds: 0, sumMs: 0, releasedAtMs: 100 };
     const read = (fields: object) =>
       readBenchSubmission(inputFile({ ...spec, workload: { ...workload, ...fields } }));
     expect((await read({})).workload?.next?.probability).toBe(1);
+    expect((await read({ solveMs: undefined, progress })).workload?.progress).toEqual(progress);
     for (const fields of [
       { chain: "a/b" },
       { batch: "" },
       { solveMs: 0 },
       { verifyMs: -1 },
       { solveMs: Number.MAX_SAFE_INTEGER + 1 },
+      { progress: { ...progress, rounds: -1 } },
+      { progress: { ...progress, sumMs: 1 } },
+      { progress: { ...progress, releasedAtMs: -1 } },
+      { progress: { ...progress, score: 1 } },
       { score: 1 },
       { next: { ...workload.next, probability: 1.1 } },
       { next: { ...workload.next, actualArrival: 10 } },

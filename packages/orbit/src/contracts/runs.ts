@@ -5,7 +5,7 @@ import { FeedbackPath, FeedbackRef } from "./candidate.ts";
 import { EnvName, ProfileName } from "./common.ts";
 import { Folder } from "./folders.ts";
 import { RUN_NAME_MAX_LENGTH } from "./naming.ts";
-import { DeviceRequest, Lease, ResourceRequest } from "./resources.ts";
+import { AdaptiveConcurrency, DeviceRequest, Lease, ResourceRequest } from "./resources.ts";
 
 const hasDotDot = (p: string) => p.split("/").includes("..");
 const ContainerPath = z
@@ -311,20 +311,52 @@ export const RunCheckpoint = z.object({
 });
 export type RunCheckpoint = z.infer<typeof RunCheckpoint>;
 
-/** Estimates for queue order only. Times are milliseconds of lease occupancy or feedback delay. */
-export const SchedulingWorkload = z.strictObject({
-  chain: ProfileName,
-  batch: ProfileName,
-  solveMs: z.int().positive(),
-  verifyMs: z.int().positive().optional(),
-  next: z
-    .strictObject({
-      gapMs: z.int().nonnegative(),
-      workMs: z.int().positive(),
-      probability: z.number().min(0).max(1).default(1),
-    })
-    .optional(),
+/** Frozen on submission, independent of any predicted durations. */
+const SchedulingProgress = z
+  .strictObject({
+    releasedAtMs: z.int().nonnegative(),
+    rounds: z.int().nonnegative(),
+    sumMs: z.int().nonnegative(),
+  })
+  .refine((p) => p.rounds !== 0 || p.sumMs === 0, "initial progress must have zero elapsed time");
+
+const Successor = z.strictObject({
+  gapMs: z.int().nonnegative(),
+  workMs: z.int().positive(),
+  probability: z.number().min(0).max(1).default(1),
 });
+
+/** The current batch closes its predecessor. A label describes that incoming
+ * edge, while stage groups opportunities going out of the current batch. */
+const OnlineBatch = z
+  .strictObject({
+    stage: ProfileName,
+    previous: ProfileName.optional(),
+    continued: z.boolean().optional(),
+    gapMs: z.int().nonnegative().optional(),
+  })
+  .refine(
+    (b) =>
+      (b.continued === undefined || b.previous !== undefined) &&
+      (b.continued === true) === (b.gapMs !== undefined),
+    "a labeled edge requires a predecessor and a gap only on continuation",
+  );
+
+/** Queue order only. Cold starts can declare identity and progress without forecasts. */
+export const SchedulingWorkload = z
+  .strictObject({
+    chain: ProfileName,
+    batch: ProfileName,
+    progress: SchedulingProgress.optional(),
+    solveMs: z.int().positive().optional(),
+    verifyMs: z.int().positive().optional(),
+    next: Successor.optional(),
+    online: OnlineBatch.optional(),
+  })
+  .refine(
+    (w) => !w.online || (w.progress !== undefined && w.online.previous !== w.batch),
+    "online estimation requires progress and a distinct predecessor",
+  );
 export type SchedulingWorkload = z.infer<typeof SchedulingWorkload>;
 
 /** Interpret the producer's phase tags once at the Run boundary. A shared solve
@@ -334,8 +366,12 @@ export function workloadDuration(
   tags: RunSpec["tags"],
   elapsed: number,
   ended: boolean,
-): number {
-  const ms = tags.phase === "verify" ? (hint.verifyMs ?? hint.solveMs) : hint.solveMs;
+): number | undefined {
+  const ms =
+    tags.phase === "verify"
+      ? (hint.verifyMs ?? (hint.online ? undefined : hint.solveMs))
+      : hint.solveMs;
+  if (ms === undefined) return;
   const remaining = Math.max(1, ms - elapsed);
   if (ended || tags.phase !== "solve" || tags.verification !== "orbit:separate") return remaining;
   const members = Number(tags.batch_size ?? 1);
@@ -345,9 +381,12 @@ export function workloadDuration(
 }
 
 export const SchedulingPolicy = z.enum([
+  "static-split",
   "fifo",
   "chain-rr",
   "sjf-cp",
+  "online-lpt",
+  "caas-adapted",
   "ready-best-fit",
   "gap-only",
   "feedback-first",
@@ -356,13 +395,48 @@ export const SchedulingPolicy = z.enum([
 ]);
 export type SchedulingPolicy = z.infer<typeof SchedulingPolicy>;
 
+const SchedulingFallback = z.enum([
+  "inconsistent",
+  "budget",
+  "missing-duration",
+  "missing-successor",
+  "missing-progress",
+  "invalid-release",
+]);
+
 /** The policy set belongs to the daemon that issued the decision. Older events
  * retain their own alternatives as strategies are added or retired. */
 export const SchedulingDecision = z
   .object({
     id: z.string().min(1),
     policy: z.string().min(1),
-    fallback: z.enum(["inconsistent", "budget"]).optional(),
+    fallback: SchedulingFallback.optional(),
+    adaptive: AdaptiveConcurrency.optional(),
+    forecast: z
+      .object({
+        solveSamples: z.int().nonnegative(),
+        verifySamples: z.int().nonnegative(),
+        opportunities: z.int().nonnegative(),
+        continuations: z.int().nonnegative(),
+        workSamples: z.int().nonnegative(),
+        gapMs: z.int().nonnegative().optional(),
+        probability: z.number().min(0).max(1).optional(),
+        solveMs: z.int().positive().optional(),
+        verifyMs: z.int().positive().optional(),
+        next: Successor.optional(),
+      })
+      .optional(),
+    fallbacks: z.record(z.string().min(1), SchedulingFallback).optional(),
+    caas: z
+      .object({
+        bandSec: z.union([z.int().positive(), z.literal("inf")]),
+        bucketSec: z.int().positive(),
+        arrivalBand: z.int().nonnegative(),
+        rounds: z.int().nonnegative(),
+        durationBucket: z.int().nonnegative(),
+        depthOpportunity: z.boolean(),
+      })
+      .optional(),
     choices: z.record(z.string().min(1), z.string().min(1)),
     projections: z.array(
       z.object({

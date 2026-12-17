@@ -1,10 +1,104 @@
 """Scheduling predictions use lease boundaries and already known feedback edges."""
+import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages/orbit/assets/python"))
-from orbit_evals import SchedulingObservation, predict_workload, prediction_errors
+from orbit_evals import ChainSchedule, EvaluationConflict, SchedulingObservation, predict_workload, prediction_errors, scheduling_progress
+
+
+class ProgressTests(unittest.TestCase):
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = root.name
+        self.chain = ChainSchedule(self.root, chain="swe.dgm", released_at_ms=100)
+
+    def test_siblings_expansion_and_replay_restore_the_frozen_depth(self):
+        initial = self.chain(batch="initial")
+        self.assertEqual(initial["progress"], {"releasedAtMs": 100, "rounds": 0, "sumMs": 0})
+        first = self.chain(batch="train-1", proposal="dgm-1", elapsed_ms=350)
+        self.assertNotIn("solveMs", first)
+        self.assertEqual(self.chain(batch="train-1", proposal="dgm-1", elapsed_ms=900), first)
+        self.assertEqual(self.chain(batch="dev-1")["progress"], first["progress"])
+        first["progress"]["rounds"] = 99
+        reopened = ChainSchedule(self.root, chain="swe.dgm", released_at_ms=100)
+        second = reopened(batch="train-3", proposal="dgm-3", elapsed_ms=500)
+        self.assertEqual(second["progress"], {"releasedAtMs": 100, "rounds": 2, "sumMs": 850})
+        old = reopened(batch="train-1")
+        self.assertEqual(old["progress"], {"releasedAtMs": 100, "rounds": 1, "sumMs": 350})
+        self.assertEqual(reopened(batch="late", proposal="dgm-1", elapsed_ms=0)["progress"],
+                         old["progress"])
+        self.assertEqual(reopened(batch="validation")["progress"], second["progress"])
+        self.assertEqual(reopened(batch="initial"), initial)
+        independent = ChainSchedule(self.root, chain="tb.dgm", released_at_ms=100)
+        self.assertEqual(independent(batch="initial")["progress"]["rounds"], 0)
+        with self.assertRaises(EvaluationConflict):
+            reopened.check(first)
+
+    def test_search_order_survives_sorted_receipts_and_late_replays(self):
+        first = self.chain(batch="train-8")
+        self.assertEqual(first["online"], {"stage": "step"})
+        second = self.chain(batch="train-10", proposal="dgm-10", elapsed_ms=101)
+        self.assertEqual(second["online"], {
+            "stage": "step", "previous": "train-8", "continued": True, "gapMs": 101,
+        })
+        restored = ChainSchedule(self.root, chain="swe.dgm", released_at_ms=100)
+        self.assertEqual(restored(batch="train-8"), first)
+        self.assertEqual(restored(batch="train-10", proposal="dgm-10", elapsed_ms=7), second)
+        third = restored(batch="train-12", proposal="dgm-12", elapsed_ms=333)
+        self.assertEqual(third["online"], {
+            "stage": "step", "previous": "train-10", "continued": True, "gapMs": 333,
+        })
+        self.assertEqual(third["progress"]["sumMs"], 434)
+        with self.assertRaises(EvaluationConflict):
+            restored.check({**third, "online": second["online"]})
+
+    def test_legacy_hints_remain_frozen_without_guessing_search_order(self):
+        old = {"chain": "swe.dgm", "batch": "initial",
+               "progress": scheduling_progress([], released_at_ms=100)}
+        self.chain.directory.mkdir(parents=True)
+        (self.chain.directory / "progress.json").write_text(json.dumps({
+            "identity": self.chain.identity, "durations": {},
+            "batches": {"initial": {"proposal": None, "hint": old}},
+        }))
+        self.assertEqual(self.chain(batch="initial"), old)
+        self.assertEqual(self.chain(batch="next")["online"], {"stage": "step"})
+        self.chain.check(old)
+
+    def test_resume_cannot_change_chain_identity_or_proposal(self):
+        self.chain(batch="screen", proposal="gepa-1", elapsed_ms=17)
+        for options in ({"batch": "../x"}, {"batch": "x", "proposal": "g"},
+                        {"batch": "x", "elapsed_ms": 0},
+                        {"batch": "x", "proposal": "y", "elapsed_ms": -1}):
+            with self.assertRaises(ValueError):
+                self.chain(**options)
+        with self.assertRaises(EvaluationConflict):
+            self.chain(batch="screen", proposal="other", elapsed_ms=1)
+        other = ChainSchedule(self.root, chain="swe.dgm", released_at_ms=101)
+        with self.assertRaises(EvaluationConflict):
+            other(batch="other")
+        self.assertEqual(self.chain(batch="dev")["progress"]["rounds"], 1)
+
+    def test_progress_is_independent_of_history_and_future_observations(self):
+        history = [{"issued_ms": 0, "known_ms": 900, "solve_ms": [300]},
+                   {"issued_ms": 0, "known_ms": 1000, "solve_ms": [900]}]
+        schedule = ChainSchedule(self.root, chain="gepa", released_at_ms=1, history=history)
+        with patch("orbit_evals.scheduling.time_ns", return_value=1_000_000_000):
+            screen = schedule(batch="screen", proposal="gepa-1", elapsed_ms=42)
+        self.assertEqual(screen["solveMs"], 300)
+        self.assertEqual(schedule(batch="screen"), screen)
+        expanded = schedule(batch="dev")
+        self.assertEqual(expanded["solveMs"], 600)
+        self.assertEqual(expanded["online"], {
+            "stage": "step", "previous": "screen", "continued": True, "gapMs": 0,
+        })
+        self.assertEqual(expanded["progress"], screen["progress"])
+        with self.assertRaises(EvaluationConflict):
+            ChainSchedule(self.root, chain="gepa", released_at_ms=1)(batch="dev")
 
 
 class PredictionTests(unittest.TestCase):
@@ -15,13 +109,42 @@ class PredictionTests(unittest.TestCase):
         self.final = SchedulingObservation(2000, 4500, (2000,))
 
     def test_cold_start_and_strict_causality(self):
-        self.assertIsNone(predict_workload([], **self.request))
+        metadata = {"chain": "gepa.1", "batch": "b-2"}
+        self.assertEqual(predict_workload([], **self.request), metadata)
         rows = [self.expanded, SchedulingObservation(800, 5000, (3000,), continued=False),
                 SchedulingObservation(3000, 6500, (1000,), (500,), True, 90, 600)]
+        initial = scheduling_progress([], released_at_ms=100)
+        self.assertEqual(initial, {"rounds": 0, "sumMs": 0, "releasedAtMs": 100})
+        self.assertEqual(predict_workload(rows[1:], progress=initial, **self.request),
+                         {**metadata, "progress": initial})
         self.assertEqual(predict_workload(rows, **self.request), {
             "chain": "gepa.1", "batch": "b-2", "solveMs": 150, "verifyMs": 20,
             "next": {"gapMs": 0, "workMs": 300, "probability": 1},
         })
+
+    def test_progress_is_independent_of_forecast_history_and_batch_count(self):
+        progress = scheduling_progress([900, 1300], released_at_ms=100)
+        screen = predict_workload([], progress=progress, **self.request)
+        expand = predict_workload([self.expanded], progress=progress, terminal=True,
+                                  **{**self.request, "batch": "b-2-expand"})
+        progress["rounds"] += 1
+        self.assertEqual(screen["progress"], {"rounds": 2, "sumMs": 2200, "releasedAtMs": 100})
+        self.assertEqual(expand["progress"], screen["progress"])
+        self.assertNotIn("solveMs", screen)
+        self.assertEqual(expand["solveMs"], 150)
+        self.assertNotIn("next", expand)
+
+    def test_invalid_progress_rejected_even_on_cold_start(self):
+        initial = scheduling_progress([], released_at_ms=0)
+        for progress in ([], {}, {"rounds": 1, "sumMs": 100}, {**initial, "sumMs": 1},
+                         {**initial, "rounds": -1}, {**initial, "rounds": True},
+                         {**initial, "sumMs": 0.5}, {**initial, "releasedAtMs": 2**53},
+                         {**initial, "extra": 1}):
+            with self.subTest(progress=progress), self.assertRaises(ValueError):
+                predict_workload([], progress=progress, **self.request)
+        for durations in ([False], [-1], [2**52, 2**52]):
+            with self.subTest(durations=durations), self.assertRaises(ValueError):
+                scheduling_progress(durations, released_at_ms=0)
 
     def test_expansion_rate_excludes_final_batches_and_unknown_edges(self):
         rows = [self.skipped, self.final, self.expanded]

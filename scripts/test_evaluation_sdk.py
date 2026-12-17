@@ -209,11 +209,14 @@ class EvaluationTests(unittest.TestCase):
         catalog = {"benchmarkDigest": "sha256:" + "b"*64, "tasks": [{"id": "one"}]}
         method = {"name": "candidate", "agent": "empty"}
         hints = {"chain": "a", "batch": "b", "solveMs": 1000,
+                 "progress": {"rounds": 1, "sumMs": 1200, "releasedAtMs": 100},
                  "next": {"gapMs": 0, "workMs": 300, "probability": 0.5}}
         body = evaluation_request("demo", method, ["one"], catalog=catalog, workload=hints)
         hints["next"]["gapMs"] = 99
+        hints["progress"]["rounds"] = 2
         planned = self.client.prepare(body).read()["body"]
         self.assertEqual(planned["workload"]["next"]["gapMs"], 0)
+        self.assertEqual(planned["workload"]["progress"]["rounds"], 1)
         self.assertEqual(planned["methods"], [method])
 
     def test_rejected_submission_never_recovers_old_result(self):

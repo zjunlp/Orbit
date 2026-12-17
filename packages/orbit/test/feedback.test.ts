@@ -1,8 +1,18 @@
-import { expect, it } from "vitest";
-import type { SchedulingPolicy, SchedulingWorkload } from "../src/contracts/index.ts";
+import { expect, it, vi } from "vitest";
+import {
+  SchedulingDecision,
+  type SchedulingPolicy,
+  type SchedulingWorkload,
+  workloadDuration,
+} from "../src/contracts/index.ts";
 import { chooseRun, expectedFinish, type Work } from "../src/resources/feedback.ts";
+import { caasConfig } from "../src/runs/feedback.ts";
 
-function work(id: string, ms: number, options: Partial<SchedulingWorkload> = {}): Work {
+function work(
+  id: string,
+  ms: number,
+  options: Partial<SchedulingWorkload> = {},
+): Work & { ms: number } {
   return { id, ms, fit: 0, hint: { chain: id, batch: "1", solveMs: ms, ...options } };
 }
 
@@ -114,4 +124,229 @@ it("refuses inconsistent forecasts for one batch and retains FIFO", () => {
     work("second", 2, { chain: "b", ...successor(30, 0.5) }),
   ]);
   expect(choice).toMatchObject({ id: "oldest", fallback: "inconsistent", projections: [] });
+});
+
+function cold(id: string, rounds = 0, sumMs = 0, arrival = 10_000): Work {
+  return {
+    id,
+    fit: 0,
+    createdAtMs: arrival,
+    hint: { chain: id, batch: "1", progress: { rounds, sumMs, releasedAtMs: 1000 } },
+  };
+}
+
+it("uses stable global LPT up to the first unknown estimate, never sorting through it", () => {
+  const queue = [work("a", 2), work("b", 4), work("c", 4), cold("d"), work("e", 99)];
+  expect(pick(queue, "online-lpt")).toMatchObject({ id: "b", fallback: "missing-duration" });
+  expect(pick(queue.slice(3), "online-lpt").id).toBe("d");
+  expect(pick(queue.slice(0, 3), "online-lpt").fallback).toBeUndefined();
+  expect(pick(queue, "sjf-cp")).toMatchObject({
+    id: "a",
+    fallback: "missing-duration",
+    projections: [],
+  });
+});
+
+it("computes current work for a verification without a solve estimate", () => {
+  const hint = { chain: "a", batch: "v", verifyMs: 13 };
+  expect(workloadDuration(hint, { phase: "verify" }, 3, false)).toBe(10);
+  expect(
+    workloadDuration(hint, { phase: "solve", verification: "orbit:separate" }, 0, false),
+  ).toBeUndefined();
+  expect(workloadDuration(hint, {}, 0, true)).toBeUndefined();
+});
+
+it("keeps rotation but orders a cold batch by FIFO, even with a later long sibling", () => {
+  const ready = [work("a", 10), cold("b"), work("c", 99, { chain: "b" })];
+  const choice = chooseRun("chain-rr", ready, [], [], 1, new Map([["a", 1]]));
+  expect(choice.id).toBe("b");
+  expect(choice.fallback).toBeUndefined();
+  expect(pick(ready, "lookahead").fallback).toBe("missing-duration");
+});
+
+it("orders cold Runs by arrival band, depth, rounded mean and finally native FIFO", () => {
+  const ready = [
+    cold("start"),
+    cold("slow", 3, 6001),
+    cold("first", 3, 6000),
+    cold("same", 3, 3001),
+    cold("later", 4, 1000, 31_000),
+  ];
+  const choice = pick(ready, "caas-adapted");
+  expect(choice).toMatchObject({
+    id: "first",
+    caas: {
+      bandSec: 30,
+      bucketSec: 1,
+      arrivalBand: 0,
+      rounds: 3,
+      durationBucket: 2,
+      depthOpportunity: true,
+    },
+    fallbacks: { "online-lpt": "missing-duration" },
+  });
+  expect(choice.fallback).toBeUndefined();
+  expect(SchedulingDecision.parse({ ...choice, planningMs: 0 }).id).toBe("first");
+  const coarse = chooseRun("caas-adapted", ready, [], [], 1, new Map(), {
+    bandSec: 30,
+    bucketSec: 10,
+  });
+  expect(coarse.id).toBe("slow");
+  expect(pick([cold("first"), cold("last", 1, 1000, 31000)], "caas-adapted").caas).toMatchObject({
+    depthOpportunity: false,
+    durationBucket: 0,
+  });
+});
+
+it("rejects missing or incompatible CAAS snapshots without disturbing LPT", () => {
+  const start = cold("start");
+  const after = cold("after", 1, 1, 999);
+  const other = {
+    ...cold("other"),
+    hint: { chain: "a", batch: "v", progress: { rounds: 2, sumMs: 10, releasedAtMs: 500 } },
+  };
+  for (const invalid of [after, other]) {
+    expect(pick([start, invalid], "caas-adapted")).toMatchObject({
+      id: "start",
+      fallback: "invalid-release",
+    });
+  }
+  expect(pick([work("a", 1), work("b", 2)], "caas-adapted")).toMatchObject({
+    id: "a",
+    fallback: "missing-progress",
+    choices: { "online-lpt": "b" },
+  });
+});
+
+it.each([
+  { changed: successor(20, 0.5), gap: "b", demand: "b" },
+  { changed: successor(20, 1, 5), gap: "b", demand: "a" },
+  { changed: successor(10), gap: "a", demand: "a" },
+  { changed: { next: undefined }, gap: "a", demand: "a" },
+])(
+  "isolates changed forecast fields across blocked, active and ready siblings ($changed)",
+  ({ changed, gap, demand }) => {
+    const ready = [work("a", 10), work("b", 3, successor(20))];
+    const sibling = work("c", 2, { chain: "b", ...changed });
+    for (const [active, pending] of [
+      [[sibling], []],
+      [[], [sibling]],
+      [[], []],
+    ] as const) {
+      const queue = active.length || pending.length ? ready : [...ready, sibling];
+      const choice = chooseRun("sjf-cp", queue, [...active], [...pending], 1, new Map([["a", 1]]));
+      expect(choice).toMatchObject({
+        id: "b",
+        choices: { "gap-only": gap, "feedback-first": demand, lookahead: "a", "chain-rr": "b" },
+        fallbacks: { lookahead: "inconsistent" },
+        projections: [],
+      });
+      expect(choice.fallback).toBeUndefined();
+      expect(choice.fallbacks?.["gap-only"]).toBe(gap === "a" ? "inconsistent" : undefined);
+      expect(choice.fallbacks?.["feedback-first"]).toBe(
+        demand === "a" ? "inconsistent" : undefined,
+      );
+      expect(choice.fallbacks?.["no-feedback"]).toBeUndefined();
+    }
+  },
+);
+
+it("keeps CAAS, fit, rotation and global longest-first independent of next and batch ordering", () => {
+  const ready = [
+    { ...work("a", 1, successor(5)), createdAtMs: 2000 },
+    { ...work("sibling", 500, { chain: "a" }), createdAtMs: 2000 },
+    { ...work("b", 5), createdAtMs: 2000, fit: 0.8 },
+  ];
+  for (const x of ready)
+    x.hint.progress = { rounds: x.id === "b" ? 2 : 1, sumMs: 100, releasedAtMs: 1000 };
+  for (const policy of [
+    "fifo",
+    "chain-rr",
+    "online-lpt",
+    "ready-best-fit",
+    "caas-adapted",
+    "no-feedback",
+  ] as const) {
+    const choice = chooseRun(policy, ready, [], [], 1, new Map([["a", 1]]));
+    expect(choice.fallback).toBeUndefined();
+    expect(choice.id).toBe(choice.choices[policy]);
+    expect(choice.choices).toMatchObject({
+      "chain-rr": "b",
+      "online-lpt": "sibling",
+      "ready-best-fit": "b",
+      "caas-adapted": "b",
+    });
+  }
+});
+
+it("only requires active or pending estimates for choices using their work", () => {
+  const ready = [work("a", 9), work("b", 2)];
+  for (const item of [cold("a"), cold("other")]) {
+    const result = chooseRun("online-lpt", ready, [item], [], 1, new Map());
+    expect(result.fallback).toBeUndefined();
+    expect(result.fallbacks).toMatchObject({
+      lookahead: "missing-duration",
+      "no-feedback": "missing-duration",
+    });
+    expect(result.choices["sjf-cp"]).toBe(item.id === "a" ? "a" : "b");
+    expect(result.projections).toEqual([]);
+  }
+  const pending = chooseRun("feedback-first", ready, [], [cold("b")], 1, new Map());
+  expect(pending).toMatchObject({ id: "a", fallback: "missing-duration" });
+});
+
+it("only attributes a planning budget fallback to policies using that budget", () => {
+  const ready = Array.from({ length: 17 }, (_, i) => work(String(i), i + 1));
+  const choice = pick(ready, "online-lpt");
+  expect(choice.fallback).toBeUndefined();
+  expect(choice).toMatchObject({
+    id: "16",
+    fallbacks: { lookahead: "budget", "no-feedback": "budget" },
+  });
+});
+
+it("reads validated daemon CAAS time scales, including an unbounded arrival band", () => {
+  try {
+    vi.stubEnv("ORBIT_CAAS_BAND_SEC", "inf");
+    vi.stubEnv("ORBIT_CAAS_BUCKET_SEC", "10");
+    expect(caasConfig()).toEqual({ bandSec: "inf", bucketSec: 10 });
+    for (const value of ["0", "-1", "1.5", "NaN", "1e30"]) {
+      vi.stubEnv("ORBIT_CAAS_BAND_SEC", value);
+      expect(caasConfig).toThrow("ORBIT_CAAS_BAND_SEC");
+    }
+    vi.stubEnv("ORBIT_CAAS_BAND_SEC", "1800");
+    vi.stubEnv("ORBIT_CAAS_BUCKET_SEC", "inf");
+    expect(caasConfig).toThrow("ORBIT_CAAS_BUCKET_SEC");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("keeps an unknown successor distinct from a terminal while comparing current work", () => {
+  const known = work("long", 200, { ...successor(200), online: { stage: "step" } });
+  const short = work("short", 20, { online: { stage: "step" } });
+  const decision = pick([known, short], "feedback-first");
+  expect(decision).toMatchObject({
+    fallback: "missing-successor",
+    id: "short",
+    choices: {
+      "online-lpt": "long",
+      "sjf-cp": "short",
+      "gap-only": "short",
+      "no-feedback": "short",
+      lookahead: "short",
+    },
+    fallbacks: { "gap-only": "missing-successor", lookahead: "missing-successor" },
+  });
+  expect(decision.fallbacks?.["sjf-cp"]).toBeUndefined();
+  expect(decision.fallbacks?.["online-lpt"]).toBeUndefined();
+  short.forecast = {
+    solveSamples: 1,
+    verifySamples: 0,
+    opportunities: 1,
+    continuations: 1,
+    workSamples: 0,
+    gapMs: 100,
+  };
+  expect(pick([known, short], "gap-only").id).toBe("long");
 });

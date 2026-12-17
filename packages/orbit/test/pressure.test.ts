@@ -1,0 +1,72 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { parseIoPressure, readPressure } from "../src/resources/pressure.ts";
+
+const now = 100_000;
+const snapshot = { observedAtMs: now, waiting: 0, latencyMs: 3.5 };
+const roots: string[] = [];
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "orbit-pressure-"));
+  roots.push(root);
+  return join(root, "gateway");
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+it("uses only Linux I/O PSI some avg10 and preserves unknown readings", () => {
+  expect(parseIoPressure("full avg10=1.00\nsome avg10=2.40 avg60=1.00\n")).toBe(2.4);
+  expect(parseIoPressure("some avg10=0.00")).toBe(0);
+  for (const text of ["", "full avg10=5", "some avg10=-1", "some avg10=101", "some avg10=1%"])
+    expect(parseIoPressure(text)).toBeUndefined();
+});
+
+it("distinguishes an absent gateway from a stale one and exports only fresh signals", async () => {
+  const path = fixture();
+  const { ioPct, ...disabled } = await readPressure(now);
+  expect(disabled).toEqual({});
+  if (ioPct !== undefined) expect(ioPct).toBeGreaterThanOrEqual(0);
+  expect(await readPressure(now, path)).toMatchObject({ stale: true });
+  writeFileSync(path, JSON.stringify({ ...snapshot, extra: "internal" }));
+  for (const t of [now, now + 30_000]) {
+    const { ioPct: _io, ...signals } = await readPressure(t, path);
+    expect(signals).toEqual({ waiting: 0, latencyMs: 3.5 });
+  }
+  for (const t of [now - 1, now + 30_001]) {
+    const { ioPct: _io, ...signals } = await readPressure(t, path);
+    expect(signals).toEqual({ stale: true });
+  }
+});
+
+it("treats partial, malformed and oversized snapshots as stale", async () => {
+  const path = fixture();
+  for (const text of [
+    "",
+    "{",
+    "{}",
+    JSON.stringify({ ...snapshot, observedAtMs: String(now) }),
+    JSON.stringify({ ...snapshot, waiting: -1 }),
+    JSON.stringify({ ...snapshot, waiting: 1.5 }),
+    JSON.stringify({ ...snapshot, latencyMs: 0 }),
+    JSON.stringify({ ...snapshot, latencyMs: "3" }),
+    JSON.stringify(snapshot) + " ".repeat(64 * 1024),
+  ]) {
+    writeFileSync(path, text);
+    const { ioPct: _io, ...signals } = await readPressure(now, path);
+    expect(signals).toEqual({ stale: true });
+  }
+});
+
+it("rejects symlinks and named pipes without waiting for a writer", async () => {
+  const path = fixture();
+  writeFileSync(path, JSON.stringify(snapshot));
+  symlinkSync(path, `${path}.link`);
+  execFileSync("mkfifo", [`${path}.fifo`]);
+  for (const other of [`${path}.link`, `${path}.fifo`])
+    expect(await readPressure(now, other)).toMatchObject({ stale: true });
+});

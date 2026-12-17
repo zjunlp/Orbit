@@ -270,6 +270,69 @@ describe("RAM reservations not yet observed in host use", () => {
   });
 });
 
+it("distinguishes active Docker Runs, adaptive limits, and the most recent window", () => {
+  const report = (admission: NodeResources["admission"]) =>
+    formatLedger({ resources: { ...node, admission }, leases: [], queued: [], nodes: [] });
+  const fixed = {
+    starting: 1,
+    maxStarting: 2,
+    reason: null,
+    activeDockerRuns: 5,
+    maxConcurrentDockerRuns: 4,
+  };
+  expect(report(fixed)).not.toContain("adaptive");
+  const adaptive = { limit: 4, ceiling: 16, initial: 4, step: 2, windowSec: 120 };
+  expect(report({ ...fixed, adaptive })).toContain("awaiting first window");
+  const last = {
+    at: "2026-12-17T00:02:00Z",
+    elapsedMs: 120000,
+    from: 6,
+    to: 4,
+    reason: "oom",
+    backlogged: true,
+    activeDockerRuns: 4,
+    metric: "trials" as const,
+    ratePerMinute: 1.5,
+    validTrials: 3,
+    invalidTrials: 1,
+    completedRuns: 6,
+    ooms: 1,
+    cpuPct: 45,
+    memoryAvailablePct: 8,
+    ioPct: 0,
+    startupMs: 200,
+    stale: true,
+  };
+  const text = report({ ...fixed, adaptive: { ...adaptive, last } });
+  expect(text).toContain("5/4 active");
+  expect(text).toContain("Docker limit 4, ceiling 16, initial 4, step 2, window 120s");
+  expect(text).toContain("6 → 4 (oom) · backlogged");
+  expect(text).toContain("1.50 valid trials/min · successful Runs 6 · trials 3 valid, 1 invalid");
+  expect(text).toContain("CPU 45.0% · RAM available 8.0% · OOM events 1 · I/O pressure 0.0%");
+  expect(text).toContain("mean startup 200 ms · inference data stale or unavailable");
+  expect(text).not.toContain("inference waiting");
+});
+
+it("shows each static share and active reservations in the ledger", () => {
+  const staticSplit = {
+    dockerPerChain: 2,
+    cpusPerChain: 8,
+    memGBPerChain: 40,
+    chains: [
+      { chain: "a", docker: 2, cpus: 4, memGB: 12 },
+      { chain: "b", docker: 0, cpus: 0, memGB: 0 },
+    ],
+  };
+  const resources = {
+    ...node,
+    admission: { starting: 0, maxStarting: 1, reason: null, staticSplit },
+  };
+  const text = formatLedger({ resources, leases: [], queued: [], nodes: [] });
+  expect(text).toContain("per chain 2 Docker slots, 8.00 CPUs, 40.00 GB");
+  expect(text).toContain("a  2 Docker, 4 CPUs, 12 GB reserved");
+  expect(text).toContain("b  0 Docker, 0 CPUs, 0 GB reserved");
+});
+
 it("keeps CPU capacity consistent in CLI output and queue recovery projections", () => {
   const resources: NodeResources = {
     ...node,

@@ -167,6 +167,10 @@ it("summarizes multi-chain comparisons without counting fallbacks or changing JS
   const summary = await invoke();
   expect(summary).toContain("3 decisions · 2 with ≥2 feasible chains");
   expect(summary).toContain("lookahead vs feedback-first · differ in 1/1 comparisons");
+  expect(summary).not.toContain("online-lpt");
+  expect(summary).not.toContain("caas-adapted");
+  expect(summary).not.toContain("Dispatch estimates");
+  expect(summary).not.toContain("Adaptive Docker limit");
   expect(summary).toContain("3.75 ms planning total");
   expect(await invoke("--json")).toEqual(data);
   timeline.mockResolvedValue({ ...data, runs: data.runs.slice(1) });
@@ -176,6 +180,97 @@ it("summarizes multi-chain comparisons without counting fallbacks or changing JS
     runs: [{ ...row, scheduling: { ...decision, choices: { lookahead: "r" } } }],
   });
   expect(await invoke()).toContain("no comparable decisions");
+  const choices = { ...decision.choices, "online-lpt": "r", "caas-adapted": "r" };
+  const modern = BenchTimeline.parse({
+    ...data,
+    runs: [
+      {
+        ...row,
+        scheduling: {
+          ...decision,
+          policy: "caas-adapted",
+          choices: { ...choices, fifo: "r" },
+          fallback: "missing-progress",
+          fallbacks: { "caas-adapted": "missing-progress" },
+        },
+      },
+      {
+        ...row,
+        runId: "s",
+        scheduling: {
+          ...decision,
+          id: "s",
+          policy: "online-lpt",
+          choices: { ...choices, "online-lpt": "s" },
+          fallbacks: { lookahead: "budget" },
+          projections: [],
+        },
+      },
+      {
+        ...row,
+        runId: "t",
+        scheduling: {
+          ...decision,
+          id: "t",
+          policy: "caas-adapted",
+          choices: { "caas-adapted": "t" },
+          fallbacks: {},
+        },
+      },
+    ],
+  });
+  timeline.mockResolvedValue(modern);
+  const compared = await invoke();
+  expect(compared).toContain("lookahead vs feedback-first · differ in 1/1 comparisons");
+  expect(compared).toContain("online-lpt vs fifo · differ in 1/2 comparisons");
+  expect(compared).toContain("caas-adapted vs fifo · differ in 1/1 comparisons");
+  expect(await invoke("--json")).toEqual(modern);
+  const cold = {
+    solveSamples: 0,
+    verifySamples: 0,
+    opportunities: 0,
+    continuations: 0,
+    workSamples: 0,
+  };
+  const learned = {
+    ...cold,
+    solveSamples: 1,
+    solveMs: 100,
+    opportunities: 2,
+    continuations: 1,
+    workSamples: 1,
+    next: { gapMs: 5, workMs: 300, probability: 0.5 },
+  };
+  const adaptive = { limit: 4, initial: 4, ceiling: 16, step: 2, windowSec: 120 };
+  const online = BenchTimeline.parse({
+    ...data,
+    runs: [
+      {
+        ...row,
+        scheduling: { ...decision, adaptive, forecast: cold, fallback: "missing-duration" },
+      },
+      { ...row, runId: "s", scheduling: { ...decision, id: "s", forecast: learned } },
+      {
+        ...row,
+        runId: "v",
+        phase: "verify",
+        scheduling: {
+          ...decision,
+          id: "v",
+          adaptive: { ...adaptive, limit: 6 },
+          forecast: learned,
+        },
+      },
+      { ...row, runId: "u", scheduling: { ...decision, id: "u" } },
+    ],
+  });
+  timeline.mockResolvedValue(online);
+  const dispatches = await invoke();
+  expect(dispatches).toContain("Dispatch estimates · solve 1/2 · verify 0/1 · next 2/3");
+  expect(dispatches).toContain("Adaptive Docker limit at dispatch · 4–6 · 2/4 decisions");
+  expect(await invoke("--json")).toEqual(online);
+  timeline.mockResolvedValue({ ...online, runs: online.runs.slice(0, 1) });
+  expect(await invoke()).toContain("Adaptive Docker limit at dispatch · 4 · 1/1 decisions");
   timeline.mockResolvedValue({ ...data, runs: [row] });
   expect(await invoke()).not.toContain("Scheduling");
 });

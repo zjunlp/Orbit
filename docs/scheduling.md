@@ -46,7 +46,7 @@
 | GPU 共享预留与按角色分配 | `resources/gpu-capacity.ts`、`Lease.roles` | 显式 `gpuReservationGB`；服务与独立角色分别计费 |
 | 排队容量保护 | `resources/queue.ts`、`ORBIT_QUEUE_GRACE_SEC` | 无抢占；等待超时的请求可保护一个节点上的容量 |
 | 启动保护 | `hostProtection`、`ORBIT_MAX_STARTING`（默认 4） | 数据盘少于 5 GB 或本地 starting 数达到上限时等待；有 compose 项目的 process Run（如官方 Harbor Trial）在首个环境启动前也计为 starting |
-| Docker 并发上限 | `maxConcurrentDockerRuns`（`orbit config max-docker-runs`） | 按持有活动租约的本地 Docker Run 计数，含启动与未确认清理；下个调度轮次生效，默认不限 |
+| Docker 并发上限 | `maxConcurrentDockerRuns`（`orbit config max-docker-runs`） | 按持有活动租约的本地 Docker Run 计数，含启动与未确认清理；下个调度轮次生效，默认不限。启用自适应时该值是硬上界，未配置时取 48 |
 | 阶段事件 | Run 事件 | 已记录排队原因变化、`image_ready`、`container_start`，配合租约、命令、阶段和清理时间戳可归因等待与启动 |
 | 用量采样 | `runs/usage.ts`、`runs/sampling.ts` | cgroup 级 CPU／内存测量；内存准入扣除已测的匿名驻留量 |
 | 失败快照 | `runs/checkpoint.ts` | 本地 Docker `commit` 与工作区副本；显式续跑 |
@@ -132,13 +132,15 @@ Experiment ─┬─ Branch (一个 RSI 方法 × 一个 base harness × 一个�
 
 ## 6. 调度核心
 
-当前实现中，调度策略只在同优先级的可行请求间排序。扩展策略时在 `SchedulingPolicy` 和 `resources/feedback.ts` 的候选表登记，旧决策沿用当时的策略集合。预检与分配共用启动和 Docker 并发限制。满载时的队列扫描只复用拒绝结果，获租仍核对当前账本。约束与验证范围见[调度循环](design.md)和[回归记录](tasks/20261217-core-quality.md)。
+当前实现中，`static-split` 在准入时按启动时声明的链名单等分本机资源，空闲份额不出借。其余调度策略只在同优先级的可行请求间排序。扩展策略时在 `SchedulingPolicy` 和 `resources/feedback.ts` 的候选表登记，旧决策沿用当时的策略集合。预检与分配共用启动和 Docker 并发限制。满载时的队列扫描只复用拒绝结果，获租仍核对当前账本。约束与验证范围见[调度循环](design.md)和[回归记录](tasks/20261217-core-quality.md)。
 
 调度仍在 `RunService` 现有的调度循环中进行，不另起一个调度器。将**排序、有效预约、启动闸门、节点放置**拆成可替换策略。策略只给建议，RunService 根据当前容量和硬约束复核，在同一事务中保存本机分配、租约和状态。关闭策略时沿用保守实现。
 
 ### 6.0 已实现的跨 Job 反馈排序
 
-[反馈调度指南](guides/feedback-scheduling.md)给出了开关、输入、公式、回退和验证方法。当前只改动可行 Run 的顺序。框架声明反馈批次，历史画像预测下一批到达概率、改进间隔和持租工作量。每种候选顺序按可见兄弟任务中最晚完成者推算反馈时刻，在相同资源约束下比较预计整组完工时间。获租一次便重算，不为预测的工作留空位。使用相同的可见工作和历史估计对照简单反馈优先、链轮转、短批优先、资源适配和信息消融。模型只向前看一次反馈，未做自适应并发或两机放置。以下为其余目标设计。
+[反馈调度指南](guides/feedback-scheduling.md)给出了开关、输入、公式、回退和验证方法。反馈排序只改动可行 Run 的顺序。框架声明反馈批次，在线估计可从空历史启动。按链累积解题和验证持租时间，按阶段统计已确认的后继、实测改进间隔及已闭合批次工作量。每种候选顺序按可见兄弟任务中最晚完成者推算反馈时刻，在相同资源约束下比较预计整组完工时间。获租一次便重算，不为预测的工作留空位。使用相同的可见工作和历史估计对照简单反馈优先、链轮转、短批优先、全局 Online LPT、基于实测进度的 CAAS、资源适配和信息消融。HarnessGrad 与 FlashRSI 可在候选就绪时分别采集 DGM、RRSI 和 GEPA、OPRO 的实测耗时。冷启动保留链和批次，后继冲突只影响读取对应字段的策略。真实负载应核对首批和后续批的预测覆盖率，比较零历史启动与已有先验的结果。模型只向前看一次反馈，尚未联合优化两机放置。
+
+[自适应并发](guides/feedback-scheduling.md#自适应并发)在同一准入路径调节本机 Docker 与 Compose 的总持租上限。控制器与排序独立，使用有效评测吞吐、积压及主机和可选网关压力。对照时可固定排序或固定并发，保留相同启动保护。每个窗口记录实际并发、目标变化和原因。按模型端点独立限流仍属 M4。以下为其余目标设计。
 
 ### 6.1 每轮调度
 
@@ -296,7 +298,7 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
 | --- | --- | --- | --- |
 | **P0 测量与回放** | M0 阶段计时、画像派生表、时间线导出；改进器作为 Run 的示例；回放模拟器最小版，能复现一次真实运行的轮次时间（误差 ≤ 15%） | runs, records, bench, contracts, scripts | `pnpm verify`；对真实运行的回放误差达标 |
 | **P1 启动与准入** | M2 的 verify 提前准备、镜像预取与构建去重；M1 有效预约与启动闸门；M6 的流式进度与按修订批量读取（依赖总体架构阶段 2） | executor, runs, resources, bench, client, SDK | S1 真实运行：批执行时间与回传开销显著下降；trial 条件不变；校准一致 |
-| **P2 结构感知** | 工作负载声明（contracts 与 SDK）、跨 Job 的本机 Run 排序和批内 LPT 已实现。待做 DRF、M4 端点限速与自适应并发；M2 环境模板（只对声明 `templateSafe` 的 adapter 启用） | contracts, bench, runs, resources, auth, adapter 协议 | S1、S2、S3 回放与真实运行；多分支公平性指标；模板路径通过校准 |
+| **P2 结构感知** | 工作负载声明（contracts 与 SDK）、跨 Job 的本机 Run 排序和批内 LPT 已实现。本机自适应准入已实现。待做 DRF、M4 端点限速与按端点自适应并发；M2 环境模板（只对声明 `templateSafe` 的 adapter 启用） | contracts, bench, runs, resources, auth, adapter 协议 | S1、S2、S3 回放与真实运行；多分支公平性指标；模板路径通过校准 |
 | **P3 弹性与扩展** | M7 内存弹性；M8 多节点打分（先在同机双 daemon 上验证，再上两台真机）；M5 填补空闲；M6 异步反馈、结果复用、严格提前终止、预算上限与置信区间 | resources, runs, cluster, bench | S4–S6；两台真机；决策一致性报告 |
 
 每个阶段一个 `feat/` 分支和一份任务记录；契约变化在同一分支同时更新 daemon、client、CLI、Web、SDK 与测试；

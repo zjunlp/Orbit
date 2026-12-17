@@ -1,8 +1,13 @@
-"""Causal scheduling hints from one caller-selected, comparable workload bucket."""
+"""Measured chain progress and causal forecasts from a comparable workload bucket."""
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
+from time import time_ns
 import re
 from statistics import mean, median
+
+from .checkpoint import EvaluationConflict, Ticket, claim, fingerprint
 
 
 def _integer(value, minimum=0):
@@ -90,18 +95,123 @@ def _successor(rows, estimate):
     }
 
 
+def scheduling_progress(improvement_ms, *, released_at_ms):
+    """Snapshot one chain's completed improvement rounds since the common Unix-ms release.
+
+    Pass one measured duration per round that produced evaluable candidates,
+    including the current round. Start with an empty sequence. Reuse the same
+    snapshot for siblings, screening, expansion, verification and retries.
+    """
+    durations = tuple(_integer(ms) for ms in improvement_ms)
+    return {"rounds": len(durations), "sumMs": _integer(sum(durations)),
+            "releasedAtMs": _integer(released_at_ms)}
+
+
+class ChainSchedule:
+    """Freeze provider-side batch hints under one experiment's existing work root.
+
+    Each proposal contributes once when its first evaluable candidate is ready.
+    A repeated batch (including replay after a restart) always gets its original
+    hint. Other evaluation phases consume the latest completed depth.
+    """
+
+    def __init__(self, work_root, *, chain, released_at_ms, history=()):
+        _label(chain)
+        self.chain = chain
+        self.released_at_ms = _integer(released_at_ms)
+        self.history = tuple(SchedulingObservation(**row) for row in history)
+        self.directory = Path(work_root).resolve() / "scheduling" / chain
+        self.identity = fingerprint([chain, released_at_ms, history])
+
+    def _transition(self, previous, batch):
+        """Return this search stage and whether it continued the previous opportunity.
+
+        Frameworks can omit a label for an unknown edge or return (None, None)
+        for held-out work that must not participate in online estimation.
+        """
+        return "step", True
+
+    def __call__(self, *, batch, proposal=None, elapsed_ms=None):
+        _label(batch)
+        if (proposal is None) != (elapsed_ms is None):
+            raise ValueError("proposal and elapsed_ms must be supplied together")
+        if proposal is not None:
+            _label(proposal)
+            _integer(elapsed_ms)
+        with claim(self.directory):
+            receipt = Ticket(self.directory / "progress.json")
+            data = receipt.read() if receipt.path.exists() else {
+                "identity": self.identity, "batches": {}, "durations": {},
+            }
+            if data["identity"] != self.identity:
+                raise EvaluationConflict("changed release or forecast history for this chain")
+            batches, durations = data["batches"], data["durations"]
+            if batch in batches:
+                saved = batches[batch]
+                if proposal is not None and saved["proposal"] != proposal:
+                    raise EvaluationConflict("batch already belongs to another proposal")
+                return saved["hint"]
+            # Ticket serialization sorts dictionary keys. Follow the explicit search order.
+            previous = data.get("lastSearchBatch")
+            stage, continued = self._transition(previous, batch)
+            repeated = proposal is not None and proposal in durations
+            if stage is None and proposal is not None:
+                raise ValueError("held-out batches cannot advance search progress")
+            if repeated:
+                progress = batches[durations[proposal]["batch"]]["hint"]["progress"]
+            else:
+                if proposal is not None:
+                    durations[proposal] = {"batch": batch, "ms": elapsed_ms}
+                progress = scheduling_progress((d["ms"] for d in durations.values()),
+                                               released_at_ms=self.released_at_ms)
+            hint = predict_workload(self.history if stage is not None else (),
+                                    chain=self.chain, batch=batch,
+                                    as_of_ms=time_ns() // 1_000_000, progress=progress)
+            if stage is not None:
+                _label(stage)
+                online = {"stage": stage}
+                if previous is not None:
+                    online["previous"] = previous
+                    if continued is not None:
+                        online["continued"] = continued
+                        if continued:
+                            online["gapMs"] = 0 if repeated or proposal is None else elapsed_ms
+                hint["online"] = online
+                data["lastSearchBatch"] = batch
+            batches[batch] = {"proposal": proposal, "hint": hint}
+            receipt._save(data)
+            return hint
+
+    def check(self, workload):
+        if not workload or workload.get("chain") != self.chain:
+            raise EvaluationConflict("missing scheduling workload from the framework or wrong chain")
+        _label(workload.get("batch"))
+        receipt = Ticket(self.directory / "progress.json")
+        if not receipt.path.exists():
+            raise EvaluationConflict("missing framework progress snapshot")
+        data = receipt.read()
+        saved = data["batches"].get(workload["batch"])
+        if data["identity"] != self.identity or not saved or saved["hint"] != workload:
+            raise EvaluationConflict("workload differs from the frozen framework snapshot")
+
+
+def _label(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value):
+        raise ValueError("invalid chain, batch or proposal identifier")
+
+
 def predict_workload(history, *, chain, batch, as_of_ms, terminal=False, next_runs=None,
-                     statistic="median"):
-    """Return request['workload'], or None on cold start. Never read scores.
+                     statistic="median", progress=None):
+    """Return request['workload'], keeping identifiers and explicit progress on cold start.
 
     Supply a single comparable history (e.g. method, benchmark, stage and
     execution conditions). next_runs=(solves, verifies) gives the known
     physical counts *if* the next batch arrives, with the same service profile.
+    Pass scheduling_progress(...) independently of this forecast history.
     Freeze this hint for the whole batch and reuse the request on retries.
     """
     for label in (chain, batch):
-        if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", label):
-            raise ValueError("invalid chain or batch identifier")
+        _label(label)
     estimate = _estimator(statistic)
     if type(terminal) is not bool:
         raise ValueError("expected a boolean terminal flag")
@@ -111,11 +221,18 @@ def predict_workload(history, *, chain, batch, as_of_ms, terminal=False, next_ru
             raise ValueError("expected positive total counts for a possible successor")
 
     _integer(as_of_ms)
+    hint = {"chain": chain, "batch": batch}
+    if progress is not None:
+        if not isinstance(progress, Mapping) or progress.keys() != {"rounds", "sumMs", "releasedAtMs"}:
+            raise ValueError("expected rounds, sumMs and releasedAtMs in progress")
+        snapshot = {key: _integer(value) for key, value in progress.items()}
+        if snapshot["rounds"] == 0 and snapshot["sumMs"] != 0:
+            raise ValueError("zero improvement rounds require zero sumMs")
+        hint["progress"] = snapshot
     rows = [row for row in history if row.known_ms < as_of_ms]
     if not rows:
-        return None
-    hint = {"chain": chain, "batch": batch,
-            "solveMs": estimate(ms for row in rows for ms in row.solve_ms)}
+        return hint
+    hint["solveMs"] = estimate(ms for row in rows for ms in row.solve_ms)
     verify = [ms for row in rows for ms in row.verify_ms]
     if verify:
         hint["verifyMs"] = estimate(verify)

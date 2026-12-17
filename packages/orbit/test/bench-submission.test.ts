@@ -592,6 +592,23 @@ it("binds scheduling hints to the request without changing the plan or method id
   const ordinary = await f.client.benchSubmit({ ...f.input, requestId: randomUUID() });
   expect(planDigest(ordinary)).toBe(planDigest(job));
   expect(ordinary.revisions).toEqual(job.revisions);
+
+  const progress = { rounds: 2, sumMs: 2700, releasedAtMs: 100 };
+  const cold = {
+    ...f.input,
+    requestId: randomUUID(),
+    workload: { chain: "a", batch: "c", progress },
+  };
+  expect((await f.client.benchCheck(cold)).workload).toEqual(cold.workload);
+  const submitted = await f.client.benchSubmit(cold);
+  expect(submitted.spec.workload).toEqual(cold.workload);
+  expect(planDigest(submitted)).toBe(planDigest(job));
+  await expect(
+    f.client.benchSubmit({
+      ...cold,
+      workload: { ...cold.workload, progress: { ...progress, rounds: 3 } },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
 });
 
 it("passes request IDs through the CLI and exposes an exact recovery command", async () => {
@@ -603,6 +620,12 @@ it("passes request IDs through the CLI and exposes an exact recovery command", a
     await command.parseAsync(args, { from: "user" });
     return print;
   }
+  const workload = {
+    chain: "demo",
+    batch: "r2",
+    progress: { rounds: 0, sumMs: 0, releasedAtMs: 100 },
+    online: { stage: "step", previous: "r1", continued: true, gapMs: 0 },
+  };
   const args = [
     "bench",
     "run",
@@ -610,7 +633,7 @@ it("passes request IDs through the CLI and exposes an exact recovery command", a
     "-m",
     "empty",
     "--workload",
-    JSON.stringify({ chain: "demo", batch: "r2", solveMs: 500 }),
+    JSON.stringify(workload),
     "--request-id",
     f.input.requestId as string,
     "--json",
@@ -624,11 +647,7 @@ it("passes request IDs through the CLI and exposes an exact recovery command", a
   const found = await invoke(["bench", "submission", f.input.requestId as string, "--json"]);
   expect(f.store.listJobs()).toHaveLength(1);
   expect(found.mock.calls[0]?.[1].job.id).toBe(f.store.listJobs()[0]?.id);
-  expect(found.mock.calls[0]?.[1].job.spec.workload).toEqual({
-    chain: "demo",
-    batch: "r2",
-    solveMs: 500,
-  });
+  expect(found.mock.calls[0]?.[1].job.spec.workload).toEqual(workload);
   await expect(
     invoke(["bench", "run", "fixture", "-m", "empty", "--request-id", "invalid"]),
   ).rejects.toThrow();

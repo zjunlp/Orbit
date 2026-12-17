@@ -11,8 +11,10 @@ import {
   NodeResources,
   Run,
   type RunSpec,
+  SchedulingDecision,
 } from "../src/contracts/index.ts";
 import * as docker from "../src/executor/docker.ts";
+import * as pressure from "../src/resources/pressure.ts";
 import * as cleanupModule from "../src/runs/cleanup.ts";
 import type { RemoteNode } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
@@ -1019,6 +1021,154 @@ const hinted = (chain: string, gapMs: number) => ({
   resources: { cpus: 1, memGB: 1 },
 });
 
+it.each(["fifo", "caas-adapted", "feedback-first", "lookahead"])(
+  "shares adaptive admission and leaves registered leases intact for %s",
+  async (policy) => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const signals = vi.spyOn(pressure, "readPressure").mockResolvedValue({});
+    vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "1");
+    vi.stubEnv("ORBIT_ADAPTIVE_INITIAL", "1");
+    const f = withPolicy(policy, 6);
+    writeConfig(f.paths.config, { maxConcurrentDockerRuns: 3 });
+    for (let i = 0; i < 6; i++)
+      queue(f, `work-${i}`, 0, 1000 - i, {
+        ...hinted(`chain-${i}`, 20),
+        tags: { bench: "test", phase: "solve" },
+      });
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledTimes(1);
+    const [id] = f.launch.mock.calls[0] ?? [];
+    if (!id) throw new Error("expected a lease");
+    const holder = f.store.getRun(id);
+    if (!holder?.lease) throw new Error("missing lease");
+    f.runs.observeEvaluation?.(id, true); // unstarted
+    f.runs.observeEvaluation?.("missing", false);
+    f.store.putRun({ ...holder, startedAt: new Date(now).toISOString(), state: "running" });
+    f.runs.observeEvaluation?.(id, true);
+    clock.mockReturnValue(now + 60_000);
+    const before = await f.runs.resources(true);
+    expect(before.admission?.adaptive).toEqual({
+      initial: 1,
+      ceiling: 3,
+      limit: 1,
+      step: 4,
+      windowSec: 60,
+    });
+    expect(signals).not.toHaveBeenCalled();
+    await f.runs.tick();
+    expect(signals).toHaveBeenCalledTimes(1);
+    expect(f.launch).toHaveBeenCalledTimes(3);
+    const second = f.launch.mock.calls[1]?.[0] ?? "";
+    const event = f.store.events(second).find((e) => e.kind === "scheduling");
+    expect(SchedulingDecision.parse(JSON.parse(event?.message ?? "{}"))).toMatchObject({
+      policy,
+      slots: 3,
+      adaptive: {
+        limit: 3,
+        ceiling: 3,
+        last: {
+          reason: "grow",
+          validTrials: 1,
+          invalidTrials: 0,
+          metric: "trials",
+          activeDockerRuns: 1,
+        },
+      },
+    });
+    signals.mockResolvedValue({ waiting: 2, latencyMs: 120 });
+    clock.mockReturnValue(now + 120_000);
+    await f.runs.tick();
+    await f.runs.tick();
+    expect(signals).toHaveBeenCalledTimes(2);
+    expect((await f.runs.resources()).admission).toMatchObject({
+      activeDockerRuns: 3,
+      maxConcurrentDockerRuns: 2,
+      maxStarting: 6,
+      adaptive: { limit: 2, last: { from: 3, to: 2, waiting: 2, reason: "inference-queue" } },
+    });
+    expect(f.store.queuedRuns()).toHaveLength(3);
+    expect(f.launch).toHaveBeenCalledTimes(3);
+    writeConfig(f.paths.config, { maxConcurrentDockerRuns: 1 });
+    await f.runs.tick();
+    expect((await f.runs.resources()).admission).toMatchObject({
+      activeDockerRuns: 3,
+      adaptive: { limit: 1, ceiling: 1 },
+    });
+    expect(f.launch).toHaveBeenCalledTimes(3);
+  },
+);
+
+it("keeps an active Docker window across an empty queue and counts a leased start failure", async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  vi.spyOn(pressure, "readPressure").mockResolvedValue({});
+  vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "1");
+  vi.stubEnv("ORBIT_ADAPTIVE_INITIAL", "1");
+  const f = withPolicy("fifo", 3);
+  queue(f, "starting", 0, 1000, hinted("first", 1));
+  await f.runs.tick();
+  expect(f.store.queuedRuns()).toHaveLength(0);
+  await f.runs.tick();
+  f.runs.observeEvaluation?.("starting", false);
+  queue(f, "queued", 0, 0, hinted("second", 1));
+  await f.runs.tick();
+  clock.mockReturnValue(now + 60_000);
+  await f.runs.tick();
+  expect((await f.runs.resources()).admission?.adaptive?.last).toMatchObject({
+    invalidTrials: 1,
+    reason: "invalid",
+    to: 1,
+  });
+});
+
+it("preserves child OOM evidence on the last cleanup of a successful Run", async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  vi.spyOn(pressure, "readPressure").mockResolvedValue({});
+  vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "1");
+  const f = withPolicy("fifo", 4);
+  queue(f, "holder", 0, 1000, hinted("first", 1));
+  await f.runs.tick();
+  const holder = f.store.getRun("holder");
+  if (!holder?.lease) throw new Error("expected a lease");
+  const releasedAt = new Date(now + 1000).toISOString();
+  const lease: Lease = { ...holder.lease, state: "released", releasedAt };
+  const finished = Run.parse({
+    ...holder,
+    state: "succeeded",
+    startedAt: holder.lease.createdAt,
+    endedAt: releasedAt,
+    lease,
+    cleanup: "done",
+    usage: {
+      samples: 1,
+      peakMemGB: 1,
+      peakCpus: 1,
+      meanCpus: 1,
+      peakGpuMemGB: null,
+      oomKills: 2,
+      oomKilled: false,
+    },
+  });
+  const lifecycle = f.runs as unknown as { save(run: Run, kind: string): void };
+  f.store.tx(() => {
+    f.store.putLease(lease);
+    lifecycle.save(finished, "cleanup");
+  });
+  await f.runs.tick();
+  clock.mockReturnValue(now + 60_000);
+  queue(f, "next", 0, 0, hinted("second", 1));
+  await f.runs.tick();
+  expect((await f.runs.resources()).admission?.adaptive?.last).toMatchObject({
+    completedRuns: 1,
+    ooms: 1,
+    reason: "oom",
+    from: 8,
+    to: 6,
+  });
+});
+
 it("compares only feasible peers and rechecks hard constraints after ranking", async () => {
   const f = withPolicy("feedback-first");
   queue(f, "tail", 0, 4000, hinted("a", 100));
@@ -1041,6 +1191,74 @@ it("compares only feasible peers and rechecks hard constraints after ranking", a
   });
 });
 
+it("ranks feasible Runs by total current work across batches despite conflicting forecasts", async () => {
+  const f = withPolicy("online-lpt");
+  const first = hinted("a", 1);
+  first.workload.solveMs = 140;
+  queue(f, "first", 0, 4000, first);
+  queue(f, "sibling", 0, 3000, hinted("a", 2));
+  queue(f, "longest", 0, 2000, {
+    ...hinted("b", 1),
+    tags: { phase: "solve", verification: "orbit:separate", batch_size: "3" },
+  });
+  queue(f, "oversize", 0, 1000, {
+    workload: { chain: "b", batch: "0", solveMs: 1000 },
+    resources: { cpus: 15, memGB: 1 },
+  });
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("longest");
+  const event = f.store.events("longest").find((e) => e.kind === "scheduling");
+  const decision = JSON.parse(event?.message ?? "{}");
+  expect(decision).toMatchObject({
+    policy: "online-lpt",
+    feasibleRuns: 3,
+    choices: { fifo: "first", "sjf-cp": "first", "online-lpt": "longest" },
+    fallbacks: { lookahead: "inconsistent" },
+  });
+  expect(decision.fallback).toBeUndefined();
+});
+
+it.each([
+  { band: 30, winner: "before" },
+  { band: 300, winner: "after" },
+  { band: "inf", winner: "after" },
+])(
+  "uses the Run enqueue time and release origin at cold start (CAAS B=$band)",
+  async ({ band, winner }) => {
+    vi.stubEnv("ORBIT_CAAS_BAND_SEC", String(band));
+    const f = withPolicy("caas-adapted");
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const releasedAtMs = now - 40_000;
+    for (const [id, age, rounds] of [
+      ["initial", 20_000, 0],
+      ["before", 10_001, 1],
+      ["after", 10_000, 2],
+    ] as const) {
+      queue(f, id, 0, age, {
+        workload: {
+          chain: id,
+          batch: "verify",
+          progress: { rounds, sumMs: rounds * 1000, releasedAtMs },
+        },
+        tags: { phase: "verify" },
+        resources: { cpus: 1, memGB: 1 },
+      });
+    }
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith(winner);
+    const event = f.store.events(winner).find((e) => e.kind === "scheduling");
+    const decision = JSON.parse(event?.message ?? "{}");
+    expect(decision).toMatchObject({
+      policy: "caas-adapted",
+      choices: { fifo: "initial", "caas-adapted": winner },
+      caas: { bandSec: band, arrivalBand: 0, depthOpportunity: true },
+      fallbacks: { "online-lpt": "missing-duration" },
+    });
+    expect(decision.fallback).toBeUndefined();
+  },
+);
+
 it.each(["ordinary", "aged", "priority"])("does not overtake an %s head", async (mode) => {
   const f = withPolicy("feedback-first");
   queue(f, "first", 0, mode === "aged" ? 600000 : 5000, {
@@ -1062,9 +1280,10 @@ it("preserves capacity protection even with a long predicted feedback gap", asyn
   expect(f.runs.get("next")?.queue?.blockedBy[0]?.runId).toBe("old");
 });
 
-it("replans after each grant, rotating chains within one pass", async () => {
+it.each([false, true])("rotates chains after each grant (cold head: %s)", async (cold) => {
   const f = withPolicy("chain-rr", 3);
-  queue(f, "a1", 0, 5000, hinted("a", 100));
+  const first = hinted("a", 100);
+  queue(f, "a1", 0, 5000, cold ? { ...first, workload: { chain: "a", batch: "0" } } : first);
   queue(f, "a2", 0, 4000, hinted("a", 100));
   queue(f, "b", 0, 3000, hinted("b", 1));
   await f.runs.tick();
@@ -1090,3 +1309,274 @@ it("counts only independent verification in the feedback barrier", async () => {
     ]),
   );
 });
+
+function splitFixture(limit?: number, maxStarting = 8) {
+  vi.stubEnv("ORBIT_STATIC_CHAINS", "a,b");
+  const f = withPolicy("static-split", maxStarting);
+  vi.mocked(f.internal.localBlocker).mockRestore();
+  if (limit !== undefined) writeConfig(f.paths.config, { maxConcurrentDockerRuns: limit });
+  return f;
+}
+
+it.each([undefined, 1])("prevents zero static Docker shares when C is %s", async (limit) => {
+  const f = splitFixture(limit);
+  await expect(
+    f.runs.submit({
+      image: "fixture",
+      command: ["true"],
+      workload: { chain: "a", batch: "initial" },
+    }),
+  ).rejects.toThrow(/max-docker-runs/);
+  queue(f, "stored", 0, 1000, hinted("b", 1));
+  await f.runs.tick();
+  expect(f.runs.get("stored")).toMatchObject({
+    state: "queued",
+    lease: null,
+    reason: expect.stringContaining("max-docker-runs"),
+  });
+});
+
+it("requires an explicit static partition with distinct chain names", () => {
+  const f = fixture();
+  writeConfig(f.paths.config, { maxConcurrentDockerRuns: 4 });
+  vi.stubEnv("ORBIT_SCHEDULING_POLICY", "static-split");
+  try {
+    for (const chains of [undefined, "a,a", "a,,b", "a,b/c"]) {
+      vi.stubEnv("ORBIT_STATIC_CHAINS", chains);
+      expect(() => new RunService({ store: f.store, paths: f.paths, probe: f.probe })).toThrow(
+        /ORBIT_STATIC_CHAINS/,
+      );
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("rejects unknown static chains and requests that cannot fit a full share", async () => {
+  const f = splitFixture(4);
+  for (const [chain, cpus, memGB] of [
+    ["missing", 1, 1],
+    ["a", 9, 1],
+    ["b", 1, 29],
+  ] as const) {
+    await expect(
+      f.runs.submit({
+        image: "fixture",
+        command: ["true"],
+        resources: { cpus, memGB },
+        workload: { chain, batch: "initial" },
+      }),
+    ).rejects.toThrow(/static|chain/i);
+  }
+  expect(f.store.listRuns()).toHaveLength(0);
+});
+
+it("keeps the static share across batches, aging and failed cleanup without lending idle slots", async () => {
+  const f = splitFixture(5);
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  f.runs.setRemote({
+    nodes: () => [
+      {
+        name: "worker",
+        online: true,
+        leases: [],
+        profiles: [],
+        datasets: [],
+        resources: f.resources,
+      },
+    ],
+    dispatch,
+    cancel: async () => {},
+  });
+  queue(f, "solve", 0, 610_000, hinted("a", 1));
+  queue(f, "later", 0, 600_000, { ...hinted("a", 100), workload: { chain: "a", batch: "next" } });
+  queue(f, "verify", 0, 1000, { ...hinted("a", 1), priority: 1, tags: { phase: "verify" } });
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["verify", "solve"]);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect((await f.runs.resources()).admission?.staticSplit).toEqual({
+    dockerPerChain: 2,
+    cpusPerChain: 8,
+    memGBPerChain: 28.8,
+    chains: [
+      { chain: "a", docker: 2, cpus: 2, memGB: 2 },
+      { chain: "b", docker: 0, cpus: 0, memGB: 0 },
+    ],
+  });
+  const waiting = f.runs.get("later");
+  expect(waiting).toMatchObject({ state: "queued", lease: null });
+  expect(waiting?.queue?.protectedOn).toBeUndefined();
+  expect(waiting?.reason).toContain("Docker quota");
+  if (!waiting) throw new Error("missing queued fixture");
+  expect(await f.internal.startCheck(waiting.spec, true, [])).toMatchObject({
+    ok: true,
+    warn: true,
+    detail: expect.stringContaining("Docker quota"),
+  });
+  const holder = f.runs.get("solve");
+  if (!holder?.lease) throw new Error("missing fixture holder");
+  vi.mocked(cleanupModule.retryCleanup).mockResolvedValue();
+  f.store.putRun({ ...holder, state: "failed", cleanup: "failed" });
+  queue(f, "other", 0, 1000, hinted("b", 1));
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["verify", "solve", "other"]);
+  expect(f.runs.get("later")?.state).toBe("queued");
+  f.store.putLease({ ...holder.lease, state: "released", releasedAt: new Date().toISOString() });
+  f.store.putRun({ ...holder, state: "failed", cleanup: "done" });
+  await f.runs.tick();
+  expect(f.runs.get("later")?.state).toBe("starting");
+});
+
+it.each([
+  { resource: "CPU", cpus: 5, memGB: 1, serviceCpu: 2 },
+  { resource: "RAM", cpus: 1, memGB: 14, serviceCpu: 1 },
+])(
+  "charges all roles to the static $resource share and skips a blocked head",
+  async ({ cpus, memGB, serviceCpu }) => {
+    const f = splitFixture(8);
+    queue(f, "holder", 0, 3000, { ...hinted("a", 1), resources: { cpus, memGB } });
+    queue(f, "blocked", 0, 2000, {
+      ...hinted("a", 1),
+      resources: { cpus: 2, memGB },
+      services: [
+        { name: "service", role: "assistant", image: "fixture", cpus: serviceCpu, memGB: 1 },
+      ],
+    });
+    queue(f, "other", 0, 1000, hinted("b", 1));
+    await f.runs.tick();
+    expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["holder", "other"]);
+    expect(f.runs.get("blocked")?.state).toBe("queued");
+  },
+);
+
+it("shares the global start limit and leaves ordinary untagged work under native admission", async () => {
+  const f = splitFixture(2, 1);
+  queue(f, "a", 0, 3000, hinted("a", 1));
+  queue(f, "plain", 0, 2000, { resources: { cpus: 1, memGB: 1 } });
+  queue(f, "b", 0, 1000, hinted("b", 1));
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("a");
+  const holder = f.runs.get("a");
+  if (!holder) throw new Error("missing fixture holder");
+  f.store.putRun({ ...holder, state: "running" });
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["a", "plain"]);
+  expect(f.runs.get("b")?.state).toBe("queued");
+});
+
+it("protects a mature request inside its own static share only", async () => {
+  const f = splitFixture(8);
+  queue(f, "holder", 0, 610000, { ...hinted("a", 1), resources: { cpus: 5, memGB: 1 } });
+  queue(f, "needs-four", 0, 600000, { ...hinted("a", 1), resources: { cpus: 4, memGB: 1 } });
+  queue(f, "peer", 0, 2000, hinted("b", 1));
+  queue(f, "small", 0, 1000, hinted("a", 1));
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["holder", "peer"]);
+  const event = f.store.events("peer").find((e) => e.kind === "scheduling");
+  expect(JSON.parse(event?.message ?? "{}")).toMatchObject({ feasibleRuns: 1, feasibleChains: 1 });
+  expect(f.runs.get("small")?.reason).toContain("protected for queued run needs-four");
+  await f.runs.tick();
+  expect(f.runs.get("small")?.state).toBe("queued");
+});
+
+it("restricts a static scheduling decision to the available shares after outside load", async () => {
+  const f = splitFixture(8);
+  f.resources.cpu.busy = 5;
+  f.resources.memory.availableGB = 40;
+  queue(f, "holder", 0, 4000, { ...hinted("a", 1), resources: { cpus: 6, memGB: 20 } });
+  queue(f, "peer", 0, 3000, hinted("b", 1));
+  queue(f, "over", 0, 2000, hinted("a", 100));
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["holder", "peer"]);
+  expect((await f.runs.resources()).admission?.staticSplit).toMatchObject({
+    cpusPerChain: 6,
+    memGBPerChain: 20,
+  });
+  const event = f.store.events("peer").find((e) => e.kind === "scheduling");
+  expect(JSON.parse(event?.message ?? "{}")).toMatchObject({
+    policy: "static-split",
+    feasibleRuns: 1,
+    feasibleChains: 1,
+    choices: { "static-split": "peer", fifo: "peer" },
+  });
+});
+
+it.each([
+  ["fifo", "short"],
+  ["chain-rr", "short"],
+  ["sjf-cp", "short"],
+  ["online-lpt", "long"],
+  ["feedback-first", "long"],
+  ["lookahead", "long"],
+] as const)(
+  "shares learned durations and successors in %s without changing submissions",
+  async (policy, winner) => {
+    const f = withPolicy(policy);
+    const start = Date.now() - 60_000;
+    const iso = (ms: number) => new Date(start + ms).toISOString();
+    function online(chain: string, round: number, ms: number) {
+      return {
+        resources: { cpus: 1, memGB: 1 },
+        tags: { phase: "solve" },
+        workload: {
+          chain,
+          batch: String(round),
+          progress: { releasedAtMs: start, rounds: round, sumMs: round * ms },
+          online: {
+            stage: "step",
+            ...(round > 0 ? { previous: String(round - 1), continued: true, gapMs: ms } : {}),
+          },
+        },
+      };
+    }
+    for (const [chain, ms] of [
+      ["short", 20],
+      ["long", 400],
+    ] as const) {
+      for (const i of [0, 1]) {
+        const run = queue(f, chain + i, 0, 0, online(chain, i, ms));
+        const t = 1000 + i * 1000;
+        run.createdAt = iso(t - 10);
+        run.cleanup = "done";
+        run.state = "succeeded";
+        run.lease = Lease.parse({
+          id: run.id,
+          runId: run.id,
+          node: "fixture",
+          gpuIds: [],
+          cpus: 1,
+          memGB: 1,
+          state: "released",
+          createdAt: iso(t),
+          releasedAt: iso(t + ms),
+        });
+        f.store.putRun(run);
+      }
+      queue(f, chain, 0, chain === "short" ? 2000 : 1000, online(chain, 2, ms));
+    }
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith(winner);
+    const event = f.store.events(winner).find((e) => e.kind === "scheduling");
+    const decision = JSON.parse(event?.message ?? "{}");
+    const ms = winner === "short" ? 20 : 400;
+    expect(decision).toMatchObject({
+      policy,
+      forecast: {
+        solveSamples: 2,
+        solveMs: ms,
+        opportunities: 2,
+        workSamples: 1,
+        next: { gapMs: ms, workMs: ms, probability: 1 },
+      },
+      choices: {
+        fifo: "short",
+        "online-lpt": "long",
+        "sjf-cp": "short",
+        "feedback-first": "long",
+        lookahead: "long",
+      },
+    });
+    expect(decision.fallback).toBeUndefined();
+    expect(f.runs.get(winner)?.spec.workload?.solveMs).toBeUndefined();
+  },
+);
