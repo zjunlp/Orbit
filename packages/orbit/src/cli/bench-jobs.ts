@@ -386,7 +386,9 @@ export function registerBenchJobs(
         const decisions = t.runs.flatMap((r) => r.scheduling ?? []);
         if (!decisions.length) return text;
         const multi = decisions.filter((d) => d.feasibleChains >= 2);
-        const comparable = multi.filter((d) => !d.fallback);
+        const comparable = multi.filter(
+          (d) => !d.fallback && d.choices.lookahead && d.choices["feedback-first"],
+        );
         const differences = comparable.filter(
           (d) => d.choices.lookahead !== d.choices["feedback-first"],
         );

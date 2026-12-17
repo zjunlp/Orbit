@@ -3,10 +3,10 @@ import {
   leaseRequest,
   type NodeResources,
   type Run,
-  type RunSpec,
   roleRequests,
   type SchedulingDecision,
   SchedulingPolicy,
+  workloadDuration,
 } from "../contracts/index.ts";
 import {
   allocateRoles,
@@ -16,10 +16,7 @@ import {
 } from "../resources/allocate.ts";
 import { chooseRun, type Work } from "../resources/feedback.ts";
 import type { RunContext } from "./context.ts";
-
-/** Docker and compose-backed process Runs share the same local concurrency cap. */
-export const holdsDocker = (spec: RunSpec) =>
-  spec.backend === "docker" || spec.composeProjects !== undefined;
+import { dockerSlots, holdsDocker, startBlocker } from "./placement.ts";
 
 export function schedulingPolicy(value = process.env.ORBIT_SCHEDULING_POLICY) {
   if (!value) return undefined;
@@ -31,24 +28,11 @@ export function schedulingPolicy(value = process.env.ORBIT_SCHEDULING_POLICY) {
   return policy;
 }
 
-function dockerSlots(res: NodeResources) {
-  const admission = res.admission;
-  return (admission?.maxConcurrentDockerRuns ?? Infinity) - (admission?.activeDockerRuns ?? 0);
-}
-
 function work(run: Run, elapsed = 0): Work {
   const hint = run.spec.workload;
   if (!hint) throw new Error("missing workload");
-  const { phase, verification, batch_size } = run.spec.tags;
-  const ms = phase === "verify" ? (hint.verifyMs ?? hint.solveMs) : hint.solveMs;
-  // Charge the unsubmitted independent verifier only to the projection. Shared
-  // solves are one physical lease followed by one verifier per member.
-  const members = Number(batch_size ?? 1);
-  const after =
-    phase === "solve" && verification === "orbit:separate" && !run.endedAt
-      ? (hint.verifyMs ?? 0) * (Number.isSafeInteger(members) && members > 0 ? members : 1)
-      : 0;
-  return { id: run.id, hint, ms: Math.max(1, ms - elapsed) + after, fit: 0 };
+  const ms = workloadDuration(hint, run.spec.tags, elapsed, Boolean(run.endedAt));
+  return { id: run.id, hint, ms, fit: 0 };
 }
 
 /** Only local, consecutive, equally ranked, unprotected Runs may trade places.
@@ -65,12 +49,7 @@ export async function propose(
   last: ReadonlyMap<string, number>,
 ): Promise<SchedulingDecision | undefined> {
   const first = queue[index];
-  if (
-    !first?.spec.workload ||
-    hostProtection(res) ||
-    (holdsDocker(first.spec) && dockerSlots(res) <= 0)
-  )
-    return;
+  if (!first?.spec.workload || startBlocker(res, first.spec)) return;
   const started = performance.now();
   const standalone = !ctx.remote?.nodes().length;
   const local = (r: Run) =>
@@ -96,7 +75,7 @@ export async function propose(
     const r = queue[i];
     if (!r || !eligible(r)) break;
     if (!checked.has(r.id)) {
-      checked.set(r.id, !(await ctx.localBlocker(r.spec)));
+      checked.set(r.id, !(await ctx.localBlocker(r.spec, res)));
       if (ctx.stopped) return;
     }
     if (checked.get(r.id)) candidates.push(r);

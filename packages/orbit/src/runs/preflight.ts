@@ -9,12 +9,7 @@ import {
   roleRequests,
 } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
-import {
-  allocateRoles,
-  gpuCapabilityWarnings,
-  hostProtection,
-  infeasible,
-} from "../resources/allocate.ts";
+import { allocateRoles, gpuCapabilityWarnings, infeasible } from "../resources/allocate.ts";
 import { diskCheck, lowFreeGB } from "../resources/disk.ts";
 import type { RunContext } from "./context.ts";
 import {
@@ -23,6 +18,7 @@ import {
   type RemoteNode,
   remoteBlocker,
   remoteStartBlocker,
+  startBlocker,
 } from "./placement.ts";
 import { mirrors, remoteNodes } from "./remote.ts";
 
@@ -159,7 +155,7 @@ export async function startCheck(
   const queue = ahead ? `; ${ahead} run(s) already queued may go first` : "";
   if (here) {
     const resources = await ctx.resources(true);
-    const blocked = hostProtection(resources);
+    const blocked = startBlocker(resources, spec);
     const a = blocked
       ? { ok: false as const, reason: blocked }
       : allocateRoles(roleRequests(spec), resources, ctx.store.activeLeases());
@@ -196,7 +192,11 @@ export async function startCheck(
   return { name: "placement", ok: true, warn: true, detail: `queues: ${joinReasons(waits)}` };
 }
 
-export async function localBlocker(ctx: Context, spec: RunSpec): Promise<string | null> {
+export async function localBlocker(
+  ctx: Context,
+  spec: RunSpec,
+  snapshot?: NodeResources,
+): Promise<string | null> {
   if (spec.resources.node && spec.resources.node !== ctx.node)
     return `pinned to ${spec.resources.node}`;
   for (const m of spec.mounts)
@@ -220,5 +220,5 @@ export async function localBlocker(ctx: Context, spec: RunSpec): Promise<string 
     if (def.install.kind === "host" && !(await ctx.deps.agents?.host(def)))
       return `${def.name}${def.version ? ` ${def.version}` : ""} CLI not found on this node`;
   }
-  return infeasible(leaseRequest(spec), await ctx.resources(), roleRequests(spec));
+  return infeasible(leaseRequest(spec), snapshot ?? (await ctx.resources()), roleRequests(spec));
 }

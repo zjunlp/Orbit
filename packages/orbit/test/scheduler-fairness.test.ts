@@ -12,6 +12,7 @@ import {
   Run,
   type RunSpec,
 } from "../src/contracts/index.ts";
+import * as docker from "../src/executor/docker.ts";
 import * as cleanupModule from "../src/runs/cleanup.ts";
 import type { RemoteNode } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
@@ -31,11 +32,11 @@ afterEach(async () => {
   }
   vi.restoreAllMocks();
 });
-function fixture(maxStarting = 4) {
+function fixture(maxStarting = 4, database?: ":memory:") {
   const home = mkdtempSync(join(tmpdir(), "orbit-queue-fairness-"));
   const paths = orbitPaths({ ORBIT_HOME: home, ORBIT_NODE: "fixture" });
   ensureHome(paths);
-  const store = new Store(paths.db);
+  const store = new Store(database ?? paths.db);
   const resources = NodeResources.parse({
     node: "fixture",
     probedAt: new Date().toISOString(),
@@ -89,6 +90,7 @@ function fixture(maxStarting = 4) {
     startCheck(spec: RunSpec, here: boolean, candidates: RemoteNode[]): Promise<DoctorCheck>;
     localBlocker(spec: RunSpec): Promise<string | null>;
   };
+  vi.spyOn(docker, "removeContainer").mockResolvedValue(true);
   const launch = vi.spyOn(internal, "launch").mockResolvedValue();
   vi.spyOn(internal, "localBlocker").mockResolvedValue(null);
   fixtures.push({ home, store, runs });
@@ -440,6 +442,128 @@ it("preflight waits for the same local startup limit as admission", async () => 
   expect(check.detail).toContain("at most 1 start at once");
   await f.runs.tick();
   expect(f.runs.get(next.id)?.state).toBe("queued");
+});
+
+it("checks the Docker cap for containers and compose without blocking a plain process", async () => {
+  const f = fixture();
+  writeConfig(f.paths.config, { maxConcurrentDockerRuns: 1 });
+  const resources = { gpus: 0, cpus: 1, memGB: 1 };
+  const first = queue(f, "holder", 0, 0, { resources });
+  await f.runs.tick();
+  const processSpec = { ...first.spec, backend: "process" as const, image: undefined };
+  for (const spec of [first.spec, { ...processSpec, composeProjects: "sequential" as const }]) {
+    expect(await f.internal.startCheck(spec, true, [])).toMatchObject({
+      ok: true,
+      warn: true,
+      detail: expect.stringContaining("Docker concurrency (1/1 active"),
+    });
+  }
+  expect(await f.internal.startCheck(processSpec, true, [])).toMatchObject({
+    ok: true,
+    warn: false,
+  });
+});
+
+it("counts pending dispatches against the reported worker Docker cap", async () => {
+  const f = fixture();
+  vi.mocked(f.internal.localBlocker).mockResolvedValue("remote only");
+  const worker = {
+    name: "worker",
+    online: true,
+    leases: [],
+    profiles: [],
+    datasets: [],
+    resources: {
+      ...f.resources,
+      admission: {
+        starting: 0,
+        maxStarting: 4,
+        activeDockerRuns: 0,
+        maxConcurrentDockerRuns: 1,
+        reason: null,
+      },
+    },
+  };
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  f.runs.setRemote({ nodes: () => [worker], dispatch, cancel: async () => {} });
+  const resources = { gpus: 0, cpus: 1, memGB: 1 };
+  queue(f, "first", 0, 1000, { resources });
+  const next = queue(f, "next", 0, 0, { resources });
+  await f.runs.tick();
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(f.runs.get(next.id)?.reason).toContain("Docker concurrency (1/1 active");
+  const first = f.runs.get("first");
+  if (!first?.lease) throw new Error("missing remote fixture lease");
+  f.store.putRun({ ...first, state: "running" });
+  await f.runs.tick();
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect((await f.internal.startCheck(next.spec, false, [worker])).detail).toContain(
+    "Docker concurrency (1/1 active",
+  );
+});
+
+it.each(["startup", "docker", "cpu", "memory"])(
+  "bounds ledger reads for a queue blocked by %s",
+  async (gate) => {
+    const f = fixture(gate === "startup" ? 1 : 4, ":memory:");
+    vi.mocked(f.internal.localBlocker).mockRestore();
+    if (gate === "cpu") f.resources.cpu.count = 3;
+    if (gate === "memory") f.resources.memory.availableGB = 3;
+    if (gate === "docker") writeConfig(f.paths.config, { maxConcurrentDockerRuns: 1 });
+    const resources = { gpus: 0, cpus: 1, memGB: 1 };
+    queue(f, "holder", 0, 1000, { resources });
+    f.store.tx(() => {
+      for (let i = 0; i < 512; i++) queue(f, `waiting-${i}`, 0, 0, { resources });
+    });
+    const lists = vi.spyOn(f.store, "listRuns");
+    const leases = vi.spyOn(f.store, "activeLeases");
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith("holder");
+    expect(f.store.queuedRuns()).toHaveLength(512);
+    expect(lists.mock.calls.length).toBeLessThan(20);
+    expect(leases.mock.calls.length).toBeLessThan(10);
+    const lookups = vi.spyOn(f.store, "getRun");
+    await f.runs.tick();
+    expect(lookups.mock.calls.length).toBeLessThan(20);
+  },
+);
+
+it("offers a slot freed during a long scan to the priority head before the tail", async () => {
+  const f = fixture(1, ":memory:");
+  const resources = { gpus: 0, cpus: 1, memGB: 1 };
+  queue(f, "holder", 0, 1000, { resources });
+  await f.runs.tick();
+  const holder = f.runs.get("holder");
+  if (!holder) throw new Error("missing fixture holder");
+  f.store.tx(() => {
+    for (let i = 0; i < 256; i++) queue(f, `head-${i}`, 0, 0, { resources, priority: 1 });
+    queue(f, "tail", 0, 0, { resources });
+  });
+  const released = new Promise<void>((resolve) => {
+    setImmediate(() => {
+      f.store.putRun({ ...holder, state: "running" });
+      resolve();
+    });
+  });
+  await Promise.all([released, f.runs.tick()]);
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["holder", "head-0"]);
+  expect(f.runs.get("tail")?.state).toBe("queued");
+});
+
+it("rechecks the live Docker cap after asynchronous eligibility", async () => {
+  const f = fixture();
+  const resources = { gpus: 0, cpus: 1, memGB: 1 };
+  queue(f, "holder", 0, 1000, { resources });
+  await f.runs.tick();
+  queue(f, "later", 0, 0, { resources });
+  vi.mocked(f.internal.localBlocker).mockImplementation(async () => {
+    writeConfig(f.paths.config, { maxConcurrentDockerRuns: 1 });
+    return null;
+  });
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("holder");
+  expect(f.runs.get("later")?.reason).toContain("Docker concurrency (1/1 active");
 });
 
 it("preflight waits on a nearly full disk even when CPU, RAM and GPUs fit", async () => {

@@ -236,7 +236,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       finishAuth: (run) => this.finishAuth(run),
       requeueRemote: (id, why) => this.requeueRemote(id, why),
       loseRemote: (id, why) => this.loseRemote(id, why),
-      localBlocker: (spec) => this.localBlocker(spec),
+      localBlocker: (spec, snapshot) => this.localBlocker(spec, snapshot),
     };
     this.deps = deps;
     this.store = deps.store;
@@ -808,8 +808,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
    * Admission's hard constraints for this node (pinning, datasets, Agent and credentials,
    * resources that can never fit); null when the run may wait for capacity here.
    */
-  private localBlocker(spec: RunSpec): Promise<string | null> {
-    return preflight.localBlocker(this.context, spec);
+  private localBlocker(spec: RunSpec, snapshot?: NodeResources): Promise<string | null> {
+    return preflight.localBlocker(this.context, spec, snapshot);
   }
 
   /** The start check of preflight: whether this node or a worker can ever run the spec. */

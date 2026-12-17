@@ -326,6 +326,23 @@ export const SchedulingWorkload = z.strictObject({
 });
 export type SchedulingWorkload = z.infer<typeof SchedulingWorkload>;
 
+/** Interpret the producer's phase tags once at the Run boundary. A shared solve
+ * holds one lease, then each member needs its own independent verification. */
+export function workloadDuration(
+  hint: SchedulingWorkload,
+  tags: RunSpec["tags"],
+  elapsed: number,
+  ended: boolean,
+): number {
+  const ms = tags.phase === "verify" ? (hint.verifyMs ?? hint.solveMs) : hint.solveMs;
+  const remaining = Math.max(1, ms - elapsed);
+  if (ended || tags.phase !== "solve" || tags.verification !== "orbit:separate") return remaining;
+  const members = Number(tags.batch_size ?? 1);
+  return (
+    remaining + (hint.verifyMs ?? 0) * (Number.isSafeInteger(members) && members > 0 ? members : 1)
+  );
+}
+
 export const SchedulingPolicy = z.enum([
   "fifo",
   "chain-rr",
@@ -338,25 +355,28 @@ export const SchedulingPolicy = z.enum([
 ]);
 export type SchedulingPolicy = z.infer<typeof SchedulingPolicy>;
 
-/** A lease decision and alternative first choices on the same queue snapshot. */
-export const SchedulingDecision = z.object({
-  id: z.string().min(1),
-  policy: SchedulingPolicy,
-  fallback: z.enum(["inconsistent", "budget"]).optional(),
-  choices: z.record(SchedulingPolicy, z.string().min(1)),
-  projections: z.array(
-    z.object({
-      id: z.string().min(1),
-      barrierMs: z.number().nonnegative(),
-      finishMs: z.number().nonnegative(),
-    }),
-  ),
-  feasibleRuns: z.int().positive(),
-  feasibleChains: z.int().positive(),
-  slots: z.int().positive(),
-  planningMs: z.number().nonnegative(),
-  computeMs: z.number().nonnegative().optional(),
-});
+/** The policy set belongs to the daemon that issued the decision. Older events
+ * retain their own alternatives as strategies are added or retired. */
+export const SchedulingDecision = z
+  .object({
+    id: z.string().min(1),
+    policy: z.string().min(1),
+    fallback: z.enum(["inconsistent", "budget"]).optional(),
+    choices: z.record(z.string().min(1), z.string().min(1)),
+    projections: z.array(
+      z.object({
+        id: z.string().min(1),
+        barrierMs: z.number().nonnegative(),
+        finishMs: z.number().nonnegative(),
+      }),
+    ),
+    feasibleRuns: z.int().positive(),
+    feasibleChains: z.int().positive(),
+    slots: z.int().positive(),
+    planningMs: z.number().nonnegative(),
+    computeMs: z.number().nonnegative().optional(),
+  })
+  .refine((d) => Object.hasOwn(d.choices, d.policy), "missing choice for the recorded policy");
 export type SchedulingDecision = z.infer<typeof SchedulingDecision>;
 
 export const RunSpec = z

@@ -120,6 +120,13 @@ it("keeps valid scheduling evidence while ignoring corrupt and unrelated events"
   expect(timelineRun(run, events, []).scheduling).toEqual(decision);
 });
 
+it("keeps a historical decision with a retired policy and a smaller choice set", () => {
+  const { run, events, ev } = fixture();
+  const legacy = { ...decision, policy: "retired", choices: { retired: "r" } };
+  events.push(ev(7, "00:10", "scheduling", JSON.stringify(legacy)));
+  expect(timelineRun(run, events, []).scheduling).toEqual(legacy);
+});
+
 it("summarizes multi-chain comparisons without counting fallbacks or changing JSON", async () => {
   const { run, events } = fixture();
   const row = timelineRun(run, events, []);
@@ -163,6 +170,11 @@ it("summarizes multi-chain comparisons without counting fallbacks or changing JS
   expect(summary).toContain("3.75 ms planning total");
   expect(await invoke("--json")).toEqual(data);
   timeline.mockResolvedValue({ ...data, runs: data.runs.slice(1) });
+  expect(await invoke()).toContain("no comparable decisions");
+  timeline.mockResolvedValue({
+    ...data,
+    runs: [{ ...row, scheduling: { ...decision, choices: { lookahead: "r" } } }],
+  });
   expect(await invoke()).toContain("no comparable decisions");
   timeline.mockResolvedValue({ ...data, runs: [row] });
   expect(await invoke()).not.toContain("Scheduling");

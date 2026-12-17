@@ -155,7 +155,7 @@ export function chooseRun(
     "feedback-first": byFeedback,
     "no-feedback": evaluate(true)[0]?.id ?? bySize,
     lookahead: projections[0]?.id ?? byFeedback,
-  };
+  } satisfies Record<SchedulingPolicy, string>;
   return {
     id: consistent || policy === "no-feedback" ? choices[policy] : oldest.id,
     policy,

@@ -24,5 +24,5 @@ export interface RunContext extends ExecutionHost {
   requeueRemote(id: string, why: string): void;
   loseRemote(id: string, why: string): void;
   /** Admission's hard constraints on this node (RunService keeps it replaceable in tests). */
-  localBlocker(spec: RunSpec): Promise<string | null>;
+  localBlocker(spec: RunSpec, snapshot?: NodeResources): Promise<string | null>;
 }
