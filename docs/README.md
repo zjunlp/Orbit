@@ -1,5 +1,10 @@
 # Orbit documentation map
 
+Start with the [Orbit user guide](https://zjunlp.github.io/Orbit/guide/?lang=en)
+or [中文使用手册](https://zjunlp.github.io/Orbit/guide/). The guide covers installation, benchmark setup,
+agent evaluation, report inspection, resource scheduling and troubleshooting.
+This index also links engineering references and project records.
+
 The [project homepage](index.html) runs directly in a browser. To preview it over HTTP, run
 `python3 -m http.server 8179 --bind 127.0.0.1 --directory docs` from the repository root and open
 [localhost](http://127.0.0.1:8179/). Use [the English view](http://127.0.0.1:8179/?lang=en) or switch languages in the header.

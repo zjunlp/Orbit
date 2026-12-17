@@ -42,7 +42,7 @@
           <a href="#workflow" data-en="Workflow">评测流程</a>
           <a href="#integrations" data-en="Integrations">集成目录</a>
           <a href="#start" data-en="Quickstart">快速开始</a>
-          <a href="https://github.com/zjunlp/Orbit/blob/main/docs/README.md"><span data-en="Docs">文档</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+          <a href="guide/" data-en="Docs">文档</a>
         </nav>
         <div class="utilities">
           <button id="language" type="button">
@@ -230,7 +230,7 @@
               </div>
               <div class="demo-foot">
                 <div class="command"><code id="report-cmd">orbit bench report JOB_ID --revision 1</code><button type="button" class="copy" data-copy="report-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
-                <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evaluation-history.md"><span data-en="Evaluation history">评测历史</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+                <a class="guide" href="guide/#reports-web"><span data-en="Evaluation history">评测历史</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
               </div>
             </div>
             <div id="evidence" hidden>
@@ -246,7 +246,7 @@
               </div>
               <div class="demo-foot">
                 <div class="command"><code id="evidence-cmd">orbit evidence query JOB_ID --report 1 --outcome fail --include verification --json</code><button type="button" class="copy" data-copy="evidence-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
-                <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evidence.md"><span data-en="Evidence queries">证据查询</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+                <a class="guide" href="guide/#reports-evidence"><span data-en="Evidence queries">证据查询</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
               </div>
             </div>
             <div id="schedule" hidden>
@@ -255,11 +255,11 @@
                 <div class="budgets">
                   <span><b>1</b> CPU</span><span><b>1</b> GiB RAM</span><span><b>0</b> GPU</span>
                 </div>
-                <p data-en="These are CPU tutorial requests. Check measured usage with orbit bench usage JOB_ID. GPU tasks can request exclusive devices or reserve a share of GPU memory.">这是 CPU 教程申请的资源。实测用量见 orbit bench usage JOB_ID。GPU 任务可选择独占或按显存预留共享。</p>
+                <p data-en="Each tutorial solve requests these resources. Check the timeline for phase durations. For jobs that ran an agent, use orbit bench usage JOB_ID to see measured usage.">这是示例中每次解题申请的资源。用时间线查看各阶段耗时。对于运行了 Agent 的作业，可用 orbit bench usage JOB_ID 查看实测用量。</p>
               </div>
               <div class="demo-foot">
                 <div class="command"><code id="timeline-cmd">orbit bench timeline JOB_ID</code><button type="button" class="copy" data-copy="timeline-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
-                <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/gpu-memory-sharing.md"><span data-en="GPU scheduling">GPU 调度指南</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+                <a class="guide" href="guide/#resources-gpu"><span data-en="GPU scheduling">GPU 调度指南</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
               </div>
             </div>
           </div>
@@ -372,7 +372,7 @@
             <div><dt data-en="Recorded run, verification flag pending">有实跑记录，尚未标为已验证</dt><dd>DeepSeek Harness (dsh)</dd></div>
             <div><dt data-en="Definitions awaiting real runs">已提供定义，待实跑</dt><dd>pi · OpenCode · Kimi CLI · Gemini CLI · Qwen Code · Aider · Goose · GitHub Copilot CLI · Mini-SWE-agent</dd></div>
           </dl>
-          <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/README.md#agent-integration"><span data-en="Agent setup and credentials">查看安装与认证方式</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+          <a class="guide" href="guide/#agents"><span data-en="Agent setup and credentials">查看安装与认证方式</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
         </div>
         <div id="rsi" hidden>
           <dl class="entries">
@@ -380,7 +380,7 @@
             <div><dt>FlashRSI</dt><dd><span data-en="Use public text tasks with a higher-is-better mean score. Supply a stable call_id for replay.">使用公开文本任务，主指标越高越好，按均值汇总。复用稳定的 call_id 可回放评测。</span></dd></div>
           </dl>
           <p data-en="Recursive self-improvement frameworks select candidates and tasks. The benchmark defines scoring. Both reference plugins require a framework hook. You can also call the Python SDK directly.">递归自我改进（RSI）框架选择候选和任务，基准定义评分规则。两种参考插件都需要框架的评测接口，也可以直接调用 Python SDK。</p>
-          <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-evaluation.md"><span data-en="RSI evaluation SDK">RSI 评测 SDK 指南</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+          <a class="guide" href="guide/#sdk"><span data-en="RSI evaluation SDK">RSI 评测 SDK 指南</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
         </div>
       </section>
 
@@ -390,7 +390,7 @@
           <div class="eyebrow">Quickstart</div>
           <div class="section-head">
             <h2 id="start-title" data-en="Run your first evaluation">在本地完成第一次评测</h2>
-            <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/README.md#quickstart"><span data-en="Full tutorial">完整教程</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+            <a class="guide" href="guide/#start"><span data-en="Full tutorial">完整教程</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
           </div>
           <div class="setup">
             <div>
@@ -426,7 +426,7 @@ orbit bench init demo "$HOME/orbit-demo"</code></pre><button type="button" class
             <div>
               <h3><span class="index">03</span><span data-en="Read the report">读取报告</span></h3>
               <p data-en="Replace JOB_ID with your calibration job ID. Inspect trials locally or read the same report revision from Python.">将 JOB_ID 换成校准作业 ID。可在本地工作台查看每次试验，也可以通过 Python 读取同一版报告。</p>
-              <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evidence.md"><span data-en="Query sample evidence">查询样本证据</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+              <a class="guide" href="guide/#reports-evidence"><span data-en="Query sample evidence">查询样本证据</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
             </div>
             <div>
               <div class="tabs">
@@ -463,7 +463,7 @@ with EvaluationClient(work_root=root) as client:
         <a class="brand" href="#overview"><img src="assets/home/orbit.webp" alt="" width="48" height="48">Orbit</a>
         <span>© 2026 ZJUNLP</span>
         <a href="https://github.com/zjunlp/Orbit/blob/main/LICENSE">MIT</a>
-        <a href="https://github.com/zjunlp/Orbit/blob/main/docs/README.md" data-en="Docs">文档</a>
+        <a href="guide/" data-en="Docs">文档</a>
         <a href="https://github.com/zjunlp/Orbit/issues" data-en="Issues">问题反馈</a>
         <a href="https://github.com/zjunlp/Orbit">GitHub</a>
       </div>
