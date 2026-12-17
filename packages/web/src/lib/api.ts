@@ -40,6 +40,7 @@ import type {
   EnvironmentKind,
   EvidencePage,
   EvidenceQueryInput,
+  ExperimentConfig,
   FolderMoveResult,
   FolderStat,
   Ledger,
@@ -308,6 +309,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  benchExperimentConfig: (jobs: string[]) =>
+    req<ExperimentConfig>(
+      `/bench/experiment-config?${jobs.map((j) => `job=${enc(j)}`).join("&")}`,
+      { cache: "no-store" },
+    ),
   benchTaskFile: (id: string, signal?: AbortSignal) =>
     req<TaskFileInput>(`/bench/jobs/${enc(id)}/tasks-file`, { signal, cache: "no-store" }),
   benchCheck: (spec: BenchJobSubmissionInput, folder = "") =>

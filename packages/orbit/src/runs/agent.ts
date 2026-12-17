@@ -18,7 +18,7 @@ export async function prepareRunAgent(
   const name = run.spec.auth as string;
   const entry = deps.auth?.get(name);
   if (!entry) throw new Error(`auth profile not found: ${name}`);
-  const def = deps.agents.get(entry.profile.harness);
+  const def = deps.agents.get(entry.profile.harness, run.spec.agentOptions?.version);
   if (!def) throw new Error(`unknown Agent: ${entry.profile.harness}`);
   const pin = run.spec.agentPin;
   if (pin) {

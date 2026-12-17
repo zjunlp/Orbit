@@ -436,6 +436,11 @@ export const RunSpec = z
           .string()
           .regex(/^[A-Za-z0-9_-]+$/)
           .optional(),
+        /** Agent CLI release (`Method.agentVersion`); the Run uses that installed release. */
+        version: z
+          .string()
+          .regex(/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/)
+          .optional(),
       })
       .optional(),
     /** Method bundle directory copied into the Agent home (AGENTS.md / CLAUDE.md, skills). */

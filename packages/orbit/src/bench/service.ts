@@ -38,6 +38,7 @@ import {
   type CalibrationRequestInput,
   calibrationMethods,
   capabilityAllows,
+  type ExperimentConfig,
   Folder,
   type FolderExportResult,
   type FolderMoveResult,
@@ -56,10 +57,12 @@ import {
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
+import { VERSION } from "../lib/version.ts";
 import { dirBytes } from "../records/index.ts";
 import { AUTH_TEST_GROUP, type RunService } from "../runs/service.ts";
 import type { AgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
+import { DatasetRegistry } from "../workspace/datasets.ts";
 import { gitSource } from "../workspace/snapshot.ts";
 import { catalogEntry } from "./catalog.ts";
 import { solveVerdict } from "./classify.ts";
@@ -69,6 +72,7 @@ import {
   planConsolidation,
   sameMethodSetup,
 } from "./consolidate.ts";
+import { experimentConfig } from "./experiment.ts";
 import {
   agentBlocker,
   agentCatalog,
@@ -82,7 +86,7 @@ import { contentReview } from "./library/content.ts";
 import { BenchmarkLibrary } from "./library/index.ts";
 import { usesHarbor } from "./library/preparation-recipes.ts";
 import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
-import { freezePlan, type PlanningDeps } from "./planning.ts";
+import { freezePlan, methodAgent, type PlanningDeps } from "./planning.ts";
 import { compareJobs, summarize } from "./summary.ts";
 import { jobTimeline } from "./timeline.ts";
 
@@ -184,6 +188,7 @@ export class BenchService {
   start(): void {
     this.stopped = false;
     this.library.preparation.recover();
+    this.library.pulls.recover();
     for (const job of this.deps.store.recoveryJobs()) this.calibrations.arm(job);
     for (const t of this.deps.store.pendingTrialCleanup()) {
       if (this.trials.reconcileCleanup(t))
@@ -201,6 +206,7 @@ export class BenchService {
     this.stopped = true;
     this.publisher.stop();
     this.library.preparation.stop();
+    this.library.pulls.stop();
     this.calibrations.stop();
   }
 
@@ -393,7 +399,7 @@ export class BenchService {
 
   /** The Agent definition a method names; `external`/`oracle`/`empty` never reach a definition. */
   private agentDef(m: Method): AgentDefinition {
-    const def = this.agents.get(m.agent);
+    const def = methodAgent({ agents: this.agents }, m);
     if (!def) throw new UserError(`${m.name}: unknown Agent ${m.agent}`);
     return def;
   }
@@ -426,6 +432,16 @@ export class BenchService {
       ),
       ...(calibration ? { calibration } : {}),
     };
+  }
+
+  /** What the jobs ran with (benchmark, dataset versions, Agent releases) and how to rerun them. */
+  experimentConfig(ids: string[]): ExperimentConfig {
+    if (!ids.length) throw new UserError("name at least one job");
+    return experimentConfig(
+      [...new Set(ids)].map((id) => this.job(id)),
+      new DatasetRegistry(this.deps.paths.datasets).list(),
+      { version: VERSION, node: this.deps.runs.nodeName, exportedAt: nowIso() },
+    );
   }
 
   // ---- calibration and catalog (design §7.7, §7.8) ----

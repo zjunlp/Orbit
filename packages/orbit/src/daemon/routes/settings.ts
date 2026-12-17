@@ -36,6 +36,16 @@ export function registerSettingsRoutes(api: Hono, deps: AppDeps): void {
   });
   // Before /agents/:name: the Agents page (design §5).
   api.get("/agents/catalog", async (c) => c.json(await deps.bench.agentCatalog()));
+  api.get("/agents/:name/versions", async (c) =>
+    c.json(await deps.agentVersions.list(c.req.param("name"), c.req.query("upstream") === "1")),
+  );
+  api.post("/agents/:name/versions", async (c) =>
+    c.json(await deps.agentVersions.install(c.req.param("name"), await c.req.json()), 201),
+  );
+  api.delete("/agents/:name/versions/:version", (c) => {
+    deps.agentVersions.uninstall(c.req.param("name"), c.req.param("version"));
+    return c.json({ ok: true });
+  });
   api.get("/agents/:name", async (c) => {
     const def = agents.get(c.req.param("name"));
     if (!def) throw new NotFoundError(`Agent not found: ${c.req.param("name")}`);

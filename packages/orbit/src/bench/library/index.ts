@@ -22,6 +22,7 @@ import { DatasetRegistry } from "../../workspace/datasets.ts";
 import { AdapterClient } from "./adapter-client.ts";
 import { supportedBenchmarks } from "./benchmarks/index.ts";
 import { contentReview, type ReviewedListing, reviewContent } from "./content.ts";
+import { DatasetPulls } from "./dataset-pull.ts";
 import { BenchmarkPreparation } from "./preparation.ts";
 import {
   type BenchmarkRegistry,
@@ -63,6 +64,7 @@ const listingKey = (b: Benchmark) => `${b.createdAt}:${benchmarkExecutionDigest(
 export class BenchmarkLibrary {
   readonly registry: BenchmarkRegistry;
   readonly preparation: BenchmarkPreparation;
+  readonly pulls: DatasetPulls;
   private readonly self: string[] | undefined;
   /** Task listings of registered benchmarks for the catalog, refreshed in the background. */
   private readonly listings = new Map<string, CachedListing>();
@@ -71,10 +73,13 @@ export class BenchmarkLibrary {
   constructor(deps: BenchmarkLibraryDeps) {
     this.registry = deps.registry;
     this.self = deps.self;
+    const datasets = new DatasetRegistry(deps.paths.datasets);
+    this.pulls = new DatasetPulls({ ...deps, self: deps.self ?? [], datasets });
     this.preparation = new BenchmarkPreparation({
       ...deps,
       self: deps.self ?? [],
-      datasets: new DatasetRegistry(deps.paths.datasets),
+      datasets,
+      reusable: (resource) => this.pulls.reusable(resource),
       validate: (input) => this.validate(input),
       commit: (checked) => this.put(checked),
       registrations: () => deps.registry.list(),

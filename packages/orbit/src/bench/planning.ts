@@ -391,6 +391,15 @@ export async function resolveRevisions(
   return revisions;
 }
 
+/** The Agent a CLI method runs, pinned to its `agentVersion` when it names one. */
+export function methodAgent(deps: Pick<PlanningDeps, "agents">, m: Method) {
+  try {
+    return deps.agents.get(m.agent, m.agentVersion);
+  } catch (e) {
+    throw new UserError(`${m.name}: ${(e as Error).message}`);
+  }
+}
+
 /** Each method's content revision on this node at submission (design §7.2). */
 async function methodRevisions(
   deps: PlanningDeps,
@@ -400,7 +409,7 @@ async function methodRevisions(
   for (const m of methods) {
     if (!isAgentMethod(m)) continue;
     let cliVersion: string | null = null;
-    const def = isCliMethod(m) ? deps.agents.get(m.agent) : null;
+    const def = isCliMethod(m) ? methodAgent(deps, m) : null;
     if (def) {
       const info = await deps.agents.info(def);
       if (def.install.kind === "host" && !info.available)
@@ -474,7 +483,7 @@ export function checkMethod(
       throw new UserError(`${m.name}: ${m.agent} takes no auth, model or bundle`);
     return;
   }
-  const def = deps.agents.get(m.agent);
+  const def = methodAgent(deps, m);
   if (!def) throw new UserError(`${m.name}: unknown Agent ${m.agent}; see \`orbit agent ls\``);
   // The same check the compatibility matrix shows (bench/hub.ts).
   const why = agentBlocker(def, undefined, requires, solveBackend);

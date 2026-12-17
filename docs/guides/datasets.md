@@ -1,0 +1,96 @@
+# Pull datasets
+
+`orbit pull` downloads a dataset by name, at a pinned version, onto the daemon's machine and
+registers it as a named dataset. You do not need to know where each benchmark publishes its data;
+Orbit keeps the mapping. Orbit does not host or redistribute datasets: every download comes from
+the original publisher (Hugging Face Hub, GitHub, the publisher's own storage).
+
+```bash
+orbit data search                        # every dataset with its versions (* marks the default)
+orbit data search swe bench              # all words must match
+orbit data info swe-bench-verified       # versions, sources, license, pull commands
+orbit pull swe-bench-verified            # default version into <data>/datasets/<id>/<version>
+orbit pull swe-bench-verified@2026-08-16 --to /data/swe-verified-new
+orbit pull longmemeval --include longmemeval_oracle.json   # only some Hugging Face files
+orbit pull swe-bench-lite --plan         # sources, destination and next steps; downloads nothing
+orbit data ls                            # pulled and manual datasets, with versions
+```
+
+`orbit pull` starts an ordinary process Run (logs, cancellation, restart recovery) and follows its
+log. Ctrl-C stops following, not the pull; use `orbit logs <run> -f`, `orbit cancel <run>` or
+`orbit data pull-status <run>`. `--detach` returns right away. When the Run has succeeded and its
+cleanup is confirmed, the daemon registers the dataset and prints the next steps, for example
+the file to point an adapter at or the `orbit bench prepare` command that uses the download.
+
+## What a version means
+
+The catalog has two kinds of entries:
+
+- **Curated** entries cover data that adapters read but do not download themselves (SWE-bench
+  Verified/Lite, LegalBench, MMAU test-mini, LongMemEval, HealthBench, LawBench, FinanceBench,
+  AgentDojo). Each version pins every source to a commit or SHA-256. Several have more than one
+  version; a note says when Orbit's adapter does not accept one (for example the newer SWE-bench
+  Verified release).
+- **Recipe** entries mirror each benchmark family's preparation sources (`orbit bench resources`),
+  at the revision the recipe pins. Two upstream recipes track a moving branch; their version is
+  `unpinned` and the pulled commit is recorded.
+
+Hugging Face files are downloaded from one resolved commit and each file is checked against the
+Hub's SHA-256 (LFS files) or Git blob ID; a mismatching file is deleted, never accepted. Files and
+Git checkouts that already passed these checks are reused, and interrupted files resume.
+
+The registered dataset records its version and, per source, the URL, the requested revision, the
+commit it resolved to, the path, and the file count and size. `orbit bench export-config` uses
+this record to report which dataset version an evaluation read ([experiment config](experiment-config.md)).
+
+## Where files go
+
+Without `--to`, data goes to `<data>/datasets/<id>/<version>` (see `orbit config`). With one
+source, the directory is the source itself (the repository tree, the checkout, or the file);
+with several, each source has its own subdirectory, named by its ID in `orbit data info`.
+The destination must be empty or new, outside the Orbit installation and source checkout.
+A directory that an earlier pull of the same source registered is rechecked instead of downloaded
+again. Paths always refer to the daemon's machine.
+
+The local dataset name is the catalog ID for the default version and `<id>-<version>` for others;
+`--name` overrides it. A name that already points elsewhere is refused, not replaced.
+Mount it in a Run with `orbit run -d <name>` (`/data/<name>`, read-only).
+
+## Pull a source directly
+
+Sources outside the catalog use the same downloader and record:
+
+```bash
+orbit pull hf:princeton-nlp/SWE-bench_Verified@c104f840cc67f8b6eec6f759ebc8b2693d585d4a
+orbit pull hf:models/org/model-name --include "*.safetensors" --include "*.json"
+orbit pull https://github.com/openai/human-eval@312c5e5532f0e0470bf47f77a6243e02a61da530
+orbit pull https://example.org/data/test.jsonl --sha256 <hex>
+```
+
+`hf:` defaults to datasets; use `hf:models/` or `hf:spaces/` for others. Without `@revision`, the
+pull follows `main` (or the Git `HEAD`) and records the commit it got as the dataset version.
+A file URL without `--sha256` is recorded as unpinned.
+
+## Mirrors, proxies and gated datasets
+
+```bash
+orbit pull swe-bench-lite --hf-endpoint https://hf-mirror.com
+orbit pull swe-bench-lite --proxy http://127.0.0.1:17890
+orbit pull hle --accept-terms --token-env HF_TOKEN
+```
+
+`--hf-endpoint` (or `HF_ENDPOINT` in the daemon's environment) selects a Hugging Face mirror.
+`--proxy` applies to this pull only; the daemon's own proxy variables also reach the Run.
+Gated datasets require accepting the publisher's terms on their site first; `--accept-terms`
+confirms that, and `--token-env` names a daemon environment variable holding your token. The
+token is never stored or passed on a command line.
+
+## Use with benchmark preparation
+
+`orbit bench prepare <family>` reuses a pulled copy of any recipe source with the same URL, pin
+and file selection instead of downloading it again; its plan shows `Reuse <source> from pulled
+dataset <name>`. An explicit `--reuse` still wins. See [Prepare benchmark resources](benchmark-resources.md).
+
+The same operations are available over HTTP: `GET /api/v1/datasets/catalog`,
+`POST /api/v1/datasets/pull/plan` and `POST /api/v1/datasets/pull` with `{"ref": "...", ...}`,
+and `GET /api/v1/datasets/pulls/<run>`.

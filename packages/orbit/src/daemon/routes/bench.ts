@@ -63,6 +63,24 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
   api.get("/bench/preparations/:id", async (c) =>
     c.json(await bench.library.preparation.status(c.req.param("id"))),
   );
+  // `orbit pull`: the dataset catalog, pull previews and pull Runs.
+  const pullRequest = async (req: Request) => {
+    const { ref, ...input } = (await req.json()) as { ref?: unknown };
+    if (typeof ref !== "string" || !ref) throw new UserError("ref is required");
+    return { ref, input };
+  };
+  api.get("/datasets/catalog", (c) => c.json(bench.library.pulls.catalog()));
+  api.post("/datasets/pull/plan", async (c) => {
+    const { ref, input } = await pullRequest(c.req.raw);
+    return c.json(bench.library.pulls.preview(ref, input));
+  });
+  api.post("/datasets/pull", async (c) => {
+    const { ref, input } = await pullRequest(c.req.raw);
+    return c.json(await bench.library.pulls.submit(ref, input), 201);
+  });
+  api.get("/datasets/pulls/:id", async (c) =>
+    c.json(await bench.library.pulls.status(c.req.param("id"))),
+  );
   api.delete("/benchmarks/:name", (c) => {
     if (!bench.library.unregister(c.req.param("name")))
       throw new NotFoundError("benchmark not found");
@@ -123,6 +141,9 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.header("Cache-Control", "no-store");
     return c.json(bench.taskFile(c.req.param("id")));
   });
+  api.get("/bench/experiment-config", (c) =>
+    c.json(bench.experimentConfig(c.req.queries("job") ?? [])),
+  );
   api.get("/bench/jobs/:id/timeline", (c) => c.json(bench.timeline(c.req.param("id"))));
   api.get("/bench/jobs/:id/reports", (c) => {
     c.header("Cache-Control", "no-store");

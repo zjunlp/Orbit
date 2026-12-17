@@ -11,14 +11,17 @@ export * from "./cluster.ts";
 export {
   API_PREFIX,
   ApiError,
+  CHECK_AGENT_VERSION,
   CHECK_BENCHMARK_CONTENT,
   CHECK_EXPECTED_IDENTITIES,
   Health,
   LoginCode,
   ProfileName,
 } from "./common.ts";
+export * from "./datasets.ts";
 export * from "./embodied.ts";
 export * from "./evidence.ts";
+export * from "./experiment.ts";
 export * from "./folders.ts";
 export * from "./hub.ts";
 export * from "./method.ts";

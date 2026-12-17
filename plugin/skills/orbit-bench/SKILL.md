@@ -25,7 +25,12 @@ not establish resource readiness or calibration. For an already supported benchm
 `orbit bench prepare <family>`. This downloads official resources, reuses local paths with
 `--reuse RESOURCE=PATH`, and lists authorization or native environment prerequisites.
 Follow `orbit logs <run> -f`, then check `orbit bench preparation <run>` for registration
-and next steps. Preparation is distinct from calibration. The installed package carries
+and next steps. When only the data is missing, `orbit data search` lists pinned dataset versions
+and `orbit pull <id>[@version] [--to DIR]` downloads one (also `hf:ORG/NAME@REV`); preparation
+reuses pulled sources. Pin Agent releases per method with `-m NAME=codex@VERSION,auth=P`
+(`orbit agent versions codex`, `orbit agent install codex@VERSION`), and record a finished
+evaluation with `orbit bench export-config <job> -o exp.yaml`; `orbit bench rerun exp.yaml --check`
+validates a rerun. Preparation is distinct from calibration. The installed package carries
 these adapters and helpers; see the [resource guide](https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md).
 
 For a new integration, `orbit bench init <name> <directory>` generates a CPU synthetic tutorial
