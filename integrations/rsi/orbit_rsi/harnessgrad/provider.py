@@ -8,7 +8,7 @@ import shutil
 import tempfile
 
 from orbit_evals import (
-    EvaluationClient, EvaluationConflict, evaluation_metric, evaluation_request,
+    ChainSchedule, EvaluationClient, EvaluationConflict, evaluation_metric, evaluation_request,
     snapshot, source_digest,
 )
 
@@ -18,12 +18,16 @@ from .feedback import TRACE_PATH, measurement
 
 class HarnessGradProvider:
     def __init__(self, options):
+        options = dict(options)
+        scheduling = options.pop('scheduling', None)
         allowed = {'benchmark', 'work_root', 'orbit', 'folder', 'python', 'env', 'pass_env',
                    'mounts', 'requirements_digest', 'python_version', 'harness', 'bundle_from'}
         if set(options) - allowed:
             raise ValueError('unknown HarnessGrad evaluation settings: ' + ', '.join(sorted(set(options) - allowed)))
         if not options.get('benchmark') or not options.get('work_root'):
             raise ValueError('HarnessGrad Orbit provider requires benchmark and work_root')
+        self.scheduling_workload = (ChainSchedule(options['work_root'], **scheduling)
+                                    if scheduling is not None else None)
         self.binding = HarnessBinding(options)
         self.options = dict(options)
         self.client = EvaluationClient(work_root=options['work_root'],
@@ -116,6 +120,8 @@ class HarnessGradProvider:
         return hashlib.sha256(encoded.encode()).hexdigest()
 
     def evaluate(self, candidate, task_ids, trials, context, *, workload=None):
+        if self.scheduling_workload is not None:
+            self.scheduling_workload.check(workload)
         if context.get('jobs', 1) != 1:
             raise ValueError('HarnessGrad jobs is a native worker limit; configure concurrency through Orbit resource policies instead')
         checkpoint = Path(context['artifacts_dir']) / 'orbit'
@@ -141,6 +147,8 @@ class HarnessGradProvider:
     def recover(self, candidate, task_ids, trials, context, *, workload=None):
         """Reopen the exact submission, without reconstructing a source or bundle."""
         checkpoint = Path(context['artifacts_dir']) / 'orbit'
+        if self.scheduling_workload is not None:
+            self.scheduling_workload.check(workload)
         if not (checkpoint / 'ticket.json').exists():
             raise EvaluationConflict('the retained HarnessGrad round has no Orbit checkpoint')
         intent = self._intent(candidate, task_ids, trials, context, workload=workload)

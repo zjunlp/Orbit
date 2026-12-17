@@ -200,6 +200,9 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       get cgroupDirs() {
         return service.cgroupDirs;
       },
+      get staticChains() {
+        return service.scheduler.staticChains;
+      },
       get deps() {
         return service.deps;
       },

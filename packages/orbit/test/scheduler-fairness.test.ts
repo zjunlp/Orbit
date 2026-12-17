@@ -1159,3 +1159,194 @@ it("counts only independent verification in the feedback barrier", async () => {
     ]),
   );
 });
+
+function splitFixture(limit?: number, maxStarting = 8) {
+  vi.stubEnv("ORBIT_STATIC_CHAINS", "a,b");
+  const f = withPolicy("static-split", maxStarting);
+  vi.mocked(f.internal.localBlocker).mockRestore();
+  if (limit !== undefined) writeConfig(f.paths.config, { maxConcurrentDockerRuns: limit });
+  return f;
+}
+
+it.each([undefined, 1])("prevents zero static Docker shares when C is %s", async (limit) => {
+  const f = splitFixture(limit);
+  await expect(
+    f.runs.submit({
+      image: "fixture",
+      command: ["true"],
+      workload: { chain: "a", batch: "initial" },
+    }),
+  ).rejects.toThrow(/max-docker-runs/);
+  queue(f, "stored", 0, 1000, hinted("b", 1));
+  await f.runs.tick();
+  expect(f.runs.get("stored")).toMatchObject({
+    state: "queued",
+    lease: null,
+    reason: expect.stringContaining("max-docker-runs"),
+  });
+});
+
+it("requires an explicit static partition with distinct chain names", () => {
+  const f = fixture();
+  writeConfig(f.paths.config, { maxConcurrentDockerRuns: 4 });
+  vi.stubEnv("ORBIT_SCHEDULING_POLICY", "static-split");
+  try {
+    for (const chains of [undefined, "a,a", "a,,b", "a,b/c"]) {
+      vi.stubEnv("ORBIT_STATIC_CHAINS", chains);
+      expect(() => new RunService({ store: f.store, paths: f.paths, probe: f.probe })).toThrow(
+        /ORBIT_STATIC_CHAINS/,
+      );
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("rejects unknown static chains and requests that cannot fit a full share", async () => {
+  const f = splitFixture(4);
+  for (const [chain, cpus, memGB] of [
+    ["missing", 1, 1],
+    ["a", 9, 1],
+    ["b", 1, 29],
+  ] as const) {
+    await expect(
+      f.runs.submit({
+        image: "fixture",
+        command: ["true"],
+        resources: { cpus, memGB },
+        workload: { chain, batch: "initial" },
+      }),
+    ).rejects.toThrow(/static|chain/i);
+  }
+  expect(f.store.listRuns()).toHaveLength(0);
+});
+
+it("keeps the static share across batches, aging and failed cleanup without lending idle slots", async () => {
+  const f = splitFixture(5);
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  f.runs.setRemote({
+    nodes: () => [
+      {
+        name: "worker",
+        online: true,
+        leases: [],
+        profiles: [],
+        datasets: [],
+        resources: f.resources,
+      },
+    ],
+    dispatch,
+    cancel: async () => {},
+  });
+  queue(f, "solve", 0, 610_000, hinted("a", 1));
+  queue(f, "later", 0, 600_000, { ...hinted("a", 100), workload: { chain: "a", batch: "next" } });
+  queue(f, "verify", 0, 1000, { ...hinted("a", 1), priority: 1, tags: { phase: "verify" } });
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["verify", "solve"]);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect((await f.runs.resources()).admission?.staticSplit).toEqual({
+    dockerPerChain: 2,
+    cpusPerChain: 8,
+    memGBPerChain: 28.8,
+    chains: [
+      { chain: "a", docker: 2, cpus: 2, memGB: 2 },
+      { chain: "b", docker: 0, cpus: 0, memGB: 0 },
+    ],
+  });
+  const waiting = f.runs.get("later");
+  expect(waiting).toMatchObject({ state: "queued", lease: null });
+  expect(waiting?.queue?.protectedOn).toBeUndefined();
+  expect(waiting?.reason).toContain("Docker quota");
+  if (!waiting) throw new Error("missing queued fixture");
+  expect(await f.internal.startCheck(waiting.spec, true, [])).toMatchObject({
+    ok: true,
+    warn: true,
+    detail: expect.stringContaining("Docker quota"),
+  });
+  const holder = f.runs.get("solve");
+  if (!holder?.lease) throw new Error("missing fixture holder");
+  vi.mocked(cleanupModule.retryCleanup).mockResolvedValue();
+  f.store.putRun({ ...holder, state: "failed", cleanup: "failed" });
+  queue(f, "other", 0, 1000, hinted("b", 1));
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["verify", "solve", "other"]);
+  expect(f.runs.get("later")?.state).toBe("queued");
+  f.store.putLease({ ...holder.lease, state: "released", releasedAt: new Date().toISOString() });
+  f.store.putRun({ ...holder, state: "failed", cleanup: "done" });
+  await f.runs.tick();
+  expect(f.runs.get("later")?.state).toBe("starting");
+});
+
+it.each([
+  { resource: "CPU", cpus: 5, memGB: 1, serviceCpu: 2 },
+  { resource: "RAM", cpus: 1, memGB: 14, serviceCpu: 1 },
+])(
+  "charges all roles to the static $resource share and skips a blocked head",
+  async ({ cpus, memGB, serviceCpu }) => {
+    const f = splitFixture(8);
+    queue(f, "holder", 0, 3000, { ...hinted("a", 1), resources: { cpus, memGB } });
+    queue(f, "blocked", 0, 2000, {
+      ...hinted("a", 1),
+      resources: { cpus: 2, memGB },
+      services: [
+        { name: "service", role: "assistant", image: "fixture", cpus: serviceCpu, memGB: 1 },
+      ],
+    });
+    queue(f, "other", 0, 1000, hinted("b", 1));
+    await f.runs.tick();
+    expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["holder", "other"]);
+    expect(f.runs.get("blocked")?.state).toBe("queued");
+  },
+);
+
+it("shares the global start limit and leaves ordinary untagged work under native admission", async () => {
+  const f = splitFixture(2, 1);
+  queue(f, "a", 0, 3000, hinted("a", 1));
+  queue(f, "plain", 0, 2000, { resources: { cpus: 1, memGB: 1 } });
+  queue(f, "b", 0, 1000, hinted("b", 1));
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("a");
+  const holder = f.runs.get("a");
+  if (!holder) throw new Error("missing fixture holder");
+  f.store.putRun({ ...holder, state: "running" });
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["a", "plain"]);
+  expect(f.runs.get("b")?.state).toBe("queued");
+});
+
+it("protects a mature request inside its own static share only", async () => {
+  const f = splitFixture(8);
+  queue(f, "holder", 0, 610000, { ...hinted("a", 1), resources: { cpus: 5, memGB: 1 } });
+  queue(f, "needs-four", 0, 600000, { ...hinted("a", 1), resources: { cpus: 4, memGB: 1 } });
+  queue(f, "peer", 0, 2000, hinted("b", 1));
+  queue(f, "small", 0, 1000, hinted("a", 1));
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["holder", "peer"]);
+  const event = f.store.events("peer").find((e) => e.kind === "scheduling");
+  expect(JSON.parse(event?.message ?? "{}")).toMatchObject({ feasibleRuns: 1, feasibleChains: 1 });
+  expect(f.runs.get("small")?.reason).toContain("protected for queued run needs-four");
+  await f.runs.tick();
+  expect(f.runs.get("small")?.state).toBe("queued");
+});
+
+it("restricts a static scheduling decision to the available shares after outside load", async () => {
+  const f = splitFixture(8);
+  f.resources.cpu.busy = 5;
+  f.resources.memory.availableGB = 40;
+  queue(f, "holder", 0, 4000, { ...hinted("a", 1), resources: { cpus: 6, memGB: 20 } });
+  queue(f, "peer", 0, 3000, hinted("b", 1));
+  queue(f, "over", 0, 2000, hinted("a", 100));
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["holder", "peer"]);
+  expect((await f.runs.resources()).admission?.staticSplit).toMatchObject({
+    cpusPerChain: 6,
+    memGBPerChain: 20,
+  });
+  const event = f.store.events("peer").find((e) => e.kind === "scheduling");
+  expect(JSON.parse(event?.message ?? "{}")).toMatchObject({
+    policy: "static-split",
+    feasibleRuns: 1,
+    feasibleChains: 1,
+    choices: { "static-split": "peer", fifo: "peer" },
+  });
+});

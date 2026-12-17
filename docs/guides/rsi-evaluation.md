@@ -206,6 +206,45 @@ restarts. Reusing a fixed binding with an edited candidate is rejected. Both plu
 For fixed and bundle modes configure execution on the Harness itself. Keep source-only options
 such as `python`, `command` and `mounts` out of the plugin configuration.
 
+### Measured progress for concurrent chains
+
+Use the scheduling hooks in HarnessGrad `9ab36b5` and FlashRSI `f8110f4`, together with
+the SDK and plugins from this checkout. The launcher records one Unix millisecond timestamp
+at the common release of the workload. Give each chain its own work root and stable name.
+The example uses a synthetic timestamp. Replace it with that shared value.
+
+For HarnessGrad, add `scheduling` to the provider JSON. In FlashRSI, put the same object under
+`evaluation.options.scheduling`.
+
+```json
+{
+  "scheduling": {
+    "chain": "search-a",
+    "released_at_ms": 1700000000000
+  }
+}
+```
+
+| Framework | What advances the chain |
+| --- | --- |
+| HarnessGrad DGM | The first admissible child in a method call. Siblings share its measured duration and batch. |
+| HarnessGrad RRSI | Each independent proposal that produces an evaluable edit after review and repairs. |
+| FlashRSI OPRO | The first new candidate in an optimizer step. Siblings have distinct call IDs and share the same batch. |
+| FlashRSI GEPA | A new candidate after reflection. Parent checks, duplicate proposals and dev expansion add no rounds. Screening failure after submission still counts. |
+
+The initial evaluation has depth and elapsed improvement time zero. The framework measures
+elapsed milliseconds with a monotonic clock up to candidate readiness. Evaluation, queueing,
+verification and retries add no improvement time. Keep `work_root/scheduling/<chain>/progress.json`
+with the evaluation checkpoints. The SDK freezes the hint by batch and counts a stable proposal
+only once across repeated calls. A different release or forecast history requires a fresh root.
+When enabled, the provider rejects an evaluation missing its framework hint.
+
+An optional `history` list under `scheduling` accepts JSON objects matching
+`SchedulingObservation`, including `issued_ms`, `known_ms` and `solve_ms`. Only entries known
+before the batch is first prepared contribute to predictions. With no history the plugin
+still supplies measured progress but omits estimates. See the
+[scheduling guide](feedback-scheduling.md) for daemon settings and fallback behavior.
+
 ### HarnessGrad
 
 Save the [provider configuration](../../integrations/rsi/orbit_rsi/harnessgrad/README.md) as
@@ -259,7 +298,7 @@ Target in the candidate runtime. Training prompt changes are supported only in s
 The plugin checks the native response against the Snapshot and task. CLI mode supplies an
 `OrbitTrajectory` message with ATIF availability and leaves native output empty.
 
-By default each call starts a fresh measurement. For recovery, pass a stable `call_id` directly
+With scheduling enabled, the runner generates stable call IDs automatically. Use the new FlashRSI revision without applying the older call-ID patch. Without scheduling or a call ID, each call starts a fresh measurement. For recovery, pass a stable `call_id` directly
 or follow the [runner patch instructions](../../integrations/rsi/orbit_rsi/flashrsi/README.md#resume-a-measurement)
 and set `run.evaluation_id` on the patched checkout.
 Use an experiment-specific ID and repeat the same evaluation sequence. The patch assigns

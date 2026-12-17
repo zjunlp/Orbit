@@ -285,6 +285,14 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
     lines.push(
       `docker  ${r.admission.activeDockerRuns ?? 0}/${r.admission.maxConcurrentDockerRuns} active (includes startup and cleanup)`,
     );
+  const split = r.admission?.staticSplit;
+  if (split) {
+    lines.push(
+      `static-split  ${split.chains.length} chains; per chain ${split.dockerPerChain ?? "unset"} Docker slots, ${split.cpusPerChain.toFixed(2)} CPUs, ${split.memGBPerChain.toFixed(2)} GB`,
+    );
+    for (const u of split.chains)
+      lines.push(`    ${u.chain}  ${u.docker} Docker, ${u.cpus} CPUs, ${u.memGB} GB reserved`);
+  }
   return lines;
 }
 

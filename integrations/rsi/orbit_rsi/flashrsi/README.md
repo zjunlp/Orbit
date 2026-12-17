@@ -26,13 +26,19 @@ evaluation:
   feedback and cannot be used for fitness. Missing native feedback stops delivery. CLI traces have an explicit availability flag. Shared or incomplete token
   totals are omitted.
 
+## Measured scheduling progress
+
+FlashRSI `f8110f4` supports a [scheduling object](../../../../docs/guides/rsi-evaluation.md#measured-progress-for-concurrent-chains)
+under `evaluation.options`. GEPA and OPRO send measured proposal times and stable call IDs.
+Retain the work root on replay. This revision already includes call ID support, so skip the patch below.
+
 ## Resume a measurement
 
 Pass a stable, experiment-scoped ID to `await evaluator.evaluate(target, tasks, call_id="exp7-step-1")`.
 A retry with the same ID and intent reads the original job and report from the SDK checkpoint.
 A new ID or no ID requests another measurement. Keep the same work directory.
 
-For the FlashRSI runner, the optional [call site patch](call-ids.patch) forwards IDs when
+For the older runner at `9f0faa1`, the optional [call site patch](call-ids.patch) forwards IDs when
 `run.evaluation_id` is set. From the Orbit checkout, apply it to a compatible framework checkout.
 
 ```sh

@@ -18,6 +18,7 @@ import {
   type RemoteNode,
   remoteBlocker,
   remoteStartBlocker,
+  splitBlocker,
   startBlocker,
 } from "./placement.ts";
 import { mirrors, remoteNodes } from "./remote.ts";
@@ -84,7 +85,15 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
   }
   for (const warning of gpuCapabilityWarnings(roleRequests(spec)))
     add("GPU capabilities", true, warning, true);
-  const nodes = remoteNodes(ctx);
+  const split = ctx.staticChains && spec.workload;
+  if (split) {
+    const reason = splitBlocker(await ctx.resources(), spec, true);
+    if (reason) {
+      add("static-split", false, reason);
+      return checks;
+    }
+  }
+  const nodes = split ? [] : remoteNodes(ctx);
   if (full) {
     if (spec.project)
       add("project", true, `${spec.project} (${spec.snapshot ? "snapshot" : "read-only mount"})`);

@@ -193,6 +193,21 @@ class ProviderTests(unittest.TestCase):
             self.provider.recover(*args)
         self.assertEqual(client.submissions, 1)
 
+    def test_framework_schedule_reaches_the_job_and_recovery(self):
+        options = {**self.provider.options, "scheduling": {"chain": "dgm", "released_at_ms": 100}}
+        provider = harnessgrad.create_provider(options)
+        provider.catalog("external-fixture")
+        args = (self.candidate, ["one"], 1, self.context)
+        with self.assertRaisesRegex(EvaluationConflict, "missing scheduling"):
+            provider.evaluate(*args)
+        hint = provider.scheduling_workload(batch="train-1", proposal="dgm-1", elapsed_ms=500)
+        original = provider.evaluate(*args, workload=hint)
+        self.assertEqual(provider.client.body["workload"]["progress"]["sumMs"], 500)
+        provider.scheduling_workload(batch="train-3", proposal="dgm-3", elapsed_ms=900)
+        saved = provider.scheduling_workload(batch="train-1")
+        self.assertEqual(provider.recover(*args, workload=saved), original)
+        self.assertEqual(provider.client.submissions, 1)
+
     def test_cold_start_progress_is_bound_on_recovery(self):
         workload = predict_workload([], chain="dgm", batch="r1", as_of_ms=1000,
                                     progress=scheduling_progress([400], released_at_ms=100))

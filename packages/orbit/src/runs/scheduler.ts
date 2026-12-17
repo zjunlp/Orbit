@@ -13,9 +13,15 @@ import type {
   Run,
   SchedulingDecision,
 } from "../contracts/index.ts";
-import { roleRequests } from "../contracts/index.ts";
+import { ProfileName, roleRequests } from "../contracts/index.ts";
 import { STARTED } from "../executor/process/shim.ts";
-import { allocateRoles, hostProtection } from "../resources/allocate.ts";
+import {
+  allocateRoles,
+  cpuCapacity,
+  hostProtection,
+  MEM_LEASABLE_FRACTION,
+  memoryCapacity,
+} from "../resources/allocate.ts";
 import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import type { RunContext } from "./context.ts";
 import { caasConfig, propose, schedulingPolicy } from "./feedback.ts";
@@ -25,6 +31,7 @@ import {
   nodeLeases,
   remoteBlocker,
   remoteStartBlocker,
+  splitBlocker,
   startBlocker,
 } from "./placement.ts";
 import * as preflight from "./preflight.ts";
@@ -37,10 +44,24 @@ export interface SchedulerHost {
   cancel(id: string): Promise<unknown>;
 }
 
+function splitChains() {
+  const chains = process.env.ORBIT_STATIC_CHAINS?.split(",").map((x) => x.trim());
+  if (
+    !chains ||
+    chains.some((x) => !ProfileName.safeParse(x).success) ||
+    new Set(chains).size !== chains.length
+  )
+    throw new Error(
+      "static-split requires ORBIT_STATIC_CHAINS with unique comma-separated chain names",
+    );
+  return chains;
+}
+
 export class Scheduler {
   private readonly ctx: RunContext;
   private readonly host: SchedulerHost;
   private readonly policy = schedulingPolicy();
+  readonly staticChains = this.policy === "static-split" ? splitChains() : undefined;
   private readonly caas = this.policy ? caasConfig() : undefined;
   private readonly lastDispatch = new Map<string, number>();
   private sequence = 0;
@@ -58,14 +79,45 @@ export class Scheduler {
     const maxStarting = this.maxStarting;
     const { store, paths } = this.ctx;
     const maxConcurrentDockerRuns = readConfig(paths.config).maxConcurrentDockerRuns;
-    const activeDockerRuns = leases.filter((lease) => {
+    const shares =
+      this.staticChains &&
+      new Map(this.staticChains.map((chain) => [chain, { chain, docker: 0, cpus: 0, memGB: 0 }]));
+    let activeDockerRuns = 0;
+    for (const lease of leases) {
       const spec = store.getRun(lease.runId)?.spec;
-      return spec !== undefined && holdsDocker(spec);
-    }).length;
+      if (!spec) continue;
+      const docker = holdsDocker(spec) ? 1 : 0;
+      activeDockerRuns += docker;
+      const share = spec.workload && shares?.get(spec.workload.chain);
+      if (share) {
+        share.docker += docker;
+        share.cpus += lease.cpus;
+        share.memGB += lease.memGB;
+      }
+    }
+    let staticSplit: NonNullable<NodeResources["admission"]>["staticSplit"];
+    if (shares) {
+      const k = shares.size;
+      const cpu = cpuCapacity(value.cpu, leases);
+      const ram = memoryCapacity(value.memory, leases);
+      // Divide total leasable capacity, not the residual after the first chains start.
+      staticSplit = {
+        dockerPerChain:
+          maxConcurrentDockerRuns === undefined ? null : Math.floor(maxConcurrentDockerRuns / k),
+        cpusPerChain: Math.max(0, value.cpu.count - cpu.outsideCpus) / k,
+        memGBPerChain:
+          Math.min(
+            value.memory.totalGB * MEM_LEASABLE_FRACTION,
+            value.memory.availableGB + ram.reservedGB - ram.pendingGB,
+          ) / k,
+        chains: [...shares.values()],
+      };
+    }
     return {
       starting,
       maxStarting,
       activeDockerRuns,
+      ...(staticSplit && { staticSplit }),
       ...(maxConcurrentDockerRuns === undefined ? {} : { maxConcurrentDockerRuns }),
       reason: hostProtection(value, starting, maxStarting),
     };
@@ -87,6 +139,7 @@ export class Scheduler {
     // never grant one. Recheck any potential winner against the live ledger.
     let rejectedLeases: Lease[] | undefined;
     const protections = new Map<string, Lease>();
+    const protectedShares = new Map<string, string>();
     const checked = new Map<string, boolean>();
     if (this.policy) {
       const chains = new Set(queued.map((r) => r.spec.workload?.chain));
@@ -108,7 +161,23 @@ export class Scheduler {
         continue;
       }
       const reasons: [string, string][] = [];
-      const gate = startBlocker(res, q.spec);
+      const chain = this.staticChains && q.spec.workload?.chain;
+      const owner = chain && protectedShares.get(chain);
+      const gate =
+        owner && ctx.store.getRun(owner)?.state === "queued"
+          ? `waiting for static-split chain ${chain} share protected for queued run ${owner}`
+          : startBlocker(res, q.spec);
+      // A large aged request must be able to drain its own share without
+      // reserving resources from other chains.
+      if (
+        chain &&
+        !owner &&
+        gate &&
+        Date.now() - Date.parse(q.createdAt) >= this.queueGraceMs &&
+        splitBlocker(res, q.spec) &&
+        !splitBlocker(res, q.spec, true)
+      )
+        protectedShares.set(chain, q.id);
       const preview =
         !gate && rejectedLeases
           ? allocateRoles(roleRequests(q.spec), res, rejectedLeases)
@@ -127,6 +196,7 @@ export class Scheduler {
               checked,
               this.lastDispatch,
               this.caas,
+              protectedShares,
             )
           : undefined;
       if (ctx.stopped) return;
@@ -143,7 +213,7 @@ export class Scheduler {
         rejectedLeases = undefined;
       }
       if (ctx.stopped) return;
-      const nodes = remoteRuns.remoteNodes(ctx);
+      const nodes = this.staticChains && q.spec.workload ? [] : remoteRuns.remoteNodes(ctx);
       const waiting = blocked ?? rejection?.reason;
       if (
         waiting &&

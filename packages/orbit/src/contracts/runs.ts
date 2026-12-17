@@ -356,6 +356,7 @@ export function workloadDuration(
 }
 
 export const SchedulingPolicy = z.enum([
+  "static-split",
   "fifo",
   "chain-rr",
   "sjf-cp",

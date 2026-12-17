@@ -1,10 +1,70 @@
 """Scheduling predictions use lease boundaries and already known feedback edges."""
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages/orbit/assets/python"))
-from orbit_evals import SchedulingObservation, predict_workload, prediction_errors, scheduling_progress
+from orbit_evals import ChainSchedule, EvaluationConflict, SchedulingObservation, predict_workload, prediction_errors, scheduling_progress
+
+
+class ProgressTests(unittest.TestCase):
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = root.name
+        self.chain = ChainSchedule(self.root, chain="swe.dgm", released_at_ms=100)
+
+    def test_siblings_expansion_and_replay_restore_the_frozen_depth(self):
+        initial = self.chain(batch="initial")
+        self.assertEqual(initial["progress"], {"releasedAtMs": 100, "rounds": 0, "sumMs": 0})
+        first = self.chain(batch="train-1", proposal="dgm-1", elapsed_ms=350)
+        self.assertNotIn("solveMs", first)
+        self.assertEqual(self.chain(batch="train-1", proposal="dgm-1", elapsed_ms=900), first)
+        self.assertEqual(self.chain(batch="dev-1")["progress"], first["progress"])
+        first["progress"]["rounds"] = 99
+        reopened = ChainSchedule(self.root, chain="swe.dgm", released_at_ms=100)
+        second = reopened(batch="train-3", proposal="dgm-3", elapsed_ms=500)
+        self.assertEqual(second["progress"], {"releasedAtMs": 100, "rounds": 2, "sumMs": 850})
+        old = reopened(batch="train-1")
+        self.assertEqual(old["progress"], {"releasedAtMs": 100, "rounds": 1, "sumMs": 350})
+        self.assertEqual(reopened(batch="late", proposal="dgm-1", elapsed_ms=0)["progress"],
+                         old["progress"])
+        self.assertEqual(reopened(batch="validation")["progress"], second["progress"])
+        self.assertEqual(reopened(batch="initial"), initial)
+        independent = ChainSchedule(self.root, chain="tb.dgm", released_at_ms=100)
+        self.assertEqual(independent(batch="initial")["progress"]["rounds"], 0)
+        with self.assertRaises(EvaluationConflict):
+            reopened.check(first)
+
+    def test_resume_cannot_change_chain_identity_or_proposal(self):
+        self.chain(batch="screen", proposal="gepa-1", elapsed_ms=17)
+        for options in ({"batch": "../x"}, {"batch": "x", "proposal": "g"},
+                        {"batch": "x", "elapsed_ms": 0},
+                        {"batch": "x", "proposal": "y", "elapsed_ms": -1}):
+            with self.assertRaises(ValueError):
+                self.chain(**options)
+        with self.assertRaises(EvaluationConflict):
+            self.chain(batch="screen", proposal="other", elapsed_ms=1)
+        other = ChainSchedule(self.root, chain="swe.dgm", released_at_ms=101)
+        with self.assertRaises(EvaluationConflict):
+            other(batch="other")
+        self.assertEqual(self.chain(batch="dev")["progress"]["rounds"], 1)
+
+    def test_progress_is_independent_of_history_and_future_observations(self):
+        history = [{"issued_ms": 0, "known_ms": 900, "solve_ms": [300]},
+                   {"issued_ms": 0, "known_ms": 1000, "solve_ms": [900]}]
+        schedule = ChainSchedule(self.root, chain="gepa", released_at_ms=1, history=history)
+        with patch("orbit_evals.scheduling.time_ns", return_value=1_000_000_000):
+            screen = schedule(batch="screen", proposal="gepa-1", elapsed_ms=42)
+        self.assertEqual(screen["solveMs"], 300)
+        self.assertEqual(schedule(batch="screen"), screen)
+        expanded = schedule(batch="dev")
+        self.assertEqual(expanded["solveMs"], 600)
+        self.assertEqual(expanded["progress"], screen["progress"])
+        with self.assertRaises(EvaluationConflict):
+            ChainSchedule(self.root, chain="gepa", released_at_ms=1)(batch="dev")
 
 
 class PredictionTests(unittest.TestCase):

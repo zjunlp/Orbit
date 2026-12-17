@@ -335,6 +335,20 @@ function NodeDetail({
                     {res.admission.maxConcurrentDockerRuns} active, including startup and cleanup.
                   </p>
                 )}
+                {res.admission.staticSplit && (
+                  <div className="muted">
+                    <p>
+                      Static split · {res.admission.staticSplit.dockerPerChain ?? "unset"} Docker
+                      slots, {res.admission.staticSplit.cpusPerChain.toFixed(2)} CPUs and{" "}
+                      {res.admission.staticSplit.memGBPerChain.toFixed(2)} GB per chain
+                    </p>
+                    {res.admission.staticSplit.chains.map((u) => (
+                      <p key={u.chain}>
+                        {u.chain} · {u.docker} Docker, {u.cpus} CPUs, {u.memGB} GB reserved
+                      </p>
+                    ))}
+                  </div>
+                )}
                 <span className="muted" style={{ fontSize: 12 }}>
                   Preparation includes image pulls, builds and service readiness. Each run also
                   needs enough CPU, RAM and GPU capacity.

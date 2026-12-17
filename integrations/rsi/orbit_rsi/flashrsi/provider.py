@@ -10,7 +10,7 @@ from types import MappingProxyType
 
 from flashrsi.benchmarks._data import _split_tasks
 from flashrsi.core import Benchmark, Task, Trajectory
-from orbit_evals import EvaluationError, evaluation_request, source_digest
+from orbit_evals import ChainSchedule, EvaluationError, evaluation_request, source_digest
 
 from .._binding import HarnessBinding
 from . import candidate
@@ -26,6 +26,9 @@ class FlashRSIBenchmark(Benchmark):
         self.options, self.config = plain(options), plain(benchmark_config)
         self.client, self.catalog = client, catalog
         scale = self.options.pop("score_scale", "native")
+        scheduling = self.options.pop("scheduling", None)
+        self.scheduling_workload = (ChainSchedule(client.work_root, **scheduling)
+                                    if scheduling is not None else None)
         self.binding = HarnessBinding(self.options)
         self.name = self.config["name"]
         self.primary_metric, self.bounds = scoring(catalog, scale)
@@ -138,6 +141,10 @@ class FlashRSIBenchmark(Benchmark):
         selected = snapshot or target.snapshot
         config = self._target(target) if self.binding.harness is None else None
         workload = plain(workload)
+        if self.scheduling_workload is not None:
+            self.scheduling_workload.check(workload)
+            if call_id is None:
+                raise EvaluationError("scheduled FlashRSI evaluations require a stable call_id")
         checkpoint = None
         intent = None
         if call_id is not None:

@@ -86,6 +86,7 @@ function project(first: Candidate, order: Batch[], initial: number[], masked: bo
   };
 }
 
+type Ordering = Exclude<SchedulingPolicy, "static-split">;
 type Fallbacks = Partial<Record<SchedulingPolicy, NonNullable<SchedulingDecision["fallback"]>>>;
 export type CaasConfig = Pick<NonNullable<SchedulingDecision["caas"]>, "bandSec" | "bucketSec">;
 export const defaultCaas: CaasConfig = { bandSec: 30, bucketSec: 1 };
@@ -180,16 +181,17 @@ export function chooseRun(
     "feedback-first": oldest.id,
     "no-feedback": oldest.id,
     lookahead: oldest.id,
-  } satisfies Record<SchedulingPolicy, string>;
+  } satisfies Record<Ordering, string>;
   const idle = Math.max(1, Math.min(freeSlots, ready.length + pending.length));
   const projections = batchChoices(ready, active, pending, idle, choices, fallbacks);
   return {
-    id: choices[policy],
+    id: policy === "static-split" ? oldest.id : choices[policy],
     policy,
     fallback: fallbacks[policy],
     fallbacks,
     caas: caas?.caas,
-    choices,
+    // Static quotas change the feasible set. Only report this choice when enforced.
+    choices: policy === "static-split" ? { ...choices, "static-split": oldest.id } : choices,
     projections,
     feasibleRuns: ready.length,
     feasibleChains: new Set(ready.map((x) => x.hint.chain)).size,
@@ -202,7 +204,7 @@ function batchChoices(
   active: Work[],
   pending: Work[],
   idle: number,
-  choices: Record<SchedulingPolicy, string>,
+  choices: Record<Ordering, string>,
   fallbacks: Fallbacks,
 ): SchedulingDecision["projections"] {
   const groups = new Map<string, Batch>();

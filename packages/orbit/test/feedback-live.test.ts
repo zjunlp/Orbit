@@ -43,7 +43,89 @@ async function finished(client: OrbitClient, id: string): Promise<Run> {
   return client.get(id);
 }
 
+async function liveDaemon(policy?: string) {
+  const home = mkdtempSync(join(tmpdir(), "orbit-feedback-real-"));
+  const paths = orbitPaths({ ORBIT_HOME: home });
+  const ready = join(home, "ready");
+  writeConfig(paths.config, { maxConcurrentDockerRuns: policy === "static-split" ? 2 : 1 });
+  vi.stubEnv("ORBIT_SCHEDULING_POLICY", policy);
+  vi.stubEnv("ORBIT_STATIC_CHAINS", "a,b");
+  vi.stubEnv("ORBIT_QUEUE_GRACE_SEC", "300");
+  vi.stubEnv("ORBIT_CAAS_BAND_SEC", "inf");
+  vi.stubEnv("ORBIT_MAX_STARTING", "4");
+  const daemon = await startDaemon(paths, {
+    port: 0,
+    tickMs: 3000,
+    self: [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))],
+  });
+  const client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
+  async function close() {
+    let cleaned = false;
+    try {
+      writeFileSync(ready, "release");
+      for (const run of await client.list()) {
+        if (!isTerminal(run.state)) await client.cancel(run.id);
+        await finished(client, run.id);
+      }
+      cleaned = true;
+    } finally {
+      await daemon.stop();
+      vi.unstubAllEnvs();
+      if (cleaned) rmSync(home, { recursive: true, force: true });
+    }
+  }
+  return { client, ready, close };
+}
+
 describe.runIf(process.env.ORBIT_FEEDBACK_E2E === "1")("live feedback scheduling", () => {
+  it("holds a static-split slot until native cleanup while another chain starts", async () => {
+    const { client, ready, close } = await liveDaemon("static-split");
+    const submit = (chain: string, batch: string, wait: boolean) =>
+      client.submit({
+        backend: "process",
+        composeProjects: "sequential",
+        command: wait
+          ? ["sh", "-c", 'while [ ! -f "$1" ]; do sleep 0.1; done', "gate", ready]
+          : ["true"],
+        resources: { gpus: 0, cpus: 1, memGB: 0.25 },
+        timeoutMin: 2,
+        workload: { chain, batch },
+      });
+    const running = (id: string) =>
+      expect.poll(async () => (await client.get(id)).state, { timeout: 30_000 }).toBe("running");
+    try {
+      const first = await submit("a", "r1", true);
+      await running(first.id);
+      const queued = await submit("a", "r2", false);
+      const peer = await submit("b", "r1", true);
+      await running(peer.id);
+      expect((await client.resources()).admission?.staticSplit).toMatchObject({
+        dockerPerChain: 1,
+        chains: [
+          { chain: "a", docker: 1, cpus: 1, memGB: 0.25 },
+          { chain: "b", docker: 1, cpus: 1, memGB: 0.25 },
+        ],
+      });
+      expect(await client.get(queued.id)).toMatchObject({ state: "queued", lease: null });
+      writeFileSync(ready, "release");
+      const [holder, next, other] = await Promise.all(
+        [first, queued, peer].map((r) => finished(client, r.id)),
+      );
+      for (const run of [holder, next, other])
+        expect(run).toMatchObject({
+          state: "succeeded",
+          cleanup: "done",
+          lease: { state: "released" },
+        });
+      expect(Date.parse(String(next?.lease?.createdAt))).toBeGreaterThanOrEqual(
+        Date.parse(String(holder?.lease?.releasedAt)),
+      );
+      expect((await client.ledger()).leases).toEqual([]);
+    } finally {
+      await close();
+    }
+  }, 150_000);
+
   it.each([
     { native: false, policy: undefined, order: fifo },
     { native: false, policy: "feedback-first", order: feedback },
@@ -59,21 +141,7 @@ describe.runIf(process.env.ORBIT_FEEDBACK_E2E === "1")("live feedback scheduling
         expect(await imageExists(image), "cache alpine:latest before running this check").toBe(
           true,
         );
-      const home = mkdtempSync(join(tmpdir(), "orbit-feedback-real-"));
-      const paths = orbitPaths({ ORBIT_HOME: home });
-      const ready = join(home, "ready");
-      writeConfig(paths.config, { maxConcurrentDockerRuns: 1 });
-      vi.stubEnv("ORBIT_SCHEDULING_POLICY", policy);
-      vi.stubEnv("ORBIT_QUEUE_GRACE_SEC", "300");
-      vi.stubEnv("ORBIT_CAAS_BAND_SEC", "inf");
-      vi.stubEnv("ORBIT_MAX_STARTING", "4");
-      const daemon = await startDaemon(paths, {
-        port: 0,
-        tickMs: 3000,
-        self: [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))],
-      });
-      const client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
-      let cleaned = false;
+      const { client, ready, close } = await liveDaemon(policy);
       try {
         const resources = { gpus: 0, cpus: 1, memGB: 0.25 };
         const gate = await client.submit({
@@ -171,22 +239,8 @@ describe.runIf(process.env.ORBIT_FEEDBACK_E2E === "1")("live feedback scheduling
             );
         }
         expect((await client.ledger()).leases).toEqual([]);
-        cleaned = true;
       } finally {
-        try {
-          if (!cleaned) {
-            writeFileSync(ready, "release");
-            for (const run of await client.list()) {
-              if (!isTerminal(run.state)) await client.cancel(run.id);
-              await finished(client, run.id);
-            }
-            cleaned = true;
-          }
-        } finally {
-          await daemon.stop();
-          vi.unstubAllEnvs();
-          if (cleaned) rmSync(home, { recursive: true, force: true });
-        }
+        await close();
       }
     },
     150_000,

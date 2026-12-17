@@ -270,6 +270,26 @@ describe("RAM reservations not yet observed in host use", () => {
   });
 });
 
+it("shows each static share and active reservations in the ledger", () => {
+  const staticSplit = {
+    dockerPerChain: 2,
+    cpusPerChain: 8,
+    memGBPerChain: 40,
+    chains: [
+      { chain: "a", docker: 2, cpus: 4, memGB: 12 },
+      { chain: "b", docker: 0, cpus: 0, memGB: 0 },
+    ],
+  };
+  const resources = {
+    ...node,
+    admission: { starting: 0, maxStarting: 1, reason: null, staticSplit },
+  };
+  const text = formatLedger({ resources, leases: [], queued: [], nodes: [] });
+  expect(text).toContain("per chain 2 Docker slots, 8.00 CPUs, 40.00 GB");
+  expect(text).toContain("a  2 Docker, 4 CPUs, 12 GB reserved");
+  expect(text).toContain("b  0 Docker, 0 CPUs, 0 GB reserved");
+});
+
 it("keeps CPU capacity consistent in CLI output and queue recovery projections", () => {
   const resources: NodeResources = {
     ...node,

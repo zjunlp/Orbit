@@ -100,6 +100,23 @@ export const NodeResources = z.object({
       maxStarting: z.number().int().positive(),
       activeDockerRuns: z.number().int().nonnegative().optional(),
       maxConcurrentDockerRuns: z.number().int().positive().optional(),
+      staticSplit: z
+        .object({
+          dockerPerChain: z.int().nonnegative().nullable(),
+          cpusPerChain: z.number().nonnegative(),
+          memGBPerChain: z.number().nonnegative(),
+          chains: z
+            .array(
+              z.object({
+                chain: z.string().min(1),
+                docker: z.int().nonnegative(),
+                cpus: z.number().nonnegative(),
+                memGB: z.number().nonnegative(),
+              }),
+            )
+            .min(1),
+        })
+        .optional(),
       reason: z.string().nullable(),
     })
     .optional(),

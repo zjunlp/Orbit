@@ -355,6 +355,21 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         asyncio.run(self.provider.evaluate(self.target, [task]))
         self.assertEqual(len(self.client.calls), 3)
 
+    def test_framework_schedule_reaches_the_job_and_replay(self):
+        options = {"scheduling": {"chain": "gepa", "released_at_ms": 100}}
+        provider = FlashRSIBenchmark(options, self.config, self.client, self.catalog)
+        task = provider._tasks["alpha"]
+        with self.assertRaisesRegex(EvaluationError, "missing scheduling"):
+            asyncio.run(provider.evaluate(self.target, [task]))
+        hint = provider.scheduling_workload(batch="gepa-1-screen", proposal="gepa-1", elapsed_ms=31)
+        result = asyncio.run(provider.evaluate(self.target, [task], workload=hint, call_id="c1"))
+        self.assertEqual(self.client.calls[0][0]["workload"]["progress"]["sumMs"], 31)
+        other = FlashRSIBenchmark(options, self.config, self.client, self.catalog)
+        saved = other.scheduling_workload(batch="gepa-1-screen", proposal="gepa-1", elapsed_ms=90)
+        self.assertEqual(asyncio.run(other.evaluate(self.target, [task], workload=saved, call_id="c1")),
+                         result)
+        self.assertEqual(len(self.client.calls), 1)
+
     def test_call_id_binds_progress_even_on_cold_start(self):
         task = self.provider._tasks["alpha"]
         workload = predict_workload([], chain="gepa", batch="screen", as_of_ms=1000,

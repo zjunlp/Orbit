@@ -15,6 +15,7 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 
 | 策略 | 如何挑选同优先级的可行 Run |
 | --- | --- |
+| `static-split` | 每链等份且不可借用，份额内仍按原队列顺序 |
 | `fifo` | 原队列顺序，额外计算并记录同状态对照 |
 | `chain-rr` | 优先最久未获租的链。首个可行批次内有估时缺失就按 FIFO，否则先发长任务。轮转记录只在本 daemon 内有效 |
 | `sjf-cp` | 短批优先。当前批次剩余持租总量升序，批内先处理预计耗时长的 Run |
@@ -28,6 +29,21 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 
 调度只比较连续的同优先级本机请求。未声明提示、已达到排队保护时限、从主节点接收或需要跨机选址的 Run 保持原队列位置。独立验证保留较高优先级。硬件资源、启动位、Docker 并发、认证及容量保护照常生效，获租前复核，确认清理后释放。
 
+### 固定配额
+
+`static-split` 适用于单机，启动时用 `ORBIT_STATIC_CHAINS` 指定一次完整链名单，逗号分隔且不重复。示例中每条链有两个 Docker 名额。
+
+```sh
+export ORBIT_HOME="$(mktemp -d)"
+pnpm orbit config max-docker-runs 4
+ORBIT_STATIC_CHAINS=search-a,search-b ORBIT_SCHEDULING_POLICY=static-split pnpm orbit daemon
+```
+
+- 设链数为 k，全局 Docker 并发上限为 C。每链最多占 `floor(C/k)` 个 Docker 或 Compose Run。余数和其他链暂时空闲的名额不能借用。启动和清理都占位。全局启动保护仍共享。
+- 每链最多申请当前可租 CPU、内存各 1/k。CPU 从总核数扣除估计的外部占用。内存取总量 90% 与可用量加已计入主机使用的租约内存两者中的较小值。所有角色合计，按活跃租约计账。背景负载上升时只限制新准入。超出保护时限的大请求可以等待本链份额腾出，其他链照常运行。
+- 带 `workload` 的 Run 只在本机执行。链名必须在名单中，Docker 请求需要 C ≥ k。超过本机理论单链上限的请求在 Run 提交时被拒绝。普通未带提示的任务走原准入路径，做对照时使用隔离环境，确保每个实验 Job 都带提示。
+- 用 `orbit resources` 查看每链上限和占用，JSON 为 `resources.admission.staticSplit`。队列原因区分链内名额、CPU、内存和全局限制。静态配额改变了可行集合，只有实际启用该策略的决策才记录它的选择。
+
 ### CAAS 的时钟与进度
 
 启动时可设 `ORBIT_CAAS_BAND_SEC`（到达桶宽 B，默认 30 秒）与 `ORBIT_CAAS_BUCKET_SEC`（耗时桶宽 D，默认 1 秒）。两者接受正整数秒，B 也支持 `inf`，此时到达桶恒为 0。用同一配置启动和恢复，所有策略的同状态对照也使用这组参数。
@@ -39,6 +55,8 @@ daemon 启动时读取开关。未设置时维持原队列，也不计算候选�
 - `sumMs` 为这些轮从开始改进到首个可评测候选就绪的实测总毫秒数。初始轮的计数和耗时都为零。
 
 到达桶取 `floor((Run.createdAt 的毫秒值 − releasedAtMs) / (1000 × B))`。同一物理 Run 等待或重连时保留原始到达时刻，新验证或重试 Run 用各自的创建时间。耗时桶取 `ceil(sumMs / (rounds × 1000 × D))`，初始轮为 0。该策略不读取预测。可行项缺少进度、共同起点不一致或到达早于放行时，CAAS 保留原序并记录原因。
+
+DGM、RRSI、GEPA、OPRO 可由[框架插件自动采集](rsi-evaluation.md#measured-progress-for-concurrent-chains)。手工提交时也可直接给出下述快照。
 
 ## 提交提示
 

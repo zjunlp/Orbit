@@ -2,8 +2,12 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
+from time import time_ns
 import re
 from statistics import mean, median
+
+from .checkpoint import EvaluationConflict, Ticket, claim, fingerprint
 
 
 def _integer(value, minimum=0):
@@ -103,6 +107,73 @@ def scheduling_progress(improvement_ms, *, released_at_ms):
             "releasedAtMs": _integer(released_at_ms)}
 
 
+class ChainSchedule:
+    """Freeze provider-side batch hints under one experiment's existing work root.
+
+    Each proposal contributes once when its first evaluable candidate is ready.
+    A repeated batch (including replay after a restart) always gets its original
+    hint. Other evaluation phases consume the latest completed depth.
+    """
+
+    def __init__(self, work_root, *, chain, released_at_ms, history=()):
+        _label(chain)
+        self.chain = chain
+        self.released_at_ms = _integer(released_at_ms)
+        self.history = tuple(SchedulingObservation(**row) for row in history)
+        self.directory = Path(work_root).resolve() / "scheduling" / chain
+        self.identity = fingerprint([chain, released_at_ms, history])
+
+    def __call__(self, *, batch, proposal=None, elapsed_ms=None):
+        _label(batch)
+        if (proposal is None) != (elapsed_ms is None):
+            raise ValueError("proposal and elapsed_ms must be supplied together")
+        if proposal is not None:
+            _label(proposal)
+            _integer(elapsed_ms)
+        with claim(self.directory):
+            receipt = Ticket(self.directory / "progress.json")
+            data = receipt.read() if receipt.path.exists() else {
+                "identity": self.identity, "batches": {}, "durations": {},
+            }
+            if data["identity"] != self.identity:
+                raise EvaluationConflict("changed release or forecast history for this chain")
+            batches, durations = data["batches"], data["durations"]
+            if batch in batches:
+                saved = batches[batch]
+                if proposal is not None and saved["proposal"] != proposal:
+                    raise EvaluationConflict("batch already belongs to another proposal")
+                return saved["hint"]
+            if proposal is not None and proposal in durations:
+                progress = batches[durations[proposal]["batch"]]["hint"]["progress"]
+            else:
+                if proposal is not None:
+                    durations[proposal] = {"batch": batch, "ms": elapsed_ms}
+                progress = scheduling_progress((d["ms"] for d in durations.values()),
+                                               released_at_ms=self.released_at_ms)
+            hint = predict_workload(self.history, chain=self.chain, batch=batch,
+                                    as_of_ms=time_ns() // 1_000_000, progress=progress)
+            batches[batch] = {"proposal": proposal, "hint": hint}
+            receipt._save(data)
+            return hint
+
+    def check(self, workload):
+        if not workload or workload.get("chain") != self.chain:
+            raise EvaluationConflict("missing scheduling workload from the framework or wrong chain")
+        _label(workload.get("batch"))
+        receipt = Ticket(self.directory / "progress.json")
+        if not receipt.path.exists():
+            raise EvaluationConflict("missing framework progress snapshot")
+        data = receipt.read()
+        saved = data["batches"].get(workload["batch"])
+        if data["identity"] != self.identity or not saved or saved["hint"] != workload:
+            raise EvaluationConflict("workload differs from the frozen framework snapshot")
+
+
+def _label(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value):
+        raise ValueError("invalid chain, batch or proposal identifier")
+
+
 def predict_workload(history, *, chain, batch, as_of_ms, terminal=False, next_runs=None,
                      statistic="median", progress=None):
     """Return request['workload'], keeping identifiers and explicit progress on cold start.
@@ -114,8 +185,7 @@ def predict_workload(history, *, chain, batch, as_of_ms, terminal=False, next_ru
     Freeze this hint for the whole batch and reuse the request on retries.
     """
     for label in (chain, batch):
-        if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", label):
-            raise ValueError("invalid chain or batch identifier")
+        _label(label)
     estimate = _estimator(statistic)
     if type(terminal) is not bool:
         raise ValueError("expected a boolean terminal flag")

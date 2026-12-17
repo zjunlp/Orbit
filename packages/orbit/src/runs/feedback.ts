@@ -67,6 +67,7 @@ export async function propose(
   checked: Map<string, boolean>,
   last: ReadonlyMap<string, number>,
   caas: CaasConfig | undefined,
+  protectedShares: ReadonlyMap<string, string>,
 ): Promise<SchedulingDecision | undefined> {
   const first = queue[index];
   if (!first?.spec.workload || startBlocker(res, first.spec)) return;
@@ -94,6 +95,8 @@ export async function propose(
   for (let i = index; i < queue.length; i++) {
     const r = queue[i];
     if (!r || !eligible(r)) break;
+    const owner = r.spec.workload && protectedShares.get(r.spec.workload.chain);
+    if (owner && ctx.store.getRun(owner)?.state === "queued") continue;
     if (!checked.has(r.id)) {
       checked.set(r.id, !(await ctx.localBlocker(r.spec, res)));
       if (ctx.stopped) return;
@@ -115,7 +118,7 @@ export async function propose(
   let slots = Infinity;
   for (const r of candidates) {
     const docker = holdsDocker(r.spec);
-    if (docker && dockerSlots(snapshot) <= 0) continue;
+    if (startBlocker(snapshot, r.spec)) continue;
     if (
       !allocateRoles(roleRequests(r.spec), snapshot, guarded).ok ||
       ctx.store.getRun(r.id)?.state !== "queued"

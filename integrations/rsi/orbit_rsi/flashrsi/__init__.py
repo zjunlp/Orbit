@@ -19,6 +19,7 @@ async def create_evaluator(options, *, benchmark_config):
         "orbit",
         "folder",
         "score_scale",
+        "scheduling",
         "credential_env",
         "command",
         "env",
