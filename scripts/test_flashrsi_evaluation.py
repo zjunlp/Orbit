@@ -372,6 +372,33 @@ class FlashRSIEvaluationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "absent"):
                 asyncio.run(provider.evaluate(self.target, [self.provider._tasks["gamma"]]))
 
+    def test_cli_execution_bundle_includes_runtime_without_expanding_edit_permissions(self):
+        source = self.root / "agent"
+        (source / "components.yaml").write_text(
+            "prompt: [instructions.md]\ncode: [runtime.py]\n"
+        )
+        (source / "runtime.py").write_text("print('runtime')\n")
+        target = Target({"source_dir": str(source)})
+        target.set_scope({"prompt": "rw"})
+        self.client.check = lambda body: {
+            "revisions": {"h0": {"identity": {"exact": True, "digest": "sha256:" + "c" * 64}}}
+        }
+        options = {"harness": {"name": "h0", "agent": "custom"}, "bundle_from": "."}
+        for scope in ("editing", "execution"):
+            provider = FlashRSIBenchmark(
+                {**options, "bundle_scope": scope}, self.config, self.client, self.catalog
+            )
+            provider.load()
+            body = provider._request(None, target.snapshot, provider.train)
+            bundle = Path(body["methods"][0]["bundle"])
+            self.assertEqual((bundle / "runtime.py").is_file(), scope == "execution")
+            self.assertTrue((bundle / "instructions.md").is_file())
+        with target.snapshot.check_out() as editing:
+            self.assertFalse((editing / "runtime.py").exists())
+        for invalid in ({"bundle_scope": "execution"}, {**options, "bundle_scope": "all"}):
+            with self.assertRaisesRegex(ValueError, "bundle_scope"):
+                FlashRSIBenchmark(invalid, self.config, self.client, self.catalog)
+
     def test_splits_and_per_question_edits_keep_the_same_candidate(self):
         alpha, beta = [self.provider._tasks[name] for name in ("alpha", "beta")]
         changed = replace(alpha, question="Answer with the word beta.")

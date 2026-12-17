@@ -162,7 +162,7 @@ it("serves the supported benchmark library before any local registration or run"
   expect(response.status).toBe(200);
   const catalog = BenchCatalog.parse(await response.json());
   expect(catalog.entries).toEqual([]);
-  expect(catalog.supported).toHaveLength(63);
+  expect(catalog.supported).toHaveLength(64);
   expect(catalog.supported.every((row) => row.registrationNames.length === 0)).toBe(true);
   expect(listing).not.toHaveBeenCalled();
   expect(f.submit).not.toHaveBeenCalled();
@@ -198,7 +198,7 @@ it("uses the same cached task-to-route links in static discovery and preparation
     return BenchCatalog.parse(await response.json());
   };
   const initial = await discover();
-  expect(initial.supported).toHaveLength(63);
+  expect(initial.supported).toHaveLength(64);
   expect(initial.entries).toEqual([]);
   expect(initial.supported.every((row) => !row.registrationNames.length)).toBe(true);
   f.bench.library.preparation.catalog();

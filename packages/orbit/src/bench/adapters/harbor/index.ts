@@ -68,6 +68,9 @@ export const harborAdapter: AdapterHandlers = {
         conditions: {
           Format: "Harbor task directories; each task's own environment and verifier",
           Runtime: `official Harbor Trial per trial (Harbor verifies inside the Run)${opts.harborVersion ? ` · ${opts.harborVersion}` : ""}`,
+          ...(opts.verifierProxy ? { "Verifier proxy": "configured" } : {}),
+          ...(opts.verifierUvMirror ? { "Verifier uv mirror": "configured" } : {}),
+          ...(opts.requireCtrf ? { "Verifier evidence": "nonempty CTRF report required" } : {}),
           ...(opts.category ? { Category: `${opts.category} (declared at registration)` } : {}),
         },
         scoreKind: "scalar",

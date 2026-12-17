@@ -106,13 +106,13 @@ See [evaluation history](docs/guides/evaluation-history.md) and [trajectory expo
 
 ### Find a benchmark
 
-`orbit bench catalog` lists **63 families and 65 integrations** in this checkout.
+`orbit bench catalog` lists **64 families and 66 integrations** in this checkout.
 `orbit bench ls` shows registrations on your daemon. Check each [catalog entry](docs/catalog.md)
 for required data, compatible tasks and validation evidence before running a suite.
 
 | Area | Examples |
 | --- | --- |
-| Code and terminal tasks | HumanEval, SWE-bench, Terminal-Bench 4.1.1 |
+| Code and terminal tasks | HumanEval, SWE-bench, Terminal-Bench 2.1 and 4.1.1 |
 | Research and model development | ASI-Bench, LongDS-Bench, ResearchClawBench, PostTrainBench |
 | Tools, interaction and games | BFCL, τ²-bench, AppWorld, AgentDojo, TextArena |
 | Browser, desktop and mobile | MiniWoB++, WebVoyager, Online-Mind2Web, OSWorld-V2, MobileWorld |

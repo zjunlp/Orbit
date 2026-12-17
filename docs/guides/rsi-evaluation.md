@@ -206,6 +206,11 @@ restarts. Reusing a fixed binding with an edited candidate is rejected. Both plu
 For fixed and bundle modes configure execution on the Harness itself. Keep source-only options
 such as `python`, `command` and `mounts` out of the plugin configuration.
 
+The [workspace example](../../examples/rsi/workspace/) packages a dedicated Python
+runtime for Loop or MiniAgent. A CLI that declares a literal ATIF file under its Agent
+home must emit readable evidence of at least one model response. Missing or malformed
+evidence invalidates the trial. Check execution, evaluation and cleanup independently.
+
 ### Measured progress for concurrent chains
 
 Use the scheduling hooks in HarnessGrad `9ab36b5` and FlashRSI `f8110f4`, together with
@@ -297,7 +302,7 @@ evaluation:
     score_scale: native
 ```
 
-For SWE-bench Verified and Terminal-Bench 4.1.1, select a registered CLI. Use
+For SWE-bench Verified and Terminal-Bench 2.1 or 4.1.1, select a registered CLI. Use
 `benchmark.split_manifest` instead of `split_counts` to pin ordered `train`, `dev` and `test` IDs.
 See [workspace benchmarks and fixed task IDs](../../integrations/rsi/orbit_rsi/flashrsi/README.md#workspace-benchmarks-and-fixed-task-ids)
 for editable bundles, shared task selections with HarnessGrad and replay checks.

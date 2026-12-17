@@ -40,9 +40,9 @@ function registration(
 
 it("ships one supported family per benchmark even with no local registrations", () => {
   const supported = supportedBenchmarks([]);
-  expect(supported).toHaveLength(63);
+  expect(supported).toHaveLength(64);
   const routes = supported.flatMap((f) => f.integrations.map((r) => `${f.id}/${r.id}`));
-  expect(routes).toHaveLength(65);
+  expect(routes).toHaveLength(66);
   expect(new Set(routes).size).toEqual(routes.length);
   for (const family of supported) {
     expect(family.integrations.filter((r) => r.preparation === "family")).toHaveLength(1);

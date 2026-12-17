@@ -52,7 +52,13 @@ class FlashRSIBenchmark(Benchmark):
         self.scheduling_workload = (
             _FlashSchedule(client.work_root, **scheduling) if scheduling is not None else None
         )
-        self.binding = HarnessBinding(self.options)
+        binding = self.options.copy()
+        self.bundle_scope = binding.pop("bundle_scope", "editing")
+        if self.bundle_scope not in ("editing", "execution"):
+            raise ValueError("bundle_scope must be editing or execution")
+        if "bundle_scope" in self.options and not binding.get("bundle_from"):
+            raise ValueError("bundle_scope requires bundle_from")
+        self.binding = HarnessBinding(binding)
         self.name = self.config["name"]
         self.primary_metric, self.bounds = scoring(catalog, scale)
         if self.binding.harness is None:
@@ -223,7 +229,13 @@ class FlashRSIBenchmark(Benchmark):
             if any(t.question != self._tasks[t.task_id].question for t in tasks):
                 raise ValueError("prompt edits require FlashRSI text candidate mode")
             if self.binding.bundle_from is not None:
-                with selected.check_out() as source:
+                # Match FlashRSI Agent.run for deployments that need the non-editable runtime.
+                export = (
+                    selected._export(full=True)
+                    if self.bundle_scope == "execution"
+                    else selected.check_out()
+                )
+                with export as source:
                     return self.binding.request(
                         self.client, self.name, self.catalog, ids, selected.id, source=source
                     )

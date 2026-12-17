@@ -3,7 +3,7 @@
 Open **Benchmarks → Prepare resources**, select a benchmark, review its official sources and
 preparation steps, then choose **Preview preparation** or start a Run. Downloadable recipes offer
 **Download, prepare and register**. Recipes with only manual resources show **Manual setup
-required** and **Check setup and register**. All 63 supported benchmark families appear here,
+required** and **Check setup and register**. All 64 supported benchmark families appear here,
 including ones that require authorization or a specialized native environment. Manual resources
 are prepared using their linked guides. Available automatic downloads come from upstream; Orbit does not host or
 redistribute benchmark datasets.
@@ -171,7 +171,7 @@ and confirm the images are present on the execution node.
 
 ## Harbor task registrations
 
-All four direct recipes and the FrontierSWE v2, WANDR and RLE-Bench bridges require
+All five direct recipes and the FrontierSWE v2, WANDR and RLE-Bench bridges require
 `harborPython`. In Web, enter the absolute path on the daemon host under **Official Harbor Python**.
 Alternatively, set `ORBIT_HARBOR_PYTHON` in the daemon's environment before starting it.
 An explicit `--set harborPython=...` or Web input takes precedence over this node default.
@@ -214,6 +214,36 @@ keeps every task in the denominator and preserves existing exclusion reasons. Wi
 listing includes controls-only tasks. Neither view checks credentials, resources or model access.
 Select task IDs explicitly when any chosen method has restrictions. Orbit rejects incompatible
 submissions without discarding samples.
+
+Terminal-Bench 2.1 uses its own Harbor Hub revision 6. Preparation checks 89 task packages.
+A complete export has one directory per task and no dataset-level configuration file.
+The release contains tagged Docker images. Record the resolved local image IDs and registry
+digests separately and check them again before repeating a run.
+
+```bash
+orbit pull terminal-bench-2-1@2.1 --harbor-python /opt/harbor-venv/bin/python
+orbit bench prepare terminal-bench-2-1 --name tb21-official \
+  --reuse hub=/data/tb21 --set harborPython=/opt/harbor-venv/bin/python
+```
+
+For a JSON array of selected task IDs, capture the local tag bindings before and after a run.
+
+```bash
+/opt/harbor-venv/bin/python -I -B examples/tools/terminal_bench_4.py images \
+  /data/tb21 --release 2.1 --tasks /data/selected.json --out /data/tb21-check
+```
+
+The helper records image IDs and registry digests in `resolved-images.json`.
+Tags without a local digest appear in `missing-images.json` and cause exit code 2.
+Use a fresh output directory for each check. Compare the recorded bindings to detect drift.
+
+For single-step Harbor tasks, an explicit registration can set `requireCtrf=true`
+to require a nonempty test report. Enable this only for verifiers that write CTRF.
+For tasks that allow public network access, `verifierProxy` and `verifierUvMirror`
+accept credential-free HTTP origins without a path or query. The proxy can forward
+HTTPS requests using CONNECT and the mirror supplies verifier dependencies.
+The addresses must be reachable from the container. These settings apply to verification
+only. Keep the original task files and record the mirror contents separately.
 
 Terminal-Bench 4.1.1 uses the **Harbor Hub release at revision 6**. The recipe can download it,
 reuse a matching `orbit pull`, or check a complete export supplied with `--reuse hub=/data/tb411`.

@@ -4,7 +4,7 @@ import type { OrbitPaths } from "../config/paths.ts";
 import {
   AgentCatalog,
   AgentDefinition,
-  type AgentDefinitionInput,
+  AgentDefinitionInput,
   AgentInfo,
   AgentList,
   type AgentVersionInstall,
@@ -301,7 +301,7 @@ export class OrbitClient {
   agentList = () => this.call(AgentList, "/agents").then((r) => r.agents);
   agentGet = (name: string) => this.call(AgentInfo, `/agents/${enc(name)}`);
   agentPut = (d: AgentDefinitionInput) =>
-    this.call(AgentDefinition, "/agents", { method: "POST", body: d });
+    this.call(AgentDefinition, "/agents", { method: "POST", body: AgentDefinitionInput.parse(d) });
   agentRemove = (name: string) => this.call(Ok, `/agents/${enc(name)}`, { method: "DELETE" });
   agentVersions = (name: string, upstream = false) =>
     this.call(AgentVersions, `/agents/${enc(name)}/versions${upstream ? "?upstream=1" : ""}`, {

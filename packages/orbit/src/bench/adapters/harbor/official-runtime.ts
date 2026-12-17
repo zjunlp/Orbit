@@ -113,6 +113,9 @@ export function officialSolve(
       {
         taskPath: t.dir,
         environmentEnv,
+        verifierProxy: opts.verifierProxy,
+        verifierUvMirror: opts.verifierUvMirror,
+        requireCtrf: opts.requireCtrf === "true" || undefined,
         recorder: extensionOf(t.extension)?.recorder?.(t.compose?.services ?? [], trial.staging),
         trialName: trial.id,
         harborVersion: opts.harborVersion,
@@ -237,15 +240,18 @@ export async function officialScore(
   // Harness that never got a model response (an unreachable or refusing endpoint keeps a CLI
   // retrying until the limit), that reward does not measure the Agent.
   const stopped = exceptions.find((e) => AGENT_STOPS.has(e.type));
-  if (connector && stopped) {
+  const requiresAtif = solve.run.transcript?.source?.format === "atif";
+  if (connector && (stopped || requiresAtif)) {
     const responded = await agentResponded(runAgentDir(solve.output), solve.run.transcript).catch(
       () => null,
     );
     if (responded === false)
       return bad(
-        `Harbor ${stopped.type} before the Agent got any model response; check the model endpoint`,
+        `Harbor ${stopped?.type ?? "finished"} before the Agent got any model response; check the model endpoint`,
         "model_unavailable",
       );
+    if (responded === null && requiresAtif)
+      return bad("missing or unreadable declared Agent ATIF trajectory", "infra");
     if (responded === null)
       issues.push("no readable Agent session shows whether the model responded");
   }

@@ -79,7 +79,7 @@ describe("preparation recipes and input boundaries", () => {
     const routes = supportedBenchmarks([]).flatMap((row) =>
       row.integrations.map((i) => ({ family: row.id, execution: i.execution })),
     );
-    expect(routes).toHaveLength(65);
+    expect(routes).toHaveLength(66);
     const paths = (path: string) =>
       routes
         .filter((r) => r.execution === path)
@@ -87,6 +87,7 @@ describe("preparation recipes and input boundaries", () => {
         .sort();
     expect(paths("harbor")).toEqual([
       "embodied-first-exam",
+      "terminal-bench-2-1",
       "terminal-bench-4",
       "terminal-bench-science",
       "textarena",
@@ -106,13 +107,17 @@ describe("preparation recipes and input boundaries", () => {
     }
   });
 
-  it("checks the Hub release on acquisition and each reuse, and preserves imported identities", async () => {
-    const family = "terminal-bench-4";
-    const directory = join(root, "hub-recipe");
-    const fake = join(root, "fixture-hub-interpreter");
-    writeFileSync(
-      fake,
-      `#!/bin/sh
+  it.each([
+    ["terminal-bench-4", "4.1.1"],
+    ["terminal-bench-2-1", "2.1"],
+  ] as const)(
+    "checks %s on acquisition and reuse, and preserves imported identities",
+    async (family, version) => {
+      const directory = join(root, `hub-recipe-${family}`);
+      const fake = join(root, "fixture-hub-interpreter");
+      writeFileSync(
+        fake,
+        `#!/bin/sh
 set -e
 [ "$1" = "-I" ] && [ "$2" = "-B" ] || exit 1
 if [ "$3" = "-c" ]; then echo 0.27.0; exit 0; fi
@@ -124,42 +129,43 @@ case "$4" in
   *) exit 1 ;;
 esac
 `,
-      { mode: 0o700 },
-    );
-    const prepare = (reuse = {}) =>
-      prepareResources({
+        { mode: 0o700 },
+      );
+      const prepare = (reuse = {}) =>
+        prepareResources({
+          family,
+          directory,
+          input: PreparationInput.parse({ reuse, values: { harborPython: fake } }),
+        });
+      const result = await prepare();
+      const path = join(directory, "resources", "hub");
+      expect(result.definitions[0]).toMatchObject({
+        path,
+        adapter: "harbor",
+        config: { harborVersion: "0.27.0" },
+        labels: { identity: { id: family, version, variant: "Harbor Hub revision 6" } },
+      });
+      expect((await prepare({ hub: path })).definitions).toEqual(result.definitions);
+      writeFileSync(join(path, "fixture"), "wrong");
+      await expect(prepare({ hub: path })).rejects.toThrow(/failed/);
+      await expect(prepare()).rejects.toThrow(/failed/);
+      expect(readFileSync(join(path, "fixture"), "utf8")).toBe("wrong");
+      const file = join(directory, "existing.json");
+      writeFileSync(
+        file,
+        JSON.stringify({
+          ...result.definitions[0],
+          labels: { identity: { id: family, name: "Legacy", version: "git" } },
+        }),
+      );
+      const imported = await prepareResources({
         family,
         directory,
-        input: PreparationInput.parse({ reuse, values: { harborPython: fake } }),
+        input: PreparationInput.parse({ registrationFile: file }),
       });
-    const result = await prepare();
-    const path = join(directory, "resources", "hub");
-    expect(result.definitions[0]).toMatchObject({
-      path,
-      adapter: "harbor",
-      config: { harborVersion: "0.27.0" },
-      labels: { identity: { id: family, version: "4.1.1", variant: "Harbor Hub revision 6" } },
-    });
-    expect((await prepare({ hub: path })).definitions).toEqual(result.definitions);
-    writeFileSync(join(path, "fixture"), "wrong");
-    await expect(prepare({ hub: path })).rejects.toThrow(/failed/);
-    await expect(prepare()).rejects.toThrow(/failed/);
-    expect(readFileSync(join(path, "fixture"), "utf8")).toBe("wrong");
-    const file = join(directory, "existing.json");
-    writeFileSync(
-      file,
-      JSON.stringify({
-        ...result.definitions[0],
-        labels: { identity: { id: family, name: "Legacy", version: "git" } },
-      }),
-    );
-    const imported = await prepareResources({
-      family,
-      directory,
-      input: PreparationInput.parse({ registrationFile: file }),
-    });
-    expect(imported.definitions[0]?.labels?.identity?.version).toBe("git");
-  });
+      expect(imported.definitions[0]?.labels?.identity?.version).toBe("git");
+    },
+  );
 
   it("pins a probed official version and never falls back on a failed probe", async () => {
     const family = "terminal-bench-4";

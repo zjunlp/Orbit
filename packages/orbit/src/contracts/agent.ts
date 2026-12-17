@@ -1,16 +1,24 @@
 import { z } from "zod";
 import { AuthKind, EnvName } from "./common.ts";
 
-const TranscriptFormat = z.object({
-  glob: z
-    .string()
-    .min(1)
-    .refine(
-      (g) => !g.startsWith("/") && !g.split("/").includes(".."),
-      "use a glob below the Agent home",
-    ),
-  format: z.enum(["codex", "claude-code", "jsonl", "none"]).default("none"),
-});
+const TranscriptFormat = z
+  .object({
+    glob: z
+      .string()
+      .min(1)
+      .refine(
+        (g) => !g.startsWith("/") && !g.split("/").includes(".."),
+        "use a glob below the Agent home",
+      ),
+    format: z.enum(["codex", "claude-code", "jsonl", "atif", "none"]).default("none"),
+  })
+  .refine(
+    (t) =>
+      t.format !== "atif" ||
+      (t.glob.length <= 4096 &&
+        t.glob.split("/").every((p) => /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(p))),
+    "ATIF requires a single literal relative path below the Agent home",
+  );
 
 /**
  * An Agent an experiment can drive. Built-ins (codex, claude-code) have code behind them; other
