@@ -10,6 +10,7 @@ import {
   readConfig,
   writeConfig,
 } from "../config/paths.ts";
+import { loadSampling, samplingFile } from "../config/sampling.ts";
 import { type Run, type RunSpecInput, RunSubmissionRequestId } from "../contracts/index.ts";
 import { acquireProcessLock, ProcessLockError } from "../lib/lock.ts";
 import { VERSION } from "../lib/version.ts";
@@ -304,15 +305,24 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
 
   program
     .command("config")
-    .description("show or set data directory or live Docker concurrency limit")
-    .argument("[key]", "data or max-docker-runs")
+    .description("show sampling configuration, or show or set data directory or Docker concurrency")
+    .argument("[key]", "data, sampling or max-docker-runs")
     .argument("[value]", "absolute directory, or positive limit / unlimited")
     .action((key: string | undefined, value: string | undefined) => {
       if (!key) {
+        console.log(`sampling  ${samplingFile(paths.home)}  (loaded at daemon start)`);
         console.log(`home  ${paths.home}  (database, profiles, config)`);
         console.log(`data  ${paths.data}  (runs, staging; from ${paths.dataSource})`);
         console.log(
           `max-docker-runs  ${readConfig(paths.config).maxConcurrentDockerRuns ?? "unlimited"}`,
+        );
+        return;
+      }
+      if (key === "sampling") {
+        if (value !== undefined)
+          throw new Error(`edit ${samplingFile(paths.home)} and restart the daemon`);
+        console.log(
+          JSON.stringify({ file: samplingFile(paths.home), ...loadSampling(paths.home) }, null, 2),
         );
         return;
       }
@@ -331,7 +341,8 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
         console.log(`Docker concurrency set to ${value}; takes effect on the next scheduling tick`);
         return;
       }
-      if (key !== "data") throw new Error(`unknown config key ${key} (data, max-docker-runs)`);
+      if (key !== "data")
+        throw new Error(`unknown config key ${key} (data, sampling, max-docker-runs)`);
       if (!value) return console.log(paths.data);
       const dir = resolve(value);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -357,6 +368,20 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
       const [run, metrics] = await Promise.all([c.get(id), c.metrics(id)]);
       print(o.json, { run, metrics: metrics.summary, metricsRead: metricsReadInfo(metrics) }, () =>
         formatRun(run, metrics.summary, metrics),
+      );
+    });
+
+  program
+    .command("samples <run>")
+    .description("print this Run's resource history as JSON")
+    .action(async (run: string) => {
+      const events = await (await client()).events(run);
+      console.log(
+        JSON.stringify(
+          events.filter((e) => e.kind === "resource_sample").map((e) => JSON.parse(e.message)),
+          null,
+          2,
+        ),
       );
     });
 

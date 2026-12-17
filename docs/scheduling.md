@@ -48,7 +48,7 @@
 | 启动保护 | `hostProtection`、`ORBIT_MAX_STARTING`（默认 4） | 数据盘少于 5 GB 或本地 starting 数达到上限时等待；有 compose 项目的 process Run（如官方 Harbor Trial）在首个环境启动前也计为 starting |
 | Docker 并发上限 | `maxConcurrentDockerRuns`（`orbit config max-docker-runs`） | 按持有活动租约的本地 Docker Run 计数，含启动与未确认清理；下个调度轮次生效，默认不限。启用自适应时该值是硬上界，未配置时取 48 |
 | 阶段事件 | Run 事件 | 已记录排队原因变化、`image_ready`、`container_start`，配合租约、命令、阶段和清理时间戳可归因等待与启动 |
-| 用量采样 | `runs/usage.ts`、`runs/sampling.ts` | cgroup 级 CPU／内存测量；内存准入扣除已测的匿名驻留量 |
+| 用量采样 | [`sampling.json`](guides/sampling.md)、`executor/usage.ts` | 每个 Run 的 CPU、内存和 IO，节点与 GPU 共享采集，按窗口保存。内存准入扣除已测的匿名驻留量 |
 | 失败快照 | `runs/checkpoint.ts` | 本地 Docker `commit` 与工作区副本；显式续跑 |
 | 服务容器与 after 阶段 | `runs/services.ts`、`runs/phases.ts` | Run 旁的附属容器；同一容器内的后续阶段 |
 | 多节点 | `cluster/`、`runs/placement.ts` | 主节点规划、worker 本机准入、镜像同步 |
@@ -182,6 +182,7 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
 
 ### M0 画像与预测（基础，其他模块的前提）
 
+- **资源曲线（已实现）** 使用 `orbit samples <run>` 读取当前 Run 的窗口统计。按时间对齐时，重叠 Run 的主机与 GPU 观测来自同一台机器，不能叠加。
 - **阶段计时**：在已有的 `image_ready`、`container_start` 事件之外，补齐 `created`、挂载、网络与 agent 安装各步，
   与现有的排队原因、命令、阶段和清理时间戳组成完整时间线。不新增状态，只增加事件。
 - **画像**：以 `(benchmark, benchmarkRevision, task, phase, candidateDigest?)` 为键，从已完成的 Run 计算耗时、

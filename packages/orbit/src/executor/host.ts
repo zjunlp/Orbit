@@ -9,6 +9,7 @@ import type { Redactor } from "../lib/redact.ts";
 import type { Store } from "../store/index.ts";
 import type { Control } from "./control.ts";
 import type { GpuMode } from "./docker.ts";
+import type { UsageHistory } from "./history.ts";
 import type { UsageSampler } from "./usage.ts";
 
 /** The Agent CLI and credentials prepared for a run's `spec.auth` (see harness `prepareAgent`). */
@@ -38,6 +39,7 @@ export interface ExecutionHost {
   readonly shim: string[] | undefined;
   /** Resource sampling period (ms). */
   readonly usageMs: number | undefined;
+  readonly usageHistory?: UsageHistory;
   /** Runs with an active launch or watch task in this process. */
   readonly active: Map<string, Control>;
   readonly samplers: Map<string, UsageSampler>;

@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { AuthStore } from "../auth/index.ts";
 import { type OrbitPaths, type RunDirs, runDirs } from "../config/paths.ts";
+import { DEFAULT_SAMPLING, type SamplingConfig } from "../config/sampling.ts";
 import type { AtifSource, AtifTrajectory } from "../contracts/index.ts";
 import {
   type AuthTestResult,
@@ -39,6 +40,7 @@ import { keepsContainer } from "../executor/container/phases.ts";
 import * as watch from "../executor/container/watch.ts";
 import { type Control, containerName, DOCKER_RETRY_MS } from "../executor/control.ts";
 import * as docker from "../executor/docker.ts";
+import { UsageHistory } from "../executor/history.ts";
 import * as processBackend from "../executor/process/backend.ts";
 import { SECRET_NAME } from "../executor/process/group.ts";
 import type { UsageSampler } from "../executor/usage.ts";
@@ -50,6 +52,7 @@ import { newId, nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
 import { cpuCapacity, memoryCapacity } from "../resources/allocate.ts";
 import { gpuCapacity } from "../resources/gpu-capacity.ts";
+import { createNodeSampler } from "../resources/sampling.ts";
 import { resolveAgentRef } from "../sessions/index.ts";
 import { trajectoryTokens } from "../sessions/tokens.ts";
 import {
@@ -98,7 +101,8 @@ export interface RunServiceDeps {
    * `docker` shim calling `<prefix> __docker-shim`. Without it process runs are rejected.
    */
   shim?: string[];
-  /** Resource sampling period of running runs (default 5 s). */
+  sampling?: SamplingConfig;
+  /** Override the per-Run period in tests. */
   usageMs?: number;
 }
 
@@ -167,6 +171,18 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     super();
     this.setMaxListeners(20);
     const service = this;
+    const sampling = deps.sampling ?? DEFAULT_SAMPLING;
+    const usageHistory = sampling.historySec
+      ? new UsageHistory(
+          sampling,
+          (id, message) => deps.store.addEvent(id, "resource_sample", message),
+          () =>
+            createNodeSampler(
+              deps.paths.gpus,
+              sampling.inferenceFile ?? process.env.ORBIT_ADAPTIVE_INFERENCE_FILE,
+            ),
+        )
+      : undefined;
     this.context = {
       get store() {
         return service.store;
@@ -189,9 +205,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       get shim() {
         return service.deps.shim;
       },
-      get usageMs() {
-        return service.deps.usageMs;
-      },
+      usageHistory,
+      usageMs: deps.usageMs ?? sampling.runSec * 1000,
       get active() {
         return service.active;
       },
@@ -337,6 +352,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       clearTimeout(a.setupTimeout);
     }
     for (const u of this.samplers.values()) u.halt();
+    this.context.usageHistory?.stop();
   }
 
   private async probeResources(): Promise<NodeResources> {

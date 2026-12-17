@@ -12,7 +12,7 @@ the noise allowance is four cores. The schedulable amount is `80 − 32 − (48 
 An eight-core request waits. Keeping the Run open for a minute does not increase that capacity.
 If its recent measured use instead accounts for 32 of the busy cores, 36 cores are schedulable.
 
-CPU sampling normally occurs every five seconds. New containers/processes need two readings;
+[Per-Run CPU sampling](sampling.md) defaults to ten seconds. New containers/processes need two readings;
 restarts rebuild the baseline. Missing, reset or expired counters do not establish idle usage.
 Samples older than 15 seconds and intervals longer than 15 seconds are excluded from admission;
 resource reports have a two-second cache. Historical peaks and means never serve as current usage.

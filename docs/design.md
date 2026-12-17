@@ -261,8 +261,9 @@ daemon 重启后按 pid + 启动时间重新接管。process Run 只在提交节
   `--smoke '<cmd>'` 先用相同设置跑试跑 Run，成功才提交正式 Run（`parentId` 指向试跑），等待在 CLI 中进行。
 - **失败也保留证据**：任何终态都先采集日志与 `$ORBIT_OUTPUT` 再清理；日志读到 EOF，截断必须标记。执行超时计时在确认退出后停止，
   收尾不计入执行时限。bench 只识别调度器的完整超时原因，不匹配日志中的 timeout 字样。
-- **实测用量**（`Run.usage`，`runs/usage.ts`）：每 5 s 采样 cgroup v2（docker）或进程组 `/proc`（process，含 `orbit.parent` 子容器），
+- **实测用量**（`Run.usage`，`executor/usage.ts`）默认每 10 s 采样 cgroup v2（docker）或进程组 `/proc`（process，含 `orbit.parent` 子容器），
   GPU 显存按 pid 匹配；记录峰值/均值 CPU、峰值内存、显存（合计与最忙单卡）、OOM。初始化零值不当作实测（`contracts/metrics.ts`）。
+- **[采样配置](guides/sampling.md)** 由 daemon 启动时从 `sampling.json` 加载。活动 Run 共享节点和 GPU 探测，默认各 5 s。每 20 s 通过既有 Run 事件记录窗口统计，结束时补记尾窗。资源历史不作为准入依据。
 - **指标读取**（`records.readMetrics`）：有界扫描 JSONL，限制指标名数、单行长度与点数（在线降采样，保留首末与极值），
   坏行计入诊断；读取失败不冒充空结果。
 - **会话关联**：CLI 提交时识别调用它的 Agent（`ORBIT_AGENT` 或祖先进程中的 `claude` / `codex` 及其会话 ID）；

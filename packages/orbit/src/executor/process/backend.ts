@@ -179,8 +179,7 @@ export async function watchProcess(
   id: string,
   exited: Promise<number | null> | null,
 ): Promise<void> {
-  const ctl = ctx.control(id);
-  startUsage(ctx, id, async () => {
+  const dispose = startUsage(ctx, id, async () => {
     const r = ctx.mustGet(id);
     const children = (await docker.containersWithLabel(LABEL_PARENT, id)) ?? [];
     return {
@@ -189,6 +188,11 @@ export async function watchProcess(
       gpus: (r.lease?.gpuIds.length ?? 0) > 0,
     };
   });
+  return waitForProcess(ctx, id, exited).finally(dispose);
+}
+
+async function waitForProcess(ctx: Context, id: string, exited: Promise<number | null> | null) {
+  const ctl = ctx.control(id);
   let code: number | null = null;
   if (exited) code = await exited;
   else {

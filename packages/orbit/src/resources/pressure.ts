@@ -7,6 +7,8 @@ const gateway = z.object({
   observedAtMs: z.number().nonnegative(),
   waiting: z.int().nonnegative(),
   latencyMs: z.number().positive(),
+  running: z.int().nonnegative().optional().catch(undefined),
+  kvCachePct: z.number().min(0).max(100).optional().catch(undefined),
 });
 
 export function parseIoPressure(text: string): number | undefined {
@@ -14,7 +16,7 @@ export function parseIoPressure(text: string): number | undefined {
   return pct <= 100 ? pct : undefined;
 }
 
-async function readGateway(path: string, now: number) {
+export async function readGateway(path: string, now: number) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat();
@@ -23,11 +25,11 @@ async function readGateway(path: string, now: number) {
     const bytes = Buffer.alloc(stat.size + 1);
     const { bytesRead } = await file.read(bytes);
     if (bytesRead !== stat.size) return;
-    const { observedAtMs, waiting, latencyMs } = gateway.parse(
+    const { observedAtMs, ...signals } = gateway.parse(
       JSON.parse(bytes.toString("utf8", 0, bytesRead)),
     );
     const age = now - observedAtMs;
-    if (age >= 0 && age <= 30_000) return { waiting, latencyMs };
+    if (age >= 0 && age <= 30_000) return signals;
   } finally {
     await file.close();
   }
@@ -47,6 +49,9 @@ export async function readPressure(
   ]);
   return {
     ...(ioPct !== undefined && { ioPct }),
-    ...(inferenceFile !== undefined && (inference ?? { stale: true })),
+    ...(inferenceFile !== undefined &&
+      (inference
+        ? { waiting: inference.waiting, latencyMs: inference.latencyMs }
+        : { stale: true })),
   };
 }
