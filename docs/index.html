@@ -5,6 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Orbit · Agent 评测与资源调度</title>
     <meta name="description" content="Orbit 是 ZJUNLP 的开源 Agent 评测与资源调度平台。在自己的机器上运行基准测试，查看轨迹并为 RSI 实验调度计算资源。">
+    <meta property="og:title" content="Orbit · Agent evaluation and resource scheduling">
+    <meta property="og:description" content="Run agent benchmarks on your own machines. Trace each score to the task, run and evidence behind it.">
+    <meta property="og:image" content="https://zjunlp.github.io/Orbit/assets/home/moon.webp">
+    <meta property="og:url" content="https://zjunlp.github.io/Orbit/">
+    <link rel="canonical" href="https://zjunlp.github.io/Orbit/">
+    <link rel="alternate" hreflang="en" href="https://zjunlp.github.io/Orbit/?lang=en">
+    <link rel="alternate" hreflang="zh-CN" href="https://zjunlp.github.io/Orbit/">
+    <link rel="preload" href="assets/home/inter.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="icon" href="assets/home/orbit.webp">
     <link rel="stylesheet" href="assets/home/home.css">
     <script defer src="assets/home/home.js"></script>
@@ -18,17 +26,23 @@
       <symbol id="book" viewBox="0 0 24 24">
         <path d="M12 6q-4-3-10-1v14q6-2 10 1 4-3 10-1V5q-6-2-10 1Zm0 0v14"/>
       </symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+      <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 18 6M6 6h12v12"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+      <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     </svg>
+    <a class="skip" href="#title" data-en="Skip to content">跳到正文</a>
 
     <header>
       <div class="wrap header-row">
         <a class="brand" href="#overview"><img src="assets/home/orbit.webp" alt="" width="48" height="48">Orbit</a>
-        <nav id="nav">
+        <nav id="nav" aria-label="主导航">
           <a href="#overview" aria-current="location" data-en="Overview">概览</a>
-          <a href="#workflow" data-en="Workflow">工作流程</a>
-          <a href="#integrations" data-en="Integrations">集成生态</a>
+          <a href="#workflow" data-en="Workflow">评测流程</a>
+          <a href="#integrations" data-en="Integrations">集成目录</a>
           <a href="#start" data-en="Quickstart">快速开始</a>
-          <a href="https://github.com/zjunlp/Orbit/blob/main/docs/README.md" data-en="Docs">文档</a>
+          <a href="https://github.com/zjunlp/Orbit/blob/main/docs/README.md"><span data-en="Docs">文档</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
         </nav>
         <div class="utilities">
           <button id="language" type="button">
@@ -49,219 +63,396 @@
     </header>
 
     <main>
-      <section class="hero wrap" aria-labelledby="title">
-        <div class="intro">
-          <div class="eyebrow">ZJUNLP <span class="separator">/</span> OPEN SOURCE</div>
-          <h1 id="title">Orbit</h1>
-          <p class="tagline" data-en="Agent evaluation and scheduling">Agent 评测与资源调度平台</p>
-          <p class="summary" data-en="Evaluate agents across benchmarks, review trajectories locally, and schedule CPU, memory and GPUs for recursive self-improvement (RSI) experiments.">在多个基准上评测 Agent，在本地对比分数与运行轨迹。为递归自我改进（RSI）实验调度 CPU、内存和 GPU。</p>
-          <div class="actions">
-            <a class="primary" href="#start"><svg aria-hidden="true"><use href="#terminal"/></svg><span data-en="Get started">快速开始</span></a>
-            <button class="copy install" type="button">
-              <code>npm install -g @zjunlp/orbit</code>
-              <svg aria-hidden="true"><use href="#clipboard"/></svg>
-            </button>
+      <section class="hero" aria-labelledby="title">
+        <div class="wrap hero-grid">
+          <div class="intro">
+            <div class="byline">
+              <a class="release" href="https://github.com/zjunlp/Orbit/releases/tag/v0.3.0"><span data-en="v0.3.0">v0.3.0</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+              <span>ZJUNLP<span class="slash"> / </span>OPEN SOURCE</span>
+            </div>
+            <h1 id="title" tabindex="-1">Orbit<span>.</span></h1>
+            <p class="tagline" data-en="Agent evaluation and scheduling">Agent 评测与资源调度</p>
+            <p class="summary" data-en="Compare agents on the same tasks and trace each score back to its evidence. Orbit schedules CPU, memory and GPUs on your machines.">在同一组任务上对比 Agent，追溯每个分数的依据。由 Orbit 在本地调度 CPU、内存和 GPU。</p>
+            <div class="actions">
+              <a class="primary" href="#start"><span data-en="Get started">快速开始</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+              <a class="secondary" href="#workflow"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#book"/></svg><span data-en="View example">查看评测示例</span></a>
+            </div>
+            <div class="install">
+              <span aria-hidden="true">$</span>
+              <code id="install-command">npm install -g @zjunlp/orbit</code>
+              <button type="button" class="copy" data-copy="install-command" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button>
+            </div>
           </div>
-        </div>
-        <div class="art">
-          <svg class="scene" viewBox="0 0 1536 1024" fill="none" aria-hidden="true">
-            <defs>
-              <image id="engraving" href="assets/home/moon.webp" width="1536" height="1024"/>
-              <clipPath id="sky">
-                <path d="M0 0H1076V138L1150 206L1190 268H1536V1024H0Z"/>
-              </clipPath>
-              <clipPath id="far-side">
-                <path clip-rule="evenodd" d="M-200 -200H1736V1224H-200Z M304 512a455 470 0 1 0 910 0a455 470 0 1 0-910 0"/>
-              </clipPath>
-              <clipPath id="probe">
-                <path d="M1201 194L1205 179L1212 118L1256 102L1257 96L1272 92L1274 89C1236 87 1256 55 1296 50C1328 46 1311 76 1290 84L1292 96L1319 113L1342 40A4 4 0 1 1 1348 41L1325 115L1333 121L1320 188L1280 206L1278 222L1267 221L1264 214L1254 210L1247 228L1231 228L1228 220L1231 206L1214 199L1203 203Z"/>
-              </clipPath>
-              <pattern id="cells" patternUnits="userSpaceOnUse" width="26" height="14">
-                <rect width="26" height="14" rx="1.5" fill="#222326" stroke="#ededeb" stroke-width="1.3"/>
-                <path d="M3 4H23M3 7H23M3 10H23" stroke="#555" stroke-width=".8"/>
-              </pattern>
-              <g id="panel" stroke="#16171a" stroke-width="2.5">
-                <rect x="-3" y="-3" width="136" height="62" rx="2" fill="#fff"/>
-                <path d="M0 0H130V56H0Z" fill="url(#cells)" stroke-width="1"/>
+          <div class="art">
+            <svg class="dial" viewBox="0 0 600 400" fill="none" aria-hidden="true">
+              <g stroke="currentColor" stroke-width=".7">
+                <circle cx="300" cy="200" r="207" stroke-dasharray="1.2 5.3"/>
+                <circle cx="300" cy="200" r="218" stroke-width="7" stroke-dasharray=".7 6.15"/>
+                <circle cx="300" cy="200" r="220" stroke-width="13" stroke-dasharray="1 68.115"/>
+                <path d="M2 200h596M300 -48v496" stroke-dasharray="4 5"/>
+                <path d="M24 44h12m-6-6v12m536 302h12m-6-6v12"/>
               </g>
-            </defs>
-            <path id="orbit-path" d="M1465 152C1516 235 1208 459 841 628S109 917 74 830S338 527 717 341S1414 69 1465 152Z" stroke="#ff5b0b" stroke-width="4"/>
-            <use href="#engraving" clip-path="url(#sky)"/>
-            <g id="flight" clip-path="url(#far-side)">
-              <g id="satellite" transform="translate(1265 134) scale(.82)">
-                <g transform="rotate(22)">
-                  <path d="M-88 -7H88V-1H-88ZM-88 6H88V12H-88Z" fill="#e1e1df" stroke="#121316" stroke-width="2.5"/>
-                  <g id="panels" transform="skewX(-17)">
-                    <use href="#panel" transform="translate(-76 -28) scale(-1 1)"/>
-                    <use href="#panel" x="76" y="-28"/>
+            </svg>
+            <svg class="scene" viewBox="0 0 1536 1024" fill="none" aria-hidden="true">
+              <defs>
+                <image id="engraving" href="assets/home/moon.webp" width="1536" height="1024"/>
+                <clipPath id="sky">
+                  <path d="M0 0H1076V138L1150 206L1190 268H1536V1024H0Z"/>
+                </clipPath>
+                <clipPath id="far-side">
+                  <path clip-rule="evenodd" d="M-200 -200H1736V1224H-200Z M304 512a455 470 0 1 0 910 0a455 470 0 1 0-910 0"/>
+                </clipPath>
+                <clipPath id="probe">
+                  <path d="M1201 194L1205 179L1212 118L1256 102L1257 96L1272 92L1274 89C1236 87 1256 55 1296 50C1328 46 1311 76 1290 84L1292 96L1319 113L1342 40A4 4 0 1 1 1348 41L1325 115L1333 121L1320 188L1280 206L1278 222L1267 221L1264 214L1254 210L1247 228L1231 228L1228 220L1231 206L1214 199L1203 203Z"/>
+                </clipPath>
+                <pattern id="cells" patternUnits="userSpaceOnUse" width="26" height="14">
+                  <rect width="26" height="14" rx="1.5" fill="#222326" stroke="#ededeb" stroke-width="1.3"/>
+                  <path d="M3 4H23M3 7H23M3 10H23" stroke="#555" stroke-width=".8"/>
+                </pattern>
+                <g id="panel" stroke="#16171a" stroke-width="2.5">
+                  <rect x="-3" y="-3" width="136" height="62" rx="2" fill="#fff"/>
+                  <path d="M0 0H130V56H0Z" fill="url(#cells)" stroke-width="1"/>
+                </g>
+              </defs>
+              <path id="orbit-path" d="M1465 152C1516 235 1208 459 841 628S109 917 74 830S338 527 717 341S1414 69 1465 152Z" stroke="#ff5b0b" stroke-width="4"/>
+              <use href="#engraving" clip-path="url(#sky)"/>
+              <g id="flight" clip-path="url(#far-side)">
+                <g id="satellite" transform="translate(1265 134) scale(.82)">
+                  <g transform="rotate(22)">
+                    <path d="M-88 -7H88V-1H-88ZM-88 6H88V12H-88Z" fill="#e1e1df" stroke="#121316" stroke-width="2.5"/>
+                    <g id="panels" transform="skewX(-17)">
+                      <use href="#panel" transform="translate(-76 -28) scale(-1 1)"/>
+                      <use href="#panel" x="76" y="-28"/>
+                    </g>
+                  </g>
+                  <g transform="translate(-1266 -157)">
+                    <use href="#engraving" clip-path="url(#probe)"/>
+                    <circle cx="1345" cy="38" r="4.8" fill="#ff5b0b"/>
                   </g>
                 </g>
-                <g transform="translate(-1266 -157)">
-                  <use href="#engraving" clip-path="url(#probe)"/>
-                  <circle cx="1345" cy="38" r="4.8" fill="#ff5b0b"/>
-                </g>
               </g>
-            </g>
-          </svg>
-          <button id="motion" type="button" hidden>
-            <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path class="pause" d="M5 4h3v12H5zm7 0h3v12h-3z"/>
-              <path class="play" d="M6 3.5v13L16 10z"/>
             </svg>
-          </button>
+            <div class="transport" hidden>
+              <button id="motion" type="button" aria-label="暂停卫星动画">
+                <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                  <path class="pause" d="M5 4h3v12H5zm7 0h3v12h-3z"/>
+                  <path class="play" d="M6 3.5v13L16 10z"/>
+                </svg>
+              </button>
+              <input id="phase" type="range" min="0" max="360" value="315" aria-label="调整卫星位置">
+              <span class="degrees" aria-hidden="true">315°</span>
+            </div>
+          </div>
         </div>
       </section>
 
       <div class="strip">
-        <dl class="stats wrap">
-          <div>
-            <dt data-en="Benchmark families">评测基准家族</dt>
-            <dd>
-              <svg viewBox="0 0 48 48" aria-hidden="true">
+        <div class="stats wrap">
+          <a href="#integrations">
+            <svg viewBox="0 0 48 48" aria-hidden="true">
                 <path d="m4 15 20-10 20 10-20 10Z"/><path class="accent" d="m5 24 19 10 19-10"/><path d="m5 33 19 10 19-10"/>
-              </svg>63
-            </dd>
-          </div>
-          <div>
-            <dt data-en="Built-in agent definitions">内置 Agent 定义</dt>
-            <dd>
-              <svg viewBox="0 0 48 48" aria-hidden="true">
+              </svg>
+            <span><strong>63</strong><span data-en="Benchmarks">评测基准家族</span></span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
+          </a>
+          <a href="#agents">
+            <svg viewBox="0 0 48 48" aria-hidden="true">
                 <path d="M24 8v7M3 23v9m42-9v9"/><rect x="8" y="15" width="32" height="25" rx="7"/>
                 <path class="accent" stroke-width="3.5" d="M18 25v5m12-5v5"/><circle cx="24" cy="6" r="2.6"/>
-              </svg>12
-            </dd>
-          </div>
-          <div>
-            <dt data-en="Integration methods">基准接入方式</dt>
-            <dd>
-              <svg viewBox="0 0 48 48" aria-hidden="true">
-                <rect x="5" y="5" width="15" height="15" rx="3"/><rect x="5" y="28" width="15" height="15" rx="3"/><rect x="28" y="28" width="15" height="15" rx="3"/>
-                <path class="accent" d="M35.5 5v15M28 12.5h15"/>
-              </svg>4
-            </dd>
-          </div>
-          <div>
-            <dt data-en="Open source license">开源许可证</dt>
-            <dd>
-              <svg viewBox="0 0 48 48" aria-hidden="true">
+              </svg>
+            <span><strong>12</strong><span data-en="Built-in agents">内置 Agent</span></span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
+          </a>
+          <a href="#rsi">
+            <svg viewBox="0 0 48 48" aria-hidden="true">
+                <path d="M9 20a16 16 0 0 1 29-5l3 5m-1-12 1 12-12-1M39 28a16 16 0 0 1-29 5l-3-5m1 12L7 28l12 1"/>
+                <circle cx="24" cy="24" r="5" class="accent"/>
+              </svg>
+            <span><strong>2</strong><span data-en="RSI frameworks">RSI 框架</span></span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
+          </a>
+          <a href="https://github.com/zjunlp/Orbit/blob/main/LICENSE">
+            <svg viewBox="0 0 48 48" aria-hidden="true">
                 <path d="M24 4v36M14 42h20M4 13l20-4 20 4M10 12 3 29h14Zm28 0-7 17h14Z"/>
                 <path class="accent" d="M3 29a7.5 7.5 0 0 0 14 0zm28 0a7.5 7.5 0 0 0 14 0z"/>
-              </svg>MIT
-            </dd>
-          </div>
-        </dl>
+              </svg>
+            <span><strong>MIT</strong><span data-en="License">开源许可</span></span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg>
+          </a>
+        </div>
       </div>
 
       <section id="workflow" class="section wrap" aria-labelledby="flow-title">
         <div class="eyebrow">Workflow</div>
-        <h2 id="flow-title" data-en="From setup to review">从选择任务到复盘结果</h2>
+        <h2 id="flow-title" data-en="Behind every score">从一个分数看懂评测</h2>
         <div class="flow-grid">
           <div class="stages">
-            <button type="button" data-stage aria-controls="select" aria-pressed="true">
-              <span data-en="Choose a benchmark and agent">选择基准与 Agent</span>
-              <span data-en="Check tasks, prerequisites and available agents before registering a local setup.">从目录查看任务、运行要求与可用的 Agent，再登记本地评测环境。</span>
+            <button type="button" data-stage="report" aria-controls="report" aria-pressed="true">
+              <span class="index">01</span>
+              <span><strong data-en="Compare results">对比评测结果</strong><span data-en="Compare two attempts per method on the same addition task. Select a row to inspect its score.">同一道加法题，空答案和参考答案各运行两次。选中一行，查看它为什么得到这个分数。</span></span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
             </button>
-            <button type="button" data-stage aria-controls="schedule" aria-pressed="false">
-              <span data-en="Schedule compute">调度计算资源</span>
-              <span data-en="Queue work by CPU and memory needs. Reserve a whole GPU or share it by expected memory use.">根据 CPU 和内存需求排队。GPU 可独占，也可按预估显存用量共享。</span>
+            <button type="button" data-stage="evidence" aria-controls="evidence" aria-pressed="false">
+              <span class="index">02</span>
+              <span><strong data-en="Trace a score">追溯验证证据</strong><span data-en="Pin a report revision and find valid trials below full credit. Distinguish wrong answers from missing evidence or execution errors.">固定报告版本，筛选未得满分的有效样本。区分答错、执行失败和缺少验证证据。</span></span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
             </button>
-            <button type="button" data-stage aria-controls="review" aria-pressed="false">
-              <span data-en="Inspect the results">复核评分与轨迹</span>
-              <span data-en="Compare configurations and trace a score back to the task, logs and agent actions.">对比配置和分数，回到具体样本查看任务、日志和 Agent 的操作轨迹。</span>
+            <button type="button" data-stage="schedule" aria-controls="schedule" aria-pressed="false">
+              <span class="index">03</span>
+              <span><strong data-en="Inspect scheduling">了解资源调度</strong><span data-en="Queue runs by CPU, memory and GPU needs. Inspect time spent waiting and running. Orbit releases reservations after cleanup.">任务按 CPU、内存和 GPU 需求排队，确认清理后释放资源。查看每次运行的排队与执行耗时。</span></span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg>
             </button>
           </div>
-          <div class="console" aria-live="polite">
-            <div class="console-bar"><svg aria-hidden="true"><use href="#terminal"/></svg>orbit <span class="separator">/</span> CLI</div>
-            <div id="select">
-              <p data-en="# Inspect the HumanEval integration"># 查看 HumanEval 的接入范围</p>
-              <code>orbit bench catalog humaneval</code>
-              <p data-en="# List agent definitions"># 列出 Agent 定义</p>
-              <code>orbit agent ls</code>
-              <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-onboarding.md" data-en="Benchmark setup guide">基准接入指南</a>
+
+          <p class="stage-hint"></p>
+          <div class="demo">
+            <div class="demo-head">
+              <span><img src="assets/home/orbit.webp" width="32" height="32" alt="">Orbit <i>/</i> demo <i>/</i> addition</span>
+              <span data-en="Tutorial example">教程示例</span>
+            </div>
+            <div id="report">
+              <div class="paper">
+                <div class="paper-title"><h3 data-en="Evaluation report">评测报告</h3><span>REV. 01</span></div>
+                <div class="report-row labels">
+                  <span data-en="Method">对照方法</span><span data-en="Valid">有效试验</span><span data-en="Score">得分</span>
+                </div>
+                <button class="report-row" data-method="empty" aria-pressed="false" type="button">
+                  <span>empty</span><span>2 / 2</span><span><i></i>0%</span>
+                </button>
+                <button class="report-row" data-method="oracle" aria-pressed="true" type="button">
+                  <span>oracle</span><span>2 / 2</span><span><i></i>100%</span>
+                </button>
+                <div aria-live="polite" class="verdict">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg>
+                  <p id="oracle-note" data-en="17 + 25 = 42. The reference solver writes 42 to answer.txt. Each raw score of 1/1 appears as 100% in the report.">17 + 25 = 42。参考程序将 42 写入 answer.txt。两次原始判分都是 1/1，报告显示为 100%。</p>
+                  <p id="empty-note" hidden data-en="The empty control writes no answer. The grader completed both trials. Each 0/1 is a valid score of 0%.">空答案对照没有提交答案。评分器正常执行，两次原始判分都是 0/1，报告显示为有效的 0%。</p>
+                </div>
+              </div>
+              <div class="demo-foot">
+                <div class="command"><code id="report-cmd">orbit bench report JOB_ID --revision 1</code><button type="button" class="copy" data-copy="report-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evaluation-history.md"><span data-en="Evaluation history">评测历史</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+              </div>
+            </div>
+            <div id="evidence" hidden>
+              <div class="paper">
+                <div class="paper-title"><h3 data-en="Trials below full credit">未得满分的样本</h3><span>REV. 01</span></div>
+                <dl class="facts">
+                  <div><dt data-en="Task">任务</dt><dd>addition</dd></div>
+                  <div><dt data-en="Filter">筛选条件</dt><dd>--outcome fail</dd></div>
+                  <div><dt data-en="Matched trials">匹配的试验</dt><dd>empty #1 · empty #2</dd></div>
+                  <div><dt data-en="Raw verdict">原始判分</dt><dd>valid · 0 / 1</dd></div>
+                </dl>
+                <p data-en="Replace JOB_ID with the calibration job ID to read verification evidence for both trials.">用校准得到的作业 ID 替换 JOB_ID，即可查询两个样本的验证记录。</p>
+              </div>
+              <div class="demo-foot">
+                <div class="command"><code id="evidence-cmd">orbit evidence query JOB_ID --report 1 --outcome fail --include verification --json</code><button type="button" class="copy" data-copy="evidence-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evidence.md"><span data-en="Evidence queries">证据查询</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+              </div>
             </div>
             <div id="schedule" hidden>
-              <p data-en="# Check available CPU, memory and GPUs"># 查看 CPU、内存与 GPU 的可用量</p>
-              <code>orbit resources</code>
-              <p data-en="# Replace JOB_ID with an evaluation ID"># 将 JOB_ID 替换为评测作业 ID</p>
-              <code>orbit bench usage JOB_ID</code>
-              <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/gpu-memory-sharing.md" data-en="GPU scheduling guide">GPU 调度指南</a>
-            </div>
-            <div id="review" hidden>
-              <p data-en="# Find completed evaluations"># 查找已完成的评测</p>
-              <code>orbit bench jobs --state done</code>
-              <p data-en="# Open the local evaluation workspace"># 打开本地评测工作台</p>
-              <code>orbit web --open</code>
-              <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evaluation-history.md" data-en="Evaluation review guide">评测复盘指南</a>
+              <div class="paper">
+                <div class="paper-title"><h3 data-en="Solve request">解题资源申请</h3><span>resources.json</span></div>
+                <div class="budgets">
+                  <span><b>1</b> CPU</span><span><b>1</b> GiB RAM</span><span><b>0</b> GPU</span>
+                </div>
+                <p data-en="These are CPU tutorial requests. Check measured usage with orbit bench usage JOB_ID. GPU tasks can request exclusive devices or reserve a share of GPU memory.">这是 CPU 教程申请的资源。实测用量见 orbit bench usage JOB_ID。GPU 任务可选择独占或按显存预留共享。</p>
+              </div>
+              <div class="demo-foot">
+                <div class="command"><code id="timeline-cmd">orbit bench timeline JOB_ID</code><button type="button" class="copy" data-copy="timeline-cmd" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/gpu-memory-sharing.md"><span data-en="GPU scheduling">GPU 调度指南</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <section id="integrations" class="section wrap" aria-labelledby="integrations-title">
+
+      <section id="integrations" class="section wrap" aria-labelledby="library-title">
         <div class="eyebrow">Integrations</div>
         <div class="section-head">
-          <h2 id="integrations-title" data-en="What works with Orbit">集成生态</h2>
-          <div class="switcher">
-            <button type="button" data-group aria-pressed="true" aria-controls="benchmarks" data-en="Benchmarks">评测基准</button>
-            <button type="button" data-group aria-pressed="false" aria-controls="agents" data-en="Agents">Agent</button>
-            <button type="button" data-group aria-pressed="false" aria-controls="rsi" data-en="RSI frameworks">RSI 框架</button>
+          <h2 id="library-title" data-en="Explore integrations">探索集成目录</h2>
+          <div class="tabs">
+            <button type="button" data-group="benchmarks" aria-pressed="true" aria-controls="benchmarks"><span data-en="Benchmarks">评测基准</span></button>
+            <button type="button" data-group="agents" aria-pressed="false" aria-controls="agents"><span data-en="Agents">Agent</span></button>
+            <button type="button" data-group="rsi" aria-pressed="false" aria-controls="rsi"><span data-en="RSI frameworks">RSI 框架</span></button>
           </div>
         </div>
         <div id="benchmarks">
-          <dl class="examples">
-            <div><dt data-en="Code and terminals">代码与终端</dt><dd>HumanEval, SWE-bench, Terminal-Bench 4.0</dd></div>
-            <div><dt data-en="Research and model development">科研与模型开发</dt><dd>ASI-Bench, ResearchClawBench, PostTrainBench</dd></div>
-            <div><dt data-en="Tools and interaction">工具与交互</dt><dd>BFCL, τ²-bench, AppWorld, AgentDojo</dd></div>
-            <div><dt data-en="Browsers and devices">浏览器与设备</dt><dd>WebVoyager, Online-Mind2Web, OSWorld-V2, MobileWorld</dd></div>
-            <div><dt data-en="Knowledge and multimodality">知识与多模态</dt><dd>HLE, LegalBench, HealthBench, MMAU</dd></div>
-            <div><dt data-en="Embodied tasks">具身任务</dt><dd>LIBERO, SimplerEnv, RoboTwin, RoboCasa365</dd></div>
-          </dl>
-          <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/catalog.md"><svg aria-hidden="true"><use href="#book"/></svg><span data-en="Full catalog and integration scope">完整目录与接入范围</span></a>
-          <p data-en="Bring your own benchmark through Harbor, a manifest, the Python SDK or a native adapter.">也可以通过 Harbor、Manifest、Python SDK 或原生适配器接入自己的基准。</p>
+          <div class="tools">
+            <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#search"/></svg><input type="search" id="query" aria-label="搜索基准" placeholder="搜索名称或 ID" autocomplete="off"></label>
+            <div class="filters">
+              <button type="button" data-category="all" aria-pressed="true" data-en="All">全部</button>
+              <button type="button" data-category="software" aria-pressed="false" data-en="Coding">代码与终端</button>
+              <button type="button" data-category="research" aria-pressed="false" data-en="Research">科研</button>
+              <button type="button" data-category="tools" aria-pressed="false" data-en="Tools">工具与交互</button>
+              <button type="button" data-category="web" aria-pressed="false" data-en="Web & devices">浏览器与设备</button>
+              <button type="button" data-category="knowledge" aria-pressed="false" data-en="Knowledge">知识与多模态</button>
+              <button type="button" data-category="embodied" aria-pressed="false" data-en="Embodied">具身智能</button>
+            </div>
+          </div>
+          <div class="grid" id="families">
+            <a data-family="swebench" data-topic="software" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/swebench/README.md">SWE-bench</a>
+            <a data-family="asi-bench" data-topic="research" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/bench-adapter.md#asi-bench-版本兼容">ASI-Bench</a>
+            <a data-family="bfcl" data-topic="tools" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/bfcl-multiturn/README.md">BFCL</a>
+            <a data-family="miniwob" data-topic="web" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/browsergym/README.md">MiniWoB++</a>
+            <a data-family="hle" data-topic="knowledge" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/hle/README.md">Humanity's Last Exam</a>
+            <a data-family="embodied-first-exam" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/embodied-first-exam.md">Embodied First Exam</a>
+            <a data-family="humaneval" data-topic="software" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/humaneval/README.md">HumanEval</a>
+            <a data-family="longds" data-topic="research" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/longds/README.md">LongDS-Bench</a>
+            <a data-family="tau2-bench" data-topic="tools" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/tau2/README.md">τ²-bench</a>
+            <a data-family="webvoyager" data-topic="web" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/cua-lite/README.md#web-backends-and-terminal-judges">WebVoyager</a>
+            <a data-family="legalbench" data-topic="knowledge" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/legalbench/README.md">LegalBench</a>
+            <a data-family="libero" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/libero/README.md">LIBERO</a>
+            <a data-family="terminal-bench-4" data-topic="software" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md#harbor-task-registrations">Terminal-Bench 4.0</a>
+            <a data-family="researchclawbench" data-topic="research" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/researchclawbench/README.md">ResearchClawBench</a>
+            <a data-family="appworld" data-topic="tools" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/appworld/README.md">AppWorld</a>
+            <a data-family="online-mind2web" data-topic="web" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/cua-lite/README.md#web-backends-and-terminal-judges">Online-Mind2Web</a>
+            <a data-family="healthbench" data-topic="knowledge" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/healthbench/README.md">HealthBench</a>
+            <a data-family="simpler-env" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/simpler-env/README.md">SimplerEnv</a>
+            <a data-family="terminal-bench-science" data-topic="software" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md#harbor-task-registrations">Terminal-Bench Science</a>
+            <a data-family="posttrainbench" data-topic="research" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/posttrainbench/README.md">PostTrainBench</a>
+            <a data-family="agentdojo" data-topic="tools" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/agentdojo/README.md">AgentDojo</a>
+            <a data-family="osworld" data-topic="web" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/osworld-v2/README.md">OSWorld-V2</a>
+            <a data-family="longmemeval" data-topic="knowledge" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/longmemeval/README.md">LongMemEval</a>
+            <a data-family="robotwin" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/robotwin/README.md">RoboTwin 2.0</a>
+            <a data-family="frontierswe-v2" data-topic="software" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/harbor-suites/README.md#frontierswe-v2">FrontierSWE v2</a>
+            <a data-family="wandr" data-topic="research" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/harbor-suites/README.md#wandr">WANDR</a>
+            <a data-family="textarena" data-topic="tools" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/textarena.md">TextArena</a>
+            <a data-family="mobileworld" data-topic="web" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/mobileworld/README.md">MobileWorld</a>
+            <a data-family="mmau" data-topic="knowledge" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/mmau/README.md">MMAU</a>
+            <a data-family="robocasa365" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/robocasa365/README.md">RoboCasa365</a>
+            <a data-family="automationbench" data-topic="tools" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/automationbench/README.md">AutomationBench</a>
+            <a data-family="cua-bench" data-topic="web" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/cua-bench/README.md">Cua Bench</a>
+            <a data-family="lawbench" data-topic="knowledge" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/lawbench/README.md">LawBench</a>
+            <a data-family="behavior-1k" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/behavior-1k/README.md">BEHAVIOR-1K</a>
+            <a data-family="financebench" data-topic="knowledge" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/financebench/README.md">FinanceBench</a>
+            <a data-family="robotagentbench" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/robotagentbench/README.md">RobotAgentBench</a>
+            <a data-family="chartography" data-topic="knowledge" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/chartography/README.md">Chartography</a>
+            <a data-family="rle-bench" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/rle-bench/README.md">RLE-Bench</a>
+            <a data-family="minif2f" data-topic="knowledge" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/minif2f/README.md">miniF2F</a>
+            <a data-family="embodied-clbench" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied-clbench/README.md">EmbodiedCLBench</a>
+            <a data-family="embodiedlab" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodiedlab/README.md">EmbodiedLab</a>
+            <a data-family="libero-mem" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/libero-mem/README.md">LIBERO-Mem</a>
+            <a data-family="libero-plus" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/libero-plus/README.md">LIBERO-Plus</a>
+            <a data-family="vlabench" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/vlabench/README.md">VLABench</a>
+            <a data-family="robocasa-v02" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/robocasa-v02/README.md">RoboCasa v0.2</a>
+            <a data-family="maniskill3" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/tabletop/README.md#maniskill3-native-tabletop-tasks">ManiSkill3</a>
+            <a data-family="rlbench" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/rlbench/README.md">RLBench</a>
+            <a data-family="metaworld" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/tabletop/README.md">Meta-World</a>
+            <a data-family="calvin" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/calvin/README.md">CALVIN</a>
+            <a data-family="robomimic" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/robomimic/README.md">RoboMimic</a>
+            <a data-family="robomme" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/robomme/README.md">RoboMME</a>
+            <a data-family="vima-bench" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/vima-bench/README.md">VIMA-Bench</a>
+            <a data-family="molmospaces" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/molmospaces/README.md">MolmoSpaces-Bench</a>
+            <a data-family="colosseum-v2" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/colosseum-v2/README.md">Colosseum V2</a>
+            <a data-family="vla-arena" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/vla-arena/README.md">VLA-Arena</a>
+            <a data-family="libero-pro" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/libero-pro/README.md">LIBERO-PRO</a>
+            <a data-family="robodojo" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/robodojo/README.md">RoboDojo</a>
+            <a data-family="robolab" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/robolab/README.md">RoboLab</a>
+            <a data-family="bigym2" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/bigym2/README.md">BiGym 2.0</a>
+            <a data-family="cliport" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/cliport/README.md">CLIPort</a>
+            <a data-family="eb-navigation" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/eb-navigation/README.md">EB-Navigation</a>
+            <a data-family="chores" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/chores/README.md">CHORES</a>
+            <a data-family="hssd-ov" data-topic="embodied" href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/embodied/benchmarks/hssd-ov/README.md">HSSD-OV</a>
+          </div>
+          <div id="no-match" hidden>
+            <span data-en="No matching benchmarks. Try another name or category.">没有匹配的基准。试试其他名称或分类。</span>
+            <button type="button" id="clear" data-en="Clear filters">重置筛选</button>
+          </div>
+          <div class="results">
+            <span id="count" aria-live="polite"></span>
+            <button id="more" type="button" aria-controls="families" aria-expanded="false" hidden><span></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#down"/></svg></button>
+            <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/catalog.md"><span data-en="Integration scope">接入与验证范围</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+          </div>
+          <p class="hint"><span data-en="Explore 65 integrations or use Harbor, a manifest, the Python SDK or a native adapter to ">已有 65 条接入路径。也可通过 Harbor、Manifest、Python SDK 或原生适配器</span><a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/bench-adapter.md" data-en="add your own benchmark.">接入自己的基准。</a></p>
         </div>
         <div id="agents" hidden>
-          <dl class="examples">
-            <div><dt data-en="Recorded real runs">有真实运行记录</dt><dd>Codex, Claude Code, DeepSeek Harness</dd></div>
-            <div><dt data-en="Definitions awaiting real runs">内置定义，待真实运行验证</dt><dd>pi, OpenCode, Kimi CLI, Gemini CLI, Qwen Code, Aider, Goose, GitHub Copilot CLI, Mini-SWE-agent</dd></div>
+          <dl class="entries">
+            <div><dt data-en="Verified in the registry">注册表已验证</dt><dd>Codex · Claude Code</dd></div>
+            <div><dt data-en="Recorded run, verification flag pending">有实跑记录，尚未标为已验证</dt><dd>DeepSeek Harness (dsh)</dd></div>
+            <div><dt data-en="Definitions awaiting real runs">已提供定义，待实跑</dt><dd>pi · OpenCode · Kimi CLI · Gemini CLI · Qwen Code · Aider · Goose · GitHub Copilot CLI · Mini-SWE-agent</dd></div>
           </dl>
-          <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/README.md#agent-integration"><svg aria-hidden="true"><use href="#book"/></svg><span data-en="Connect an agent">接入 Agent</span></a>
+          <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/README.md#agent-integration"><span data-en="Agent setup and credentials">查看安装与认证方式</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
         </div>
         <div id="rsi" hidden>
-          <dl class="examples">
-            <div><dt>HarnessGrad</dt><dd data-en="Use Orbit for baseline, candidate and held-out evaluations. HarnessGrad chooses how to improve the next candidate.">Orbit 执行基线、候选与留出集评测，HarnessGrad 根据反馈改进下一轮候选。</dd></div>
-            <div><dt>FlashRSI</dt><dd data-en="Evaluate candidates on text tasks with public prompts and mean scoring.">在公开题干的文本任务上评测候选，按平均分汇总结果。</dd></div>
+          <dl class="entries">
+            <div><dt>HarnessGrad</dt><dd><span data-en="Read scores and traces per round. Reopen a retained round to recover its evaluation.">按轮次读取分数和轨迹，中断后可恢复已保存的评测。</span></dd></div>
+            <div><dt>FlashRSI</dt><dd><span data-en="Use public text tasks with a higher-is-better mean score. Supply a stable call_id for replay.">使用公开文本任务，主指标越高越好，按均值汇总。复用稳定的 call_id 可回放评测。</span></dd></div>
           </dl>
-          <p data-en="Both integrations require a framework hook and a prepared Docker environment on the same host.">两种集成都需要接入框架的评测接口，并在同一台机器上准备好 Docker 环境。</p>
-          <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-evaluation.md"><svg aria-hidden="true"><use href="#book"/></svg><span data-en="RSI evaluation SDK">RSI 评测 SDK 指南</span></a>
+          <p data-en="Recursive self-improvement frameworks select candidates and tasks. The benchmark defines scoring. Both reference plugins require a framework hook. You can also call the Python SDK directly.">递归自我改进（RSI）框架选择候选和任务，基准定义评分规则。两种参考插件都需要框架的评测接口，也可以直接调用 Python SDK。</p>
+          <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-evaluation.md"><span data-en="RSI evaluation SDK">RSI 评测 SDK 指南</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
         </div>
       </section>
 
-      <section id="start" class="section wrap" aria-labelledby="start-title">
-        <div class="eyebrow">Quickstart</div>
-        <h2 id="start-title" data-en="Try Orbit locally">在本地体验 Orbit</h2>
-        <div class="steps">
-          <div>
-            <h3 data-en="Install the CLI">安装命令行工具</h3>
-            <p data-en="Use Linux with Git and Docker available without sudo.">需要 Linux、Git 和无需 sudo 即可使用的 Docker。</p>
-            <div class="switcher">
-              <button type="button" data-tool="npm" aria-pressed="true" aria-controls="npm">npm</button>
-              <button type="button" data-tool="pip" aria-pressed="false" aria-controls="pip">pip</button>
-              <button type="button" data-tool="uv" aria-pressed="false" aria-controls="uv">uv</button>
+
+      <section id="start" class="start" aria-labelledby="start-title">
+        <div class="section wrap">
+          <div class="eyebrow">Quickstart</div>
+          <div class="section-head">
+            <h2 id="start-title" data-en="Run your first evaluation">在本地完成第一次评测</h2>
+            <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/README.md#quickstart"><span data-en="Full tutorial">完整教程</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+          </div>
+          <div class="setup">
+            <div>
+              <h3><span class="index">01</span><span data-en="Install Orbit">安装 Orbit</span></h3>
+              <p data-en="Use Linux, Git and Docker available without sudo. Pick one installer.">准备 Linux、Git 和无需 sudo 即可使用的 Docker。任选一种安装方式。</p>
+              <div class="tabs">
+                <button type="button" data-tool="npm" aria-pressed="true" aria-controls="npm"><span data-en="npm">npm</span></button>
+                <button type="button" data-tool="pip" aria-pressed="false" aria-controls="pip"><span data-en="pip">pip</span></button>
+                <button type="button" data-tool="uv" aria-pressed="false" aria-controls="uv"><span data-en="uv">uv</span></button>
+              </div>
+              <div id="npm">
+                <div class="command"><code id="cmd-npm">npm install -g @zjunlp/orbit</code><button type="button" class="copy" data-copy="cmd-npm" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <small data-en="Requires Node.js 24.x, starting with 24.18.">需要 Node.js 24.x，最低 24.18。</small>
+              </div>
+              <div id="pip" hidden>
+                <div class="command"><code id="cmd-pip">python -m pip install zjunlp-orbit</code><button type="button" class="copy" data-copy="cmd-pip" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <small data-en="Use a virtual environment with Python 3.10+. Node is included.">需要 Python 3.10+，建议在虚拟环境中安装，自动提供 Node。</small>
+              </div>
+              <div id="uv" hidden>
+                <div class="command"><code id="cmd-uv">uv tool install zjunlp-orbit</code><button type="button" class="copy" data-copy="cmd-uv" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <small data-en="Requires uv and Python 3.10+. Node is included.">需要 uv 和 Python 3.10+，自动提供 Node。</small>
+              </div>
             </div>
-            <div class="installer">
-              <div id="npm"><code>npm install -g @zjunlp/orbit</code><small data-en="Requires Node.js 24.x, starting at 24.18.">需要 Node.js 24.x，最低版本 24.18。</small></div>
-              <div id="pip" hidden><code>python -m pip install zjunlp-orbit</code><small data-en="Use a virtual environment with Python 3.10 or later.">需要 Python 3.10+，建议在虚拟环境中安装。</small></div>
-              <div id="uv" hidden><code>uv tool install zjunlp-orbit</code><small data-en="Requires uv and Python 3.10 or later.">需要 uv 和 Python 3.10+。</small></div>
-              <button type="button" class="copy" aria-label="复制安装命令"><svg aria-hidden="true"><use href="#clipboard"/></svg></button>
+            <div>
+              <h3><span class="index">02</span><span data-en="Calibrate the CPU example">校准 CPU 示例</span></h3>
+              <p data-en="Have Python 3 and the python:3.12-slim image ready. Choose a new directory and name. No GPU or model account required.">准备 Python 3 和 python:3.12-slim 镜像，无需 GPU 或模型账号。使用新目录和未登记过的名称。</p>
+              <div class="command"><pre><code id="tutorial">orbit doctor
+orbit bench init demo "$HOME/orbit-demo"</code></pre><button type="button" class="copy" data-copy="tutorial" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+              <small data-en="Review the generated definition. Follow the printed commands to register and calibrate. Look for demo: calibrated and save the job ID.">检查生成的定义，再按终端提示登记并校准。看到 demo: calibrated 后，记下作业 ID。</small>
             </div>
           </div>
-          <div>
-            <h3 data-en="Try a CPU benchmark">运行 CPU 教程</h3>
-            <p data-en="Check your setup, then generate a tutorial in a new directory. No GPU or model required.">检查环境，在新目录中生成教程。无需 GPU 或模型。</p>
-            <pre><code>orbit doctor
-orbit bench init demo "$HOME/orbit-demo"</code></pre>
-            <p data-en="Follow the printed steps to register and calibrate the benchmark. Have python3 and the python:3.12-slim image ready.">准备好 python3 和 python:3.12-slim 镜像，按命令输出完成检查、登记与校准。</p>
-            <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-onboarding.md"><svg aria-hidden="true"><use href="#book"/></svg><span data-en="Read the tutorial">阅读完整教程</span></a>
+          <div class="review-block">
+            <div>
+              <h3><span class="index">03</span><span data-en="Read the report">读取报告</span></h3>
+              <p data-en="Replace JOB_ID with your calibration job ID. Inspect trials locally or read the same report revision from Python.">将 JOB_ID 换成校准作业 ID。可在本地工作台查看每次试验，也可以通过 Python 读取同一版报告。</p>
+              <a class="guide" href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evidence.md"><span data-en="Query sample evidence">查询样本证据</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#out"/></svg></a>
+            </div>
+            <div>
+              <div class="tabs">
+                <button type="button" data-reader="cli" aria-pressed="true" aria-controls="cli"><span data-en="CLI">CLI</span></button>
+                <button type="button" data-reader="python" aria-pressed="false" aria-controls="python"><span data-en="Python SDK">Python SDK</span></button>
+              </div>
+              <div id="cli">
+                <div class="command"><pre><code id="read-cli">orbit bench report JOB_ID --revision 1
+orbit web --open</code></pre><button type="button" class="copy" data-copy="read-cli" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <small data-en="Keep the local Web login link private. It contains a credential.">本地 Web 登录链接包含访问凭据，请勿分享。</small>
+              </div>
+              <div id="python" hidden>
+                <small data-en="Install the SDK in a Python 3.11+ environment, then run the example. Scores in this tutorial use a 0–100 scale.">在 Python 3.11+ 环境安装 SDK，然后运行下方示例。教程的报告分数采用百分制。</small>
+                <div class="command"><pre><code id="sdk-install">python -m pip install "$(orbit sdk-path)"</code></pre><button type="button" class="copy" data-copy="sdk-install" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+                <div class="command"><pre><code id="read-python">from pathlib import Path
+from orbit_evals import EvaluationClient
+
+root = Path.home() / "orbit-study"
+with EvaluationClient(work_root=root) as client:
+    result = client.result(
+        "JOB_ID", report_revision=1, prefetch=()
+    )
+    for row in result.scores:
+        print(row["method"], row["value"])</code></pre><button type="button" class="copy" data-copy="read-python" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -270,13 +461,13 @@ orbit bench init demo "$HOME/orbit-demo"</code></pre>
     <footer>
       <div class="wrap">
         <a class="brand" href="#overview"><img src="assets/home/orbit.webp" alt="" width="48" height="48">Orbit</a>
-        <span class="copyright">© 2026 ZJUNLP</span>
+        <span>© 2026 ZJUNLP</span>
         <a href="https://github.com/zjunlp/Orbit/blob/main/LICENSE">MIT</a>
         <a href="https://github.com/zjunlp/Orbit/blob/main/docs/README.md" data-en="Docs">文档</a>
         <a href="https://github.com/zjunlp/Orbit/issues" data-en="Issues">问题反馈</a>
         <a href="https://github.com/zjunlp/Orbit">GitHub</a>
       </div>
     </footer>
-    <div role="status"></div>
+    <div id="notice" role="status"></div>
   </body>
 </html>

@@ -1,18 +1,17 @@
 const menu = document.querySelector("#menu");
 const nav = document.querySelector("#nav");
 const language = document.querySelector("#language");
-const notice = document.querySelector('[role="status"]');
+const notice = document.querySelector("#notice");
+const english = () => document.documentElement.lang === "en";
+const label = (zh, en) => (english() ? en : zh);
 
 function toggleMenu(open) {
   menu.setAttribute("aria-expanded", String(open));
   nav.classList.toggle("open", open);
+  if (open) nav.querySelector("a").focus({ preventScroll: true });
 }
 
-menu.addEventListener("click", () => {
-  const open = !nav.classList.contains("open");
-  toggleMenu(open);
-  if (open) nav.querySelector("a").focus({ preventScroll: true });
-});
+menu.addEventListener("click", () => toggleMenu(!nav.classList.contains("open")));
 document.addEventListener("click", (event) => {
   if (!menu.contains(event.target)) toggleMenu(false);
 });
@@ -22,14 +21,18 @@ document.addEventListener("keydown", (event) => {
     menu.focus();
   }
 });
+document.addEventListener("focusin", (event) => {
+  if (!nav.contains(event.target) && !menu.contains(event.target)) toggleMenu(false);
+});
 
 const sections = document.querySelectorAll("main section[id]");
+const bar = document.querySelector("header");
 function markSection() {
+  const top = bar.offsetHeight + 55;
+  const bottom = window.scrollY + window.innerHeight >= document.body.scrollHeight - 2;
   let current = "#overview";
-  const top = menu.closest("header").offsetHeight;
-  const atEnd = window.scrollY + window.innerHeight >= document.body.scrollHeight - 2;
   for (const section of sections) {
-    if (section.getBoundingClientRect().top <= top + 40 || atEnd) current = `#${section.id}`;
+    if (bottom || section.getBoundingClientRect().top <= top) current = `#${section.id}`;
   }
   const active = nav.querySelector("[aria-current]");
   if (active.getAttribute("href") === current) return;
@@ -38,74 +41,193 @@ function markSection() {
 }
 window.addEventListener("scroll", markSection, { passive: true });
 window.addEventListener("resize", markSection);
+window.matchMedia("(max-width: 860px)").addEventListener("change", () => toggleMenu(false));
 
-function setLanguage(english) {
-  document.documentElement.lang = english ? "en" : "zh-CN";
-  document.title = english
-    ? "Orbit · Agent evaluation and scheduling"
-    : "Orbit · Agent 评测与资源调度";
-  for (const element of document.querySelectorAll("[data-en]")) {
-    element.dataset.zh ??= element.textContent;
-    element.textContent = english ? element.dataset.en : element.dataset.zh;
+const search = document.querySelector("#query");
+const families = [...document.querySelectorAll("[data-family]")];
+const more = document.querySelector("#more");
+const categories = document.querySelectorAll("[data-category]");
+const normal = (text) =>
+  text
+    .toLowerCase()
+    .replaceAll("τ", "tau")
+    .replaceAll("²", "2")
+    .replace(/[^\p{L}\p{N}+]/gu, "");
+const limit = 12;
+let expanded = false;
+
+function filterCatalog() {
+  const query = normal(search.value);
+  const category = document.querySelector("[data-category][aria-pressed=true]").dataset.category;
+  let count = 0;
+  for (const item of families) {
+    const match =
+      (category === "all" || item.dataset.topic === category) &&
+      (normal(item.textContent).includes(query) || normal(item.dataset.family).includes(query));
+    if (match) count++;
+    item.hidden = !match || (!expanded && count > limit);
   }
-  menu.ariaLabel = english ? "Menu" : "菜单";
-  language.ariaLabel = english ? "切换到中文" : "Switch to English";
-  for (const button of document.querySelectorAll(".copy")) {
-    const label = english ? "Copy install command" : "复制安装命令";
-    button.ariaLabel = button.classList.contains("install")
-      ? `${label} ${button.querySelector("code").textContent}`
-      : label;
-    button.title = label;
+  more.hidden = count <= limit;
+  more.setAttribute("aria-expanded", String(expanded));
+  more.querySelector("span").textContent = expanded
+    ? label("收起", "Show fewer")
+    : label(`查看全部 ${count} 项`, `Show all ${count}`);
+  document.querySelector("#count").textContent = label(
+    `${count} 个基准家族`,
+    `${count} benchmark ${count === 1 ? "family" : "families"}`,
+  );
+  document.querySelector("#no-match").hidden = count !== 0;
+}
+
+function selectCategory(button) {
+  for (const item of categories) item.setAttribute("aria-pressed", String(item === button));
+  expanded = false;
+  filterCatalog();
+}
+for (const button of categories) button.addEventListener("click", () => selectCategory(button));
+search.addEventListener("input", () => {
+  expanded = false;
+  filterCatalog();
+});
+document.querySelector("#clear").addEventListener("click", () => {
+  search.value = "";
+  selectCategory(categories[0]);
+  search.focus();
+});
+more.addEventListener("click", () => {
+  expanded = !expanded;
+  filterCatalog();
+  if (expanded) {
+    families.filter((item) => !item.hidden)[limit]?.focus();
+  } else {
+    document.querySelector('[data-category][aria-pressed="true"]').focus({ preventScroll: true });
+    document.querySelector(".tools").scrollIntoView({ block: "start" });
+  }
+});
+
+function updateStageHint() {
+  document.querySelector(".stage-hint").textContent = document.querySelector(
+    "[data-stage][aria-pressed=true] strong + span",
+  ).textContent;
+}
+
+function switchPanel(button) {
+  for (const item of button.parentElement.querySelectorAll("button")) {
+    item.setAttribute("aria-pressed", String(item === button));
+    document.getElementById(item.getAttribute("aria-controls")).hidden = item !== button;
+  }
+  if (button.dataset.stage) updateStageHint();
+  if (button.dataset.tool) {
+    document.querySelector("#install-command").textContent = document.getElementById(
+      `cmd-${button.dataset.tool}`,
+    ).textContent;
+    document.querySelector('[data-copy="install-command"]').ariaLabel =
+      label("复制 ", "Copy ") + document.querySelector("#install-command").textContent;
   }
   markSection();
 }
-setLanguage(new URLSearchParams(location.search).get("lang") === "en");
-language.addEventListener("click", () => {
-  const english = document.documentElement.lang !== "en";
-  setLanguage(english);
-  const url = new URL(location.href);
-  url.searchParams.set("lang", english ? "en" : "zh");
-  if (location.protocol !== "file:") history.replaceState(null, "", url);
-});
 
-for (const selector of ["[data-stage]", "[data-group]", "[data-tool]"]) {
-  const buttons = document.querySelectorAll(selector);
-  for (const button of buttons) {
-    button.addEventListener("click", () => {
-      for (const item of buttons) {
-        item.setAttribute("aria-pressed", String(item === button));
-        document.getElementById(item.getAttribute("aria-controls")).hidden = item !== button;
-      }
-      markSection();
-    });
+for (const button of document.querySelectorAll(
+  "[data-stage],[data-group],[data-tool],[data-reader]",
+)) {
+  button.addEventListener("click", () => {
+    switchPanel(button);
+    if (button.dataset.group && location.protocol !== "file:") {
+      const url = new URL(location.href);
+      url.hash = button.dataset.group;
+      history.replaceState(null, "", url);
+    }
+  });
+}
+function showLibrary(hash) {
+  const key = hash === "#integrations" ? "benchmarks" : hash.slice(1);
+  for (const button of document.querySelectorAll("[data-group]")) {
+    if (button.dataset.group === key) switchPanel(button);
   }
 }
+for (const link of document.querySelectorAll('a[href^="#"]')) {
+  link.addEventListener("click", () => showLibrary(link.hash));
+}
+window.addEventListener("popstate", () => {
+  showLibrary(location.hash);
+  if (location.protocol !== "file:") {
+    const en = new URLSearchParams(location.search).get("lang") === "en";
+    if (en !== english()) setLanguage(en);
+  }
+});
+showLibrary(location.hash);
 
+const methods = document.querySelectorAll("[data-method]");
+for (const button of methods)
+  button.addEventListener("click", () => {
+    for (const row of methods) {
+      row.setAttribute("aria-pressed", String(button === row));
+      document.getElementById(`${row.dataset.method}-note`).hidden = button !== row;
+    }
+  });
+
+const copies = document.querySelectorAll("[data-copy]");
 let timeout;
-for (const button of document.querySelectorAll(".copy")) {
+for (const button of copies) {
   button.addEventListener("click", async () => {
-    const code =
-      button.querySelector("code") ?? document.querySelector(".installer > div:not([hidden]) code");
-    const english = document.documentElement.lang === "en";
+    const code = document.getElementById(button.dataset.copy);
+    clearTimeout(timeout);
+    for (const other of copies) other.classList.remove("done");
     try {
       await navigator.clipboard.writeText(code.textContent);
-      notice.textContent = english ? "Command copied" : "命令已复制";
+      button.classList.add("done");
+      notice.textContent = label("已复制", "Copied");
     } catch {
       const range = document.createRange();
       range.selectNodeContents(code);
       const selection = window.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
-      notice.textContent = english ? "Command selected. Copy manually." : "已选中命令，请手动复制";
+      notice.textContent = label("已选中文字，请手动复制", "Text selected. Copy manually.");
     }
-    clearTimeout(timeout);
     timeout = setTimeout(() => {
       notice.textContent = "";
-    }, 2200);
+      button.classList.remove("done");
+    }, 2100);
   });
 }
 
+function setLanguage(en) {
+  document.documentElement.lang = en ? "en" : "zh-CN";
+  document.title = label("Orbit · Agent 评测与资源调度", "Orbit · Agent evaluation and scheduling");
+  for (const element of document.querySelectorAll("[data-en]")) {
+    element.dataset.zh ??= element.textContent;
+    element.textContent = en ? element.dataset.en : element.dataset.zh;
+  }
+  nav.ariaLabel = label("主导航", "Main navigation");
+  menu.ariaLabel = label("菜单", "Menu");
+  language.ariaLabel = label("Switch to English", "切换到中文");
+  search.ariaLabel = label("搜索基准", "Search benchmarks");
+  search.placeholder = label("搜索名称或 ID", "Search name or ID");
+  slider.title = slider.ariaLabel = label(
+    "拖动以暂停并调整卫星位置",
+    "Drag to pause and position the satellite",
+  );
+  for (const button of copies) {
+    const target = document.getElementById(button.dataset.copy);
+    button.title = label("复制", "Copy");
+    button.ariaLabel = `${button.title} ${target.textContent.split("\n")[0]}`;
+  }
+  updateStageHint();
+  filterCatalog();
+  markSection();
+  syncMotion();
+}
+language.addEventListener("click", () => {
+  setLanguage(!english());
+  const url = new URL(location.href);
+  url.searchParams.set("lang", english() ? "en" : "zh");
+  if (location.protocol !== "file:") history.replaceState(null, "", url);
+});
+
 // The original orbit is a tilted ellipse. Its ends appear slower and the near pass appears larger.
+const slider = document.querySelector("#phase");
+const degrees = document.querySelector(".degrees");
 const motion = document.querySelector("#motion");
 const track = document.querySelector("#orbit-path");
 const flight = document.querySelector("#flight");
@@ -120,6 +242,10 @@ let lastTime;
 let phase = 0.875;
 
 function positionSatellite() {
+  const degree = Math.round(360 * phase);
+  if (slider.valueAsNumber !== degree) slider.valueAsNumber = degree;
+  const angleLabel = `${String(degree).padStart(3, "0")}°`;
+  if (degrees.textContent !== angleLabel) degrees.textContent = angleLabel;
   const angle = phase * 2 * Math.PI;
   const depth = Math.sin(angle);
   const turn = Math.cos(angle) ** 6;
@@ -162,11 +288,16 @@ reduced.addEventListener("change", () => {
   syncMotion();
 });
 document.addEventListener("visibilitychange", syncMotion);
-language.addEventListener("click", syncMotion);
+slider.addEventListener("input", () => {
+  paused = true;
+  phase = slider.valueAsNumber / 360;
+  positionSatellite();
+  syncMotion();
+});
 new IntersectionObserver(([entry]) => {
   visible = entry.isIntersecting;
   syncMotion();
 }).observe(document.querySelector(".art"));
 positionSatellite();
-syncMotion();
-motion.hidden = false;
+setLanguage(new URLSearchParams(location.search).get("lang") === "en");
+motion.parentElement.hidden = false;

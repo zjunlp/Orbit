@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { supportedBenchmarks } from "../src/bench/library/benchmarks/index.ts";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -53,4 +54,21 @@ function brokenLinks(file: string): string[] {
 it("keeps every relative markdown link resolvable", () => {
   expect(files.length).toBeGreaterThan(50);
   expect(files.flatMap(brokenLinks)).toEqual([]);
+});
+
+it("lists every shipped benchmark family once on the public homepage with a local guide", () => {
+  const html = readFileSync(join(repoRoot, "docs/index.html"), "utf8");
+  const links = [...html.matchAll(/<a\s+[^>]*data-family="([^"]+)"[^>]*>/g)];
+  expect(links.map(([, id]) => id).sort()).toEqual(
+    supportedBenchmarks([])
+      .map((b) => b.id)
+      .sort(),
+  );
+  for (const [tag] of links) {
+    const href = tag.match(/href="([^"]+)"/)?.[1] ?? "";
+    const prefix = "https://github.com/zjunlp/Orbit/blob/main/";
+    expect(href.startsWith(prefix), href).toBe(true);
+    const path = href.slice(prefix.length).split("#")[0] as string;
+    expect(existsSync(join(repoRoot, path)), href).toBe(true);
+  }
 });
