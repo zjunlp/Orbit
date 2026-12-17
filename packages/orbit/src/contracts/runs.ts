@@ -310,6 +310,55 @@ export const RunCheckpoint = z.object({
 });
 export type RunCheckpoint = z.infer<typeof RunCheckpoint>;
 
+/** Estimates for queue order only. Times are milliseconds of lease occupancy or feedback delay. */
+export const SchedulingWorkload = z.strictObject({
+  chain: ProfileName,
+  batch: ProfileName,
+  solveMs: z.int().positive(),
+  verifyMs: z.int().positive().optional(),
+  next: z
+    .strictObject({
+      gapMs: z.int().nonnegative(),
+      workMs: z.int().positive(),
+      probability: z.number().min(0).max(1).default(1),
+    })
+    .optional(),
+});
+export type SchedulingWorkload = z.infer<typeof SchedulingWorkload>;
+
+export const SchedulingPolicy = z.enum([
+  "fifo",
+  "chain-rr",
+  "sjf-cp",
+  "ready-best-fit",
+  "gap-only",
+  "feedback-first",
+  "no-feedback",
+  "lookahead",
+]);
+export type SchedulingPolicy = z.infer<typeof SchedulingPolicy>;
+
+/** A lease decision and alternative first choices on the same queue snapshot. */
+export const SchedulingDecision = z.object({
+  id: z.string().min(1),
+  policy: SchedulingPolicy,
+  fallback: z.enum(["inconsistent", "budget"]).optional(),
+  choices: z.record(SchedulingPolicy, z.string().min(1)),
+  projections: z.array(
+    z.object({
+      id: z.string().min(1),
+      barrierMs: z.number().nonnegative(),
+      finishMs: z.number().nonnegative(),
+    }),
+  ),
+  feasibleRuns: z.int().positive(),
+  feasibleChains: z.int().positive(),
+  slots: z.int().positive(),
+  planningMs: z.number().nonnegative(),
+  computeMs: z.number().nonnegative().optional(),
+});
+export type SchedulingDecision = z.infer<typeof SchedulingDecision>;
+
 export const RunSpec = z
   .object({
     name: z.string().max(RUN_NAME_MAX_LENGTH).optional(),
@@ -369,8 +418,9 @@ export const RunSpec = z
     cwd: z.string().optional(),
     /** Container working directory: an absolute path, or `image` for the image's WORKDIR. */
     workdir: z.string().optional(),
-    /** Higher runs are scheduled first; equal priorities keep submission order. */
+    /** Higher priorities go first. Workload hints can order ties under an opt-in policy. */
     priority: z.number().int().default(0),
+    workload: SchedulingWorkload.optional(),
     /** Absolute container paths copied to `output/collected/<path>` after exit, before removal. */
     collect: z.array(ContainerPath).default([]),
     /**

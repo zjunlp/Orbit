@@ -9,6 +9,7 @@ import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
+  AdapterRunSpec,
   BenchJob,
   type DoctorCheck,
   type Run,
@@ -125,6 +126,31 @@ it("commits each Trial link before notification and survives loss of both submis
   expect(recovered.runs.storeList({})).toHaveLength(2);
   expect(f.solve).toHaveBeenCalledTimes(1);
   expect(f.verify).toHaveBeenCalledTimes(1);
+});
+
+it("preserves the Job's scheduling hints on both Runs without exposing them to the adapter", async () => {
+  const f = await fixture();
+  const workload = {
+    chain: "run-1",
+    batch: "r1",
+    solveMs: 900,
+    verifyMs: 100,
+    next: { gapMs: 600, workMs: 3000, probability: 0.25 },
+  };
+  expect(AdapterRunSpec.safeParse({ ...spec, workload }).success).toBe(false);
+  f.store.putJob({ ...job, spec: { ...job.spec, workload } });
+  f.bench.start();
+  await expect.poll(() => f.store.getTrial(trial.id)?.state).toBe("solving");
+  const [solve] = f.runs.storeList({});
+  if (!solve) throw new Error("solve missing");
+  expect(solve.spec).toMatchObject({ workload, priority: 0 });
+  const done = succeed(solve);
+  f.store.putRun(done);
+  f.runs.emit("change", { run: done });
+  await expect.poll(() => f.store.getTrial(trial.id)?.state).toBe("verifying");
+  expect(f.verify.mock.calls[0]?.[1].run.spec).not.toHaveProperty("workload");
+  const verifyId = f.store.getTrial(trial.id)?.verifyRunId;
+  expect(f.store.getRun(verifyId ?? "")?.spec).toMatchObject({ workload, priority: 1 });
 });
 
 it("rolls back the Run, event and Trial link if the linkage write fails before commit", async () => {

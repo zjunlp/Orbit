@@ -160,6 +160,7 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(EvaluationConflict, 'no Orbit checkpoint'):
             self.provider.recover(*args)
         original = self.provider.evaluate(*args)
+        self.assertNotIn("workload", client.body)
         with patch.object(self.provider, '_candidate', side_effect=AssertionError('candidate rebuilt')):
             self.assertEqual(original, self.provider.recover(*args))
             self.assertEqual(original, self.provider.evaluate(*args))
@@ -168,6 +169,25 @@ class ProviderTests(unittest.TestCase):
             with self.assertRaises(EvaluationConflict):
                 self.provider.evaluate(self.candidate, tasks, count, self.context)
         (self.source / 'agent.py').write_text('print("changed")')
+        with self.assertRaises(EvaluationConflict):
+            self.provider.recover(*args)
+        self.assertEqual(client.submissions, 1)
+
+    def test_workload_is_separate_from_candidate_and_bound_on_recovery(self):
+        client = self.provider.client
+        workload = {"chain": "dgm", "batch": "r1", "solveMs": 20,
+                    "next": {"gapMs": 4, "workMs": 60}}
+        args = (self.candidate, ["one"], 1, self.context)
+        original = self.provider.evaluate(*args, workload=workload)
+        self.assertEqual(client.body["workload"], workload)
+        self.assertNotIn("workload", self.context)
+        self.assertNotIn("workload", client.body["methods"][0])
+        self.assertEqual(self.provider.evaluate(*args, workload=workload), original)
+        self.assertEqual(self.provider.recover(*args, workload=workload), original)
+        workload["next"]["gapMs"] = 5
+        self.assertEqual(client.body["workload"]["next"]["gapMs"], 4)
+        with self.assertRaises(EvaluationConflict):
+            self.provider.evaluate(*args, workload=workload)
         with self.assertRaises(EvaluationConflict):
             self.provider.recover(*args)
         self.assertEqual(client.submissions, 1)
@@ -247,7 +267,9 @@ class ProviderTests(unittest.TestCase):
         catalog["capabilities"] = {"methods": ["cli"]}
         provider.client.catalog = lambda name, agent=None: catalog
         provider.catalog(self.context["dataset"])
-        result = provider.evaluate(self.candidate, ["one"], 2, self.context)
+        workload = {"chain": "rrsi", "batch": "r1", "solveMs": 40}
+        result = provider.evaluate(self.candidate, ["one"], 2, self.context, workload=workload)
+        self.assertEqual(provider.client.body["workload"], workload)
         self.assertEqual(provider.client.body["methods"], [options["harness"]])
         self.assertIn("h0", provider.client.body["expectedIdentities"])
         self.assertEqual(json.loads(result["measurement"]["traces"]["one"]), {"steps": []})

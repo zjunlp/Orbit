@@ -21,7 +21,14 @@ import {
 } from "./embodied.ts";
 import { Folder } from "./folders.ts";
 import { Method, MethodLineage, MethodRevision } from "./method.ts";
-import { CheckpointPolicy, InputPin, RunTokens, TokenUsage } from "./runs.ts";
+import {
+  CheckpointPolicy,
+  InputPin,
+  RunTokens,
+  SchedulingDecision,
+  SchedulingWorkload,
+  TokenUsage,
+} from "./runs.ts";
 import { TaskFileInput, TaskFileRecord, TaskSetDigest } from "./task-sets.ts";
 
 /**
@@ -125,6 +132,7 @@ export type CalibrationReport = z.infer<typeof CalibrationReport>;
 
 const CommonBenchJobSpec = z.object({
   name: z.string().max(200).optional(),
+  workload: SchedulingWorkload.optional(),
   calibration: JobCalibration.optional(),
   /** Per method name: how the method came about (optional; design §7.2). */
   lineage: z.record(z.string(), MethodLineage).default({}),
@@ -601,6 +609,7 @@ export type BenchJob = z.infer<typeof BenchJob>;
 
 /** Current admission result. A check reserves no request, job or resources. */
 export const BenchJobCheck = z.object({
+  workload: SchedulingWorkload.optional(),
   benchmarkContentDigest: ContentDigest.optional(),
   benchmarkContentIssue: z.string().optional(),
   benchmark: ProfileName,
@@ -766,6 +775,7 @@ export type BenchReport = z.infer<typeof BenchReport>;
  */
 export const TimelineRun = z.object({
   runId: z.string(),
+  scheduling: SchedulingDecision.optional(),
   phase: z.string().nullable(),
   trials: z.array(z.string()),
   tasks: z.array(z.string()),

@@ -30,6 +30,7 @@ import {
   type RunSubmissionInput,
   type RunSubmissionLookup,
   RunSubmissionRequestId,
+  type SchedulingDecision,
 } from "../contracts/index.ts";
 import * as agentSetup from "../executor/container/agent-setup.ts";
 import * as launch from "../executor/container/launch.ts";
@@ -248,7 +249,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       .digest("hex")
       .slice(0, 12);
     this.scheduler = new Scheduler(this.context, {
-      lease: (run, roles) => this.leaseLocal(run, roles),
+      lease: (run, roles, decision) => this.leaseLocal(run, roles, decision),
       cancel: (id) => this.cancel(id),
     });
   }
@@ -761,7 +762,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return { ok: checks.every((c) => c.ok), checks };
   }
 
-  private leaseLocal(run: Run, roles: RoleAllocation[]): void {
+  private leaseLocal(run: Run, roles: RoleAllocation[], decision?: SchedulingDecision): void {
     const gpuIds = roles.flatMap((x) => x.gpuIds);
     const lease: Lease = {
       id: `lease-${run.id}`,
@@ -781,6 +782,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     run.reason = null;
     this.store.tx(() => {
       this.store.putLease(lease);
+      if (decision) this.store.addEvent(run.id, "scheduling", JSON.stringify(decision));
       this.save(run, "leased", gpuIds.length ? `GPUs ${gpuIds.join(", ")}` : "no GPUs");
     });
     void this.launch(run.id).catch((e) =>

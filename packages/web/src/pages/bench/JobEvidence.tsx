@@ -21,6 +21,7 @@ function download(name: string, content: string) {
 export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport }) {
   const [busy, setBusy] = useState(false);
   const source = job.taskFile;
+  const workload = job.spec.workload;
   async function downloadTasks() {
     setBusy(true);
     try {
@@ -75,6 +76,24 @@ export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport 
           </>
         )}
       </section>
+      {workload && (
+        <section>
+          <h2>Scheduling hints</h2>
+          <p>
+            Chain {workload.chain} · Batch {workload.batch}
+          </p>
+          <p>
+            Estimated lease per solve {workload.solveMs} ms
+            {workload.verifyMs && ` · Per verification ${workload.verifyMs} ms`}
+          </p>
+          {workload.next && (
+            <p>
+              Next batch · Probability {workload.next.probability} · Delay {workload.next.gapMs} ms{" "}
+              · Total work {workload.next.workMs} ms
+            </p>
+          )}
+        </section>
+      )}
       {job.spec.methods.map((method) => {
         const rev = job.revisions[method.name],
           basis = rev?.basis,

@@ -150,6 +150,23 @@ describe("structured benchmark input", () => {
     writeFileSync(oversized, Buffer.alloc(1024 * 1024 + 1));
     await expect(readBenchSubmission(oversized)).rejects.toThrow(/exceeds/);
   });
+  it("checks workload estimates and rejects undeclared feedback fields", async () => {
+    const workload = { chain: "a", batch: "b", solveMs: 500, next: { gapMs: 0, workMs: 200 } };
+    const read = (fields: object) =>
+      readBenchSubmission(inputFile({ ...spec, workload: { ...workload, ...fields } }));
+    expect((await read({})).workload?.next?.probability).toBe(1);
+    for (const fields of [
+      { chain: "a/b" },
+      { batch: "" },
+      { solveMs: 0 },
+      { verifyMs: -1 },
+      { solveMs: Number.MAX_SAFE_INTEGER + 1 },
+      { score: 1 },
+      { next: { ...workload.next, probability: 1.1 } },
+      { next: { ...workload.next, actualArrival: 10 } },
+    ])
+      await expect(read(fields)).rejects.toThrow();
+  });
   it("refuses a pinned SDK or JSON request on a daemon without identity checks", async () => {
     const output = capture();
     const health = vi

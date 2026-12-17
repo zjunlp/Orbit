@@ -186,7 +186,9 @@ export class TrialMachine {
   }
 
   private ref(run: Run) {
-    return { run, output: this.deps.runs.dirs(run.id).output };
+    // Verification and scoring should not see the scheduler's forecasts.
+    const { workload, ...spec } = run.spec;
+    return { run: workload ? { ...run, spec } : run, output: this.deps.runs.dirs(run.id).output };
   }
 
   private async submitRun(
@@ -212,6 +214,7 @@ export class TrialMachine {
     const submitted = this.deps.runs.submit(
       {
         ...spec,
+        ...(job.spec.workload && { workload: job.spec.workload }),
         ...(phase === "verify" && job.benchmarkContent && { inputPins: trialInputs(job, t.task) }),
         ...(phase === "solve" && job.spec.checkpoint ? { checkpoint: job.spec.checkpoint } : {}),
         // Scoring reads run outputs from this node's disk, so benchmark runs stay here.

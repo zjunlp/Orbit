@@ -198,6 +198,17 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(EvaluationError, "adopted trial"):
             evaluation_samples(result)
 
+    def test_workload_is_frozen_in_the_submission_not_the_method(self):
+        catalog = {"benchmarkDigest": "sha256:" + "b"*64, "tasks": [{"id": "one"}]}
+        method = {"name": "candidate", "agent": "empty"}
+        hints = {"chain": "a", "batch": "b", "solveMs": 1000,
+                 "next": {"gapMs": 0, "workMs": 300, "probability": 0.5}}
+        body = evaluation_request("demo", method, ["one"], catalog=catalog, workload=hints)
+        hints["next"]["gapMs"] = 99
+        planned = self.client.prepare(body).read()["body"]
+        self.assertEqual(planned["workload"]["next"]["gapMs"], 0)
+        self.assertEqual(planned["methods"], [method])
+
     def test_rejected_submission_never_recovers_old_result(self):
         ticket=self.ready()
         self.client.reject=True

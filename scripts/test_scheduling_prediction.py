@@ -1,0 +1,106 @@
+"""Scheduling predictions use lease boundaries and already known feedback edges."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages/orbit/assets/python"))
+from orbit_evals import SchedulingObservation, predict_workload, prediction_errors
+
+
+class PredictionTests(unittest.TestCase):
+    def setUp(self):
+        self.request = dict(chain="gepa.1", batch="b-2", as_of_ms=5000)
+        self.expanded = SchedulingObservation(0, 1000, (100, 200), (10, 30), True, 0, 300)
+        self.skipped = SchedulingObservation(1100, 1600, (110,), continued=False)
+        self.final = SchedulingObservation(2000, 4500, (2000,))
+
+    def test_cold_start_and_strict_causality(self):
+        self.assertIsNone(predict_workload([], **self.request))
+        rows = [self.expanded, SchedulingObservation(800, 5000, (3000,), continued=False),
+                SchedulingObservation(3000, 6500, (1000,), (500,), True, 90, 600)]
+        self.assertEqual(predict_workload(rows, **self.request), {
+            "chain": "gepa.1", "batch": "b-2", "solveMs": 150, "verifyMs": 20,
+            "next": {"gapMs": 0, "workMs": 300, "probability": 1},
+        })
+
+    def test_expansion_rate_excludes_final_batches_and_unknown_edges(self):
+        rows = [self.skipped, self.final, self.expanded]
+        hint = predict_workload(rows, **self.request)
+        self.assertEqual(hint["solveMs"], 155)
+        self.assertEqual(hint["next"], {"gapMs": 0, "workMs": 300, "probability": 0.5})
+        self.assertEqual(predict_workload(rows, statistic="mean", **self.request)["solveMs"], 602)
+        self.assertNotIn("next", predict_workload(rows, terminal=True, **self.request))
+        self.assertNotIn("next", predict_workload([self.skipped], **self.request))
+
+    def test_known_next_run_counts_are_conditional(self):
+        hint = predict_workload([self.expanded, self.skipped], next_runs=(2, 5), **self.request)
+        self.assertEqual(hint["next"], {"gapMs": 0, "workMs": 320, "probability": 0.5})
+        no_verify = SchedulingObservation(0, 1200, (100,), (), True, 10, 500)
+        self.assertNotIn("next", predict_workload([no_verify], next_runs=(3, 3), **self.request))
+        hint = predict_workload([no_verify], next_runs=(3, 0), **self.request)
+        self.assertNotIn("verifyMs", hint)
+        self.assertEqual(hint["next"]["workMs"], 300)
+
+    def test_temporal_diagnostics_with_overlapping_batches(self):
+        rows = [self.expanded, self.skipped, self.final,
+                SchedulingObservation(1700, 2400, (100,), (), True, 50, 200),
+                SchedulingObservation(2100, 2900, (100,), (), True, 100, 400)]
+        self.assertEqual(prediction_errors(reversed(rows)), {
+            "edges": 3, "successors": 2, "brier": 0.5, "gapMaeMs": 75, "workWape": 1 / 3,
+        })
+
+    def test_no_positive_history_scores_only_probability(self):
+        rows = [self.skipped, SchedulingObservation(1800, 2500, (100,), (), True, 20, 200)]
+        self.assertEqual(prediction_errors(rows), {
+            "edges": 1, "successors": 0, "brier": 1, "gapMaeMs": None, "workWape": None,
+        })
+        self.assertIsNone(prediction_errors([])["brier"])
+
+    def test_cannot_send_invalid_hints(self):
+        for changes in (dict(batch=""), dict(chain="a" * 65), dict(chain="../run"),
+                        dict(statistic="min"), dict(terminal=True, next_runs=(1, 2)),
+                        dict(next_runs=(0, 0)), dict(next_runs=(2**52, 1)), dict(as_of_ms=True)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                predict_workload([self.expanded], **{**self.request, **changes})
+
+    def test_bad_measurements_and_ambiguous_edges(self):
+        for changes in (dict(known_ms=0), dict(solve_ms=[]), dict(solve_ms=[False]),
+                        dict(solve_ms=[0]), dict(verify_ms=[1.5]), dict(continued=True),
+                        dict(continued=True, gap_ms=-1, work_ms=1),
+                        dict(continued=False, gap_ms=0), dict(work_ms=500), dict(continued=1)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                SchedulingObservation(**{"issued_ms": 0, "known_ms": 1, "solve_ms": (1,), **changes})
+
+
+class TimelineTests(unittest.TestCase):
+    def setUp(self):
+        self.job = {"endedAt": "1970-01-01T00:00:01Z", "runs": [
+            {"runId": "a", "phase": "solve", "trials": ["t1", "t2"], "at": {
+                "leased": "1970-01-01T00:00:00.100Z", "ended": "1970-01-01T00:00:00.500Z",
+                "released": "1970-01-01T00:00:00.600Z"}},
+            {"runId": "b", "phase": "verify", "at": {
+                "leased": "1970-01-01T00:00:00.550Z",
+                "released": "1970-01-01T08:00:00.950+08:00"}},
+        ]}
+        self.params = dict(issued_ms=0, known_ms=1000)
+
+    def test_shared_solve_once_and_include_cleanup(self):
+        extra = {**self.job, "runs": [{**self.job["runs"][0], "runId": "c"}]}
+        row = SchedulingObservation.from_timelines([self.job, extra], **self.params)
+        self.assertEqual(row.solve_ms, (500, 500))
+        self.assertEqual(row.verify_ms, (400,))
+
+    def test_reject_duplicate_or_incomplete_jobs(self):
+        for jobs in ([self.job, self.job], [{**self.job, "endedAt": None}], []):
+            with self.subTest(jobs=jobs), self.assertRaises(ValueError):
+                SchedulingObservation.from_timelines(jobs, **self.params)
+
+    def test_reject_unreleased_or_invalid_lease(self):
+        for value in (None, "1970-01-01T00:00:00Z", "1970-01-01T00:00:02Z", "1970-01-01T00:00:01"):
+            self.job["runs"][0]["at"]["released"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                SchedulingObservation.from_timelines([self.job], **self.params)
+
+
+if __name__ == "__main__":
+    unittest.main()

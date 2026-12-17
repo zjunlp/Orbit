@@ -10,6 +10,7 @@ import {
   CHECK_EXPECTED_IDENTITIES,
   type Health,
   SamplePlan,
+  SchedulingWorkload,
   trialRunIds,
 } from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
@@ -90,6 +91,7 @@ export function registerBenchJobs(
       numericOption("integer"),
     )
     .option("--timeout <min>", "solve timeout per trial in minutes", numericOption("float"))
+    .option("--workload <json>", "optional scheduling hints for this chain and feedback batch")
     .option(
       "--checkpoint <GB>",
       "save failed solve filesystem and session up to this size",
@@ -152,6 +154,7 @@ export function registerBenchJobs(
           samplePlan?: string;
           batchSize?: number;
           timeout?: number;
+          workload?: string;
           checkpoint?: number;
           option: string[];
           name?: string;
@@ -176,6 +179,8 @@ export function registerBenchJobs(
         const samplePlan = o.samplePlan
           ? SamplePlan.parse(JSON.parse(readFileSync(resolve(o.samplePlan), "utf8")))
           : undefined;
+        const workload =
+          o.workload === undefined ? undefined : SchedulingWorkload.parse(JSON.parse(o.workload));
         const methods: unknown[] = o.method.map(parseMethod);
         if (o.methodsFile)
           methods.push(...(JSON.parse(readFileSync(o.methodsFile, "utf8")) as unknown[]));
@@ -212,6 +217,7 @@ export function registerBenchJobs(
               ? {}
               : { requestId: BenchSubmissionRequestId.parse(o.requestId) }),
             name: o.name,
+            ...(workload && { workload }),
             benchmark: name,
             tasks: taskFile?.tasks ?? o.task,
             ...(taskFile
@@ -359,7 +365,23 @@ export function registerBenchJobs(
           const xs = t.runs.map((r) => r.seconds[k]).filter((v): v is number => v !== null);
           return `${k} p50 ${s(pct(xs, 0.5) ?? null)} s / p95 ${s(pct(xs, 0.95) ?? null)} s`;
         });
-        return `${table([["RUN", "PHASE", "TASKS", "QUEUE s", "START s", "RUN s", "CLEANUP s", "REQ cpu/mem/gpu", "PEAK cpu/mem"], ...rows])}\n${stats.join(" · ")}`;
+        const text = `${table([["RUN", "PHASE", "TASKS", "QUEUE s", "START s", "RUN s", "CLEANUP s", "REQ cpu/mem/gpu", "PEAK cpu/mem"], ...rows])}\n${stats.join(" · ")}`;
+        const decisions = t.runs.flatMap((r) => r.scheduling ?? []);
+        if (!decisions.length) return text;
+        const multi = decisions.filter((d) => d.feasibleChains >= 2);
+        const comparable = multi.filter((d) => !d.fallback);
+        const differences = comparable.filter(
+          (d) => d.choices.lookahead !== d.choices["feedback-first"],
+        );
+        const total = decisions.reduce((ms, d) => ms + d.planningMs, 0);
+        const comparison = comparable.length
+          ? `differ in ${differences.length}/${comparable.length} comparisons`
+          : "no comparable decisions";
+        return [
+          text,
+          `Scheduling · ${decisions.length} decisions · ${multi.length} with ≥2 feasible chains · ${total.toFixed(2)} ms planning total`,
+          `lookahead vs feedback-first · ${comparison}`,
+        ].join("\n");
       });
     });
 
