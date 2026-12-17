@@ -50,6 +50,8 @@ the candidate changes. Review the exported tree before submitting it.
 
 Both drivers emit `orbit-trajectory.json` in the Agent home. They require evidence
 of a response. During execution the driver checkpoints complete native events.
+Loop uses the native event position as each shell call's ID so multiple commands
+in one reply keep their own observations in both checkpoints and final exports.
 An interrupted trajectory carries `partial_trace` and omits unknown token counts.
 A normal return replaces it with the final trajectory. Caught solver errors
 discard the checkpoint. A candidate may earn zero with a valid trajectory. Check the

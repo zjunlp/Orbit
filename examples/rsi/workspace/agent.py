@@ -31,12 +31,13 @@ def observe(row, identity, output):
 
 def loop_steps(events):
     steps, turns, usage = [], {}, {}
-    for event in events:
+    for sequence, event in enumerate(events, 1):
         index = event.get("step")
         if "reply" in event:
             turns[index] = step(steps, "agent", event["reply"])
         if "command" in event and index in turns:
-            key = f"shell-{index}"
+            # A single reply can issue several commands with the same native step.
+            key = f"shell-{sequence}"
             call(turns[index], key, "shell", {"command": event["command"]})
             observe(turns[index], key, str(event.get("output", ""))[:65536])
         if "usage" in event:

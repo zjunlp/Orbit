@@ -50,6 +50,29 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual([row["step_id"] for row in steps], [1, 2])
             self.assertEqual(steps[1]["observation"]["results"][0]["content"], "ok")
 
+    def test_loop_repeated_commands_keep_distinct_observations_in_both_exports(self):
+        events = [
+            {"step": 1, "reply": "inspect"},
+            {"step": 1, "command": "echo one", "output": "one"},
+            {"step": 1, "command": "echo two", "output": "two"},
+            {"step": 1, "reply": "retry"},
+            {"step": 1, "command": "echo two", "output": "again"},
+        ]
+        checkpoint = agent.partial_steps("loop", "question", events[:3])
+        partial = agent.partial_steps("loop", "question", events)
+        final, _, _ = agent.loop_steps(iter(events))
+        self.assertEqual(checkpoint[1], partial[1])
+        expected = [("echo one", "one"), ("echo two", "two"), ("echo two", "again")]
+        for rows in (final, partial[1:]):
+            calls = [c for row in rows for c in row["tool_calls"]]
+            results = [r for row in rows for r in row["observation"]["results"]]
+            ids = [c["tool_call_id"] for c in calls]
+            self.assertEqual(len(set(ids)), len(expected))
+            self.assertEqual([r["source_call_id"] for r in results], ids)
+            self.assertEqual([(c["arguments"]["command"], r["content"])
+                              for c, r in zip(calls, results)], expected)
+        self.assertEqual([r["tool_calls"] for r in final], [r["tool_calls"] for r in partial[1:]])
+
     def test_miniagent_preserves_tool_evidence_and_generation_limits(self):
         response = {
             "messages": [
