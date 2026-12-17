@@ -100,6 +100,18 @@ describe("bench methods name registered Agents", () => {
     ).toThrow(/cannot apply the selected model/);
   });
 
+  it.each(["codex", "claude-code"])("preserves template-like task text in %s argv", (agent) => {
+    const instruction = "Print {model}, {instruction}, {when:model} and {end} literally.";
+    const spec = toRunSpec(
+      { image: "img", agentTask: { instruction } },
+      { name: "m", agent, auth: "p" },
+      { env: {} } as Benchmark,
+      "solve",
+      () => requireAgent(agent),
+    );
+    expect(spec.command).toContain(instruction);
+  });
+
   it("refuses Agents ASI's native runner does not launch instead of routing them to Claude", () => {
     const req = { protocol: 1, op: "tasks", benchmark: { name: "a", path: "/a", config: {} } };
     const methods = asiAdapter.info?.(req as never, [])?.capabilities?.methods ?? [];

@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { exportSamples, queryEvidence } from "../../bench/evidence/query.ts";
+import { type EvidencePages, exportSamples, queryEvidence } from "../../bench/evidence/query.ts";
 import { exportReports, selectTrajectories } from "../../bench/evidence/trajectories.ts";
 import { EvidenceQuery, TrajectoryExportRequest } from "../../contracts/index.ts";
 import { UserError } from "../../lib/errors.ts";
@@ -11,11 +11,13 @@ import { evidenceSources } from "../evidence-sources.ts";
 /** Report-pinned evidence: paged queries and portable trajectory exports over one selection rule. */
 export function registerEvidenceRoutes(api: Hono, deps: AppDeps): void {
   const sources = evidenceSources(deps);
+  const pages: EvidencePages = new Map();
   const { runs, paths } = deps;
   api.post("/evidence/query", async (c) => {
     const query = EvidenceQuery.parse(await c.req.json());
     // The current report as D3 publishes it: none while running, rescoring or awaiting publication.
-    const report = deps.bench.report(query.job, query.reportRevision);
+    const cached = query.cursor ? pages.get(query.cursor)?.report : undefined;
+    const report = deps.bench.report(query.job, query.reportRevision, cached);
     if (!report)
       throw new UserError(
         query.reportRevision === undefined
@@ -30,6 +32,7 @@ export function registerEvidenceRoutes(api: Hono, deps: AppDeps): void {
         query,
         { ...sources, redactor: (run) => runs.redactor(run) },
         c.req.raw.signal,
+        pages,
       ),
     );
   });

@@ -7,6 +7,12 @@ const [, , first, ...rest] = process.argv;
 if (first === "__docker-shim") {
   const { shimMain } = await import("./executor/process/shim.ts");
   shimMain(rest[0] ?? "", rest.slice(1));
+} else if (first === "__agent-install") {
+  const { agentInstallMain } = await import("./harness/agent-install.ts");
+  await agentInstallMain(rest[0] ?? "");
+} else if (first === "__pull") {
+  const { pullMain } = await import("./bench/library/dataset-pull-worker.ts");
+  await pullMain(rest[0] ?? "");
 } else if (first === "__prepare") {
   const { preparationMain } = await import("./bench/library/preparation-worker.ts");
   await preparationMain(rest[0] ?? "");

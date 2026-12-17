@@ -55,6 +55,11 @@ environment trajectories and declared solve feedback are also returned inline (a
 | `unsupported` | The benchmark does not produce this kind |
 | `withheld` | Delivery checks found a secret pattern; retry with `sensitiveText: "redact"` |
 
+At scoring, Orbit records the SHA-256 digest of each declared GUI, episode or conversation JSON
+file. Inline queries and report exports check the bytes before decoding. A replaced file returns
+`changed`. A recording absent at scoring stays `missing`. Older revisions can read the current file
+and mark it `pinned: false`. Referenced images and videos are outside this digest.
+
 A source candidate may set `feedback` to one filename such as `trace.jsonl` in its solve output
 directory. Orbit records up to 16 MiB at cleanup by reference. Read the native text using
 `result.samples(include=["solve_feedback"], content=True)`. The published revision pins a digest.
@@ -103,6 +108,9 @@ result.evidence(tasks=["task-7"], include=["artifacts", "verification", "usage"]
 result.export("/data/exports/fails", outcome="fail", format="atif")
 old = client.result("job-id", report_revision=2)
 ```
+
+`result.samples()` requests 1,000 rows per page by default. Use `page_size` for smaller batches.
+With `content=True` the daemon caps each page at 100 samples.
 
 `trajectories(..., strict=True)` raises instead of yielding an undeliverable sample. `export`
 writes a [trajectory export](trajectory-export.md) package on the daemon host for that revision.

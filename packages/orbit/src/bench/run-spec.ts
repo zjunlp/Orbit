@@ -66,6 +66,8 @@ export function toRunSpec(
     spec.auth = method.auth;
     if (agentTask && (method.model !== undefined || method.effort !== undefined))
       spec.agentOptions = { model: method.model, effort: method.effort };
+    if (method.agentVersion)
+      spec.agentOptions = { ...spec.agentOptions, version: method.agentVersion };
     spec.agentBundle = agentToolsBundle(
       agentDef(),
       method.bundle,

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Harness } from "./auth.ts";
 import { ProfileName } from "./common.ts";
+import { DatasetSource } from "./datasets.ts";
 import { Lease, NodeResources } from "./resources.ts";
 import { CodeSnapshot, RunSpec } from "./runs.ts";
 
@@ -10,7 +11,12 @@ export const DatasetInput = z.object({
   path: z.string().refine((p) => p.startsWith("/"), "path must be absolute"),
 });
 export type DatasetInput = z.input<typeof DatasetInput>;
-export const Dataset = DatasetInput.extend({ createdAt: z.string() });
+/** `version` and `source` are set only by `orbit pull`; a manual registration has neither. */
+export const Dataset = DatasetInput.extend({
+  createdAt: z.string(),
+  version: z.string().optional(),
+  source: DatasetSource.optional(),
+});
 export type Dataset = z.infer<typeof Dataset>;
 export const DatasetList = z.object({ datasets: z.array(Dataset) });
 

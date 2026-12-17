@@ -41,6 +41,7 @@ import { UserError } from "../lib/errors.ts";
 import { newId, nowIso } from "../lib/ids.ts";
 import type { Store } from "../store/index.ts";
 import { gitSource } from "../workspace/snapshot.ts";
+import { datasetsOf } from "./experiment.ts";
 import { agentBlocker, jobRevision, taskMethodBlocker } from "./hub.ts";
 import type { BenchmarkLibrary } from "./library/index.ts";
 import { benchmarkReviewDigest } from "./library/registry.ts";
@@ -107,7 +108,8 @@ export async function freezePlan(
   const taskIds = all.map((task) => task.id);
   const resourceFile = b.resources ? loadResources(b.resources) : null;
   const overrides = resourceFile ? resolveResources(resourceFile, taskIds, taskIds) : null;
-  if (expectedBenchmarkDigest && benchmarkReviewDigest(b, overrides) !== expectedBenchmarkDigest)
+  const benchmarkDigest = benchmarkReviewDigest(b, overrides);
+  if (expectedBenchmarkDigest && benchmarkDigest !== expectedBenchmarkDigest)
     throw new UserError(
       `${b.name}: the environment changed since review. Refresh the environment and review it again.`,
     );
@@ -184,6 +186,8 @@ export async function freezePlan(
     taskSet,
     ...(file ? { taskFile: file.record } : {}),
     benchmarkSnapshot: structuredClone(b),
+    benchmarkDigest,
+    datasets: datasetsOf(b, deps.library.datasets.list()),
     ...(info.benchmarkContent && { benchmarkContent: info.benchmarkContent }),
     ...(info.benchmarkContentIssue && { benchmarkContentIssue: info.benchmarkContentIssue }),
     ...(spec.samplePlan ? { resolvedBindings } : {}),
@@ -391,6 +395,15 @@ export async function resolveRevisions(
   return revisions;
 }
 
+/** The Agent a CLI method runs, pinned to its `agentVersion` when it names one. */
+export function methodAgent(deps: Pick<PlanningDeps, "agents">, m: Method) {
+  try {
+    return deps.agents.get(m.agent, m.agentVersion);
+  } catch (e) {
+    throw new UserError(`${m.name}: ${(e as Error).message}`);
+  }
+}
+
 /** Each method's content revision on this node at submission (design §7.2). */
 async function methodRevisions(
   deps: PlanningDeps,
@@ -400,7 +413,7 @@ async function methodRevisions(
   for (const m of methods) {
     if (!isAgentMethod(m)) continue;
     let cliVersion: string | null = null;
-    const def = isCliMethod(m) ? deps.agents.get(m.agent) : null;
+    const def = isCliMethod(m) ? methodAgent(deps, m) : null;
     if (def) {
       const info = await deps.agents.info(def);
       if (def.install.kind === "host" && !info.available)
@@ -474,7 +487,7 @@ export function checkMethod(
       throw new UserError(`${m.name}: ${m.agent} takes no auth, model or bundle`);
     return;
   }
-  const def = deps.agents.get(m.agent);
+  const def = methodAgent(deps, m);
   if (!def) throw new UserError(`${m.name}: unknown Agent ${m.agent}; see \`orbit agent ls\``);
   // The same check the compatibility matrix shows (bench/hub.ts).
   const why = agentBlocker(def, undefined, requires, solveBackend);

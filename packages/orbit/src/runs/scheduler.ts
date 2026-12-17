@@ -4,6 +4,7 @@
 // the scheduler asks it to lease, place, cancel or record a reason, and never launches or cleans up.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { readConfig } from "../config/paths.ts";
 import type {
   Lease,
@@ -17,8 +18,15 @@ import { STARTED } from "../executor/process/shim.ts";
 import { allocateRoles, hostProtection } from "../resources/allocate.ts";
 import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import type { RunContext } from "./context.ts";
-import { holdsDocker, propose, schedulingPolicy } from "./feedback.ts";
-import { joinReasons, nodeLeases, remoteBlocker, remoteStartBlocker } from "./placement.ts";
+import { propose, schedulingPolicy } from "./feedback.ts";
+import {
+  holdsDocker,
+  joinReasons,
+  nodeLeases,
+  remoteBlocker,
+  remoteStartBlocker,
+  startBlocker,
+} from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import * as remoteRuns from "./remote.ts";
 
@@ -72,8 +80,11 @@ export class Scheduler {
     if (ctx.stopped) return;
     const queued = ctx.store.queuedRuns();
     if (queued.length === 0) return;
-    await ctx.resources(true);
+    let res = await ctx.resources(true);
     if (ctx.stopped) return;
+    // After an allocation fails the same snapshot can reject another request,
+    // never grant one. Recheck any potential winner against the live ledger.
+    let rejectedLeases: Lease[] | undefined;
     const protections = new Map<string, Lease>();
     const checked = new Map<string, boolean>();
     if (this.policy) {
@@ -82,17 +93,28 @@ export class Scheduler {
         if (!chains.has(chain)) this.lastDispatch.delete(chain);
     }
     for (let index = 0; index < queued.length; index++) {
+      // Let cancellations and cleanup progress. Keep the rejection snapshot so a
+      // slot freed at this boundary goes to the head on the next pass, not the tail.
+      if (index > 0 && index % 256 === 0) {
+        await setImmediate();
+        if (ctx.stopped) return;
+      }
       let q = queued[index];
       if (!q) continue;
       if (q.spec.warm !== undefined) {
         await this.host.cancel(q.id);
+        if (ctx.stopped) return;
         continue;
       }
       const reasons: [string, string][] = [];
-      let res = await ctx.resources();
-      if (ctx.stopped) return;
+      const gate = startBlocker(res, q.spec);
+      const preview =
+        !gate && rejectedLeases
+          ? allocateRoles(roleRequests(q.spec), res, rejectedLeases)
+          : undefined;
+      const rejection = preview && !preview.ok ? preview : undefined;
       const proposal =
-        this.policy && q.spec.workload
+        !gate && !rejection && this.policy && q.spec.workload
           ? await propose(
               ctx,
               this.policy,
@@ -112,14 +134,23 @@ export class Scheduler {
           queued.splice(index, 0, ...queued.splice(pick, 1));
           q = queued[index] as Run;
         }
-        res = await ctx.resources();
-        if (ctx.stopped) return;
       }
-      const hostBlocked = hostProtection(res, this.starting, this.maxStarting);
-      const blocked = hostBlocked ?? (await ctx.localBlocker(q.spec));
-      if (!hostBlocked) res = await ctx.resources();
+      const blocked = gate ?? (await ctx.localBlocker(q.spec, rejection ? res : undefined));
+      if (!gate && !rejection) {
+        res = await ctx.resources();
+        rejectedLeases = undefined;
+      }
       if (ctx.stopped) return;
       const nodes = remoteRuns.remoteNodes(ctx);
+      const waiting = blocked ?? rejection?.reason;
+      if (
+        waiting &&
+        !nodes.length &&
+        q.reason === waiting &&
+        !q.queue &&
+        (blocked || Date.now() - Date.parse(q.createdAt) < this.queueGraceMs)
+      )
+        continue;
       const mirrors = nodes.length ? remoteRuns.mirrors(ctx) : [];
       // Re-read after the awaits: a cancel may have ended the run meanwhile. No await from here on
       // until it is leased, placed or its reason saved.
@@ -128,14 +159,19 @@ export class Scheduler {
       const decision: NonNullable<Run["queue"]> = { blockedBy: [] };
       let candidate: Lease | null = null;
       const mature = Date.now() - Date.parse(run.createdAt) >= this.queueGraceMs;
-      const allocateHere = (node: string, resources: NodeResources, leases: Lease[]) => {
+      const allocateHere = (
+        node: string,
+        resources: NodeResources,
+        leases: Lease[],
+        denied?: { ok: false; reason: string },
+      ) => {
         let protection = protections.get(node);
         if (protection && ctx.store.getRun(protection.runId)?.state !== "queued") {
           protections.delete(node);
           protection = undefined;
         }
         const roles = roleRequests(run.spec);
-        const actual = allocateRoles(roles, resources, leases);
+        const actual = denied ?? allocateRoles(roles, resources, leases);
         if (protection) {
           if (!actual.ok) return actual;
           const guarded = allocateRoles(roles, resources, [...leases, protection]);
@@ -158,24 +194,23 @@ export class Scheduler {
         run.spec.auth && ctx.deps.auth?.get(run.spec.auth)?.profile.hostNetwork,
       );
       const localErr =
-        hostProtection(res, this.starting, this.maxStarting) ??
-        (holdsDocker(run.spec) &&
-        res.admission?.maxConcurrentDockerRuns !== undefined &&
-        (res.admission.activeDockerRuns ?? 0) >= res.admission.maxConcurrentDockerRuns
-          ? `waiting for Docker concurrency (${res.admission.activeDockerRuns}/${res.admission.maxConcurrentDockerRuns} active; includes cleanup)`
-          : null) ??
+        startBlocker(res, run.spec) ??
         blocked ??
         (localHostNet ? preflight.hostNetworkError(run.spec) : null);
       if (localErr) reasons.push([ctx.node, localErr]);
       else {
-        const a = allocateHere(ctx.node, res, ctx.store.activeLeases());
+        const leases = rejectedLeases ?? ctx.store.activeLeases();
+        const a = allocateHere(ctx.node, res, leases, rejection);
         if (a.ok) {
           if (localHostNet) run.spec.hostNetwork = true;
           this.host.lease(run, a.roles, proposal);
           if (this.policy && run.spec.workload)
             this.lastDispatch.set(run.spec.workload.chain, ++this.sequence);
+          if (index + 1 < queued.length) res = await ctx.resources();
+          if (ctx.stopped) return;
           continue;
         }
+        rejectedLeases = leases;
         reasons.push([ctx.node, a.reason]);
       }
       let placed = false;

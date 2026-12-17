@@ -48,8 +48,8 @@ class EvaluationResult(dict):
             return
         body = {**selected, "include": list(include), "content": content,
                 "format": format, "reasoning": reasoning, "sensitiveText": sensitive_text}
-        if page_size is not None:
-            body["limit"] = page_size
+        if page_size is not None or not content:
+            body["limit"] = 1000 if page_size is None else page_size
         cursor = None
         while True:
             page = self._client.query_evidence({**body, **({"cursor": cursor} if cursor else {})})

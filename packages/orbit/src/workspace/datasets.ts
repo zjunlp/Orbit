@@ -2,7 +2,12 @@
 // local to each node. Placement only picks nodes that have every dataset a run mounts; Orbit never
 // copies data between nodes.
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { Dataset, DatasetInput, type DatasetInput as DatasetInputT } from "../contracts/index.ts";
+import {
+  Dataset,
+  DatasetInput,
+  type DatasetInput as DatasetInputT,
+  type DatasetSource,
+} from "../contracts/index.ts";
 import { nowIso } from "../lib/ids.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
 
@@ -36,13 +41,22 @@ export class DatasetRegistry {
     return this.get(name)?.path ?? null;
   }
 
+  /** A manual registration; it drops any pulled provenance of the same name. */
   put(input: DatasetInputT): Dataset {
-    const p = DatasetInput.parse(input);
+    return this.save(DatasetInput.parse(input));
+  }
+
+  /** A dataset `orbit pull` fetched, with its version and sources. */
+  record(input: DatasetInputT, version: string, source: DatasetSource): Dataset {
+    return this.save({ ...DatasetInput.parse(input), version, source });
+  }
+
+  private save(p: Omit<Dataset, "createdAt">): Dataset {
     if (!statSync(p.path, { throwIfNoEntry: false }))
       throw new Error(`dataset path not found: ${p.path}`);
     const all = this.read();
     const old = all.find((d) => d.name === p.name);
-    const d: Dataset = { ...p, createdAt: old?.createdAt ?? nowIso() };
+    const d: Dataset = Dataset.parse({ ...p, createdAt: old?.createdAt ?? nowIso() });
     this.write(
       [...all.filter((x) => x.name !== p.name), d].sort((x, y) => x.name.localeCompare(y.name)),
     );

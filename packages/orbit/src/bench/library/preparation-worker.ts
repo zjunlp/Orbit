@@ -23,6 +23,7 @@ import {
 import { fileSha256 } from "../../lib/content-digest.ts";
 import { exec } from "../../lib/exec.ts";
 import { matchesIntegration } from "./benchmarks/index.ts";
+import { hfCheck, hfDownload, hfEndpoint } from "./huggingface.ts";
 import {
   checkPreparationSettings,
   preparationIntegrations,
@@ -104,9 +105,18 @@ export async function acquireResource(
   resource: PreparationResource,
   destination: string,
   token?: string,
+  opts: { hfEndpoint?: string; onResolved?: (revision: string) => void } = {},
 ): Promise<string> {
   if (existsSync(destination)) {
     await validateResource(resource, destination);
+    if (resource.kind === "huggingface")
+      opts.onResolved?.(
+        await hfCheck(resource.url, resource.revision ?? "main", destination, {
+          endpoint: hfEndpoint(opts.hfEndpoint),
+          token,
+          includes: resource.includes,
+        }),
+      );
     console.log(`Reusing ${resource.label}: ${destination}`);
     return destination;
   }
@@ -172,24 +182,13 @@ export async function acquireResource(
       throw new Error(`${resource.label}: downloaded SHA-256 mismatch; no resource was installed.`);
     }
   } else if (resource.kind === "huggingface") {
-    const url = new URL(resource.url);
-    const dataset = url.pathname.startsWith("/datasets/");
-    const repo = url.pathname.replace(/^\/(datasets\/)?/, "");
-    await command(
-      [
-        "hf",
-        "download",
-        repo,
-        "--repo-type",
-        dataset ? "dataset" : "model",
-        "--revision",
-        resource.revision ?? "main",
-        "--local-dir",
-        partial,
-        ...(resource.includes ?? []).flatMap((name) => ["--include", name]),
-      ],
-      { env: { ...process.env, ...(token ? { HF_TOKEN: token } : {}) } },
-    );
+    const result = await hfDownload(resource.url, resource.revision ?? "main", partial, {
+      endpoint: hfEndpoint(opts.hfEndpoint),
+      token,
+      includes: resource.includes,
+      log: (line) => console.log(line),
+    });
+    opts.onResolved?.(result.resolved);
   } else
     throw new Error(
       `${resource.label}: follow the official access instructions and supply its local path.`,

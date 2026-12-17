@@ -72,6 +72,25 @@ export function remoteBlocker(spec: RunSpec, node: RemoteNode): string | null {
   return infeasible(leaseRequest(spec), node.resources, roleRequests(spec));
 }
 
+/** Docker and compose-backed process Runs share one local concurrency limit. */
+export const holdsDocker = (spec: RunSpec) =>
+  spec.backend === "docker" || spec.composeProjects !== undefined;
+
+export function dockerSlots(resources: NodeResources): number {
+  const a = resources.admission;
+  return (a?.maxConcurrentDockerRuns ?? Infinity) - (a?.activeDockerRuns ?? 0);
+}
+
+function dockerBlocker(resources: NodeResources, pending = 0): string | null {
+  const a = resources.admission;
+  if (a?.maxConcurrentDockerRuns === undefined || dockerSlots(resources) > pending) return null;
+  return `waiting for Docker concurrency (${(a.activeDockerRuns ?? 0) + pending}/${a.maxConcurrentDockerRuns} active; includes cleanup)`;
+}
+
+export function startBlocker(resources: NodeResources, spec: RunSpec): string | null {
+  return hostProtection(resources) ?? (holdsDocker(spec) ? dockerBlocker(resources) : null);
+}
+
 /** Temporary worker startup limits, including dispatches not in its last lease report. */
 export function remoteStartBlocker(node: RemoteNode, mirrors: Run[]): string | null {
   if (!node.online) return "offline";
@@ -79,13 +98,14 @@ export function remoteStartBlocker(node: RemoteNode, mirrors: Run[]): string | n
   if (!resources) return "not reachable yet";
   const reported = new Set(node.leases.map((lease) => lease.runId));
   const pending = mirrors.filter(
-    (run) =>
-      run.node === node.name &&
-      run.state === "starting" &&
-      run.lease?.state === "active" &&
-      !reported.has(run.id),
-  ).length;
-  return hostProtection(resources, (resources.admission?.starting ?? 0) + pending);
+    (run) => run.node === node.name && run.lease?.state === "active" && !reported.has(run.id),
+  );
+  const starting = pending.filter((run) => run.state === "starting").length;
+  // Only Docker Runs can be placed remotely. Startup ends before the Docker slot is released.
+  return (
+    hostProtection(resources, (resources.admission?.starting ?? 0) + starting) ??
+    dockerBlocker(resources, pending.length)
+  );
 }
 
 /**

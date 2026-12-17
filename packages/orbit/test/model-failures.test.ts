@@ -3,9 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { RunTranscript } from "../src/contracts/index.ts";
 import { agentErrorKind } from "../src/harness/index.ts";
 import { Redactor } from "../src/lib/redact.ts";
-import { runAgentFailure } from "../src/sessions/index.ts";
+import { agentResponded, runAgentFailure, runAgentSession } from "../src/sessions/index.ts";
 
 const home = mkdtempSync(join(tmpdir(), "orbit-model-failures-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
@@ -27,6 +28,30 @@ function transcript(agent: "codex" | "claude", rows: unknown[]) {
   writeFileSync(join(dir, "fixture.jsonl"), `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`);
   return root;
 }
+
+it("uses the declared session glob and keeps the custom Agent name for resume", async () => {
+  const root = transcript("codex", [codexError("unrelated")]);
+  const dir = join(root, "nested", "demo", "traces", "run");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "main.ndjson"),
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "hello" }] } }) +
+      "\n",
+  );
+  writeFileSync(join(dir, "other.jsonl"), JSON.stringify(claudeError("unrelated")));
+  const reader = RunTranscript.parse({
+    agent: "example",
+    home: "nested/demo",
+    source: { format: "claude-code", glob: "traces/**/main.ndjson" },
+  });
+  expect(await agentResponded(root, reader)).toBe(true);
+  expect(await runAgentSession(root, reader)).toEqual({ harness: "example", sessionId: "main" });
+  expect(
+    await agentResponded(root, { ...reader, source: { format: "jsonl", glob: "**/*.jsonl" } }),
+  ).toBeNull();
+  expect(await agentResponded(root, { ...reader, source: undefined })).toBeNull();
+  expect(() => RunTranscript.parse({ ...reader, source: { glob: "../*.jsonl" } })).toThrow();
+});
 
 it("treats a setsid failure of the actual entry command as failed setup", async () => {
   const log = join(home, "launch.log");

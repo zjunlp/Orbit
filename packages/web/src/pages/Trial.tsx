@@ -374,6 +374,9 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
         </div>
         <div className="meta">
           <span className="chip mono">{job.spec.benchmark}</span>
+          {report && replay && !o?.environmentDigests && (
+            <span className="chip">Environment recording unpinned</span>
+          )}
           {method && (
             <span className="chip mono">
               {method.agent}

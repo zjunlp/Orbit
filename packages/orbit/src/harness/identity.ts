@@ -25,7 +25,8 @@ export const LAUNCH_PARTS = ["definition", "cli", "node", "endpoint"] as const;
 
 /** A definition's behaviour, without display or local bookkeeping fields. */
 export function definitionDigest(def: AgentDefinition): string {
-  const { description: _d, verified: _v, origin: _o, ...behaviour } = def;
+  // A release selector resolves to actual CLI bytes or a versioned install script.
+  const { description: _d, verified: _v, origin: _o, version: _version, ...behaviour } = def;
   return contentDigest(behaviour);
 }
 

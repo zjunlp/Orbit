@@ -156,6 +156,13 @@ class EvaluationTests(unittest.TestCase):
             read.assert_called_once_with("bench", "prepare", "miniwob", "--plan", "--json",
                                          "--integration", "cua-lite", "--registration-file", "/tmp/fixture.json")
 
+    def test_experiment_config_reads_the_export(self):
+        with patch.object(self.client, "_read") as read:
+            read.return_value.stdout = '{"kind":"orbit.experiment","jobs":[]}'
+            config = self.client.experiment_config("j1", "j2")
+            self.assertEqual(config["kind"], "orbit.experiment")
+            read.assert_called_once_with("bench", "export-config", "j1", "j2", "--json")
+
     def test_declared_content_pin_requires_support_before_submission(self):
         catalog = {"benchmarkDigest": "sha256:" + "b"*64, "tasks": [{"id": "one"}],
                    "benchmarkContentDigest": "sha256:" + "c"*64}
@@ -669,7 +676,10 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual([s['task'] for s in result.samples(page_size=1)],['one','two','three'])
             self.assertEqual([b.get('cursor') for b in sent],[None,'1','2'])
             self.assertTrue(all(b['reportRevision']==1 and b['job']=='job-1' for b in sent))
+            self.assertEqual(len(result.scores), 3)
+            self.assertEqual(sent[-1]['limit'], 1000)
             rows=list(result.trajectories(outcome='fail',tasks=['two']))
+            self.assertNotIn('limit', sent[-1])
             self.assertEqual([r['trajectory'] for r in rows],[{'steps':[{'step_id':1}]}])
             self.assertEqual((sent[-1]['outcome'],sent[-1]['content'],sent[-1]['include']),('fail',True,['agent_trajectory']))
             self.client.trajectory_status='missing'

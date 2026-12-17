@@ -760,6 +760,17 @@ export class Store {
     return row ? BenchReportSchema.parse(JSON.parse(row.doc)) : null;
   }
 
+  /** Check a cached immutable revision without loading the report document. */
+  hasReport(jobId: string, revision: number, latest: boolean): boolean {
+    const sql = latest
+      ? "SELECT revision FROM bench_reports WHERE job_id = ? ORDER BY revision DESC LIMIT 1"
+      : "SELECT revision FROM bench_reports WHERE job_id = ? AND revision = ?";
+    const row = this.db.prepare(sql).get(jobId, ...(latest ? [] : [revision])) as
+      | { revision: number }
+      | undefined;
+    return row?.revision === revision;
+  }
+
   latestReport(jobId: string): BenchReport | null {
     const row = this.db
       .prepare("SELECT doc FROM bench_reports WHERE job_id = ? ORDER BY revision DESC LIMIT 1")

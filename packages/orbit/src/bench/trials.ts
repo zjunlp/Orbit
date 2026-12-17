@@ -40,6 +40,7 @@ import { DatasetRegistry } from "../workspace/datasets.ts";
 import { type CalibrationLifecycle, ownedRuns, policyDeadline } from "./calibration.ts";
 import { classify, cleanupOf, shouldCheckAgentFailure, solveVerdict } from "./classify.ts";
 import { benchGroup } from "./consolidate.ts";
+import { pinEnvironment } from "./evidence/environment.ts";
 import { type AdapterClient, AdapterError, type TrialInput } from "./library/adapter-client.ts";
 import { trialInputs } from "./library/content.ts";
 import { applyOverride } from "./library/resources.ts";
@@ -393,9 +394,13 @@ export class TrialMachine {
       solve.spec.auth && (solve.exitCode === 126 || solve.exitCode === 127)
         ? solve.spec.command?.[0]
         : undefined;
-    return runAgentFailure(dirs.agent, dirs.log, (text) => redactor.apply(text), launcher).catch(
-      () => null,
-    );
+    return runAgentFailure(
+      dirs.agent,
+      dirs.log,
+      (text) => redactor.apply(text),
+      launcher,
+      solve.transcript,
+    ).catch(() => null);
   }
 
   private skipped(t: Trial, evaluation: Outcome["evaluation"], issue: string, run?: Run): void {
@@ -787,7 +792,9 @@ export class TrialMachine {
     }
     if (score) {
       const dirs = this.deps.runs.dirs(solve.id);
-      const transcript = await loadRunAgentTranscript(dirs.agent).catch(() => null);
+      const transcript = await loadRunAgentTranscript(dirs.agent, solve.transcript).catch(
+        () => null,
+      );
       const messages = transcript?.messages ?? [];
       const mcpTools = [
         ...new Set(
@@ -809,6 +816,12 @@ export class TrialMachine {
       independentEpisode: Boolean(t.batch),
       runner,
     });
+    if (outcome.review?.files.length)
+      await pinEnvironment(
+        outcome,
+        this.deps.runs.dirs(solve.id).output,
+        this.deps.runs.dirs(verify.id).output,
+      );
     this.recordMetrics(job, verify, outcome);
     this.finish(t, outcome);
   }

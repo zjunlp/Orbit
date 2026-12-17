@@ -7,6 +7,8 @@ import {
   type AgentDefinitionInput,
   AgentInfo,
   AgentList,
+  type AgentVersionInstall,
+  AgentVersions,
   API_PREFIX,
   Artifacts,
   type AtifSource,
@@ -44,14 +46,19 @@ import {
   type CalibrationRequestInput,
   CodeDiff,
   Dataset,
+  DatasetCatalog,
   type DatasetInput,
   DatasetList,
+  type DatasetPullInput,
+  DatasetPullPreview,
+  DatasetPullStatus,
   DoctorReport,
   type EnvironmentByKind,
   type EnvironmentKind,
   EnvironmentTrajectory,
   EvidencePage,
   type EvidenceQueryInput,
+  ExperimentConfig,
   ExposeStatus,
   Folder,
   FolderExportResult,
@@ -294,6 +301,14 @@ export class OrbitClient {
   agentPut = (d: AgentDefinitionInput) =>
     this.call(AgentDefinition, "/agents", { method: "POST", body: d });
   agentRemove = (name: string) => this.call(Ok, `/agents/${enc(name)}`, { method: "DELETE" });
+  agentVersions = (name: string, upstream = false) =>
+    this.call(AgentVersions, `/agents/${enc(name)}/versions${upstream ? "?upstream=1" : ""}`, {
+      timeoutMs: 60_000,
+    });
+  agentInstall = (name: string, body: AgentVersionInstall) =>
+    this.call(Run, `/agents/${enc(name)}/versions`, { method: "POST", body });
+  agentUninstall = (name: string, version: string) =>
+    this.call(Ok, `/agents/${enc(name)}/versions/${enc(version)}`, { method: "DELETE" });
 
   authTest = (name: string, image?: string) =>
     this.call(AuthTestResult, `/auth/${enc(name)}/test`, {
@@ -330,6 +345,15 @@ export class OrbitClient {
   datasets = () => this.call(DatasetList, "/datasets").then((r) => r.datasets);
   datasetPut = (d: DatasetInput) => this.call(Dataset, "/datasets", { method: "POST", body: d });
   datasetRemove = (name: string) => this.call(Ok, `/datasets/${enc(name)}`, { method: "DELETE" });
+  datasetCatalog = () => this.call(DatasetCatalog, "/datasets/catalog");
+  datasetPullPlan = (ref: string, input: DatasetPullInput = {}) =>
+    this.call(DatasetPullPreview, "/datasets/pull/plan", {
+      method: "POST",
+      body: { ref, ...input },
+    });
+  datasetPull = (ref: string, input: DatasetPullInput = {}) =>
+    this.call(Run, "/datasets/pull", { method: "POST", body: { ref, ...input } });
+  datasetPullStatus = (id: string) => this.call(DatasetPullStatus, `/datasets/pulls/${enc(id)}`);
 
   policies = () => this.call(PolicyList, "/policies").then((r) => r.policies);
   policyPut = (policy: PolicyDefinitionInput) =>
@@ -442,6 +466,11 @@ export class OrbitClient {
       return page;
     });
   };
+  benchExperimentConfig = (jobs: string[]) =>
+    this.call(
+      ExperimentConfig,
+      `/bench/experiment-config?${jobs.map((j) => `job=${enc(j)}`).join("&")}`,
+    );
   benchJobs = (limit = 200) => this.benchJobsPage({ limit }).then((r) => r.jobs);
   benchJob = (id: string) => this.call(BenchJobDetail, `/bench/jobs/${enc(id)}`);
   benchTimeline = (id: string) => this.call(BenchTimeline, `/bench/jobs/${enc(id)}/timeline`);

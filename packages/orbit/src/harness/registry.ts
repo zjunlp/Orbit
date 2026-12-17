@@ -22,6 +22,15 @@ import {
 import { exec, which } from "../lib/exec.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
 import { BUILTIN_SEEDS, definitionProblem, renderTemplate } from "./definitions.ts";
+import {
+  HOST_PACKAGES,
+  installedVersions,
+  MANIFEST,
+  pinInstallScript,
+  pinningOf,
+  releaseOf,
+  versionDir,
+} from "./versions.ts";
 
 export class AgentError extends Error {}
 
@@ -246,6 +255,27 @@ export function locateHost(
   };
 }
 
+/** A release installed by `orbit agent install` (npm layout below `<dir>/node_modules`). */
+export function locateManaged(name: string, dir: string): CliLocation | null {
+  if (!existsSync(join(dir, MANIFEST))) return null;
+  const modules = join(dir, "node_modules");
+  if (name === "codex") return discoverCodex({ ORBIT_CODEX_DIR: modules }).cli;
+  if (name === "claude-code") {
+    const scope = join(modules, "@anthropic-ai");
+    const candidates = [
+      ...(existsSync(scope) ? readdirSync(scope) : [])
+        .filter((p) => p.startsWith("claude-code-"))
+        .map((p) => join(scope, p, "claude")),
+      join(scope, "claude-code", "bin", "claude.exe"),
+    ];
+    const bin = candidates.find(
+      (c) => existsSync(c) && executableKind(realpathSync(c)) === "native",
+    );
+    return bin ? locateClaude({ ORBIT_CLAUDE_BIN: realpathSync(bin) }) : null;
+  }
+  return null;
+}
+
 /** Built-ins carry their own origin/verified flags; the seeds are the same data without them. */
 function builtins(): AgentDefinition[] {
   return BUILTIN_SEEDS.map(
@@ -270,11 +300,14 @@ interface AgentsFile {
 export class AgentRegistry {
   private readonly file: string;
   private readonly env: NodeJS.ProcessEnv;
+  /** `<data>/agent-versions`: releases installed by `orbit agent install`. */
+  readonly versionsRoot: string | undefined;
   private cached: { mtimeMs: number; user: AgentDefinitionInput[] } | null = null;
 
-  constructor(file: string, env: NodeJS.ProcessEnv = process.env) {
+  constructor(file: string, env: NodeJS.ProcessEnv = process.env, versionsRoot?: string) {
     this.file = file;
     this.env = env;
+    this.versionsRoot = versionsRoot;
   }
 
   private user(): AgentDefinitionInput[] {
@@ -290,7 +323,10 @@ export class AgentRegistry {
       const raw = JSON.parse(readFileSync(this.file, "utf8")) as AgentsFile;
       agents = (raw.agents ?? []).map(
         (a) =>
-          schema.omit({ origin: true, verified: true }).strip().parse(a) as AgentDefinitionInput,
+          schema
+            .omit({ origin: true, verified: true, version: true })
+            .strip()
+            .parse(a) as AgentDefinitionInput,
       );
     } catch {
       agents = [];
@@ -311,14 +347,34 @@ export class AgentRegistry {
     return [...builtins(), ...user].sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  get(name: string): AgentDefinition | null {
-    return this.list().find((a) => a.name === name) ?? null;
+  /**
+   * The definition, pinned to a CLI release when `version` is given: installer Agents install that
+   * release in the run; host Agents use its installed copy (`host()` decides availability).
+   */
+  get(name: string, version?: string): AgentDefinition | null {
+    const def = this.list().find((a) => a.name === name) ?? null;
+    if (!def || !version) return def;
+    const pinning = pinningOf(def);
+    if (pinning === "none")
+      throw new AgentError(
+        `${name} cannot be pinned to a version: ${def.install.kind === "image" ? "the task image provides it" : "Orbit does not know how to install a specific release"}. Define a separate Agent with a pinned installer instead.`,
+      );
+    if (def.install.kind === "install")
+      return {
+        ...def,
+        version,
+        install: {
+          ...def.install,
+          script: pinInstallScript(def.install.script, version) as string,
+        },
+      };
+    return { ...def, version };
   }
 
   /** Built-ins cannot be replaced; a user definition with the same name is rejected. */
   put(input: AgentDefinitionInput): AgentDefinition {
     const parsed = schema
-      .omit({ origin: true, verified: true })
+      .omit({ origin: true, verified: true, version: true })
       .parse(input) as AgentDefinitionInput;
     if (builtinNames.has(parsed.name))
       throw new AgentError(`${parsed.name} is built in and cannot be replaced`);
@@ -353,26 +409,53 @@ export class AgentRegistry {
   /** Cache one probe per Agent and only reuse it for the same installation. */
   host(def: AgentDefinition): Promise<HostCli | null> {
     if (def.install.kind !== "host") return Promise.resolve(null);
-    const key = def.name;
+    const key = def.version ? `${def.name}@${def.version}` : def.name;
     const install = JSON.stringify(def.install);
     const cached = this.cache.get(key);
     if (cached?.install === install) return cached.probe;
     const p: Promise<HostCli | null> = (async () => {
+      const probe = async (loc: CliLocation) => {
+        const r = await exec(loc.hostBin, ["--version"]);
+        return {
+          ok: r.code === 0,
+          cli: {
+            ...loc,
+            version: r.code === 0 ? (r.stdout.trim().split("\n")[0] ?? "unknown") : "unknown",
+          },
+          code: r.code,
+        };
+      };
+      if (def.version) {
+        // An installed release first; the default CLI only when it already is that release.
+        const managed = this.versionsRoot
+          ? locateManaged(def.name, versionDir(this.versionsRoot, def.name, def.version))
+          : null;
+        const fallback = managed ? null : await this.host({ ...def, version: undefined });
+        const found = managed ? (await probe(managed)).cli : fallback;
+        if (found && releaseOf(found.version) === def.version) {
+          this.hostDetails.delete(key);
+          return found;
+        }
+        this.hostDetails.set(
+          key,
+          `${def.name} ${def.version} is not installed on this node${fallback ? ` (default CLI: ${fallback.version})` : ""}; run: orbit agent install ${def.name}@${def.version}`,
+        );
+        return null;
+      }
       const codex = def.name === "codex" ? discoverCodex(this.env) : null;
       const loc = codex ? codex.cli : locateHost(def, this.env);
       if (codex?.detail) this.hostDetails.set(key, codex.detail);
       else this.hostDetails.delete(key);
       if (!loc) return null;
-      const r = await exec(loc.hostBin, ["--version"]);
-      if (def.name === "codex" && r.code !== 0) {
+      const r = await probe(loc);
+      if (def.name === "codex" && !r.ok) {
         this.hostDetails.set(
           key,
           `Codex executable ${loc.hostBin} failed --version (exit ${r.code}); check its platform and dependencies, or set ORBIT_CODEX_DIR to a working native binary.`,
         );
         return null;
       }
-      const version = r.code === 0 ? (r.stdout.trim().split("\n")[0] ?? "unknown") : "unknown";
-      return { ...loc, version };
+      return r.cli;
     })();
     this.cache.set(key, { install, probe: p });
     void p.then((v) => {
@@ -381,16 +464,36 @@ export class AgentRegistry {
     return p;
   }
 
+  /** Forget cached probes of `name` after its installed releases changed. */
+  forget(name: string): void {
+    for (const key of [...this.cache.keys()])
+      if (key === name || key.startsWith(`${name}@`)) this.cache.delete(key);
+  }
+
+  /** Installed releases and the default CLI of one Agent. */
+  async versions(def: AgentDefinition) {
+    const pinning = pinningOf(def);
+    const current = def.install.kind === "host" ? ((await this.host(def))?.version ?? null) : null;
+    return {
+      agent: def.name,
+      pinning,
+      ...(HOST_PACKAGES[def.name] ? { package: HOST_PACKAGES[def.name] } : {}),
+      current,
+      installed: installedVersions(this.versionsRoot, def.name),
+    };
+  }
+
   /** Whether this node could run the Agent: a host CLI is present, or it installs inside the run. */
   async info(def: AgentDefinition): Promise<AgentInfo> {
     if (def.install.kind === "host") {
       const cli = await this.host(def);
+      const key = def.version ? `${def.name}@${def.version}` : def.name;
       return {
         definition: def,
         available: Boolean(cli),
         detail: cli
-          ? `${cli.version} (${cli.hostBin})${this.hostDetails.has(def.name) ? `; ${this.hostDetails.get(def.name)}` : ""}`
-          : (this.hostDetails.get(def.name) ??
+          ? `${cli.version} (${cli.hostBin})${this.hostDetails.has(key) ? `; ${this.hostDetails.get(key)}` : ""}`
+          : (this.hostDetails.get(key) ??
             (def.install.pathEnv
               ? `not found on the daemon's PATH (set ${def.install.pathEnv})`
               : "not found on the daemon's PATH")),
@@ -409,7 +512,7 @@ export class AgentRegistry {
       definition: def,
       available: true,
       detail: `installed in the run with: ${def.install.script.slice(0, 80)}`,
-      version: null,
+      version: def.version ?? null,
     };
   }
 
@@ -448,14 +551,12 @@ export function renderCommand(
           t.includes("{instruction}") ? [`${mcp.flag}=${vars.home}/orbit-mcp.json`, t] : [t],
         )
       : tokens;
-  const argv = renderTemplate(configured, {
+  // Task text may itself discuss {model} or {instruction}. Only parse the template once.
+  return renderTemplate(configured, {
     instruction: vars.instruction,
     model: vars.model,
     effort: vars.effort,
     session: vars.session,
     home: vars.home,
   });
-  if (argv.some((a) => a.includes("{instruction}") || a.includes("{model}")))
-    throw new AgentError(`${def.name}: unrendered placeholder in ${phase} command`);
-  return argv;
 }

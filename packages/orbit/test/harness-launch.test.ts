@@ -43,7 +43,10 @@ function fixture() {
       env: { MODEL_LABEL: "model={model}" },
     },
     env: { DEFAULT_MODE: "offline" },
-    command: { run: ["demo", "{instruction}"] },
+    command: {
+      run: ["demo", "{instruction}"],
+      transcript: { format: "codex", glob: "runs/*.jsonl" },
+    },
   });
   const profile = {
     name: "fixture",
@@ -98,6 +101,11 @@ it.each(["docker", "process"] as const)(
     const spec = plan(def, { model: "override" }, backend);
     spec.agentPin = agentParts(def, cli, profile) as Record<string, string>;
     const prepared = await prepareRunAgent(deps, { id: "r", spec } as Run, paths);
+    expect(prepared.transcript).toEqual({
+      agent: "demo",
+      home: "demo",
+      source: def.command.transcript,
+    });
     const echoed = execFileSync(cli.hostBin, spec.command.slice(1), {
       env: prepared.env,
       encoding: "utf8",

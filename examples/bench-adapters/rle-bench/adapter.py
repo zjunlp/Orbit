@@ -230,6 +230,9 @@ def delegate(req):
 def tasks(req):
     reply = delegate(req)
     reverse = {v: k for k, v in catalog(Path(req["benchmark"]["path"])).items()}
+    content = reply.get("contentFiles", {})
+    if "tasks" in content:
+        content["tasks"] = {reverse[key]: path for key, path in content["tasks"].items()}
     for task in reply["tasks"]:
         task["id"] = reverse[task["id"]]
         if task["id"] in UNSUPPORTED:

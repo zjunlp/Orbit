@@ -63,7 +63,10 @@ const efe: HarborExtension = {
     const { runAgentDir } = await import("../../../config/paths.ts");
     const { loadRunAgentTranscript } = await import("../../../sessions/index.ts");
     const { addEfeTrajectory } = await import("./efe.ts");
-    const transcript = await loadRunAgentTranscript(runAgentDir(solve.output)).catch(() => null);
+    const transcript = await loadRunAgentTranscript(
+      runAgentDir(solve.output),
+      solve.run.transcript,
+    ).catch(() => null);
     await addEfeTrajectory(
       solve.output,
       reply,

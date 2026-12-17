@@ -4,6 +4,7 @@ import type { OrbitClient } from "../client/index.ts";
 import type { AgentDefinitionInput, AgentInfo, AgentRef } from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
 import { compactTable as table } from "./format.ts";
+import { streamLogs, waitRun } from "./logs.ts";
 
 /** Parent process names, nearest first (Linux /proc). */
 function ancestors(max = 12): string[] {
@@ -135,6 +136,78 @@ export function registerAgent(program: Command, client: () => Promise<OrbitClien
     .action(async (name: string) => {
       await (await client()).agentRemove(name);
       console.log(`removed ${name}`);
+    });
+
+  agent
+    .command("versions <name>")
+    .description("installed releases, the default CLI and how to pin a release")
+    .option("--upstream", "also list recent releases from the package registry")
+    .option("--json", "print JSON")
+    .action(async (name: string, o: { upstream?: boolean; json?: boolean }) => {
+      const v = await (await client()).agentVersions(name, Boolean(o.upstream));
+      print(o.json, v, () =>
+        [
+          `${v.agent}${v.package ? ` (${v.package})` : ""} · pinning: ${v.pinning}`,
+          ...(v.current !== null ? [`default CLI: ${v.current}`] : []),
+          ...(v.installed.length
+            ? [
+                "installed:",
+                ...v.installed.map((i) => `  ${i.version.padEnd(14)} ${i.cliVersion}  ${i.path}`),
+              ]
+            : v.pinning === "host"
+              ? ["installed: none"]
+              : []),
+          ...(v.upstream ? [`upstream: ${v.upstream.join(", ")}`] : []),
+          ...(v.upstreamError ? [`upstream: ${v.upstreamError}`] : []),
+          v.hint,
+        ].join("\n"),
+      );
+    });
+
+  agent
+    .command("install <agent@version>")
+    .description("install a CLI release on the daemon's machine (codex, claude-code)")
+    .option("--registry <url>", "npm registry or mirror, e.g. https://registry.npmmirror.com")
+    .option("--proxy <url>", "HTTP proxy for this install only")
+    .option("-d, --detach", "return after starting the install Run")
+    .option("--json", "print JSON")
+    .action(
+      async (
+        ref: string,
+        o: { registry?: string; proxy?: string; detach?: boolean; json?: boolean },
+      ) => {
+        const [name = "", version] = ref.split("@");
+        if (!version)
+          throw new Error(`give a release: orbit agent install ${name || "codex"}@1.2.3`);
+        const c = await client();
+        const run = await c.agentInstall(name, { version, registry: o.registry, proxy: o.proxy });
+        if (o.detach || o.json) {
+          print(
+            o.json,
+            run,
+            () => `${run.id}: installing ${name} ${version}\nFollow: orbit logs ${run.id} -f`,
+          );
+          return;
+        }
+        await streamLogs(c, run.id, { follow: true });
+        const done = await waitRun(c, run.id);
+        if (done.state !== "succeeded") {
+          process.exitCode = 1;
+          console.error(`install ${done.state}${done.reason ? `: ${done.reason}` : ""}`);
+          return;
+        }
+        console.log(`Pin it per method: --method NAME=${name}@${version},auth=PROFILE`);
+      },
+    );
+
+  agent
+    .command("uninstall <agent@version>")
+    .description("remove an installed release")
+    .action(async (ref: string) => {
+      const [name = "", version] = ref.split("@");
+      if (!version) throw new Error(`give a release: orbit agent uninstall ${name}@1.2.3`);
+      await (await client()).agentUninstall(name, version);
+      console.log(`removed ${name} ${version}`);
     });
 
   agent

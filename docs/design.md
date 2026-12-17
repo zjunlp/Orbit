@@ -209,6 +209,8 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
   下个调度轮次生效。镜像拉取与构建有 `ORBIT_IMAGE_DEADLINE_MIN`（默认 60 分钟）期限，到期记为基础设施失败。
 - **调度循环**（`Scheduler.pass`）：默认按显式 priority 降序、提交时间、ID 依次尝试；先本机，再在线 worker；
   都不能运行时记录按节点列出的排队原因（`Run.reason`、`Run.queue`）。无抢占，只影响准入。
+  预检和调度共用启动与 Docker 并发限制，Compose 进程 Run 也占用 Docker 名额。长队列可沿用本轮快照排除暂时不可行的请求，获租前仍按当前账本复核。
+  当轮分段让出事件循环期间腾出的启动位留给下一轮从队首分配。历史决策按当时记录的策略和可选项读取。
 - **[反馈排序](guides/feedback-scheduling.md)** 由 daemon 的 `ORBIT_SCHEDULING_POLICY` 显式启用。BenchJob 的可选 `workload` 随请求冻结并传给 Run，只对同优先级、未老化的可行本地队列给出顺序建议。硬约束照常复核，决策事件和租约同事务写入，时间线可读取。
 - **排队容量保护**：等待超过 `ORBIT_QUEUE_GRACE_SEC`（默认 300 s）的请求在资源不足时，用联合分配器推算活动租约清理后的
   可容纳分配并保护该容量；每节点最多保护一个请求。保护只在本轮调度内以临时分配表示，不写租约、不承诺开始时间。
@@ -286,6 +288,7 @@ CLI 命令与 API 一一对应，`--json` 输出供 Agent 使用。
 - **文件夹**（逻辑的，不搬文件）：Run 与 bench job 的可改 `folder` 字段；job 与它的 Run 总在同一文件夹。
   `orbit export <folder> <dest>` 复制成实体目录。
 - **Run 配置复用**：详情页导出完整 RunSpec，经 `orbit submit` 检查或新建 Run，不翻译成 CLI flags。
+- **评测配置复用**：作业 Setup 页与 `orbit bench export-config` 导出实验配置（§7.8），`orbit bench rerun` 按其中的 `rerun` 重新提交。
 
 **Web** 是本地 SPA，界面文字为英文，按任务组织：
 
@@ -324,7 +327,13 @@ Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态�
 
 内置 12 个定义：`codex`、`claude-code`（有专属配置写法），以及 `pi`、`opencode`、`kimi-cli`、`gemini-cli`、`aider`、`goose`、
 `qwen-code`、`copilot-cli`、`mini-swe-agent`、`dsh`（纯数据，走通用路径；命令行对照 Harbor `agents/installed/` 核对）。
-内置名应保留给 Orbit。当前注册表仅对 `codex` 和 `claude-code` 强制判重，其他同名登记问题见 [D1 审计](tasks/20261215-d1-harness-audit.md)。`orbit agent ls|show|add|rm|check`；`orbit doctor` 报告每个定义的可用性与版本。
+内置名由注册表统一保留。`orbit agent ls|show|add|rm|check`；`orbit doctor` 报告每个定义的可用性与版本。
+
+**CLI 版本**（`harness/versions.ts`）：`Method.agentVersion` 固定一次评测使用的 CLI 发行版，经 `RunSpec.agentOptions.version` 传到 Run 启动；
+注册表把它解析为带 `version` 的定义（不落盘）。精确身份按实际 CLI 内容或安装脚本计算，同一个程序显式选定相同版本时身份不变。`host` 的 codex / claude-code 使用
+`<data>/agent-versions/<agent>/<version>` 中由 `orbit agent install`（process Run，npm 不跑包脚本，安装后核对 `--version`）装好的版本，
+默认 CLI 恰为该版本时直接用默认 CLI，否则拒绝提交；`install` 型把安装脚本中的 `@latest` / uv 包名改为指定版本；其余定义拒绝固定版本。
+未固定时仍按 §7.2 记录提交节点的 `cliVersion`。daemon 以 health check `bench.agentVersion` 声明支持，旧 daemon 不接收带版本的方法。
 
 **Auth profile**（公开字段不含密钥）：`{ name, harness, kind: login | api-key | relay, baseUrl?, model?, env, hostNetwork, secretHint }`，
 保存在 `~/.orbit/auth.json`（0600）。密钥只经本机 HTTP 提交一次（CLI 从 stdin 或环境变量读取，不走 argv）。注入由 kind 与定义决定：
@@ -338,7 +347,7 @@ Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态�
 | 其他 Agent | 定义中的 `secretEnv[kind]`、`baseUrlEnv`、`modelEnv` 与 `home` |
 
 密钥通过 0600 的 `--env-file` 传给容器，启动后删除；结束后删除容器内写下的凭据文件；日志按全部密钥脱敏。
-`orbit auth test <name>` 提交一个真实的小 Run 验证 profile。
+`orbit auth test <name>` 使用登记的 Agent 命令模板提交一个真实的小 Run 验证 profile。
 
 **Harness**：`RunSpec.auth` 指定 profile 时，`prepareAgent` 按定义挂载宿主 CLI（codex 为静态 musl 二进制，Claude Code 原生二进制需 glibc）
 或执行安装脚本，并在事件中记录版本。Agent home 在 `/orbit/agent/<name>`，会话随 Run 保留。容器本身就是沙箱：codex 用
@@ -546,6 +555,15 @@ calibration  empty / oracle / 重复的期望，及其依据
   `orbit bench prepare <family> --plan` 只读本地元数据，列出缺项与待执行的校验。显式解释器优先于节点 `ORBIT_HARBOR_PYTHON`，执行时仍校验并固定版本。
   `orbit bench prepare <family>` 创建普通 process Run 执行下载与准备，成功且清理完成后由 daemon 校验并写登记；不托管或再分发上游数据，
   需要人工申请或许可时明确提示。指南随包分发（`bench resources <family> --guide`）。见[资源准备](guides/benchmark-resources.md)。
+- **数据集拉取**（`bench/library/datasets.ts`、`dataset-pull.ts`，`contracts/datasets.ts`）：`orbit pull <id>[@version]` 的目录由维护的条目
+  （适配器只读不下载的数据，每个版本按 commit / SHA-256 固定）与各家族配方中可下载的来源组成；也接受 `hf:`、Git 仓库与 https 文件直链。
+  拉取是普通 process Run，只下载与校验（Hugging Face 经 HTTP 列出同一 commit 的文件并按 LFS SHA-256 / Git blob ID 校验）；成功且清理完成后
+  daemon 以 `DatasetRegistry.record` 登记名称、版本与每个来源的 URL、请求修订、解析出的 commit 和路径。准备配方的来源若与已拉取副本的
+  URL、固定修订与文件选择一致，则原地复用而不重复下载。见[拉取数据集](guides/datasets.md)。
+- **实验配置导出**（`bench/experiment.ts`，`contracts/experiment.ts`）：`GET /bench/experiment-config?job=…` 只读作业提交时冻结的内容，汇总
+  benchmark 身份、登记与资源配置摘要、可用的内容摘要、按路径匹配的数据集版本、任务、方法与结果。旧作业缺少记录时明确提示。
+  `rerun` 保留显式版本并为可固定的宿主 CLI 填入观测到的版本。复跑核对登记、资源配置及已记录的内容摘要。
+  `--strict` 还要求每个被测方法都有匹配的精确身份。整批先检查身份是否齐全，daemon 逐作业复核并提交。见[实验配置](guides/experiment-config.md)。
 
 ### 7.9 任务形态与环境
 
@@ -615,6 +633,8 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **交付边界**。Orbit 按报告关联样本和采用的 Run，框架决定如何使用反馈。已有可见证据无需另设审批。按修订查询与导出共用[证据接口](guides/evidence.md)。
 - **ATIF**：Agent 侧直接采用 Harbor 的 ATIF（`contracts/atif.ts`，读 v1.5–v1.8，原生转换写 v1.7），不另建事件格式。
   Orbit 扩展放在 `extra.orbit`（来源摘要、导入器版本、完整度等）。原生会话始终是真源。
+- 启动时在 `Run.transcript` 记录 Agent 名称、相对 home、glob 与解析格式。自定义 Agent 可复用 Codex 或 Claude Code 的会话格式。只有通用 JSONL 或未指定解析器时，证据接口将原生会话转换标为不支持。旧 Run 和外部启动器保留原有目录查找。
+- 评分时固定声明的 GUI、episode 和 conversation 回放 JSON 摘要。按报告修订读取时核对文件，缺失、已替换和旧版未固定分别标记。图片或视频引用不在摘要范围内。分页可复用同一修订的选样结果，跨页重新核对当前报告状态与证据。
 - **转换**：`sessions/codex.ts`、`sessions/claude.ts` 是纯函数（原生 JSONL → `{ trajectory, media }`）；损坏或未知记录标 `truncated` 并保留诊断，
   不静默跳过；加密思考只标 opaque。Harbor / Cua 原生 ATIF 直通导入（`sessions/import.ts`，`RunSpec.trajectory`）。
 - **持久化**：Run 清理完成前生成 `<run>/orbit/trajectory/trajectory.json` 与 `media/`，摘要写回 `Run.trajectory`；读取有总量上限，

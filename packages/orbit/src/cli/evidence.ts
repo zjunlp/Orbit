@@ -130,7 +130,12 @@ export function registerEvidence(program: Command, client: () => Promise<OrbitCl
               s.evaluation,
               s.outcome ?? s.unclassified ?? "",
               s.value === null ? "" : String(s.value),
-              ...query.include.map((kind) => s.evidence[kind]?.status ?? ""),
+              ...query.include.map((kind) => {
+                const unpinned =
+                  kind === "environment_trajectory" &&
+                  s.evidence[kind]?.files.some((file) => file.pinned === false);
+                return (s.evidence[kind]?.status ?? "") + (unpinned ? " (unpinned)" : "");
+              }),
             ]),
           ]),
         );

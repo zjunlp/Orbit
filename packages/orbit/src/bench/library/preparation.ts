@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { OrbitPaths } from "../../config/paths.ts";
 import {
@@ -11,6 +11,7 @@ import {
   PreparationGuide,
   PreparationInput,
   type PreparationPreview,
+  type PreparationResource,
   type PreparationStatus,
   PreparedResources,
   type Run,
@@ -25,6 +26,7 @@ import type { DatasetRegistry } from "../../workspace/datasets.ts";
 import { matchesListing } from "./benchmarks/index.ts";
 import { preparationIntegrations, previewImport, resolvePreparation } from "./preparation-plan.ts";
 import {
+  assertOutsideBundle,
   preparationBundle,
   preparationDefinition,
   preparationRecipes,
@@ -42,6 +44,8 @@ interface Deps {
   registrationLinks?: (integration?: string) => Map<string, string[]>;
   commit: (checked: Omit<BenchRegistrationCheck, "existing">) => Benchmark;
   registrations: () => Benchmark[];
+  /** A pulled copy of a recipe resource (`orbit pull`). */
+  reusable?: (resource: PreparationResource) => { dataset: string; path: string } | undefined;
 }
 
 /** Preparation uses Run scheduling, logs, cancellation and recovery; registration stays in the daemon. */
@@ -118,7 +122,19 @@ export class BenchmarkPreparation {
       input.directory ?? join(this.deps.paths.data, "bench-resources", family),
     );
     const registrations = this.deps.registrationLinks?.(input.integration).get(family) ?? [];
-    return { ...resolvePreparation(recipe, input, directory, registrations), recipe };
+    // Sources already fetched with `orbit pull` are reused in place instead of downloaded again.
+    const pulled: string[] = [];
+    if (!input.registrationFile && !input.values.registration)
+      for (const resource of recipe.resources) {
+        if (resource.kind === "manual" || input.reuse[resource.id]) continue;
+        const hit = this.deps.reusable?.(resource);
+        if (!hit) continue;
+        input.reuse[resource.id] = hit.path;
+        pulled.push(`Reuse ${resource.id} from pulled dataset ${hit.dataset}: ${hit.path}`);
+      }
+    const resolved = resolvePreparation(recipe, input, directory, registrations);
+    resolved.preview.checks.unshift(...pulled);
+    return { ...resolved, recipe };
   }
 
   preview(family: string, value: unknown): PreparationPreview {
@@ -141,22 +157,7 @@ export class BenchmarkPreparation {
     this.submitting = true;
     try {
       const { directory } = preview;
-      const assets = preparationBundle();
-      const bundle = basename(assets) === "bench-assets" ? dirname(dirname(assets)) : assets;
-      if (directory === bundle || directory.startsWith(`${bundle}/`))
-        throw new UserError(
-          "Keep downloaded benchmark resources outside the Orbit installation / source checkout.",
-        );
-      let ancestor = directory;
-      while (!existsSync(ancestor)) ancestor = dirname(ancestor);
-      const resolvedAncestor = realpathSync(ancestor);
-      if (
-        resolvedAncestor === realpathSync(bundle) ||
-        resolvedAncestor.startsWith(`${realpathSync(bundle)}/`)
-      )
-        throw new UserError(
-          "The download directory resolves inside the Orbit installation / source checkout.",
-        );
+      assertOutsideBundle(directory);
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       const canonical = realpathSync(directory);
       if (

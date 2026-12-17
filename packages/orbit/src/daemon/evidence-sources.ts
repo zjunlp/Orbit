@@ -1,6 +1,7 @@
 // Readers of saved Run evidence shared by Run routes, trajectory export and evidence queries. Local
 // Runs read their own directory; worker Runs go through the existing cluster record APIs.
 import { join } from "node:path";
+import { EnvironmentFileChanged, replayLimit } from "../bench/evidence/environment.ts";
 import {
   type Artifacts,
   AtifTrajectory,
@@ -9,7 +10,7 @@ import {
   type Run,
 } from "../contracts/index.ts";
 import { UserError } from "../lib/errors.ts";
-import { listArtifacts, outputFile, readFeedback } from "../records/index.ts";
+import { listArtifacts, outputFile, readEvidence } from "../records/index.ts";
 import { alignEnvironment } from "../sessions/environment.ts";
 import { MAX_SESSION_BYTES } from "../sessions/files.ts";
 import { trajectoryDigest, versionPath } from "../sessions/trajectory.ts";
@@ -30,7 +31,7 @@ export interface EvidenceSources {
   trajectory(run: Run, digest?: string): Promise<AtifTrajectory | null>;
   media(run: Run, path: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | null>;
   artifacts(run: Run): Promise<Artifacts>;
-  feedback(run: Run, path: string, signal?: AbortSignal): ReturnType<typeof readFeedback>;
+  feedback(run: Run, path: string, signal?: AbortSignal): ReturnType<typeof readEvidence>;
   /**
    * An environment trace from a Run's output, aligned to the session Run's trajectory (`digest`: the
    * pinned version; null: none was saved then, so none is used). A trajectory that cannot be read
@@ -41,7 +42,7 @@ export interface EvidenceSources {
     path: string,
     kind: K,
     session: Run,
-    options?: { digest?: string | null; signal?: AbortSignal },
+    options?: { digest?: string | null; fileDigest?: string; signal?: AbortSignal },
   ): Promise<EnvironmentByKind[K]>;
 }
 
@@ -93,14 +94,14 @@ export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): Eviden
         throw new UserError("solve feedback unavailable");
       }
       if (!file?.body) throw new UserError("solve feedback unavailable");
-      return readFeedback(file.body);
+      return readEvidence(file.body);
     },
     async artifacts(run) {
       if (run.remote) return must(await remoteRecords(() => cluster.artifacts(run)));
       return listArtifacts(runs.dirs(run.id).output);
     },
     async environment(run, path, kind, session, options = {}) {
-      const limit = (kind === "conversation" ? 16 : 2) * 1024 * 1024;
+      const limit = replayLimit(kind);
       let body: ReadableStream<Uint8Array> | null;
       let size: number;
       if (run.remote) {
@@ -121,28 +122,23 @@ export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): Eviden
         body = file.body;
       }
       if (!body) throw new EvidenceFileError(422, "empty environment file");
+      const tooLarge = () =>
+        options.fileDigest
+          ? new EnvironmentFileChanged("the environment recording was replaced")
+          : new EvidenceFileError(413, "environment preview exceeds limit");
       if (size > limit) {
         await body.cancel();
-        throw new EvidenceFileError(413, "environment preview exceeds limit");
+        throw tooLarge();
       }
-      const reader = body.getReader();
-      const chunks: Uint8Array[] = [];
-      let bytes = 0;
-      try {
-        while (true) {
-          const part = await reader.read();
-          if (part.done) break;
-          bytes += part.value.byteLength;
-          if (bytes > limit) throw new EvidenceFileError(413, "environment preview exceeds limit");
-          chunks.push(part.value);
-        }
-      } finally {
-        await reader.cancel();
-        reader.releaseLock();
-      }
+      const { data, digest } = await readEvidence(body, limit).catch((error) => {
+        if (error instanceof RangeError) throw tooLarge();
+        throw error;
+      });
+      if (options.fileDigest && digest !== options.fileDigest)
+        throw new EnvironmentFileChanged("the environment recording was replaced");
       let evidence: unknown;
       try {
-        evidence = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        evidence = JSON.parse(data.toString("utf8"));
       } catch {
         throw new EvidenceFileError(400, "invalid environment JSON");
       }

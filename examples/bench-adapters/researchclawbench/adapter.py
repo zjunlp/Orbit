@@ -142,7 +142,7 @@ def solve(req):
         },
         "mounts": mounts,
         "workdir": WORKSPACE,
-        "network": True,
+        "network": agent != "empty",
         "timeoutMin": trial.get("timeoutMin") or float(config(req, "timeoutMin", "240")),
         "collect": [f"{WORKSPACE}/{p}" for p in ("INSTRUCTIONS.md", "code", "outputs", "report")],
     }

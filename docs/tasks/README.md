@@ -8,6 +8,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261217](20261217-core-quality.md) Integration audit, reproducible replay, evidence and queue scaling
 - [20261217](20261217-feedback-scheduling.md) Feedback-aware local Run ordering, causal SDK estimates and decision traces
 - [20261215](20261215-release-030.md) Orbit 0.3.0 release checks, installation guides and evaluation overview
 - [20261213](20261213-evaluation-core-refactor.md) Audit and refactor plan; compose-aware process shim; official Harbor Trial runtime; four-layer reshaping (executor/, bench engine/adapters/library, scheduler); OSB merge-gate fixes
@@ -169,6 +170,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Bench core: protocol, validity, metrics, reports
 
+- [20261217](20261217-dataset-pull-experiment-config.md) `orbit pull` dataset catalog and versions, pinned Agent releases, experiment config export and rerun
 - [20261215](20261215-d3-evaluation-engine.md) D3 attempt adoption, recovery and report publication
 - [20261215](20261215-d2-benchmark-core.md) D2.1–D2.5 integration paths, preparation plans, benchmark input pins and framework controls
 - [20261215](20261215-d2-benchmark-design.md) D2 benchmark audit, 65 integration paths and plan for real RSI evaluation

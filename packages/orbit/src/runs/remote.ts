@@ -169,6 +169,7 @@ export function applyRemote(ctx: Context, id: string, remote: Run, events: RunEv
   run.cleanup = lost && !cleaned ? "failed" : remote.cleanup;
   run.stopRequested = sync.cancel ? "cancel" : (remote.stopRequested ?? run.stopRequested);
   run.usage = remote.usage;
+  run.transcript = remote.transcript;
   run.trajectory = remote.trajectory;
   run.feedback = remote.feedback;
   run.tokens = remote.tokens;

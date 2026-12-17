@@ -4,6 +4,7 @@ import {
   type BenchJobDetail,
   BenchJobSubmission,
   BenchSubmissionRequestId,
+  CHECK_AGENT_VERSION,
   CHECK_BENCHMARK_CONTENT,
   CHECK_EXPECTED_IDENTITIES,
   Folder,
@@ -13,7 +14,7 @@ import {
   trialRunIds,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
-import { requireIdentityChecks } from "./bench-jobs.ts";
+import { requireAgentVersionChecks, requireIdentityChecks } from "./bench-jobs.ts";
 import { readBounded } from "./task-file.ts";
 
 const MAX_SUBMISSION_BYTES = 1024 * 1024;
@@ -166,9 +167,11 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
           // HTTP fingerprints its received body before defaults. Always send this normalized body,
           // so omitted and explicit defaults have identical CLI plans and actual submission digests.
           const pinned = !!Object.keys(body.expectedIdentities ?? {}).length;
+          const versioned = body.methods.some((m) => m.agentVersion);
           const enforcedChecks = [
             ...(pinned ? [CHECK_EXPECTED_IDENTITIES] : []),
             ...(body.expectedBenchmarkContentDigest ? [CHECK_BENCHMARK_CONTENT] : []),
+            ...(versioned ? [CHECK_AGENT_VERSION] : []),
           ];
           const plan = {
             body,
@@ -187,6 +190,7 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
           if (enforcedChecks.length) {
             const health = await c.health();
             if (pinned) requireIdentityChecks(health);
+            requireAgentVersionChecks(health, body.methods);
             if (
               body.expectedBenchmarkContentDigest &&
               !health.checks?.includes(CHECK_BENCHMARK_CONTENT)

@@ -31,7 +31,8 @@ import { chatTrajectories } from "../../sessions/export/convert.ts";
 import { deliverDocument, deliverTrajectory } from "../../sessions/export/deliver.ts";
 import { TrajectoryExportError } from "../../sessions/export/security.ts";
 import type { Store } from "../../store/index.ts";
-import { type ReportSample, selectSamples } from "./selection.ts";
+import { EnvironmentFileChanged, replayKind } from "./environment.ts";
+import { type ReportSample, type SampleSelection, selectSamples } from "./selection.ts";
 
 /** Saved evidence as the daemon reads it for local and worker Runs. */
 export interface EvidenceReader {
@@ -43,7 +44,7 @@ export interface EvidenceReader {
     path: string,
     kind: K,
     session: Run,
-    options?: { digest?: string | null; signal?: AbortSignal },
+    options?: { digest?: string | null; fileDigest?: string; signal?: AbortSignal },
   ): Promise<EnvironmentByKind[K]>;
   redactor(run?: Run): Redactor;
 }
@@ -51,11 +52,6 @@ export interface EvidenceReader {
 /** Inline content per page; the page ends after the sample that passes it. */
 const CONTENT_BUDGET = 32 * 1024 * 1024;
 const CONTENT_LIMIT = 100;
-const REPLAY_KINDS: Record<string, EnvironmentKind> = {
-  trajectory: "gui",
-  episode: "episode",
-  conversation: "conversation",
-};
 
 /** What a cursor must match: everything that decides the selection and what each sample carries. */
 function selectionDigest(q: EvidenceQuery): string {
@@ -79,14 +75,25 @@ function decodeCursor(text: string): Cursor {
   throw new UserError("invalid evidence cursor");
 }
 
+/** A continuation retains only immutable report rows, never live Run state, files or readers. */
+export type EvidencePages = Map<
+  string,
+  {
+    report: BenchReport;
+    selection: SampleSelection;
+    scope: Set<string>;
+    offset: number;
+  }
+>;
+
 export async function queryEvidence(
   store: Store,
   report: BenchReport,
   q: EvidenceQuery,
   reader: EvidenceReader,
   signal?: AbortSignal,
+  pages?: EvidencePages,
 ): Promise<EvidencePage> {
-  const selection = selectSamples(report, q);
   const digest = selectionDigest(q);
   let start = 0;
   if (q.cursor) {
@@ -101,21 +108,41 @@ export async function queryEvidence(
       );
     start = cursor.position;
   }
-  const ctx = new Context(store, report, q, reader, selection.samples, signal);
+  const page = q.cursor ? pages?.get(q.cursor) : undefined;
+  const previous = page?.report === report ? page : undefined;
+  const selection = previous?.selection ?? selectSamples(report, q);
+  const scope = previous?.scope ?? new Set(selection.samples.map((s) => s.entry.trial));
+  const ctx = new Context(store, report, q, reader, scope, signal);
   const limit = q.content ? Math.min(q.limit, CONTENT_LIMIT) : q.limit;
   const samples: EvidenceSample[] = [];
   let bytes = 0;
-  let next: number | null = null;
-  for (const sample of selection.samples) {
+  let offset = previous?.offset ?? 0;
+  let nextCursor: string | null = null;
+  for (; offset < selection.samples.length; offset++) {
+    const sample = selection.samples[offset] as ReportSample;
     if (sample.position < start) continue;
     if (samples.length >= limit || bytes > CONTENT_BUDGET) {
-      next = sample.position;
+      nextCursor = encodeCursor({
+        v: 1,
+        job: report.jobId,
+        revision: report.revision,
+        selection: digest,
+        position: sample.position,
+      });
       break;
     }
     signal?.throwIfAborted();
     const row = await ctx.describe(sample);
     if (q.content) bytes += Buffer.byteLength(JSON.stringify(row.evidence));
     samples.push(row);
+  }
+  if (pages) {
+    if (q.cursor) pages.delete(q.cursor);
+    if (nextCursor) {
+      // Eviction and restart are harmless: a cursor can always resume by absolute position.
+      if (pages.size >= 4) pages.delete(pages.keys().next().value as string);
+      pages.set(nextCursor, { report, selection, scope, offset });
+    }
   }
   return {
     job: report.jobId,
@@ -128,16 +155,7 @@ export async function queryEvidence(
       excluded: selection.excluded,
     },
     samples,
-    nextCursor:
-      next === null
-        ? null
-        : encodeCursor({
-            v: 1,
-            job: report.jobId,
-            revision: report.revision,
-            selection: digest,
-            position: next,
-          }),
+    nextCursor,
   };
 }
 
@@ -158,6 +176,7 @@ export async function exportSamples(
   );
   const rows: EvidenceSample[] = [];
   for (const { report, trials } of reports) {
+    const pages: EvidencePages = new Map();
     let cursor: string | undefined;
     do {
       const page = await queryEvidence(
@@ -179,6 +198,7 @@ export async function exportSamples(
         }),
         reader,
         signal,
+        pages,
       );
       rows.push(...page.samples);
       cursor = page.nextCursor ?? undefined;
@@ -204,7 +224,7 @@ class Context {
     report: BenchReport,
     q: EvidenceQuery,
     reader: EvidenceReader,
-    selected: ReportSample[],
+    scope: Set<string>,
     signal?: AbortSignal,
   ) {
     this.store = store;
@@ -212,7 +232,7 @@ class Context {
     this.q = q;
     this.reader = reader;
     this.signal = signal;
-    this.scope = new Set(selected.map((s) => s.entry.trial));
+    this.scope = scope;
   }
 
   private run(id: string | null): Run | null {
@@ -303,6 +323,17 @@ class Context {
       };
     const summary = run.trajectory;
     if (pin === null || (pin === undefined && !summary)) {
+      const format = run.transcript?.source?.format;
+      if (
+        !run.spec.trajectory &&
+        run.transcript &&
+        (!format || format === "none" || format === "jsonl")
+      )
+        return {
+          ...base,
+          status: "unsupported",
+          reason: `${run.transcript.agent} has no supported session parser`,
+        };
       const error = this.trajectoryErrors(run);
       return error
         ? { ...base, status: "unconvertible", reason: error }
@@ -381,12 +412,21 @@ class Context {
     const { review, changed, reason } = this.review(e);
     if (reason) return { status: changed ? "changed" : "unavailable", files: [], reason };
     const files: EnvironmentTrajectoryEvidence["files"] = [];
-    for (const file of review?.files ?? []) {
-      const kind = REPLAY_KINDS[file.kind ?? ""] ?? REPLAY_KINDS[file.fallback ?? ""];
+    for (const [index, file] of (review?.files ?? []).entries()) {
+      const kind = replayKind(file);
       if (!kind) continue;
       const id = file.phase === "verify" ? e.verifyRunId : e.solveRunId;
       const run = this.run(id);
-      const item = { label: file.label, phase: file.phase, path: file.path, kind, run: id };
+      const digest = e.environmentDigests?.[index];
+      const item = {
+        label: file.label,
+        phase: file.phase,
+        path: file.path,
+        kind,
+        run: id,
+        pinned: digest !== undefined,
+        ...(digest ? { digest } : {}),
+      };
       if (!run) {
         files.push({ ...item, status: "missing", reason: `no ${file.phase} Run` });
         continue;
@@ -399,6 +439,14 @@ class Context {
         });
         continue;
       }
+      if (digest === null) {
+        files.push({
+          ...item,
+          status: "missing",
+          reason: "no readable environment recording at scoring",
+        });
+        continue;
+      }
       if (!this.q.content) {
         files.push({ ...item, status: "available" });
         continue;
@@ -407,6 +455,7 @@ class Context {
       try {
         // Align with the ATIF this revision pinned; none at publication means none now either.
         const trace = await this.reader.environment(run, file.path, kind, session, {
+          ...(digest && { fileDigest: digest }),
           ...(e.trajectory !== undefined ? { digest: e.trajectory } : {}),
           signal: this.signal,
         });
@@ -425,7 +474,12 @@ class Context {
       } catch (error) {
         files.push({
           ...item,
-          status: error instanceof TrajectoryExportError ? "withheld" : "unavailable",
+          status:
+            error instanceof EnvironmentFileChanged
+              ? "changed"
+              : error instanceof TrajectoryExportError
+                ? "withheld"
+                : "unavailable",
           reason: (error as Error).message,
         });
       }

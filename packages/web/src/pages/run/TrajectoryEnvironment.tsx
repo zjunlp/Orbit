@@ -96,6 +96,11 @@ export function TrajectoryEnvironment({
         <p className="atif-warning">The Run for this recording is unavailable.</p>
       ) : (
         <>
+          {report !== undefined && !trial?.outcome?.environmentDigests && (
+            <p className="atif-warning">
+              This report did not pin the environment recording. Showing the current file.
+            </p>
+          )}
           <select
             className="input"
             aria-label="Environment recording"

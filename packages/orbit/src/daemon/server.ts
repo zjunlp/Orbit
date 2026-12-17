@@ -24,6 +24,7 @@ import { probeNode } from "../resources/probe.ts";
 import { AUTH_TEST_GROUP, RunService } from "../runs/service.ts";
 import { Store } from "../store/index.ts";
 import { DatasetRegistry } from "../workspace/datasets.ts";
+import { AgentVersionService } from "./agent-versions.ts";
 import { createApp } from "./app.ts";
 
 /** Last `n` lines of a text file (reads at most the final 16 KiB). */
@@ -114,7 +115,7 @@ async function startLockedDaemon(
 ): Promise<StartedDaemon> {
   const token = randomBytes(24).toString("hex");
   const auth = new AuthStore(paths.auth);
-  const agents = new AgentRegistry(paths.agents);
+  const agents = new AgentRegistry(paths.agents, process.env, join(paths.data, "agent-versions"));
   const datasets = new DatasetRegistry(paths.datasets);
   const self = opts.self ?? detectSelf();
   const runs = new RunService({
@@ -149,6 +150,7 @@ async function startLockedDaemon(
     syncMs: opts.syncMs,
   });
   runs.setRemote(cluster);
+  const agentVersions = new AgentVersionService({ agents, runs, paths, self: self ?? [] });
   const benchmarks = new BenchmarkRegistry(paths.benchmarks);
   const bench = new BenchService({
     agents,
@@ -211,6 +213,7 @@ async function startLockedDaemon(
     runs,
     auth,
     agents,
+    agentVersions,
     notifyStore,
     notifier,
     feishu,

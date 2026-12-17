@@ -71,6 +71,7 @@ function evidence(t: Trial | undefined, e: ReportEntry, method: string, metric: 
         // A legacy non-score revision has no raw score to display in the Trial detail.
         score: e.verdict || metric === SCORE ? outcome.score : null,
         cleanup: frozenCleanup(e) ?? outcome.cleanup,
+        environmentDigests: e.environmentDigests,
         metrics: e.verdict ? e.verdict.metrics : outcome.metrics,
       },
       state: outcome ? "done" : "pending",
