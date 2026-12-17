@@ -174,6 +174,10 @@ export function registerPull(
     .option("--sha256 <hex>", "expected SHA-256 of a direct file URL")
     .option("--proxy <url>", "HTTP proxy for this download only")
     .option("--hf-endpoint <url>", "Hugging Face endpoint or mirror, e.g. https://hf-mirror.com")
+    .option(
+      "--harbor-python <path>",
+      "absolute Python path with Harbor installed on the daemon host",
+    )
     .option("--token-env <name>", "daemon environment variable holding an access token")
     .option("--accept-terms", "confirm you accepted the terms of gated datasets")
     .option("--plan", "show sources, destination and follow-up steps without downloading")
@@ -189,6 +193,7 @@ export function registerPull(
           sha256?: string;
           proxy?: string;
           hfEndpoint?: string;
+          harborPython?: string;
           tokenEnv?: string;
           acceptTerms?: boolean;
           plan?: boolean;
@@ -204,6 +209,7 @@ export function registerPull(
           sha256: o.sha256,
           proxy: o.proxy,
           hfEndpoint: o.hfEndpoint,
+          harborPython: o.harborPython,
           tokenEnv: o.tokenEnv,
           acceptTerms: Boolean(o.acceptTerms),
         };

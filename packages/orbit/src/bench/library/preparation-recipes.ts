@@ -11,6 +11,7 @@ import { humanevalRecipe } from "./benchmarks/humaneval.ts";
 import { supportedBenchmarks } from "./benchmarks/index.ts";
 import { miniwobRecipe } from "./benchmarks/miniwob.ts";
 import { source } from "./benchmarks/shared.ts";
+import { swebenchRecipe } from "./benchmarks/swebench.ts";
 import { terminalBench4Recipe } from "./benchmarks/terminal-bench-4.ts";
 import { terminalBenchScienceRecipe } from "./benchmarks/terminal-bench-science.ts";
 import {
@@ -125,11 +126,7 @@ const definitions: Record<string, RecipeDefinition> = {
     "https://github.com/ethz-spylab/agentdojo",
     "Prepare the pinned v1.2.2 source and native service/verifier runtime for clean utility tasks.",
   ),
-  swebench: preparedImport(
-    "swebench",
-    "https://github.com/SWE-bench/SWE-bench",
-    "Prepare the pinned 3.0.15 harness, hash-bound Lite or revision-pinned Verified test data, harness dependencies and immutable official instance image map.",
-  ),
+  swebench: swebenchRecipe,
   appworld: preparedImport(
     "appworld",
     "https://github.com/StonyBrookNLP/appworld",

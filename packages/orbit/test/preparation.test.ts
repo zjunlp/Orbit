@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { supportedBenchmarks } from "../src/bench/library/benchmarks/index.ts";
+import { resolveDatasetTarget } from "../src/bench/library/datasets.ts";
 import {
   preparationBundle,
   preparationDefinition,
@@ -103,6 +104,61 @@ describe("preparation recipes and input boundaries", () => {
         recipe.id,
       ).toBe(direct || paths("harbor-bridge").includes(recipe.id));
     }
+  });
+
+  it("checks the Hub release on acquisition and each reuse, and preserves imported identities", async () => {
+    const family = "terminal-bench-4";
+    const directory = join(root, "hub-recipe");
+    const fake = join(root, "fixture-hub-interpreter");
+    writeFileSync(
+      fake,
+      `#!/bin/sh
+set -e
+[ "$1" = "-I" ] && [ "$2" = "-B" ] || exit 1
+if [ "$3" = "-c" ]; then echo 0.27.0; exit 0; fi
+test -f "$3"
+test "$6" = 6
+case "$4" in
+  download) mkdir -p "$5"; echo "$7" > "$5/fixture" ;;
+  check) test "$(cat "$5/fixture")" = "$7" ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o700 },
+    );
+    const prepare = (reuse = {}) =>
+      prepareResources({
+        family,
+        directory,
+        input: PreparationInput.parse({ reuse, values: { harborPython: fake } }),
+      });
+    const result = await prepare();
+    const path = join(directory, "resources", "hub");
+    expect(result.definitions[0]).toMatchObject({
+      path,
+      adapter: "harbor",
+      config: { harborVersion: "0.27.0" },
+      labels: { identity: { id: family, version: "4.1.1", variant: "Harbor Hub revision 6" } },
+    });
+    expect((await prepare({ hub: path })).definitions).toEqual(result.definitions);
+    writeFileSync(join(path, "fixture"), "wrong");
+    await expect(prepare({ hub: path })).rejects.toThrow(/failed/);
+    await expect(prepare()).rejects.toThrow(/failed/);
+    expect(readFileSync(join(path, "fixture"), "utf8")).toBe("wrong");
+    const file = join(directory, "existing.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...result.definitions[0],
+        labels: { identity: { id: family, name: "Legacy", version: "git" } },
+      }),
+    );
+    const imported = await prepareResources({
+      family,
+      directory,
+      input: PreparationInput.parse({ registrationFile: file }),
+    });
+    expect(imported.definitions[0]?.labels?.identity?.version).toBe("git");
   });
 
   it("pins a probed official version and never falls back on a failed probe", async () => {
@@ -219,6 +275,45 @@ echo 0.27.0
     expect(argv.slice(suiteFlag, suiteFlag + 2)).toEqual(["--suite", "{suite}"]);
   });
 
+  it("binds preparation to the default SWE-bench Verified pull and keeps Lite imports", async () => {
+    const recipe = preparationDefinition("swebench");
+    const release = JSON.parse(
+      readFileSync(
+        join(preparationBundle(), "examples/bench-adapters/swebench/release.json"),
+        "utf8",
+      ),
+    );
+    const [source, data] = recipe.resources;
+    expect(source?.url).toContain(release.revision);
+    expect(source?.sha256).toBe(release.archiveSha256);
+    expect(data?.revision).toBe(release.datasets["Verified-test"].revision);
+    expect(data).toEqual(resolveDatasetTarget("swe-bench-verified").version.resources[0]);
+    expect(data).not.toEqual(
+      resolveDatasetTarget("swe-bench-verified@2026-08-16").version.resources[0],
+    );
+
+    const directory = join(root, "swe-import");
+    mkdirSync(directory);
+    const file = join(directory, "existing.json");
+    const fixture = {
+      name: "swe-lite",
+      adapter: "/unused/adapter.py",
+      path: directory,
+      labels: { identity: { id: "swebench", name: "SWE-bench" } },
+      config: { variant: "Lite-test", dataSha256: "a".repeat(64) },
+    };
+    writeFileSync(file, JSON.stringify(fixture));
+    for (const input of [{ registrationFile: file }, { values: { registration: file } }]) {
+      const result = await prepareResources({
+        family: "swebench",
+        directory,
+        input: PreparationInput.parse(input),
+      });
+      expect(result.resources).toEqual({});
+      expect(result.definitions).toMatchObject([fixture]);
+    }
+  });
+
   it("keeps native setup pending and preserves imported adapter configuration", async () => {
     for (const family of [
       "legalbench",
@@ -227,7 +322,6 @@ echo 0.27.0
       "longmemeval",
       "financebench",
       "agentdojo",
-      "swebench",
       "appworld",
       "minif2f",
       "mmau",
@@ -283,7 +377,7 @@ echo 0.27.0
       instructions: "Fixture only",
     });
     await validateResource(resource, path);
-    const family = "terminal-bench-4";
+    const family = "terminal-bench-science";
     const prepare = () =>
       prepareResources(
         {
@@ -629,6 +723,24 @@ describe("daemon preparation (explicit adapter fixture)", () => {
       vi.unstubAllEnvs();
     }
   }, 30_000);
+  it("previews Verified preparation without invoking Docker or opening the dataset", async () => {
+    const imageMap = join(root, "swe-images.json");
+    writeFileSync(imageMap, JSON.stringify({ selected: `sha256:${"c".repeat(64)}` }));
+    const values = { imageMap, harnessDeps: root };
+    const plan = await client.benchPreparePlan("swebench", { values, reuse: { data: root } });
+    expect(plan.mode).toBe("recipe");
+    expect(plan.pending).toEqual([]);
+    expect(plan.imageMap).toEqual({ entries: 1, pinned: 1, minimumMissing: 499 });
+    expect(plan.resources.find((r) => r.id === "data")).toMatchObject({
+      action: "reuse",
+      path: root,
+    });
+    expect(plan.actions.join(" ")).toContain("Parquet");
+    await expect(
+      client.benchPreparePlan("swebench", { values: { ...values, checkImages: "skip" } }),
+    ).rejects.toThrow(/checkImages/);
+  });
+
   it("counts immutable SWE-bench map declarations without returning file contents or assuming task membership", async () => {
     const registrationFile = join(root, "swe-preview.json");
     const imageMap = join(root, "instances.json");

@@ -40,6 +40,32 @@ it("explains gated access and existing-file reuse before starting a download", (
   expect(html).toContain("never the token");
 });
 
+it("distinguishes the Harbor Hub revision from the release version", () => {
+  const recipe: PreparationRecipe = {
+    id: "terminal-bench-4",
+    name: "Terminal-Bench 4",
+    description: "Fixture",
+    guide: "https://example.invalid/setup",
+    resources: [
+      {
+        id: "hub",
+        kind: "harbor",
+        label: "Terminal-Bench 4.1.1",
+        url: "https://example.invalid/hub",
+        revision: "6",
+        access: "public",
+        instructions: "Reuse the complete export.",
+      },
+    ],
+    fields: [],
+    steps: [],
+    registrationNames: [],
+  };
+  const html = renderToStaticMarkup(<PreparationForm recipe={recipe} directory="/tmp/resources" />);
+  expect(html).toContain("Terminal-Bench 4.1.1");
+  expect(html).toContain("Hub revision: <code>6</code>");
+});
+
 it("shows required actions and does not describe registration as calibration", () => {
   const fixture = {
     run: { id: "fixture-run" },

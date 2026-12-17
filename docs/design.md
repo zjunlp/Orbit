@@ -491,6 +491,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 
 - **Harbor 适配器**（`bench/adapters/harbor/`）只运行官方 Trial。`task.ts` 和 `compose.ts` 读取元数据，检查方法、验证模式和资源需求。Harbor 执行原始任务，管理 Compose、网络策略、产物传递和验证。`extensions.ts` 处理 EFE、TextArena 的补充证据。
   主指标 `resolved` 是满分任务的比例。登记允许的偏差（如 `gpuTypes=any`）写入任务标签 `deviations` 和 trial 的 issues。
+  单步任务只从任务自身的公开指令生成 `public.prompt`（单文件至多 128 KiB，每次列表合计至多 32 MiB），不截断。解题和独立验证分别核算启动时间与各自的 Compose 服务。
   内置登记要求 `-c harborPython=<绝对路径>`，保存 `runtime=official`。桥接登记须显式指定这两项。
   每次尝试在一个 process Run 中调用一次官方 Harbor `Trial.create()/trial.run()`（`bench/adapters/harbor/official-runtime.ts`，
   `assets/python/orbit_harbor_trial.py`）：租约取解题环境（含 compose 与 Harbor 出口侧车）与独立验证环境的较大者，
@@ -553,6 +554,7 @@ calibration  empty / oracle / 重复的期望，及其依据
   `orbit bench prepare <family> --plan` 只读本地元数据，列出缺项与待执行的校验。显式解释器优先于节点 `ORBIT_HARBOR_PYTHON`，执行时仍校验并固定版本。
   `orbit bench prepare <family>` 创建普通 process Run 执行下载与准备，成功且清理完成后由 daemon 校验并写登记；不托管或再分发上游数据，
   需要人工申请或许可时明确提示。指南随包分发（`bench resources <family> --guide`）。见[资源准备](guides/benchmark-resources.md)。
+  SWE-bench Verified 将固定 Parquet 转为完整的 500 题 JSON，核验评分器并冻结所选题的镜像映射。Terminal-Bench 4.1.1 固定 Harbor Hub 修订 6，下载与复用都核验官方配置和全部任务摘要。
 - **数据集拉取**（`bench/library/datasets.ts`、`dataset-pull.ts`，`contracts/datasets.ts`）：`orbit pull <id>[@version]` 的目录由维护的条目
   （适配器只读不下载的数据，每个版本按 commit / SHA-256 固定）与各家族配方中可下载的来源组成；也接受 `hf:`、Git 仓库与 https 文件直链。
   拉取是普通 process Run，只下载与校验（Hugging Face 经 HTTP 列出同一 commit 的文件并按 LFS SHA-256 / Git blob ID 校验）；成功且清理完成后
@@ -622,6 +624,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - 候选依赖必须预装或显式只读挂载，Orbit 不悄悄替换 benchmark 镜像。框架通过 `evaluation_request`、`EvaluationClient.check/evaluate/evaluate_async` 和 `evaluation_samples` 复用同一评测流程，评分由 Orbit benchmark 产生。
   `save_harness/load_harness` 保存可迁移的源码或 bundle、配置和精确身份。插件可选框架源码、固定 Harness 或登记 CLI 加可编辑 bundle。
 - [参考插件](../integrations/rsi/README.md) 只依赖公开 SDK，框架负责候选、划分和调用身份。HarnessGrad 按轮次目录恢复，FlashRSI 仅对显式 `call_id` 恢复。
+  FlashRSI 指定 `split_manifest` 时按框架的原生格式读取有序划分，恢复时同时校验各划分及其任务顺序。
   `feedback_samples` 返回按修订选定的官方指标值，同时保留主指标。插件负责框架特有格式和尺度。固定 Harness 的版本与精确身份随实验目录持久保存。
 - 可选 `candidate.feedback` 指定 solve 输出根目录下的一个 JSON 或 JSONL 文件，最大 16 MiB。清理时记录内容摘要，报告冻结引用。
   取 `solve_feedback` 时按采用的 Run、共享范围、摘要与敏感内容策略检查。缺失或替换单独标记，永不参与评分。

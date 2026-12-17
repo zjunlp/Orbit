@@ -79,6 +79,7 @@ export const DatasetSource = z.object({
 export type DatasetSource = z.infer<typeof DatasetSource>;
 
 export const DatasetPullInput = z.strictObject({
+  harborPython: AbsolutePath.optional(),
   /** Catalog version (default: the entry's default) or an ad-hoc revision. */
   version: DatasetVersionName.optional(),
   directory: AbsolutePath.optional(),

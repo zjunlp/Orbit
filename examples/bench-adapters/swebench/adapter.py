@@ -37,10 +37,14 @@ def dataset_identity(req):
     return {"variant": variant, "repository": source["repository"], "revision": source["revision"], "split": "test"}
 
 
-def canonical_dataset_digest(rows):
+def canonical_dataset(rows):
     canonical = json.dumps(sorted(rows, key=lambda row: row["instance_id"]), sort_keys=True,
                            ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return canonical.encode("utf-8")
+
+
+def canonical_dataset_digest(rows):
+    return hashlib.sha256(canonical_dataset(rows)).hexdigest()
 
 
 def certificate_bundle(req):
@@ -94,7 +98,9 @@ def inputs(req):
         raise ValueError("Duplicate instance ids")
     if identity["variant"] == "Verified-test":
         source = RELEASE["datasets"]["Verified-test"]
-        if len(rows) != source["rows"] or canonical_dataset_digest(rows) != source["canonicalSha256"]:
+        # Prepared JSON is already in the pinned canonical format. Legacy exports can differ in order.
+        expected = source["canonicalSha256"]
+        if len(rows) != source["rows"] or (digest != expected and canonical_dataset_digest(rows) != expected):
             raise ValueError("Verified-test requires all 500 original rows from the pinned dataset; select tasks in the job")
     images = json.loads(Path(cfg["imageMap"]).read_text()) if cfg.get("imageMap") else {}
     if not isinstance(images, dict) or any(not pinned(v) for v in images.values()):

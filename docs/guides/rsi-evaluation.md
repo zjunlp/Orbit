@@ -246,6 +246,11 @@ evaluation:
     score_scale: native
 ```
 
+For SWE-bench Verified and Terminal-Bench 4.1.1, select a registered CLI. Use
+`benchmark.split_manifest` instead of `split_counts` to pin ordered `train`, `dev` and `test` IDs.
+See [workspace benchmarks and fixed task IDs](../../integrations/rsi/orbit_rsi/flashrsi/README.md#workspace-benchmarks-and-fixed-task-ids)
+for editable bundles, shared task selections with HarnessGrad and replay checks.
+
 FlashRSI requires a public question for every supported task, one sample per task, and a
 higher-is-better official mean. The plugin compares the mean in benchmark units to the official
 aggregate before returning trajectories in request order. `native` preserves those units.

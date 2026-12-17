@@ -11,7 +11,66 @@ The adapter uses official SWE-bench **3.0.15**, commit [`b524f150d5d76f188c741d7
 
 The newer `SWE-bench/SWE-bench_Verified` dataset with embedded `eval_script`, `image` and `log_parser` is not mixed with this older harness. Supporting it requires a separate harness/data update.
 
-## Prepare and register
+## Prepare Verified with Orbit
+
+Use the daemon host's Python 3.11 with `pyarrow` for conversion. Prepare the verifier dependencies
+and instance images as in steps 4 and 5 below. Keep the dependency directory and image map on the
+execution node. No model credentials are needed for these preparation steps.
+
+```bash
+# Optional. Preparation downloads both pinned resources itself if needed.
+orbit pull swebench
+# After the pull completes, inspect the plan and submit the same command without --plan.
+orbit bench prepare swebench --plan \
+  --set preparePython=/absolute/venv/bin/python \
+  --set harnessDeps=/datasets/harness-deps \
+  --set imageMap=/datasets/instance-images.json
+```
+
+The recipe also reuses `orbit pull swe-bench-verified@2025-02-18` and downloads the pinned harness
+archive separately. For offline preparation pass both `--reuse source=/path/to/swebench-3.0.15.tar.gz`
+(the unmodified GitHub archive) and `--reuse data=/path/to/test-00000-of-00001.parquet` or the
+download directory containing `data/test-00000-of-00001.parquet`. The preparation Python defaults to
+`python3`. The daemon may have a different home directory from your shell. Use a virtual environment
+with `pyarrow` installed if your shell normally uses user-site packages.
+
+Preparation checks the pinned archive, its listed source files, the verifier harness files and the
+complete Verified split. It converts the Parquet once to the exact canonical JSON, freezes an immutable
+copy of the submitted image map and keeps all 500 tasks visible. Each phase still checks the JSON hash.
+The image map must name a nonempty subset of Verified instances. For official Docker Hub references,
+the repository name must match the instance ID even when image inspection is deferred. For bare
+image IDs or private mirrors, the operator must confirm this correspondence.
+Preparation inspects only the listed
+images, in batches, and requires local linux/amd64 images. It never pulls them. If preparing on a
+different machine, `--set checkImages=defer` skips inspection. Verify image availability there before
+running. For the optional certificate overlay below, add `--set caBundle=/datasets/requests-ca-bundle.pem`.
+The recipe calculates its hash. The default registration name is `swebench-verified`. Use a new
+`--name` when changing the image set or overlay. Inspect `orbit bench preparation RUN`, then
+`orbit bench tasks swebench-verified`, and run the selected oracle and empty controls before scaling up.
+
+## Prepare the selected image map in bulk
+
+Save a JSON array of selected instance IDs or a text file with one ID per line. Use separate, new
+output directories outside the checkout. Run the following from the adapter directory:
+
+```bash
+python3 -B images.py --data /datasets/verified --tasks /datasets/selected.txt --out /datasets/plan --plan
+python3 -B images.py --data /datasets/verified --tasks /datasets/selected.txt --out /datasets/check
+```
+
+`--data` accepts the pinned pull directory, original Parquet file (both require `pyarrow`), or a full
+JSON/JSONL export. The helper verifies the selection against the full pinned split before contacting
+Docker. The first command only lists official tags in `required-images.json`. The second looks up
+locally tagged `:latest` images and checks the immutable references in batches. Missing tags appear in
+`missing-images.json` and cause exit code 2. Only complete selections produce `instance-images.json`
+for `--set imageMap=...`. The helper never pulls images. For images stored by digest alone with no
+local tag, supply their immutable references in a manual map.
+
+## Manual preparation and existing registrations
+
+Use `orbit bench prepare swebench --registration-file /absolute/benchmark.json` to import a complete
+existing Lite or Verified definition with `labels.identity.id` set to `swebench`. Existing
+`--set registration=/absolute/benchmark.json` inputs are also accepted.
 
 Keep source, data, dependencies and images outside the Orbit checkout. Verified prerequisites are:
 

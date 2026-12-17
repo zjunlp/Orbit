@@ -13,6 +13,8 @@ export interface ComposeService {
 
 export interface ComposePlan {
   services: ComposeService[];
+  mainCpus?: number;
+  mainMemGB?: number;
   mainGpus: number;
   hostNamespaces: boolean;
 }
@@ -93,13 +95,20 @@ export function parseCompose(
           `compose service ${name}: sharing the host PID/cgroup namespace needs -c hostNamespaces=allow`,
         );
     }
-    if (name === "main") continue;
+    const resources = isTable(s.deploy) && s.deploy.resources;
+    const limits = isTable(resources) && isTable(resources.limits) ? resources.limits : {};
+    // Match the normalized project checked against the lease by the Docker shim.
+    const cpus = Number(value(limits.cpus ?? s.cpus, vars));
+    const memGB = sizeGB(value(limits.memory ?? s.mem_limit, vars));
+    if (name === "main") {
+      if (Number.isFinite(cpus) && cpus > 0) plan.mainCpus = cpus;
+      if (memGB && memGB > 0) plan.mainMemGB = memGB;
+      continue;
+    }
     // A Process Run has one GPU allocation. Additional services can only share it.
     if (s["x-orbit-role"] !== undefined || gpuCount(s, vars) > plan.mainGpus)
       problems.push(`compose service ${name}: services with their own GPU role are not supported`);
     const service: ComposeService = { name };
-    const cpus = Number(value(s.cpus, vars));
-    const memGB = sizeGB(value(s.mem_limit, vars));
     if (Number.isFinite(cpus) && cpus > 0) service.cpus = cpus;
     if (memGB && memGB > 0) service.memGB = memGB;
     // Record only sidecars that run their Dockerfile's unmodified command and files.

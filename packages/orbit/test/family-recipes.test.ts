@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,15 +53,31 @@ it("keeps model completions as the default and opts into a separate HumanEval so
   }
 });
 
+it("checks offline Harbor export integrity, interrupted downloads and image inventories", () => {
+  execFileSync(
+    "python3",
+    ["-B", join(import.meta.dirname, "../../../scripts/test_terminal_bench_4.py")],
+    {
+      stdio: "pipe",
+    },
+  );
+});
+
 it("keeps original task roots and optional image reuse in family-owned recipes", () => {
-  for (const id of ["terminal-bench-4", "terminal-bench-science"]) {
-    expect(preparationDefinition(id)).toMatchObject({
-      adapter: "harbor",
-      path: "{source}/tasks",
-      fields: [{ id: "harborPython", required: true }],
-      resources: [{ id: "source", kind: "git", revision: expect.stringMatching(/^[a-f0-9]{40}$/) }],
-    });
-  }
+  expect(preparationDefinition("terminal-bench-4")).toMatchObject({
+    adapter: "harbor",
+    path: "{hub}",
+    fields: [{ id: "harborPython", required: true }],
+    resources: [
+      { id: "hub", kind: "harbor", revision: "6", sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    ],
+  });
+  expect(preparationDefinition("terminal-bench-science")).toMatchObject({
+    adapter: "harbor",
+    path: "{source}/tasks",
+    fields: [{ id: "harborPython", required: true }],
+    resources: [{ id: "source", kind: "git", revision: expect.stringMatching(/^[a-f0-9]{40}$/) }],
+  });
   expect(preparationDefinition("miniwob")).toMatchObject({
     adapter: "examples/bench-adapters/browsergym/adapter.py",
     fields: [{ id: "image", required: false }],

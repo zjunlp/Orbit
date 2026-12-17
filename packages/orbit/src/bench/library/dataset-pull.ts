@@ -21,6 +21,7 @@ import { writePrivateJson } from "../../lib/private-json.ts";
 import type { RunService } from "../../runs/service.ts";
 import type { Store } from "../../store/index.ts";
 import type { DatasetRegistry } from "../../workspace/datasets.ts";
+import { terminalBenchHub } from "./benchmarks/terminal-bench-4.ts";
 import { PullPlan, PullResult, pulledResources } from "./dataset-pull-worker.ts";
 import {
   type DatasetTarget,
@@ -120,6 +121,13 @@ export class DatasetPulls {
     const paths = resourcePaths(version, directory);
     const pending: string[] = [];
     const notes: string[] = [];
+    if (version.resources.some((r) => r.kind === "harbor")) {
+      input.harborPython ??= (this.deps.env ?? process.env).ORBIT_HARBOR_PYTHON;
+      if (!input.harborPython?.startsWith("/") || !existsSync(input.harborPython))
+        pending.push(
+          "Provide --harbor-python or set ORBIT_HARBOR_PYTHON to the absolute path of a Harbor Python on the daemon.",
+        );
+    }
     if (version.size) notes.push(`Download size: ${version.size}`);
     if (version.notes) notes.push(version.notes);
     if (!target.catalog && target.version.resources.some((r) => !r.revision && !r.sha256))
@@ -191,8 +199,7 @@ export class DatasetPulls {
       );
     const { directory } = preview;
     assertOutsideBundle(directory);
-    // Earlier attempts leave only resource paths and their `.partial` downloads. A directory that
-    // is itself the resource is reused only when a pull of the same source registered it.
+    // Earlier attempts normally leave only resource paths and their `.partial` downloads.
     const own = Object.values(paths).map((p) => p.slice(directory.length + 1).split("/")[0]);
     const foreign = existsSync(directory)
       ? readdirSync(directory).filter(
@@ -202,7 +209,16 @@ export class DatasetPulls {
     const pulledHere =
       preview.registered ||
       this.deps.datasets.list().some((d) => d.path === directory && d.source?.ref === target.ref);
-    if (foreign.length && !pulledHere)
+    // A crash after rename can leave a complete Hub export awaiting registration.
+    // The worker verifies every file in place before accepting an existing export.
+    const [resource] = target.version.resources;
+    const hubExport =
+      target.catalog &&
+      target.version.resources.length === 1 &&
+      resource &&
+      sameSource(terminalBenchHub, resource) &&
+      paths[resource.id] === directory;
+    if (foreign.length && !pulledHere && !hubExport)
       throw new UserError(
         `${directory} already contains other files (${foreign.slice(0, 3).join(", ")}). Choose an empty or new directory; existing files are never modified.`,
       );
@@ -232,6 +248,7 @@ export class DatasetPulls {
         Object.entries(paths).map(([id, path]) => [id, canonical + path.slice(directory.length)]),
       ),
       hfEndpoint: endpoint,
+      harborPython: input.harborPython,
       ...(input.tokenEnv ? { tokenEnv: input.tokenEnv } : {}),
     };
     const file = join(this.deps.paths.bench, `pull-${newId()}.json`);

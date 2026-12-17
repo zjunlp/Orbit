@@ -47,7 +47,11 @@ export function harborSolve(req: TrialRequest, environmentEnv?: Record<string, s
 
 export const harborAdapter: AdapterHandlers = {
   metrics: HARBOR_METRICS,
-  tasks: (req) => listing(req).map(toBenchTask),
+  tasks: (req) => {
+    // Keep space for the rest of the listing under the adapter's 64 MiB reply limit.
+    const prompts = { root: req.benchmark.path, remaining: 32 * 1024 ** 2 };
+    return listing(req).map((task) => toBenchTask(task, prompts));
+  },
   info: (req) => {
     const opts = harborOptions(req.benchmark.config);
     const orgs = new Set(listing(req).map((t) => t.extension));

@@ -383,7 +383,8 @@ export function PreparationForm({
                 </a>
                 {resource.revision && (
                   <p className="muted">
-                    Version: <code>{resource.revision}</code>
+                    {resource.kind === "harbor" ? "Hub revision" : "Version"}:{" "}
+                    <code>{resource.revision}</code>
                   </p>
                 )}
                 <p>{resource.instructions}</p>

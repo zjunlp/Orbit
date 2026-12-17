@@ -10,6 +10,8 @@ import {
   type PreparationResource,
 } from "../../contracts/index.ts";
 import { UserError } from "../../lib/errors.ts";
+import { verifiedSplit } from "./benchmarks/swebench.ts";
+import { terminalBenchHub } from "./benchmarks/terminal-bench-4.ts";
 import { preparationRecipes } from "./preparation-recipes.ts";
 import { gitResource } from "./recipe.ts";
 
@@ -60,6 +62,41 @@ const guide = (family: string) => `Setup guide: orbit bench resources ${family} 
 
 const CURATED: z.input<typeof DatasetEntry>[] = [
   {
+    id: "terminal-bench-4",
+    name: "Terminal-Bench 4",
+    description: "Original Harbor tasks with executable verifiers and pinned environments.",
+    homepage: terminalBenchHub.url,
+    family: "terminal-bench-4",
+    origin: "curated",
+    versions: [
+      {
+        version: "4.1.1",
+        default: true,
+        description: terminalBenchHub.label,
+        resources: [terminalBenchHub],
+        notes:
+          "Pass --harbor-python or configure ORBIT_HARBOR_PYTHON on the daemon. The download excludes Docker images.",
+        usage: [
+          "Prepare: orbit bench prepare terminal-bench-4 --name tb411 --set harborPython=/absolute/path/to/python",
+        ],
+      },
+      {
+        version: "452bf30",
+        description:
+          "Legacy Git checkout for reproducing earlier registrations. Its tasks differ from Hub packages.",
+        resources: [
+          gitResource(
+            "harbor-framework/terminal-bench",
+            "452bf305c6daa62fc59061d22133a7cbc7c1572e",
+          ),
+        ],
+        usage: [
+          "Register this checkout separately with orbit bench add and the original runtime settings.",
+        ],
+      },
+    ],
+  },
+  {
     id: "swe-bench-verified",
     name: "SWE-bench Verified",
     description: "500 human-validated GitHub issues with their repository states and tests.",
@@ -72,19 +109,11 @@ const CURATED: z.input<typeof DatasetEntry>[] = [
         version: "2025-02-18",
         default: true,
         description: "princeton-nlp release pinned by Orbit's SWE-bench adapter (Verified-test).",
-        resources: [
-          hf(
-            "data",
-            "princeton-nlp/SWE-bench_Verified",
-            "c104f840cc67f8b6eec6f759ebc8b2693d585d4a",
-            "Verified test split (Parquet)",
-            ["data/*.parquet"],
-          ),
-        ],
+        resources: [verifiedSplit],
         size: "2 MB",
         usage: [
           "Test split: {path}/data/test-00000-of-00001.parquet",
-          "The SWE-bench adapter reads all 500 rows as JSON or JSONL plus prepared instance images.",
+          "Prepare all 500 rows: orbit bench prepare swebench --set harnessDeps=/path/to/deps --set imageMap=/path/to/images.json",
           guide("swebench"),
         ],
       },

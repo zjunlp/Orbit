@@ -1,6 +1,7 @@
 {
   "revision": "b524f150d5d76f188c741d75669025f718c89c2e",
   "version": "3.0.15",
+  "archiveSha256": "26c3a21ab2060659fbbb7dbc60485891c8287aa3cb997110d50799d54d98764e",
   "files": {
     "swebench/__init__.py": "f3993035f3708ad3990cfc572286f98ba3930ae9cb034a84fbf799b415ac1403",
     "swebench/collect/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

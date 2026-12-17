@@ -35,7 +35,7 @@ has both a native Policy route and a separate vla-eval route.
 
 | `integrations[].execution` | Routes | What runs |
 | --- | ---: | --- |
-| `harbor` | 4 | Terminal-Bench 4.0, Terminal-Bench Science, TextArena and Embodied First Exam use the built-in Harbor adapter. New recipes require an official Harbor Python. |
+| `harbor` | 4 | Terminal-Bench 4.1.1, Terminal-Bench Science, TextArena and Embodied First Exam use the built-in Harbor adapter. New recipes require an official Harbor Python. |
 | `harbor-bridge` | 3 | FrontierSWE v2, WANDR and RLE-Bench use the official Trial through adapters that retain native grading and preparation checks. |
 | `native` | 31 | Benchmark runners, SDKs and external adapters, including SWE-bench Verified and the offline τ² controls. |
 | `policy` | 27 | Native embodied Policy integrations with their own simulator and episode protocol. |
@@ -128,7 +128,7 @@ users, and sampled calibration does not establish full-suite equivalence.
 
 | Area | Benchmark families | Setup and scope |
 | --- | --- | --- |
-| Code generation and terminal work | HumanEval; SWE-bench; Terminal-Bench 4.0; FrontierSWE v2 | [SWE-bench adapter](../examples/bench-adapters/swebench/) · [HumanEval adapter](../examples/bench-adapters/humaneval/) · [Harbor support](tasks/20261010-harbor-verifier-modes.md) |
+| Code generation and terminal work | HumanEval; SWE-bench; Terminal-Bench 4.1.1; FrontierSWE v2 | [SWE-bench adapter](../examples/bench-adapters/swebench/) · [HumanEval adapter](../examples/bench-adapters/humaneval/) · [Harbor support](tasks/20261010-harbor-verifier-modes.md) |
 | Research and model development | ASI-Bench; LongDS-Bench; ResearchClawBench; PostTrainBench; Terminal-Bench Science; WANDR | [ASI conditions](tasks/20261009-asi-runner-timeouts.md) · [LongDS adapter](../examples/bench-adapters/longds/) · [ResearchClawBench adapter](../examples/bench-adapters/researchclawbench/) · [Adapter protocol](tasks/20261003-bench-adapter-protocol.md) |
 | Tools, user interaction and games | BFCL; τ²-bench; TextArena; AutomationBench | [BFCL](tasks/20261105-sample-bfcl-multiturn.md) · [τ²-bench](tasks/20261105-sample-tau2.md) · [Game integration](tasks/20261105-samples-c1-c7.md) |
 | Browser, desktop and mobile tasks | MiniWoB++; WebVoyager; Online-Mind2Web; Cua Bench; MobileWorld; OSWorld-V2 | [GUI guide](guides/gui-bench-web.md) · [CUA-Lite](../examples/bench-adapters/cua-lite/) · [Cua Bench](../examples/bench-adapters/cua-bench/) · [MobileWorld](../examples/bench-adapters/mobileworld/) · [OSWorld-V2](../examples/bench-adapters/osworld-v2/) |

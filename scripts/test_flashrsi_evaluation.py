@@ -27,6 +27,7 @@ from orbit_rsi.flashrsi.feedback import _cli, _native, project, scoring
 
 AVAILABLE = importlib.util.find_spec("flashrsi") is not None
 if AVAILABLE:
+    from flashrsi.core import Snapshot
     from flashrsi_control.control import Target
     from orbit_rsi.flashrsi.provider import FlashRSIBenchmark
 
@@ -305,6 +306,72 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "already scored"):
             self.provider.grade(result)
 
+    def test_manifest_preserves_order_and_pins_other_splits_during_recovery(self):
+        path = self.root / "roles.json"
+        config = {"name": "control", "split_manifest": str(path)}
+        ids = {"train": ["beta", "alpha"], "dev": ["gamma"], "test": []}
+        path.write_text(json.dumps(ids))
+        provider = FlashRSIBenchmark({}, config, self.client, self.catalog)
+        self.assertEqual(
+            {role: [t.task_id for t in tasks] for role, tasks in provider.load().items()}, ids
+        )
+        self.assertEqual(provider.dev[0].metadata["source_split"], "dev")
+
+        def run(current):
+            return asyncio.run(current.evaluate(self.target, current.train, call_id="batch"))
+
+        original = run(provider)
+        self.assertEqual(self.client.calls[0][0]["tasks"], ids["train"])
+        path.write_text(json.dumps(ids, sort_keys=True, indent=2))
+        self.assertEqual(run(FlashRSIBenchmark({}, config, self.client, self.catalog)), original)
+        path.write_text(json.dumps({**ids, "dev": [], "test": ["gamma"]}))
+        with self.assertRaisesRegex(EvaluationError, "intent"):
+            run(FlashRSIBenchmark({}, config, self.client, self.catalog))
+        self.assertEqual(len(self.client.calls), 1)
+
+    def test_manifest_rejects_unsupported_or_overlapping_tasks_and_resampling(self):
+        path = self.root / "roles.json"
+        self.catalog["tasks"][2]["supported"] = False
+        for test, overrides in [(["gamma"], {}), (["alpha"], {}), ([], self.config)]:
+            path.write_text(json.dumps({"train": ["alpha"], "dev": [], "test": test}))
+            with self.subTest(test=test, overrides=overrides), self.assertRaises(ValueError):
+                FlashRSIBenchmark(
+                    {}, {"name": "control", "split_manifest": str(path), **overrides},
+                    self.client, self.catalog
+                )
+        self.assertFalse(self.client.calls)
+
+    def test_workspace_cli_only_bundles_the_selected_snapshot_and_manifest_tasks(self):
+        path = self.root / "roles.json"
+        path.write_text(json.dumps({"train": ["beta"], "dev": [], "test": ["alpha"]}))
+        options = {"harness": {"name": "h0", "agent": "custom"}, "bundle_from": "prompts"}
+        digest = "sha256:" + "c" * 64
+        self.client.check = lambda body: {
+            "revisions": {"h0": {"identity": {"exact": True, "digest": digest}}}
+        }
+        with self.target.snapshot.check_out() as source:
+            (source / "prompts").mkdir()
+            (source / "prompts" / "system.md").write_text("Edited instructions.")
+            snapshot = Snapshot.from_directory(
+                source, agent_type="control", component_rules={"prompt": ("**",)}
+            )
+        for backend in ("docker", "process"):
+            self.catalog["capabilities"] = {"methods": ["cli"], "solveBackend": backend}
+            provider = FlashRSIBenchmark(
+                options, {"name": "control", "split_manifest": str(path)},
+                self.client, self.catalog
+            )
+            provider.load()
+            body = provider._request(None, snapshot, provider.train)
+            self.assertEqual(body["tasks"], ["beta"])
+            self.assertEqual(body["expectedIdentities"], {"h0": digest})
+            self.assertNotIn("taskPrompts", body)
+            bundle = Path(body["methods"][0]["bundle"])
+            self.assertEqual([p.name for p in bundle.iterdir()], ["system.md"])
+            self.assertEqual((bundle / "system.md").read_text(), "Edited instructions.")
+            with self.assertRaisesRegex(ValueError, "absent"):
+                asyncio.run(provider.evaluate(self.target, [self.provider._tasks["gamma"]]))
+
     def test_splits_and_per_question_edits_keep_the_same_candidate(self):
         alpha, beta = [self.provider._tasks[name] for name in ("alpha", "beta")]
         changed = replace(alpha, question="Answer with the word beta.")
@@ -429,8 +496,14 @@ class FlashRSIEvaluationTests(unittest.TestCase):
             FlashRSIBenchmark({}, self.config, self.client, self.catalog)
         self.assertEqual(self.client.calls, [])
 
-    def test_registered_harness_keeps_requested_order_and_marks_missing_trajectory(self):
-        options = {"harness": {"name": "h0", "agent": "custom", "auth": "example"}}
+    def test_harbor_cli_keeps_order_partial_rewards_and_missing_trajectory_status(self):
+        self.catalog["capabilities"] = {"methods": ["cli"], "solveBackend": "process"}
+        self.catalog["metrics"] = [{"name": "resolved", "primary": True}, {"name": "score"}]
+        self.catalog["official"].update(unit="sample", errors="fail", failValue=0)
+        options = {
+            "harness": {"name": "h0", "agent": "custom", "auth": "example"},
+            "score_scale": "unit",
+        }
         provider = FlashRSIBenchmark(options, self.config, self.client, self.catalog)
         digest = "sha256:" + "e" * 64
         self.client.check = lambda body: {
@@ -449,7 +522,8 @@ class FlashRSIEvaluationTests(unittest.TestCase):
                     "trial": task,
                     "task": task,
                     "evaluation": "valid",
-                    "value": 1,
+                    "value": 0,
+                    "verdict": {"score": 0.5 if task == "beta" else 0, "maxScore": 1},
                     "solveRunId": task,
                     "verifyRunId": None,
                 }
@@ -463,9 +537,10 @@ class FlashRSIEvaluationTests(unittest.TestCase):
                     "job": {"id": "job", "spec": body},
                     "trials": [{**e, "id": e["trial"], "outcome": {}} for e in rows],
                     "report": {
-                        "metric": "score",
+                        "metric": "resolved",
+                        "official": self.catalog["official"],
                         "revision": 1,
-                        "methods": [{"method": "h0", "entries": rows, "official": {"value": 1}}],
+                        "methods": [{"method": "h0", "entries": rows, "official": {"value": 25}}],
                     },
                 },
                 None,
@@ -475,6 +550,9 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         calls = []
         result = asyncio.run(provider.evaluate(self.target, tasks, on_rollout=calls.append, workload=workload))
         self.assertEqual([r.task for r in result], tasks)
+        self.assertEqual([r.metrics["score"] for r in result], [0.5, 0])
+        self.assertEqual(result[0].messages[-1]["value"], 50)
+        self.assertIsNone(result[0].messages[-1]["verify_run_id"])
         self.assertEqual(len(calls), 1)
         self.assertFalse(result[0].messages[0]["available"])
         with self.assertRaisesRegex(ValueError, "prompt edits"):

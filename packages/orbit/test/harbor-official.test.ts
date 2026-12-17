@@ -1,7 +1,15 @@
 // The official Harbor runtime's Orbit side: planning, result import and runner-verified trials.
 // Runs and the Harbor runner are explicit doubles here; real Trials are validated separately.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,6 +85,47 @@ function root() {
   return r;
 }
 
+it("lists only the single-step instruction that Harbor gives the agent", () => {
+  const r = root();
+  const single = task(r, "one", SEPARATE);
+  write(
+    join(single, "instruction.md"),
+    "# Canary: hidden\r\n<!-- CANARY -->\r\n\r\nWrite hello.txt.\r\n# Canary in content\r\n",
+  );
+  const staged = task(r, "staged", `${SEPARATE}[[steps]]\nname = "later"\n`);
+  write(join(staged, "steps", "later", "instruction.md"), "A future step");
+  const linked = task(r, "linked", SEPARATE);
+  rmSync(join(linked, "instruction.md"));
+  symlinkSync(join(single, "solution", "solve.sh"), join(linked, "instruction.md"));
+  const hard = task(r, "hard", SEPARATE);
+  rmSync(join(hard, "instruction.md"));
+  linkSync(join(hard, "solution", "solve.sh"), join(hard, "instruction.md"));
+  const binary = task(r, "binary", SEPARATE);
+  writeFileSync(join(binary, "instruction.md"), Buffer.from([0xff]));
+  const outside = task(root(), "other", SEPARATE);
+  symlinkSync(outside, join(r, "tasks", "outside"));
+  const large = task(r, "large", SEPARATE);
+  write(join(large, "instruction.md"), "a".repeat(128 * 1024 + 1));
+  const tasks = harborAdapter.tasks(
+    AdapterRequest.parse({
+      protocol: 1,
+      op: "tasks",
+      benchmark: {
+        name: "fixture",
+        path: r,
+        config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
+      },
+    }),
+  );
+  expect(tasks.filter((t) => t.public).map((t) => [t.id, t.public])).toEqual([
+    ["one", { prompt: "Write hello.txt.\n# Canary in content\n" }],
+  ]);
+  expect(tasks.find((t) => t.id === "large")?.supported).toBe(true);
+  expect(
+    toBenchTask(parseHarborTask(single, "one"), { root: r, remaining: 4 }).public,
+  ).toBeUndefined();
+});
+
 it("requires registration consent for a host namespace even with official Compose", () => {
   const dir = task(
     root(),
@@ -113,8 +162,8 @@ it("leases the larger of the agent and separate verifier environments plus the r
     task(r, "sep", SEPARATE, "services:\n  db:\n    image: redis\n    mem_limit: 512m\n"),
     "sep",
   );
-  // Agent env 1 CPU / 2 GB + unlimited db (1 CPU) and 0.5 GB; verifier 4 CPU / 1 GB; runner 1 GB.
-  expect(trialResources(t)).toEqual({ cpus: 4, memGB: 3.5, gpus: 0 });
+  // The fallback verifier starts a fresh copy of environment/, including the database.
+  expect(trialResources(t)).toEqual({ cpus: 5, memGB: 3.5, gpus: 0 });
   // Harbor adds an unlimited egress-control sidecar to environments with a non-public phase.
   const closed = parseHarborTask(
     task(
@@ -125,6 +174,56 @@ it("leases the larger of the agent and separate verifier environments plus the r
     "closed",
   );
   expect(trialResources(closed)).toEqual({ cpus: 4, memGB: 4, gpus: 0 });
+});
+
+it("leases the separate verifier's own sidecars and applies the same namespace rules", () => {
+  const dir = task(root(), "compose", SEPARATE, "services:\n  app:\n    image: demo\n");
+  const compose = join(dir, "tests", "docker-compose.yaml");
+  write(
+    compose,
+    "services:\n  db:\n    image: demo\n    deploy:\n      resources:\n        limits:\n          cpus: '1.5'\n          memory: 4g\n",
+  );
+  expect(trialResources(parseHarborTask(dir, "compose"))).toEqual({ cpus: 5.5, memGB: 6, gpus: 0 });
+  write(compose, "services:\n  db:\n    image: demo\n    pid: host\n");
+  expect(parseHarborTask(dir, "compose").reason).toMatch(/hostNamespaces=allow/);
+});
+
+it.each([
+  ["separate", 561],
+  ["shared", 531],
+])("reserves the full Harbor setup, solve and %s verification deadlines", (mode, expected) => {
+  const r = root();
+  task(
+    r,
+    "long",
+    `[environment]
+build_timeout_sec = 1800
+[agent]
+timeout_sec = 28800
+[verifier]
+timeout_sec = 300
+environment_mode = "${mode}"
+`,
+  );
+  const solve = harborAdapter.solve({
+    protocol: 1,
+    op: "solve",
+    benchmark: {
+      name: "fixture",
+      path: r,
+      config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
+    },
+    trial: {
+      id: "job.00001",
+      task: "long",
+      method: Method.parse({ name: "o", agent: "oracle" }),
+      seed: 1,
+      options: {},
+      staging: join(r, "stage"),
+      hostNetwork: false,
+    },
+  });
+  expect(solve.spec.timeoutMin).toBe(expected);
 });
 
 it("plans one process Run that the runner verifies, with the frozen runtime choice", () => {
@@ -548,8 +647,8 @@ it("keeps runner verification when a restart adopts an unlinked solve", async ()
 });
 
 it.each([
-  ["the job timeout", { timeoutMin: 10 }, undefined, 600, 37],
-  ["the resources file", {}, 6, 360, 33],
+  ["the job timeout", { timeoutMin: 10 }, undefined, 600, 47],
+  ["the resources file", {}, 6, 360, 43],
 ])(
   "gives %s to the official agent phase and keeps the runner's Run limit",
   async (_, job: { timeoutMin?: number }, fileTimeout, agentSec, runLimit) => {
@@ -603,7 +702,7 @@ it.each([
     await bench.submit({ benchmark: "fixture", methods: [{ name: "o", agent: "oracle" }], ...job });
     await expect.poll(() => submitted.length, { timeout: 15_000 }).toBe(1);
     const spec = submitted[0] as RunSpecInput;
-    // Harbor's agent phase gets the budget; the Run also covers setup (960 s) and verification (60 s).
+    // Both environments can take 600 s to start. Agent setup adds 360 s, verification 60 s.
     expect(spec.timeoutMin).toBe(runLimit);
     const request = JSON.parse(readFileSync(spec.command?.[3] ?? "", "utf8"));
     expect(request.agent.overrideTimeoutSec).toBe(agentSec);
