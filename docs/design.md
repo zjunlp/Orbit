@@ -296,11 +296,12 @@ CLI 命令与 API 一一对应，`--json` 输出供 Agent 使用。
 | | Agents（`g a`） | Agent 定义、能力（声明／接线／有效证据三态）、凭据与 Agent × Benchmark 兼容矩阵 |
 | Operate | Runs（`g r`）、Resources（`g s`） | Run 列表与详情（日志、指标、产物、diff、轨迹、事件）、GPU/设备/租约/队列/worker |
 | 底部 | Settings（`g p`） | 凭据与通知（Web 不录入密钥，添加只走 CLI） |
-| 快速跳转 | Setup history（`g m`）、Overview（`g o`） | 评测设置历史（§7.2）及工作区活动。保留 `/configurations`、`/methods` 和 `/overview` 旧链接 |
+| 快速跳转 | Setup history（`g m`）、Compare runs（`g c`）、Overview（`g o`） | 评测设置历史（§7.2）、Run 对比（归属 Runs）及工作区活动。保留 `/configurations`、`/methods` 和 `/overview` 旧链接 |
 
-Web 的共同规则：读取失败保留上次数据并标明接收时间与重试入口，不显示为空结果；筛选、选择和分页状态保存在 URL；
+Web 的共同规则：读取失败保留上次数据并标明接收时间与重试入口，不显示为空结果；读取正常时只显示更新时间与图标刷新；筛选、选择和分页状态保存在 URL；
 隐藏标签页暂停轮询；大日志、长对话与长轨迹用虚拟列表并设缓冲上限；产物与 Markdown 不执行 HTML 或脚本。
 Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态而不是 benchmark 名称选择视图。
+顶栏只放导航；页头右侧放主要操作，少用与破坏性操作收进 More。`role="alert"` 提示为失败色，警告用琥珀色，其余为信息色。字号、字重与圆角只用 `styles/tokens.css` 中的刻度。
 指定报告版本后，成绩、Trial、关联运行证据与作业轨迹导出遵循同一版本。无法核对的证据标为缺失。报告 JSON 下载到浏览器，轨迹由 daemon 写入新目录。
 
 ## 6. Agent 与认证

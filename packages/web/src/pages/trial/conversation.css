@@ -25,7 +25,7 @@
   align-items: center;
   gap: 6px;
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--fs-md);
 }
 .conv-verdict.ok .conv-verdict-title {
   color: var(--st-succeeded);
@@ -35,7 +35,7 @@
 }
 .conv-verdict-msg {
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-base);
   white-space: pre-wrap;
 }
 .conv-checks,
@@ -49,15 +49,15 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 1px 8px;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   border: 1px solid var(--border);
   color: var(--text-2);
   max-width: 100%;
 }
 .conv-check.big {
-  font-size: 13px;
+  font-size: var(--fs-base);
   padding: 6px 10px;
   border-radius: var(--radius);
 }
@@ -75,7 +75,7 @@
   color: var(--text-3);
 }
 .conv-actor {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
   text-transform: none;
 }
@@ -85,7 +85,7 @@
 }
 .conv-legend .conv-actor {
   padding: 1px 8px;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--surface-2);
 }
 
@@ -121,7 +121,7 @@
 }
 .conv-hits {
   padding: 0 12px 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .conv-turns {
   flex: 1;
@@ -164,7 +164,7 @@
   align-items: center;
   gap: 5px;
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .st-failed > .conv-turn-n {
   color: var(--st-failed);
@@ -176,7 +176,7 @@
   color: var(--text-3);
 }
 .conv-turn-meta {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-2);
 }
 .conv-turn-meta .bad {
@@ -186,7 +186,7 @@
   color: var(--st-cancelled);
 }
 .conv-turn-preview {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-2);
   overflow: hidden;
   display: -webkit-box;
@@ -196,15 +196,15 @@
 .conv-keys {
   padding: 8px 12px;
   border-top: 1px solid var(--border);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 .conv-keys kbd,
 .conv-verdict kbd {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   padding: 0 4px;
   border: 1px solid var(--border-strong);
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   margin: 0 1px;
 }
 
@@ -237,9 +237,9 @@
   border-style: dashed;
 }
 .conv-note {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 1px 8px;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--accent-soft);
   color: var(--text);
 }
@@ -273,7 +273,7 @@
   border-radius: var(--radius);
   background: var(--del-bg);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .conv-fail svg {
   color: var(--st-failed);
@@ -281,7 +281,7 @@
   margin-top: 2px;
 }
 .conv-none {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .conv-msg {
   display: flex;
@@ -293,7 +293,7 @@
   align-self: flex-end;
 }
 .conv-who {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 .conv-msg.role-agent .conv-who {
@@ -301,9 +301,9 @@
 }
 .conv-text {
   padding: 8px 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--surface-3);
-  font-size: 14px;
+  font-size: var(--fs-md);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -350,14 +350,14 @@
   background: var(--hover);
 }
 .conv-call-sig {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
 }
 .conv-call-res {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -371,7 +371,7 @@
   border-top: 1px solid var(--border);
 }
 .conv-field-l {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-3);
@@ -383,7 +383,7 @@
   padding: 8px 10px;
   border-radius: var(--radius);
   background: var(--bg-sunken);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -411,11 +411,11 @@
 }
 .conv-insp-b {
   padding: 12px 14px 30px;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .conv-state td {
   vertical-align: top;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -434,9 +434,9 @@
   gap: 12px;
 }
 .conv-ref-line {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 4px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--bg-sunken);
   margin-bottom: 4px;
   overflow-wrap: anywhere;
@@ -492,12 +492,12 @@
   }
 }
 .conv-verdict-why {
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text-2);
   max-width: 980px;
 }
 .conv-source {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   margin-bottom: -4px;
 }
 .conv-val {
@@ -508,7 +508,7 @@
 .conv-val pre {
   margin: 0;
   white-space: pre-wrap;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 .conv-call-h .conv-actor {
   white-space: nowrap;

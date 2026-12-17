@@ -16,17 +16,17 @@
   background: var(--surface);
 }
 .hub-stat b {
-  font-size: 23px;
-  font-weight: 620;
+  font-size: var(--fs-2xl);
+  font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.25;
 }
 .hub-stat > span {
-  font-size: 13px;
-  font-weight: 530;
+  font-size: var(--fs-base);
+  font-weight: 500;
 }
 .hub-stat small {
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .hub-layout {
@@ -48,7 +48,7 @@
   gap: 3px;
 }
 .facet-h {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -66,7 +66,7 @@
   background: none;
   color: var(--text-2);
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   text-align: left;
   cursor: pointer;
   transition:
@@ -108,9 +108,9 @@
   vertical-align: 1px;
 }
 .domain-chip {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 0 7px;
-  border-radius: 9px;
+  border-radius: var(--radius-lg);
   line-height: 17px;
   border: 1px solid color-mix(in srgb, var(--dc, var(--text-3)) 45%, transparent);
   color: var(--dc, var(--text-2));
@@ -180,7 +180,7 @@
   min-width: 46px;
   padding: 4px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font: inherit;
   color: var(--text);
@@ -208,7 +208,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 1px 9px;
   border-radius: var(--radius-pill);
   line-height: 21px;
@@ -235,13 +235,13 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .good-text {
   color: var(--st-succeeded);
 }
 .compat td {
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .compat-ran {
   color: var(--st-succeeded);
@@ -258,7 +258,7 @@ td.compat-allowed {
 }
 td.compat-needs-auth {
   color: var(--st-cancelled);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 td.compat-blocked {
   color: var(--text-3);
@@ -279,7 +279,7 @@ td.compat-unknown {
 }
 .trend .axis {
   fill: var(--text-3);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-family: var(--font-mono);
 }
 .trend .area {
@@ -321,7 +321,7 @@ td.compat-unknown {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   color: var(--text-2);
 }
 
@@ -376,7 +376,7 @@ td.compat-unknown {
   display: grid;
   gap: 5px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
 }
 .method-filters .input {
@@ -384,7 +384,7 @@ td.compat-unknown {
 }
 .method-filters > .faint {
   padding-bottom: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .hub-layout .card-h {
   flex-wrap: wrap;
@@ -413,7 +413,7 @@ td.compat-unknown {
 }
 .compat-cell small {
   color: var(--text-3);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
 }
 .compat-detail {
   display: grid;
@@ -487,10 +487,10 @@ td.compat-unknown {
   gap: 2px;
   max-width: 100%;
   padding: 3px 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--surface-3);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .catalog-method .num {
   white-space: nowrap;

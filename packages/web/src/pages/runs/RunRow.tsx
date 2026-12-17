@@ -132,7 +132,7 @@ export function RunRow(props: {
               onLinkClick(e);
             }}
             style={{
-              fontSize: 11.5,
+              fontSize: 11,
               paddingLeft: inGroup ? 18 : 0,
               lineHeight: 1.2,
               marginTop: 2,

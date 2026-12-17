@@ -36,7 +36,7 @@
   gap: 7px;
   min-width: 0;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .ev-signals a span {
   overflow: hidden;
@@ -75,7 +75,7 @@
   border-bottom: 3px solid transparent;
   background: none;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
   color: var(--text-2);
   cursor: pointer;
@@ -85,7 +85,7 @@
 }
 .ev-states button[aria-pressed="true"] {
   color: var(--text);
-  font-weight: 620;
+  font-weight: 600;
   border-bottom-color: var(--leaf);
 }
 .ev-tools .ev-compact {
@@ -98,7 +98,7 @@
   pointer-events: none;
 }
 .ev-search input {
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .ev-search input:focus + kbd {
   display: none;
@@ -113,11 +113,11 @@
   box-shadow: var(--shadow);
   border-radius: var(--radius-lg);
   padding: 8px 10px 8px 16px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   max-width: 100%;
 }
 .ev-actions b {
-  font-weight: 580;
+  font-weight: 600;
 }
 .ev-actions .primary {
   margin-left: auto;
@@ -130,7 +130,7 @@
   width: 100%;
   border-spacing: 0;
   table-layout: fixed;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .ev-table th,
 .ev-table td {
@@ -144,7 +144,7 @@
   z-index: 1;
   background: var(--surface-header);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   padding-block: 10px;
 }
@@ -221,7 +221,7 @@
 }
 .ev-name {
   color: var(--text);
-  font-weight: 590;
+  font-weight: 600;
 }
 .ev-name,
 .ev-detail {
@@ -233,7 +233,7 @@
 .ev-detail,
 .ev-time,
 .ev-scores span {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 .ev-detail {
@@ -244,14 +244,14 @@
   align-items: center;
   gap: 6px;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
 }
 .ev-stage svg {
   flex: none;
 }
 .ev-progress {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-2);
 }
 .ev-progress a {
@@ -266,7 +266,7 @@
   margin-top: 5px;
 }
 .ev-scores b {
-  font-weight: 610;
+  font-weight: 600;
 }
 .ev-score {
   display: flex;
@@ -287,16 +287,21 @@
 .ev-pages,
 .ev-footer {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .ev-pages .row {
   flex-wrap: wrap;
 }
+/* Freshness belongs right under the list it describes, not at the bottom of the window. */
 .ev-footer {
-  margin-top: auto;
-  padding-top: 10px;
+  padding-top: 4px;
 }
-.ev-footer > a {
+.ev-registrations {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.ev-registrations > a {
   color: var(--text-2);
 }
 .ev-sync {
@@ -311,10 +316,10 @@
   justify-content: flex-start;
 }
 .ev-sync .btn {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding-inline: 6px;
 }
-.ev-footer .read-status-toolbar .sub {
+.ev-registrations .read-status-toolbar .sub {
   display: none;
 }
 .ev-welcome {
@@ -333,14 +338,14 @@
   height: 52px;
   display: grid;
   place-items: center;
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   margin-bottom: 6px;
 }
 .ev-welcome h2 {
-  font-size: 21px;
+  font-size: var(--fs-xl);
   letter-spacing: -0.025em;
   margin: 0;
-  font-weight: 620;
+  font-weight: 600;
 }
 .ev-welcome p {
   margin: 0;
@@ -358,7 +363,7 @@
   .ev-tools .ev-compact {
     display: block;
     width: 145px;
-    font-size: 13px;
+    font-size: var(--fs-base);
   }
   .ev-tools {
     padding-bottom: 12px;
@@ -426,7 +431,7 @@
   .ev-table td.ev-time {
     text-align: left;
     grid-column: 2 / 4;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .ev-table td.ev-time::before {
     content: "Created ";
@@ -463,14 +468,14 @@
   }
   .ev-pages .btn {
     padding-inline: 7px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .ev-history {
     order: 1;
     padding: 0 4px;
   }
   .ev-signals a {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .ev-actions {
     gap: 2px 7px;
@@ -479,6 +484,6 @@
     padding-right: 4px;
   }
   .ev-detail {
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
 }

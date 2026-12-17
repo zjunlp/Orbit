@@ -404,7 +404,7 @@ function NewJobForm({
   const stepsList = [
     "Environment & tasks",
     planned ? "Policies & models" : "Agents & models",
-    "Review",
+    "Options & review",
   ];
   const copying = !planned && stage === 1;
   const jobs = useAsync(
@@ -771,14 +771,14 @@ function NewJobForm({
         </p>
       )}
       {source && changed !== false && (
-        <div className="callout">
+        <div className="callout warn">
           {changed === null
             ? "The original environment configuration was not recorded. Review the current preset before starting."
             : "The registered environment differs from the saved configuration. This evaluation will use the current preset shown below."}
         </div>
       )}
       {resourcesChanged && (
-        <div className="callout">
+        <div className="callout warn">
           Registered resource overrides changed for selected tasks. Review the differences before
           starting.
         </div>
@@ -844,7 +844,7 @@ function NewJobForm({
                       </p>
                     )}
                     {current.benchmarkContentIssue && (
-                      <p className="callout">
+                      <p className="callout warn">
                         Benchmark inputs could not be pinned. {current.benchmarkContentIssue}
                       </p>
                     )}
@@ -1274,7 +1274,9 @@ function NewJobForm({
                       </div>
                     </details>
                     {profilesError && drafts.some((d) => isCliAgent(d.agent)) && (
-                      <div className="callout">Could not load auth profiles: {profilesError}</div>
+                      <div className="callout" role="alert">
+                        Could not load auth profiles: {profilesError}
+                      </div>
                     )}
                   </div>
                 </section>

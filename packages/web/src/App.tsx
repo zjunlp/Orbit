@@ -135,7 +135,13 @@ function useTheme(): [string, () => void] {
   const [theme, set] = usePreference("orbit.theme", "light", ["dark", "light"]);
   const toggle = () => {
     const t = theme === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = t;
+    const root = document.documentElement;
+    // Switch every colour at once instead of letting hover transitions animate the change.
+    root.classList.add("theme-switching");
+    root.dataset.theme = t;
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => root.classList.remove("theme-switching")),
+    );
     set(t);
   };
   return [theme, toggle];

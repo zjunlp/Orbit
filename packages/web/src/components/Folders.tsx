@@ -111,7 +111,7 @@ export function MoveDialog({
           Move {ids.length} run{ids.length === 1 ? "" : "s"} to a folder
         </div>
         <div className="dialog-b">
-          <label htmlFor="move-input" className="faint" style={{ fontSize: 12.5 }}>
+          <label htmlFor="move-input" className="faint" style={{ fontSize: 12 }}>
             Folder path, e.g. <span className="mono">rcb/noskills</span>; empty takes them out of
             any folder. Runs of a bench job move with the whole job. Files on disk stay where they
             are.

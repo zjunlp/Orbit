@@ -277,7 +277,7 @@ export function TrialBrowser({
                     </td>
                     <td>
                       <RunLinks row={row} query={query} />
-                      {attempt && (
+                      {attempt && (attempt > 1 || (scoring ?? 1) > 1) && (
                         <small>
                           Attempt {attempt}
                           {scoring && ` · Scoring ${scoring}`}

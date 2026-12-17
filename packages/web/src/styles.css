@@ -40,7 +40,7 @@ textarea {
 }
 .mono {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-feature-settings: normal;
 }
 .warn-text {
@@ -88,7 +88,7 @@ textarea {
   background: var(--surface-3);
   border: 2px solid transparent;
   background-clip: padding-box;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
 }
 ::-webkit-scrollbar-thumb:hover {
   background-color: var(--border-strong);
@@ -117,7 +117,7 @@ textarea {
 }
 .brand-logo {
   display: block;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: #fff;
   border: 1px solid #e5e7eb;
   padding: 2px;
@@ -132,7 +132,7 @@ textarea {
 }
 .rail .logo .brand {
   font-weight: 700;
-  font-size: 19px;
+  font-size: var(--fs-xl);
   color: var(--text);
   letter-spacing: -0.04em;
 }
@@ -145,7 +145,7 @@ textarea {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-3);
-  font-size: 13px;
+  font-size: var(--fs-base);
   box-shadow: var(--shadow-sm);
 }
 .rail button.rail-search:hover {
@@ -156,12 +156,12 @@ textarea {
 .rail button.rail-search kbd {
   margin-left: auto;
   padding-inline: 4px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   height: 20px;
 }
 .rail-group {
   margin: 16px 10px 5px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -182,8 +182,8 @@ textarea {
   cursor: pointer;
   position: relative;
   font: inherit;
-  font-size: 13.5px;
-  font-weight: 450;
+  font-size: var(--fs-base);
+  font-weight: 500;
   text-align: left;
   white-space: nowrap;
   transition:
@@ -216,7 +216,7 @@ textarea {
 .rail a.active {
   color: var(--text);
   background: var(--leaf-soft);
-  font-weight: 590;
+  font-weight: 600;
 }
 .rail a.active::before {
   content: "";
@@ -225,7 +225,7 @@ textarea {
   top: 9px;
   bottom: 9px;
   width: 3px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   background: var(--leaf);
 }
 .rail a.active .rail-badge {
@@ -236,7 +236,7 @@ textarea {
   margin-left: auto;
   padding: 1px 7px;
   border-radius: var(--radius-pill);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
@@ -309,7 +309,7 @@ textarea {
   min-width: 0;
   height: 32px;
   padding: 0 10px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--text-2);
   white-space: nowrap;
@@ -341,7 +341,7 @@ textarea {
   color: var(--text);
   padding: 5px 10px;
   border-radius: var(--radius-sm);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   pointer-events: none;
   z-index: 100;
   border: 1px solid var(--border-strong);
@@ -412,7 +412,7 @@ textarea {
   gap: 7px;
   min-width: 0;
   color: var(--text-2);
-  font-size: 13.5px;
+  font-size: var(--fs-base);
 }
 .crumbs > .row {
   flex: 0 1 auto;
@@ -467,8 +467,8 @@ textarea {
 }
 .page-header h1 {
   margin: 0;
-  font-size: 26px;
-  font-weight: 650;
+  font-size: var(--fs-2xl);
+  font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.2;
 }
@@ -476,13 +476,13 @@ textarea {
   margin: 6px 0 0;
   max-width: 760px;
   color: var(--text-2);
-  font-size: 14px;
+  font-size: var(--fs-md);
   line-height: 1.55;
 }
 .page-title {
   margin: 0;
-  font-size: 24px;
-  font-weight: 650;
+  font-size: var(--fs-2xl);
+  font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.25;
   overflow-wrap: anywhere;
@@ -520,8 +520,8 @@ textarea {
   border-bottom: 2px solid transparent;
   background: none;
   color: var(--text-2);
-  font-size: 13.5px;
-  font-weight: 450;
+  font-size: var(--fs-base);
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   text-decoration: none;
@@ -542,7 +542,7 @@ textarea {
   font-weight: 600;
 }
 .subtabs .count {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 1px 7px;
   border-radius: var(--radius-pill);
   background: var(--surface-3);
@@ -557,22 +557,22 @@ progress {
   appearance: none;
   height: 6px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   overflow: hidden;
   background: var(--surface-3);
-  color: var(--leaf);
+  color: var(--leaf-fill);
 }
 progress::-webkit-progress-bar {
   background: var(--surface-3);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 progress::-webkit-progress-value {
-  background: var(--leaf);
-  border-radius: 999px;
+  background: var(--leaf-fill);
+  border-radius: var(--radius-pill);
 }
 progress::-moz-progress-bar {
-  background: var(--leaf);
-  border-radius: 999px;
+  background: var(--leaf-fill);
+  border-radius: var(--radius-pill);
 }
 
 /* A plain disclosure: small caret before the label, no browser marker. */
@@ -584,7 +584,7 @@ details.disclosure > summary {
   cursor: pointer;
   list-style: none;
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 details.disclosure > summary::-webkit-details-marker {
   display: none;
@@ -649,7 +649,7 @@ details.card > summary:hover::after {
   color: var(--text);
   cursor: pointer;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
   box-shadow: var(--shadow-sm);
   transition:
@@ -669,11 +669,18 @@ details.card > summary:hover::after {
   cursor: default;
   box-shadow: none;
 }
+/* A disabled primary must not read as a filled grey button that still works. */
+.btn.primary:disabled {
+  opacity: 1;
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-3);
+}
 .btn.primary {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--on-primary);
-  font-weight: 550;
+  font-weight: 500;
 }
 .btn.primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--primary) 86%, var(--bg));
@@ -690,7 +697,7 @@ details.card > summary:hover::after {
   border-color: transparent;
   box-shadow: none;
   color: var(--text-2);
-  font-weight: 450;
+  font-weight: 500;
 }
 .btn.ghost:hover:where(:not(:disabled)) {
   background: var(--hover);
@@ -699,7 +706,7 @@ details.card > summary:hover::after {
 .btn.sm {
   height: var(--ctrl-sm);
   padding: 0 11px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .btn.icon {
   padding: 0;
@@ -732,7 +739,7 @@ details.card > summary:hover::after {
   border-right: 1px solid var(--border);
   color: var(--text-2);
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   transition:
     background 0.12s ease,
     color 0.12s ease;
@@ -758,7 +765,7 @@ details.card > summary:hover::after {
   color: var(--text);
   outline: none;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   transition:
     border-color 0.14s ease,
     box-shadow 0.14s ease;
@@ -782,7 +789,7 @@ select.input {
   color: var(--text);
   outline: none;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   font-weight: 500;
   cursor: pointer;
   box-shadow: var(--shadow-sm);
@@ -855,7 +862,7 @@ kbd,
   min-width: 20px;
   height: 20px;
   padding: 0 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border-strong);
   border-bottom-width: 2px;
   background: var(--surface-2);
@@ -888,12 +895,12 @@ textarea.input {
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   white-space: nowrap;
   border: 1px solid var(--border);
 }
 .chip.mono {
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .chip b {
   color: var(--text);
@@ -943,24 +950,25 @@ textarea.input {
   background: var(--surface-3);
   text-decoration: none;
 }
+/* Run state reads the same everywhere: a coloured icon and a plain label, no pill. */
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 24px;
-  padding: 0 10px 0 8px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  font-weight: 550;
-  color: var(--c);
-  background: color-mix(in srgb, var(--c) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--c) 28%, transparent);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text-2);
   white-space: nowrap;
+}
+.badge svg {
+  color: var(--c);
 }
 .badge.lg {
   height: 28px;
-  font-size: 13px;
-  padding: 0 12px 0 9px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text);
 }
 .dot {
   width: 8px;
@@ -976,6 +984,12 @@ textarea.input {
   50% {
     opacity: 0.5;
   }
+}
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  /* biome-ignore lint/complexity/noImportantStyles: a theme switch must override every component transition for one frame. */
+  transition: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
   .dot.pulse,
@@ -993,11 +1007,11 @@ textarea.input {
 }
 
 /* ---- cards ---- */
+/* Sections share the flat language of the evaluation pages: a hairline box, no fill or shadow. */
 .card {
-  background: var(--card-bg);
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-highlight), var(--shadow-card);
   min-width: 0;
 }
 .card-h {
@@ -1006,14 +1020,13 @@ textarea.input {
   gap: 8px;
   padding: 13px 18px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-header);
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--fs-md);
 }
 .card-h .sub {
-  font-weight: 450;
-  font-size: 12.5px;
+  font-weight: 500;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 .card-b {
@@ -1027,7 +1040,7 @@ textarea.input {
 }
 .kv > dt {
   color: var(--text-3);
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .kv > dd {
   margin: 0;
@@ -1046,13 +1059,13 @@ textarea.input {
   margin: 0;
   color: var(--text);
   font-weight: 600;
-  font-size: 16px;
+  font-size: var(--fs-lg);
 }
 .empty code {
   background: var(--surface-2);
   border: 1px solid var(--border);
   padding: 3px 7px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   font: 12.5px var(--font-mono);
   color: var(--text-2);
 }
@@ -1065,11 +1078,57 @@ textarea.input {
   border: 1px solid color-mix(in srgb, var(--c, var(--accent)) 35%, transparent);
   background: color-mix(in srgb, var(--c, var(--accent)) 10%, var(--surface));
   color: var(--text);
-  font-size: 13.5px;
+  font-size: var(--fs-base);
 }
 .callout svg {
   color: var(--c, var(--accent));
   flex: none;
+}
+/* Tone: alerts are failures, .warn needs attention, everything else informs. */
+.callout[role="alert"],
+.callout.danger {
+  --c: var(--st-failed);
+}
+.callout.warn {
+  --c: var(--st-cancelled);
+}
+.callout.col {
+  align-items: stretch;
+}
+
+/* ---- more menu ---- */
+.more-menu {
+  position: relative;
+}
+.more-menu summary {
+  list-style: none;
+  cursor: pointer;
+}
+.more-menu summary::-webkit-details-marker {
+  display: none;
+}
+.more-menu-actions {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 8;
+  min-width: 192px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 4px;
+}
+.more-menu-actions .btn {
+  justify-content: flex-start;
+}
+@media (max-width: 700px) {
+  .more-menu-actions {
+    left: 0;
+    right: auto;
+  }
 }
 
 /* ---- tables ---- */
@@ -1077,7 +1136,7 @@ textarea.input {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .table th {
   position: sticky;
@@ -1085,8 +1144,8 @@ textarea.input {
   z-index: 2;
   background: var(--bg-sunken);
   text-align: left;
-  font-weight: 520;
-  font-size: 12px;
+  font-weight: 500;
+  font-size: var(--fs-sm);
   color: var(--text-2);
   height: 38px;
   padding: 0 14px;
@@ -1154,7 +1213,7 @@ textarea.input {
   padding: 0 13px;
   height: 42px;
   color: var(--text-2);
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   font-weight: 500;
   border-bottom: 2px solid transparent;
   margin-bottom: 0;
@@ -1171,7 +1230,7 @@ textarea.input {
   font-weight: 600;
 }
 .tabs .count {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   padding: 1px 7px;
   border-radius: var(--radius-pill);
   background: var(--surface-3);
@@ -1179,12 +1238,9 @@ textarea.input {
   line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
+/* Shortcut hints live in the help overlay; hidden hints must not widen every tab. */
 .tabs .kbd {
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-.tabs:hover .kbd {
-  opacity: 0.7;
+  display: none;
 }
 
 /* ---- toolbar ---- */
@@ -1203,7 +1259,7 @@ textarea.input {
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.56);
+  background: var(--scrim);
   backdrop-filter: blur(4px);
   z-index: 50;
   display: flex;
@@ -1225,7 +1281,7 @@ textarea.input {
   outline: 0;
   background: none;
   padding: 16px 18px;
-  font-size: 15.5px;
+  font-size: var(--fs-lg);
   border-bottom: 1px solid var(--border);
 }
 .palette .items {
@@ -1239,7 +1295,7 @@ textarea.input {
   gap: 10px;
   padding: 9px 12px;
   border-radius: var(--radius-sm);
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   cursor: pointer;
 }
 .palette .item.on {
@@ -1247,7 +1303,7 @@ textarea.input {
 }
 .palette .group {
   padding: 9px 12px 4px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text-3);
   text-transform: uppercase;
@@ -1258,7 +1314,7 @@ textarea.input {
   grid-template-columns: max-content 1fr;
   gap: 10px 18px;
   padding: 18px;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
 }
 .toast {
   position: fixed;
@@ -1270,7 +1326,7 @@ textarea.input {
   padding: 9px 16px;
   border-radius: var(--radius);
   box-shadow: var(--shadow);
-  font-size: 13px;
+  font-size: var(--fs-base);
   z-index: 60;
 }
 
@@ -1317,7 +1373,7 @@ textarea.input {
 }
 .run-entry-link {
   color: var(--text);
-  font-weight: 530;
+  font-weight: 500;
 }
 .queue-reason {
   display: block;
@@ -1377,7 +1433,7 @@ textarea.input {
   background: var(--card-bg);
   color: var(--text-2);
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   transition:
     background 0.12s ease,
@@ -1439,7 +1495,7 @@ textarea.input {
     gap: 6px;
     padding: 8px;
     bottom: max(8px, env(safe-area-inset-bottom));
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .selbar .btn {
     min-height: 34px;
@@ -1456,7 +1512,7 @@ textarea.input {
 .param {
   font: 12px var(--font-mono);
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text-2);
@@ -1481,13 +1537,13 @@ textarea.input {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
   white-space: nowrap;
   flex: none;
 }
 .run-meta-tag.mono {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 
 /* ---- run header ---- */
@@ -1499,8 +1555,8 @@ textarea.input {
 }
 .run-head h1 {
   margin: 0;
-  font-size: 22px;
-  font-weight: 650;
+  font-size: var(--fs-xl);
+  font-weight: 600;
   letter-spacing: -0.025em;
   min-width: 0;
 }
@@ -1528,7 +1584,7 @@ textarea.input {
 .timeline {
   position: relative;
   height: 34px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--bg-sunken);
   display: flex;
   overflow: hidden;
@@ -1539,7 +1595,7 @@ textarea.input {
   display: flex;
   align-items: center;
   padding: 0 8px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: #fff;
   white-space: nowrap;
   overflow: hidden;
@@ -1615,7 +1671,7 @@ textarea.input {
 }
 .bar {
   height: 6px;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   background: var(--surface-3);
   overflow: hidden;
   display: flex;
@@ -1686,7 +1742,7 @@ textarea.input {
 mark {
   background: var(--mark);
   color: inherit;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
 }
 mark.cur {
   background: var(--mark-current);
@@ -1752,7 +1808,7 @@ mark.cur {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .legend span {
   display: inline-flex;
@@ -1762,7 +1818,7 @@ mark.cur {
 .legend i {
   width: 10px;
   height: 3px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   background: var(--c);
 }
 .hover-val {
@@ -1790,10 +1846,10 @@ mark.cur {
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .sidetree .f:hover {
   background: var(--hover);
@@ -1812,7 +1868,7 @@ mark.cur {
 .diff-file {
   margin: 0 0 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   overflow: hidden;
   background: var(--surface);
 }
@@ -1914,10 +1970,10 @@ mark.cur {
   display: flex;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   line-height: 1.4;
 }
 .session .outline .o:hover {
@@ -1999,7 +2055,7 @@ mark.cur {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
   margin-bottom: 4px;
 }
@@ -2015,7 +2071,7 @@ mark.cur {
 .msg.user .body {
   background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   padding: 10px 14px;
 }
 .msg.turn {
@@ -2031,7 +2087,7 @@ mark.cur {
 }
 .tool {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface);
   overflow: hidden;
 }
@@ -2040,7 +2096,7 @@ mark.cur {
   align-items: center;
   gap: 8px;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   cursor: pointer;
   color: var(--text-2);
   background: var(--surface-2);
@@ -2076,7 +2132,7 @@ mark.cur {
   align-items: center;
   gap: 4px;
   padding: 0 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--accent-soft);
   font: 11.5px var(--font-mono);
 }
@@ -2095,7 +2151,7 @@ mark.cur {
   gap: 10px;
   padding: 12px 16px;
   font-weight: 500;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text);
   cursor: pointer;
 }
@@ -2107,7 +2163,7 @@ mark.cur {
   display: grid;
   gap: 14px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .gpu-request-guide-body p {
   margin: 0;
@@ -2155,7 +2211,7 @@ mark.cur {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .gpu-capacity-breakdown {
   display: grid;
@@ -2171,11 +2227,11 @@ mark.cur {
 }
 .gpu-capacity-breakdown dt {
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 .gpu-capacity-breakdown dd {
   margin: 3px 0 0;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -2206,12 +2262,12 @@ mark.cur {
   border: 1px solid var(--border);
 }
 .resource-capacity-metrics .muted {
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .resource-capacity-metrics strong,
 .resource-capacity-metrics .num {
-  font-size: 16.5px;
-  font-weight: 650;
+  font-size: var(--fs-lg);
+  font-weight: 600;
 }
 @media (max-width: 1100px) {
   .resource-capacity-grid {
@@ -2294,7 +2350,7 @@ mark.cur {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 17px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
 }
 .resource-jumps a {
@@ -2304,7 +2360,7 @@ mark.cur {
   display: inline-block;
   background: var(--leaf);
   color: var(--leaf-ink);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   padding: 0 5px;
 }
 .resources-workspace [id] {
@@ -2326,19 +2382,19 @@ mark.cur {
   background: var(--surface);
 }
 .stat .k {
-  font-size: 12px;
-  font-weight: 530;
+  font-size: var(--fs-sm);
+  font-weight: 500;
   color: var(--text-2);
 }
 .stat .v {
-  font-size: 23px;
-  font-weight: 630;
+  font-size: var(--fs-2xl);
+  font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
 .stat .l {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
   overflow-wrap: anywhere;
 }
@@ -2398,12 +2454,12 @@ mark.cur {
   align-items: center;
   gap: 5px;
   color: var(--st-running);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
 }
 .section-title {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -2418,7 +2474,7 @@ mark.cur {
   min-width: 64px;
   height: 26px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font: 500 12px var(--font-mono);
   color: var(--text);
   background: color-mix(in srgb, var(--st-succeeded) calc(var(--p, 0) * 55%), var(--surface-3));
@@ -2445,7 +2501,7 @@ a.score:hover {
 .score .n {
   margin-left: 5px;
   color: var(--text-3);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
 }
 .matrix td,
 .matrix th {
@@ -2462,7 +2518,7 @@ a.score:hover {
 .evalbar {
   display: flex;
   height: 6px;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   overflow: hidden;
   background: var(--surface-3);
 }
@@ -2489,7 +2545,7 @@ a.score:hover {
   margin-top: 4px;
   padding-top: 6px;
   border-top: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 .stat-more b {
@@ -2516,12 +2572,12 @@ a.score:hover {
 .cibar .track {
   position: relative;
   height: 14px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--surface-3);
 }
 .cibar .fill {
   height: 100%;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--accent) 70%, transparent);
 }
 .cibar .whisker {
@@ -2559,7 +2615,7 @@ a.score:hover {
   text-align: right;
 }
 .cibar-legend {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   padding-left: 32px;
 }
 .cibar-legend .ref-key {
@@ -2574,7 +2630,7 @@ a.score:hover {
   width: min(520px, 92vw);
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
   overflow: hidden;
 }
@@ -2588,7 +2644,7 @@ a.score:hover {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .dialog-b .input {
   width: 100%;
@@ -2604,8 +2660,8 @@ a.score:hover {
 .warnbox,
 .errbox {
   padding: 8px 10px;
-  border-radius: 6px;
-  font-size: 12.5px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
 }
 .warnbox {
   border: 1px solid var(--st-failed);
@@ -2645,16 +2701,6 @@ a.score:hover {
 }
 .runs-table col:nth-child(2) {
   width: 116px;
-}
-.runs-table .badge {
-  padding: 0;
-  border: 0;
-  gap: 5px;
-  background: transparent;
-  color: var(--text-2);
-}
-.runs-table .badge svg {
-  color: var(--c);
 }
 .runs-table col:nth-child(4) {
   width: 84px;
@@ -2778,7 +2824,7 @@ a.score:hover {
     padding-inline: 5px;
   }
   .runs-table .r {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 }
 @container (max-width: 380px) {
@@ -2809,7 +2855,7 @@ a.score:hover {
 }
 .folders-h {
   padding: 4px 10px 8px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -2825,7 +2871,7 @@ a.score:hover {
   border-radius: var(--radius-sm);
   background: none;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: var(--fs-base);
   text-align: left;
   cursor: pointer;
   transition:
@@ -2854,7 +2900,7 @@ a.score:hover {
 }
 .folder .n {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
 .folder .dot {
@@ -2865,7 +2911,7 @@ a.score:hover {
 }
 .folders-hint {
   margin: 10px 10px 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 @media (max-width: 900px) {
@@ -2879,10 +2925,10 @@ a.score:hover {
   background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 .trial-row td {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .trial-score {
-  font-size: 22px;
+  font-size: var(--fs-xl);
   font-weight: 600;
 }
 .trial-metrics {
@@ -2890,7 +2936,7 @@ a.score:hover {
   flex-wrap: wrap;
   gap: 4px 16px;
   padding-left: 6px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .trial-metrics b {
   font-family: var(--font-mono);
@@ -2904,7 +2950,7 @@ a.score:hover {
   gap: 6px;
   align-items: flex-start;
   margin-top: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--st-failed);
 }
 .trial-issues.neutral {
@@ -2916,7 +2962,7 @@ a.score:hover {
   flex-direction: column;
   gap: 6px;
   margin-top: 10px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 .trial-timeline {
   display: flex;
@@ -2956,7 +3002,7 @@ a.card.phase:hover {
   max-width: 900px;
   margin: 0 auto;
   line-height: 1.6;
-  font-size: 14px;
+  font-size: var(--fs-md);
 }
 .md h1,
 .md h2,
@@ -2983,7 +3029,7 @@ a.card.phase:hover {
 }
 .md img {
   max-width: 100%;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: #fff;
   display: block;
@@ -2994,14 +3040,14 @@ a.card.phase:hover {
   font-size: 0.88em;
   background: var(--hover);
   padding: 1px 4px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 .md-code-block {
   min-width: 0;
   max-width: 100%;
   margin: 10px 0;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 .md-code-toolbar {
@@ -3012,7 +3058,7 @@ a.card.phase:hover {
   padding: 4px 8px 4px 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .md-code-toolbar > span {
   min-width: 0;
@@ -3024,7 +3070,7 @@ a.card.phase:hover {
 .md .md-code {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   background: var(--hover);
   padding: 10px 12px;
   border-radius: 0;
@@ -3041,7 +3087,7 @@ a.card.phase:hover {
 }
 .md table {
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .md th,
 .md td {
@@ -3058,7 +3104,7 @@ a.card.phase:hover {
 }
 .review-pre {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   white-space: pre-wrap;
   word-break: break-word;
   margin: 0;
@@ -3069,7 +3115,7 @@ a.card.phase:hover {
   margin: 0 auto;
   background: #fff;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .review-video {
   display: block;
@@ -3086,7 +3132,7 @@ a.card.phase:hover {
   color: var(--text);
 }
 .merge-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--scrim);
 }
 .merge-dialog ul {
   margin: 0;
@@ -3123,7 +3169,7 @@ a.card.phase:hover {
   white-space: normal;
 }
 .resource-run-identity > .mono {
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .resource-refresh-error {
   display: grid;
@@ -3163,10 +3209,10 @@ a.card.phase:hover {
   color: var(--text-3);
   background: var(--surface-2);
   border-radius: var(--radius);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .queue-age {
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .queue-entry-content {
   display: grid;
@@ -3177,11 +3223,11 @@ a.card.phase:hover {
 .queue-entry-content h4 {
   margin: 0 0 8px;
   color: var(--text-3);
-  font-size: 12px;
-  font-weight: 550;
+  font-size: var(--fs-sm);
+  font-weight: 500;
 }
 .queue-explanation {
-  font-size: 13px;
+  font-size: var(--fs-base);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -3195,7 +3241,7 @@ a.card.phase:hover {
   margin: 0;
   display: grid;
   gap: 10px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
 .resource-requests dt {
@@ -3222,14 +3268,14 @@ a.card.phase:hover {
   .queue-columns {
     background: var(--surface-header);
     border-bottom: 1px solid var(--border);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     font-weight: 500;
     padding-block: 9px;
   }
   .queue-entry-header {
     row-gap: 4px;
-    font-size: 13px;
+    font-size: var(--fs-base);
   }
   .queue-entry .queue-age {
     flex-basis: 100%;
@@ -3350,7 +3396,7 @@ a.card.phase:hover {
   min-width: 0;
   max-width: 100%;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .resource-node-picker select {
   min-width: 0;
@@ -3363,7 +3409,7 @@ a.card.phase:hover {
   flex-wrap: wrap;
   gap: 10px 16px;
   padding: 12px 16px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .resource-queue-tools {
   border-bottom: 1px solid var(--border);
@@ -3405,7 +3451,7 @@ a.card.phase:hover {
 .resource-node-url,
 .resource-report-status {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
 .resource-node-values {
@@ -3413,7 +3459,7 @@ a.card.phase:hover {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 14px;
   margin: 6px 0 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .resource-node-values dt {
   color: var(--text-3);
@@ -3452,12 +3498,12 @@ a.card.phase:hover {
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: var(--surface);
   min-width: 0;
 }
 .system-check-detail {
   margin: 6px 0 0;
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -3469,7 +3515,7 @@ a.card.phase:hover {
 .system-passed-checks > summary {
   cursor: pointer;
   margin-bottom: 8px;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 .settings-storage .kv {
@@ -3536,15 +3582,22 @@ a.card.phase:hover {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 .read-status-toolbar .sub {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .read-status time {
   font-variant-numeric: tabular-nums;
+}
+.read-status.is-quiet .read-status-toolbar {
+  justify-content: flex-end;
+  gap: 4px;
+}
+.read-status.is-quiet .read-status-toolbar .btn {
+  color: var(--text-3);
 }
 .read-status .callout {
   margin-top: 8px;
@@ -3570,7 +3623,7 @@ a.card.phase:hover {
   border-right: 1px solid var(--border);
 }
 .mobile-menu::backdrop {
-  background: rgb(13 15 19 / 32%);
+  background: var(--scrim);
 }
 .mobile-menu nav {
   min-height: 100%;
@@ -3581,7 +3634,7 @@ a.card.phase:hover {
 }
 .mobile-menu nav > .row {
   padding-inline-start: 8px;
-  font-size: 18px;
+  font-size: var(--fs-lg);
 }
 .mobile-menu .tip {
   display: none;
@@ -3628,13 +3681,13 @@ a.card.phase:hover {
     min-width: 40px;
   }
   .mobile-bar strong {
-    font-size: 14px;
-    font-weight: 580;
+    font-size: var(--fs-md);
+    font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .page-header h1 {
-    font-size: 22px;
+    font-size: var(--fs-xl);
   }
   .page-header {
     gap: 12px;
@@ -3643,10 +3696,15 @@ a.card.phase:hover {
     flex: 1 1 160px;
   }
   .page-header p {
-    font-size: 13px;
+    font-size: var(--fs-base);
   }
   .topbar,
   .tabs {
     padding-inline: 16px;
+  }
+  /* A fading edge shows that a narrow tab bar scrolls sideways. */
+  .tabs,
+  .subtabs {
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
   }
 }

@@ -90,17 +90,17 @@ export function ConfigurationsPage() {
   );
   return (
     <>
-      <TopBar crumbs={[{ label: "Evaluations", href: "/bench" }, { label: "Setup history" }]}>
-        <Link className="btn primary sm" href="/bench/new">
-          New evaluation
-        </Link>
-      </TopBar>
+      <TopBar crumbs={[{ label: "Evaluations", href: "/bench" }, { label: "Setup history" }]} />
       <div className="page configuration-history">
         <div className="page-pad col" style={{ gap: 16 }}>
           <PageHeader
-            title="Evaluation configurations"
+            title="Setup history"
             description="Review models, agents and runtime settings across evaluations. Each recorded change starts a revision."
-          />
+          >
+            <Link className="btn primary" href="/bench/new">
+              New evaluation
+            </Link>
+          </PageHeader>
           {requestedMetric !== undefined && (
             <p className="sub configuration-context">
               Requested metric: <strong>{requestedMetric}</strong>

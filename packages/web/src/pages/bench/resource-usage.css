@@ -27,7 +27,7 @@
 }
 .resource-usage-task {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   padding: 16px;
   min-width: 0;
 }
@@ -47,7 +47,7 @@
 }
 .resource-usage-task h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-base);
   overflow-wrap: anywhere;
 }
 .resource-usage-values {
@@ -58,7 +58,7 @@
 }
 .resource-usage-values dt {
   color: var(--text-2);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .resource-usage-values dd {
   margin: 4px 0 0;
@@ -75,7 +75,7 @@
 }
 .resource-usage-notes {
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
 @media (max-width: 560px) {

@@ -319,7 +319,7 @@ function NodeDetail({
             {res.admission ? (
               <>
                 <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
-                  <strong className="num" style={{ fontSize: 15 }}>
+                  <strong className="num" style={{ fontSize: 14 }}>
                     {res.admission.starting} / {res.admission.maxStarting} starting
                   </strong>
                   <span className={res.admission.reason ? "warn-text" : "muted"}>
@@ -411,7 +411,7 @@ function NodeDetail({
       <section id="gpus" className="col" style={{ gap: 8 }}>
         <h3 className="section-title">GPUs</h3>
         {res.gpuError && (
-          <div className="callout" style={{ "--c": "var(--st-cancelled)" } as React.CSSProperties}>
+          <div className="callout warn">
             <IconAlert size={15} /> {res.gpuError}
           </div>
         )}
@@ -597,7 +597,7 @@ function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map
   return (
     <>
       {(!n.online || n.error) && (
-        <div className="callout" style={{ "--c": "var(--st-failed)" } as React.CSSProperties}>
+        <div className="callout danger">
           <IconAlert size={15} />
           {n.online ? "" : "Offline. "}
           {n.error ?? ""}
@@ -1104,7 +1104,9 @@ function Stat({
       </span>
       {f !== undefined && (
         <div className="bar" style={{ marginTop: 6 }}>
-          <span style={{ width: `${f * 100}%`, "--c": "var(--leaf)" } as React.CSSProperties} />
+          <span
+            style={{ width: `${f * 100}%`, "--c": "var(--leaf-fill)" } as React.CSSProperties}
+          />
         </div>
       )}
       {used !== undefined && Number.isFinite(used) && (

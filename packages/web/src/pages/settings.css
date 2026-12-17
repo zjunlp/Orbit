@@ -10,7 +10,7 @@
 }
 .settings-list-description {
   margin: 12px 0 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 .settings-list-error {
@@ -35,7 +35,7 @@
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: var(--surface);
   overflow-wrap: anywhere;
 }
 .settings-config-heading {
@@ -47,7 +47,7 @@
 }
 .settings-config-heading h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
 }
 .settings-config-details {
@@ -55,7 +55,7 @@
   grid-template-columns: 90px minmax(0, 1fr);
   gap: 6px 12px;
   margin: 14px 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .settings-config-details dt {
   color: var(--text-2);
@@ -78,7 +78,7 @@
 .settings-test-result {
   margin: 0 0 14px;
   line-height: 1.5;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .settings-test-result p {
   white-space: pre-wrap;

@@ -89,7 +89,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px 16px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   opacity: 0.7;
   margin-bottom: 18px;
 }
@@ -100,7 +100,7 @@
   overflow-wrap: anywhere;
   padding: 12px;
   background: var(--hover);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .atif-detail img {
   max-width: 100%;
@@ -114,7 +114,7 @@
   margin: 12px 0;
   padding: 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 .atif-detail summary {
   cursor: pointer;

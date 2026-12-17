@@ -15,7 +15,6 @@ import {
   IconFilter,
   IconFlask,
   IconLayers,
-  IconRefresh,
   IconRuns,
   IconSearch,
   IconSettings,
@@ -381,21 +380,7 @@ export function BenchmarkLibrary() {
           </div>
         </section>
         <div className="library-display-options">
-          {!catalog.error && (
-            <button
-              className="btn ghost sm icon"
-              type="button"
-              aria-label="Refresh library"
-              title={
-                "Refresh library · Updated " +
-                new Date(catalog.data.receivedAt).toLocaleTimeString()
-              }
-              disabled={catalog.loading}
-              onClick={catalog.reload}
-            >
-              <IconRefresh size={15} className={catalog.loading ? "spin" : ""} />
-            </button>
-          )}
+          {!catalog.error && <ReadStatus state={catalog} label="library" compact />}
           <section className="library-view-toggle" aria-label="Catalog layout">
             {[
               { key: "grid", label: "Cards", Icon: IconDashboard },

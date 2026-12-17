@@ -1,4 +1,5 @@
 import type { CompatibilityCell } from "@zjunlp/orbit/contracts";
+import { IconRefresh } from "../../components/icons.tsx";
 import { Link } from "../../components/ui.tsx";
 import { isCliAgent, type MethodDraft } from "./new-job.ts";
 import "./compatibility-status.css";
@@ -71,7 +72,8 @@ export function CompatibilityRefresh({
 }) {
   return (
     <div className="bench-compatibility-refresh">
-      <button type="button" className="btn sm" disabled={loading} onClick={onRefresh}>
+      <button type="button" className="btn ghost sm" disabled={loading} onClick={onRefresh}>
+        <IconRefresh size={13} className={loading ? "spin" : ""} />
         Refresh configuration checks
       </button>
       <p className="muted">Recheck tasks, Agents and profiles without losing edits.</p>

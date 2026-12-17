@@ -112,7 +112,12 @@ try {
   await page.getByText("FIRST_COLLECTED_LINE", { exact: true }).waitFor();
   const recovery = page.getByRole("region", { name: "Remote records", exact: true });
   await recovery.getByText("Records are still syncing", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Delete run", exact: true }).count(), 0);
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Delete run", exact: true, includeHidden: true })
+      .count(),
+    0,
+  );
   assert.equal(await page.getByTitle("Download collected log", { exact: true }).count(), 1);
   const before = logCalls;
   await page.waitForTimeout(2400);
@@ -168,7 +173,10 @@ try {
   );
   await page.getByRole("cell", { name: "0.125", exact: true }).first().waitFor();
   assert.equal(await recovery.count(), 0);
+  // Deletion is a rare, destructive action kept in the header's More menu.
+  await page.locator(".more-menu summary").click();
   await page.getByRole("button", { name: "Delete run", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
   await page.getByRole("link", { name: "Logs", exact: true }).click();
   await page.getByText("LATE_FINAL_LINE", { exact: true }).waitFor();
   assert.equal(await page.getByTitle("Download full log", { exact: true }).count(), 1);

@@ -2,19 +2,24 @@ import { dateTime } from "../lib/format.ts";
 import type { Async } from "../lib/use.ts";
 import { IconRefresh } from "./icons.tsx";
 
+/**
+ * Freshness of one read. A healthy read stays quiet (receipt time and an icon refresh); a failed
+ * read shows a labelled retry and explains what is still on screen.
+ */
 export function ReadStatus({
   state,
   label,
   compact = false,
 }: {
-  state: Async<{ receivedAt: string }>;
+  state: Async<{ receivedAt: string } | null>;
   label: string;
   compact?: boolean;
 }) {
   const action = `${state.error ? "Retry" : "Refresh"} ${label}`;
+  const quiet = !state.error;
   return (
     <section
-      className={compact ? "read-status is-compact" : "read-status"}
+      className={`read-status${compact ? " is-compact" : ""}${quiet ? " is-quiet" : ""}`}
       aria-label={`${label} read status`}
     >
       <div className="read-status-toolbar">
@@ -23,7 +28,8 @@ export function ReadStatus({
             `Loading ${label}…`
           ) : state.data ? (
             <>
-              Loaded <time dateTime={state.data.receivedAt}>{dateTime(state.data.receivedAt)}</time>
+              {quiet ? "Updated" : "Loaded"}{" "}
+              <time dateTime={state.data.receivedAt}>{dateTime(state.data.receivedAt)}</time>
             </>
           ) : (
             `No ${label} loaded`
@@ -31,14 +37,14 @@ export function ReadStatus({
         </span>
         <button
           type="button"
-          className={state.error ? "btn sm" : "btn ghost sm"}
+          className={quiet ? "btn ghost sm icon" : "btn sm"}
           onClick={state.reload}
           aria-label={action}
-          title={compact ? action : undefined}
+          title={quiet || compact ? action : undefined}
           disabled={state.loading}
         >
           <IconRefresh size={13} className={state.loading ? "spin" : ""} />
-          {action}
+          {!quiet && action}
         </button>
       </div>
       {state.error && (

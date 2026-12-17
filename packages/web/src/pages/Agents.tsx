@@ -384,7 +384,7 @@ function ReadStatus({ state, label }: { state: Async<{ receivedAt: string }>; la
             )
           ) : state.data ? (
             <>
-              Received{" "}
+              Updated{" "}
               <time dateTime={state.data.receivedAt}>{dateTime(state.data.receivedAt)}</time>
             </>
           ) : (
@@ -393,13 +393,15 @@ function ReadStatus({ state, label }: { state: Async<{ receivedAt: string }>; la
         </span>
         <button
           type="button"
-          className={state.error ? "btn sm" : "btn ghost sm"}
+          className={state.error ? "btn sm" : "btn ghost sm icon"}
           disabled={state.loading}
           aria-busy={state.loading}
+          aria-label={(state.error ? "Retry " : "Refresh ") + label}
+          title={(state.error ? "Retry " : "Refresh ") + label}
           onClick={state.reload}
         >
           <IconRefresh size={14} className={state.loading ? "spin" : ""} />
-          {(state.error ? "Retry " : "Refresh ") + label}
+          {state.error && `Retry ${label}`}
         </button>
       </div>
       {state.error && (

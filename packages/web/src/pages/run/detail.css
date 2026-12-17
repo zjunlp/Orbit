@@ -14,7 +14,7 @@
 }
 
 .run-controls .num {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   margin-inline-end: 6px;
 }
 
@@ -42,7 +42,7 @@
 }
 
 .run-metadata {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-2);
 }
 
@@ -80,7 +80,7 @@
   }
 
   .run-head h1 {
-    font-size: 19px;
+    font-size: var(--fs-xl);
   }
 
   .run-controls .btn {

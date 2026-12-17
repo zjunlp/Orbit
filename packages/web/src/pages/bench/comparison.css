@@ -5,7 +5,7 @@
   gap: 12px;
   padding: 16px;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   margin: 16px 0;
   background: var(--surface);
 }
@@ -39,7 +39,7 @@
 .comparison-selection-summary p {
   margin: 6px 0 0;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .comparison-selection-items {
   display: flex;
@@ -61,18 +61,18 @@
   margin-bottom: 24px;
 }
 .benchmark-comparison h2 {
-  font-size: 20px;
+  font-size: var(--fs-xl);
   margin: 0 0 8px;
 }
 .benchmark-comparison > p {
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.6;
 }
 .comparison-scroll {
   max-width: 100%;
   overflow-x: auto;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
 }
 .comparison-scroll:focus-visible {
   outline: 2px solid var(--accent);
@@ -82,7 +82,7 @@
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.65;
 }
 .comparison-scroll th,
@@ -100,7 +100,7 @@
 }
 .comparison-scroll thead th {
   background: var(--surface);
-  font-size: 14px;
+  font-size: var(--fs-md);
   color: var(--text);
 }
 .comparison-scroll tr:last-child > * {
@@ -120,7 +120,7 @@
 }
 .comparison-taxonomy dt {
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   margin: 10px 0 4px;
 }
 .comparison-taxonomy dt:first-child {

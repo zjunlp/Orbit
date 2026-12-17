@@ -154,7 +154,7 @@ function ScoreSummary({
           style={
             pct !== null
               ? {
-                  background: `conic-gradient(var(--leaf) ${Math.max(0, Math.min(100, pct))}%,var(--surface-3) 0)`,
+                  background: `conic-gradient(var(--leaf-fill) ${Math.max(0, Math.min(100, pct))}%,var(--surface-3) 0)`,
                 }
               : undefined
           }
@@ -306,7 +306,7 @@ function Distribution({ trials, report }: { trials: Trial[]; report?: BenchRepor
                   title={`${duration((i * max) / n)} – ${duration(((i + 1) * max) / n)} · ${count} ${unit}`}
                   style={{
                     height: `${(count / peak) * 100}%`,
-                    background: count === peak ? "var(--leaf)" : undefined,
+                    background: count === peak ? "var(--leaf-fill)" : undefined,
                   }}
                 />
               ))}

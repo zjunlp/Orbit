@@ -1,6 +1,5 @@
 .preparation-page {
   max-width: 960px;
-  margin: 0 auto;
   overflow-wrap: anywhere;
 }
 .preparation-page h1 {
@@ -18,7 +17,7 @@
 }
 .preparation-field .muted {
   font-weight: 400;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .preparation-intro,
 .preparation-settings,
@@ -32,7 +31,7 @@
 .preparation-resource,
 .preparation-result {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   padding: 20px;
 }
 .preparation-resource-title {
@@ -87,15 +86,15 @@
   flex-wrap: wrap;
   margin: 14px 0;
 }
-.preparation-read-status time {
-  font-variant-numeric: tabular-nums;
+.preparation-read-status > .read-status {
+  flex: 1;
 }
 .preparation-choice,
 .preparation-record,
 .preparation-empty {
   padding: 18px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
 }
 .preparation-record-heading {
@@ -120,7 +119,7 @@
 .preparation-fields > legend {
   padding: 0;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   letter-spacing: 0.05em;
   text-transform: uppercase;
 }
@@ -134,7 +133,7 @@
   margin: 16px 0;
   padding: 14px 16px;
   border-left: 3px solid var(--accent);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--surface);
 }
 .preparation-mode p {
@@ -149,7 +148,7 @@
   padding: 18px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
 }
 .preparation-page .preparation-settings > h3 {
   margin-top: 0;
@@ -204,7 +203,7 @@
 .preparation-guide {
   margin: 20px 0;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   min-width: 0;
 }
@@ -244,11 +243,11 @@
   min-width: 0;
 }
 .preparation-guide .md h1 {
-  font-size: 24px;
+  font-size: var(--fs-2xl);
 }
 .preparation-guide .md h2 {
   margin-top: 28px;
-  font-size: 19px;
+  font-size: var(--fs-xl);
 }
 .preparation-guide .md pre,
 .preparation-guide .md-table {

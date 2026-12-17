@@ -88,7 +88,12 @@ try {
   await page.goto(`http://127.0.0.1:${address.port}/runs/${run.id}`);
   const recovery = page.getByRole("region", { name: "Remote cleanup", exact: true });
   await recovery.getByText("Remote cleanup is unconfirmed", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Delete run", exact: true }).count(), 0);
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Delete run", exact: true, includeHidden: true })
+      .count(),
+    0,
+  );
   assert.equal(
     await recovery
       .getByRole("link", { name: "View worker resources", exact: true })
@@ -152,7 +157,10 @@ try {
     })
     .waitFor();
   assert.equal(await recovery.count(), 0);
+  // Deletion is a rare, destructive action kept in the header's More menu.
+  await page.locator(".more-menu summary").click();
   await page.getByRole("button", { name: "Delete run", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
   await page.getByText("logs may be incomplete", { exact: true }).waitFor();
   checks.push(
     "Confirmed cleanup clears the warning while retaining the lost outcome and incomplete-evidence label",

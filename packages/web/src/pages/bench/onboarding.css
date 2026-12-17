@@ -14,7 +14,7 @@
 .onboarding-routes > div,
 .onboarding-preview {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   padding: 16px;
 }
 .onboarding-routes p {
@@ -73,7 +73,7 @@
 .onboarding-practice {
   padding: 14px 16px;
   border-left: 3px solid var(--accent);
-  border-radius: 0 8px 8px 0;
+  border-radius: 0 var(--radius) var(--radius) 0;
   background: var(--surface);
 }
 .onboarding-route-guide {

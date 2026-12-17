@@ -72,7 +72,7 @@ export const PAGES = [
   {
     name: "configurations",
     path: "/configurations",
-    label: "Configurations",
+    label: "Setup history",
     key: "m",
     icon: IconLayers,
     title: "Evaluation setup history",
@@ -92,11 +92,10 @@ export const PAGES = [
   {
     name: "compare",
     path: "/compare",
-    label: "Compare",
+    label: "Compare runs",
     key: "c",
     icon: IconCompare,
-    title: "Compare runs",
-    terms: "compare",
+    terms: "compare runs",
   },
   {
     name: "resources",
