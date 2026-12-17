@@ -7,6 +7,28 @@ from unittest.mock import patch
 import adapter
 
 
+class AdapterTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="orbit-rcb-plan-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        task = root / "tasks/fixture"
+        (task / "target_study").mkdir(parents=True)
+        (task / "target_study/checklist.json").write_text("[]")
+        (task / "task_info.json").write_text('{"task":"Study {model}."}')
+        self.req = {
+            "trial": {"task": "fixture", "staging": str(root / "stage")},
+            "benchmark": {"path": str(root), "config": {}},
+        }
+        (root / "evaluation").mkdir()
+        (root / "evaluation/instructions_tmpl.py").write_text("INSTRUCTIONS_TEMPLATE = '{task_desc}'")
+
+    def test_instruction_preserves_template_like_input(self):
+        self.req["trial"]["method"] = {"name": "test", "agent": "dsh"}
+        spec = adapter.solve(self.req)["spec"]
+        self.assertEqual(spec["agentTask"]["instruction"], "Study {model}.")
+
+
 class ScoreTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="orbit-rcb-test-")

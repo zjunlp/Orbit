@@ -8,8 +8,10 @@ import { toRunSpec } from "../src/bench/run-spec.ts";
 import {
   AdapterSpecResponse,
   AdapterTasksResponse,
+  AgentDefinition,
   Benchmark,
   GuiTrajectory,
+  isCliMethod,
   Method,
   RunSpec,
   ScoreResult,
@@ -56,7 +58,11 @@ it.each([
   "financebench",
   "swebench",
   "minif2f",
-])("keeps %s CLI networking and family identity through the real contracts", (name) => {
+  "agentdojo",
+  "appworld",
+  "posttrainbench",
+  "researchclawbench",
+])("routes every admitted CLI and control through the %s adapter contract", (name) => {
   const dir = fileURLToPath(new URL(`../../../examples/bench-adapters/${name}/`, import.meta.url));
   const result = execFileSync(
     "python3",
@@ -73,15 +79,15 @@ fixture.setUp()
 try:
     listing = adapter.tasks(fixture.req)
     plans = []
-    for agent in ("codex", "claude-code", "empty", "oracle"):
+    for agent in ("codex", "claude-code", "dsh", "fixture-cli", "empty", "oracle"):
         if agent == "oracle" and agent not in listing["capabilities"]["methods"]:
             continue
-        method = {"name": agent, "agent": agent}
-        if agent in ("codex", "claude-code"):
+        method = {"name": "native", "agent": agent}
+        if agent not in ("empty", "oracle"):
             method["auth"] = "synthetic-profile"
         fixture.req["trial"]["method"] = method
         plans.append({"method": method, "response": adapter.solve(fixture.req)})
-    print(json.dumps({"listing": listing, "plans": plans}))
+    print(json.dumps({"listing": listing, "task": fixture.req["trial"]["task"], "plans": plans}))
 finally:
     fixture.doCleanups()
 `,
@@ -97,17 +103,38 @@ finally:
     createdAt: "",
     updatedAt: "",
   });
+  const listing = AdapterTasksResponse.parse(saved.listing);
+  expect(listing.capabilities?.methods).toContain("cli");
+  expect(listing.tasks.find((task) => task.id === saved.task)?.supported).toBe(true);
+  const custom = AgentDefinition.parse({
+    name: "fixture-cli",
+    install: { kind: "image", binary: "fixture-cli" },
+    command: { run: ["fixture-cli", "{instruction}"] },
+    origin: "user",
+  });
   for (const plan of saved.plans) {
     const method = Method.parse(plan.method);
     const { spec } = AdapterSpecResponse.parse(plan.response);
-    const run = toRunSpec(spec, method, benchmark, "solve", () => requireAgent(method.agent));
-    expect(run.network, method.agent).toBe(["codex", "claude-code"].includes(method.agent));
+    const cli = isCliMethod(method);
+    expect(Boolean(spec.agentTask), method.agent).toBe(cli);
+    const run = toRunSpec(spec, method, benchmark, "solve", () =>
+      method.agent === custom.name ? custom : requireAgent(method.agent),
+    );
+    expect(run.network, method.agent).toBe(cli);
+    if (method.agent === custom.name)
+      expect(run.command).toEqual([
+        ...(spec.agentTask?.wrapper ?? []),
+        custom.name,
+        spec.agentTask?.instruction,
+      ]);
+    if (name === "posttrainbench" && method.agent === "empty")
+      expect(run.command).toEqual(["true"]);
   }
   const entry = catalogEntry(
     benchmark,
     {
       at: "2026-11-17T00:00:00Z",
-      data: AdapterTasksResponse.parse(saved.listing),
+      data: listing,
       error: null,
       refreshing: false,
     },

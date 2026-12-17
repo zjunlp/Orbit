@@ -18,7 +18,7 @@ The solve run executes inside the ptb-solve image with the same directory
 contract as PostTrainBench's own run_task.sh / run_local.sh: the workspace holds
 evaluate.py, templates/, timer.sh, and the decontamination tools
 (contamination_check.py, test_data.json) sit in its parent directory. Agent
-methods (codex / claude-code) use `agentTask`, which lets Orbit launch the CLI
+methods use `agentTask`, which lets Orbit launch the CLI
 with the prompt from get_prompt.py; the native harness (my_pt_agent) uses
 `command` to run its solve.sh directly. `final_model/` is collected on exit.
 
@@ -90,16 +90,23 @@ def config(req, key, default):
 
 def is_native(req):
     method = req["trial"]["method"]
-    return method["agent"] == "empty" and method.get("name") == "native"
+    if method["agent"] != "external":
+        return False
+    if method.get("entrypoint") != "my_pt_agent":
+        raise ValueError("PostTrainBench external methods require entrypoint=my_pt_agent")
+    return True
 
 
 def collected_model_dir(req):
-    workspace = NATIVE_WORKSPACE if is_native(req) else WORKSPACE
+    # Historical native solves also recorded the collection path, before explicit entrypoints.
+    collect = req["solve"].get("run", {}).get("spec", {}).get("collect", [])
+    native = f"{NATIVE_WORKSPACE}/final_model" in collect if collect else is_native(req)
+    workspace = NATIVE_WORKSPACE if native else WORKSPACE
     return os.path.join(req["solve"]["output"], "collected",
                         workspace.lstrip("/"), "final_model")
 
 
-CAPABILITIES = {"identity": {"id": "posttrainbench", "name": "PostTrainBench"}, "taxonomy": {"domains": ["machine-learning"]}, "methods": ["cli", "empty"], "scoreKind": "scalar", "rescore": "evidence", "calibration": {"oracle": "none"}, "conditions": {"Scoring": "evaluate.py on the final_model the Agent trained"}}
+CAPABILITIES = {"identity": {"id": "posttrainbench", "name": "PostTrainBench"}, "taxonomy": {"domains": ["machine-learning"]}, "methods": ["cli", "external", "empty"], "scoreKind": "scalar", "rescore": "evidence", "calibration": {"oracle": "none"}, "conditions": {"Scoring": "evaluate.py on the final_model the Agent trained"}}
 
 
 def tasks_dir(req):
@@ -169,9 +176,7 @@ def get_prompt(req, task):
     root (it resolves its template through relative paths).
     """
     repo = req["benchmark"]["path"]
-    agent = req["trial"]["method"].get("name", "claude-code")
-    # A method name may carry options after '='; get_prompt.py wants the bare name.
-    agent = agent.split("=", 1)[0]
+    agent = "my_pt_agent" if is_native(req) else req["trial"]["method"]["agent"]
     try:
         r = subprocess.run(
             [
@@ -287,18 +292,20 @@ def solve(req):
     trial = req["trial"]
     agent = trial["method"]["agent"]
     native = is_native(req)
+    repo = req["benchmark"]["path"]
+    if native and not (Path(repo) / "agents/my_pt_agent/solve.sh").is_file():
+        raise ValueError("PostTrainBench native harness requires agents/my_pt_agent/solve.sh")
     if agent == "oracle":
         raise ValueError(
             "PostTrainBench has no reference solution: the model is what gets "
             "trained, so no final_model can be staged. Use empty (adapter check) "
-            "or an agent method (codex / claude-code / native harness)."
+            "or a registered CLI or the external my_pt_agent harness."
         )
     task = trial["task"]
     ws = os.path.join(trial["staging"], "task")
     os.makedirs(ws, exist_ok=True)
     copy_task_contract(req, task, ws)
 
-    repo = req["benchmark"]["path"]
     hf_home = config(req, "hfHome",
                      os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")))
     image = config(req, "image", None) or DEFAULT_IMAGE
@@ -358,7 +365,7 @@ def solve(req):
         "mounts": mounts,
         "env": env,
         "workdir": WORKSPACE,
-        "network": True,  # agents may download data and call their model API
+        "network": agent != "empty",
         "timeoutMin": trial.get("timeoutMin") or float(config(req, "timeoutMin", "660")),
         "collect": [f"{WORKSPACE}/final_model"],
         "image": image,
@@ -381,7 +388,9 @@ def solve(req):
             "[ -f /env/.env ] && { set -a; . /env/.env; set +a; }; "
             "bash /repo/agents/my_pt_agent/solve.sh"
         ]
-    elif agent in ("codex", "claude-code"):
+    elif agent == "empty":
+        spec["command"] = ["true"]
+    else:
         spec["agentTask"] = {"instruction": get_prompt(req, task)}
         # An agent may fetch extra training data, so it gets the network rather
         # than the cache-only defaults above.
@@ -394,10 +403,6 @@ def solve(req):
             p = os.path.join(parent, name)
             if os.path.isfile(p):
                 mounts.append({"source": p, "target": f"/{name}", "mode": "ro"})
-    else:
-        # `empty`: no work, no output. The score op turns the missing final_model
-        # into a valid zero, which is what checks the adapter without a model.
-        spec["command"] = ["true"]
     return {"spec": spec}
 
 

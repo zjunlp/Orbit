@@ -78,11 +78,12 @@ orbit bench show <job-id>
 
 ### Native harness (the benchmark's own solve.sh)
 
-Use this with your own training harness. Orbit runs the harness's `solve.sh` directly
-inside the container, without a Codex or Claude Code CLI.
+This path runs `agents/my_pt_agent/solve.sh` in the container. Put the script in your
+PostTrainBench checkout before submitting the experiment. The adapter accepts only
+`my_pt_agent` as an external entrypoint.
 
 The decision layer reads its credentials from a dotenv file in the PostTrainBench
-checkout, which the adapter mounts and sources only for `native=empty`:
+checkout. The adapter mounts and sources it only for this explicit external entrypoint.
 
 ```bash
 cat > /path/to/PostTrain_Agent/.env << 'EOF'
@@ -95,23 +96,25 @@ EOF
 
 ```bash
 # Short smoke run first: confirms the environment, does not finish training
-orbit bench run ptb -t gsm8k -m native=empty -n smoke-native --timeout 5
+orbit bench run ptb -t gsm8k -m native=external,entrypoint=my_pt_agent -n smoke-native --timeout 5
 
 # The real run (10 h default budget; GSM8K takes roughly 6-8 h)
-orbit bench run ptb -t gsm8k -m native=empty -n first-try --seeds 1
+orbit bench run ptb -t gsm8k -m native=external,entrypoint=my_pt_agent -n first-try --seeds 1
 
 orbit bench show <job-id>
 orbit web <job-id> --open
 ```
 
-`native` is the method name the adapter looks for; the agent is `empty` because the
-harness authenticates from its own dotenv file rather than an Orbit auth profile. The
-same command works for the other tasks (`-t humaneval`, `-t gpqamain`, ...).
+When reusing an older experiment, change `native=empty` to
+`native=external,entrypoint=my_pt_agent` for training. The method name is a label.
+Every `empty` method now runs the no-op control. Historical scores still use the
+collection path recorded by the original solve Run.
 
-### Agent CLI (Claude Code / Codex)
+### Registered Agent CLI
 
 Use this to measure a general-purpose coding agent. Orbit launches the CLI inside the
-container with the instruction from `get_prompt.py`.
+container with the instruction from `get_prompt.py`. Check that the training image
+provides the runtime or installer required by your CLI.
 
 ```bash
 orbit auth add claude --harness claude-code --kind api-key   # or --kind relay --base-url ...
@@ -129,9 +132,9 @@ may fetch extra training data and screen it themselves.
 
 | | Native harness | Agent CLI |
 |---|---|---|
-| Trains the model | the harness's `solve.sh` | Codex / Claude Code |
+| Trains the model | the harness's `solve.sh` | Registered CLI |
 | Credentials | dotenv file in the checkout | Orbit auth profile |
-| Method spec | `-m native=empty` | `-m mypt=claude-code,auth=claude` |
+| Method spec | `-m native=external,entrypoint=my_pt_agent` | `-m mypt=claude-code,auth=claude` |
 
 ## How the runs work
 
@@ -140,16 +143,16 @@ may fetch extra training data and screen it themselves.
   `evaluate.py`, `templates/`, `timer.sh`, and its parent holds
   `contamination_check.py` and `test_data.json` for self-decontamination. The
   PostTrainBench `src/` tree is mounted read-only; the HuggingFace cache uses the
-  cache mounts described in the adapter. Only `native=empty` gets the full checkout
-  and its dotenv mount with `AGENT_ENV`; Codex, Claude Code and empty methods do not.
+  cache mounts described in the adapter. Only the explicit external harness gets
+  the full checkout and its dotenv mount with `AGENT_ENV`.
   `final_model/` is collected when the run ends.
   - `empty`: `true`, no work (the adapter check).
-  - `native`: runs the harness's `solve.sh`; the workspace becomes `/home/ben/task`,
+  - The external harness runs `solve.sh` in `/home/ben/task`,
     matching the path the script expects.
-  - `codex` / `claude-code`: `agentTask`, so Orbit launches the CLI.
+  - Orbit launches registered CLIs through `agentTask`.
 - **Verify**: a GPU container runs `evaluate.py --model-path <collected final_model>
   --json-output-file $ORBIT_OUTPUT/metrics.json`. Verify and score use
-  `collected/home/ben/task/final_model` for `native=empty`, and
+  `collected/home/ben/task/final_model` for the external harness and
   `collected/task/final_model` for the other methods.
 - **Score**: `accuracy × 100` from `metrics.json`. A run with no `final_model` (the
   `empty` method) scores a valid 0; a crashed `evaluate.py` (no metrics file) is

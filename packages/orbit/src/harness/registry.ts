@@ -551,14 +551,12 @@ export function renderCommand(
           t.includes("{instruction}") ? [`${mcp.flag}=${vars.home}/orbit-mcp.json`, t] : [t],
         )
       : tokens;
-  const argv = renderTemplate(configured, {
+  // Task text may itself discuss {model} or {instruction}. Only parse the template once.
+  return renderTemplate(configured, {
     instruction: vars.instruction,
     model: vars.model,
     effort: vars.effort,
     session: vars.session,
     home: vars.home,
   });
-  if (argv.some((a) => a.includes("{instruction}") || a.includes("{model}")))
-    throw new AgentError(`${def.name}: unrendered placeholder in ${phase} command`);
-  return argv;
 }

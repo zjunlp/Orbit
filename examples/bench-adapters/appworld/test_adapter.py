@@ -10,6 +10,9 @@ class AdapterTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        truth = self.root / "tasks/a/ground_truth"
+        truth.mkdir(parents=True)
+        (truth / "evaluation.py").write_text("# Fixture evaluator, never executed.\n")
         cfg = {'image': 'sha256:'+'a'*64}
         self.req = {'benchmark': {'path': str(self.root), 'config': cfg}, 'trial': {
             'task': 'a', 'staging': str(self.root/'stage'), 'method': {'agent': 'codex'}}}
