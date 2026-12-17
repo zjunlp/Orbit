@@ -10,6 +10,7 @@ import type { ClusterService } from "../cluster/service.ts";
 import type { OrbitPaths } from "../config/paths.ts";
 import {
   API_PREFIX,
+  CHECK_AGENT_VERSION,
   CHECK_BENCHMARK_CONTENT,
   CHECK_EXPECTED_IDENTITIES,
   type Health,
@@ -23,6 +24,7 @@ import type { Notifier, NotifyStore } from "../notify/index.ts";
 import type { RunService } from "../runs/service.ts";
 import type { Store } from "../store/index.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";
+import type { AgentVersionService } from "./agent-versions.ts";
 import { errorResponse } from "./http.ts";
 import { registerBenchRoutes } from "./routes/bench.ts";
 import { registerClusterRoutes } from "./routes/cluster.ts";
@@ -37,6 +39,7 @@ export interface AppDeps {
   runs: RunService;
   auth: AuthStore;
   agents: AgentRegistry;
+  agentVersions: AgentVersionService;
   notifyStore: NotifyStore;
   notifier: Notifier;
   feishu: FeishuBots;
@@ -73,7 +76,7 @@ export function createApp(deps: AppDeps): Hono {
       version: VERSION,
       pid: process.pid,
       startedAt: deps.startedAt,
-      checks: [CHECK_EXPECTED_IDENTITIES, CHECK_BENCHMARK_CONTENT],
+      checks: [CHECK_EXPECTED_IDENTITIES, CHECK_BENCHMARK_CONTENT, CHECK_AGENT_VERSION],
     }),
   );
   api.post("/login-code", (c) => {

@@ -102,6 +102,10 @@ class EvaluationClient:
         options = [] if agent is None else ["--method", agent]
         return json.loads(self._read("bench", "info", benchmark, *options, "--json").stdout)
 
+    def experiment_config(self, *jobs):
+        """What the jobs ran with (benchmark, dataset versions, Agent releases) and how to rerun them."""
+        return json.loads(self._read("bench", "export-config", *jobs, "--json").stdout)
+
     def preparation_plan(self, family, *, integration=None, directory=None, registration_file=None,
                          reuse=None, values=None, authorized=()):
         """Preview daemon-local preparation requirements without executing or downloading."""

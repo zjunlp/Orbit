@@ -25,6 +25,7 @@ import { registerBenchInit } from "./bench-init.ts";
 import { registerBenchJobs } from "./bench-jobs.ts";
 import { registerBenchSubmission } from "./bench-submission.ts";
 import { calibrate } from "./calibrate.ts";
+import { registerExperiment } from "./experiment.ts";
 import { compactTable as table } from "./format.ts";
 import { kv, numericOption } from "./options.ts";
 import { registerPreparation } from "./preparation.ts";
@@ -316,6 +317,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     );
 
   registerBenchJobs(bench, client, print);
+  registerExperiment(bench, client, print);
 
   bench
     .command("label <benchmark>")

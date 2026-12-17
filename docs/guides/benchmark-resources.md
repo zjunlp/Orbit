@@ -110,7 +110,9 @@ the main checkout without the RoboMME-Plus policy submodules. Files with publish
 SHA-256 values must match. Native configurators validate their own image, asset and catalog
 identities.
 
-Completed downloads are reused on subsequent attempts. File downloads retain `.partial` files
+A source already fetched with [`orbit pull`](datasets.md) (same URL, pin and file selection) is
+reused in place; the plan shows `Reuse <source> from pulled dataset <name>`. Completed downloads are
+reused on subsequent attempts. File downloads retain `.partial` files
 and resume when the upstream server supports byte ranges. Corrupt resources are refused rather
 than overwritten; move the affected file out of the managed directory before retrying.
 Incomplete generated outputs may require a fresh preparation directory, as described by the

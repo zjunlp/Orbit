@@ -1,6 +1,7 @@
 // What is evaluated (design §7.2): a method names an Agent (or a special kind) and its settings;
 // its basis, revision, exact identity and lineage say whether two methods are the same configuration.
 import { z } from "zod";
+import { AgentVersion } from "./agent.ts";
 import { Candidate } from "./candidate.ts";
 import { EnvName, ProfileName } from "./common.ts";
 import { ContentDigest, PolicyDefinition } from "./embodied.ts";
@@ -54,6 +55,8 @@ export const Method = z
       .string()
       .regex(/^[A-Za-z0-9_-]+$/, "effort must be a plain word, e.g. high")
       .optional(),
+    /** Agent CLI release to run (`orbit agent versions`); absent uses the node's default CLI. */
+    agentVersion: AgentVersion.optional(),
     /** Method bundle directory (AGENTS.md / CLAUDE.md, skills) copied into the Agent home. */
     bundle: z.string().optional(),
     /** External policy entrypoint, interpreted by its benchmark adapter. */
@@ -74,6 +77,9 @@ export const Method = z
   )
   .refine((m) => !isCliMethod(m) || Boolean(m.auth), {
     message: "CLI agent methods need an auth profile",
+  })
+  .refine((m) => !m.agentVersion || isCliMethod(m), {
+    message: "agentVersion applies to CLI Agent methods only",
   })
   .refine(
     (m) =>

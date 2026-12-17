@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Command, Option } from "commander";
-import { ApiError, type OrbitClient, tryConnect } from "../client/index.ts";
+import { type OrbitClient, tryConnect } from "../client/index.ts";
 import {
   ensureHome,
   type OrbitPaths,
@@ -18,6 +18,7 @@ import { registerAuth, registerNotify } from "./auth.ts";
 import { registerBench } from "./bench.ts";
 import { registerCluster } from "./cluster.ts";
 import { confirmTyped } from "./confirm.ts";
+import { registerPull } from "./datasets.ts";
 import { registerEvidence } from "./evidence.ts";
 import { registerFeishu } from "./feishu.ts";
 import {
@@ -29,6 +30,7 @@ import {
   formatRuns,
   metricsReadInfo,
 } from "./format.ts";
+import { streamLogs } from "./logs.ts";
 import { collect, num } from "./options.ts";
 import { registerPlugin } from "./plugin.ts";
 import {
@@ -367,38 +369,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     .action(async (id: string, o: { follow?: boolean; tail?: number }) => {
       if (o.tail !== undefined && (!Number.isSafeInteger(o.tail) || o.tail <= 0))
         throw new Error("--tail must be a positive integer");
-      const c = await client();
-      let offset = o.tail ? -o.tail : 0;
-      let revision: string | undefined;
-      for (;;) {
-        let chunk: Awaited<ReturnType<OrbitClient["logs"]>>;
-        try {
-          chunk = await c.logs(id, offset, undefined, revision);
-        } catch (error) {
-          if (!o.follow || !(error instanceof ApiError) || error.status !== 409) throw error;
-          await new Promise((r) => setTimeout(r, 1000));
-          continue;
-        }
-        const replaced =
-          chunk.reset ||
-          offset > chunk.size ||
-          (revision !== undefined && chunk.revision !== undefined && revision !== chunk.revision);
-        revision = chunk.revision;
-        if (replaced) {
-          process.stderr.write(
-            "[orbit] Log was replaced or shortened; replaying the current log.\n",
-          );
-          if (!chunk.reset) {
-            offset = 0;
-            continue;
-          }
-        }
-        if (chunk.text) process.stdout.write(chunk.text);
-        offset = chunk.next;
-        if (chunk.next > chunk.offset && chunk.next < chunk.size) continue;
-        if (!o.follow || chunk.eof) break;
-        await new Promise((r) => setTimeout(r, 1000));
-      }
+      await streamLogs(await client(), id, { follow: o.follow, tail: o.tail });
     });
 
   program
@@ -522,6 +493,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
     });
 
   registerAgent(program, client, print);
+  registerPull(program, client, print);
   registerAuth(program, client, print);
   registerNotify(program, client, print);
   registerFeishu(program, client, print);

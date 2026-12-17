@@ -1,9 +1,10 @@
 import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
-import type { Dataset, NodeStatus } from "../contracts/index.ts";
+import type { NodeStatus } from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
 import { readStdinSecret } from "./confirm.ts";
+import { formatDatasets, registerDataCatalog } from "./datasets.ts";
 
 function formatNodes(nodes: NodeStatus[]): string {
   if (nodes.length === 0) return "no worker nodes (orbit node add <url>)";
@@ -17,11 +18,6 @@ function formatNodes(nodes: NodeStatus[]): string {
       return `${n.name.padEnd(16)} ${state} ${n.url}  ${gpus}${n.error ? `  (${n.error})` : ""}`;
     })
     .join("\n");
-}
-
-function formatDatasets(ds: Dataset[]): string {
-  if (ds.length === 0) return "no datasets (orbit data add <name> <path>)";
-  return ds.map((d) => `${d.name.padEnd(20)} ${d.path}`).join("\n");
 }
 
 /** A token from stdin or a variable, never from argv (it would land in shell history and `ps`). */
@@ -105,7 +101,10 @@ export function registerCluster(
 
   const data = program
     .command("data")
-    .description("named datasets and weights on this node (mount with orbit run --dataset)");
+    .description(
+      "named datasets and weights on this node: search and pull, or register existing paths",
+    );
+  registerDataCatalog(data, client, print);
   data
     .command("ls")
     .option("--json", "print JSON")

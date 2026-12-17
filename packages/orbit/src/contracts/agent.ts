@@ -12,6 +12,11 @@ export const AgentName = z
   .string()
   .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, "use lowercase letters, digits, '.', '_' or '-'");
 
+/** A released CLI version, e.g. `0.178.0` or `2.1.351`. */
+export const AgentVersion = z
+  .string()
+  .regex(/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/, "use a release version such as 1.2.3");
+
 /** Names that always exist; user definitions cannot replace them. */
 export const BUILTIN_AGENTS = ["codex", "claude-code"] as const;
 export type BuiltinAgent = (typeof BUILTIN_AGENTS)[number];
@@ -134,11 +139,20 @@ export const AgentDefinition = z.object({
   /** `verified` means a real run on this machine produced the expected answer. */
   verified: z.boolean().default(false),
   origin: z.enum(["builtin", "user"]).default("user"),
+  /**
+   * The CLI release this use of the Agent is pinned to (a method's `agentVersion`). Set by the
+   * registry when it resolves a pinned method, never stored; absent means the node's default CLI.
+   */
+  version: AgentVersion.optional(),
 });
 export type AgentDefinition = z.infer<typeof AgentDefinition>;
 
 /** Input for `orbit agent add`: the definition without Orbit's own fields. */
-export const AgentDefinitionInput = AgentDefinition.omit({ origin: true, verified: true });
+export const AgentDefinitionInput = AgentDefinition.omit({
+  origin: true,
+  verified: true,
+  version: true,
+});
 export type AgentDefinitionInput = z.input<typeof AgentDefinitionInput>;
 
 /** A registered Agent as the API shows it: the definition plus what this node can actually run. */
@@ -153,3 +167,53 @@ export const AgentInfo = z.object({
 export type AgentInfo = z.infer<typeof AgentInfo>;
 export const AgentList = z.object({ agents: z.array(AgentInfo) });
 export type AgentList = z.infer<typeof AgentList>;
+
+/** One CLI release installed by `orbit agent install`, below `<data>/agent-versions`. */
+export const InstalledAgentVersion = z.object({
+  version: AgentVersion,
+  path: z.string(),
+  package: z.string(),
+  /** First line of the installed CLI's `--version`. */
+  cliVersion: z.string(),
+  installedAt: z.string(),
+});
+export type InstalledAgentVersion = z.infer<typeof InstalledAgentVersion>;
+
+/**
+ * Versions of one Agent on this node. `pinning` says how a method's `agentVersion` is honoured:
+ * `host` CLIs need an installed release (or a matching default CLI), `install` Agents install the
+ * pinned release inside the run, and `none` cannot be pinned.
+ */
+export const AgentVersions = z.object({
+  agent: z.string(),
+  pinning: z.enum(["host", "install", "none"]),
+  package: z.string().optional(),
+  /** Version of the CLI used when a method does not pin one (host Agents only). */
+  current: z.string().nullable(),
+  installed: z.array(InstalledAgentVersion),
+  /** Recent releases from the package registry, when requested and reachable. */
+  upstream: z.array(z.string()).optional(),
+  upstreamError: z.string().optional(),
+  hint: z.string(),
+});
+export type AgentVersions = z.infer<typeof AgentVersions>;
+
+export const AgentVersionInstall = z.strictObject({
+  version: AgentVersion,
+  proxy: z
+    .url()
+    .refine((value) => {
+      const url = new URL(value);
+      return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password;
+    }, "use an HTTP proxy without embedded credentials")
+    .optional(),
+  /** npm registry or mirror, e.g. https://registry.npmmirror.com */
+  registry: z
+    .url()
+    .refine((value) => {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password;
+    }, "use an https registry without credentials")
+    .optional(),
+});
+export type AgentVersionInstall = z.input<typeof AgentVersionInstall>;

@@ -20,6 +20,18 @@ function download(name: string, content: string) {
 
 export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport }) {
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  async function downloadConfig() {
+    setExporting(true);
+    try {
+      const config = await api.benchExperimentConfig([job.id]);
+      download(`orbit-experiment-${job.id}.json`, `${JSON.stringify(config, null, 2)}\n`);
+    } catch (error) {
+      toast((error as Error).message);
+    } finally {
+      setExporting(false);
+    }
+  }
   const source = job.taskFile;
   const workload = job.spec.workload;
   async function downloadTasks() {
@@ -50,6 +62,16 @@ export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport 
           </p>
         )}
         <Conditions jobs={[job]} />
+        <p>
+          The experiment config records the benchmark content, dataset versions, tasks, methods and
+          Agent releases. Rerun it with <code>orbit bench rerun FILE --check</code>.
+        </p>
+        <div className="inspection-actions">
+          <button type="button" className="btn sm" disabled={exporting} onClick={downloadConfig}>
+            <IconDownload size={14} />
+            {exporting ? "Exporting…" : "Download experiment config"}
+          </button>
+        </div>
         {source && (
           <>
             <p>
@@ -104,6 +126,7 @@ export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport 
           ["Model", basis?.model ?? method.model],
           ["Reasoning effort", basis?.effort ?? method.effort],
           ["CLI", basis?.cliVersion],
+          ["Pinned release", method.agentVersion],
           ["Credential type", basis?.authKind],
           ["Bundle digest", basis?.bundleDigest],
           ["Policy", method.policyRef],

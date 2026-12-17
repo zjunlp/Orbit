@@ -286,6 +286,7 @@ CLI 命令与 API 一一对应，`--json` 输出供 Agent 使用。
 - **文件夹**（逻辑的，不搬文件）：Run 与 bench job 的可改 `folder` 字段；job 与它的 Run 总在同一文件夹。
   `orbit export <folder> <dest>` 复制成实体目录。
 - **Run 配置复用**：详情页导出完整 RunSpec，经 `orbit submit` 检查或新建 Run，不翻译成 CLI flags。
+- **评测配置复用**：作业 Setup 页与 `orbit bench export-config` 导出实验配置（§7.8），`orbit bench rerun` 按其中的 `rerun` 重新提交。
 
 **Web** 是本地 SPA，界面文字为英文，按任务组织：
 
@@ -325,6 +326,12 @@ Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态�
 内置 12 个定义：`codex`、`claude-code`（有专属配置写法），以及 `pi`、`opencode`、`kimi-cli`、`gemini-cli`、`aider`、`goose`、
 `qwen-code`、`copilot-cli`、`mini-swe-agent`、`dsh`（纯数据，走通用路径；命令行对照 Harbor `agents/installed/` 核对）。
 内置名应保留给 Orbit。当前注册表仅对 `codex` 和 `claude-code` 强制判重，其他同名登记问题见 [D1 审计](tasks/20261215-d1-harness-audit.md)。`orbit agent ls|show|add|rm|check`；`orbit doctor` 报告每个定义的可用性与版本。
+
+**CLI 版本**（`harness/versions.ts`）：`Method.agentVersion` 固定一次评测使用的 CLI 发行版，经 `RunSpec.agentOptions.version` 传到 Run 启动；
+注册表把它解析为带 `version` 的定义（不落盘），版本因此进入 `definition` 身份片段与 `agentPin`。`host` 的 codex / claude-code 使用
+`<data>/agent-versions/<agent>/<version>` 中由 `orbit agent install`（process Run，npm 不跑包脚本，安装后核对 `--version`）装好的版本，
+默认 CLI 恰为该版本时直接用默认 CLI，否则拒绝提交；`install` 型把安装脚本中的 `@latest` / uv 包名改为指定版本；其余定义拒绝固定版本。
+未固定时仍按 §7.2 记录提交节点的 `cliVersion`。daemon 以 health check `bench.agentVersion` 声明支持，旧 daemon 不接收带版本的方法。
 
 **Auth profile**（公开字段不含密钥）：`{ name, harness, kind: login | api-key | relay, baseUrl?, model?, env, hostNetwork, secretHint }`，
 保存在 `~/.orbit/auth.json`（0600）。密钥只经本机 HTTP 提交一次（CLI 从 stdin 或环境变量读取，不走 argv）。注入由 kind 与定义决定：
@@ -546,6 +553,15 @@ calibration  empty / oracle / 重复的期望，及其依据
   `orbit bench prepare <family> --plan` 只读本地元数据，列出缺项与待执行的校验。显式解释器优先于节点 `ORBIT_HARBOR_PYTHON`，执行时仍校验并固定版本。
   `orbit bench prepare <family>` 创建普通 process Run 执行下载与准备，成功且清理完成后由 daemon 校验并写登记；不托管或再分发上游数据，
   需要人工申请或许可时明确提示。指南随包分发（`bench resources <family> --guide`）。见[资源准备](guides/benchmark-resources.md)。
+- **数据集拉取**（`bench/library/datasets.ts`、`dataset-pull.ts`，`contracts/datasets.ts`）：`orbit pull <id>[@version]` 的目录由维护的条目
+  （适配器只读不下载的数据，每个版本按 commit / SHA-256 固定）与各家族配方中可下载的来源组成；也接受 `hf:`、Git 仓库与 https 文件直链。
+  拉取是普通 process Run，只下载与校验（Hugging Face 经 HTTP 列出同一 commit 的文件并按 LFS SHA-256 / Git blob ID 校验）；成功且清理完成后
+  daemon 以 `DatasetRegistry.record` 登记名称、版本与每个来源的 URL、请求修订、解析出的 commit 和路径。准备配方的来源若与已拉取副本的
+  URL、固定修订与文件选择一致，则原地复用而不重复下载。见[拉取数据集](guides/datasets.md)。
+- **实验配置导出**（`bench/experiment.ts`，`contracts/experiment.ts`）：`GET /bench/experiment-config?job=…` 只读作业提交时冻结的内容，汇总
+  benchmark 身份与内容摘要、按路径匹配的已拉取数据集版本、任务、方法（CLI 发行版、模型、auth profile 名与类型、修订与精确身份）和结果，
+  并生成 `rerun` 提交：同样的任务与设置、每个 CLI 方法固定为实际运行的版本、以 benchmark 内容摘要为守卫。不含凭据。
+  `orbit bench rerun` 逐个提交，`--strict` 另加精确身份守卫。见[实验配置](guides/experiment-config.md)。
 
 ### 7.9 任务形态与环境
 

@@ -1,6 +1,7 @@
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import {
+  type AgentDefinition,
   type DoctorCheck,
   leaseRequest,
   type NodeResources,
@@ -208,11 +209,16 @@ export async function localBlocker(ctx: Context, spec: RunSpec): Promise<string 
       const err = hostNetworkError(spec);
       if (err) return err;
     }
-    const def = ctx.deps.agents?.get(entry.profile.harness);
+    let def: AgentDefinition | null | undefined;
+    try {
+      def = ctx.deps.agents?.get(entry.profile.harness, spec.agentOptions?.version);
+    } catch (e) {
+      return (e as Error).message;
+    }
     if (!def) return `unknown Agent: ${entry.profile.harness}`;
     // Only Agents mounted from the host need a CLI here; others install in or come with the image.
     if (def.install.kind === "host" && !(await ctx.deps.agents?.host(def)))
-      return `${def.name} CLI not found on this node`;
+      return `${def.name}${def.version ? ` ${def.version}` : ""} CLI not found on this node`;
   }
   return infeasible(leaseRequest(spec), await ctx.resources(), roleRequests(spec));
 }

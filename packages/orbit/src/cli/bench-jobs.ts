@@ -7,6 +7,7 @@ import type { OrbitClient } from "../client/index.ts";
 import {
   BenchJobFilter,
   BenchSubmissionRequestId,
+  CHECK_AGENT_VERSION,
   CHECK_EXPECTED_IDENTITIES,
   type Health,
   SamplePlan,
@@ -28,22 +29,36 @@ import { kv, numericOption } from "./options.ts";
 import { readTaskFile } from "./task-file.ts";
 
 /**
- * `name=agent[,key=value...]`; a bare `oracle` / `empty` names itself.
+ * `name=agent[@version][,key=value...]`; a bare `oracle` / `empty` names itself.
  */
 export function parseMethod(text: string): Record<string, string> {
   if (text === "oracle" || text === "empty") return { name: text, agent: text };
   const [head, ...rest] = text.split(",");
   const i = head?.indexOf("=") ?? -1;
-  if (!head || i <= 0) throw new Error(`--method must be name=agent[,key=value...]: ${text}`);
-  const m: Record<string, string> = { name: head.slice(0, i), agent: head.slice(i + 1) };
+  if (!head || i <= 0)
+    throw new Error(`--method must be name=agent[@version][,key=value...]: ${text}`);
+  const [agent = "", version] = head.slice(i + 1).split("@");
+  const m: Record<string, string> = { name: head.slice(0, i), agent };
+  if (version) m.agentVersion = version;
+  const keys = ["auth", "model", "effort", "version", "bundle", "entrypoint", "policyRef"];
   for (const [k, v] of Object.entries(kv(rest, "--method option"))) {
-    if (!["auth", "model", "effort", "bundle", "entrypoint", "policyRef"].includes(k))
-      throw new Error(
-        `unknown --method key ${k} (auth, model, effort, bundle, entrypoint, policyRef)`,
-      );
-    m[k] = k === "bundle" ? resolve(v) : v;
+    if (!keys.includes(k)) throw new Error(`unknown --method key ${k} (${keys.join(", ")})`);
+    if (k === "version" && version && v !== version)
+      throw new Error(`--method ${m.name}: conflicting versions ${version} and ${v}`);
+    m[k === "version" ? "agentVersion" : k] = k === "bundle" ? resolve(v) : v;
   }
   return m;
+}
+
+/** Refuse a version-pinned method on a daemon that would run its default CLI instead. */
+export function requireAgentVersionChecks(health: Health, methods: unknown[]): void {
+  if (
+    methods.some((m) => (m as { agentVersion?: unknown }).agentVersion) &&
+    !health.checks?.includes(CHECK_AGENT_VERSION)
+  )
+    throw new Error(
+      `the daemon (orbit ${health.version}) does not honour agentVersion; upgrade it and retry. Nothing was submitted`,
+    );
 }
 
 /** Refuse a pinned submission to a daemon that would not check the pin (older daemons drop it). */
@@ -64,7 +79,7 @@ export function registerBenchJobs(
     .description("start a job from a sample plan or task × method × seed")
     .option(
       "-m, --method <spec>",
-      "name=agent[,auth=P,model=M,effort=E,bundle=DIR,entrypoint=E,policyRef=P]; agent: CLI name | external | oracle | empty | policy",
+      "name=agent[@version][,auth=P,model=M,effort=E,version=V,bundle=DIR,entrypoint=E,policyRef=P]; agent: CLI name | external | oracle | empty | policy",
       (v, p: string[]) => [...p, v],
       [],
     )
@@ -211,6 +226,8 @@ export function registerBenchJobs(
         const api = await client();
         const expectedIdentities = kv(o.expectIdentity, "--expect-identity");
         if (o.expectIdentity.length) requireIdentityChecks(await api.health());
+        if (methods.some((m) => (m as { agentVersion?: string }).agentVersion))
+          requireAgentVersionChecks(await api.health(), methods);
         const job = await api.benchSubmit(
           {
             ...(o.requestId === undefined
