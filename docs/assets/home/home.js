@@ -199,6 +199,10 @@ function setLanguage(en) {
     element.dataset.zh ??= element.textContent;
     element.textContent = en ? element.dataset.en : element.dataset.zh;
   }
+  for (const link of document.querySelectorAll('a[href^="guide/"]')) {
+    const entry = location.protocol === "file:" ? "guide/index.html" : "guide/";
+    link.setAttribute("href", entry + (en ? "?lang=en" : "") + link.hash);
+  }
   nav.ariaLabel = label("主导航", "Main navigation");
   menu.ariaLabel = label("菜单", "Menu");
   language.ariaLabel = label("Switch to English", "切换到中文");

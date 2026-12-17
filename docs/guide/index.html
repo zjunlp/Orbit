@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Orbit 使用手册</title>
+    <meta name="description" content="Orbit 中英文使用手册。安装 Orbit、接入评测基准与 Agent、提交作业、查看报告、调度 CPU 和 GPU，并通过 Python SDK 读取评测结果。">
+    <link rel="canonical" href="https://zjunlp.github.io/Orbit/guide/">
+    <link rel="alternate" hreflang="en" href="https://zjunlp.github.io/Orbit/guide/?lang=en">
+    <link rel="alternate" hreflang="zh-CN" href="https://zjunlp.github.io/Orbit/guide/">
+    <link rel="icon" href="../assets/home/orbit.webp">
+    <link rel="stylesheet" href="../assets/guide/guide.css">
+    <script defer src="../assets/guide/guide.js"></script>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
+      <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+      <symbol id="i-clipboard" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1.5 1.5 0 0 0-1.5-1.5h-10A1.5 1.5 0 0 0 2 4v10a1.5 1.5 0 0 0 1.5 1.5H5"/>
+      </symbol>
+      <symbol id="i-book" viewBox="0 0 24 24">
+        <path d="M12 6q-4-3-10-1v14q6-2 10 1 4-3 10-1V5q-6-2-10 1Zm0 0v14"/>
+      </symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+      <symbol id="i-out" viewBox="0 0 24 24"><path d="M5 19 18 6M6 6h12v12"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"/></symbol>
+      <symbol id="i-start" viewBox="0 0 24 24"><path d="M14 6c2-2 4-3 7-3 0 3-1 5-3 7l-6 6-4-4zM11 9H6l-3 3h5m7 1v5l-3 3v-5M6 16l-3 5 5-3M16 8h.1"/></symbol>
+      <symbol id="i-install" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+      <symbol id="i-workspace" viewBox="0 0 24 24"><path d="M3 5q0-2 2-2h14q2 0 2 2v13q0 2-2 2H5q-2 0-2-2ZM3 8h18M9 8v12"/></symbol>
+      <symbol id="i-benchmarks" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5L12 2ZM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+      <symbol id="i-agents" viewBox="0 0 24 24"><path d="M12 3v4M7 7h10q3 0 3 3v7q0 3-3 3H7q-3 0-3-3v-7q0-3 3-3ZM9 12v3m6-3v3M2 12v3m20-3v3"/></symbol>
+      <symbol id="i-evaluate" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM10 8l6 4-6 4z"/></symbol>
+      <symbol id="i-reports" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 16v-2m3 2v-5m3 5v-3"/></symbol>
+      <symbol id="i-resources" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></symbol>
+      <symbol id="i-sdk" viewBox="0 0 24 24"><path d="M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+      <symbol id="i-replay" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></symbol>
+      <symbol id="i-faq" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM9 9a3 3 0 1 1 4 2.85q-1 .5-1 2M12 17h.01"/></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2M14 11a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2"/></symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M2 12h20M12 2q-8 10 0 20 8-10 0-20Z"/></symbol>
+    </svg>
+    <a id="skip" href="#content" data-en="Skip to content">跳到正文</a>
+    <header>
+      <div class="bar">
+        <button class="icon" type="button" id="menu" aria-expanded="false" aria-controls="chapters" aria-label="目录"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
+        <a class="brand" href="../" data-home><img src="../assets/home/orbit.webp" width="40" height="40" alt="">Orbit</a>
+        <span class="divider">/</span>
+        <a href="#start" class="manual">Docs</a>
+        <button id="find" type="button" aria-label="搜索文档" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k /">
+          <svg aria-hidden="true"><use href="#i-search"/></svg><span data-en="Search docs">搜索文档</span><kbd>Ctrl K</kbd>
+        </button>
+        <a href="../" class="back" data-home data-en="Home">项目主页</a>
+        <button type="button" id="language"><svg aria-hidden="true"><use href="#i-globe"/></svg><span data-en="中文">EN</span></button>
+        <a class="github icon" href="https://github.com/zjunlp/Orbit" aria-label="Orbit on GitHub">
+            <svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
+              <path d="M12 .7C5.6.7.5 5.9.5 12.3c0 5.1 3.3 9.5 7.9 11 .6.1.8-.3.8-.6v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.4-1.3-1.7-1.3-1.7-1.1-.8.1-.8.1-.8 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2 1.8-.5 3.9-.5 5.7 0 2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.5.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6a11.6 11.6 0 0 0 7.8-11C23.6 5.9 18.5.7 12 .7Z"/>
+            </svg></a>
+      </div>
+    </header>
+    <div class="layout">
+      <nav id="chapters" aria-label="使用手册"></nav>
+      <main id="content" tabindex="-1">
+        <div class="crumb"><a href="#start" data-en="User guide">使用手册</a><svg aria-hidden="true"><use href="#i-chevron"/></svg><span></span></div>
+        <article id="start" data-group="learn">
+          <div class="hero">
+            <h1 data-en="Quickstart">快速开始</h1>
+            <p class="lead" data-en="Run a small CPU evaluation and open the report on your own machine. No GPU or model account required.">在本机运行一次 CPU 评测，查看报告和判分依据。无需 GPU 或模型账号。</p>
+          </div>
+          <h2 id="start-install" data-en="Install Orbit">安装 Orbit</h2>
+          <p lang="zh-CN">准备 Linux、Git 和 Python 3，确认当前用户无需 <code>sudo</code> 即可运行 Docker。首次安装请选择下方任一方式。已有 Orbit 的用户请先看<a href="#install-upgrade">升级说明</a>。</p>
+          <p lang="en">Use Linux with Git and Python 3. Make sure your user can run Docker without <code>sudo</code>. Choose one installer. Already have Orbit? Read the <a href="#install-upgrade">upgrade notes</a> first.</p>
+          <div class="installers">
+            <fieldset class="choices" aria-label="安装方式">
+              <button type="button" aria-pressed="true" aria-controls="npm">npm</button>
+              <button type="button" aria-pressed="false" aria-controls="pip">pip</button>
+              <button type="button" aria-pressed="false" aria-controls="uv">uv</button>
+            </fieldset>
+            <div id="npm">
+              <pre><code class="language-bash">npm install -g @zjunlp/orbit
+orbit doctor</code></pre>
+              <small data-en="Requires Node.js 24.x, starting at 24.18.">需要 Node.js 24.x，最低 24.18。</small>
+            </div>
+            <div id="pip">
+              <pre><code class="language-bash">python -m pip install zjunlp-orbit
+orbit doctor</code></pre>
+              <small data-en="Use a Python 3.10+ virtual environment. Node is included.">建议在 Python 3.10+ 虚拟环境中安装，自动提供 Node。</small>
+            </div>
+            <div id="uv">
+              <pre><code class="language-bash">uv tool install zjunlp-orbit
+orbit doctor</code></pre>
+              <small data-en="Requires uv and Python 3.10+. Node is included.">需要 uv 和 Python 3.10+，自动提供 Node。</small>
+            </div>
+          </div>
+          <p lang="zh-CN">如果检查出现 <code>FAIL</code>，先查看<a href="#install-check">环境检查</a>。</p>
+          <p lang="en">If you see <code>FAIL</code>, review the <a href="#install-check">environment checks</a>.</p>
+
+          <h2 id="start-init" data-en="Create a sample benchmark">创建示例基准</h2>
+          <p lang="zh-CN">示例使用 <code>python:3.12-slim</code> 镜像。若本机没有该镜像，请先执行 <code>docker pull python:3.12-slim</code>。使用尚未登记的名称和新目录。</p>
+          <p lang="en">This example uses the <code>python:3.12-slim</code> image. If it is missing, run <code>docker pull python:3.12-slim</code> first. Choose an unused name and a new directory.</p>
+          <pre><code class="language-bash">orbit bench init demo "$HOME/orbit-demo"</code></pre>
+          <p lang="zh-CN"><code>init</code> 只生成文件。打开目录中的 <code>benchmark.json</code> 检查登记名和适配器路径。任务要求把 17 + 25 的结果写入 <code>answer.txt</code>。</p>
+          <p lang="en"><code>init</code> only writes files. Open <code>benchmark.json</code> in that directory to check the name and adapter path. The task asks for the sum of 17 and 25 in <code>answer.txt</code>.</p>
+
+          <h2 id="start-calibrate" data-en="Register and calibrate">登记并校准</h2>
+          <p data-en="Run the commands printed by init once. For the default name and path they are equivalent to the following. Each step runs only if the previous one succeeded.">运行终端打印的命令。使用上面的名称和目录时，可以直接复制下面这组等价命令。整组只需运行一次，任一步报错都会停下。</p>
+          <pre><code class="language-bash">orbit bench add-file "$HOME/orbit-demo/benchmark.json" --check --json &amp;&amp;
+orbit bench add-file "$HOME/orbit-demo/benchmark.json" --create-only &amp;&amp;
+orbit bench coverage demo &amp;&amp;
+orbit bench calibrate demo --sample 1</code></pre>
+          <p lang="zh-CN">校准会检查评分、重复试验的一致性、资源清理和重新评分。完成后，在下列输出中找到括号内的作业 ID。它和开头的请求 ID 不同。</p>
+          <p lang="en">Calibration checks grading, repeatability, cleanup and rescoring. Save the job ID in parentheses in the output below. The initial request ID is a separate identifier.</p>
+          <pre class="output"><code>demo: calibrated (job JOB_ID)
+tasks: addition
+methods: empty, oracle × 2 seed(s)</code></pre>
+
+          <h2 id="start-report" data-en="Open the report">打开评测报告</h2>
+          <p lang="zh-CN">把 <code>JOB_ID</code> 换成刚才的作业 ID。第一行在终端显示初次判分，第二行打开本地工作台。请勿分享登录链接，里面含有访问凭据。</p>
+          <p lang="en">Replace <code>JOB_ID</code> with the calibration job ID. The first command prints the original grades. The second opens the local dashboard. Keep the login URL private because it contains a credential.</p>
+          <pre><code class="language-bash">orbit bench report JOB_ID --revision 1
+orbit web --open</code></pre>
+          <p lang="zh-CN">在 <strong>Evaluations</strong> 中打开该作业，选择 <strong>Report r1</strong>。应看到四次有效试验，空答案 <code>empty</code> 两次得 0 分，参考答案 <code>oracle</code> 两次得 100 分。</p>
+          <p lang="en">Open the job in <strong>Evaluations</strong> and select <strong>Report r1</strong>. Expect four valid trials. The <code>empty</code> control scores 0 twice and the <code>oracle</code> control scores 100 twice.</p>
+          <aside class="note" lang="zh-CN">要评测自己的 Agent，请先<a href="#benchmarks">准备基准</a>，再<a href="#agents">配置 Agent</a>。也可以继续<a href="#reports-evidence">查验证据</a>或<a href="#sdk">用 Python 读取结果</a>。</aside>
+          <aside class="note" lang="en">To evaluate an agent, <a href="#benchmarks">prepare a benchmark</a> and <a href="#agents">configure the agent</a>. To explore this report, <a href="#reports-evidence">inspect the evidence</a> or <a href="#sdk">read scores in Python</a>.</aside>
+        </article>
+
+        <article id="install" data-group="learn" data-short="Installation">
+          <h1 data-en="Installation and upgrades">安装与升级</h1>
+          <p class="lead" data-en="Choose a package, check the host and keep existing evaluations accessible when you upgrade.">选择适合自己的安装方式，检查运行环境，升级时保留已有的评测记录。</p>
+          <h2 id="install-package" data-en="Choose a package">选择安装包</h2>
+          <p lang="zh-CN">用<a href="#start-install">快速开始中的安装命令</a>任选一种方式安装。所有安装包都包含 CLI、后台服务、本地 Web 界面和评测 SDK 源码。Docker、Agent CLI 和基准数据需要另行准备。</p>
+          <p lang="en">Choose one of the <a href="#start-install">quickstart commands</a>. All packages include the CLI, daemon, local dashboard and evaluation SDK source. Prepare Docker, agent CLIs and benchmark data separately.</p>
+          <ul lang="zh-CN">
+            <li><a href="https://www.npmjs.com/package/@zjunlp/orbit">npm</a> 适合已安装 Node.js 24.x（最低 24.18）的机器。</li>
+            <li><a href="https://pypi.org/project/zjunlp-orbit/">PyPI</a> 的包名是 <code>zjunlp-orbit</code>。pip 或 uv 会提供 Node 运行时，要求 Python 3.10+。评测 SDK 另需 <a href="#sdk-install">Python 3.11+</a>。</li>
+          </ul>
+          <ul lang="en">
+            <li>Choose <a href="https://www.npmjs.com/package/@zjunlp/orbit">npm</a> if you already use Node.js 24.x, starting at 24.18.</li>
+            <li>The <a href="https://pypi.org/project/zjunlp-orbit/">PyPI</a> package is <code>zjunlp-orbit</code>. pip and uv supply Node and require Python 3.10+. The evaluation SDK requires <a href="#sdk-install">Python 3.11+</a>.</li>
+          </ul>
+          <h2 id="install-check" data-en="Check your environment">检查运行环境</h2>
+          <pre><code class="language-bash">command -v orbit
+orbit --version
+docker info
+orbit doctor
+orbit resources</code></pre>
+          <p lang="zh-CN">先确认可执行文件的路径和版本符合预期。若 <code>docker info</code> 失败，检查 Docker 服务和当前用户权限。首次调用需要后台服务的命令时，Orbit 会自动启动服务。</p>
+          <p lang="en">Confirm the executable path and version. If <code>docker info</code> fails, check the Docker service and your user’s permissions. Orbit starts the daemon automatically on the first command that needs it.</p>
+          <p lang="zh-CN">按 <code>doctor</code> 输出逐项排查 <code>FAIL</code>。CPU 示例不依赖 NVIDIA 或 Agent CLI。准备 GPU 作业时，还需 NVIDIA 驱动和 NVIDIA Container Toolkit 或 CDI。</p>
+          <p lang="en">Resolve each <code>FAIL</code> in the doctor output. The CPU example needs neither NVIDIA tools nor an agent CLI. GPU jobs also require NVIDIA drivers and the NVIDIA Container Toolkit or CDI.</p>
+          <h2 id="install-upgrade" data-en="Upgrade an existing installation">升级已有安装</h2>
+          <p lang="zh-CN">先用 <code>orbit ps</code> 查看运行情况。等作业完成且资源清理完毕，再停止旧服务。沿用原安装方式，只执行下表对应的一行。</p>
+          <p lang="en">Check <code>orbit ps</code>. Wait for active jobs and cleanup to finish, then stop the old daemon. Run just the row for your original installer.</p>
+          <pre><code class="language-bash">orbit daemon --stop</code></pre>
+          <table>
+            <thead><tr><th data-en="Installer">安装方式</th><th data-en="Upgrade command">升级命令</th></tr></thead>
+            <tbody>
+              <tr><td>npm</td><td><code>npm install -g @zjunlp/orbit@latest</code></td></tr>
+              <tr><td>pip</td><td><code>python -m pip install --upgrade zjunlp-orbit</code></td></tr>
+              <tr><td>uv</td><td><code>uv tool upgrade zjunlp-orbit</code></td></tr>
+            </tbody>
+          </table>
+          <p lang="zh-CN">再次运行 <code>orbit doctor</code>。从 0.2.x 升级时，先<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md#harbor-task-registrations">迁移旧 Harbor 登记</a>再提交新作业，历史报告仍可读取。</p>
+          <p lang="en">Run <code>orbit doctor</code> again. If upgrading from 0.2.x, <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md#harbor-task-registrations">migrate old Harbor registrations</a> before submitting jobs. Historical reports remain readable.</p>
+        </article>
+
+        <article id="workspace" data-group="learn">
+          <h1 data-en="Local dashboard">本地工作台</h1>
+          <p class="lead" data-en="The CLI and the dashboard share one local service. Start a job in the terminal and inspect it in your browser.">命令行和工作台连接同一个本地服务。在终端提交作业后，可以直接在浏览器里查看它。</p>
+          <h2 id="workspace-open" data-en="Open the dashboard">打开工作台</h2>
+          <pre><code class="language-bash">orbit web --open</code></pre>
+          <p lang="zh-CN">在安装了 Orbit 的机器上执行。请使用终端提供的本地登录链接，妥善保管其中的访问凭据。项目官网只提供文档和示例，不会显示你的作业。</p>
+          <p lang="en">Run this on the machine where Orbit is installed. Keep the local login URL private because it contains an access credential. The public website only hosts documentation and examples. Your jobs stay local.</p>
+
+          <h2 id="workspace-pages" data-en="Find your work">在哪个页面操作</h2>
+          <ul lang="zh-CN">
+            <li><strong>Benchmarks</strong> 选基准、确认资源要求和本机已登记的配置。点击 <strong>Evaluate</strong> 填写评测参数。</li>
+            <li><strong>Evaluations</strong> 用名称或 ID 找到作业，进入 <strong>Trials</strong> 查看每道题的尝试。需要复用设置时选择 <strong>Reuse setup</strong>。</li>
+            <li><strong>Runs</strong> 查看单次执行的输出、资源使用和清理状态。<strong>Resources</strong> 显示哪些资源仍在占用。</li>
+          </ul>
+          <ul lang="en">
+            <li><strong>Benchmarks</strong> shows resource requirements and local registrations. Choose <strong>Evaluate</strong> to configure a job.</li>
+            <li>In <strong>Evaluations</strong>, find a job by name or ID. Inspect attempts in <strong>Trials</strong> or choose <strong>Reuse setup</strong> to start from its configuration.</li>
+            <li><strong>Runs</strong> shows output, usage and cleanup for individual runs. <strong>Resources</strong> shows what is still reserved.</li>
+          </ul>
+
+          <h2 id="workspace-ids" data-en="Which ID do I need?">如何区分各种 ID</h2>
+          <p data-en="A job contains trials. Each trial evaluates a method on a task with a seed. One trial may have separate runs for solving and verification.">一个评测作业（Job）包含多次试验（Trial）。每次试验确定任务、方法和随机种子。解题和验证可能各有自己的运行记录（Run）。</p>
+          <table>
+            <thead><tr><th>ID</th><th data-en="When to use it">用途</th><th data-en="Example">示例</th></tr></thead>
+            <tbody>
+              <tr><td>Job</td><td data-en="Inspect the whole evaluation">查看整组评测</td><td><code>orbit bench show JOB_ID</code></td></tr>
+              <tr><td>Run</td><td data-en="Read one execution log">查看一次执行的日志</td><td><code>orbit logs RUN_ID</code></td></tr>
+              <tr><td>Request</td><td data-en="Look up a submission">确认评测是否已提交</td><td><code>orbit bench submission REQUEST_UUID</code></td></tr>
+            </tbody>
+          </table>
+          <p lang="zh-CN">忘记了作业 ID？用基准名检索历史记录，找到对应的作业后再<a href="#reports">读取报告</a>。</p>
+          <p lang="en">Lost your job ID? Search by benchmark name, then <a href="#reports">read the corresponding report</a>.</p>
+          <pre><code class="language-bash">orbit bench jobs --search demo</code></pre>
+        </article>
+
+        <article id="benchmarks" data-short="Benchmarks" data-group="evaluate">
+          <h1 data-en="Choose and prepare a benchmark">选择与准备基准</h1>
+          <p class="lead" data-en="Find an integration, check its requirements and register the tasks locally. To evaluate Codex, skip to the Harbor example below.">先查接入方式和依赖，再把任务登记到本机。如果要评测 Codex，可以直接看下方的 Harbor 示例。</p>
+
+          <h2 id="benchmarks-catalog" data-en="Find a local setup">查找本机已有的配置</h2>
+          <p lang="zh-CN"><code>catalog</code> 列出 Orbit 提供的基准家族，<code>ls</code> 列出当前后台服务已登记的配置。准备资源时用家族 ID，提交评测时用登记名。同一家族可以有多个登记名。</p>
+          <p lang="en"><code>catalog</code> lists the benchmark families shipped with Orbit. <code>ls</code> lists setups registered on this daemon. Prepare resources by family ID and submit jobs by registration name. A family can have multiple registrations.</p>
+          <pre><code class="language-bash">orbit bench catalog --static
+orbit bench ls</code></pre>
+
+          <h2 id="benchmarks-preview" data-en="Preview a HumanEval setup">预览 HumanEval 的准备步骤</h2>
+          <p lang="zh-CN">查看数据来源和许可要求，用 <code>--plan</code> 核对目标目录和待处理项。预览不会下载文件、启动任务或登记基准。</p>
+          <p lang="en">Review the data sources and license requirements. Use <code>--plan</code> to see the destination and pending steps without downloading files, starting a run or registering a benchmark.</p>
+          <pre><code class="language-bash">orbit bench resources humaneval
+orbit bench prepare humaneval --plan</code></pre>
+          <aside class="note" lang="zh-CN"><a href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/humaneval/README.md">HumanEval</a> 默认评测模型补全，也可单独登记文本源码候选。两种模式都不支持 Codex 等 CLI Agent。</aside>
+          <aside class="note" lang="en"><a href="https://github.com/zjunlp/Orbit/blob/main/examples/bench-adapters/humaneval/README.md">HumanEval</a> evaluates model completions by default. A separate registration supports text source candidates. Neither variant runs CLI agents such as Codex.</aside>
+
+          <h2 id="benchmarks-prepare" data-en="Prepare resources and check registration">准备资源并确认登记</h2>
+          <p data-en="If you need HumanEval, resolve pending requirements and run the command below. Orbit can download resources from upstream on the daemon host.">如果需要 HumanEval，先处理预览中列出的待办项，再执行下方命令。Orbit 会按需在后台服务所在机器上从上游下载资源。</p>
+          <pre><code class="language-bash">orbit bench prepare humaneval</code></pre>
+          <p lang="zh-CN">用输出中的准备任务 ID 替换 <code>RUN_ID</code>。查看日志、等待结束，再检查登记结果。</p>
+          <p lang="en">Replace <code>RUN_ID</code> with the preparation run ID printed above. Follow the logs, wait for completion and check the registration.</p>
+          <pre><code class="language-bash">orbit logs RUN_ID -f
+orbit wait RUN_ID
+orbit bench preparation RUN_ID</code></pre>
+          <p lang="zh-CN">以 <code>Registered</code> 后的名称为准。即使进程正常退出，也要处理 <code>Action needed</code> 列出的事项。更多选项见<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md">资源准备指南</a>。</p>
+          <p lang="en">Use the name after <code>Registered</code>. Even if the process exited successfully, check for <code>Action needed</code> messages. See the <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md">resource preparation guide</a>.</p>
+
+          <h2 id="benchmarks-harbor" data-en="Register your own Harbor tasks">登记自己的 Harbor 任务</h2>
+          <p lang="zh-CN">后续 Codex 示例使用 <code>harbor-demo</code>。在后台服务所在机器上准备可信的 Harbor 任务目录和已安装官方 Harbor 的 Python 环境。替换两个绝对路径，并确保登记名未被占用。</p>
+          <p lang="en">The Codex walkthrough uses <code>harbor-demo</code>. On the daemon host, prepare a trusted Harbor task directory and a Python environment with the official Harbor package. Replace both absolute paths and choose an unused registration name.</p>
+          <pre><code class="language-bash">orbit bench add harbor-demo /absolute/path/to/tasks \
+  --adapter harbor -c harborPython=/opt/harbor-venv/bin/python
+orbit bench coverage harbor-demo --method codex</code></pre>
+          <p lang="zh-CN">至少有一道任务支持 Codex 后，继续<a href="#agents">配置 Agent</a>。如果支持数为零，先查看覆盖报告中的限制原因。</p>
+          <p lang="en">If at least one task supports Codex, continue to <a href="#agents">agent setup</a>. If none do, review the reasons in the coverage report.</p>
+          <p lang="zh-CN">其他接入方式包括用 <code>manifest</code> 声明输出结果 JSON 的可信执行器、用 <code>sdk</code> 编写 Python 适配器，或用 <code>native</code> 封装原生流程。详见<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-onboarding.md">基准接入指南</a>。</p>
+          <p lang="en">Other options include <code>manifest</code> for a trusted runner that writes result JSON, <code>sdk</code> for a Python adapter and <code>native</code> for a custom runner. See the <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-onboarding.md">benchmark onboarding guide</a>.</p>
+        </article>
+
+        <article id="agents" data-group="evaluate">
+          <h1 data-en="Set up an agent">配置 Agent</h1>
+          <p class="lead" data-en="Before submitting a job, check that Orbit can find the agent and that you have a profile for the model you intend to use.">提交评测前，先检查 Orbit 能否找到 Agent，再为需要调用的模型准备认证配置。</p>
+
+          <h2 id="agents-check" data-en="Check the CLI on this machine">检查本机 CLI</h2>
+          <p data-en="Codex and Claude Code use CLIs on the daemon host. The other built-in definitions supply installation scripts for containers. List the definitions, inspect Codex and check its availability.">Codex 和 Claude Code 使用后台服务所在机器上的 CLI。其余内置定义提供容器内安装脚本。先列出定义，再查看 Codex 的配置和可用状态。</p>
+          <pre><code class="language-bash">orbit agent ls
+orbit agent show codex
+orbit agent check codex</code></pre>
+          <p lang="zh-CN">如果显示 <code>missing</code>，根据提示检查安装和命令路径。<code>ready</code> 表示找到了运行环境，模型权限和任务兼容性还需分别检查。</p>
+          <p lang="en">If you see <code>missing</code>, check the installation and command path in the diagnostic. A <code>ready</code> result confirms availability. Check model access and task compatibility separately.</p>
+
+          <h2 id="agents-auth" data-en="Authorize Codex for evaluations">为评测单独授权 Codex</h2>
+          <p lang="zh-CN">先检查已有的认证配置。后续命令中的 <code>auth=codex</code> 引用的是名为 <code>codex</code> 的配置。</p>
+          <p lang="en">Check your existing profiles first. The option <code>auth=codex</code> in the next chapter refers to a profile named <code>codex</code>.</p>
+          <pre><code class="language-bash">orbit auth list</code></pre>
+          <aside class="note" lang="zh-CN"><code>auth add</code> 会替换同名配置。已有合适配置时直接复用它。如果要使用其他账号，请换一个新名称，并同步修改评测命令中的 <code>auth=</code>。</aside>
+          <aside class="note" lang="en"><code>auth add</code> replaces a profile with the same name. Reuse a suitable profile if one exists. For another account, pick a new profile name and update <code>auth=</code> in the evaluation command.</aside>
+          <pre><code class="language-bash">orbit auth add codex --harness codex --kind login</code></pre>
+          <p lang="zh-CN">按终端提示完成独立的设备登录。请勿分享设备码、登录文件或密钥。确认配置已保存后，即可<a href="#evaluate">提交评测</a>。</p>
+          <p lang="en">Follow the terminal prompts to complete a separate device login. Keep device codes, login files and keys private. Once the profile is saved, <a href="#evaluate">submit an evaluation</a>.</p>
+
+          <h2 id="agents-registry" data-en="Check what has been tested">查看验证范围</h2>
+          <p lang="zh-CN">12 个内置定义中，Codex 和 Claude Code 在注册表中标为 <code>verified</code>。DeepSeek Harness 有实跑记录，尚未标为已验证。其余 9 个定义待实跑。详见<a href="https://github.com/zjunlp/Orbit/blob/main/docs/status.md">当前验证范围</a>。</p>
+          <p lang="en">Of the 12 built-in definitions, Codex and Claude Code are marked <code>verified</code>. DeepSeek Harness has a recorded trial but lacks that flag. The remaining nine await real runs. See the <a href="https://github.com/zjunlp/Orbit/blob/main/docs/status.md">validation status</a>.</p>
+
+          <h2 id="agents-plugin" data-en="Let a host agent call Orbit">让宿主 Agent 调用 Orbit</h2>
+          <p lang="zh-CN">如果希望在 Codex 会话里操作 Orbit，可安装<a href="https://github.com/zjunlp/Orbit/blob/main/plugin/README.md">宿主插件</a>，然后重启 Codex。仅把 Codex 作为评测对象时可以跳过这一步。</p>
+          <p lang="en">To operate Orbit from a Codex session, install the <a href="https://github.com/zjunlp/Orbit/blob/main/plugin/README.md">host plugin</a> and restart Codex. Skip this step if you only want to evaluate Codex.</p>
+          <pre><code class="language-bash">orbit plugin install codex</code></pre>
+        </article>
+
+        <article id="evaluate" data-short="Run evaluations" data-group="evaluate">
+          <h1 data-en="Run and compare evaluations">运行与对比评测</h1>
+          <p class="lead" data-en="Start with one compatible task. Check the trial and cleanup status before extending the evaluation to a larger task set.">先跑一道兼容的任务，核对试验和清理状态，再把评测扩展到更多任务。</p>
+
+          <h2 id="evaluate-select" data-en="Choose a supported task">选择兼容的任务</h2>
+          <p lang="zh-CN">以下示例使用<a href="#benchmarks-harbor">已登记的 Harbor 任务</a>和<a href="#agents-auth">已授权的 Codex 配置</a>。如果使用了其他登记名，请替换 <code>harbor-demo</code>。</p>
+          <p lang="en">Use the <a href="#benchmarks-harbor">registered Harbor tasks</a> and the <a href="#agents-auth">Codex profile</a> from the previous chapters. Replace <code>harbor-demo</code> if you chose a different registration name.</p>
+          <pre><code class="language-bash">orbit bench coverage harbor-demo --method codex
+orbit bench tasks harbor-demo --method codex</code></pre>
+          <p lang="zh-CN">从支持 Codex 的行复制 <code>TASK</code> 列的值，替换下方的 <code>TASK_ID</code>。如果 <code>OK</code> 显示 <code>no</code>，请查看该行的限制原因。提交前还要备齐任务依赖。</p>
+          <p lang="en">Copy the <code>TASK</code> value of a supported row into <code>TASK_ID</code> below. If <code>OK</code> says <code>no</code>, read the reason in that row. Make sure the task dependencies are ready before submission.</p>
+
+          <h2 id="evaluate-submit" data-en="Submit one trial">提交一次试验</h2>
+          <aside class="note" lang="zh-CN">下方命令会实际提交评测，模型调用可能产生费用。运行前请核对账号和任务。</aside>
+          <aside class="note" lang="en">This submits a real evaluation. Model calls may incur charges. Check the account and task before running it.</aside>
+          <pre><code class="language-bash">orbit bench run harbor-demo -t TASK_ID \
+  -m candidate=codex,auth=codex --seeds 1</code></pre>
+          <p lang="zh-CN"><code>candidate</code> 是报告里的方法名，等号后的 <code>codex</code> 指定 Agent，<code>auth=codex</code> 选择认证配置。记下 <code>started</code> 后面的作业 ID，替换下方的 <code>JOB_ID</code>。</p>
+          <p lang="en"><code>candidate</code> names the method in the report. The first <code>codex</code> selects the agent and <code>auth=codex</code> selects the profile. Replace <code>JOB_ID</code> below with the ID after <code>started</code>.</p>
+
+          <h2 id="evaluate-wait" data-en="Wait and review the result">等待清理并查看结果</h2>
+          <pre><code class="language-bash">orbit bench show JOB_ID
+orbit bench wait JOB_ID
+orbit bench report JOB_ID</code></pre>
+          <p lang="zh-CN">先查看各次试验，再等待作业和资源清理结束。打开<a href="#reports">报告与证据</a>时，先核对有效试验数，再看分数。若卡在排队或清理阶段，请查<a href="#resources">资源与队列</a>。</p>
+          <p lang="en">Inspect the trials and wait for execution and cleanup. In <a href="#reports">reports and evidence</a>, check how many trials were valid before reading the score. For queue or cleanup delays, see <a href="#resources">resources and scheduling</a>.</p>
+
+          <h2 id="evaluate-compare" data-en="Compare two jobs">对比两个作业</h2>
+          <p lang="zh-CN">选两个已完成的作业，保持任务、评分规则和重复次数一致，只改变要研究的条件。例如，使用相同的<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/task-sets.md">冻结任务集</a>比较两个 Agent。将基线作业 ID 放在前面。</p>
+          <p lang="en">Choose two completed jobs with the same tasks, grading rules and repetition count. Vary one condition, such as the agent on a <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/task-sets.md">frozen task set</a>. Put the baseline job ID first.</p>
+          <pre><code class="language-bash">orbit bench compare BASELINE_JOB_ID CANDIDATE_JOB_ID</code></pre>
+          <p lang="zh-CN">配对均值只统计所有方法都有有效结果的任务。先看配对任务数，若没有配对就无法计算分差。在本地工作台的 <strong>Evaluations</strong> 中勾选两个作业，点击 <strong>Compare</strong> 可核对配置差异。</p>
+          <p lang="en">The paired mean only includes tasks with valid results for every method. Check the paired task count first. Without a match there is no score difference to report. In the local Web UI, select both jobs under <strong>Evaluations</strong> and choose <strong>Compare</strong> to inspect setup differences.</p>
+        </article>
+
+        <article id="reports" data-group="inspect">
+          <h1 data-en="Reports and evidence">报告与证据</h1>
+          <p class="lead" data-en="Open a saved report, check a trial against its grading record and export the traces you need.">打开一版已保存的报告，核对单次试验的判分依据，按需导出轨迹。</p>
+
+          <h2 id="reports-revision" data-en="Choose a report revision">选择报告版本</h2>
+          <p lang="zh-CN">将 <code>JOB_ID</code> 换成<a href="#start">快速开始</a>中的校准作业 ID。第一条命令查看最新报告，第二条固定读取第 1 版。</p>
+          <p lang="en">Replace <code>JOB_ID</code> with the calibration job ID from the <a href="#start">quickstart</a>. Read the latest report first, then request revision 1 explicitly.</p>
+          <pre><code class="language-bash">orbit bench report JOB_ID
+orbit bench report JOB_ID --revision 1</code></pre>
+          <p lang="zh-CN">在 <code>demo</code> 中，第 1 版是初次判分，第 2 版是用已保存的证据重新评分的结果。两版中，<code>empty</code> 和 <code>oracle</code> 都应各有两次有效试验，报告得分分别为 0 和 100。</p>
+          <p lang="en">In <code>demo</code>, revision 1 contains the original grades. Revision 2 uses the saved evidence to rescore them. Both reports should show two valid trials per method, with scores of 0 for <code>empty</code> and 100 for <code>oracle</code>.</p>
+
+          <h2 id="reports-evidence" data-en="Inspect a trial’s verdict">核对单次判分</h2>
+          <p lang="zh-CN">查询证据时，用 <code>--report</code> 指定同一版本。下面的查询会选出两次 <code>empty</code> 试验，返回评分器的判定和对应的运行记录。</p>
+          <p lang="en">Use <code>--report</code> to query evidence from the same revision. This selects both <code>empty</code> trials and returns the grader’s verdict and the associated runs.</p>
+          <pre><code class="language-bash">orbit evidence query JOB_ID --report 1 --outcome fail --include verification --json</code></pre>
+          <ul lang="zh-CN">
+            <li><code>fail</code> 只选未得满分的有效结果，包含零分和部分得分。改成 <code>pass</code> 可查到两次满分的 <code>oracle</code> 试验。</li>
+            <li>评测无效或没有可用分数的样本不属于这两类。去掉 <code>--outcome fail</code>，检查判分记录和 <code>unclassified</code> 字段。</li>
+          </ul>
+          <ul lang="en">
+            <li><code>fail</code> selects valid scores below full credit, including zeros and partial scores. Change it to <code>pass</code> to find the two full-credit <code>oracle</code> trials.</li>
+            <li>Invalid and unscored samples fall outside both filters. Remove <code>--outcome fail</code> and inspect the verdict and the <code>unclassified</code> field.</li>
+          </ul>
+
+          <h2 id="reports-web" data-en="Review in the local dashboard">在本地工作台复核</h2>
+          <pre><code class="language-bash">orbit web --open</code></pre>
+          <p lang="zh-CN">进入 <strong>Evaluations</strong>，按作业 ID 搜索。打开作业，将 <strong>Current results</strong> 切换到 <strong>Report r1</strong>，在 <strong>Trials</strong> 中打开样本。要保存整版报告，选 <strong>Export → Report JSON</strong>。终端打印的登录链接含访问凭据，请勿分享。</p>
+          <p lang="en">In <strong>Evaluations</strong>, search by job ID. Open the job, switch from <strong>Current results</strong> to <strong>Report r1</strong> and select a sample under <strong>Trials</strong>. Use <strong>Export → Report JSON</strong> to save the full revision. Keep the terminal’s login URL private because it contains a credential.</p>
+
+          <h2 id="reports-export" data-en="Export agent trajectories">导出 Agent 轨迹</h2>
+          <p lang="zh-CN">选择一个实际运行了 Agent 的作业，替换 <code>AGENT_JOB_ID</code> 和报告版本。所选试验的解题运行都要已结束、确认清理并保存了轨迹。校准示例的两个对照没有 Agent 轨迹。</p>
+          <p lang="en">Replace <code>AGENT_JOB_ID</code> and the revision with those of an agent evaluation. Each selected solve must have finished, confirmed cleanup and recorded a trajectory. The two calibration controls have no agent trajectories.</p>
+          <pre><code class="language-bash">orbit trajectory export --job AGENT_JOB_ID --report 1 \
+  --valid-only --format atif --out "$HOME/orbit-traces-r1"</code></pre>
+          <p lang="zh-CN">输出目录必须是后台服务所在机器上的新路径。导出后核对 <code>manifest.json</code> 中的运行 ID 和文件数。另见<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/trajectory-export.md">轨迹导出</a>和<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evidence.md">证据查询</a>。</p>
+          <p lang="en">Use a new directory on the daemon host. Check the run IDs and file counts in <code>manifest.json</code>. See <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/trajectory-export.md">trajectory exports</a> and <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evidence.md">evidence queries</a>.</p>
+        </article>
+
+        <article id="resources" data-group="inspect">
+          <h1 data-en="Resources and queues">资源与队列</h1>
+          <p class="lead" data-en="Check why a run is waiting, measure time spent in each phase and size the next request.">排查任务为什么在等待，查看各阶段耗时，再为下一次运行设定资源预算。</p>
+
+          <h2 id="resources-queue" data-en="Diagnose a queued run">排查排队原因</h2>
+          <pre><code class="language-bash">orbit ps
+orbit resources</code></pre>
+          <p lang="zh-CN">在运行列表中找到等待中的任务，按运行 ID 查看 <code>orbit show RUN_ID</code>。也可以在工作台的 <strong>Resources</strong> 页面查看每个节点的可调度资源和等待原因。</p>
+          <p lang="en">Find the queued run and inspect it with <code>orbit show RUN_ID</code>. In the dashboard, <strong>Resources</strong> shows each node’s schedulable capacity and waiting reasons.</p>
+          <ul lang="zh-CN">
+            <li>先对照请求检查 CPU、内存和 GPU。其他任务的预留量和外部进程的占用都会影响可用容量。</li>
+            <li>资源足够时，再检查磁盘余量和并发启动上限。拉取镜像、构建和等待服务就绪都会占用启动名额。</li>
+            <li>基准试验在提交节点执行。符合条件的独立运行可以交给<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/multi-node.md">其他节点</a>。</li>
+          </ul>
+          <ul lang="en">
+            <li>Compare the request with available CPU, RAM and GPUs. Other reservations and external processes can reduce capacity.</li>
+            <li>If the request fits, check disk space and the concurrent start limit. Pulls, builds and service startup use startup slots.</li>
+            <li>Benchmark trials stay on the submitting node. Eligible standalone runs can use <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/multi-node.md">other workers</a>.</li>
+          </ul>
+
+          <h2 id="resources-timing" data-en="Check timing and measured usage">查看耗时与实测用量</h2>
+          <p lang="zh-CN">用校准作业的 <code>JOB_ID</code> 查看每个运行的排队、启动、执行和清理耗时。示例中每次解题申请 1 个 CPU、1 GiB 内存和 0 个 GPU。可以把申请量与时间线中可用的实测峰值对照。</p>
+          <p lang="en">Use the calibration <code>JOB_ID</code> to see queue, startup, execution and cleanup times for each run. Each example solve requests 1 CPU, 1 GiB of RAM and 0 GPUs. Compare the requests with any recorded peaks in the timeline.</p>
+          <pre><code class="language-bash">orbit bench timeline JOB_ID</code></pre>
+          <p lang="zh-CN">换成实际运行 Agent 的作业 ID，按任务汇总已结束的解题运行。加上 <code>--suggest</code> 只打印资源配置建议，不会修改现有配置。</p>
+          <p lang="en">For an agent evaluation, use its job ID to summarize finished solves by task. Add <code>--suggest</code> to print suggested resource settings without changing the configuration.</p>
+          <pre><code class="language-bash">orbit bench usage AGENT_JOB_ID</code></pre>
+          <aside class="note" lang="zh-CN"><code>usage</code> 排除 <code>empty</code> 和 <code>oracle</code> 对照。校准示例显示 <code>no finished solve runs</code> 属于预期结果。</aside>
+          <aside class="note" lang="en"><code>usage</code> excludes <code>empty</code> and <code>oracle</code>. The calibration example therefore returns <code>no finished solve runs</code>.</aside>
+
+          <h2 id="resources-run" data-en="Run a standalone command">单独运行一条命令</h2>
+          <p lang="zh-CN">在 Git 仓库中执行下方命令。Orbit 将代码快照交给容器运行，<code>-w</code> 会等待运行结束。用输出的运行 ID 查看日志。</p>
+          <p lang="en">Run this from a Git checkout. Orbit runs a snapshot in a container. The <code>-w</code> flag waits for completion. Use the returned run ID to read the logs.</p>
+          <pre><code class="language-bash">orbit run --image python:3.12-slim --cpus 1 --mem 1 -n hello -w \
+  -- python -c 'print("hello from orbit")'</code></pre>
+          <pre><code class="language-bash">orbit logs RUN_ID</code></pre>
+          <p data-en="A command can finish while cleanup is still in progress. Orbit keeps the reservation until cleanup is confirmed. If resources remain reserved, check the run’s cleanup status.">命令结束后可能仍在清理容器。Orbit 只在确认清理完成后释放预留资源。若资源仍被占用，请检查运行详情中的清理状态。</p>
+
+          <h2 id="resources-gpu" data-en="Request exclusive or shared GPUs">申请独占或共享 GPU</h2>
+          <p lang="zh-CN">独立运行加上 <code>--gpus 1</code> 默认独占一张卡。若任务适合共享，可按每张卡的显存峰值预留容量。将镜像名换成本机训练镜像，使用 <code>--check</code> 先检查请求，不启动训练。</p>
+          <p lang="en">For standalone runs, <code>--gpus 1</code> requests one exclusive GPU by default. For sharing, estimate peak memory per device. Replace the image with your local training image and use <code>--check</code> to inspect the request without starting training.</p>
+          <pre><code class="language-bash">orbit run --check --image YOUR_LOCAL_IMAGE --gpus 1 \
+  --gpu-reserve 8 --cpus 2 --mem 8 -- python train.py</code></pre>
+          <p lang="zh-CN"><code>--gpu-reserve 8</code> 为每张卡预留 8 GiB 显存，<code>--mem 8</code> 申请主机内存。显存预留只用于调度，应用仍需控制实际显存占用。详见<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/gpu-memory-sharing.md">GPU 共享指南</a>。</p>
+          <p lang="en"><code>--gpu-reserve 8</code> reserves 8 GiB per GPU for scheduling. <code>--mem 8</code> requests host RAM. Applications must still limit their own GPU memory use. See the <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/gpu-memory-sharing.md">GPU sharing guide</a>.</p>
+        </article>
+
+        <article id="sdk" data-group="inspect">
+          <h1 data-en="Python SDK and RSI">Python SDK 与 RSI</h1>
+          <p class="lead" data-en="Read an existing report from Python, then submit a new evaluation and reconnect after an interruption.">用 Python 读取已有报告，发起新评测，并在中断后接回原作业。</p>
+
+          <h2 id="sdk-install" data-en="Install the evaluation SDK">安装评测 SDK</h2>
+          <p lang="zh-CN">通过 pip 或 uv 安装 Orbit CLI 需要 Python 3.10+。使用评测 SDK 需要 <strong>Python 3.11+</strong>。激活项目的 Python 环境，确认能执行 <code>orbit</code>，再安装随 CLI 提供的 SDK。保持 CLI、后台服务和 SDK 版本一致。</p>
+          <p lang="en">Installing the Orbit CLI with pip or uv requires Python 3.10+. The evaluation SDK requires <strong>Python 3.11+</strong>. Activate your project environment, make sure <code>orbit</code> is on your PATH and install the bundled SDK. Keep the CLI, daemon and SDK versions aligned.</p>
+          <pre><code class="language-bash">python -m pip install "$(orbit sdk-path)"</code></pre>
+
+          <h2 id="sdk-read" data-en="Read a saved report">读取已有报告</h2>
+          <p lang="zh-CN">将 <code>JOB_ID</code> 换成校准作业 ID。以下代码读取<a href="#reports-revision">第 1 版报告</a>，不会重新运行任务。<code>prefetch=()</code> 跳过产物列表的预取。</p>
+          <p lang="en">Replace <code>JOB_ID</code> with the calibration job ID. This reads <a href="#reports-revision">revision 1</a> without running any new trials. <code>prefetch=()</code> skips artifact listings.</p>
+          <pre><code class="language-python">from pathlib import Path
+from orbit_evals import EvaluationClient
+
+root = Path.home() / "orbit-study"
+with EvaluationClient(work_root=root) as client:
+    result = client.result(
+        "JOB_ID", report_revision=1, prefetch=()
+    )
+    for row in result.scores:
+        print(row["method"], row["value"])</code></pre>
+          <p lang="zh-CN">示例报告采用百分制。两条 <code>empty</code> 记录的分数都是 0，两条 <code>oracle</code> 记录的分数都是 100。将 <code>report_revision</code> 改成 2 可查看重新评分的结果。</p>
+          <p lang="en">This report uses a 0–100 scale. Expect two <code>empty</code> scores of 0 and two <code>oracle</code> scores of 100. Set <code>report_revision</code> to 2 to inspect the rescore.</p>
+
+          <h2 id="sdk-submit" data-en="Submit and resume an evaluation">提交与恢复评测</h2>
+          <p lang="zh-CN">先<a href="#agents">配置 Codex</a>，用<a href="#evaluate">任务列表</a>中支持 Codex 的任务替换 <code>TASK_ID</code>。将 <code>BENCHMARK</code> 换成本机登记名，<code>auth</code> 填写已有的认证配置名。每次新评测都要使用独立的检查点目录。</p>
+          <p lang="en">First <a href="#agents">set up Codex</a>. Replace <code>TASK_ID</code> with a compatible task from the <a href="#evaluate">task list</a> and <code>BENCHMARK</code> with the local registration name. Use an existing profile name for <code>auth</code> and a fresh checkpoint directory for each new evaluation.</p>
+          <aside class="note" lang="zh-CN"><code>client.check</code> 只做预检。执行到 <code>client.evaluate</code> 会提交真实评测，可能产生模型调用费用。</aside>
+          <aside class="note" lang="en"><code>client.check</code> runs preflight checks only. <code>client.evaluate</code> submits a real evaluation and may incur model charges.</aside>
+          <pre><code class="language-python">from pathlib import Path
+from orbit_evals import EvaluationClient, evaluation_request
+
+root = Path.home() / "orbit-study"
+method = {"name": "candidate", "agent": "codex", "auth": "codex"}
+with EvaluationClient(work_root=root) as client:
+    name = "BENCHMARK"
+    catalog = client.catalog(name, agent=method["agent"])
+    body = evaluation_request(name, method, ["TASK_ID"], catalog=catalog)
+    client.check(body)
+    result = client.evaluate(body, checkpoint=root / "round-1", prefetch=())
+    print(result.job_id, result.report_revision)</code></pre>
+          <p lang="zh-CN">若中断时目录中已有 <code>ticket.json</code>，用原目录恢复。SDK 会沿用已保存的请求和已确认的报告版本。检查点可能包含本地路径和任务输入，请保存在仓库外。</p>
+          <p lang="en">If the directory contains <code>ticket.json</code> after an interruption, resume from that directory. The SDK reuses the saved request and any pinned revision. Keep checkpoints outside Git because they may contain paths and task inputs.</p>
+          <pre><code class="language-python">from pathlib import Path
+from orbit_evals import EvaluationClient
+
+root = Path.home() / "orbit-study"
+with EvaluationClient(work_root=root) as client:
+    result = client.resume(root / "round-1")
+    print(result.job_id, result.report_revision)</code></pre>
+
+          <h2 id="sdk-plugins" data-en="Connect an RSI framework">接入 RSI 框架</h2>
+          <p lang="zh-CN">在递归自我改进（RSI）实验中，框架选择候选、任务和重复次数。基准定义评分规则，Orbit 在确认清理完成后交付报告与证据。两个参考插件都需要框架提供兼容的评测接口。</p>
+          <p lang="en">In recursive self-improvement (RSI), the framework chooses candidates, tasks and repetitions. The benchmark defines grading. Orbit delivers the report and evidence after cleanup. Both plugins require a compatible framework hook.</p>
+          <ul lang="zh-CN">
+            <li><a href="https://github.com/zjunlp/Orbit/blob/main/integrations/rsi/orbit_rsi/harnessgrad/README.md">HarnessGrad</a> 按轮次读取成绩和轨迹。使用 <code>--jobs 1</code> 和越高越好的官方指标，保留轮次目录以便恢复。</li>
+            <li><a href="https://github.com/zjunlp/Orbit/blob/main/integrations/rsi/orbit_rsi/flashrsi/README.md">FlashRSI</a> 需要公开文本题和越高越好的官方均值。每次调用每题一个样本，重复测量要分次调用，恢复同一次调用时复用 <code>call_id</code>。</li>
+          </ul>
+          <ul lang="en">
+            <li><a href="https://github.com/zjunlp/Orbit/blob/main/integrations/rsi/orbit_rsi/harnessgrad/README.md">HarnessGrad</a> reads scores and traces per round. Use <code>--jobs 1</code> and a higher-is-better official target. Save each round’s directory for recovery.</li>
+            <li><a href="https://github.com/zjunlp/Orbit/blob/main/integrations/rsi/orbit_rsi/flashrsi/README.md">FlashRSI</a> requires public text questions and a higher-is-better official mean. Use one sample per task per call. Repeat in separate calls and reuse <code>call_id</code> to resume a call.</li>
+          </ul>
+          <p lang="zh-CN">要评测源码候选或固定候选身份，请参阅 <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-evaluation.md">SDK 与框架接入指南</a>。</p>
+          <p lang="en">For source candidates and identity checks, see the <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-evaluation.md">SDK integration guide</a>.</p>
+        </article>
+
+        <article id="replay" data-short="Reproducibility" data-group="inspect">
+          <h1 data-en="Reproduce an experiment">复现实验</h1>
+          <p class="lead" data-en="Record dataset versions, agent releases and the exact setup behind a job before changing an experiment.">在调整实验之前，保存数据版本、Agent 版本和作业配置，方便之后复核或重跑。</p>
+          <aside class="note" lang="zh-CN">本章命令在 v0.3.0 发布后加入 <code>main</code>。请从同一版本的<a href="https://github.com/zjunlp/Orbit/blob/main/README.md#build-from-source">源码构建</a> CLI 和后台服务。使用 v0.3.0 时，可以先<a href="#reports-web">导出报告</a>和<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/task-sets.md">固定任务集</a>。</aside>
+          <aside class="note" lang="en">These commands were added to <code>main</code> after v0.3.0. <a href="https://github.com/zjunlp/Orbit/blob/main/README.md#build-from-source">Build the CLI and daemon from source</a> at the same revision. On v0.3.0 you can <a href="#reports-web">save the report</a> and <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/task-sets.md">freeze the task set</a>.</aside>
+          <h2 id="replay-data" data-en="Preview a dataset">预览数据来源</h2>
+          <p lang="zh-CN">用 <code>--plan</code> 检查上游来源、目标目录和后续步骤。预览不会下载数据。确认使用条款和可用空间后，按<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/datasets.md">数据集指南</a>选择版本下载。</p>
+          <p lang="en">Use <code>--plan</code> to inspect the upstream source, destination and next steps without downloading anything. Check terms and disk space before selecting a version in the <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/datasets.md">dataset guide</a>.</p>
+          <pre><code class="language-bash">orbit data info swe-bench-lite
+orbit pull swe-bench-lite --plan</code></pre>
+          <h2 id="replay-agent" data-en="Check the agent version">确认 Agent 版本</h2>
+          <pre><code class="language-bash">orbit agent versions codex</code></pre>
+          <p lang="zh-CN">查看默认版本和已安装的版本。对支持固定版本的 Agent，可以在<a href="#evaluate-submit">提交评测</a>时写成 <code>-m candidate=codex@VERSION,auth=codex</code>，将 <code>VERSION</code> 换成可用版本。缺少指定版本时先按命令提示安装。</p>
+          <p lang="en">Check the default and installed releases. For an agent that supports pinning, use <code>-m candidate=codex@VERSION,auth=codex</code> when <a href="#evaluate-submit">submitting a job</a>. Replace <code>VERSION</code> with an available release. If it is missing, follow the CLI installation instructions.</p>
+          <h2 id="replay-export" data-en="Export and check the setup">导出并检查配置</h2>
+          <p lang="zh-CN">把 <code>JOB_ID</code> 换成已有作业 ID，在仓库外的新目录执行。配置文件可能含路径和配置名。检查 <code>warnings</code>，了解哪些输入或身份无法确定。</p>
+          <p lang="en">Substitute an existing job ID and run this in a new directory outside the repository. The file may include paths and profile names. Inspect <code>warnings</code> for inputs or identities Orbit could not pin.</p>
+          <pre><code class="language-bash">orbit bench export-config JOB_ID -o study.yaml
+orbit bench rerun study.yaml --check --strict</code></pre>
+          <p lang="zh-CN"><code>--check</code> 只检查配置，不提交。<code>--strict</code> 还要求方法身份完全匹配。检查通过并确认费用后，去掉 <code>--check</code> 才会创建新作业。参阅<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/experiment-config.md">实验配置与重跑</a>。</p>
+          <p lang="en"><code>--check</code> validates without submitting. <code>--strict</code> also requires exact method identities. Remove <code>--check</code> only when you are ready to create new jobs and accept any costs. See <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/experiment-config.md">experiment configs and replay</a>.</p>
+        </article>
+
+        <article id="faq" data-group="help">
+          <h1 data-en="Troubleshooting">常见问题</h1>
+          <p class="lead" data-en="Find the stage that stopped. Check the existing job before retrying a command.">先确认操作停在哪一步。重试之前，检查本机是否已经登记基准或创建作业。</p>
+          <h2 id="faq-command" data-en="The shell cannot find orbit">找不到 orbit 命令</h2>
+          <p lang="zh-CN">在安装时使用的终端或虚拟环境中执行 <code>command -v orbit</code>。如果没有输出，检查安装目录是否在 <code>PATH</code> 中。使用 pip 时确认包名是 <code>zjunlp-orbit</code>，然后按<a href="#install-check">环境检查</a>确认版本。</p>
+          <p lang="en">Run <code>command -v orbit</code> in the shell or virtual environment you used to install it. If the output is empty, check your <code>PATH</code>. With pip, confirm the package name is <code>zjunlp-orbit</code>. Then <a href="#install-check">check the version</a>.</p>
+          <h2 id="faq-directory" data-en="The demo directory or name exists">目录或基准名已存在</h2>
+          <p lang="zh-CN">使用绝对路径，父目录要存在，路径不能经过符号链接。示例目录应在 Orbit 的服务和数据目录之外。执行 <code>orbit bench ls</code> 查看登记。如果已经登记了自己的示例，直接执行下方命令。否则换用新名称和目录，从<a href="#start-init">创建示例</a>重新开始。</p>
+          <p lang="en">Use an absolute path with an existing parent and no symlink ancestors, outside Orbit’s home and data directories. Check <code>orbit bench ls</code>. If your tutorial is already registered, use the following commands. Otherwise, choose a new name and directory and <a href="#start-init">create the example again</a>.</p>
+          <pre><code class="language-bash">orbit bench coverage demo
+orbit bench calibrate demo --sample 1</code></pre>
+          <h2 id="faq-submit" data-en="The submission response was lost">提交后连接中断</h2>
+          <p lang="zh-CN">在工作台保留原标签页，选择 <strong>Check result</strong>。如果命令行提交时指定了 <code>--request-id</code>，用原 UUID 查询。校准命令在未指定请求 ID 时会自动生成一个，见终端输出的 <code>Calibration request</code> 一行。先确认作业是否存在，避免重复执行和计费。</p>
+          <p lang="en">In the dashboard, keep the original tab and choose <strong>Check result</strong>. If you used <code>--request-id</code> in the CLI, look up the original UUID before submitting again to avoid duplicate work and charges. For calibration, the CLI generates a request ID if you omit it. Look for <code>Calibration request</code> in the terminal.</p>
+          <pre><code class="language-bash">orbit bench submission REQUEST_UUID --json</code></pre>
+          <p lang="zh-CN">没有请求 ID 时，用 <code>orbit bench jobs</code> 检查近期作业。详见<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evaluation-recovery.md">提交恢复</a>。</p>
+          <p lang="en">Without a request ID, inspect recent jobs with <code>orbit bench jobs</code>. See <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/evaluation-recovery.md">submission recovery</a>.</p>
+          <h2 id="faq-report" data-en="The report is missing">作业还没有报告</h2>
+          <p lang="zh-CN">用 <code>orbit bench show JOB_ID</code> 检查作业。排队时看<a href="#resources-queue">可用资源</a>，执行完成后还要等待验证和清理。重新评分期间可以<a href="#reports-revision">指定旧版本</a>读取历史报告。Harbor 任务需要重新运行才能得到新分数。</p>
+          <p lang="en">Inspect <code>orbit bench show JOB_ID</code>. For queued runs, check <a href="#resources-queue">available capacity</a>. After execution, wait for verification and cleanup. During rescoring, <a href="#reports-revision">request an earlier revision</a> to read it. Harbor tasks require a new run for new scores.</p>
+          <h2 id="faq-usage" data-en="No finished solve runs">没有用量统计</h2>
+          <p lang="zh-CN">如果 <code>orbit bench usage</code> 返回 <code>no finished solve runs</code>，确认作业里有已结束的 Agent 解题运行。快速开始只运行两个内置对照，请用<a href="#resources-timing">时间线</a>查耗时。</p>
+          <p lang="en">If <code>orbit bench usage</code> returns <code>no finished solve runs</code>, check for a completed agent solve. The quickstart only runs two controls. Inspect the <a href="#resources-timing">timeline</a> for timings.</p>
+        </article>
+        <nav id="turn" aria-label="相邻章节"></nav>
+      </main>
+      <aside id="outline">
+        <h2><svg aria-hidden="true"><use href="#i-list"/></svg><span data-en="On this page">本页目录</span></h2>
+        <nav id="toc" aria-label="本页目录"></nav>
+        <div class="references">
+          <a href="https://github.com/zjunlp/Orbit/blob/main/docs/README.md"><span data-en="All reference docs">全部参考文档</span><svg aria-hidden="true"><use href="#i-out"/></svg></a>
+          <a href="https://github.com/zjunlp/Orbit/issues"><span data-en="Report an issue">反馈问题</span><svg aria-hidden="true"><use href="#i-out"/></svg></a>
+        </div>
+      </aside>
+    </div>
+    <dialog id="search" aria-label="搜索文档">
+      <div class="search-field"><svg aria-hidden="true"><use href="#i-search"/></svg>
+        <input type="search" autocomplete="off" spellcheck="false" aria-label="搜索文档" aria-controls="matches">
+        <button class="icon" type="button" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <p id="count" role="status"></p>
+      <div id="matches"></div>
+    </dialog>
+    <div id="notice" role="status"></div>
+  </body>
+</html>

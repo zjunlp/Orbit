@@ -72,3 +72,28 @@ it("lists every shipped benchmark family once on the public homepage with a loca
     expect(existsSync(join(repoRoot, path)), href).toBe(true);
   }
 });
+
+it("keeps homepage documentation links and user guide sections reachable", () => {
+  const read = (page: string) => readFileSync(join(repoRoot, "docs", page), "utf8");
+  const homepage = read("index.html");
+  const manual = read("guide/index.html");
+  const ids = [...manual.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  const targets = new Set(ids);
+  expect(targets.size).toBe(ids.length);
+
+  for (const section of ["header", "footer"]) {
+    const area = homepage.split(`<${section}>`)[1]?.split(`</${section}>`)[0];
+    expect(area).toContain('href="guide/"');
+  }
+  for (const [, id] of homepage.matchAll(/href="guide\/#([^"]+)"/g)) {
+    expect(targets.has(id), id).toBe(true);
+  }
+  for (const [, id] of manual.matchAll(/(?:href="#|aria-controls=")([^"]+)"/g)) {
+    expect(targets.has(id), id).toBe(true);
+  }
+  for (const [, path] of manual.matchAll(
+    /href="https:\/\/github\.com\/zjunlp\/Orbit\/blob\/main\/([^"#]+)/g,
+  )) {
+    expect(path && existsSync(join(repoRoot, path)), path).toBe(true);
+  }
+});
