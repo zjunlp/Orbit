@@ -51,6 +51,7 @@ a {
   text-decoration: none;
 }
 button,
+select,
 input {
   background: transparent;
   padding: 0;
@@ -70,8 +71,17 @@ button {
       border-color 0.16s,
       box-shadow 0.16s;
   }
-  .primary svg {
+  .primary svg,
+  .guide svg,
+  .grid a::after,
+  .back-top svg {
     transition: transform 0.2s;
+  }
+  .guide:where(:hover, :focus-visible) svg {
+    transform: translateX(2px);
+  }
+  .grid a:where(:hover, :focus-visible)::after {
+    transform: translate(2px, -2px);
   }
 }
 :focus-visible {
@@ -120,7 +130,7 @@ header {
   position: sticky;
   top: 0;
   z-index: 5;
-  background: #fffffffa;
+  background: #fff;
   border-bottom: 1px solid var(--line);
 }
 .header-row,
@@ -237,7 +247,7 @@ footer a:hover {
   display: grid;
   align-items: center;
   grid-template-columns: 45% 55%;
-  padding: clamp(4rem, 5.45vw, 5.2rem) 0;
+  padding: clamp(3rem, 4.4vw, 4.25rem) 0;
 }
 .intro {
   z-index: 1;
@@ -294,6 +304,12 @@ h1 span {
   color: var(--muted);
   text-wrap: balance;
 }
+.summary span {
+  display: block;
+}
+:where(:lang(en)) .summary span {
+  display: inline;
+}
 :lang(en) .summary {
   max-width: min(97%, 27em);
   line-height: 1.65;
@@ -333,15 +349,51 @@ h1 span {
   border-color: #b5b8bc;
 }
 .install {
-  margin-top: 1.05rem;
-  gap: 0.65rem;
+  margin-top: 1.25rem;
   width: fit-content;
   max-width: 100%;
-  font: 500 0.89rem / 1.55 var(--mono);
-  color: #42454a;
+  gap: 0.82rem;
+  font: 500 0.87rem / 1.55 var(--mono);
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  background: var(--paper);
+  color: #373b42;
+  padding: 0.1rem 0.16rem;
 }
-.install > span {
-  color: var(--rust);
+.installer {
+  position: relative;
+  flex: none;
+}
+.installer::after {
+  content: "";
+  position: absolute;
+  inset: 0.64rem 0 0.64rem auto;
+  width: 1px;
+  background: var(--line);
+}
+.installer select {
+  appearance: none;
+  padding: 0 1.8rem 0 0.8rem;
+  height: 2.65rem;
+  font-weight: 640;
+  color: var(--ink);
+  cursor: pointer;
+  border-radius: 0.39rem;
+}
+.installer select:hover {
+  background: #ebecef;
+}
+.installer svg {
+  position: absolute;
+  right: 0.55rem;
+  top: 50%;
+  width: 0.95rem;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+#install-command {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .copy,
 #motion,
@@ -455,7 +507,7 @@ h1 span {
 .stats {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  padding-block: 2rem;
+  padding-block: 1.65rem;
 }
 .stats a {
   gap: 1.22rem;
@@ -497,7 +549,8 @@ h1 span {
 }
 
 .section {
-  padding-block: clamp(4rem, 7.6vw, 7rem);
+  padding-block: clamp(3.75rem, 6.3vw, 6rem);
+  position: relative;
 }
 .eyebrow {
   display: flex;
@@ -535,8 +588,8 @@ h3 {
   display: grid;
   grid-template-columns: 39% 54%;
   justify-content: space-between;
-  align-items: center;
-  margin-top: 3.25rem;
+  align-items: start;
+  margin-top: 2.85rem;
 }
 .stages {
   border-top: 1px solid var(--line);
@@ -699,6 +752,13 @@ button.report-row:hover {
 .command {
   min-width: 0;
 }
+.command code span {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
 .command code {
   overflow-wrap: anywhere;
 }
@@ -740,7 +800,7 @@ button.report-row:hover {
     sans-serif;
   display: block;
 }
-#integrations {
+#workflow {
   border-top: 1px solid var(--line);
 }
 .tabs {
@@ -803,9 +863,20 @@ button.report-row:hover {
 .search input {
   outline: none;
   min-width: 0;
-  width: 13rem;
+  width: 11.4rem;
   color: var(--ink);
   font-size: 0.96rem;
+}
+kbd {
+  border: 1px solid var(--line);
+  border-radius: 0.26rem;
+  text-align: center;
+  font: 500 0.8rem / 1.45 var(--mono);
+  width: 1.3rem;
+}
+.search:focus-within kbd,
+.search:has(input:not(:placeholder-shown)) kbd {
+  visibility: hidden;
 }
 .search:focus-within {
   box-shadow: 0 0 0 2px var(--orange);
@@ -816,32 +887,47 @@ button.report-row:hover {
   gap: 0 2rem;
   margin-top: 1.65rem;
 }
-.grid a:not([hidden]) {
+.grid a:where(:not([hidden])) {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding-block: 1.23rem;
+  padding-block: 1.13rem;
   border-top: 1px solid var(--line);
-  gap: 0.45rem;
-  font-size: 1.04rem;
+  gap: 0.74rem;
+  font-size: 1rem;
   font-weight: 560;
   letter-spacing: -0.015em;
   overflow-wrap: anywhere;
 }
+.grid svg {
+  color: #505762;
+  width: 1.22rem;
+  height: 1.22rem;
+}
 .grid a::after {
+  margin-left: auto;
   content: "↗";
   font-size: 1.15rem;
   font-weight: 430;
   color: #94979a;
 }
-.grid a:hover,
-.grid a:hover::after {
+.grid a:is(:hover, :focus-visible),
+.grid a:is(:hover, :focus-visible)::after,
+.grid a:is(:hover, :focus-visible) :where(svg) {
   color: var(--rust);
 }
 .results {
   border-top: 1px solid var(--line);
   padding: 1.2rem 0;
   font-size: 0.94rem;
+}
+.result-count {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+}
+#clear {
+  min-height: 2.4rem;
 }
 #count {
   font: 500 0.86rem var(--mono);
@@ -868,13 +954,21 @@ button.report-row:hover {
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
-#agents,
-#rsi,
-#benchmarks {
-  scroll-margin-top: 9rem;
+.jump {
+  position: absolute;
+  inset: 0 auto auto 0;
+}
+.hint a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-weight: 570;
+}
+.hint svg {
+  width: 1rem;
 }
 .section p.hint,
-#rsi :where(p) {
+#rsi-panel :where(p) {
   margin: 1rem 0;
   color: var(--muted);
   font-size: 0.97rem;
@@ -906,27 +1000,25 @@ button.report-row:hover {
 }
 .start .guide:hover,
 .start .index,
-.start .guide svg {
+:where(.start) .guide svg {
   color: #ff8652;
 }
 .start h3 {
   font-weight: 550;
 }
-.setup,
-.review-block {
-  margin-top: 2.8rem;
-  padding-top: 2.7rem;
+.setup {
+  margin-top: 2.55rem;
+  padding-top: 2.35rem;
   border-top: 1px solid var(--line);
   display: grid;
-  gap: 7%;
-  grid-template-columns: 1fr 1fr;
+  gap: 5%;
+  grid-template-columns: 35% minmax(0, 1fr);
 }
-.setup > div,
-.review-block > div {
+.setup > div {
   min-width: 0;
 }
 .start p {
-  margin: 1rem 0 1.42rem;
+  margin: 0.8rem 0 1rem;
   color: var(--muted);
   font-size: 1rem;
 }
@@ -936,8 +1028,8 @@ button.report-row:hover {
   border: 0;
   font-size: 0.87rem;
 }
-.start .tabs button:hover {
-  color: var(--orange);
+.start .tabs button[aria-pressed="false"]:hover {
+  color: #ff925f;
 }
 .start .command {
   padding: 0.74rem 0.7rem 0.74rem 1.18rem;
@@ -949,6 +1041,33 @@ button.report-row:hover {
   margin-top: 1rem;
   line-height: 1.75;
   font-size: 0.89rem;
+}
+.setup .guide {
+  font-size: 0.935rem;
+}
+.setup > div > .command:first-child {
+  margin-top: 0;
+}
+.start .command:has(pre) {
+  align-items: start;
+}
+.start :where(.command) pre {
+  padding-block: 0.42rem;
+}
+#read-python {
+  white-space: pre;
+  display: block;
+  overflow-x: auto;
+}
+.start samp {
+  display: block;
+  margin-top: 0.55rem;
+  font: 500 0.89rem / 1.6 var(--mono);
+  color: #dcdee4;
+}
+mark {
+  background: transparent;
+  color: #ffa279;
 }
 .start pre {
   white-space: pre-wrap;
@@ -975,8 +1094,22 @@ footer .wrap {
   padding-block: 2rem;
   flex-wrap: wrap;
 }
-footer .wrap span {
+footer .wrap > :where(span) {
   margin-right: auto;
+}
+.back-top {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.back-top svg {
+  width: 1rem;
+  transform: rotate(-90deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .back-top:is(:hover, :focus-visible) svg {
+    transform: translateY(-2px) rotate(-90deg);
+  }
 }
 footer .brand {
   color: var(--ink);
@@ -1056,6 +1189,10 @@ footer .brand img {
   }
 }
 @media (max-width: 1000px) {
+  .install {
+    gap: 0.53rem;
+    font-size: 0.78rem;
+  }
   .hero-grid {
     grid-template-columns: 48% 52%;
   }
@@ -1085,8 +1222,7 @@ footer .brand img {
   .summary {
     font-size: 1rem;
   }
-  .setup,
-  .review-block {
+  .setup {
     gap: 4%;
   }
   .tools {
@@ -1231,14 +1367,11 @@ footer .brand img {
   .grid a {
     font-size: 0.94rem;
   }
-  .setup,
-  .review-block {
+  .setup {
     grid-template-columns: 1fr;
-    gap: 2.5rem;
+    gap: 1.2rem;
   }
-  .review-block {
-    gap: 1.25rem;
-  }
+
   footer .wrap {
     gap: 1rem;
   }
@@ -1250,8 +1383,8 @@ footer .brand img {
   .hero-grid {
     display: flex;
     flex-direction: column;
-    padding-block: 2.75rem 4.5rem;
-    gap: 2.5rem;
+    padding-block: 2.25rem 4.5rem;
+    gap: 2.25rem;
   }
   .intro {
     width: 100%;
@@ -1285,9 +1418,7 @@ footer .brand img {
     padding-inline: 0.32rem;
     gap: 0.38rem;
   }
-  .secondary {
-    flex: 1.24;
-  }
+
   .byline {
     font-size: 0.7rem;
     gap: 0.73rem;
@@ -1296,9 +1427,13 @@ footer .brand img {
     font-size: 0.77rem;
   }
   .install {
-    font-size: 0.82rem;
-    gap: 0.56rem;
-    margin-top: 0.65rem;
+    font-size: 0.78rem;
+    gap: 0.5rem;
+    width: 100%;
+    margin-top: 0.85rem;
+  }
+  .install .copy {
+    margin-left: auto;
   }
   .art {
     width: 103%;
@@ -1440,11 +1575,16 @@ footer .brand img {
     margin-top: 1.2rem;
   }
   .grid a {
-    font-size: 0.86rem;
-    padding-block: 0.8rem;
+    font-size: 0.91rem;
+    gap: 0.35rem;
+    padding-block: 0.94rem;
+  }
+  .grid svg,
+  kbd {
+    display: none;
   }
   .grid a::after {
-    font-size: 0.83rem;
+    font-size: 0.9rem;
   }
   .results {
     flex-wrap: wrap;
@@ -1462,8 +1602,7 @@ footer .brand img {
     gap: 0.5rem;
     padding-block: 1.2rem;
   }
-  .setup,
-  .review-block {
+  .setup {
     margin-top: 2rem;
     padding-top: 2rem;
   }
@@ -1474,12 +1613,32 @@ footer .brand img {
   footer .wrap {
     font-size: 0.86rem;
   }
-  footer .wrap span {
-    width: 60%;
+  footer .wrap {
+    display: grid;
+    grid-template-columns: repeat(4, auto);
+    justify-content: space-between;
+    gap: 1rem 0.45rem;
+  }
+  footer .wrap > :where(span) {
+    grid-column: 2 / -1;
+    margin-right: 0;
+    justify-self: end;
+  }
+  .back-top {
+    grid-column: 1 / -1;
+    min-height: 2.75rem;
+    border-top: 1px solid var(--line);
+    justify-content: center;
+    padding-top: 0.6rem;
   }
 }
 @media (max-width: 490px) {
+  .utilities {
+    gap: 0.45rem;
+  }
   .github {
+    min-width: 2.75rem;
+    justify-content: center;
     background: transparent;
     color: var(--ink);
     padding: 0;
@@ -1516,6 +1675,16 @@ footer .brand img {
   .install {
     font-size: 0.72rem;
   }
+  .installer select {
+    padding-left: 0.48rem;
+    padding-right: 1.38rem;
+  }
+  .installer svg {
+    right: 0.33rem;
+  }
+  .install {
+    gap: 0.36rem;
+  }
   .stages strong {
     font-size: 0.81rem;
   }
@@ -1527,6 +1696,10 @@ footer .brand img {
   }
   .grid {
     grid-template-columns: 1fr;
+  }
+  .grid svg {
+    display: block;
+    margin-right: 0.32rem;
   }
   .facts {
     gap: 0.38rem;

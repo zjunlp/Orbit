@@ -334,6 +334,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Web, catalog and taxonomy
 
+- [20261217](20261217-homepage-polish.md) Homepage integration search, linked grading evidence and reproducible quickstart
 - [20261217](20261217-orbit-user-guide.md) Bilingual Orbit user guide with a CPU quickstart, searchable commands and links from the homepage
 - [20261217](20261217-interactive-homepage.md) Interactive evaluation report, searchable benchmark directory and local quickstart
 
