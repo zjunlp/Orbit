@@ -1,6 +1,11 @@
 import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentRef, SessionMessage, SessionTranscript } from "../contracts/index.ts";
+import type {
+  AgentRef,
+  RunTranscript,
+  SessionMessage,
+  SessionTranscript,
+} from "../contracts/index.ts";
 import { findClaudeSession, findCodexSession, sessionRoots } from "./files.ts";
 import { projectTranscript } from "./projection.ts";
 import {
@@ -50,20 +55,23 @@ export async function loadTranscript(
   return result ? projectTranscript(result.trajectory, file) : null;
 }
 
-/**
- * The session of an Agent that ran inside the run (its home is kept in the run directory as
- * `<agentDir>/codex` or `<agentDir>/claude`): the most recently written transcript.
- */
-export async function loadRunAgentTranscript(agentDir: string): Promise<SessionTranscript | null> {
+/** Prefer saved ATIF, then the transcript declared at launch. */
+export async function loadRunAgentTranscript(
+  agentDir: string,
+  reader?: RunTranscript,
+): Promise<SessionTranscript | null> {
   const cached = await readTrajectory(join(agentDir, "..", "trajectory"));
   if (cached) return projectTranscript(cached);
-  const result = await loadAgentTrajectory(agentDir);
+  const result = await loadAgentTrajectory(agentDir, reader);
   return result ? projectTranscript(result.trajectory, result.file) : null;
 }
 
 /** Whether the Agent's session shows a model response; null when no session is readable. */
-export async function agentResponded(agentDir: string): Promise<boolean | null> {
-  const source = await readAgentEvidence(agentDir);
+export async function agentResponded(
+  agentDir: string,
+  reader?: RunTranscript,
+): Promise<boolean | null> {
+  const source = await readAgentEvidence(agentDir, reader);
   return source ? source.status.responded : null;
 }
 
@@ -82,8 +90,9 @@ export async function runAgentFailure(
   log?: string,
   redact: (text: string) => string = (text) => text,
   failedLauncher?: string,
+  reader?: RunTranscript,
 ): Promise<AgentFailure | null> {
-  const source = await readAgentEvidence(agentDir);
+  const source = await readAgentEvidence(agentDir, reader);
   if (!source) {
     const failure = log ? await startupFailure(agentDir, log, failedLauncher) : null;
     return failure ? { ...failure, message: clip(redact(failure.message), 200).text } : null;

@@ -46,7 +46,7 @@ export async function runTrajectory(
   const input = source ?? run.trajectory?.source ?? run.spec.trajectory;
   const result = input
     ? await loadAtifTrajectory(dirs.output, input)
-    : await loadAgentTrajectory(dirs.agent);
+    : await loadAgentTrajectory(dirs.agent, run.transcript);
   if (!result) {
     if (previous && rebuild)
       throw new Error("native Agent session is missing or empty; previous trajectory retained");

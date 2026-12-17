@@ -79,7 +79,7 @@ export async function capture(
     const filesBytes = await dirBytes(root);
     if (filesBytes === null || layerBytes + filesBytes > limit)
       throw new Error("checkpoint files exceed checkpoint size limit");
-    const session = await runAgentSession(join(root, "orbit", "agent"));
+    const session = await runAgentSession(join(root, "orbit", "agent"), run.transcript);
     const clearEnv = [
       ...new Set([
         ...run.spec.passEnv,

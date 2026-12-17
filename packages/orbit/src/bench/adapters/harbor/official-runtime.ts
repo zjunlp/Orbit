@@ -233,7 +233,9 @@ export async function officialScore(
   // retrying until the limit), that reward does not measure the Agent.
   const stopped = exceptions.find((e) => AGENT_STOPS.has(e.type));
   if (connector && stopped) {
-    const responded = await agentResponded(runAgentDir(solve.output)).catch(() => null);
+    const responded = await agentResponded(runAgentDir(solve.output), solve.run.transcript).catch(
+      () => null,
+    );
     if (responded === false)
       return bad(
         `Harbor ${stopped.type} before the Agent got any model response; check the model endpoint`,

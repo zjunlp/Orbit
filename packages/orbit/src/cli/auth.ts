@@ -141,14 +141,12 @@ function formatTargets(ts: NotifyTarget[]): string {
 export function registerAuth(program: Command, client: () => Promise<OrbitClient>, print: Print) {
   const auth = program
     .command("auth")
-    .description(
-      "credential profiles for Codex / Claude Code inside containers (run --auth <name>)",
-    );
+    .description("credential profiles for registered Agents inside containers (run --auth <name>)");
 
   auth
     .command("add <name>")
     .description("create or replace a profile; the secret never goes on the command line")
-    .requiredOption("--harness <harness>", "codex | claude-code")
+    .requiredOption("--harness <harness>", "registered Agent name (orbit agent ls)")
     .requiredOption("--kind <kind>", "login | api-key | relay")
     .option(
       "--base-url <url>",

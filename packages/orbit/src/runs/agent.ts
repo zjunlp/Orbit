@@ -4,9 +4,15 @@
 // backends receive the result through ExecutionHost.prepareAgent.
 import type { AuthStore } from "../auth/index.ts";
 import type { RunDirs } from "../config/paths.ts";
-import type { Run } from "../contracts/index.ts";
+import type { Run, RunTranscript } from "../contracts/index.ts";
 import { agentParts } from "../harness/identity.ts";
-import { effectiveModel, installBundle, type Prepared, prepareAgent } from "../harness/index.ts";
+import {
+  agentHomeDir,
+  effectiveModel,
+  installBundle,
+  type Prepared,
+  prepareAgent,
+} from "../harness/index.ts";
 import type { AgentRegistry } from "../harness/registry.ts";
 import type { Store } from "../store/index.ts";
 
@@ -14,7 +20,7 @@ export async function prepareRunAgent(
   deps: { auth?: AuthStore; agents: AgentRegistry; store: Store },
   run: Run,
   dirs: RunDirs,
-): Promise<Prepared> {
+): Promise<Prepared & { transcript: RunTranscript }> {
   const name = run.spec.auth as string;
   const entry = deps.auth?.get(name);
   if (!entry) throw new Error(`auth profile not found: ${name}`);
@@ -47,5 +53,8 @@ export async function prepareRunAgent(
     "harness",
     `${h.cli?.version ?? def.name} · auth ${name} (${entry.profile.kind})${run.spec.hostNetwork ? " · host network" : ""}`,
   );
-  return h;
+  return {
+    ...h,
+    transcript: { agent: def.name, home: agentHomeDir(def, "."), source: def.command.transcript },
+  };
 }

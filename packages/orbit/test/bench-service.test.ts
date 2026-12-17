@@ -604,6 +604,63 @@ it("creates a Run with a bounded display name and the full task ID", async () =>
   expect(spec?.params.task).toBe(taskId);
 });
 
+it("uses the registered Agent for auth tests and rejects unknown names", async () => {
+  const f = fixture();
+  f.auth.put({ name: "test", harness: "dsh", kind: "api-key", secret: "test-key" });
+  f.submit.mockRejectedValueOnce(new Error("stop before launch"));
+  await expect(f.runs.testAuth("test")).rejects.toThrow("stop before launch");
+  expect(f.submit.mock.calls[0]?.[0]).toMatchObject({
+    auth: "test",
+    command: ["dsh", "headless", expect.stringContaining("ORBIT_AUTH")],
+  });
+  f.auth.put({ name: "bad", harness: "other-agent", kind: "api-key", secret: "test-key" });
+  await expect(f.runs.testAuth("bad")).rejects.toThrow("unknown Agent");
+  expect(f.submit).toHaveBeenCalledTimes(1);
+});
+
+it("freezes dataset versions and rejects changed benchmark settings on replay", async () => {
+  const f = fixture();
+  const datasets = f.bench.library.datasets;
+  const record = (version: string) =>
+    datasets.record({ name: "data", path: f.source }, version, {
+      ref: "data",
+      catalog: true,
+      version,
+      resources: {},
+      pulledAt: at,
+      run: "r1",
+    });
+  record("v1");
+  vi.spyOn(AdapterClient.prototype, "tasks").mockResolvedValue(
+    AdapterTasksResponse.parse({
+      tasks: [{ id: task, title: null, supported: true, reason: null }],
+    }),
+  );
+  vi.spyOn(AdapterClient.prototype, "solve").mockResolvedValue({
+    spec: { backend: "process", command: ["true"] },
+    issues: [],
+  });
+  const job = await f.bench.submit(f.job.spec);
+  await expect.poll(() => f.store.trials(job.id)[0]?.state).toBe("solving");
+  const exported = () => {
+    const [current] = f.bench.experimentConfig([job.id]).jobs;
+    if (!current) throw new Error("missing job");
+    return current;
+  };
+  record("v2");
+  expect(exported().datasets[0]?.version).toBe("v1");
+  datasets.remove("data");
+  expect(exported().datasets[0]?.version).toBe("v1");
+  const { rerun } = exported();
+  f.registry.put({
+    name: "fixture",
+    path: f.source,
+    adapter: "harbor",
+    config: { judgeModel: "changed" },
+  });
+  await expect(f.bench.submit(rerun)).rejects.toThrow("environment changed");
+});
+
 it("checks opted-in seed submissions before creating jobs or trials", async () => {
   const f = fixture();
   const executable = join(f.home, "preflight.cjs");

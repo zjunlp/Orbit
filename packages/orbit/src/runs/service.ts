@@ -42,6 +42,7 @@ import * as docker from "../executor/docker.ts";
 import * as processBackend from "../executor/process/backend.ts";
 import { SECRET_NAME } from "../executor/process/group.ts";
 import type { UsageSampler } from "../executor/usage.ts";
+import { agentCommand } from "../harness/index.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
@@ -222,12 +223,16 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       disarmTimeout: (id) => this.disarmTimeout(id),
       redactor: (run) => this.redactor(run),
       datasetPath: (name) => this.deps.datasets?.path(name) ?? null,
-      prepareAgent: (run, dirs) =>
-        prepareRunAgent(
+      prepareAgent: async (run, dirs) => {
+        const prepared = await prepareRunAgent(
           { auth: this.deps.auth, agents: this.agents, store: this.store },
           run,
           dirs,
-        ),
+        );
+        run.transcript = prepared.transcript;
+        this.save({ ...this.mustGet(run.id), transcript: run.transcript });
+        return prepared;
+      },
       captureCheckpoint: (id, containerId, executionMin) =>
         checkpoint.capture(this.context, id, containerId, executionMin),
       tick: () => this.tick(),
@@ -664,16 +669,13 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     if (!entry) throw new NotFoundError(`auth profile not found: ${name}`);
     const prompt =
       "Reply with the word ORBIT_AUTH immediately followed by _OK, as one token, and nothing else.";
-    const command =
-      entry.profile.harness === "codex"
-        ? [
-            "codex",
-            "exec",
-            "--skip-git-repo-check",
-            "--dangerously-bypass-approvals-and-sandbox",
-            prompt,
-          ]
-        : ["claude", "-p", "--dangerously-skip-permissions", prompt];
+    const def = this.agents.get(entry.profile.harness);
+    if (!def) throw new UserError(`unknown Agent: ${entry.profile.harness}`);
+    const command = agentCommand(
+      def,
+      { name: "auth-test", agent: def.name, auth: name, model: entry.profile.model },
+      prompt,
+    );
     const run = await this.submit({
       name: `auth-test ${name}`,
       group: AUTH_TEST_GROUP,

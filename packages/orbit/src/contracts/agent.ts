@@ -1,6 +1,17 @@
 import { z } from "zod";
 import { AuthKind, EnvName } from "./common.ts";
 
+const TranscriptFormat = z.object({
+  glob: z
+    .string()
+    .min(1)
+    .refine(
+      (g) => !g.startsWith("/") && !g.split("/").includes(".."),
+      "use a glob below the Agent home",
+    ),
+  format: z.enum(["codex", "claude-code", "jsonl", "none"]).default("none"),
+});
+
 /**
  * An Agent an experiment can drive. Built-ins (codex, claude-code) have code behind them; other
  * definitions are data, stored per node, and need no rebuild to add or change.
@@ -104,14 +115,20 @@ export const AgentCommand = z.object({
    * The CLI's transcript inside the container: a glob below `{home}`, and the parser Orbit uses to
    * show steps and to detect a failed model call. `none` keeps logs only.
    */
-  transcript: z
-    .object({
-      glob: z.string().min(1),
-      format: z.enum(["codex", "claude-code", "jsonl", "none"]).default("none"),
-    })
-    .optional(),
+  transcript: TranscriptFormat.optional(),
 });
 export type AgentCommand = z.infer<typeof AgentCommand>;
+
+/** The launch-time reader, relative to this Run's Agent directory. */
+export const RunTranscript = z.object({
+  agent: AgentName,
+  home: z
+    .string()
+    .min(1)
+    .refine((p) => !p.startsWith("/") && !p.split("/").includes("..")),
+  source: TranscriptFormat.optional(),
+});
+export type RunTranscript = z.infer<typeof RunTranscript>;
 
 /** What an Agent can do, checked against a benchmark's requirements before a trial is submitted. */
 export const AgentCapabilities = z.object({

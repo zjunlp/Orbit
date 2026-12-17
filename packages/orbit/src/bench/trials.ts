@@ -393,9 +393,13 @@ export class TrialMachine {
       solve.spec.auth && (solve.exitCode === 126 || solve.exitCode === 127)
         ? solve.spec.command?.[0]
         : undefined;
-    return runAgentFailure(dirs.agent, dirs.log, (text) => redactor.apply(text), launcher).catch(
-      () => null,
-    );
+    return runAgentFailure(
+      dirs.agent,
+      dirs.log,
+      (text) => redactor.apply(text),
+      launcher,
+      solve.transcript,
+    ).catch(() => null);
   }
 
   private skipped(t: Trial, evaluation: Outcome["evaluation"], issue: string, run?: Run): void {
@@ -787,7 +791,9 @@ export class TrialMachine {
     }
     if (score) {
       const dirs = this.deps.runs.dirs(solve.id);
-      const transcript = await loadRunAgentTranscript(dirs.agent).catch(() => null);
+      const transcript = await loadRunAgentTranscript(dirs.agent, solve.transcript).catch(
+        () => null,
+      );
       const messages = transcript?.messages ?? [];
       const mcpTools = [
         ...new Set(

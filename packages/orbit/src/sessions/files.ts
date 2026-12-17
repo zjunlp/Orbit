@@ -1,7 +1,8 @@
 import { constants } from "node:fs";
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, matchesGlob, relative, resolve, sep } from "node:path";
+import type { RunTranscript } from "../contracts/index.ts";
 
 export interface SessionRoots {
   claude: string;
@@ -99,10 +100,11 @@ export async function findCodexSession(
   return null;
 }
 
-/** All `.jsonl` files below `dir` (depth-limited), newest first. */
-export async function jsonlBelow(
+/** Search the declared directory without descending into child sessions. */
+async function sessionFiles(
   dir: string,
   depth: number,
+  accept = (file: string) => file.endsWith(".jsonl"),
 ): Promise<{ file: string; mtime: number }[]> {
   const out: { file: string; mtime: number }[] = [];
   const walk = async (d: string, left: number) => {
@@ -111,12 +113,12 @@ export async function jsonlBelow(
       const p = join(d, e.name);
       // Claude Code keeps subagent transcripts in their own directories: not the main session.
       if (e.isDirectory() && left > 0 && e.name !== "subagents") await walk(p, left - 1);
-      else if (e.isFile() && e.name.endsWith(".jsonl"))
+      else if (e.isFile() && accept(p))
         out.push({ file: p, mtime: (await stat(p).catch(() => null))?.mtimeMs ?? 0 });
     }
   };
   await walk(dir, depth);
-  return out.sort((a, b) => b.mtime - a.mtime);
+  return out;
 }
 
 export const MAX_SESSION_BYTES = 256 * 1024 * 1024;
@@ -152,17 +154,29 @@ export async function readSessionInput(
 
 export async function findRunSession(
   agentDir: string,
+  reader?: RunTranscript,
 ): Promise<{ file: string; harness: "codex" | "claude-code"; sessionId: string | null } | null> {
-  const candidates = [
-    ...(await jsonlBelow(join(agentDir, "codex", "sessions"), 4)).map((f) => ({
-      ...f,
-      harness: "codex" as const,
-    })),
-    ...(await jsonlBelow(join(agentDir, "claude", "projects"), 2)).map((f) => ({
-      ...f,
-      harness: "claude-code" as const,
-    })),
-  ].sort((a, b) => b.mtime - a.mtime);
+  const candidates: { file: string; mtime: number; harness: "codex" | "claude-code" }[] = [];
+  if (reader) {
+    const source = reader.source;
+    if (source?.format !== "codex" && source?.format !== "claude-code") return null;
+    const home = join(agentDir, reader.home);
+    const prefix = /^[a-zA-Z0-9_.-]+\//.exec(source.glob)?.[0] ?? "";
+    const root = join(home, prefix);
+    const actual = await realpath(root).catch(() => null);
+    if (!actual?.startsWith(resolve(agentDir) + sep)) return null;
+    const files = await sessionFiles(root, 6, (file) =>
+      matchesGlob(relative(home, file), source.glob),
+    );
+    for (const f of files) candidates.push({ ...f, harness: source.format });
+  } else {
+    // Legacy runs and external launchers have no frozen Agent definition.
+    for (const f of await sessionFiles(join(agentDir, "codex", "sessions"), 4))
+      candidates.push({ ...f, harness: "codex" });
+    for (const f of await sessionFiles(join(agentDir, "claude", "projects"), 2))
+      candidates.push({ ...f, harness: "claude-code" });
+  }
+  candidates.sort((a, b) => b.mtime - a.mtime);
   for (const candidate of candidates) {
     if (!(await realpath(candidate.file)).startsWith(resolve(agentDir) + sep))
       throw new Error("session leaves Agent home");
@@ -175,7 +189,7 @@ export async function findRunSession(
     }
     const sessionId =
       candidate.harness === "claude-code"
-        ? basename(candidate.file, ".jsonl")
+        ? basename(candidate.file, extname(candidate.file))
         : typeof payload?.id === "string"
           ? payload.id
           : (/([0-9a-f-]{36})\.jsonl$/i.exec(candidate.file)?.[1] ?? null);
@@ -185,7 +199,9 @@ export async function findRunSession(
 }
 
 /** Checkpoints need the native resume ID even before the first model turn is recorded. */
-export async function runAgentSession(agentDir: string) {
-  const source = await findRunSession(agentDir);
-  return source?.sessionId ? { harness: source.harness, sessionId: source.sessionId } : null;
+export async function runAgentSession(agentDir: string, reader?: RunTranscript) {
+  const source = await findRunSession(agentDir, reader);
+  return source?.sessionId
+    ? { harness: reader?.agent ?? source.harness, sessionId: source.sessionId }
+    : null;
 }

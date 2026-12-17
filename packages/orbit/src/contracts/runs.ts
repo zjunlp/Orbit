@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import { z } from "zod";
+import { RunTranscript } from "./agent.ts";
 import { FeedbackPath, FeedbackRef } from "./candidate.ts";
 import { EnvName, ProfileName } from "./common.ts";
 import { Folder } from "./folders.ts";
@@ -893,6 +894,7 @@ export const RunTrajectory = z.object({
 export type RunTrajectory = z.infer<typeof RunTrajectory>;
 
 export const Run = z.object({
+  transcript: RunTranscript.optional(),
   id: z.string(),
   submission: RunSubmissionIdentity.optional(),
   // Retired Warm settings are readable evidence, never accepted by RunSpec submissions.

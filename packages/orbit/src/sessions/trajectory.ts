@@ -73,15 +73,15 @@ export async function convertSessionFile(
   }
 }
 
-export async function readAgentEvidence(agentDir: string) {
-  const source = await findRunSession(agentDir);
+export async function readAgentEvidence(agentDir: string, reader?: Run["transcript"]) {
+  const source = await findRunSession(agentDir, reader);
   if (!source) return null;
   const input = await readSessionInput(source.file, agentDir);
   return { ...source, input, status: nativeStatus(input, source.harness) };
 }
 
-export async function loadAgentTrajectory(agentDir: string) {
-  const source = await readAgentEvidence(agentDir);
+export async function loadAgentTrajectory(agentDir: string, reader?: Run["transcript"]) {
+  const source = await readAgentEvidence(agentDir, reader);
   if (!source) return null;
   const result = await convertSessionFile(source.file, source.harness, agentDir, source.input);
   if (!result) return null;
