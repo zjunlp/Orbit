@@ -245,6 +245,20 @@ HTTPS requests using CONNECT and the mirror supplies verifier dependencies.
 The addresses must be reachable from the container. These settings apply to verification
 only. Keep the original task files and record the mirror contents separately.
 
+Public, single-step shared verifiers can also set
+`verifierUvArchive=/absolute/path/to/uv-x86_64-unknown-linux-gnu.tar.gz`.
+This option is off by default. Use the uv 0.9.5 Linux GNU x86-64 archive with
+SHA-256 `2cf10babba653310606f8b49876cfb679928669e7ddaa1fb41fb00ce73e64f66`.
+Orbit verifies the bytes before uploading them. After the Agent stops, the
+Harbor verification hook unpacks the archive in a fresh location in the
+container and appends it to the verifier's PATH. Existing tools take precedence.
+This requires tar and an executable temporary directory. The cache can let
+a verifier run its original tests even when a package installation was
+interrupted. It does not repair package state, change the Agent or rerun the
+verifier. Use the same setting for every arm, include staging in the elapsed
+time, and disclose it when reporting results. Keep `requireCtrf=true` for
+verifiers that produce CTRF.
+
 Terminal-Bench 4.1.1 uses the **Harbor Hub release at revision 6**. The recipe can download it,
 reuse a matching `orbit pull`, or check a complete export supplied with `--reuse hub=/data/tb411`.
 The export root must contain the 66 task directories and `official-config.yaml`. The official

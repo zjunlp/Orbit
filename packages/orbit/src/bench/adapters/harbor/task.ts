@@ -58,6 +58,8 @@ interface HarborOptions {
   verifierProxy?: string;
   /** Optional dependency mirror for the verifier's uv installer, Python and package index. */
   verifierUvMirror?: string;
+  /** Optional host archive for the verifier only, pinned to uv 0.9.5, x86_64 Linux GNU. */
+  verifierUvArchive?: string;
   /** Require a nonempty pytest CTRF report before accepting the verifier reward. */
   requireCtrf?: string;
 }
@@ -85,6 +87,7 @@ const HARBOR_CONFIG = new Set([
   "harborVersion",
   "verifierProxy",
   "verifierUvMirror",
+  "verifierUvArchive",
   "requireCtrf",
 ]);
 
@@ -120,6 +123,8 @@ export function harborOptions(config: Record<string, string>): HarborRegistratio
     )
       throw new Error(`${key} must be an HTTP origin without credentials, path or query`);
   }
+  if (config.verifierUvArchive !== undefined && !config.verifierUvArchive.startsWith("/"))
+    throw new Error("verifierUvArchive must be an absolute path");
   if (config.requireCtrf !== undefined && config.requireCtrf !== "true")
     throw new Error("requireCtrf must be true when specified");
   return { ...config, harborPython };
@@ -291,7 +296,9 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
   const mode = stepModes.size === 1 ? ([...stepModes][0] as string) : taskMode;
   if (mode !== "shared" && mode !== "separate")
     problems.push(`verifier environment_mode "${mode}" is not supported`);
-  const downloads = opts.verifierProxy || opts.verifierUvMirror;
+  if (opts.verifierUvArchive && (steps || mode !== "shared"))
+    problems.push("verifierUvArchive requires a single-step shared verifier");
+  const downloads = opts.verifierProxy || opts.verifierUvMirror || opts.verifierUvArchive;
   if ((downloads || opts.requireCtrf) && steps)
     problems.push("verifier download options and requireCtrf require single-step tasks");
   const network = publicNetwork(agent, environment);

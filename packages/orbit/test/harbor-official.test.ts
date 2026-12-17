@@ -254,6 +254,40 @@ it("validates public verifier dependency origins without accepting credentials",
   expect(() => harborOptions({ ...base, requireCtrf: "yes" })).toThrow(/requireCtrf/);
 });
 
+it("restricts the pinned verifier archive to shared single-step public tasks", () => {
+  const r = root();
+  const verifierUvArchive = join(r, "uv.tar.gz");
+  const base = { runtime: "official", harborPython: "/opt/bin/python" };
+  expect(() => harborOptions({ ...base, verifierUvArchive: "relative" })).toThrow(/absolute/);
+  const opts = harborOptions({ ...base, verifierUvArchive });
+  const offline = task(r, "private", '[environment]\nnetwork_mode = "no-network"\n');
+  expect(parseHarborTask(offline, "private", opts).reason).toContain("public verifier network");
+  const sep = task(r, "sep", SEPARATE);
+  expect(parseHarborTask(sep, "sep", opts).reason).toContain("single-step shared verifier");
+  const multi = task(r, "multi", '[[steps]]\nname = "one"\n');
+  expect(parseHarborTask(multi, "multi", opts).reason).toContain("single-step shared verifier");
+  const dir = task(r, "one", "[environment]\nallow_internet=true\n");
+  expect(parseHarborTask(dir, "one", opts).supported).toBe(true);
+  const req = AdapterRequest.parse({
+    protocol: 1,
+    op: "solve",
+    benchmark: { name: "fixture", path: r, config: { ...base, verifierUvArchive } },
+    trial: {
+      id: "job.00001",
+      task: "one",
+      method: { name: "o", agent: "oracle" },
+      seed: 1,
+      options: {},
+      staging: join(r, "stage"),
+      hostNetwork: false,
+    },
+  });
+  const { spec } = handle(harborAdapter, req) as { spec: AdapterRunSpec };
+  const request = JSON.parse(readFileSync(spec.command?.[3] ?? "", "utf8"));
+  expect(request.verifierUvArchive).toBe(verifierUvArchive);
+  expect(request.environmentEnv).toBeUndefined();
+});
+
 it("plans one process Run that the runner verifies, with the frozen runtime choice", () => {
   const r = root();
   task(r, "sep", SEPARATE);

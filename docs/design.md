@@ -563,6 +563,7 @@ calibration  empty / oracle / 重复的期望，及其依据
   需要人工申请或许可时明确提示。指南随包分发（`bench resources <family> --guide`）。见[资源准备](guides/benchmark-resources.md)。
   SWE-bench Verified 将固定 Parquet 转为完整的 500 题 JSON，核验评分器并冻结所选题的镜像映射。Terminal-Bench 2.1 和 4.1.1 各自固定 Harbor Hub 修订 6，下载和复用时按各自的清单核验全部任务。仅 4.1.1 要求官方配置文件。任务摘要不覆盖可变镜像标签。
   Harbor 单步验证可要求非空 CTRF，只有任务声明允许公网时才可配置验证阶段专用的下载代理和 uv 镜像。
+  显式配置的 uv 归档须通过固定摘要校验。共享单步任务在 Agent 结束后才将工具加入验证器搜索路径末尾。
 - **数据集拉取**（`bench/library/datasets.ts`、`dataset-pull.ts`，`contracts/datasets.ts`）：`orbit pull <id>[@version]` 的目录由维护的条目
   （适配器只读不下载的数据，每个版本按 commit / SHA-256 固定）与各家族配方中可下载的来源组成；也接受 `hf:`、Git 仓库与 https 文件直链。
   拉取是普通 process Run，只下载与校验（Hugging Face 经 HTTP 列出同一 commit 的文件并按 LFS SHA-256 / Git blob ID 校验）；成功且清理完成后

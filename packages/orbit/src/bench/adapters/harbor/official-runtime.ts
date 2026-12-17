@@ -115,6 +115,7 @@ export function officialSolve(
         environmentEnv,
         verifierProxy: opts.verifierProxy,
         verifierUvMirror: opts.verifierUvMirror,
+        verifierUvArchive: opts.verifierUvArchive,
         requireCtrf: opts.requireCtrf === "true" || undefined,
         recorder: extensionOf(t.extension)?.recorder?.(t.compose?.services ?? [], trial.staging),
         trialName: trial.id,

@@ -70,6 +70,9 @@ export const harborAdapter: AdapterHandlers = {
           Runtime: `official Harbor Trial per trial (Harbor verifies inside the Run)${opts.harborVersion ? ` · ${opts.harborVersion}` : ""}`,
           ...(opts.verifierProxy ? { "Verifier proxy": "configured" } : {}),
           ...(opts.verifierUvMirror ? { "Verifier uv mirror": "configured" } : {}),
+          ...(opts.verifierUvArchive
+            ? { "Verifier uv cache": "0.9.5 Linux x86_64 (verification only)" }
+            : {}),
           ...(opts.requireCtrf ? { "Verifier evidence": "nonempty CTRF report required" } : {}),
           ...(opts.category ? { Category: `${opts.category} (declared at registration)` } : {}),
         },

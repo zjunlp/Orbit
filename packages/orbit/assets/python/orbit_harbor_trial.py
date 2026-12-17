@@ -220,6 +220,51 @@ def _recorder_overlay(request: dict) -> list[Path]:
     return [overlay]
 
 
+UV_ARCHIVE_SHA256 = "2cf10babba653310606f8b49876cfb679928669e7ddaa1fb41fb00ce73e64f66"
+
+
+def _verified_uv(path: Path) -> bytes:
+    import hashlib
+    import stat
+
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Expected a regular verifier uv archive")
+        content = f.read(32 * 1024 * 1024)
+    if hashlib.sha256(content).hexdigest() != UV_ARCHIVE_SHA256:
+        raise ValueError("Expected the uv 0.9.5 x86_64 Linux GNU release archive")
+    return content
+
+
+def _add_verifier_cache(trial, archive: Path) -> None:
+    import tempfile
+    from harbor.trial.hooks import TrialEvent
+
+    # The Solver must never see cached verifier tools. Harbor emits this event
+    # after the Agent stops, before constructing the single-step shared verifier.
+    async def stage(_event):
+        env = trial.agent_environment
+        remote = "/tmp/.orbit-verifier-" + os.urandom(16).hex()
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "uv.tar.gz"
+            local.write_bytes(_verified_uv(archive))
+            await env.upload_file(local, remote + ".tar.gz")
+        result = await env.exec(
+            f"set -e; mkdir -m 755 {remote}; "
+            f"tar -xzf {remote}.tar.gz --strip-components=1 -C {remote}; "
+            f"test -x {remote}/uvx && test -x {remote}/uv || exit 1; "
+            f"rm -f {remote}.tar.gz; printf '%s' \"$PATH\"",
+            user="root", timeout_sec=60,
+        )
+        if result.return_code or not result.stdout or "\n" in result.stdout:
+            raise RuntimeError("Could not stage verifier uv cache")
+        overrides = trial.config.verifier.env
+        overrides["PATH"] = overrides.get("PATH", result.stdout) + ":" + remote
+
+    trial.add_hook(TrialEvent.VERIFICATION_START, stage)
+
+
 def _verifier_options(request: dict) -> dict:
     from urllib.parse import urlsplit
 
@@ -283,6 +328,8 @@ async def _run(request: dict, argv: list[str]) -> dict:
         ),
     )
     trial = await Trial.create(config)
+    if archive := request.get("verifierUvArchive"):
+        _add_verifier_cache(trial, Path(archive))
     return _outcome(await trial.run())
 
 
