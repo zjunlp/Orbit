@@ -1,0 +1,146 @@
+import type { SamplingConfig } from "../config/sampling.ts";
+import type { RunReading } from "./usage.ts";
+
+type Values = Record<string, number>;
+type NodeSampler = Record<"host" | "gpu", () => Promise<Values>>;
+
+class Window {
+  readonly samples: Values = {};
+  readonly totals: Values = {};
+
+  private firstSampleMs?: number;
+  private lastSampleMs?: number;
+
+  add(point: Values, atMs: number) {
+    if (!Object.keys(point).length) return;
+    this.firstSampleMs ??= atMs;
+    this.lastSampleMs = atMs;
+    for (const [key, value] of Object.entries(point)) {
+      if (!Number.isFinite(value)) continue;
+      this.totals[key] = (this.totals[key] ?? 0) + value;
+      this.samples[key] = (this.samples[key] ?? 0) + 1;
+    }
+  }
+
+  summarize() {
+    const values: Values = {};
+    for (const [key, sum] of Object.entries(this.totals)) {
+      const bytes = key === "readBytes" || key === "writeBytes";
+      values[key] = bytes ? sum : sum / (this.samples[key] ?? 1);
+    }
+    if (Object.keys(values).length)
+      return {
+        values,
+        samples: this.samples,
+        firstSampleMs: this.firstSampleMs,
+        lastSampleMs: this.lastSampleMs,
+      };
+  }
+}
+
+function bucket() {
+  return {
+    fromMs: Date.now(),
+    run: new Window(),
+    host: new Window(),
+    gpu: new Window(),
+  };
+}
+
+type Bucket = ReturnType<typeof bucket>;
+
+/** A single pair of node polls serves all local Runs. No timers while idle. */
+export class UsageHistory {
+  private readonly active = new Map<string, Bucket>();
+  private readonly timers: NodeJS.Timeout[] = [];
+  private readonly config: SamplingConfig;
+  private readonly create: () => NodeSampler;
+  private readonly write: (id: string, message: string) => void;
+
+  constructor(
+    config: SamplingConfig,
+    write: (id: string, message: string) => void,
+    create: () => NodeSampler,
+  ) {
+    this.config = config;
+    this.write = write;
+    this.create = create;
+  }
+
+  start(id: string) {
+    this.active.set(id, bucket());
+    if (this.timers.length) return;
+    const node = this.create();
+    this.timers.push(
+      setInterval(() => {
+        for (const [key, data] of this.active) {
+          this.flush(key, data);
+          this.active.set(key, bucket());
+        }
+      }, this.config.historySec * 1000).unref(),
+    );
+    for (const source of ["host", "gpu"] as const) {
+      let pending = false;
+      const poll = async () => {
+        if (pending) return;
+        pending = true;
+        const targets = [...this.active];
+        const atMs = Date.now();
+        try {
+          const values = await node[source]();
+          for (const [key, data] of targets) {
+            if (this.active.get(key) === data) data[source].add(values, atMs);
+          }
+        } catch {
+          // A failed probe is a missing reading, never an idle machine.
+        } finally {
+          pending = false;
+        }
+      };
+      void poll();
+      const interval = source === "host" ? this.config.hostSec : this.config.gpuSec;
+      this.timers.push(setInterval(poll, interval * 1000).unref());
+    }
+  }
+
+  record(id: string, reading: RunReading) {
+    const { atMs, ...point } = reading;
+    this.active.get(id)?.run.add(point, atMs);
+  }
+
+  private flush(id: string, data: Bucket) {
+    const run = data.run.summarize();
+    const host = data.host.summarize();
+    const gpu = data.gpu.summarize();
+    if (!run && !host && !gpu) return;
+    try {
+      this.write(
+        id,
+        JSON.stringify({
+          fromMs: data.fromMs,
+          toMs: Date.now(),
+          run,
+          host,
+          gpu,
+        }),
+      );
+    } catch (error) {
+      console.error("orbit: could not record resource sample", error);
+    }
+  }
+
+  finish(id: string) {
+    const data = this.active.get(id);
+    if (!data) return;
+    this.flush(id, data);
+    this.active.delete(id);
+    if (!this.active.size) {
+      for (const timer of this.timers) clearInterval(timer);
+      this.timers.length = 0;
+    }
+  }
+
+  stop() {
+    for (const id of this.active.keys()) this.finish(id);
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "runSec": 10,
+  "hostSec": 5,
+  "gpuSec": 5,
+  "historySec": 20
+}

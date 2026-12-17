@@ -9,6 +9,7 @@ import { BenchService } from "../bench/service.ts";
 import { ClusterService } from "../cluster/service.ts";
 import { removeDaemonInfo, writeDaemonInfo } from "../config/daemon-info.ts";
 import { ensureHome, type OrbitPaths, tightenPrivateState } from "../config/paths.ts";
+import { loadSampling } from "../config/sampling.ts";
 import {
   API_PREFIX,
   isTerminal,
@@ -126,6 +127,7 @@ async function startLockedDaemon(
     datasets,
     probe: opts.probe ?? (() => probeNode(paths.data, { node: paths.node, gpus: paths.gpus })),
     tickMs: opts.tickMs,
+    sampling: loadSampling(paths.home, true),
     usageMs: opts.usageMs,
     shim: self,
   });

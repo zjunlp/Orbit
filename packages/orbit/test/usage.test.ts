@@ -8,6 +8,7 @@ import {
   gpuMemory,
   parseGpuApps,
   parseKeyed,
+  type RunReading,
   readCgroup,
   readProcessGroup,
   residentMemoryGB,
@@ -109,7 +110,9 @@ describe("usage sampling", () => {
     expect(m.usage).toMatchObject({ samples: 0, memorySamples: 1, gpuSamples: 0, peakMemGB: 1 });
     expect(m.readings).toBe(1);
     const gone = new UsageMeter(null);
-    await gone.sample({ cgroups: [join(tmp, "removed")], group: null, gpus: false }, 0);
+    expect(
+      await gone.sample({ cgroups: [join(tmp, "removed")], group: null, gpus: false }, 0),
+    ).toBeUndefined();
     expect(gone.readings).toBe(0);
     expect(gone.usage).toMatchObject({ memorySamples: 0, gpuSamples: 0 });
     cgroup("b", 0.5 * GIB, 6 * GIB, 4e6, 1);
@@ -133,6 +136,92 @@ describe("usage sampling", () => {
     await old.sample(t, 10_000);
     expect(old.usage.memorySamples).toBeUndefined();
     expect(old.usage.gpuSamples).toBeUndefined();
+  });
+});
+
+describe("interval readings", () => {
+  it("returns current counters without reusing historical peaks or nested device I/O", async () => {
+    const d = cgroup("io", GIB, 4 * GIB, 0);
+    const nested = cgroup("io/child", GIB, GIB, 0);
+    const targets = { cgroups: [d, nested, d], group: null, gpus: false };
+    const meter = new UsageMeter(null);
+    const disk = (r: number, w: number) => `8:0 rbytes=${r} wbytes=${w} rios=1 wios=1\n`;
+    put(join(d, "io.stat"), `${disk(100, 50)}8:16 wbytes=5 rbytes=10\n`);
+    put(join(nested, "io.stat"), disk(100, 50));
+    expect(await meter.sample(targets, 0)).toEqual({ atMs: 0, memGiB: 1 });
+    cgroup("io", GIB / 2, 4 * GIB, 5e6);
+    put(join(nested, "io.stat"), disk(200, 120));
+    put(
+      join(d, "io.stat"),
+      `${disk(200, 120)}8:16 rbytes=25 wbytes=6\n8:32 rbytes=999 wbytes=999\n`,
+    );
+    expect(await meter.sample(targets, 10_000)).toEqual({
+      atMs: 10_000,
+      memGiB: 0.5,
+      cpus: 0.5,
+      readBytes: 115,
+      writeBytes: 71,
+    });
+    expect(meter.usage.peakMemGB).toBe(4);
+    expect(await meter.sample(targets, 10_001)).toEqual({
+      atMs: 10_001,
+      memGiB: 0.5,
+      readBytes: 0,
+      writeBytes: 0,
+    });
+    const resumed = new UsageMeter(meter.usage);
+    expect(await resumed.sample(targets, 20_000)).toEqual({ atMs: 20_000, memGiB: 0.5 });
+  });
+
+  it("discards missing, malformed and reset I/O counters until a new interval completes", async () => {
+    const dir = cgroup("io-reset", 0, 0, 0);
+    const meter = new UsageMeter(null);
+    const targets = { cgroups: [dir], group: null, gpus: false };
+    let at = 0;
+    for (const value of [
+      "",
+      "rbytes=100 wbytes=100",
+      "rbytes=2 wbytes=4",
+      "rbytes=9",
+      "rbytes=20 wbytes=1",
+      "rbytes=21x wbytes=5",
+      "rbytes=22 wbytes=7",
+    ]) {
+      put(join(dir, "io.stat"), `8:0 ${value}\n`);
+      at += 10_000;
+      const point = await meter.sample(targets, at);
+      expect(point).not.toHaveProperty("readBytes");
+      expect(point).not.toHaveProperty("writeBytes");
+    }
+    put(join(dir, "io.stat"), "8:0 rbytes=25 wbytes=17\n");
+    expect(await meter.sample(targets, at + 10_000)).toMatchObject({
+      readBytes: 3,
+      writeBytes: 10,
+    });
+  });
+
+  it("uses process storage bytes and ignores other groups and reused process IDs", async () => {
+    const proc = join(tmp, "proc");
+    const meter = new UsageMeter(null);
+    const targets = { cgroups: [], group: { pgid: 700, since: 1000 }, gpus: false };
+    function processIo(pid: number, pgid: number, start: number, n: number) {
+      procStat(pid, pgid, start, 1);
+      put(
+        join(proc, String(pid), "io"),
+        `rchar: 1400\nread_bytes: ${n}\nwrite_bytes: ${n * 2}\ncancelled_write_bytes: 17\n`,
+      );
+    }
+    processIo(700, 700, 1000, 10);
+    processIo(701, 701, 1000, 5);
+    await meter.sample(targets, 0, 100, proc);
+    processIo(700, 700, 1000, 20);
+    processIo(701, 701, 1000, 55);
+    expect(await meter.sample(targets, 10_000, 100, proc)).toMatchObject({
+      readBytes: 10,
+      writeBytes: 20,
+    });
+    processIo(700, 700, 2000, 99);
+    expect(await meter.sample(targets, 20_000, 100, proc)).not.toHaveProperty("readBytes");
   });
 });
 
@@ -175,11 +264,11 @@ describe("per-card GPU measurement", () => {
       peakGpuMemPerCardGB: 7,
     });
     csv = "7, GPU-b, 8192";
-    await meter.sample(t, 2000);
+    expect(await meter.sample(t, 2000)).toMatchObject({ gpuMemGiB: 8 });
     expect(meter.usage).toMatchObject({ peakGpuMemGB: 12, peakGpuMemPerCardGB: 8 });
     const restored = new UsageMeter(meter.usage, read);
     csv = "7, GPU-b, [N/A]";
-    await restored.sample(t, 4000);
+    expect(await restored.sample(t, 4000)).not.toHaveProperty("gpuMemGiB");
     expect(restored.usage).toMatchObject({
       memorySamples: 3,
       gpuSamples: 2,
@@ -217,17 +306,21 @@ it("reuses sampler target discovery while reading current admission memory witho
   const dir = cgroup("fresh-resident", 2 * GIB, 9 * GIB, 0);
   put(join(dir, "memory.stat"), `anon ${GIB}\n`);
   let discoveries = 0;
+  const points: RunReading[] = [];
   const sampler = new UsageSampler(
     null,
     async () => {
       discoveries++;
       return { cgroups: [dir], group: null, gpus: false };
     },
-    () => {},
+    (_, point) => {
+      if (point) points.push(point);
+    },
     60_000,
   );
   try {
     await sampler.tick();
+    expect(points).toEqual([{ atMs: expect.any(Number), memGiB: 2 }]);
     const before = discoveries;
     expect(sampler.residentMemoryGB()).toBe(1);
     put(join(dir, "memory.stat"), `anon ${GIB / 2}\n`);

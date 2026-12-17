@@ -109,11 +109,19 @@ export function parseMeminfo(text: string): { totalGB: number; availableGB: numb
   return { totalGB: round1(kb("MemTotal")), availableGB: round1(kb("MemAvailable")) };
 }
 
+export function queryGpuCards(timeoutMs?: number) {
+  return exec(
+    "nvidia-smi",
+    [
+      "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu",
+      "--format=csv,noheader,nounits",
+    ],
+    { timeoutMs },
+  );
+}
+
 async function probeGpus(): Promise<{ gpus: Gpu[]; error: string | null }> {
-  const q = await exec("nvidia-smi", [
-    "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu",
-    "--format=csv,noheader,nounits",
-  ]);
+  const q = await queryGpuCards();
   if (q.code !== 0) return { gpus: [], error: q.stderr.trim() || `nvidia-smi exited ${q.code}` };
   const apps = await exec("nvidia-smi", [
     "--query-compute-apps=gpu_uuid,pid,used_memory",

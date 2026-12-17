@@ -3,6 +3,7 @@
 // run's host pids. Peaks are kept in memory and folded into `Run.usage` by RunService.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { CPU_SAMPLE_MAX_MS } from "../config/sampling.ts";
 import type { RunUsage } from "../contracts/index.ts";
 import { exec } from "../lib/exec.ts";
 
@@ -186,14 +187,64 @@ export interface Targets {
   /** Its host process group (process runs). */
   group: { pgid: number; since: number } | null;
   gpus: boolean;
+  io?: boolean;
 }
 
-/** Peaks and means of one run; `add` folds in one reading. */
+export type RunReading = {
+  atMs: number;
+  cpus?: number;
+  memGiB: number;
+  gpuMemGiB?: number;
+  readBytes?: number;
+  writeBytes?: number;
+};
+
+type IoCounters = Map<string, { readBytes: number; writeBytes: number }>;
+
+function addIo(counters: IoCounters, key: string, r?: string, w?: string) {
+  const readBytes = Number(r);
+  const writeBytes = Number(w);
+  if (Number.isSafeInteger(readBytes) && Number.isSafeInteger(writeBytes))
+    counters.set(key, { readBytes, writeBytes });
+}
+
+function readCgroupIo(dir: string, counters: IoCounters) {
+  const text = read(join(dir, "io.stat"));
+  if (!text) return;
+  for (const line of text.split("\n")) {
+    const device = /^(\d+:\d+)\s/.exec(line)?.[1];
+    if (device)
+      addIo(
+        counters,
+        `cgroup:${dir}:${device}`,
+        /\srbytes=(\d+)(?=\s|$)/.exec(line)?.[1],
+        /\swbytes=(\d+)(?=\s|$)/.exec(line)?.[1],
+      );
+  }
+}
+
+/** Deltas only for devices or live processes observed on both sides of the interval. */
+function ioDelta(before: IoCounters, after: IoCounters) {
+  let readBytes = 0;
+  let writeBytes = 0;
+  let measured = false;
+  for (const [id, io] of after) {
+    const prev = before.get(id);
+    if (!prev || io.readBytes < prev.readBytes || io.writeBytes < prev.writeBytes) continue;
+    readBytes += io.readBytes - prev.readBytes;
+    writeBytes += io.writeBytes - prev.writeBytes;
+    measured = true;
+  }
+  return measured ? { readBytes, writeBytes } : undefined;
+}
+
+/** Peaks and means of one run. */
 export class UsageMeter {
   usage: RunUsage;
   /** Readings that found anything of the run (it may end before the first one). */
   readings = 0;
   private lastCpu: { at: number; counters: Map<string, number> } | null = null;
+  private lastIo?: { at: number; counters: IoCounters };
   private currentCpu: { at: number; cpus: number } | null = null;
   private cpuSum = 0;
   private readonly oomSeen = new Map<string, number>();
@@ -222,10 +273,12 @@ export class UsageMeter {
   /** A recent lower bound, independent of persisted peaks and means. */
   currentCpus(now = Date.now()): number | null {
     const reading = this.currentCpu;
-    return reading && now >= reading.at && now - reading.at <= 15_000 ? reading.cpus : null;
+    return reading && now >= reading.at && now - reading.at <= CPU_SAMPLE_MAX_MS
+      ? reading.cpus
+      : null;
   }
 
-  private sampleCpu(counters: Map<string, number>, now: number): void {
+  private sampleCpu(counters: Map<string, number>, now: number): number | undefined {
     const last = this.lastCpu;
     if (last && now > last.at && now - last.at < 1000 && counters.size) return;
     this.lastCpu = { at: now, counters };
@@ -241,17 +294,24 @@ export class UsageMeter {
     }
     if (!measured) return;
     const cpus = seconds / ((now - last.at) / 1000);
-    if (now - last.at <= 15_000) this.currentCpu = { at: now, cpus };
+    if (now - last.at <= CPU_SAMPLE_MAX_MS) this.currentCpu = { at: now, cpus };
     this.usage.peakCpus = round2(Math.max(this.usage.peakCpus, cpus));
     this.cpuSum += cpus;
     this.usage.samples += 1;
     this.usage.meanCpus = round2(this.cpuSum / this.usage.samples);
+    return cpus;
   }
 
-  async sample(t: Targets, now = Date.now(), ticksPerSec = 100, proc = "/proc"): Promise<void> {
+  async sample(
+    t: Targets,
+    now = Date.now(),
+    ticksPerSec = 100,
+    proc = "/proc",
+  ): Promise<RunReading | undefined> {
     let mem = 0;
     let peak = 0;
     const counters = new Map<string, number>();
+    const io: IoCounters = new Map();
     const dirs = [...new Set(t.cgroups.map((dir) => resolve(dir)))];
     const roots = cgroupRoots(dirs);
     const pids: number[] = [];
@@ -262,6 +322,7 @@ export class UsageMeter {
       found += 1;
       pids.push(...r.pids);
       if (!roots.includes(dir)) continue;
+      if (t.io !== false) readCgroupIo(dir, io);
       mem += r.memBytes;
       peak += r.peakBytes;
       if (r.cpuUsec !== null) counters.set(`cgroup:${dir}`, r.cpuUsec / 1e6);
@@ -276,7 +337,8 @@ export class UsageMeter {
       mem += g.rssBytes;
       peak += g.rssBytes;
       for (const [id, ticks] of Object.entries(g.cpuByProcess)) {
-        const dir = roots.length ? cgroupOf(Number(id.split(":")[0]), CGROUP_ROOT, proc) : null;
+        const pid = Number(id.split(":")[0]);
+        const dir = roots.length ? cgroupOf(pid, CGROUP_ROOT, proc) : null;
         // Cgroup counters include descendants. Unknown membership cannot safely add another credit.
         if (
           roots.length &&
@@ -285,12 +347,26 @@ export class UsageMeter {
           continue;
         if (ticksPerSec > 0 && Number.isFinite(ticksPerSec))
           counters.set(`process:${id}`, ticks / ticksPerSec);
+        if (t.io === false) continue;
+        const text = read(join(proc, String(pid), "io"));
+        if (text)
+          addIo(
+            io,
+            `process:${id}`,
+            /^read_bytes:[ \t]+(\d+)$/m.exec(text)?.[1],
+            /^write_bytes:[ \t]+(\d+)$/m.exec(text)?.[1],
+          );
       }
       pids.push(...g.pids);
       found += g.pids.length;
     }
-    this.sampleCpu(counters, now);
+    const cpus = this.sampleCpu(counters, now);
+    const previous = this.lastIo;
+    this.lastIo = t.io === false ? undefined : { at: now, counters: io };
     if (found === 0) return;
+    const point: RunReading = { atMs: now, memGiB: mem / GIB };
+    if (cpus !== undefined) point.cpus = cpus;
+    if (previous && now > previous.at) Object.assign(point, ioDelta(previous.counters, io));
     this.readings += 1;
     const u = this.usage;
     if (u.memorySamples !== undefined) u.memorySamples += 1;
@@ -299,11 +375,13 @@ export class UsageMeter {
       const apps = await this.readGpuApps();
       const memory = apps ? gpuMemory(apps, pids) : null;
       if (memory) {
+        point.gpuMemGiB = memory.total;
         if (u.gpuSamples !== undefined) u.gpuSamples += 1;
         u.peakGpuMemGB = round3(Math.max(u.peakGpuMemGB ?? 0, memory.total));
         u.peakGpuMemPerCardGB = round3(Math.max(u.peakGpuMemPerCardGB ?? 0, memory.perCard));
       }
     }
+    return point;
   }
 }
 
@@ -317,12 +395,12 @@ export class UsageSampler {
   private running: Promise<void> | null = null;
   private readonly targets: () => Promise<Targets>;
   private cgroups: string[] = [];
-  private readonly onSample: (u: RunUsage) => void;
+  private readonly onSample: (u: RunUsage, reading?: RunReading) => void;
 
   constructor(
     prev: RunUsage | null,
     targets: () => Promise<Targets>,
-    onSample: (u: RunUsage) => void,
+    onSample: (u: RunUsage, reading?: RunReading) => void,
     everyMs: number,
   ) {
     this.meter = new UsageMeter(prev);
@@ -344,8 +422,8 @@ export class UsageSampler {
       try {
         const targets = await this.targets();
         this.cgroups = targets.cgroups;
-        await this.meter.sample(targets);
-        this.onSample(this.meter.usage);
+        const reading = await this.meter.sample(targets);
+        this.onSample(this.meter.usage, reading);
       } catch {
       } finally {
         this.running = null;

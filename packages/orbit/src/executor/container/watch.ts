@@ -39,9 +39,7 @@ export async function watch(
   containerId: string,
   recovered: boolean,
 ): Promise<void> {
-  const ctl = ctx.control(id);
-  const dirs = ctx.dirs(id);
-  startUsage(ctx, id, async () => ({
+  const dispose = startUsage(ctx, id, async () => ({
     cgroups: await containerCgroups(ctx, [
       containerId,
       ...ctx.mustGet(id).services.flatMap((s) => (s.containerId ? [s.containerId] : [])),
@@ -49,6 +47,12 @@ export async function watch(
     group: null,
     gpus: (ctx.mustGet(id).lease?.gpuIds.length ?? 0) > 0,
   }));
+  return watchContainer(ctx, id, containerId, recovered).finally(dispose);
+}
+
+async function watchContainer(ctx: Context, id: string, containerId: string, recovered: boolean) {
+  const ctl = ctx.control(id);
+  const dirs = ctx.dirs(id);
   // The container log follows the build output and Orbit's own lines; a reattach after a restart
   // re-reads the container log from its start, so it replaces only the part after that offset.
   const offsetFile = join(dirs.root, "log-offset");
