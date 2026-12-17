@@ -1,8 +1,17 @@
-import { expect, it } from "vitest";
+import { Command } from "commander";
+import { expect, it, vi } from "vitest";
 import { timelineRun } from "../src/bench/timeline.ts";
-import { Run, type RunEvent, Trial } from "../src/contracts/index.ts";
+import { registerBenchJobs } from "../src/cli/bench-jobs.ts";
+import { OrbitClient } from "../src/client/index.ts";
+import {
+  BenchTimeline,
+  Run,
+  type RunEvent,
+  type SchedulingDecision,
+  Trial,
+} from "../src/contracts/index.ts";
 
-it("derives queueing, start, run and cleanup times from a Run's own records", () => {
+function fixture() {
   const run = Run.parse({
     id: "r",
     spec: {
@@ -54,6 +63,11 @@ it("derives queueing, start, run and cleanup times from a Run's own records", ()
     createdAt: "2026-12-13T00:00:00.000Z",
     endedAt: null,
   });
+  return { run, events, trial, ev };
+}
+
+it("derives queueing, start, run and cleanup times from a Run's own records", () => {
+  const { run, events, trial } = fixture();
   expect(timelineRun(run, events, [trial])).toMatchObject({
     phase: "solve",
     trials: ["j.1"],
@@ -63,4 +77,93 @@ it("derives queueing, start, run and cleanup times from a Run's own records", ()
     seconds: { queue: 10, start: 2, run: 60, cleanup: 8 },
     waitedFor: ["waiting for 2 starting run(s)"],
   });
+});
+
+const decision: SchedulingDecision = {
+  id: "r",
+  policy: "lookahead",
+  choices: {
+    fifo: "a",
+    "chain-rr": "a",
+    "sjf-cp": "r",
+    "ready-best-fit": "a",
+    "gap-only": "a",
+    "feedback-first": "a",
+    "no-feedback": "r",
+    lookahead: "r",
+  },
+  projections: [
+    { id: "r", barrierMs: 1000, finishMs: 2500 },
+    { id: "a", barrierMs: 1500, finishMs: 3000 },
+  ],
+  feasibleChains: 2,
+  feasibleRuns: 3,
+  slots: 1,
+  planningMs: 1.25,
+  computeMs: 0.5,
+};
+
+it("keeps valid scheduling evidence while ignoring corrupt and unrelated events", () => {
+  const { run, events, ev } = fixture();
+  for (const bad of [
+    "{",
+    "null",
+    JSON.stringify({ ...decision, choices: {} }),
+    JSON.stringify({ ...decision, id: "a" }),
+  ]) {
+    events.push(ev(events.length + 1, "00:10", "scheduling", bad));
+    const row = timelineRun(run, events, []);
+    expect(row.scheduling).toBeUndefined();
+    expect(row.seconds.cleanup).toBe(8);
+  }
+  events.push(ev(events.length + 1, "00:10", "scheduling", JSON.stringify(decision)));
+  expect(timelineRun(run, events, []).scheduling).toEqual(decision);
+});
+
+it("summarizes multi-chain comparisons without counting fallbacks or changing JSON", async () => {
+  const { run, events } = fixture();
+  const row = timelineRun(run, events, []);
+  const data = BenchTimeline.parse({
+    jobId: "j",
+    createdAt: run.createdAt,
+    endedAt: run.endedAt,
+    runs: [
+      { ...row, scheduling: decision },
+      {
+        ...row,
+        runId: "s",
+        scheduling: { ...decision, id: "s", projections: [], fallback: "budget" },
+      },
+      {
+        ...row,
+        runId: "t",
+        scheduling: { ...decision, id: "t", projections: [], feasibleChains: 1 },
+      },
+      { ...row, runId: "u" },
+    ],
+  });
+  const client = new OrbitClient({ url: "http://127.0.0.1:7717", token: "fixture", pid: 1 });
+  const timeline = vi.spyOn(client, "benchTimeline").mockResolvedValue(data);
+  async function invoke(...flags: string[]) {
+    const cli = new Command();
+    let output: unknown;
+    registerBenchJobs(
+      cli,
+      async () => client,
+      (json, value, text) => {
+        output = json ? value : text();
+      },
+    );
+    await cli.parseAsync(["timeline", "j", ...flags], { from: "user" });
+    return output;
+  }
+  const summary = await invoke();
+  expect(summary).toContain("3 decisions · 2 with ≥2 feasible chains");
+  expect(summary).toContain("lookahead vs feedback-first · differ in 1/1 comparisons");
+  expect(summary).toContain("3.75 ms planning total");
+  expect(await invoke("--json")).toEqual(data);
+  timeline.mockResolvedValue({ ...data, runs: data.runs.slice(1) });
+  expect(await invoke()).toContain("no comparable decisions");
+  timeline.mockResolvedValue({ ...data, runs: [row] });
+  expect(await invoke()).not.toContain("Scheduling");
 });

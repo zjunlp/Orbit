@@ -62,6 +62,7 @@ export const ORBIT_OWNED_SPEC_FIELDS = [
   "agent",
   "parentId",
   "priority",
+  "workload",
   "passEnv",
 ] as const;
 

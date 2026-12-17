@@ -1,4 +1,5 @@
 """HarnessGrad evaluation provider: submit candidates to Orbit-owned benchmarks."""
+from copy import deepcopy
 import hashlib
 import json
 import re
@@ -100,7 +101,7 @@ class HarnessGradProvider:
             'command': [self.options.get('python', 'python3'), '/orbit-candidate/_orbit_harnessgrad.py'],
             'env': env, 'passEnv': pass_env, 'mounts': self.options.get('mounts', [])}
 
-    def _intent(self, candidate, task_ids, trials, context):
+    def _intent(self, candidate, task_ids, trials, context, *, workload=None):
         native, catalog = self.catalogs[context['dataset']]
         # Call identity excludes the random staging directory, which belongs to the Ticket.
         data = {
@@ -109,18 +110,21 @@ class HarnessGradProvider:
             'benchmark': catalog['benchmark'], 'metric': catalog['metric'],
             'official': native['official'], 'options': self.options,
         }
+        if workload is not None:
+            data['workload'] = workload
         encoded = json.dumps(data, sort_keys=True, allow_nan=False, separators=(',', ':'))
         return hashlib.sha256(encoded.encode()).hexdigest()
 
-    def evaluate(self, candidate, task_ids, trials, context):
+    def evaluate(self, candidate, task_ids, trials, context, *, workload=None):
         if context.get('jobs', 1) != 1:
             raise ValueError('HarnessGrad jobs is a native worker limit; configure concurrency through Orbit resource policies instead')
         checkpoint = Path(context['artifacts_dir']) / 'orbit'
         if (checkpoint / 'ticket.json').exists():
-            return self.recover(candidate, task_ids, trials, context)
+            return self.recover(candidate, task_ids, trials, context, workload=workload)
 
         native, catalog = self.catalogs[context['dataset']]
-        intent = self._intent(candidate, task_ids, trials, context)
+        workload = deepcopy(workload)
+        intent = self._intent(candidate, task_ids, trials, context, workload=workload)
         benchmark = self.options['benchmark']
         if self.binding.harness is None:
             method = {'name': 'candidate', 'agent': 'external', 'candidate': self._candidate(candidate, context)}
@@ -128,16 +132,18 @@ class HarnessGradProvider:
         else:
             body = self.binding.request(self.client, benchmark, native, task_ids,
                                         candidate['digest'], source=candidate['source'], repetitions=trials)
+        if workload is not None:
+            body['workload'] = workload
         result = self.client.evaluate(body, context=context, checkpoint=checkpoint, intent=intent,
                                       on_invalid='return', prefetch=())
         return measurement(result, candidate['digest'], task_ids, trials, catalog, native)
 
-    def recover(self, candidate, task_ids, trials, context):
+    def recover(self, candidate, task_ids, trials, context, *, workload=None):
         """Reopen the exact submission, without reconstructing a source or bundle."""
         checkpoint = Path(context['artifacts_dir']) / 'orbit'
         if not (checkpoint / 'ticket.json').exists():
             raise EvaluationConflict('the retained HarnessGrad round has no Orbit checkpoint')
-        intent = self._intent(candidate, task_ids, trials, context)
+        intent = self._intent(candidate, task_ids, trials, context, workload=workload)
         result = self.client.resume(checkpoint, intent=intent)
         native, catalog = self.catalogs[context['dataset']]
         return measurement(result, candidate['digest'], task_ids, trials, catalog, native)

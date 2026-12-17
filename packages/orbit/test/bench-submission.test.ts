@@ -23,6 +23,7 @@ import { comparisonCondition } from "../src/bench/hub.ts";
 import { reviewContent, trialInputs } from "../src/bench/library/content.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
+import { planDigest } from "../src/bench/summary.ts";
 import { TrialMachine } from "../src/bench/trials.ts";
 import { registerBench } from "../src/cli/bench.ts";
 import { OrbitClient } from "../src/client/index.ts";
@@ -578,6 +579,21 @@ it("enforces the persistent unique index after migrating an existing database", 
   }
 });
 
+it("binds scheduling hints to the request without changing the plan or method identities", async () => {
+  const f = await fixture();
+  const workload = { chain: "a", batch: "b", solveMs: 3000, next: { gapMs: 0, workMs: 5500 } };
+  const hinted = { ...f.input, workload };
+  const check = await f.client.benchCheck(hinted);
+  expect(check.workload?.next?.probability).toBe(1);
+  const job = await f.client.benchSubmit(hinted);
+  expect(job.spec.workload).toEqual(check.workload);
+  expect((await f.client.benchSubmit(hinted)).id).toBe(job.id);
+  await expect(f.client.benchSubmit(f.input)).rejects.toMatchObject({ status: 409 });
+  const ordinary = await f.client.benchSubmit({ ...f.input, requestId: randomUUID() });
+  expect(planDigest(ordinary)).toBe(planDigest(job));
+  expect(ordinary.revisions).toEqual(job.revisions);
+});
+
 it("passes request IDs through the CLI and exposes an exact recovery command", async () => {
   const f = await fixture();
   async function invoke(args: string[]) {
@@ -593,6 +609,8 @@ it("passes request IDs through the CLI and exposes an exact recovery command", a
     "fixture",
     "-m",
     "empty",
+    "--workload",
+    JSON.stringify({ chain: "demo", batch: "r2", solveMs: 500 }),
     "--request-id",
     f.input.requestId as string,
     "--json",
@@ -606,6 +624,11 @@ it("passes request IDs through the CLI and exposes an exact recovery command", a
   const found = await invoke(["bench", "submission", f.input.requestId as string, "--json"]);
   expect(f.store.listJobs()).toHaveLength(1);
   expect(found.mock.calls[0]?.[1].job.id).toBe(f.store.listJobs()[0]?.id);
+  expect(found.mock.calls[0]?.[1].job.spec.workload).toEqual({
+    chain: "demo",
+    batch: "r2",
+    solveMs: 500,
+  });
   await expect(
     invoke(["bench", "run", "fixture", "-m", "empty", "--request-id", "invalid"]),
   ).rejects.toThrow();

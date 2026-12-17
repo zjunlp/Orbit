@@ -336,6 +336,8 @@ class FlashRSIEvaluationTests(unittest.TestCase):
     def test_call_id_replays_only_the_same_measurement(self):
         task = self.provider._tasks["alpha"]
         first = asyncio.run(self.provider.evaluate(self.target, [task], call_id="experiment-1"))
+        self.assertNotIn("workload", self.client.calls[0][0])
+        self.assertNotIn("workload", next(iter(self.client.receipts.values()))[0])
         with patch.object(
             self.provider, "_request", side_effect=AssertionError("must not rebuild")
         ):
@@ -352,6 +354,27 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         asyncio.run(self.provider.evaluate(self.target, [task], call_id="experiment-2"))
         asyncio.run(self.provider.evaluate(self.target, [task]))
         self.assertEqual(len(self.client.calls), 3)
+
+    def test_call_id_binds_forecasts_without_changing_the_target_or_context(self):
+        task = self.provider._tasks["alpha"]
+        workload = {"chain": "gepa", "batch": "screen", "solveMs": 12,
+                    "next": {"gapMs": 0, "workMs": 25, "probability": 0.75}}
+        def invoke(hints):
+            return asyncio.run(self.provider.evaluate(
+                self.target, [task], call_id="step-1", workload=hints
+            ))
+        original = invoke(workload)
+        body, context = self.client.calls[0]
+        self.assertEqual(body["workload"], workload)
+        self.assertNotIn("workload", context)
+        self.assertNotIn("workload", body["methods"][0])
+        self.assertEqual(invoke(workload), original)
+        workload["next"]["probability"] = 0.5
+        self.assertEqual(body["workload"]["next"]["probability"], 0.75)
+        for changed in (workload, None):
+            with self.assertRaisesRegex(EvaluationError, "intent"):
+                invoke(changed)
+        self.assertEqual(len(self.client.calls), 1)
 
     def test_normalized_score_keeps_the_raw_official_receipt(self):
         provider = FlashRSIBenchmark(
@@ -414,9 +437,12 @@ class FlashRSIEvaluationTests(unittest.TestCase):
             "revisions": {"h0": {"identity": {"exact": True, "digest": digest}}}
         }
         tasks = [provider._tasks[key] for key in ("beta", "alpha")]
+        workload = {"chain": "opro", "batch": "r2", "solveMs": 40}
 
         async def evaluate(body, *, context, **kwargs):
             self.assertEqual(body["expectedIdentities"], {"h0": digest})
+            self.assertEqual(body["workload"], workload)
+            self.assertIsNone(kwargs["intent"])
             rows = [
                 {
                     "method": "h0",
@@ -447,7 +473,7 @@ class FlashRSIEvaluationTests(unittest.TestCase):
 
         self.client.evaluate_async = evaluate
         calls = []
-        result = asyncio.run(provider.evaluate(self.target, tasks, on_rollout=calls.append))
+        result = asyncio.run(provider.evaluate(self.target, tasks, on_rollout=calls.append, workload=workload))
         self.assertEqual([r.task for r in result], tasks)
         self.assertEqual(len(calls), 1)
         self.assertFalse(result[0].messages[0]["available"])

@@ -5,30 +5,36 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { readConfig } from "../config/paths.ts";
-import type { Lease, NodeResources, RoleAllocation, Run, RunSpec } from "../contracts/index.ts";
+import type {
+  Lease,
+  NodeResources,
+  RoleAllocation,
+  Run,
+  SchedulingDecision,
+} from "../contracts/index.ts";
 import { roleRequests } from "../contracts/index.ts";
 import { STARTED } from "../executor/process/shim.ts";
 import { allocateRoles, hostProtection } from "../resources/allocate.ts";
 import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import type { RunContext } from "./context.ts";
+import { holdsDocker, propose, schedulingPolicy } from "./feedback.ts";
 import { joinReasons, nodeLeases, remoteBlocker, remoteStartBlocker } from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import * as remoteRuns from "./remote.ts";
 
-/** Docker runs and process runs that start compose environments count toward Docker concurrency. */
-const holdsDocker = (spec: RunSpec) =>
-  spec.backend === "docker" || spec.composeProjects !== undefined;
-
 /** What the scheduler asks of the Run lifecycle. */
 export interface SchedulerHost {
   /** Lease `roles` on this node to a queued run and start it. */
-  lease(run: Run, roles: RoleAllocation[]): void;
+  lease(run: Run, roles: RoleAllocation[], decision?: SchedulingDecision): void;
   cancel(id: string): Promise<unknown>;
 }
 
 export class Scheduler {
   private readonly ctx: RunContext;
   private readonly host: SchedulerHost;
+  private readonly policy = schedulingPolicy();
+  private readonly lastDispatch = new Map<string, number>();
+  private sequence = 0;
   /** Process runs whose first compose environment is known to be up (the marker never goes away). */
   private readonly environmentsUp = new Set<string>();
 
@@ -57,7 +63,7 @@ export class Scheduler {
   }
 
   /**
-   * One pass over the queue in submission order. Each queued run goes to this node when it can run
+   * One pass over the queue in priority order. Each queued run goes to this node when it can run
    * now, else to the first worker node (by name) that can; runs received from a primary stay here.
    * Otherwise it records why the run waits, and a mature request protects the capacity it needs.
    */
@@ -69,7 +75,15 @@ export class Scheduler {
     await ctx.resources(true);
     if (ctx.stopped) return;
     const protections = new Map<string, Lease>();
-    for (const q of queued) {
+    const checked = new Map<string, boolean>();
+    if (this.policy) {
+      const chains = new Set(queued.map((r) => r.spec.workload?.chain));
+      for (const chain of this.lastDispatch.keys())
+        if (!chains.has(chain)) this.lastDispatch.delete(chain);
+    }
+    for (let index = 0; index < queued.length; index++) {
+      let q = queued[index];
+      if (!q) continue;
       if (q.spec.warm !== undefined) {
         await this.host.cancel(q.id);
         continue;
@@ -77,6 +91,30 @@ export class Scheduler {
       const reasons: [string, string][] = [];
       let res = await ctx.resources();
       if (ctx.stopped) return;
+      const proposal =
+        this.policy && q.spec.workload
+          ? await propose(
+              ctx,
+              this.policy,
+              queued,
+              index,
+              res,
+              protections.get(ctx.node),
+              this.queueGraceMs,
+              checked,
+              this.lastDispatch,
+            )
+          : undefined;
+      if (ctx.stopped) return;
+      if (proposal) {
+        const pick = queued.findIndex((r) => r.id === proposal.id);
+        if (pick > index) {
+          queued.splice(index, 0, ...queued.splice(pick, 1));
+          q = queued[index] as Run;
+        }
+        res = await ctx.resources();
+        if (ctx.stopped) return;
+      }
       const hostBlocked = hostProtection(res, this.starting, this.maxStarting);
       const blocked = hostBlocked ?? (await ctx.localBlocker(q.spec));
       if (!hostBlocked) res = await ctx.resources();
@@ -133,7 +171,9 @@ export class Scheduler {
         const a = allocateHere(ctx.node, res, ctx.store.activeLeases());
         if (a.ok) {
           if (localHostNet) run.spec.hostNetwork = true;
-          this.host.lease(run, a.roles);
+          this.host.lease(run, a.roles, proposal);
+          if (this.policy && run.spec.workload)
+            this.lastDispatch.set(run.spec.workload.chain, ++this.sequence);
           continue;
         }
         reasons.push([ctx.node, a.reason]);

@@ -881,3 +881,88 @@ it("applies a live Docker cap, retains cleanup holders and admits process contro
   expect(f.store.queuedRuns()).toHaveLength(0);
   expect((await f.runs.resources()).admission?.activeDockerRuns).toBe(40);
 });
+
+function withPolicy(policy: string, maxStarting = 1) {
+  vi.stubEnv("ORBIT_SCHEDULING_POLICY", policy);
+  try {
+    return fixture(maxStarting);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
+const hinted = (chain: string, gapMs: number) => ({
+  workload: { chain, batch: "0", solveMs: 100, verifyMs: 15, next: { gapMs, workMs: 10 } },
+  resources: { cpus: 1, memGB: 1 },
+});
+
+it("compares only feasible peers and rechecks hard constraints after ranking", async () => {
+  const f = withPolicy("feedback-first");
+  queue(f, "tail", 0, 4000, hinted("a", 100));
+  queue(f, "winner", 0, 3000, hinted("b", 1000));
+  queue(f, "blocked", 0, 2000, hinted("c", 10000));
+  queue(f, "oversize", 0, 1000, { ...hinted("d", 20000), resources: { cpus: 15, memGB: 1 } });
+  const calls = vi
+    .mocked(f.internal.localBlocker)
+    .mockImplementation(async (spec) => (spec.name === "blocked" ? "blocked" : null));
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("winner");
+  expect(calls.mock.calls.filter(([spec]) => spec.name === "winner")).toHaveLength(2);
+  const e = f.store.events("winner").find((x) => x.kind === "scheduling");
+  expect(JSON.parse(e?.message ?? "{}")).toMatchObject({
+    policy: "feedback-first",
+    id: "winner",
+    feasibleRuns: 2,
+    feasibleChains: 2,
+    choices: { fifo: "tail" },
+  });
+});
+
+it.each(["ordinary", "aged", "priority"])("does not overtake an %s head", async (mode) => {
+  const f = withPolicy("feedback-first");
+  queue(f, "first", 0, mode === "aged" ? 600000 : 5000, {
+    ...hinted("first", 1),
+    ...(mode === "ordinary" ? { workload: undefined } : {}),
+    priority: mode === "priority" ? 1 : 0,
+  });
+  queue(f, "later", 0, 2000, hinted("later", 100000));
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("first");
+});
+
+it("preserves capacity protection even with a long predicted feedback gap", async () => {
+  const f = withPolicy("lookahead");
+  queue(f, "old", 0, 600000, { ...hinted("a", 5), resources: { cpus: 15, memGB: 1 } });
+  queue(f, "next", 0, 2000, { ...hinted("b", 1000), resources: { cpus: 2, memGB: 1 } });
+  await f.runs.tick();
+  expect(f.launch).not.toHaveBeenCalled();
+  expect(f.runs.get("next")?.queue?.blockedBy[0]?.runId).toBe("old");
+});
+
+it("replans after each grant, rotating chains within one pass", async () => {
+  const f = withPolicy("chain-rr", 3);
+  queue(f, "a1", 0, 5000, hinted("a", 100));
+  queue(f, "a2", 0, 4000, hinted("a", 100));
+  queue(f, "b", 0, 3000, hinted("b", 1));
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["a1", "b", "a2"]);
+});
+
+it("counts only independent verification in the feedback barrier", async () => {
+  const f = withPolicy("lookahead");
+  for (const [i, verification] of ["orbit:shared", "orbit:separate", "runner:separate"].entries()) {
+    queue(f, String(i), 0, 5000 - i * 1000, {
+      ...hinted(String(i), 100),
+      tags: { phase: "solve", verification, batch_size: "3" },
+    });
+  }
+  await f.runs.tick();
+  const [id] = f.launch.mock.calls[0] ?? [];
+  const event = f.store.events(String(id)).find((e) => e.kind === "scheduling");
+  expect(JSON.parse(event?.message ?? "{}").projections).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: "0", barrierMs: 100 }),
+      expect.objectContaining({ id: "1", barrierMs: 145 }),
+      expect.objectContaining({ id: "2", barrierMs: 100 }),
+    ]),
+  );
+});

@@ -272,6 +272,7 @@ export class BenchService {
     const { job } = await freezePlan(this.planning, input, opts);
     return BenchJobCheck.parse({
       ...contentReview(job),
+      workload: job.spec.workload,
       benchmark: job.spec.benchmark,
       tasks: job.spec.tasks,
       taskSet: job.taskSet,

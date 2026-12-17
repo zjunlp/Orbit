@@ -8,7 +8,7 @@ from .protocol import encode
 
 
 def evaluation_request(benchmark, harness, tasks, *, catalog, repetitions=1,
-                       task_prompts=None, parent=None):
+                       task_prompts=None, parent=None, workload=None):
     """Build one method's evaluation from a Method or load_harness() selection."""
     if isinstance(tasks, str):
         raise ValueError("tasks must be a sequence of task IDs")
@@ -35,6 +35,8 @@ def evaluation_request(benchmark, harness, tasks, *, catalog, repetitions=1,
         body["expectedBenchmarkContentDigest"] = catalog["benchmarkContentDigest"]
     if parent is not None:
         body["lineage"] = {name: {"parentRef": deepcopy(parent)}}
+    if workload is not None:
+        body["workload"] = deepcopy(workload)
     if task_prompts is not None:
         if set(task_prompts) != set(tasks) or method.get("candidate", {}).get("inputKind") != "text":
             raise ValueError("supply one prompt per selected task for a text candidate")

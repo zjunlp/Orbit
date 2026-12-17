@@ -1,6 +1,6 @@
 # Orbit 设计
 
-状态：执行、资源、评测与多节点（同机双 daemon 验证）已实现；主线 B 的调度优化是目标设计，见 [资源调度方案](scheduling.md)。
+状态：执行、资源、评测与多节点（同机双 daemon 验证）已实现；主线 B 的反馈排序已可选用，其他优化按阶段验证，见 [资源调度方案](scheduling.md)。
 实现进度见 [status.md](status.md)，文档分工见 [docs/README](README.md)。
 
 本文是架构与契约的唯一权威来源，只记录**模块边界、公共契约、不变量与关键决策**。字段以 `contracts/` 为准，
@@ -207,8 +207,9 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
   有 compose 项目的 process Run 在 shim 记录首个 `compose up` 成功（`compose/started`）之前也计为 starting，因为其 runner 在 Run 内构建与启动环境。
   `maxConcurrentDockerRuns`（`orbit config max-docker-runs`，默认不限）限制持有活动租约的本地 Docker Run 数（含启动与未确认清理），
   下个调度轮次生效。镜像拉取与构建有 `ORBIT_IMAGE_DEADLINE_MIN`（默认 60 分钟）期限，到期记为基础设施失败。
-- **调度循环**（`RunService.schedule`）：按显式 priority 降序、提交时间、ID 依次尝试；先本机，再在线 worker；
+- **调度循环**（`Scheduler.pass`）：默认按显式 priority 降序、提交时间、ID 依次尝试；先本机，再在线 worker；
   都不能运行时记录按节点列出的排队原因（`Run.reason`、`Run.queue`）。无抢占，只影响准入。
+- **[反馈排序](guides/feedback-scheduling.md)** 由 daemon 的 `ORBIT_SCHEDULING_POLICY` 显式启用。BenchJob 的可选 `workload` 随请求冻结并传给 Run，只对同优先级、未老化的可行本地队列给出顺序建议。硬约束照常复核，决策事件和租约同事务写入，时间线可读取。
 - **排队容量保护**：等待超过 `ORBIT_QUEUE_GRACE_SEC`（默认 300 s）的请求在资源不足时，用联合分配器推算活动租约清理后的
   可容纳分配并保护该容量；每节点最多保护一个请求。保护只在本轮调度内以临时分配表示，不写租约、不承诺开始时间。
 - **对账回收**（`runs/reconcile.ts`）：每 10 分钟（或 `orbit reconcile`）列出带本 home 标签的容器、网络与卷，只删除其 Run

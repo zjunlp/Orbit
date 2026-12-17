@@ -111,7 +111,8 @@ class FlashRSIBenchmark(Benchmark):
             "Orbit benchmark results are already scored; local grading is unsupported"
         )
 
-    async def evaluate(self, target, tasks, *, snapshot=None, on_rollout=None, call_id=None):
+    async def evaluate(self, target, tasks, *, snapshot=None, on_rollout=None, call_id=None,
+                       workload=None):
         """Repeat a call_id only to reconnect to that measurement, including its original revision."""
         tasks = tuple(tasks)
         if not tasks:
@@ -136,6 +137,7 @@ class FlashRSIBenchmark(Benchmark):
                 )
         selected = snapshot or target.snapshot
         config = self._target(target) if self.binding.harness is None else None
+        workload = plain(workload)
         checkpoint = None
         intent = None
         if call_id is not None:
@@ -149,10 +151,14 @@ class FlashRSIBenchmark(Benchmark):
                 "options": self.options,
                 "target": config,
             }
+            if workload is not None:
+                intent["workload"] = workload
         if checkpoint and (checkpoint / "ticket.json").is_file():
             result = await self.client.resume_async(checkpoint, intent=intent)
         else:
             body = await asyncio.to_thread(self._request, config, selected, tasks)
+            if workload is not None:
+                body["workload"] = workload
             context = {"framework": "flashrsi", "candidate_id": selected.id, "call_id": call_id}
             submission = body["methods"][0].get("candidate", {})
             if config is not None:
