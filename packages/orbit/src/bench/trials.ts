@@ -40,6 +40,7 @@ import { DatasetRegistry } from "../workspace/datasets.ts";
 import { type CalibrationLifecycle, ownedRuns, policyDeadline } from "./calibration.ts";
 import { classify, cleanupOf, shouldCheckAgentFailure, solveVerdict } from "./classify.ts";
 import { benchGroup } from "./consolidate.ts";
+import { pinEnvironment } from "./evidence/environment.ts";
 import { type AdapterClient, AdapterError, type TrialInput } from "./library/adapter-client.ts";
 import { trialInputs } from "./library/content.ts";
 import { applyOverride } from "./library/resources.ts";
@@ -815,6 +816,12 @@ export class TrialMachine {
       independentEpisode: Boolean(t.batch),
       runner,
     });
+    if (outcome.review?.files.length)
+      await pinEnvironment(
+        outcome,
+        this.deps.runs.dirs(solve.id).output,
+        this.deps.runs.dirs(verify.id).output,
+      );
     this.recordMetrics(job, verify, outcome);
     this.finish(t, outcome);
   }

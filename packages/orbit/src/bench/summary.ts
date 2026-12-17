@@ -202,6 +202,7 @@ function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): R
     attempt: (t.priorAttempts?.length ?? 0) + 1,
     scoring: t.history.length + 1,
     ...(t.outcome && { verdict: reportVerdict(t.outcome) }),
+    ...(t.outcome?.environmentDigests && { environmentDigests: [...t.outcome.environmentDigests] }),
     solveRunId: t.solveRunId,
     verifyRunId: t.verifyRunId,
     ...(t.batch

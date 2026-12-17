@@ -95,6 +95,9 @@ export const EnvironmentFileEvidence = z.strictObject({
   path: z.string(),
   kind: EnvironmentKind,
   run: z.string().nullable(),
+  /** False for older reports and live exports without recorded file digests. */
+  pinned: z.boolean().optional(),
+  digest: z.string().optional(),
   content: EnvironmentTrajectory.optional(),
 });
 export const EnvironmentTrajectoryEvidence = z.strictObject({

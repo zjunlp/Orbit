@@ -20,6 +20,14 @@ function savedTrial() {
   return { job, trial, report, outcome: trial.outcome, solve: trial.solveRunId };
 }
 
+test("a legacy report never inherits a replay digest from a newer scoring", () => {
+  const { job, trial, outcome, report } = savedTrial();
+  outcome.environmentDigests = [`sha256:${"a".repeat(64)}`];
+  const [row] = reviewRows(job, [trial], report.metric, report);
+  expect(row?.trial?.outcome).toBeDefined();
+  expect(row?.trial?.outcome?.environmentDigests).toBeUndefined();
+});
+
 test("saved evidence resolves a replaced verifier inside a superseded solve", () => {
   const { job, trial, outcome, solve, report } = savedTrial();
   const scoring = { verifyRunId: trial.verifyRunId, endedAt: trial.endedAt, outcome };

@@ -386,6 +386,9 @@ export const Episode = z.object({
 
 export type Episode = z.infer<typeof Episode>;
 
+/** Digests at scoring, indexed by review.files. Null means no readable replay at that index. */
+const EnvironmentDigests = z.array(ContentDigest.nullable()).max(20);
+
 export const Outcome = z.object({
   /** How the solve run ended (RunState, or `skipped`). */
   execution: z.string(),
@@ -396,6 +399,7 @@ export const Outcome = z.object({
   cleanup: z.enum(["pending", "done", "failed"]),
   /** What the adapter asked the trial page to show (null for older trials and adapters). */
   review: Review.nullable().default(null),
+  environmentDigests: EnvironmentDigests.optional(),
   /** Adapter metrics of the trial (besides `score`); kept also when the score is not trusted. */
   metrics: z.record(z.string(), z.number()).optional(),
   /** Why the result is not trustworthy, when the classification or the adapter knows. */
@@ -718,6 +722,7 @@ export const ReportEntry = z
      */
     trajectory: z.string().nullable().optional(),
     feedback: FeedbackRef.nullable().optional(),
+    environmentDigests: EnvironmentDigests.optional(),
     /** Selected solve Run only; method totals also include prior attempts. */
     tokens: RunTokens.nullable().optional(),
   })

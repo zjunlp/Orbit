@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pinEnvironment } from "../src/bench/evidence/environment.ts";
 import { queryEvidence } from "../src/bench/evidence/query.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
@@ -260,6 +261,49 @@ describe("evidence queries", () => {
     await expect(f.query({ cursor: "not-a-cursor" })).rejects.toThrow(/invalid evidence cursor/);
   });
 
+  it("selects and decodes one immutable report once across 10,000 paged scores", async () => {
+    const f = fixture();
+    await f.trial("base", outcome("valid", 4));
+    f.publish(1);
+    const report = f.store.report("job", 1);
+    const method = report?.methods[0];
+    const entry = method?.entries[0];
+    if (!report || !method || !entry) throw new Error("missing fixture");
+    report.revision = 2;
+    method.entries = Array.from({ length: 10_000 }, (_, i) => ({
+      ...entry,
+      task: String(i),
+      trial: `trial-${i}`,
+      sample: `${i}#1`,
+    }));
+    f.store.addReport(report);
+    const read = vi.spyOn(f.store, "report");
+    let cursor: string | undefined;
+    for (let i = 0; i < 10; i++) {
+      const page = await f.query({ reportRevision: 2, limit: 1000, cursor });
+      expect(page.counts.matched).toBe(10_000);
+      expect(page.samples.map((s) => s.position)).toEqual(
+        Array.from({ length: 1000 }, (_, j) => 1000 * i + j),
+      );
+      cursor = page.nextCursor ?? undefined;
+    }
+    expect(cursor).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("never reuses a continuation after the report is withdrawn or its job deleted", async () => {
+    const f = fixture();
+    await four(f);
+    f.publish(1);
+    const { nextCursor } = await f.query({ limit: 1 });
+    const cursor = nextCursor ?? "";
+    const job = f.store.getJob("job") as BenchJob;
+    f.store.putJob({ ...job, state: "running" });
+    await expect(f.query({ cursor })).rejects.toThrow(/no current report/);
+    f.store.deleteJob("job");
+    await expect(f.query({ reportRevision: 1, cursor })).rejects.toThrow(/not found/);
+  });
+
   it("delivers each revision's Agent trajectory and states why one cannot be", async () => {
     const f = fixture();
     await f.trial("t", outcome("valid", 4));
@@ -288,6 +332,16 @@ describe("evidence queries", () => {
   it("separates missing, unconvertible, truncated and withheld trajectories", async () => {
     const f = fixture();
     f.putRun("none");
+    f.putRun("raw");
+    f.store.putRun({
+      ...(f.store.getRun("raw") as Run),
+      transcript: {
+        agent: "pi",
+        home: "pi",
+        source: { format: "jsonl", glob: "sessions/*.jsonl" },
+      },
+    });
+    await f.trial("raw", outcome("valid", 4), { solveRunId: "raw" });
     f.putRun("broken");
     f.store.addEvent("broken", "trajectory_error", "native session is not valid JSONL");
     f.putRun("cut");
@@ -307,6 +361,7 @@ describe("evidence queries", () => {
       page.samples.map((s) => [s.task, s.evidence.agent_trajectory?.status]),
     );
     expect(status).toEqual({
+      raw: "unsupported",
       broken: "unconvertible",
       cut: "truncated",
       none: "missing",
@@ -344,11 +399,15 @@ describe("evidence queries", () => {
     expect(alone.samples[0]?.evidence.agent_trajectory?.content).toBeUndefined();
     const pass = await f.query({ outcome: "pass", include: [...include], content: true });
     expect(pass.samples[0]?.evidence.agent_trajectory?.status).toBe("out_of_scope");
-    const both = await f.query({ include: [...include], content: true });
-    expect(both.samples.map((s) => s.evidence.agent_trajectory?.status)).toEqual([
-      "available",
-      "available",
-    ]);
+    const first = await f.query({ include: [...include], content: true, limit: 1 });
+    const last = await f.query({
+      include: [...include],
+      content: true,
+      cursor: first.nextCursor ?? "",
+    });
+    expect(
+      [...first.samples, ...last.samples].map((s) => s.evidence.agent_trajectory?.status),
+    ).toEqual(["available", "available"]);
   });
 
   it("pins declared solve feedback and refuses changed or unselected bytes", async () => {
@@ -450,6 +509,63 @@ describe("evidence queries", () => {
     expect(byTask("never")).toMatchObject({ status: "missing", runs: [] });
   });
 
+  it("checks environment bytes for each phase and never mixes newer content into a report or export", async () => {
+    const f = fixture();
+    f.putRun("solve-t");
+    f.putRun("verify-t");
+    const solve = f.runs.dirs("solve-t").output;
+    const verify = f.runs.dirs("verify-t").output;
+    const dialogue = (text: string) =>
+      JSON.stringify({
+        version: 1,
+        kind: "conversation",
+        participants: [{ id: "agent", role: "agent", label: "Agent" }],
+        turns: [{ index: 0, events: [{ type: "message", actor: "agent", text }] }],
+        verdict: { passed: true },
+      });
+    const write = (dir: string, text: string) =>
+      writeFileSync(join(dir, "dialogue.json"), dialogue(text));
+    const o = outcome("valid", 4, {
+      review: {
+        items: [],
+        details: {},
+        files: [
+          { label: "Solve", phase: "solve", path: "dialogue.json", kind: "conversation" },
+          { label: "Verify", phase: "verify", path: "dialogue.json", fallback: "conversation" },
+          { label: "Missing", phase: "solve", path: "missing.json", kind: "conversation" },
+        ],
+      },
+    });
+    write(solve, "before");
+    write(verify, "verifier");
+    await pinEnvironment(o, solve, verify);
+    await f.trial("t", o, { verifyRunId: "verify-t" });
+    f.publish(1);
+    const include = ["environment_trajectory"] as const;
+    const read = async () =>
+      (await f.query({ reportRevision: 1, include: [...include], content: true })).samples[0]
+        ?.evidence.environment_trajectory?.files;
+    const digest = o.environmentDigests?.[0];
+    expect(digest).toMatch(/^sha256:/);
+    expect((await read())?.[0]).toMatchObject({ pinned: true, status: "available", digest });
+    write(solve, "changed answer");
+    writeFileSync(join(solve, "missing.json"), dialogue("late answer"));
+    const files = await read();
+    expect(files?.map((file) => file.status)).toEqual(["changed", "available", "missing"]);
+    expect(files?.[0]?.content).toBeUndefined();
+    expect(files?.[2]?.content).toBeUndefined();
+    const out = join(f.root, "replay-export");
+    await f.client.exportTrajectories({
+      jobs: ["job"],
+      reportRevision: 1,
+      include: [...include],
+      out,
+    });
+    const row = JSON.parse(readFileSync(join(out, "samples.jsonl"), "utf8"));
+    expect(row.evidence.environment_trajectory.files).toEqual(files);
+    expect(row.evaluation).toBe("valid");
+  });
+
   it("returns the verification, environment, artifacts and usage the revision adopted", async () => {
     const f = fixture();
     const review = {
@@ -487,6 +603,7 @@ describe("evidence queries", () => {
     expect(t?.environment_trajectory?.files[0]).toMatchObject({
       status: "available",
       kind: "conversation",
+      pinned: false,
       run: "solve-t",
       content: { turns: [{ sessionStepIds: [2] }] },
     });

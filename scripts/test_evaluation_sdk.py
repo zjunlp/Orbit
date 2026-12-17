@@ -676,7 +676,10 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual([s['task'] for s in result.samples(page_size=1)],['one','two','three'])
             self.assertEqual([b.get('cursor') for b in sent],[None,'1','2'])
             self.assertTrue(all(b['reportRevision']==1 and b['job']=='job-1' for b in sent))
+            self.assertEqual(len(result.scores), 3)
+            self.assertEqual(sent[-1]['limit'], 1000)
             rows=list(result.trajectories(outcome='fail',tasks=['two']))
+            self.assertNotIn('limit', sent[-1])
             self.assertEqual([r['trajectory'] for r in rows],[{'steps':[{'step_id':1}]}])
             self.assertEqual((sent[-1]['outcome'],sent[-1]['content'],sent[-1]['include']),('fail',True,['agent_trajectory']))
             self.client.trajectory_status='missing'

@@ -961,12 +961,19 @@ export class BenchService {
     return this.deps.store.reports(id);
   }
 
-  report(id: string, revision?: number): BenchReport | null {
+  report(id: string, revision?: number, cached?: BenchReport): BenchReport | null {
     const { store } = this.deps;
+    if (
+      cached?.jobId === id &&
+      revision === cached.revision &&
+      store.hasReport(id, revision, false)
+    )
+      return cached;
     const job = store.getJob(id);
     if (!job) throw new NotFoundError(`bench job not found: ${id}`);
     if (revision !== undefined) return store.report(id, revision);
     if (job.state === "running" || job.reportDue || store.hasOpenTrials(id)) return null;
+    if (cached?.jobId === id && store.hasReport(id, cached.revision, true)) return cached;
     return store.latestReport(id);
   }
 }

@@ -384,7 +384,7 @@ async function openOutputFile(
 }
 
 /** Bound both local output streams and worker responses even when the reported size changes. */
-export async function readFeedback(body: ReadableStream<Uint8Array>) {
+export async function readEvidence(body: ReadableStream<Uint8Array>, limit = 16 * 1024 * 1024) {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
@@ -393,7 +393,7 @@ export async function readFeedback(body: ReadableStream<Uint8Array>) {
       const part = await reader.read();
       if (part.done) break;
       bytes += part.value.byteLength;
-      if (bytes > 16 * 1024 * 1024) throw new Error("solve feedback exceeds 16 MiB");
+      if (bytes > limit) throw new RangeError("evidence file exceeds read limit");
       chunks.push(part.value);
     }
   } finally {
@@ -405,10 +405,10 @@ export async function readFeedback(body: ReadableStream<Uint8Array>) {
   return { data, digest, bytes };
 }
 
-export async function captureFeedback(dir: string, path: string) {
+export async function captureFeedback(dir: string, path: string, limit?: number) {
   const file = await outputFile(dir, path);
   if (!file) return null;
-  const { digest, bytes } = await readFeedback(file.body);
+  const { digest, bytes } = await readEvidence(file.body, limit);
   return { path, digest, bytes };
 }
 
