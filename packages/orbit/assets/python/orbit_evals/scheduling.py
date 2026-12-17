@@ -123,6 +123,14 @@ class ChainSchedule:
         self.directory = Path(work_root).resolve() / "scheduling" / chain
         self.identity = fingerprint([chain, released_at_ms, history])
 
+    def _transition(self, previous, batch):
+        """Return this search stage and whether it continued the previous opportunity.
+
+        Frameworks can omit a label for an unknown edge or return (None, None)
+        for held-out work that must not participate in online estimation.
+        """
+        return "step", True
+
     def __call__(self, *, batch, proposal=None, elapsed_ms=None):
         _label(batch)
         if (proposal is None) != (elapsed_ms is None):
@@ -143,15 +151,33 @@ class ChainSchedule:
                 if proposal is not None and saved["proposal"] != proposal:
                     raise EvaluationConflict("batch already belongs to another proposal")
                 return saved["hint"]
-            if proposal is not None and proposal in durations:
+            # Ticket serialization sorts dictionary keys. Follow the explicit search order.
+            previous = data.get("lastSearchBatch")
+            stage, continued = self._transition(previous, batch)
+            repeated = proposal is not None and proposal in durations
+            if stage is None and proposal is not None:
+                raise ValueError("held-out batches cannot advance search progress")
+            if repeated:
                 progress = batches[durations[proposal]["batch"]]["hint"]["progress"]
             else:
                 if proposal is not None:
                     durations[proposal] = {"batch": batch, "ms": elapsed_ms}
                 progress = scheduling_progress((d["ms"] for d in durations.values()),
                                                released_at_ms=self.released_at_ms)
-            hint = predict_workload(self.history, chain=self.chain, batch=batch,
+            hint = predict_workload(self.history if stage is not None else (),
+                                    chain=self.chain, batch=batch,
                                     as_of_ms=time_ns() // 1_000_000, progress=progress)
+            if stage is not None:
+                _label(stage)
+                online = {"stage": stage}
+                if previous is not None:
+                    online["previous"] = previous
+                    if continued is not None:
+                        online["continued"] = continued
+                        if continued:
+                            online["gapMs"] = 0 if repeated or proposal is None else elapsed_ms
+                hint["online"] = online
+                data["lastSearchBatch"] = batch
             batches[batch] = {"proposal": proposal, "hint": hint}
             receipt._save(data)
             return hint

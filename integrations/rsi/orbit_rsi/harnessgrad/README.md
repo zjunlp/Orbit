@@ -21,8 +21,8 @@ Append these options to the HarnessGrad run command.
 - Set `harness` for a fixed H₀, or add `bundle_from` for an editable CLI bundle. See the
   [RSI guide](../../../../docs/guides/rsi-evaluation.md) for the provider options.
 - HarnessGrad `9ab36b5` accepts an optional [scheduling object](../../../../docs/guides/rsi-evaluation.md#measured-progress-for-concurrent-chains)
-  in the provider file for automatic DGM and RRSI progress. Retain the work root and per-round
-  `workload.json` on recovery.
+  in the provider file for automatic DGM and RRSI progress. Search batches enable online estimates
+  without prior history. Retain the Orbit home, work root and per-round `workload.json` on recovery.
 - Keep HarnessGrad's `jobs` at 1. Orbit schedules all tasks and repetitions.
 - `feedback.py` returns the benchmark's aggregate and per-task repetitions in seed order.
   A failed measurement keeps diagnostics and has no aggregate. Missing traces have a status.

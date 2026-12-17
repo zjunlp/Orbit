@@ -9,6 +9,7 @@ import type {
 export type Work = {
   id: string;
   hint: SchedulingWorkload;
+  forecast?: SchedulingDecision["forecast"];
   ms?: number;
   createdAtMs?: number;
   fit: number;
@@ -19,11 +20,14 @@ type Batch = {
   activeMs: number;
   remainingMs: number;
   next?: Forecast;
+  gapMs?: number;
+  online: boolean;
   ready: TimedWork[];
   pending: number[];
 };
 
-const key = (x: Work) => JSON.stringify([x.hint.chain, x.hint.batch]);
+const key = (x: Work) =>
+  JSON.stringify([x.hint.chain, x.hint.batch, x.hint.online && x.hint.progress?.releasedAtMs]);
 const tail = (x: Batch) => (x.next ? x.next.gapMs + x.next.workMs : 0);
 const shortest = (a: Batch, b: Batch) => a.remainingMs - b.remainingMs;
 const feedback = (a: Batch, b: Batch) => tail(b) - tail(a) || shortest(a, b);
@@ -184,8 +188,10 @@ export function chooseRun(
   } satisfies Record<Ordering, string>;
   const idle = Math.max(1, Math.min(freeSlots, ready.length + pending.length));
   const projections = batchChoices(ready, active, pending, idle, choices, fallbacks);
+  const id = policy === "static-split" ? oldest.id : choices[policy];
   return {
-    id: policy === "static-split" ? oldest.id : choices[policy],
+    id,
+    forecast: ready.find((x) => x.id === id)?.forecast,
     policy,
     fallback: fallbacks[policy],
     fallbacks,
@@ -212,11 +218,20 @@ function batchChoices(
     const k = key(x);
     let b = groups.get(k);
     const n = x.hint.next;
+    const gapMs = x.forecast?.gapMs ?? n?.gapMs;
     if (!b) {
-      b = { activeMs: 0, remainingMs: 0, ready: [], pending: [], next: n };
+      b = {
+        activeMs: 0,
+        remainingMs: 0,
+        ready: [],
+        pending: [],
+        next: n,
+        gapMs,
+        online: Boolean(x.hint.online),
+      };
       groups.set(k, b);
     } else {
-      const gap = b.next?.gapMs !== n?.gapMs;
+      const gap = b.gapMs !== gapMs;
       const demand = gap || b.next?.workMs !== n?.workMs;
       if (b.ready.length && gap) fallbacks["gap-only"] = "inconsistent";
       if (b.ready.length && demand) fallbacks["feedback-first"] = "inconsistent";
@@ -248,10 +263,17 @@ function batchChoices(
   const pick = (compare: (a: Candidate, b: Candidate) => number) =>
     candidates.reduce((a, b) => (compare(a, b) <= 0 ? a : b)).ready[0].id;
   choices["sjf-cp"] = pick(shortest);
+  // Missing online successors are unknown, not terminal. Compare visible work
+  // until the required labels exist for each competing batch.
+  if (candidates.some((b) => b.online && b.gapMs === undefined))
+    fallbacks["gap-only"] ??= "missing-successor";
+  if (candidates.some((b) => b.online && !b.next))
+    fallbacks["feedback-first"] ??= "missing-successor";
+  if (all.some((b) => b.online && !b.next)) fallbacks.lookahead ??= "missing-successor";
+  for (const p of ["gap-only", "feedback-first"] as const)
+    if (fallbacks[p] === "missing-successor") choices[p] = choices["sjf-cp"];
   if (!fallbacks["gap-only"])
-    choices["gap-only"] = pick(
-      (a, b) => (b.next?.gapMs ?? 0) - (a.next?.gapMs ?? 0) || shortest(a, b),
-    );
+    choices["gap-only"] = pick((a, b) => (b.gapMs ?? 0) - (a.gapMs ?? 0) || shortest(a, b));
   if (!fallbacks["feedback-first"]) choices["feedback-first"] = pick(feedback);
   if (unknown.length) {
     fallbacks.lookahead = fallbacks["no-feedback"] = "missing-duration";
@@ -274,7 +296,8 @@ function batchChoices(
   }
   const projections = evaluate(false);
   choices["no-feedback"] = evaluate(true)[0]?.id ?? choices["sjf-cp"];
-  if (fallbacks.lookahead !== "inconsistent")
+  if (fallbacks.lookahead === "missing-successor") choices.lookahead = choices["no-feedback"];
+  else if (fallbacks.lookahead !== "inconsistent")
     choices.lookahead = projections[0]?.id ?? choices["feedback-first"];
   return projections;
 }

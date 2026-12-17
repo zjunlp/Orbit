@@ -321,3 +321,32 @@ it("reads validated daemon CAAS time scales, including an unbounded arrival band
     vi.unstubAllEnvs();
   }
 });
+
+it("keeps an unknown successor distinct from a terminal while comparing current work", () => {
+  const known = work("long", 200, { ...successor(200), online: { stage: "step" } });
+  const short = work("short", 20, { online: { stage: "step" } });
+  const decision = pick([known, short], "feedback-first");
+  expect(decision).toMatchObject({
+    fallback: "missing-successor",
+    id: "short",
+    choices: {
+      "online-lpt": "long",
+      "sjf-cp": "short",
+      "gap-only": "short",
+      "no-feedback": "short",
+      lookahead: "short",
+    },
+    fallbacks: { "gap-only": "missing-successor", lookahead: "missing-successor" },
+  });
+  expect(decision.fallbacks?.["sjf-cp"]).toBeUndefined();
+  expect(decision.fallbacks?.["online-lpt"]).toBeUndefined();
+  short.forecast = {
+    solveSamples: 1,
+    verifySamples: 0,
+    opportunities: 1,
+    continuations: 1,
+    workSamples: 0,
+    gapMs: 100,
+  };
+  expect(pick([known, short], "gap-only").id).toBe("long");
+});

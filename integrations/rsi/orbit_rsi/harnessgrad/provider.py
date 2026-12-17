@@ -16,6 +16,13 @@ from .._binding import HarnessBinding, selected_agent
 from .feedback import TRACE_PATH, measurement
 
 
+class _HarnessGradSchedule(ChainSchedule):
+    def _transition(self, previous, batch):
+        if batch.startswith("eval-"):
+            return None, None
+        return super()._transition(previous, batch)
+
+
 class HarnessGradProvider:
     def __init__(self, options):
         options = dict(options)
@@ -26,8 +33,10 @@ class HarnessGradProvider:
             raise ValueError('unknown HarnessGrad evaluation settings: ' + ', '.join(sorted(set(options) - allowed)))
         if not options.get('benchmark') or not options.get('work_root'):
             raise ValueError('HarnessGrad Orbit provider requires benchmark and work_root')
-        self.scheduling_workload = (ChainSchedule(options['work_root'], **scheduling)
-                                    if scheduling is not None else None)
+        self.scheduling_workload = (
+            _HarnessGradSchedule(options['work_root'], **scheduling)
+            if scheduling is not None else None
+        )
         self.binding = HarnessBinding(options)
         self.options = dict(options)
         self.client = EvaluationClient(work_root=options['work_root'],

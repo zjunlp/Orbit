@@ -200,13 +200,37 @@ class ProviderTests(unittest.TestCase):
         args = (self.candidate, ["one"], 1, self.context)
         with self.assertRaisesRegex(EvaluationConflict, "missing scheduling"):
             provider.evaluate(*args)
+        provider.scheduling_workload(batch="train-0")
         hint = provider.scheduling_workload(batch="train-1", proposal="dgm-1", elapsed_ms=500)
         original = provider.evaluate(*args, workload=hint)
         self.assertEqual(provider.client.body["workload"]["progress"]["sumMs"], 500)
-        provider.scheduling_workload(batch="train-3", proposal="dgm-3", elapsed_ms=900)
+        self.assertEqual(provider.client.body["workload"]["online"], {
+            "stage": "step", "previous": "train-0", "continued": True, "gapMs": 500,
+        })
+        self.assertEqual(provider.scheduling_workload(
+            batch="train-1", proposal="dgm-1", elapsed_ms=1), hint)
+        later = provider.scheduling_workload(batch="train-3", proposal="dgm-3", elapsed_ms=900)
+        self.assertEqual(later["online"]["previous"], "train-1")
         saved = provider.scheduling_workload(batch="train-1")
         self.assertEqual(provider.recover(*args, workload=saved), original)
         self.assertEqual(provider.client.submissions, 1)
+
+    def test_heldout_neither_uses_warm_estimates_nor_enters_the_search_chain(self):
+        options = {**self.provider.options, "scheduling": {
+            "chain": "rrsi", "released_at_ms": 100,
+            "history": [{"issued_ms": 1, "known_ms": 10, "solve_ms": [7]}],
+        }}
+        schedule = harnessgrad.create_provider(options).scheduling_workload
+        self.assertEqual(schedule(batch="train-0")["solveMs"], 7)
+        held = schedule(batch="eval-0")
+        self.assertEqual(set(held), {"chain", "batch", "progress"})
+        with self.assertRaisesRegex(ValueError, "held-out"):
+            schedule(batch="eval-1", proposal="side", elapsed_ms=9)
+        candidate = schedule(batch="train-1", proposal="rrsi-1", elapsed_ms=87)
+        self.assertEqual(candidate["progress"]["rounds"], 1)
+        self.assertEqual(candidate["online"], {
+            "stage": "step", "previous": "train-0", "continued": True, "gapMs": 87,
+        })
 
     def test_cold_start_progress_is_bound_on_recovery(self):
         workload = predict_workload([], chain="dgm", batch="r1", as_of_ms=1000,

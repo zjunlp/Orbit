@@ -508,6 +508,27 @@ export class OrbitClient {
 const enc = encodeURIComponent;
 const folderQuery = (f?: string) => (f ? `?folder=${enc(f)}` : "");
 
+/** Each dispatched Run contributes once, including cold starts and fallbacks. */
+export function schedulingForecastCoverage({ runs }: BenchTimeline) {
+  const coverage = {
+    solve: { estimated: 0, total: 0 },
+    verify: { estimated: 0, total: 0 },
+    next: { estimated: 0, total: 0 },
+  };
+  for (const { scheduling, phase } of runs) {
+    const forecast = scheduling?.forecast;
+    if (!forecast) continue;
+    if (phase === "solve" || phase === "verify") {
+      coverage[phase].total++;
+      const ms = phase === "solve" ? forecast.solveMs : forecast.verifyMs;
+      if (ms !== undefined) coverage[phase].estimated++;
+    }
+    coverage.next.total++;
+    if (forecast.next) coverage.next.estimated++;
+  }
+  return coverage;
+}
+
 /** Older timelines recorded a single fallback for the whole decision. */
 export function canCompareSchedulingChoices(
   { choices, fallback, fallbacks }: SchedulingDecision,

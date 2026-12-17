@@ -18,6 +18,27 @@ from .candidate import credentials, load_agent, plain
 from .feedback import NATIVE_FILE, project, scoring
 
 
+class _FlashSchedule(ChainSchedule):
+    def _transition(self, previous, batch):
+        if batch in ("test", "frozen-test"):
+            return None, None
+        if batch == "gepa-baseline":
+            return "baseline", None
+        match = re.fullmatch(r"gepa-(\d+)-(parent|screen|dev)", batch)
+        if not match:
+            return super()._transition(previous, batch)
+        index, stage = match.groups()
+        if stage == "parent":
+            if index == "0":
+                return stage, True if previous == "gepa-baseline" else None
+            prior = f"gepa-{int(index) - 1}"
+            if previous in (f"{prior}-parent", f"{prior}-screen"):
+                return stage, False
+            return stage, True if previous == f"{prior}-dev" else None
+        source = "parent" if stage == "screen" else "screen"
+        return stage, True if previous == f"gepa-{index}-{source}" else None
+
+
 class FlashRSIBenchmark(Benchmark):
     description = "Orbit-managed benchmark evaluation"
 
@@ -27,8 +48,9 @@ class FlashRSIBenchmark(Benchmark):
         self.client, self.catalog = client, catalog
         scale = self.options.pop("score_scale", "native")
         scheduling = self.options.pop("scheduling", None)
-        self.scheduling_workload = (ChainSchedule(client.work_root, **scheduling)
-                                    if scheduling is not None else None)
+        self.scheduling_workload = (
+            _FlashSchedule(client.work_root, **scheduling) if scheduling is not None else None
+        )
         self.binding = HarnessBinding(self.options)
         self.name = self.config["name"]
         self.primary_metric, self.bounds = scoring(catalog, scale)

@@ -624,6 +624,7 @@ it("passes request IDs through the CLI and exposes an exact recovery command", a
     chain: "demo",
     batch: "r2",
     progress: { rounds: 0, sumMs: 0, releasedAtMs: 100 },
+    online: { stage: "step", previous: "r1", continued: true, gapMs: 0 },
   };
   const args = [
     "bench",

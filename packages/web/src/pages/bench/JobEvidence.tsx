@@ -1,4 +1,4 @@
-import type { BenchJob, BenchReport } from "@zjunlp/orbit/contracts";
+import type { BenchJob, BenchReport, SchedulingDecision } from "@zjunlp/orbit/contracts";
 import { useState } from "react";
 import { IconDownload } from "../../components/icons.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
@@ -111,6 +111,14 @@ export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport 
               {new Date(workload.progress.releasedAtMs).toJSON() ?? "—"}
             </p>
           )}
+          {workload.online && (
+            <p>
+              Online estimation · Stage {workload.online.stage} ·{" "}
+              {workload.solveMs !== undefined || workload.verifyMs !== undefined || workload.next
+                ? "Initial estimates supplied below"
+                : "No initial estimates supplied"}
+            </p>
+          )}
           {workload.solveMs !== undefined && <p>Estimated lease per solve {workload.solveMs} ms</p>}
           {workload.verifyMs !== undefined && (
             <p>Estimated lease per verification {workload.verifyMs} ms</p>
@@ -196,6 +204,38 @@ export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport 
   );
 }
 
+function DispatchEstimates({
+  forecast,
+}: {
+  forecast: NonNullable<SchedulingDecision["forecast"]>;
+}) {
+  const lease = (ms: number | undefined, count: number) =>
+    ms === undefined ? "—" : `${ms} ms · ${count} local sample${count === 1 ? "" : "s"}`;
+  const { next, continuations, opportunities, workSamples } = forecast;
+  return (
+    <details className="inspection-breakdown">
+      <summary>Estimates at dispatch</summary>
+      <div>Solve {lease(forecast.solveMs, forecast.solveSamples)}</div>
+      <div>Verify {lease(forecast.verifyMs, forecast.verifySamples)}</div>
+      {opportunities > 0 && (
+        <div>
+          Observed continuations {continuations}/{opportunities}
+        </div>
+      )}
+      {!next && forecast.gapMs !== undefined && <div>Delay {forecast.gapMs} ms</div>}
+      {next && (
+        <>
+          <div>Next batch · Probability {next.probability}</div>
+          <div>
+            Delay {next.gapMs} ms · Work {next.workMs} ms
+          </div>
+          <div>Measured batches {workSamples}</div>
+        </>
+      )}
+    </details>
+  );
+}
+
 export function JobTiming({ id, active }: { id: string; active: boolean }) {
   const { query } = useLocation();
   const db = useAsync(
@@ -247,6 +287,9 @@ export function JobTiming({ id, active }: { id: string; active: boolean }) {
                       <div className="muted">
                         {r.method} · {r.trials.length} trials
                       </div>
+                      {r.scheduling?.forecast && (
+                        <DispatchEstimates forecast={r.scheduling.forecast} />
+                      )}
                     </td>
                     <td>{r.state}</td>
                     {[r.seconds.queue, r.seconds.start, r.seconds.run, r.seconds.cleanup].map(

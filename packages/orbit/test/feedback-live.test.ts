@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths, writeConfig } from "../src/config/paths.ts";
-import { isTerminal, type Run } from "../src/contracts/index.ts";
+import { isTerminal, type Run, SchedulingDecision } from "../src/contracts/index.ts";
 import { startDaemon } from "../src/daemon/server.ts";
 import { imageExists, inspectContainer } from "../src/executor/docker.ts";
 
@@ -120,6 +120,104 @@ describe.runIf(process.env.ORBIT_FEEDBACK_E2E === "1")("live feedback scheduling
       expect(Date.parse(String(next?.lease?.createdAt))).toBeGreaterThanOrEqual(
         Date.parse(String(holder?.lease?.releasedAt)),
       );
+      expect((await client.ledger()).leases).toEqual([]);
+    } finally {
+      await close();
+    }
+  }, 150_000);
+
+  it("updates queued work and learns a successor from released leases", async () => {
+    const { client, ready, close } = await liveDaemon("feedback-first");
+    const releasedAtMs = Date.now() - 2000;
+    const submit = (rounds: 0 | 1 | 2, phase: "solve" | "verify", hold = false) =>
+      client.submit({
+        backend: "process",
+        composeProjects: "sequential",
+        command: hold
+          ? ["sh", "-c", 'while [ ! -f "$1" ]; do sleep 0.1; done', "gate", ready]
+          : ["true"],
+        resources: { gpus: 0, cpus: 1, memGB: 0.25 },
+        timeoutMin: 2,
+        tags: { phase },
+        workload: {
+          chain: "a",
+          batch: `r${rounds}`,
+          progress: { rounds, sumMs: ([0, 120, 380] as const)[rounds], releasedAtMs },
+          online: {
+            stage: "step",
+            ...(rounds && {
+              previous: `r${rounds - 1}`,
+              continued: true,
+              gapMs: rounds === 1 ? 120 : 260,
+            }),
+          },
+        },
+      });
+    const measured = async ({ id }: Run) => {
+      const run = await finished(client, id);
+      expect(run.state).toBe("succeeded");
+      if (!run.lease?.releasedAt) throw new Error("missing released lease");
+      const ms = Date.parse(run.lease.releasedAt) - Date.parse(run.lease.createdAt);
+      expect(ms).toBeGreaterThan(0);
+      const events = (await client.events(id)).filter((event) => event.kind === "scheduling");
+      expect(events).toHaveLength(1);
+      const decision = SchedulingDecision.parse(JSON.parse(events[0]?.message ?? "{}"));
+      expect(decision).toMatchObject({ id, policy: "feedback-first" });
+      return { ms, forecast: decision.forecast };
+    };
+    try {
+      const first = await submit(0, "solve", true);
+      await expect
+        .poll(async () => (await client.get(first.id)).state, { timeout: 30_000 })
+        .toBe("running");
+      const queued = await submit(0, "solve");
+      await expect
+        .poll(async () => (await client.get(queued.id)).reason, { timeout: 30_000 })
+        .toContain("Docker concurrency");
+      writeFileSync(ready, "release");
+      const cold = await measured(first);
+      expect(cold.forecast).toEqual({
+        solveSamples: 0,
+        verifySamples: 0,
+        opportunities: 0,
+        continuations: 0,
+        workSamples: 0,
+      });
+      const sibling = await measured(queued);
+      expect(sibling.forecast).toMatchObject({ solveSamples: 1, solveMs: cold.ms });
+      expect((await client.get(queued.id)).spec.workload?.solveMs).toBeUndefined();
+
+      const solve = await measured(await submit(1, "solve"));
+      expect(solve.forecast).toMatchObject({
+        solveSamples: 2,
+        opportunities: 1,
+        continuations: 1,
+        workSamples: 0,
+      });
+      const verify = await measured(await submit(1, "verify"));
+      expect(verify.forecast).toMatchObject({
+        solveSamples: 3,
+        verifySamples: 0,
+        opportunities: 1,
+        continuations: 1,
+        workSamples: 0,
+      });
+      expect(verify.forecast?.next).toBeUndefined();
+      expect(verify.forecast?.gapMs).toBe(120);
+
+      const successor = await measured(await submit(2, "solve"));
+      expect(successor.forecast).toEqual({
+        solveSamples: 3,
+        solveMs: [cold.ms, sibling.ms, solve.ms].sort((a, b) => a - b)[1],
+        verifySamples: 1,
+        verifyMs: verify.ms,
+        opportunities: 2,
+        continuations: 2,
+        workSamples: 1,
+        gapMs: 190,
+        probability: 1,
+        next: { gapMs: 190, workMs: solve.ms + verify.ms, probability: 1 },
+      });
       expect((await client.ledger()).leases).toEqual([]);
     } finally {
       await close();

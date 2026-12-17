@@ -25,6 +25,7 @@ import {
 import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import type { RunContext } from "./context.ts";
 import { caasConfig, propose, schedulingPolicy } from "./feedback.ts";
+import { OnlineForecasts } from "./forecast.ts";
 import {
   holdsDocker,
   joinReasons,
@@ -63,6 +64,7 @@ export class Scheduler {
   private readonly policy = schedulingPolicy();
   readonly staticChains = this.policy === "static-split" ? splitChains() : undefined;
   private readonly caas = this.policy ? caasConfig() : undefined;
+  readonly forecasts = new OnlineForecasts();
   private readonly lastDispatch = new Map<string, number>();
   private sequence = 0;
   /** Process runs whose first compose environment is known to be up (the marker never goes away). */
@@ -197,6 +199,7 @@ export class Scheduler {
               this.lastDispatch,
               this.caas,
               protectedShares,
+              this.forecasts,
             )
           : undefined;
       if (ctx.stopped) return;

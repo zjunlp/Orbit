@@ -361,14 +361,61 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         task = provider._tasks["alpha"]
         with self.assertRaisesRegex(EvaluationError, "missing scheduling"):
             asyncio.run(provider.evaluate(self.target, [task]))
+        provider.scheduling_workload(batch="gepa-1-parent")
         hint = provider.scheduling_workload(batch="gepa-1-screen", proposal="gepa-1", elapsed_ms=31)
         result = asyncio.run(provider.evaluate(self.target, [task], workload=hint, call_id="c1"))
         self.assertEqual(self.client.calls[0][0]["workload"]["progress"]["sumMs"], 31)
+        self.assertEqual(self.client.calls[0][0]["workload"]["online"], {
+            "stage": "screen", "previous": "gepa-1-parent", "continued": True, "gapMs": 31,
+        })
         other = FlashRSIBenchmark(options, self.config, self.client, self.catalog)
         saved = other.scheduling_workload(batch="gepa-1-screen", proposal="gepa-1", elapsed_ms=90)
         self.assertEqual(asyncio.run(other.evaluate(self.target, [task], workload=saved, call_id="c1")),
                          result)
         self.assertEqual(len(self.client.calls), 1)
+
+    def test_gepa_labels_only_resolved_conditional_opportunities(self):
+        options = {"scheduling": {"chain": "gepa", "released_at_ms": 100}}
+        schedule = FlashRSIBenchmark(options, self.config, self.client, self.catalog).scheduling_workload
+        self.assertEqual(schedule(batch="gepa-baseline")["online"], {"stage": "baseline"})
+        self.assertEqual(schedule(batch="gepa-0-parent")["online"], {
+            "stage": "parent", "previous": "gepa-baseline", "continued": True, "gapMs": 0,
+        })
+        self.assertEqual(schedule(batch="gepa-1-parent")["online"], {
+            "stage": "parent", "previous": "gepa-0-parent", "continued": False,
+        })
+        schedule(batch="gepa-1-screen", proposal="gepa-1-screen", elapsed_ms=10)
+        self.assertEqual(schedule(batch="gepa-2-parent")["online"], {
+            "stage": "parent", "previous": "gepa-1-screen", "continued": False,
+        })
+        schedule(batch="gepa-2-screen", proposal="gepa-2-screen", elapsed_ms=15)
+        dev = schedule(batch="gepa-2-dev")
+        self.assertEqual(dev["online"], {
+            "stage": "dev", "previous": "gepa-2-screen", "continued": True, "gapMs": 0,
+        })
+        self.assertEqual(dev["progress"]["rounds"], 2)
+        self.assertEqual(schedule(batch="gepa-3-parent")["online"], {
+            "stage": "parent", "previous": "gepa-2-dev", "continued": True, "gapMs": 0,
+        })
+        self.assertEqual(schedule(batch="gepa-5-parent")["online"], {
+            "stage": "parent", "previous": "gepa-3-parent",
+        })
+
+    def test_opro_siblings_share_one_edge_and_heldout_is_excluded(self):
+        options = {"scheduling": {"chain": "opro", "released_at_ms": 100,
+                   "history": [{"issued_ms": 1, "known_ms": 10, "solve_ms": [7]}]}}
+        schedule = FlashRSIBenchmark(options, self.config, self.client, self.catalog).scheduling_workload
+        schedule(batch="opro-baseline")
+        first = schedule(batch="opro-0", proposal="opro-0", elapsed_ms=17)
+        self.assertEqual(first["online"], {
+            "stage": "step", "previous": "opro-baseline", "continued": True, "gapMs": 17,
+        })
+        self.assertEqual(schedule(batch="opro-0", proposal="opro-0", elapsed_ms=19), first)
+        for name in ("test", "frozen-test"):
+            self.assertEqual(set(schedule(batch=name)), {"chain", "batch", "progress"})
+        second = schedule(batch="opro-2", proposal="opro-2", elapsed_ms=45)
+        self.assertEqual(second["online"]["previous"], "opro-0")
+        self.assertEqual(second["progress"]["sumMs"], 62)
 
     def test_call_id_binds_progress_even_on_cold_start(self):
         task = self.provider._tasks["alpha"]

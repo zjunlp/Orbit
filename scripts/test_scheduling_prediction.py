@@ -1,4 +1,5 @@
 """Scheduling predictions use lease boundaries and already known feedback edges."""
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -38,6 +39,36 @@ class ProgressTests(unittest.TestCase):
         with self.assertRaises(EvaluationConflict):
             reopened.check(first)
 
+    def test_search_order_survives_sorted_receipts_and_late_replays(self):
+        first = self.chain(batch="train-8")
+        self.assertEqual(first["online"], {"stage": "step"})
+        second = self.chain(batch="train-10", proposal="dgm-10", elapsed_ms=101)
+        self.assertEqual(second["online"], {
+            "stage": "step", "previous": "train-8", "continued": True, "gapMs": 101,
+        })
+        restored = ChainSchedule(self.root, chain="swe.dgm", released_at_ms=100)
+        self.assertEqual(restored(batch="train-8"), first)
+        self.assertEqual(restored(batch="train-10", proposal="dgm-10", elapsed_ms=7), second)
+        third = restored(batch="train-12", proposal="dgm-12", elapsed_ms=333)
+        self.assertEqual(third["online"], {
+            "stage": "step", "previous": "train-10", "continued": True, "gapMs": 333,
+        })
+        self.assertEqual(third["progress"]["sumMs"], 434)
+        with self.assertRaises(EvaluationConflict):
+            restored.check({**third, "online": second["online"]})
+
+    def test_legacy_hints_remain_frozen_without_guessing_search_order(self):
+        old = {"chain": "swe.dgm", "batch": "initial",
+               "progress": scheduling_progress([], released_at_ms=100)}
+        self.chain.directory.mkdir(parents=True)
+        (self.chain.directory / "progress.json").write_text(json.dumps({
+            "identity": self.chain.identity, "durations": {},
+            "batches": {"initial": {"proposal": None, "hint": old}},
+        }))
+        self.assertEqual(self.chain(batch="initial"), old)
+        self.assertEqual(self.chain(batch="next")["online"], {"stage": "step"})
+        self.chain.check(old)
+
     def test_resume_cannot_change_chain_identity_or_proposal(self):
         self.chain(batch="screen", proposal="gepa-1", elapsed_ms=17)
         for options in ({"batch": "../x"}, {"batch": "x", "proposal": "g"},
@@ -62,6 +93,9 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(schedule(batch="screen"), screen)
         expanded = schedule(batch="dev")
         self.assertEqual(expanded["solveMs"], 600)
+        self.assertEqual(expanded["online"], {
+            "stage": "step", "previous": "screen", "continued": True, "gapMs": 0,
+        })
         self.assertEqual(expanded["progress"], screen["progress"])
         with self.assertRaises(EvaluationConflict):
             ChainSchedule(self.root, chain="gepa", released_at_ms=1)(batch="dev")

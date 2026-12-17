@@ -3,7 +3,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Command } from "commander";
-import { canCompareSchedulingChoices, type OrbitClient } from "../client/index.ts";
+import {
+  canCompareSchedulingChoices,
+  type OrbitClient,
+  schedulingForecastCoverage,
+} from "../client/index.ts";
 import {
   BenchJobFilter,
   BenchSubmissionRequestId,
@@ -109,7 +113,7 @@ export function registerBenchJobs(
     .option("--timeout <min>", "solve timeout per trial in minutes", numericOption("float"))
     .option(
       "--workload <json>",
-      "declare chain and batch with optional progress, solveMs, verifyMs and next",
+      "declare chain and batch with optional progress, online, solveMs, verifyMs and next",
     )
     .option(
       "--checkpoint <GB>",
@@ -404,6 +408,10 @@ export function registerBenchJobs(
           `Scheduling · ${decisions.length} decisions · ${multi.length} with ≥2 feasible chains · ${total.toFixed(2)} ms planning total`,
           compare("lookahead", "feedback-first"),
         ];
+        const coverage = Object.entries(schedulingForecastCoverage(t))
+          .filter(([, counts]) => counts.total > 0)
+          .map(([name, counts]) => `${name} ${counts.estimated}/${counts.total}`);
+        if (coverage.length) lines.push(`Dispatch estimates · ${coverage.join(" · ")}`);
         for (const policy of ["online-lpt", "caas-adapted"] as const) {
           if (decisions.some((d) => d.choices[policy])) lines.push(compare(policy, "fifo"));
         }

@@ -239,11 +239,23 @@ with the evaluation checkpoints. The SDK freezes the hint by batch and counts a 
 only once across repeated calls. A different release or forecast history requires a fresh root.
 When enabled, the provider rejects an evaluation missing its framework hint.
 
-An optional `history` list under `scheduling` accepts JSON objects matching
-`SchedulingObservation`, including `issued_ms`, `known_ms` and `solve_ms`. Only entries known
-before the batch is first prepared contribute to predictions. With no history the plugin
-still supplies measured progress but omits estimates. See the
-[scheduling guide](feedback-scheduling.md) for daemon settings and fallback behavior.
+No profiling run or history file is required. With a scheduling policy enabled, the daemon
+learns solve and separate verification times from released local leases, including earlier
+Runs of the same batch. The plugin freezes each new search batch's stage and incoming
+transition in `workload.online`. DGM, RRSI and OPRO use a common step type within their
+own chains. GEPA separates parent checks, screening and expansion. A skipped branch counts
+only when the next iteration confirms it. Held-out scoring contributes no observations.
+
+Use one chain per method and benchmark. Submit batches in sequence and reuse the batch name
+for siblings. A new batch closes the previous one. Keep the original Orbit home and SDK
+checkpoints on restart. Use a fresh home, release and work root for independent comparisons.
+Prior checkpoints retain their original hints, including any without online metadata.
+
+For a warm start only, `history` accepts JSON objects matching `SchedulingObservation`,
+including `issued_ms`, `known_ms` and `solve_ms`. Rows known before the first preparation
+of a batch supply initial estimates. Each field yields to its local estimate as observations
+arrive. The frozen request stays unchanged. Inspect actual estimates with
+`orbit bench timeline <job> --json`. See the [scheduling guide](feedback-scheduling.md).
 
 ### HarnessGrad
 

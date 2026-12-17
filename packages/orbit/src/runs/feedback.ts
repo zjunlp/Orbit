@@ -16,6 +16,7 @@ import {
 } from "../resources/allocate.ts";
 import { type CaasConfig, chooseRun, defaultCaas, type Work } from "../resources/feedback.ts";
 import type { RunContext } from "./context.ts";
+import type { OnlineForecasts } from "./forecast.ts";
 import { dockerSlots, holdsDocker, startBlocker } from "./placement.ts";
 
 export function schedulingPolicy(value = process.env.ORBIT_SCHEDULING_POLICY) {
@@ -47,13 +48,6 @@ export function caasConfig(): CaasConfig {
   };
 }
 
-function work(run: Run, elapsed = 0): Work {
-  const hint = run.spec.workload;
-  if (!hint) throw new Error("missing workload");
-  const ms = workloadDuration(hint, run.spec.tags, elapsed, Boolean(run.endedAt));
-  return { id: run.id, hint, ms, fit: 0, createdAtMs: Date.parse(run.createdAt) };
-}
-
 /** Only local, consecutive, equally ranked, unprotected Runs may trade places.
  * These checks are advisory. The ordinary scheduler rechecks the winner. */
 export async function propose(
@@ -68,6 +62,7 @@ export async function propose(
   last: ReadonlyMap<string, number>,
   caas: CaasConfig | undefined,
   protectedShares: ReadonlyMap<string, string>,
+  forecasts: OnlineForecasts,
 ): Promise<SchedulingDecision | undefined> {
   const first = queue[index];
   if (!first?.spec.workload || startBlocker(res, first.spec)) return;
@@ -114,6 +109,23 @@ export async function propose(
       : leases;
   const cpu = cpuCapacity(snapshot.cpu, guarded).freeCpus;
   const memory = memoryCapacity(snapshot.memory, guarded).freeGB;
+  const now = Date.now();
+  function work(run: Run, elapsed = 0): Work {
+    const submitted = run.spec.workload;
+    if (!submitted) throw new Error("missing workload");
+    const createdAtMs = Date.parse(run.createdAt);
+    const forecast = forecasts.estimate(ctx.store, submitted, createdAtMs, now);
+    const hint = forecast
+      ? {
+          ...submitted,
+          solveMs: forecast.solveMs,
+          verifyMs: forecast.verifyMs,
+          next: forecast.next,
+        }
+      : submitted;
+    const ms = workloadDuration(hint, run.spec.tags, elapsed, Boolean(run.endedAt));
+    return { id: run.id, hint, ms, fit: 0, createdAtMs, forecast };
+  }
   const ready: Work[] = [];
   let slots = Infinity;
   for (const r of candidates) {
@@ -136,7 +148,6 @@ export async function propose(
     ready.push(x);
   }
   if (!ready.length) return;
-  const now = Date.now();
   const active: Work[] = [];
   for (const l of leases) {
     const r = ctx.store.getRun(l.runId);

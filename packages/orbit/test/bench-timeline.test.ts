@@ -169,6 +169,7 @@ it("summarizes multi-chain comparisons without counting fallbacks or changing JS
   expect(summary).toContain("lookahead vs feedback-first · differ in 1/1 comparisons");
   expect(summary).not.toContain("online-lpt");
   expect(summary).not.toContain("caas-adapted");
+  expect(summary).not.toContain("Dispatch estimates");
   expect(summary).toContain("3.75 ms planning total");
   expect(await invoke("--json")).toEqual(data);
   timeline.mockResolvedValue({ ...data, runs: data.runs.slice(1) });
@@ -223,6 +224,39 @@ it("summarizes multi-chain comparisons without counting fallbacks or changing JS
   expect(compared).toContain("online-lpt vs fifo · differ in 1/2 comparisons");
   expect(compared).toContain("caas-adapted vs fifo · differ in 1/1 comparisons");
   expect(await invoke("--json")).toEqual(modern);
+  const cold = {
+    solveSamples: 0,
+    verifySamples: 0,
+    opportunities: 0,
+    continuations: 0,
+    workSamples: 0,
+  };
+  const learned = {
+    ...cold,
+    solveSamples: 1,
+    solveMs: 100,
+    opportunities: 2,
+    continuations: 1,
+    workSamples: 1,
+    next: { gapMs: 5, workMs: 300, probability: 0.5 },
+  };
+  const online = BenchTimeline.parse({
+    ...data,
+    runs: [
+      { ...row, scheduling: { ...decision, forecast: cold, fallback: "missing-duration" } },
+      { ...row, runId: "s", scheduling: { ...decision, id: "s", forecast: learned } },
+      {
+        ...row,
+        runId: "v",
+        phase: "verify",
+        scheduling: { ...decision, id: "v", forecast: learned },
+      },
+      { ...row, runId: "u", scheduling: { ...decision, id: "u" } },
+    ],
+  });
+  timeline.mockResolvedValue(online);
+  expect(await invoke()).toContain("Dispatch estimates · solve 1/2 · verify 0/1 · next 2/3");
+  expect(await invoke("--json")).toEqual(online);
   timeline.mockResolvedValue({ ...data, runs: [row] });
   expect(await invoke()).not.toContain("Scheduling");
 });

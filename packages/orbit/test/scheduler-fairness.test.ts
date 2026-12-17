@@ -1350,3 +1350,83 @@ it("restricts a static scheduling decision to the available shares after outside
     choices: { "static-split": "peer", fifo: "peer" },
   });
 });
+
+it.each([
+  ["fifo", "short"],
+  ["chain-rr", "short"],
+  ["sjf-cp", "short"],
+  ["online-lpt", "long"],
+  ["feedback-first", "long"],
+  ["lookahead", "long"],
+] as const)(
+  "shares learned durations and successors in %s without changing submissions",
+  async (policy, winner) => {
+    const f = withPolicy(policy);
+    const start = Date.now() - 60_000;
+    const iso = (ms: number) => new Date(start + ms).toISOString();
+    function online(chain: string, round: number, ms: number) {
+      return {
+        resources: { cpus: 1, memGB: 1 },
+        tags: { phase: "solve" },
+        workload: {
+          chain,
+          batch: String(round),
+          progress: { releasedAtMs: start, rounds: round, sumMs: round * ms },
+          online: {
+            stage: "step",
+            ...(round > 0 ? { previous: String(round - 1), continued: true, gapMs: ms } : {}),
+          },
+        },
+      };
+    }
+    for (const [chain, ms] of [
+      ["short", 20],
+      ["long", 400],
+    ] as const) {
+      for (const i of [0, 1]) {
+        const run = queue(f, chain + i, 0, 0, online(chain, i, ms));
+        const t = 1000 + i * 1000;
+        run.createdAt = iso(t - 10);
+        run.cleanup = "done";
+        run.state = "succeeded";
+        run.lease = Lease.parse({
+          id: run.id,
+          runId: run.id,
+          node: "fixture",
+          gpuIds: [],
+          cpus: 1,
+          memGB: 1,
+          state: "released",
+          createdAt: iso(t),
+          releasedAt: iso(t + ms),
+        });
+        f.store.putRun(run);
+      }
+      queue(f, chain, 0, chain === "short" ? 2000 : 1000, online(chain, 2, ms));
+    }
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith(winner);
+    const event = f.store.events(winner).find((e) => e.kind === "scheduling");
+    const decision = JSON.parse(event?.message ?? "{}");
+    const ms = winner === "short" ? 20 : 400;
+    expect(decision).toMatchObject({
+      policy,
+      forecast: {
+        solveSamples: 2,
+        solveMs: ms,
+        opportunities: 2,
+        workSamples: 1,
+        next: { gapMs: ms, workMs: ms, probability: 1 },
+      },
+      choices: {
+        fifo: "short",
+        "online-lpt": "long",
+        "sjf-cp": "short",
+        "feedback-first": "long",
+        lookahead: "long",
+      },
+    });
+    expect(decision.fallback).toBeUndefined();
+    expect(f.runs.get(winner)?.spec.workload?.solveMs).toBeUndefined();
+  },
+);

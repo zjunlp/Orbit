@@ -320,21 +320,43 @@ const SchedulingProgress = z
   })
   .refine((p) => p.rounds !== 0 || p.sumMs === 0, "initial progress must have zero elapsed time");
 
-/** Queue order only. Cold starts can declare identity and progress without forecasts. */
-export const SchedulingWorkload = z.strictObject({
-  chain: ProfileName,
-  batch: ProfileName,
-  progress: SchedulingProgress.optional(),
-  solveMs: z.int().positive().optional(),
-  verifyMs: z.int().positive().optional(),
-  next: z
-    .strictObject({
-      gapMs: z.int().nonnegative(),
-      workMs: z.int().positive(),
-      probability: z.number().min(0).max(1).default(1),
-    })
-    .optional(),
+const Successor = z.strictObject({
+  gapMs: z.int().nonnegative(),
+  workMs: z.int().positive(),
+  probability: z.number().min(0).max(1).default(1),
 });
+
+/** The current batch closes its predecessor. A label describes that incoming
+ * edge, while stage groups opportunities going out of the current batch. */
+const OnlineBatch = z
+  .strictObject({
+    stage: ProfileName,
+    previous: ProfileName.optional(),
+    continued: z.boolean().optional(),
+    gapMs: z.int().nonnegative().optional(),
+  })
+  .refine(
+    (b) =>
+      (b.continued === undefined || b.previous !== undefined) &&
+      (b.continued === true) === (b.gapMs !== undefined),
+    "a labeled edge requires a predecessor and a gap only on continuation",
+  );
+
+/** Queue order only. Cold starts can declare identity and progress without forecasts. */
+export const SchedulingWorkload = z
+  .strictObject({
+    chain: ProfileName,
+    batch: ProfileName,
+    progress: SchedulingProgress.optional(),
+    solveMs: z.int().positive().optional(),
+    verifyMs: z.int().positive().optional(),
+    next: Successor.optional(),
+    online: OnlineBatch.optional(),
+  })
+  .refine(
+    (w) => !w.online || (w.progress !== undefined && w.online.previous !== w.batch),
+    "online estimation requires progress and a distinct predecessor",
+  );
 export type SchedulingWorkload = z.infer<typeof SchedulingWorkload>;
 
 /** Interpret the producer's phase tags once at the Run boundary. A shared solve
@@ -345,7 +367,10 @@ export function workloadDuration(
   elapsed: number,
   ended: boolean,
 ): number | undefined {
-  const ms = tags.phase === "verify" ? (hint.verifyMs ?? hint.solveMs) : hint.solveMs;
+  const ms =
+    tags.phase === "verify"
+      ? (hint.verifyMs ?? (hint.online ? undefined : hint.solveMs))
+      : hint.solveMs;
   if (ms === undefined) return;
   const remaining = Math.max(1, ms - elapsed);
   if (ended || tags.phase !== "solve" || tags.verification !== "orbit:separate") return remaining;
@@ -374,6 +399,7 @@ const SchedulingFallback = z.enum([
   "inconsistent",
   "budget",
   "missing-duration",
+  "missing-successor",
   "missing-progress",
   "invalid-release",
 ]);
@@ -385,6 +411,20 @@ export const SchedulingDecision = z
     id: z.string().min(1),
     policy: z.string().min(1),
     fallback: SchedulingFallback.optional(),
+    forecast: z
+      .object({
+        solveSamples: z.int().nonnegative(),
+        verifySamples: z.int().nonnegative(),
+        opportunities: z.int().nonnegative(),
+        continuations: z.int().nonnegative(),
+        workSamples: z.int().nonnegative(),
+        gapMs: z.int().nonnegative().optional(),
+        probability: z.number().min(0).max(1).optional(),
+        solveMs: z.int().positive().optional(),
+        verifyMs: z.int().positive().optional(),
+        next: Successor.optional(),
+      })
+      .optional(),
     fallbacks: z.record(z.string().min(1), SchedulingFallback).optional(),
     caas: z
       .object({

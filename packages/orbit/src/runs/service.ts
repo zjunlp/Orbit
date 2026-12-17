@@ -431,6 +431,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
           throw new UserError(`${r.id}: checkpoint image removal failed; run records retained`);
       }
       this.store.deleteRuns(unique);
+      this.scheduler.forecasts.clear();
       const leftovers: string[] = [];
       for (const r of runs)
         if (!(await cleanup.removeDir(this.context, r))) leftovers.push(this.dirs(r.id).root);
@@ -1119,6 +1120,9 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   private changed(run: Run, event?: RunEvent): void {
     const change = { run: structuredClone(run.remote ? (this.get(run.id) ?? run) : run), event };
-    this.store.afterCommit(() => this.emit("change", change));
+    this.store.afterCommit(() => {
+      if (change.run.spec.workload?.online) this.scheduler.forecasts.observe(change.run);
+      this.emit("change", change);
+    });
   }
 }

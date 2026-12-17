@@ -30,6 +30,8 @@ evaluation:
 
 FlashRSI `f8110f4` supports a [scheduling object](../../../../docs/guides/rsi-evaluation.md#measured-progress-for-concurrent-chains)
 under `evaluation.options`. GEPA and OPRO send measured proposal times and stable call IDs.
+The daemon learns from zero history. GEPA labels conditional transitions separately and
+held-out scoring stays out of the search history.
 Retain the work root on replay. This revision already includes call ID support, so skip the patch below.
 
 ## Resume a measurement
