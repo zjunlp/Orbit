@@ -25,6 +25,10 @@ SUMMARY = "orbit-harbor.json"
 CONNECTOR = "orbit"
 
 
+class OrbitCancellationError(RuntimeError):
+    """Harbor must not grade while the Agent could still be writing."""
+
+
 def _agent_commands(command: str, remote: str) -> tuple[str, str]:
     """Give the Docker exec its own group. Cancelling the compose client alone leaves it running."""
     import shlex
@@ -154,9 +158,14 @@ def _connector_class():
             try:
                 result = await environment.exec(launch)
             except asyncio.CancelledError:
-                stopped = await environment.exec(cancel, timeout_sec=15, user="root")
+                # Dispatch immediately. The Docker round trip has its own limit after Harbor cancels.
+                try:
+                    stopped = await environment.exec(cancel, timeout_sec=120, user="root")
+                except Exception as exc:
+                    # A bare TimeoutError here would be classified as a gradable Agent timeout.
+                    raise OrbitCancellationError("Agent cancellation failed before grading") from exc
                 if stopped.return_code != 0:
-                    raise RuntimeError("Could not confirm Agent cancellation before grading") from None
+                    raise OrbitCancellationError("Could not confirm Agent cancellation before grading") from None
                 raise
             finally:
                 try:
@@ -319,6 +328,9 @@ async def _run(request: dict, argv: list[str]) -> dict:
         trial_name=request["trialName"],
         trials_dir=_trials_dir(request),
         agent=AgentConfig(**selected, override_timeout_sec=agent.get("overrideTimeoutSec")),
+        override_error_policy={
+            OrbitCancellationError.__name__: {"should_grade": False, "has_valid_reward": False}
+        } if agent["name"] == CONNECTOR else {},
         **_verifier_options(request),
         # Orbit removes the run's containers, networks and volumes by label once the Run ends; Harbor's
         # delete=True would also remove the images it built and rebuild them for every trial.

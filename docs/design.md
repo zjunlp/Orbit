@@ -512,7 +512,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
   认证与 bundle，连接器经 `$ORBIT_AGENT_HANDOFF` 把 CLI 与 Agent home 上传到 Harbor 环境、以 Harbor 的指令运行、再取回 home，原生任务与 Harbor 任务因此运行同一 Harness。
   失败不切换运行时；Harbor 的官方口径（mean reward，无奖励计 0）声明为 `official`。
-  Harbor 取消 CLI 执行时，连接器先核对本次启动标识与独立进程组，再终止组内进程并取回轨迹。取消失败按运行异常处理。
+  Harbor 取消 CLI 执行时，连接器先核对本次启动标识与独立进程组，再立即发出终止指令并取回轨迹。解题时限不变，Docker 取消确认另限 120 秒。未确认停止时禁止判分，按运行异常处理。
   五个直连与三个桥接配方都要求 `harborPython`，探测并固定 `harborVersion`，版本不符时终止。源码登记注明 Git 修订，官方 Trial 的任务摘要取自其锁文件。
   桥接只补充上游要求的配置、镜像与判分，保留官方 Trial 的无效判定。自行验证的可信进程 runner 从 `passEnv` 解析判分变量，Agent 使用独立的交接文件。
   旧登记须重新登记后再提交。旧作业沿用冻结快照，报告与产物可读。内置 Harbor 与随包桥接均不支持 `rescore`，在修改已有裁决前拒绝请求。
