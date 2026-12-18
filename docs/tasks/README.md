@@ -155,6 +155,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Agents, auth, plugins, notifications
 
+- [20261218](20261218-agent-return.md) Allow for slow Docker dispatch when returning private Agent transcripts
 - [20261215](20261215-d1-harness-core.md) D1.1–D1.4 Harness launch, admission, portable identity and shared framework interfaces
 - [20261215](20261215-d1-harness-audit.md) D1 Agent and Harness audit, offline reproductions and design for reusable RSI configurations
 

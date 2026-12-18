@@ -234,6 +234,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 - **after 阶段**：主命令结束后在**同一容器**内运行，先采集命令留下的状态，再复制 `tests/` 等输入
   并按需切换网络。主命令以阶段脚本包装，退出码落文件，daemon 重启后接着等。Run 的 state/exitCode 只反映主命令。
 - **hooks / mkdirs**：主命令结束后、采集前在主容器和服务容器执行的命令，失败只记事件。
+  以 root 运行 CLI Agent 的 Docker 求解先用内置 hook 归还私有轨迹目录的所有权。该步骤含 Docker 派发，限时 300 秒。求解、判分与适配器自定义 hook 的时限各自不变。
 - **结束阶段持久化**：`Run.phases` 按 quiesce → finalize → render → collect 记录进度与绝对 deadline；重启后继续、不重复已完成步骤；
   取消仍执行 finalize 与采集，只跳过 render。服务按逆拓扑顺序停止。租约直到主容器、服务、网络和卷确认删除才释放。
 

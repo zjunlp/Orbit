@@ -362,10 +362,12 @@ it("returns root Agent transcripts to the daemon before adapter hooks", () => {
     toRunSpec({ ...input, ...over }, method("claude-code"), benchmark, "solve", () =>
       requireAgent("claude-code"),
     );
-  expect(plan().hooks).toEqual([
+  const solve = plan({ timeoutMin: 7 });
+  expect(solve.timeoutMin).toBe(7);
+  expect(solve.hooks).toEqual([
     {
       command: `chown -hR ${process.getuid?.()}:${process.getgid?.()} /orbit/agent`,
-      timeoutSec: 30,
+      timeoutSec: 300,
     },
     kill,
   ]);
