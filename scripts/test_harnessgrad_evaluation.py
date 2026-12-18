@@ -155,6 +155,117 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(execution['digest'], source_digest(execution['source']))
         self.assertEqual(self.provider.client.body['expectedBenchmarkDigest'], 'sha256:' + 'a' * 64)
 
+    def test_unit_scale_preserves_official_evidence_and_separates_recovery(self):
+        options = dict(self.provider.options, score_scale='unit')
+        provider = harnessgrad.create_provider(options)
+        provider.client.official['unit'] = 'task'
+        catalog = provider.catalog(self.context['dataset'])
+        self.assertEqual(catalog['metric'], {'name': 'score', 'direction': 'maximize',
+                                             'scale': 'unit', 'native_range': [0, 100]})
+        args = (self.candidate, ['one'], 2, self.context)
+        result = provider.evaluate(*args)
+        self.assertEqual(result['aggregate']['metric'], catalog['metric'])
+        self.assertEqual(result['aggregate']['value'], 0.00125)
+        self.assertEqual(result['report']['methods'][0]['official']['value'], 0.125)
+        measured = result['measurement']
+        self.assertEqual(measured['per_task'], {'one': 0.5})
+        self.assertEqual(measured['per_task_trials'], {'one': [0.25, 0.75]})
+        self.assertEqual(measured['trial_verdicts']['one'][0]['score'], 0.25)
+        self.assertEqual(measured['verdicts']['one']['evidence']['value'], 25)
+        self.assertIn('0.25', measured['verdicts']['one']['detail'])
+        self.assertEqual(result, provider.recover(*args))
+        self.assertEqual(provider.client.submissions, 1)
+        self.provider.client = provider.client
+        self.provider.catalog(self.context['dataset'])
+        with self.assertRaises(EvaluationConflict):
+            self.provider.recover(*args)
+
+    def test_unit_scale_preserves_missing_samples_and_valid_zeros(self):
+        p = harnessgrad.create_provider(dict(self.provider.options, score_scale='unit'))
+        p.client.official['unit'] = 'sample'
+        p.client.primary = 'resolved'
+        p.client.scores = {1: 0, 2: 100}
+        p.client.invalid.add(('two', 2))
+        p.catalog(self.context['dataset'])
+        result = p.evaluate(self.candidate, ['one', 'two'], 2, self.context)
+        self.assertFalse(result['validity']['valid'])
+        self.assertIsNone(result['aggregate']['value'])
+        measured = result['measurement']
+        self.assertEqual(measured['per_task_trials'], {'one': [0, 1]})
+        self.assertEqual([v['score'] for v in measured['trial_verdicts']['two']], [0, None])
+        self.assertIsNone(measured['invalid']['two']['trials'][0]['value'])
+
+    def test_unit_scale_keeps_a_missing_official_metric_invalid(self):
+        p = harnessgrad.create_provider(dict(self.provider.options, score_scale='unit'))
+        p.client.primary = 'resolved'
+        p.client.scores[1] = None
+        p.catalog(self.context['dataset'])
+        result = p.evaluate(self.candidate, ['one'], 2, self.context)
+        self.assertFalse(result['validity']['valid'])
+        self.assertIsNone(result['aggregate']['value'])
+        self.assertNotIn('one', result['measurement']['per_task'])
+        trials = result['measurement']['trial_verdicts']['one']
+        self.assertEqual([v['score'] for v in trials], [None, 0.75])
+
+    def test_unit_scale_requires_a_valid_range_and_respects_the_lower_bound(self):
+        p = harnessgrad.create_provider(dict(self.provider.options, score_scale='unit'))
+        p.client.official.update(metric='other', unit='task')
+        p.client.primary = 'other'
+        native = p.client.catalog('fixture')
+        p.client.catalog = lambda name, agent=None: native
+        for bounds in (None, [0, 0], [2, 1], [0, float('inf')], ['a', 'z']):
+            native['metrics'][0]['range'] = bounds
+            with self.assertRaisesRegex(ValueError, 'range'):
+                p.catalog(self.context['dataset'])
+        native['metrics'][0]['range'] = [-1, 1]
+        p.catalog(self.context['dataset'])
+        args = (self.candidate, ['one'], 1, self.context)
+        result = p.evaluate(*args)
+        self.assertEqual(result['aggregate']['value'], 0.5625)
+        self.assertEqual(result['measurement']['per_task'], {'one': 0.95})
+        self.assertEqual(result['measurement']['verdicts']['one']['evidence']['value'], 0.9)
+        native['metrics'][0]['range'] = [0, 1]
+        p.catalog(self.context['dataset'])
+        with self.assertRaises(EvaluationConflict):
+            p.recover(*args)
+
+    def test_unit_scale_rejects_out_of_range_trials_and_aggregates(self):
+        p = harnessgrad.create_provider(dict(self.provider.options, score_scale='unit'))
+        p.client.official['unit'] = 'sample'
+        p.catalog(self.context['dataset'])
+        args = (self.candidate, ['one'], 1, self.context)
+        p.client.scores[1] = 101
+        with self.assertRaisesRegex(EvaluationError, 'range'):
+            p.evaluate(*args)
+        p.client.entries[0]['value'] = 50
+        p.client.entries[0]['verdict']['score'] = 50
+        p.client.result['report']['methods'][0]['official']['value'] = -1
+        with self.assertRaisesRegex(EvaluationError, 'range'):
+            p.recover(*args)
+
+    def test_unit_scale_does_not_promote_a_partial_aggregate(self):
+        p = harnessgrad.create_provider(dict(self.provider.options, score_scale='unit'))
+        p.catalog(self.context['dataset'])
+        args = (self.candidate, ['one'], 1, self.context)
+        p.evaluate(*args)
+        p.client.result['report']['methods'][0]['official']['partial'] = True
+        result = p.recover(*args)
+        self.assertFalse(result['validity']['valid'])
+        self.assertIsNone(result['aggregate']['value'])
+        self.assertEqual(result['measurement']['per_task'], {'one': 0.25})
+        self.assertEqual(p.client.submissions, 1)
+
+    def test_explicit_native_default_reopens_existing_round(self):
+        args = (self.candidate, ['one'], 1, self.context)
+        original = self.provider.evaluate(*args)
+        p = harnessgrad.create_provider(dict(self.provider.options, score_scale='native'))
+        p.client = self.provider.client
+        p.catalog(self.context['dataset'])
+        self.assertEqual(p.recover(*args), original)
+        self.assertEqual(p.client.submissions, 1)
+        with self.assertRaisesRegex(ValueError, 'score_scale'):
+            harnessgrad.create_provider(dict(self.provider.options, score_scale='percent'))
+
     def test_recovery_uses_existing_checkpoint_and_checks_intent(self):
         client = self.provider.client
         args = (self.candidate, ['one'], 2, self.context)
@@ -332,7 +443,13 @@ class ProviderTests(unittest.TestCase):
             provider.evaluate({**self.candidate, "digest": "edited"}, ["one"], 2, next_round)
 
     def test_harbor_cli_preserves_public_goal_and_fractional_reward_on_recovery(self):
-        options = {**self.provider.options, "harness": {"name": "h0", "agent": "custom"}}
+        for scale, expected in (("native", 25), ("unit", 0.25)):
+            with self.subTest(scale=scale):
+                self.check_harbor_reward(scale, expected)
+
+    def check_harbor_reward(self, scale, expected):
+        options = {**self.provider.options, "harness": {"name": "h0", "agent": "custom"},
+                   "score_scale": scale}
         provider = harnessgrad.create_provider(options)
         client = provider.client
         client.primary = "resolved"
@@ -353,12 +470,17 @@ class ProviderTests(unittest.TestCase):
             return result
 
         client.evaluate = single_run
-        args = (self.candidate, ["one"], 1, self.context)
+        context = {**self.context, "artifacts_dir": str(self.root / scale)}
+        Path(context["artifacts_dir"]).mkdir()
+        args = (self.candidate, ["one"], 1, context)
         result = provider.evaluate(*args)
         self.assertEqual(provider.recover(*args), result)
-        self.assertEqual(result["aggregate"]["value"], 25)
-        self.assertEqual(result["measurement"]["per_task"], {"one": 25})
-        self.assertIsNone(result["measurement"]["verdicts"]["one"]["verify_run_id"])
+        self.assertEqual(result["aggregate"]["value"], expected)
+        self.assertEqual(result["measurement"]["per_task"], {"one": expected})
+        verdict = result["measurement"]["verdicts"]["one"]
+        self.assertEqual(verdict["score"], expected)
+        self.assertEqual(verdict["evidence"]["value"], 25)
+        self.assertIsNone(verdict["verify_run_id"])
         self.assertEqual(client.submissions, 1)
 
     def test_missing_or_unpinned_trajectory_never_replaces_a_revision(self):

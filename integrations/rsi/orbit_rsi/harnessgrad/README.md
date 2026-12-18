@@ -24,6 +24,10 @@ Append these options to the HarnessGrad run command.
   in the provider file for automatic DGM and RRSI progress. Search batches enable online estimates
   without prior history. Retain the Orbit home, work root and per-round `workload.json` on recovery.
 - Keep HarnessGrad's `jobs` at 1. Orbit schedules all tasks and repetitions.
+- The default `score_scale` is `native`. Add `"score_scale":"unit"` for a search method that
+  expects fitness in [0, 1]. The plugin maps `score` from [0, 100] or uses the official
+  metric's declared range. The original trial value stays in `verdict.evidence.value`.
+  Changing the scale or the bounds for unit scoring requires a new round.
 - `feedback.py` returns the benchmark's aggregate and per-task repetitions in seed order.
   A failed measurement keeps diagnostics and has no aggregate. Missing traces have a status.
   Source mode returns candidate JSONL, CLI mode returns pinned ATIF.

@@ -13,6 +13,7 @@ from orbit_evals import (
 )
 
 from .._binding import HarnessBinding, selected_agent
+from .._scoring import score_range
 from .feedback import TRACE_PATH, measurement
 
 
@@ -27,6 +28,9 @@ class HarnessGradProvider:
     def __init__(self, options):
         options = dict(options)
         scheduling = options.pop('scheduling', None)
+        scale = options.pop('score_scale', 'native')
+        if scale not in ('native', 'unit'):
+            raise ValueError("score_scale must be 'native' or 'unit'")
         allowed = {'benchmark', 'work_root', 'orbit', 'folder', 'python', 'env', 'pass_env',
                    'mounts', 'requirements_digest', 'python_version', 'harness', 'bundle_from'}
         if set(options) - allowed:
@@ -39,6 +43,8 @@ class HarnessGradProvider:
         )
         self.binding = HarnessBinding(options)
         self.options = dict(options)
+        if scale != 'native':
+            self.options['score_scale'] = scale
         self.client = EvaluationClient(work_root=options['work_root'],
             orbit=options.get('orbit', ['orbit']), folder=options.get('folder', ''))
         self.catalogs = {}
@@ -52,6 +58,9 @@ class HarnessGradProvider:
         metric = evaluation_metric(native)
         if metric['direction'] != 'maximize':
             raise ValueError('HarnessGrad requires a metric to maximize')
+        bounds = score_range(native, metric['name'], self.options.get('score_scale', 'native'))
+        if bounds:
+            metric.update(scale='unit', native_range=list(bounds))
         revision = native['benchmarkDigest']
         if native.get('benchmarkContentDigest'):
             pair = json.dumps([revision, native['benchmarkContentDigest']], separators=(',', ':'))

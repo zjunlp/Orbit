@@ -282,6 +282,13 @@ The provider returns per-task repetitions in seed order. One invalid repetition 
 and removes that task's mean and the overall fitness. Source traces use candidate JSONL. CLI
 traces use pinned ATIF when available.
 
+HarnessGrad uses the benchmark's units by default. For methods calibrated to a perfect
+score of 1, such as DGM with its parent selection centered at 0.5, add `"score_scale":"unit"`
+to the provider JSON. This maps `score` from 0–100 to 0–1. A different official metric
+requires a finite, increasing range. The provider scales each valid trial and the published
+aggregate separately. Trial evidence and the report keep the original values. Out-of-range
+scores stop evaluation. Keep the same scale and bounds when reopening a round.
+
 Each round stores `orbit/ticket.json` under its evaluation directory. A compatible recovery hook
 reconnects when the framework result file is missing. In `e82ebf6` framework-level `--resume`
 requires train mode, an explicit run ID and a retained curve. Dynamic round selectors and

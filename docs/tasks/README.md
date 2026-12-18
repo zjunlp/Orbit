@@ -214,6 +214,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Harbor and code / research benchmarks
 
+- [HarnessGrad score scale](20261218-harnessgrad-score-scale.md) — explicit unit fitness with original benchmark evidence.
 - [Loop command identities](20261218-loop-atif.md) — distinct shell call and observation pairs within one reply.
 - [Terminal-Bench 2.1 and workspace RSI](20261218-tb21-rsi.md) — independent Hub recipe, declared Agent ATIF and execution bundles.
 - [Harbor verifier cache](20261218-verifier-cache.md) — stage a pinned uv archive only after Agent execution.

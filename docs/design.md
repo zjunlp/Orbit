@@ -634,7 +634,8 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   `save_harness/load_harness` 保存可迁移的源码或 bundle、配置和精确身份。插件可选框架源码、固定 Harness 或登记 CLI 加可编辑 bundle。
 - [参考插件](../integrations/rsi/README.md) 只依赖公开 SDK，框架负责候选、划分和调用身份。HarnessGrad 按轮次目录恢复，FlashRSI 仅对显式 `call_id` 恢复。
   FlashRSI 指定 `split_manifest` 时按框架的原生格式读取有序划分，恢复时同时校验各划分及其任务顺序。
-  `feedback_samples` 返回按修订选定的官方指标值，同时保留主指标。插件负责框架特有格式和尺度。固定 Harness 的版本与精确身份随实验目录持久保存。
+  `feedback_samples` 返回按修订选定的官方指标值，同时保留主指标。两种插件都可显式选择 `score_scale=unit`，只换算搜索使用的分数，原始证据与报告保留官方单位。恢复时必须匹配计分设置。
+  固定 Harness 的版本与精确身份随实验目录持久保存。
 - 可选 `candidate.feedback` 指定 solve 输出根目录下的一个 JSON 或 JSONL 文件，最大 16 MiB。清理时记录内容摘要，报告冻结引用。
   取 `solve_feedback` 时按采用的 Run、共享范围、摘要与敏感内容策略检查。缺失或替换单独标记，永不参与评分。
 
