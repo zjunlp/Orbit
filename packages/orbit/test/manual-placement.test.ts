@@ -66,6 +66,14 @@ const target = (node = "primary", gpuIds?: string[]): RunPlacement => ({
   node,
   gpuIds,
 });
+const remoteNode = (resources: NodeResources) => ({
+  name: "worker",
+  online: true,
+  resources,
+  leases: [],
+  datasets: [],
+  profiles: [],
+});
 
 it("holds even a mature manual run outside admission and queue protection", async () => {
   const { runs, launch } = fixture();
@@ -89,6 +97,47 @@ it("holds even a mature manual run outside admission and queue protection", asyn
   expect(runs.get(held.id)?.queue).toBeUndefined();
   expect(launch).toHaveBeenCalledTimes(2);
 });
+
+it.each(["primary", "worker"])(
+  "previews the protected GPU set ahead of a manual run on %s without loading the queue per card",
+  async (node) => {
+    const { runs, resources, store } = fixture();
+    const worker = remoteNode(resources);
+    runs.setRemote({
+      nodes: () => [worker],
+      dispatch: async () => ({ ok: true }),
+      cancel: async () => {},
+    });
+    const holder = await runs.submit(spec());
+    await runs.place(holder.id, target(node, ["GPU-a"]));
+    await runs.tick();
+    const pair = await runs.submit({ ...spec({ gpus: 2 }), priority: 1 });
+    await runs.place(pair.id, target(node, ["GPU-a", "GPU-b"]));
+    await runs.tick();
+    expect(runs.get(pair.id)?.queue?.protectedOn).toBe(node);
+    const held = await runs.submit(spec());
+    const urgent = await runs.submit({ ...spec(), priority: 2 });
+    await runs.tick();
+    const queue = vi.spyOn(store, "queuedRuns");
+    const choice = target(node, ["GPU-b"]);
+    expect(await runs.previewPlacement(held.id, choice)).toMatchObject({
+      status: "wait",
+      reason: expect.stringContaining(pair.id),
+    });
+    expect((await runs.previewPlacement(held.id, target(node, ["GPU-c"]))).status).toBe("ready");
+    expect((await runs.previewPlacement(urgent.id, choice)).status).toBe("ready");
+    expect(queue).not.toHaveBeenCalled();
+    await runs.place(held.id, choice);
+    await runs.tick();
+    expect(runs.get(held.id)?.queue?.blockedBy).toEqual([{ node, runId: pair.id }]);
+    await runs.place(pair.id, { mode: "manual" });
+    await runs.tick();
+    expect(runs.get(held.id)).toMatchObject({
+      state: "starting",
+      lease: { node, gpuIds: ["GPU-b"] },
+    });
+  },
+);
 
 it("previews without changes, rejects conflicting pins, and queues an exact busy target until returned to auto", async () => {
   const { runs, resources, launch } = fixture();
@@ -129,14 +178,7 @@ it("previews without changes, rejects conflicting pins, and queues an exact busy
 it("honors a worker pin and preserves the exact multi-GPU assignment through worker admission", async () => {
   const { runs, launch } = fixture();
   const worker = fixture("worker-internal");
-  const node: RemoteNode = {
-    name: "worker",
-    online: false,
-    resources: worker.resources,
-    leases: [],
-    datasets: [],
-    profiles: [],
-  };
+  const node: RemoteNode = { ...remoteNode(worker.resources), online: false };
   const dispatch = vi.fn(async (run: Run) => {
     await worker.runs.submitRemote({
       id: run.id,
@@ -201,4 +243,80 @@ it("rechecks queue state after asynchronous admission and discards obsolete plac
     placement: { mode: "manual" },
   });
   expect(launch).not.toHaveBeenCalled();
+});
+
+it("discards a preview that finished after a competing placement", async () => {
+  const { runs, resources } = fixture();
+  const card = resources.gpus[1];
+  if (!card) throw new Error("missing card");
+  card.available = false;
+  card.memUsedMiB = card.externalMemMiB = 16000;
+  const job = await runs.submit(spec());
+  const gate = Promise.withResolvers<NodeResources>();
+  vi.spyOn(runs, "resources").mockImplementationOnce(() => gate.promise);
+  const preview = runs.previewPlacement(job.id, target("primary", ["GPU-a"]));
+  const choice = target("primary", ["GPU-b"]);
+  await runs.place(job.id, choice);
+  await runs.tick();
+  gate.resolve(resources);
+  expect(await preview).toMatchObject({
+    status: "blocked",
+    reason: expect.stringContaining("placement changed"),
+  });
+  expect(runs.get(job.id)).toMatchObject({ state: "queued", placement: choice });
+});
+
+it("explains only the selected worker's wait and resumes there after it returns", async () => {
+  const { runs, resources, launch } = fixture();
+  const worker = remoteNode(structuredClone(resources));
+  const card = worker.resources.gpus[0];
+  if (!card) throw new Error("missing card");
+  card.available = false;
+  card.memUsedMiB = card.externalMemMiB = 16000;
+  const other = { ...worker, name: "other", resources };
+  let nodes = [worker, other];
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  runs.setRemote({ nodes: () => nodes, dispatch, cancel: async () => {} });
+  const job = await runs.submit(spec());
+  const choice = target("worker", ["GPU-a"]);
+  expect((await runs.previewPlacement(job.id, choice)).status).toBe("wait");
+  await runs.place(job.id, choice);
+  await runs.tick();
+  expect(runs.get(job.id)?.reason).toMatch(/^worker:/);
+  worker.online = false;
+  await runs.tick();
+  expect(runs.get(job.id)?.reason).toBe("worker: offline");
+  nodes = [other];
+  await runs.tick();
+  expect(runs.get(job.id)?.reason).toBe("worker: not available for execution");
+  expect(launch).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+  nodes = [other, { ...worker, online: true, resources }];
+  await runs.tick();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(runs.get(job.id)).toMatchObject({
+    state: "starting",
+    node: "worker",
+    lease: { gpuIds: ["GPU-a"] },
+  });
+});
+
+it("previews a temporary worker refusal only on the affected worker", async () => {
+  const { runs, resources } = fixture();
+  const dispatch = vi.fn(async () => ({
+    ok: false as const,
+    kind: "rejected" as const,
+    message: "worker declined",
+  }));
+  runs.setRemote({ nodes: () => [remoteNode(resources)], dispatch, cancel: async () => {} });
+  const job = await runs.submit(spec());
+  const choice = target("worker");
+  await runs.place(job.id, choice);
+  await runs.tick();
+  expect(await runs.previewPlacement(job.id, choice)).toMatchObject({
+    status: "wait",
+    reason: expect.stringContaining("refused: worker declined"),
+  });
+  expect((await runs.previewPlacement(job.id, target())).status).toBe("ready");
+  expect(dispatch).toHaveBeenCalledTimes(1);
 });

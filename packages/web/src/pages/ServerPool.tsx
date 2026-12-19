@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Gpu, type Ledger, type NodeStatus, type Run } from "../lib/api.ts";
 import { ago, dateTime } from "../lib/format.ts";
 import { useRunsState } from "../lib/runs-store.ts";
@@ -6,16 +6,41 @@ import { PlacementControls, useCardMatch, useDestination } from "./Placement.tsx
 
 type OpenNode = (name: string, gpu?: number) => void;
 
-function AddServer({ reload }: { reload: () => void }) {
+function AddServer({
+  reload,
+  ledger,
+  onOpen,
+}: {
+  reload: () => void;
+  ledger: Ledger;
+  onOpen: OpenNode;
+}) {
   const [open, setOpen] = useState(false);
   const [host, setHost] = useState("");
   const [observeOnly, setObserveOnly] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [added, setAdded] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const duplicate = [
+    ledger.resources.node,
+    ...ledger.nodes.filter((n) => n.url !== "legacy").map((n) => n.name),
+  ].find((name) => name.toLowerCase() === host.trim().toLowerCase());
+  useEffect(() => {
+    if (open) field.current?.focus();
+  }, [open]);
+
+  function close() {
+    setOpen(false);
+    setError("");
+    setHost("");
+    setObserveOnly(false);
+    requestAnimationFrame(() => toggle.current?.focus());
+  }
 
   async function add() {
-    if (saving || !host.trim()) return;
+    if (saving || duplicate || !host.trim()) return;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/.test(host.trim())) {
       setError("Use an SSH alias or hostname without a username, port or command.");
       return;
@@ -24,10 +49,8 @@ function AddServer({ reload }: { reload: () => void }) {
     setError("");
     try {
       const node = await api.nodeAdd(host.trim(), observeOnly || undefined);
-      setAdded(`Added ${node.name}`);
-      setHost("");
-      setObserveOnly(false);
-      setOpen(false);
+      setAdded(`${node.name} · ${serverMode(node)}`);
+      close();
       reload();
     } catch (e) {
       setError((e as Error).message);
@@ -45,14 +68,15 @@ function AddServer({ reload }: { reload: () => void }) {
           </span>
         )}
         <button
+          ref={toggle}
           type="button"
           className="btn sm"
           aria-expanded={open}
           disabled={saving}
           onClick={() => {
             setAdded("");
-            setError("");
-            setOpen(!open);
+            if (open) close();
+            else setOpen(true);
           }}
         >
           {open ? "Cancel" : "Add SSH server"}
@@ -68,6 +92,7 @@ function AddServer({ reload }: { reload: () => void }) {
         >
           <label htmlFor="server-host">SSH host</label>
           <input
+            ref={field}
             className="input mono"
             id="server-host"
             aria-describedby="server-help"
@@ -77,14 +102,34 @@ function AddServer({ reload }: { reload: () => void }) {
             spellCheck={false}
             disabled={saving}
             value={host}
-            onChange={(event) => setHost(event.currentTarget.value)}
+            onChange={(event) => {
+              setError("");
+              setHost(event.currentTarget.value);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") close();
+            }}
           />
-          <button type="submit" className="btn primary" disabled={saving || !host.trim()}>
+          <button
+            type="submit"
+            className="btn primary"
+            disabled={saving || !!duplicate || !host.trim()}
+          >
             {saving ? "Connecting…" : "Add server"}
           </button>
           <span className="muted" id="server-help">
-            Use an SSH alias or hostname available to the daemon. Orbit automatically sets up remote
-            runs when Docker is available.
+            {duplicate ? (
+              <>
+                Already registered.{" "}
+                <button type="button" className="btn sm" onClick={() => onOpen(duplicate)}>
+                  Open {duplicate}
+                </button>
+              </>
+            ) : observeOnly ? (
+              "Orbit will read resource usage over SSH without installing a worker."
+            ) : (
+              "Use an SSH alias or hostname. Orbit prepares a worker and may send eligible runs here automatically."
+            )}
           </span>
           <label className="server-observe">
             <input
@@ -106,6 +151,75 @@ function AddServer({ reload }: { reload: () => void }) {
   );
 }
 
+export function serverMode(node: NodeStatus) {
+  if (!node.online) return "Offline";
+  if (node.mode !== "observe") return "Online";
+  return node.observeOnly === false ? "Setup pending" : "Observe only";
+}
+
+export function ServerAccess({ node, reload }: { node: NodeStatus; reload: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  if (node.observeOnly === undefined) return null;
+  const action = node.observeOnly ? "Enable execution" : "Switch to observe only";
+  async function update() {
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await api.nodeAdd(node.name, !node.observeOnly);
+      setConfirm(false);
+      reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="server-access">
+      {confirm ? (
+        <>
+          <span>
+            {node.observeOnly
+              ? "Orbit will prepare a worker over SSH. Eligible queued runs may start here automatically."
+              : "New runs will no longer be assigned here. The worker will stay installed."}
+          </span>
+          <button
+            type="button"
+            className="btn primary sm"
+            disabled={saving}
+            onClick={() => void update()}
+          >
+            {saving ? "Connecting…" : "Confirm change"}
+          </button>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={saving}
+            onClick={() => {
+              setConfirm(false);
+              setError("");
+            }}
+          >
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button type="button" className="btn sm" onClick={() => setConfirm(true)}>
+          {action}
+        </button>
+      )}
+      {error && (
+        <span role="alert" className="warn-text">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function ServerPool({
   ledger,
   runs,
@@ -118,12 +232,15 @@ export function ServerPool({
   reload: () => void;
 }) {
   const online = 1 + ledger.nodes.filter((node) => node.online).length;
+  const executing =
+    1 + ledger.nodes.filter((node) => node.online && node.mode !== "observe").length;
   return (
     <section id="servers" className="server-pool" aria-label="Servers">
       <h3 className="section-title">
         Servers · {online} / {ledger.nodes.length + 1} online
+        {executing !== online && <span> · {executing} can run tasks</span>}
       </h3>
-      <AddServer reload={reload} />
+      <AddServer reload={reload} ledger={ledger} onOpen={onOpen} />
       <PlacementControls />
       <div className="resource-nodes">
         <ServerCard ledger={ledger} runs={runs} onOpen={onOpen} />
@@ -163,8 +280,9 @@ function ServerCard({
       (run.state === "running" || run.state === "starting"),
   ).length;
   const measured = res?.gpus.filter((gpu) => gpu.memoryReliable && gpu.scheduling) ?? [];
-  const sharing = measured.filter((gpu) => (gpu.scheduling?.freeMiB ?? 0) > 0);
-  const largest = Math.max(0, ...sharing.map((gpu) => gpu.scheduling?.freeMiB ?? 0));
+  const idle = res?.gpus.filter(
+    (gpu) => gpu.available && gpu.memoryReliable !== false && !held.has(gpu.uuid),
+  ).length;
 
   return (
     <article className="card resource-node" aria-label={name}>
@@ -183,7 +301,7 @@ function ServerCard({
         </button>
         {!node && <span className="chip">Local</span>}
         {!online && <span className="chip bad">Offline</span>}
-        {observe && <span className="chip warn">Observe only</span>}
+        {node && online && observe && <span className="chip warn">{serverMode(node)}</span>}
         {online && !observe && <span className="chip good">Online</span>}
       </header>
       <div className="card-b col">
@@ -215,7 +333,16 @@ function ServerCard({
                   {res.disk.freeGB.toFixed(0)} / {res.disk.totalGB.toFixed(0)} GB
                 </dd>
               </div>
-              {!observe && (
+              {observe ? (
+                <div>
+                  <dt>GPU processes</dt>
+                  <dd>
+                    {res.gpuError
+                      ? "Unknown"
+                      : new Set(res.gpus.flatMap((g) => g.processes.map((p) => p.pid))).size}
+                  </dd>
+                </div>
+              ) : (
                 <div>
                   <dt>Runs from this daemon</dt>
                   <dd>{metadata.loaded && !metadata.error ? ours : "Unknown"}</dd>
@@ -230,16 +357,17 @@ function ServerCard({
               <p className="resource-report-status muted">No GPUs reported</p>
             ) : (
               <>
-                {!observe && online && (
+                {online && (
                   <p className="resource-report-status muted">
-                    {res.gpuSharingVersion !== 1 ? (
+                    {observe ? (
+                      "Monitoring only · no assignments"
+                    ) : res.gpuSharingVersion !== 1 ? (
                       "Shared scheduling unsupported by this report"
                     ) : !measured.length ? (
                       "GPU memory measurement unavailable"
                     ) : (
                       <>
-                        {sharing.length} GPU{sharing.length === 1 ? "" : "s"} with room · up to{" "}
-                        {(Math.floor(largest / 102.4) / 10).toFixed(1)} GiB per GPU
+                        {idle} / {res.gpus.length} free for exclusive use
                         {measured.length < res.gpus.length && (
                           <span>
                             {" "}
@@ -256,6 +384,7 @@ function ServerCard({
                       key={gpu.uuid}
                       gpu={gpu}
                       leased={held.has(gpu.uuid)}
+                      online={online}
                       name={name}
                       unavailable={unavailable}
                       onOpen={onOpen}
@@ -274,12 +403,14 @@ function ServerCard({
 function ServerGpu({
   gpu,
   leased,
+  online,
   unavailable,
   name,
   onOpen,
 }: {
   gpu: Gpu;
   leased: boolean;
+  online: boolean;
   unavailable: boolean;
   name: string;
   onOpen: OpenNode;
@@ -300,19 +431,25 @@ function ServerGpu({
       type="button"
       className="server-gpu"
       aria-label={`${action ? "Assign to" : "Open"} ${name} GPU #${gpu.index}`}
-      title={match ? `${match.reason} · ${util} · ${gpu.uuid}` : gpu.uuid}
+      title={
+        match
+          ? `${match.reason} · ${util} · ${gpu.name} · ${gpu.uuid}`
+          : `${gpu.name} · ${gpu.uuid}`
+      }
       data-match={match?.status}
       aria-description={match ? `${labels[match.status]}. ${match.reason}` : undefined}
       {...(action ?? { onClick: () => onOpen(name, gpu.index) })}
     >
-      <strong>
-        #{gpu.index} · {gpu.name}
-      </strong>
-      {match ? (
-        <span className="server-match">{labels[match.status]}</span>
-      ) : (
-        <span className="muted">{util}</span>
-      )}
+      <span className="server-gpu-title">
+        <strong>
+          #{gpu.index} · {gpu.name.replace(/^NVIDIA (GeForce )?/, "")}
+        </strong>
+        {match ? (
+          <span className="server-match">{labels[match.status]}</span>
+        ) : (
+          <span className="muted">{util}</span>
+        )}
+      </span>
       {known && (
         <span className="bar">
           <span style={{ width: `${Math.min(100, (100 * gpu.memUsedMiB) / gpu.memTotalMiB)}%` }} />
@@ -324,10 +461,25 @@ function ServerGpu({
           : "Memory unknown"}
       </span>
       <span className="muted">
-        {leased ? "Leased" : !known ? "Unknown" : gpu.available ? "Idle" : "In use"}
+        {!online
+          ? "Last report"
+          : leased
+            ? "Leased"
+            : !known
+              ? "Unknown"
+              : gpu.available
+                ? "Idle"
+                : "In use"}
         {gpu.processes.length > 0 &&
           ` · ${gpu.processes.length} process${gpu.processes.length === 1 ? "" : "es"}`}
       </span>
+      {!unavailable && known && gpu.scheduling && (
+        <span className="server-share">
+          {gpu.scheduling.freeMiB > 0
+            ? `${gpu.scheduling.freeMiB < 103 ? "<0.1" : (Math.floor(gpu.scheduling.freeMiB / 102.4) / 10).toFixed(1)} GiB available for sharing`
+            : "No shared capacity"}
+        </span>
+      )}
     </button>
   );
 }

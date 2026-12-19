@@ -2,8 +2,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { formatLedger } from "../src/cli/format.ts";
 import { SshConnection } from "../src/cluster/connection.ts";
 import { NodeRegistry } from "../src/cluster/registry.ts";
+import { type ClusterDeps, ClusterService } from "../src/cluster/service.ts";
 import * as telemetry from "../src/cluster/ssh.ts";
 import * as tunnel from "../src/cluster/tunnel.ts";
 import { NodeInfo } from "../src/contracts/index.ts";
@@ -31,6 +33,82 @@ ORBIT_END
 `;
 
 afterEach(() => vi.restoreAllMocks());
+it("reuses one observer, reconnects after a broken read and can close during a probe", async () => {
+  const home = mkdtempSync(join(tmpdir(), "orbit-fake-ssh-"));
+  const observer = new telemetry.SshObserver("synthetic");
+  try {
+    writeFileSync(
+      join(home, "ssh"),
+      `#!/bin/sh
+echo connect >> "$ORBIT_FAKE_LOG"
+for request in 1 2; do
+  read -r mode || exit
+  echo "$mode" >> "$ORBIT_FAKE_LOG"
+  cat <<'REPORT'
+${sample.trim()}
+REPORT
+done
+read -r mode && echo "Permission denied: private.example.invalid" >&2
+exit 1
+`,
+      { mode: 0o700 },
+    );
+    const log = join(home, "requests");
+    vi.stubEnv("PATH", `${home}:${process.env.PATH}`);
+    vi.stubEnv("ORBIT_FAKE_LOG", log);
+    const first = observer.read(true);
+    await expect(observer.read(true)).rejects.toThrow(/in progress/);
+    expect((await first).machine).toBe("test-host");
+    await observer.read(true);
+    await expect(observer.read(true)).rejects.toThrow("non-interactive SSH authentication failed");
+    await observer.read(false);
+    expect(readFileSync(log, "utf8")).toBe("connect\nobserve\nobserve\nconnect\ncheck\n");
+    const pending = observer.read(false);
+    observer.close();
+    await expect(pending).rejects.toThrow(/stopped/);
+  } finally {
+    observer.close();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("keeps explicit observation separate from pending setup and serializes registration changes", async () => {
+  const home = mkdtempSync(join(tmpdir(), "orbit-ssh-"));
+  const service = new ClusterService({
+    files: { nodes: join(home, "nodes.json") },
+    runs: { nodeName: "local", tick: vi.fn() },
+    store: { openSyncs: () => [] },
+  } as unknown as ClusterDeps);
+  try {
+    const snapshot = telemetry.parseObservation("host", sample, new CpuMeter());
+    vi.spyOn(telemetry.SshObserver.prototype, "read").mockResolvedValue({
+      ...snapshot,
+      docker: false,
+    });
+    const adding = service.addNode("host", true);
+    await expect(service.addNode("host")).rejects.toThrow(/already connecting/);
+    const node = await adding;
+    expect(node).toMatchObject({ mode: "observe", observeOnly: true, error: null });
+    const text = formatLedger({
+      resources: snapshot.info.resources,
+      leases: [],
+      queued: [],
+      nodes: [node],
+    });
+    const remote = text.split("ssh://host")[1];
+    expect(remote).toContain("observe only");
+    expect(remote).not.toMatch(/leased|waiting there|startup capacity/);
+    await expect(service.addNode("host")).resolves.toMatchObject({
+      mode: "observe",
+      observeOnly: false,
+      error: expect.stringMatching(/Docker/),
+    });
+  } finally {
+    await service.stop();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 it("shares the Linux and NVIDIA parsers and withholds missing measurements", () => {
   const report = telemetry.parseObservation("host", sample, new CpuMeter());
   const { resources } = NodeInfo.parse(report.info);
@@ -73,7 +151,7 @@ it("uses noninteractive SSH and never returns connection diagnostics containing 
 });
 it("does not install, start or contact a worker on an observe-only or Dockerless server", async () => {
   const report = telemetry.parseObservation("host", sample, new CpuMeter());
-  const probe = vi.spyOn(telemetry, "observe").mockResolvedValue(report);
+  const probe = vi.spyOn(telemetry.SshObserver.prototype, "read").mockResolvedValue(report);
   const open = vi.spyOn(tunnel, "openWorker").mockRejectedValue(new Error("test failure"));
   const link = new SshConnection("host");
   expect(await link.read(true)).toMatchObject({ mode: "observe", error: null });

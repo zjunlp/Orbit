@@ -211,7 +211,7 @@ function processLine(p: GpuProcess, now: number): string {
   return `      pid ${p.pid}  ${p.memMiB} MiB  ${p.user ?? "unknown"}  ${p.command ?? "unknown"}  ${where}  ${age}`;
 }
 
-function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
+function formatNode(r: NodeResources, leases: Lease[], head: string, observe = false): string[] {
   const owners = (uuid: string) =>
     leases.filter((lease) => lease.state === "active" && lease.gpuIds.includes(uuid));
   const lines = [head];
@@ -224,7 +224,9 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
       : g.memoryReliable === false
         ? "memory measurement unavailable"
         : g.available
-          ? "free"
+          ? observe
+            ? "idle"
+            : "free"
           : "busy (external or unattributed)";
     const util = g.utilPct === null ? "-" : `${g.utilPct}%`;
     lines.push(
@@ -266,16 +268,17 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
   const leasedCpu = leases.reduce((n, x) => n + x.cpus, 0);
   const leasedMem = leases.reduce((n, x) => n + x.memGB, 0);
   lines.push(
-    `cpu     ${r.cpu.count} cores, ${leasedCpu} leased, ${r.cpu.busy} in use, load ${r.cpu.load1}`,
+    `cpu     ${r.cpu.count} cores, ${observe ? "" : `${leasedCpu} leased, `}${r.cpu.busy} in use, load ${r.cpu.load1}`,
   );
   const cpu = r.cpu.scheduling;
+  if (!observe)
+    lines.push(
+      cpu
+        ? `        ${(Math.floor(cpu.freeCpus * 100) / 100).toFixed(2)} CPUs schedulable; ${cpu.creditedCpus.toFixed(2)} measured within active budgets; ${cpu.outsideCpus.toFixed(2)} outside or unattributed; readings for ${cpu.measuredRuns}/${cpu.totalRuns} active runs`
+        : "        CPU scheduling capacity not reported by this node",
+    );
   lines.push(
-    cpu
-      ? `        ${(Math.floor(cpu.freeCpus * 100) / 100).toFixed(2)} CPUs schedulable; ${cpu.creditedCpus.toFixed(2)} measured within active budgets; ${cpu.outsideCpus.toFixed(2)} outside or unattributed; readings for ${cpu.measuredRuns}/${cpu.totalRuns} active runs`
-      : "        CPU scheduling capacity not reported by this node",
-  );
-  lines.push(
-    `memory  ${r.memory.totalGB} GB, ${leasedMem} leased, ${r.memory.availableGB} available`,
+    `memory  ${r.memory.totalGB} GB, ${observe ? "" : `${leasedMem} leased, `}${r.memory.availableGB} available`,
   );
   const memory = r.memory.scheduling;
   if (memory)
@@ -283,6 +286,7 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
       `        ${(Math.floor(memory.freeGB * 100) / 100).toFixed(2)} GB schedulable; ${memory.pendingGB.toFixed(2)} GB reserved ahead; container readings for ${memory.measuredRuns}/${memory.totalRuns} active runs`,
     );
   lines.push(`disk    ${r.disk.freeGB}/${r.disk.totalGB} GB free (${r.disk.path})`);
+  if (observe) return lines;
   lines.push(
     r.admission
       ? `startup ${r.admission.starting}/${r.admission.maxStarting} preparing; ${r.admission.reason ?? "startup slots available"}`
@@ -332,14 +336,20 @@ export function formatLedger(l: Ledger): string {
   const lines = formatNode(l.resources, l.leases, `node ${l.resources.node}`);
   for (const n of l.nodes) {
     const state =
-      (n.online ? (n.mode === "observe" ? "observe only" : "online") : "offline") +
-      (n.error ? ` (${n.error})` : "");
+      (!n.online
+        ? "offline"
+        : n.mode !== "observe"
+          ? "online"
+          : n.observeOnly === false
+            ? "execution setup pending"
+            : "observe only") + (n.error ? ` (${n.error})` : "");
     const head = `\nnode ${n.name}  ${n.url}  ${state}`;
     if (!n.info) {
       lines.push(head);
       continue;
     }
-    lines.push(...formatNode(n.info.resources, n.info.leases, head));
+    lines.push(...formatNode(n.info.resources, n.info.leases, head, n.mode === "observe"));
+    if (n.mode === "observe") continue;
     lines.push(`queue   ${n.info.queued} waiting there`);
     if (n.info.datasets.length) lines.push(`data    ${n.info.datasets.join(", ")}`);
   }

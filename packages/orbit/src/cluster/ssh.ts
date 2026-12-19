@@ -1,8 +1,8 @@
-import { execFile } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import { type GpuProcess, type NodeInfo, SshHost } from "../contracts/index.ts";
 import { parseComputeApps } from "../resources/gpu-procs.ts";
 import {
-  type CpuMeter,
+  CpuMeter,
   classifyGpus,
   parseGpuCsv,
   parseMeminfo,
@@ -75,7 +75,9 @@ export interface Observation {
 }
 
 // Never collect command arguments or environment from other processes.
-export const PROBE = `export LC_ALL=C
+const PROBE = `export LC_ALL=C
+while IFS= read -r mode; do
+(
 echo ORBIT_RESOURCE_1
 hostname
 uname -m
@@ -92,10 +94,13 @@ echo "$apps"
 echo ORBIT_PROCESSES
 printf '%s\\n' "$apps" | awk -F, '$2 ~ /^ *[0-9]+ *$/ {print $2}' | xargs -r ps -o pid=,user=,comm= -p 2>/dev/null
 echo ORBIT_DOCKER
-if command -v docker >/dev/null; then
+if [ "$mode" = observe ]; then echo skipped
+elif command -v docker >/dev/null; then
   timeout 5 docker info --format '{{json .Runtimes}}' 2>/dev/null || echo unavailable
 else echo missing; fi
-echo ORBIT_END`;
+echo ORBIT_END
+) </dev/null
+done`;
 
 export function parseObservation(host: string, output: string, meter: CpuMeter): Observation {
   const sections = output
@@ -175,6 +180,69 @@ export function parseObservation(host: string, output: string, meter: CpuMeter):
   return { info, machine, arch, docker, gpuRuntime: docker && /"nvidia"/.test(runtime) };
 }
 
-export async function observe(host: string, meter: CpuMeter) {
-  return parseObservation(host, await ssh(host, PROBE), meter);
+/** One SSH login per observer. A heartbeat requests exactly one report, even after a long pause. */
+export class SshObserver {
+  private readonly host: string;
+  private readonly meter = new CpuMeter();
+  private child?: ChildProcessWithoutNullStreams;
+  private pending?: (error?: Error) => void;
+  private output = "";
+
+  constructor(host: string) {
+    this.host = host;
+  }
+
+  close() {
+    const child = this.child;
+    this.child = undefined;
+    child?.stdin.end();
+    child?.kill();
+    this.pending?.(new Error("SSH monitoring stopped"));
+  }
+
+  private connect() {
+    const child = spawn("ssh", [...sshArgs(this.host), PROBE]);
+    this.child = child;
+    let diagnostic = "";
+    const fail = () => {
+      if (this.child !== child) return;
+      this.pending?.(sshFailure(diagnostic));
+      this.close();
+    };
+    child.once("close", fail);
+    child.on("error", fail);
+    child.stdin.on("error", fail);
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      diagnostic = (diagnostic + chunk).slice(-4096);
+    });
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      if (this.child !== child || !this.pending) return;
+      this.output += chunk;
+      if (this.output.length > 2 * 1024 * 1024) this.pending(new Error("SSH report too large"));
+      else if (this.output.endsWith("\nORBIT_END\n")) this.pending();
+    });
+    return child;
+  }
+
+  async read(observeOnly: boolean): Promise<Observation> {
+    if (this.pending) throw new Error("SSH report already in progress");
+    const child = this.child ?? this.connect();
+    try {
+      const report = await new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => this.pending?.(new Error("SSH timed out")), 12000);
+        this.pending = (error) => {
+          clearTimeout(timer);
+          this.pending = undefined;
+          if (error) reject(error);
+          else resolve(this.output);
+          this.output = "";
+        };
+        child.stdin.write(observeOnly ? "observe\n" : "check\n");
+      });
+      return parseObservation(this.host, report, this.meter);
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
 }

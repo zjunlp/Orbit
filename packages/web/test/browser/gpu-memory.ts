@@ -337,7 +337,16 @@ await page.route("**/api/v1/**", async (route) => {
     const input = route.request().postDataJSON();
     if (input.host === "offline")
       return route.fulfill({ status: 400, json: { error: "Synthetic SSH connection error" } });
-    assert.deepEqual(input, { host: "ssh-fixture", observeOnly: true });
+    assert.equal(input.host, "ssh-fixture");
+    const existing = nodes.find((node) => node.name === input.host);
+    if (existing) {
+      assert.equal(typeof input.observeOnly, "boolean");
+      existing.mode = input.observeOnly ? "observe" : "execute";
+      existing.observeOnly = input.observeOnly;
+      existing.error = null;
+      return route.fulfill({ json: existing });
+    }
+    assert.equal(input.observeOnly, true);
     const base = nodes[0];
     assert(base);
     const observer = {
@@ -345,6 +354,7 @@ await page.route("**/api/v1/**", async (route) => {
       name: "ssh-fixture",
       url: "ssh://ssh-fixture",
       mode: "observe" as const,
+      observeOnly: true,
       error: "Docker unavailable",
     };
     nodes.push(observer);
@@ -477,8 +487,8 @@ try {
   }
   await page.getByRole("button", { name: "Show local resources", exact: true }).click();
   await page.locator(".gpu").getByText("shared", { exact: true }).waitFor();
-  for (const key of ["node", "queue", "queue_page"])
-    assert(!new URL(page.url()).searchParams.has(key));
+  assert.equal(new URL(page.url()).searchParams.get("node"), "synthetic");
+  for (const key of ["queue", "queue_page"]) assert(!new URL(page.url()).searchParams.has(key));
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`http://127.0.0.1:${address.port}/resources?node=synthetic`);
   await page.locator(".gpu").getByText("shared", { exact: true }).waitFor();
@@ -488,7 +498,7 @@ try {
   );
   await page.goto(`http://127.0.0.1:${address.port}/resources`);
   checks.push(
-    "Unknown node links are explicit in both 320px themes; choosing local resources clears node/queue filters, and the actual local node name remains a valid alias",
+    "Unknown node links are explicit in both 320px themes. Choosing local resources opens the local node and clears queue filters.",
   );
   const gpu = page.locator(".gpu");
   await gpu.getByText("shared", { exact: true }).waitFor();
@@ -717,7 +727,7 @@ try {
   const workers = page.getByRole("region", { name: "Servers", exact: true });
   await workers
     .getByRole("article", { name: "worker-shared", exact: true })
-    .getByText("1 GPU with room · up to 12.7 GiB per GPU", { exact: true })
+    .getByText("12.7 GiB available for sharing", { exact: true })
     .waitFor();
   await workers
     .getByRole("article", { name: "worker-offline", exact: true })
@@ -740,6 +750,12 @@ try {
   await workers.getByRole("article", { name: "synthetic" }).getByText("Local").waitFor();
   await workers.getByRole("button", { name: "Add SSH server" }).click();
   const host = workers.getByRole("textbox", { name: "SSH host" });
+  assert(await host.evaluate((el) => el === document.activeElement));
+  await host.fill("WORKER-SHARED");
+  assert(await workers.getByRole("button", { name: "Add server", exact: true }).isDisabled());
+  await workers.getByText(/Already registered/).waitFor();
+  await host.press("Escape");
+  await workers.getByRole("button", { name: "Add SSH server" }).click();
   await host.fill("user@host");
   await host.press("Enter");
   await workers.getByRole("alert").filter({ hasText: "Use an SSH alias" }).waitFor();
@@ -759,6 +775,23 @@ try {
   await observer.getByRole("button", { name: "Open ssh-fixture GPU #0" }).click();
   await gpu.locator(".gpuproc").filter({ hasText: "python policy.py" }).waitFor();
   assert.equal(new URL(page.url()).hash, "#gpu-0");
+  assert.equal(
+    await page
+      .locator("#leases, .gpu-request-guide, .gpu-capacity-breakdown, .resource-capacity-grid")
+      .count(),
+    0,
+  );
+  await page.getByText("Detected over SSH").waitFor();
+  const enable = page.getByRole("button", { name: "Enable execution" });
+  await enable.click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(nodes.at(-1)?.observeOnly, true);
+  await enable.click();
+  await page.getByRole("button", { name: "Confirm change" }).click();
+  await page.getByRole("button", { name: "Switch to observe only" }).click();
+  await page.getByRole("button", { name: "Confirm change" }).click();
+  await enable.waitFor();
+  assert.equal(nodes.at(-1)?.observeOnly, true);
   await page.getByLabel("Node", { exact: true }).selectOption("");
   await search.fill("batch-23");
   checks.push(
@@ -994,6 +1027,7 @@ try {
     (await legacy.locator(".server-gpu").getAttribute("title")) ?? "",
     /No shared scheduling/,
   );
+  await workers.locator('[data-match="ready"]').nth(2).waitFor();
   assert.equal(await workers.locator('[data-match="ready"]').count(), 3);
   assert.equal(await workers.locator('[data-match="blocked"]').count(), 3);
   assert.equal(staleReads, 3);
@@ -1012,12 +1046,26 @@ try {
     node: "worker-legacy",
     gpuIds: ["GPU-fixture"],
   });
-  await panel.getByRole("button", { name: "Cancel" }).click();
+  await legacy.locator(".server-gpu").click();
+  await panel.getByText("Ready", { exact: true }).waitFor();
+  legacyAvailable = false;
+  legacyNode.info.resources.probedAt = new Date(
+    Date.parse(resources.probedAt) + 2000,
+  ).toISOString();
+  await refreshButton.click();
+  await panel.getByText("Blocked", { exact: true }).waitFor();
+  assert(await confirm.isDisabled());
+  await page.keyboard.press("Escape");
+  await confirm.waitFor({ state: "hidden" });
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "Assign waiting-small",
+  );
   assert.equal(await workers.locator("[data-match]").count(), 0);
   checks.push(
     "Single-GPU previews are limited to three concurrent reads, cancel superseded batches, explain blocked cards and refresh changed reports only.",
   );
-  legacyAvailable = false;
+  const checksBeforeDrag = previews.length;
+  const beforeDrag = await workerCard.locator(".server-gpu").boundingBox();
   const start = await assign.boundingBox();
   assert(start);
   await page.mouse.move(start.x + 10, start.y + 10);
@@ -1025,15 +1073,18 @@ try {
   await page.mouse.move(start.x + 40, start.y + 10, { steps: 5 });
   await workerCard.locator('[data-match="wait"]').waitFor();
   await legacy.locator('[data-match="blocked"]').waitFor();
-  assert.equal(previews.length, 11);
+  await workers.locator('[data-match="ready"]').nth(2).waitFor();
+  assert.equal(previews.length, checksBeforeDrag + 5);
   const landing = await workerCard.locator(".server-gpu").boundingBox();
   assert(landing);
+  assert.deepEqual(landing, beforeDrag, "A drag must not move its target");
   await page.mouse.move(landing.x + 4, landing.y + landing.height - 4, { steps: 10 });
+  await workerCard.locator('.server-gpu[data-drop-target="true"]').waitFor();
   await page.mouse.up();
   await panel.getByText("Will wait").waitFor();
   await panel.getByText(/Waiting for GPU memory/).waitFor();
   const dropped = { mode: "target", node: "worker-shared", gpuIds: ["GPU-fixture"] };
-  assert.equal(previews.length, 12);
+  assert.equal(previews.length, checksBeforeDrag + 6);
   assert.deepEqual(previews.at(-1), dropped);
   assert.equal(assignments.length, 0);
   assert(
@@ -1112,6 +1163,25 @@ try {
   });
   checks.push(
     "A held dual-GPU run needs two distinct cards on one host. Mobile selection uses UUIDs and skips incomplete previews.",
+  );
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const departingRun = queue.getByRole("button", { name: "Assign batch-01" });
+  await departingRun.scrollIntoViewIfNeeded();
+  const source = await departingRun.boundingBox();
+  assert(source);
+  await page.mouse.move(source.x + 8, source.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(source.x + 38, source.y + 8, { steps: 5 });
+  await workerCard.getByRole("button", { name: "Assign to worker-shared", exact: true }).waitFor();
+  visibleBatch = batch.slice(1);
+  await refreshButton.evaluate((button: HTMLButtonElement) => button.click());
+  await departingRun.waitFor({ state: "detached" });
+  await page.mouse.up();
+  await panel.getByText("This run has left the queue.").waitFor();
+  await panel.getByRole("button", { name: "Cancel" }).click();
+  await workerCard.getByRole("button", { name: "Open node worker-shared", exact: true }).waitFor();
+  checks.push(
+    "A run leaving the queue mid-drag keeps cancellation accessible and restores navigation.",
   );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);

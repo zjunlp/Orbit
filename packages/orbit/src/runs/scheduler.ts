@@ -29,6 +29,7 @@ import type { RunContext } from "./context.ts";
 import { caasConfig, propose, schedulingPolicy } from "./feedback.ts";
 import { OnlineForecasts } from "./forecast.ts";
 import {
+  guardedAllocation,
   holdsDocker,
   joinReasons,
   nodeLeases,
@@ -269,7 +270,11 @@ export class Scheduler {
         rejectedLeases = undefined;
       }
       if (ctx.stopped) return;
-      const nodes = this.staticChains && q.spec.workload ? [] : remoteRuns.remoteNodes(ctx);
+      const pin = q.spec.resources.node;
+      const nodes =
+        q.origin || pin === ctx.node || (this.staticChains && q.spec.workload)
+          ? []
+          : remoteRuns.remoteNodes(ctx).filter((n) => !pin || n.name === pin);
       const waiting = blocked ?? rejection?.reason;
       if (
         waiting &&
@@ -296,9 +301,12 @@ export class Scheduler {
         denied?: { ok: false; reason: string },
       ) => {
         let protection = protections.get(node);
-        if (protection && ctx.store.getRun(protection.runId)?.state !== "queued") {
-          protections.delete(node);
-          protection = undefined;
+        if (protection) {
+          const owner = ctx.store.getRun(protection.runId);
+          if (owner?.state !== "queued" || owner.queue?.protectedOn !== node) {
+            protections.delete(node);
+            protection = undefined;
+          }
         }
         if (run.placement?.mode === "target") {
           const reason = targetBlocker(run.spec, run.placement, resources);
@@ -308,14 +316,8 @@ export class Scheduler {
         const actual = denied ?? allocateRoles(roles, resources, leases);
         if (protection) {
           if (!actual.ok) return actual;
-          const guarded = allocateRoles(roles, resources, [...leases, protection]);
-          if (!guarded.ok) {
-            decision.blockedBy.push({ node, runId: protection.runId });
-            return {
-              ok: false as const,
-              reason: `waiting for queued run ${protection.runId}; its needed capacity is protected`,
-            };
-          }
+          const guarded = guardedAllocation(roles, resources, leases, protection);
+          if (!guarded.ok) decision.blockedBy.push({ node, runId: protection.runId });
           return guarded;
         }
         if (!actual.ok && mature && !candidate) {
@@ -331,8 +333,9 @@ export class Scheduler {
         startBlocker(res, run.spec) ??
         blocked ??
         (localHostNet ? preflight.hostNetworkError(run.spec) : null);
-      if (localErr) reasons.push([ctx.node, localErr]);
-      else {
+      if (localErr) {
+        if (!pin || pin === ctx.node) reasons.push([ctx.node, localErr]);
+      } else {
         const leases = rejectedLeases ?? ctx.store.activeLeases();
         const a = allocateHere(ctx.node, res, leases, rejection);
         if (a.ok) {
@@ -348,7 +351,7 @@ export class Scheduler {
         reasons.push([ctx.node, a.reason]);
       }
       let placed = false;
-      for (const n of run.origin ? [] : nodes) {
+      for (const n of nodes) {
         const why =
           remoteRuns.refusal(ctx, `${run.id}@${n.name}`) ??
           remoteBlocker(spec, n) ??
@@ -368,7 +371,10 @@ export class Scheduler {
         break;
       }
       if (placed) continue;
-      let reason = joinReasons(reasons);
+      let reason =
+        pin && pin !== ctx.node
+          ? `${pin}: ${reasons[0]?.[1] ?? "not available for execution"}`
+          : joinReasons(reasons);
       const claim = candidate as Lease | null;
       if (claim) {
         protections.set(claim.node, claim);

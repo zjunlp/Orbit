@@ -18,6 +18,9 @@ import {
 import { aggregate, resolveMetrics, taskMeans } from "../contracts/metrics.ts";
 import { nowIso } from "../lib/ids.ts";
 
+// Negate priority so ordering and the "before this run" tuple use the same ascending key.
+const QUEUE_ORDER = "-COALESCE(json_extract(doc, '$.spec.priority'), 0), created_at, id";
+
 const MIGRATIONS = [
   `CREATE TABLE runs (
      id TEXT PRIMARY KEY,
@@ -424,12 +427,21 @@ export class Store {
   /** Queued runs, higher priority first, then in submission order. */
   queuedRuns(): Run[] {
     const rows = this.db
-      .prepare(
-        `SELECT doc FROM runs WHERE state = 'queued'
-         ORDER BY COALESCE(json_extract(doc, '$.spec.priority'), 0) DESC, created_at, id`,
-      )
+      .prepare(`SELECT doc FROM runs WHERE state = 'queued' ORDER BY ${QUEUE_ORDER}`)
       .all() as { doc: string }[];
     return rows.map((r) => Run.parse(JSON.parse(r.doc)));
+  }
+
+  /** Published capacity protection ahead of this run, without materializing the entire queue. */
+  queueProtection(node: string, before: Run): Run | null {
+    const row = this.db
+      .prepare(
+        `SELECT doc FROM runs WHERE state = 'queued'
+         AND json_extract(doc, '$.queue.protectedOn') = ?
+         AND (${QUEUE_ORDER}) < (?, ?, ?) ORDER BY ${QUEUE_ORDER} LIMIT 1`,
+      )
+      .get(node, -before.spec.priority, before.createdAt, before.id) as { doc: string } | undefined;
+    return row ? Run.parse(JSON.parse(row.doc)) : null;
   }
 
   /** Terminal local runs whose container has not been confirmed removed. */

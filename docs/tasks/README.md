@@ -8,6 +8,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261219](20261219-ssh-pool-ux.md) SSH observation, placement feedback and retained solve export
 - [20261219](20261219-ssh-resource-pool.md) SSH resource pool, interactive placement and portable evaluation solves
 - [20261217](20261217-sampling-config.md) Configurable Run and node sampling with windowed history
 - [20261217](20261217-adaptive-concurrency.md) Shared adaptive Docker admission and window evidence

@@ -1,8 +1,13 @@
 import { cp, lstat, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
-import type { InputPin, RunSpecInput } from "../contracts/index.ts";
+import type { InputPin, Run, RunSpecInput } from "../contracts/index.ts";
 import { pinInput } from "../lib/input-pins.ts";
 import { PATH_DIGEST_MAX_BYTES } from "../lib/path-digest.ts";
+
+export function retainedSolveDigest(run: Run): string | undefined {
+  if (run.recordSync === "complete" && run.remoteOutput && "digest" in run.remoteOutput)
+    return run.remoteOutput.digest;
+}
 
 /** Only the inputs visible to this solve travel. Dataset and grader pins stay on the primary. */
 export async function stageSolveInputs(
@@ -40,7 +45,7 @@ export async function stageSolveInputs(
         spec.inputPins?.some((p) => p.path === source) &&
         (await lstat(source)).isFile();
       if ((!staged && !script) || (await realpath(source)) !== source) return;
-      approved.push(await pinInput(source, budget));
+      approved.push(await pinInput(source, budget, { rejectHardLinks: true }));
     }
     await mkdir(staging, { recursive: true, mode: 0o700 });
     if ((await realpath(staging)) !== staging) return;

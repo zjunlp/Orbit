@@ -20,7 +20,7 @@ import { setQuery, useLocation } from "../lib/router.ts";
 import { reloadRuns, useRuns, useRunsState } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 import { AssignmentButton, PlacementBoard, QueueEntry } from "./Placement.tsx";
-import { ServerPool } from "./ServerPool.tsx";
+import { ServerAccess, ServerPool, serverMode } from "./ServerPool.tsx";
 
 const pct = (a: number, b: number) => (b > 0 ? Math.max(0, Math.min(100, (a / b) * 100)) : 0);
 const gib = (mib: number) => (mib / 1024).toFixed(mib >= 10240 ? 0 : 1);
@@ -114,7 +114,9 @@ export function Resources() {
               {d.nodes.map((node) => (
                 <option key={node.name} value={node.name}>
                   {node.name}
-                  {node.online ? "" : " (offline)"}
+                  {node.online && node.mode !== "observe"
+                    ? ""
+                    : ` (${serverMode(node).toLowerCase()})`}
                 </option>
               ))}
             </select>
@@ -144,7 +146,7 @@ export function Resources() {
                 )}
                 <a href="#capacity">Capacity</a>
                 <a href="#gpus">GPUs</a>
-                <a href="#leases">Active leases</a>
+                {worker?.mode !== "observe" && <a href="#leases">Active leases</a>}
               </nav>
             )}
           </PageHeader>
@@ -194,13 +196,13 @@ export function Resources() {
             <section className="card resource-node-missing">
               <Empty title={`No report for ${missingNode}`} icon={<IconChip size={24} />}>
                 <p>This node is absent from the loaded report. Refresh or choose another node.</p>
-                <button type="button" className="btn sm" onClick={() => pick(null)}>
+                <button type="button" className="btn sm" onClick={() => pick(local)}>
                   Show local resources
                 </button>
               </Empty>
             </section>
           ) : worker ? (
-            <WorkerDetail n={worker} runs={runs} byId={byId} />
+            <WorkerDetail n={worker} runs={runs} byId={byId} reload={ledger.reload} />
           ) : (
             <>
               {!requestedNode && (
@@ -487,30 +489,7 @@ function NodeDetail({
         )}
       </div>
 
-      <section id="gpus" className="col" style={{ gap: 8 }}>
-        <h3 className="section-title">GPUs</h3>
-        {res.gpuError && (
-          <div className="callout warn">
-            <IconAlert size={15} /> {res.gpuError}
-          </div>
-        )}
-        {res.gpus.length > 0 && <GpuSchedulingGuide supported={res.gpuSharingVersion === 1} />}
-        {res.gpus.length === 0 ? (
-          <Empty title="No GPUs detected" icon={<IconChip size={28} />} />
-        ) : (
-          <div className="gpus">
-            {res.gpus.map((g) => (
-              <GpuTile
-                key={g.uuid}
-                g={g}
-                leases={owner.get(g.uuid) ?? []}
-                color={leaseColor.get(owner.get(g.uuid)?.[0]?.id ?? "")}
-                byId={byId}
-              />
-            ))}
-          </div>
-        )}
-      </section>
+      <GpuList res={res} owner={owner} leaseColor={leaseColor} byId={byId} />
 
       <section className="card">
         <div className="card-h">Devices</div>
@@ -663,8 +642,93 @@ function NodeDetail({
   );
 }
 
+function ObservedDetail({ res, byId }: { res: NodeResources; byId: Map<string, Run> }) {
+  return (
+    <>
+      <div className="stats capacity-strip observed-stats" id="capacity">
+        <Stat
+          eyebrow="GPUs"
+          v={res.gpuError ? "Unknown" : String(res.gpus.length)}
+          l="Detected over SSH"
+        />
+        <Stat
+          eyebrow="CPUs in use"
+          v={`${res.cpu.busy.toFixed(1)} / ${res.cpu.count}`}
+          l={`Load ${res.cpu.load1.toFixed(1)}`}
+          frac={res.cpu.busy / res.cpu.count}
+        />
+        <Stat
+          eyebrow="RAM free"
+          v={`${res.memory.availableGB.toFixed(1)} GB`}
+          l={`${res.memory.totalGB.toFixed(1)} GB total`}
+          frac={res.memory.availableGB / res.memory.totalGB}
+        />
+        <Stat
+          eyebrow="Disk free"
+          v={`${res.disk.freeGB.toFixed(0)} GB`}
+          l={`${res.disk.totalGB.toFixed(0)} GB total · ${res.disk.path}`}
+          frac={res.disk.freeGB / res.disk.totalGB}
+        />
+      </div>
+      <GpuList res={res} byId={byId} />
+    </>
+  );
+}
+
+function GpuList({
+  res,
+  owner,
+  leaseColor,
+  byId,
+}: {
+  res: NodeResources;
+  owner?: Map<string, Lease[]>;
+  leaseColor?: Map<string, string>;
+  byId: Map<string, Run>;
+}) {
+  return (
+    <section id="gpus" className="col" style={{ gap: 8 }}>
+      <h3 className="section-title">GPUs</h3>
+      {res.gpuError && (
+        <div className="callout warn">
+          <IconAlert size={15} /> {res.gpuError}
+        </div>
+      )}
+      {owner && res.gpus.length > 0 && (
+        <GpuSchedulingGuide supported={res.gpuSharingVersion === 1} />
+      )}
+      {res.gpus.length === 0 ? (
+        <Empty title="No GPUs detected" icon={<IconChip size={28} />} />
+      ) : (
+        <div className="gpus">
+          {res.gpus.map((g) => (
+            <GpuTile
+              key={g.uuid}
+              g={g}
+              leases={owner?.get(g.uuid) ?? []}
+              observation={!owner}
+              color={leaseColor?.get(owner?.get(g.uuid)?.[0]?.id ?? "")}
+              byId={byId}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 /** A worker as its last heartbeat reported it, with the runs this node has waiting there. */
-function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map<string, Run> }) {
+function WorkerDetail({
+  n,
+  runs,
+  byId,
+  reload,
+}: {
+  n: NodeStatus;
+  runs: Run[];
+  byId: Map<string, Run>;
+  reload: () => void;
+}) {
   const i = n.info;
   const metadata = useRunsState();
   const ours = runs.filter((r) => r.remote && r.node === n.name);
@@ -688,12 +752,16 @@ function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map
       <section className="card resource-node">
         <div className="card-h">
           <NodeDot online={n.online} /> {n.name}
-          {n.mode === "observe" && <span className="chip warn">Observe only</span>}
+          {n.online && n.mode === "observe" && <span className="chip warn">{serverMode(n)}</span>}
           <span className="sub mono resource-node-url">{n.url}</span>
         </div>
         <div className="card-b">
           {n.mode === "observe" ? (
-            <p className="muted">Monitoring over SSH. Runs cannot be assigned to this server.</p>
+            <p className="muted">
+              {n.observeOnly === false
+                ? "Execution is configured. Orbit retries setup automatically. Only resource readings are available until it connects."
+                : "Monitoring over SSH. Runs cannot be assigned to this server."}
+            </p>
           ) : (
             <dl className="kv">
               <dt>Orbit</dt>
@@ -734,6 +802,7 @@ function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map
               </dd>
             </dl>
           )}
+          <ServerAccess key={String(n.observeOnly)} node={n} reload={reload} />
         </div>
       </section>
       {waiting.length > 0 && (
@@ -749,7 +818,11 @@ function WorkerDetail({ n, runs, byId }: { n: NodeStatus; runs: Run[]; byId: Map
         </section>
       )}
       {i ? (
-        <NodeDetail res={i.resources} leases={i.leases} queued={i.queued} byId={byId} />
+        n.mode === "observe" ? (
+          <ObservedDetail res={i.resources} byId={byId} />
+        ) : (
+          <NodeDetail res={i.resources} leases={i.leases} queued={i.queued} byId={byId} />
+        )
       ) : (
         <Empty title={`No report from ${n.name} yet`} icon={<IconChip size={28} />}>
           The primary asks every node for its resources every few seconds.
@@ -1212,11 +1285,13 @@ function GpuSchedulingGuide({ supported }: { supported: boolean }) {
 
 function GpuTile({
   g,
+  observation,
   leases,
   color,
   byId,
 }: {
   g: Gpu;
+  observation: boolean;
   leases: Lease[];
   color?: string;
   /** Runs of this node, to link the processes that belong to one. */
@@ -1225,7 +1300,7 @@ function GpuTile({
   const now = Date.now();
   const unknown = g.memoryReliable === false;
   const external = !leases.length && !g.available && !unknown;
-  const capacity = g.scheduling;
+  const capacity = observation ? undefined : g.scheduling;
   const shared = Boolean(leases.length && capacity?.shared.length && !capacity.exclusive.length);
   const status = leases.length
     ? shared
@@ -1234,8 +1309,12 @@ function GpuTile({
     : unknown
       ? "unknown"
       : external
-        ? "external use"
-        : "free";
+        ? observation
+          ? "in use"
+          : "external use"
+        : observation
+          ? "idle"
+          : "free";
   const c = leases.length
     ? color
     : external || unknown
@@ -1286,7 +1365,9 @@ function GpuTile({
         )}
         {unknown && (
           <span className="faint" style={{ fontSize: 12 }}>
-            GPU memory measurement unavailable; new placements wait.
+            {observation
+              ? "GPU memory measurement unavailable"
+              : "GPU memory measurement unavailable; new placements wait."}
           </span>
         )}
         <div className="row muted" style={{ fontSize: 12, justifyContent: "space-between" }}>
@@ -1297,31 +1378,33 @@ function GpuTile({
           <span style={{ width: `${g.utilPct ?? 0}%` }} />
         </div>
       </div>
-      <div style={{ fontSize: 12, minHeight: 18 }}>
-        {leases.length ? (
-          <div className="col gpu-lease-holders" style={{ gap: 6 }}>
-            {leases.map((lease) => {
-              const reservation = capacity?.shared.find((item) => item.runId === lease.runId);
-              return (
-                <div key={lease.id}>
-                  <RunCell id={lease.runId} run={byId.get(lease.runId)} />
-                  <span className="faint">
-                    {reservation
-                      ? ` · ${gib(reservation.reservedMiB)} GiB reserved`
-                      : " · exclusive"}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        ) : external ? (
-          <span className="faint">
-            external or unattributed memory use ({gib(g.externalMemMiB)} GiB)
-          </span>
-        ) : (
-          <span className="faint">{unknown ? "Availability unknown" : "available"}</span>
-        )}
-      </div>
+      {!observation && (
+        <div style={{ fontSize: 12, minHeight: 18 }}>
+          {leases.length ? (
+            <div className="col gpu-lease-holders" style={{ gap: 6 }}>
+              {leases.map((lease) => {
+                const reservation = capacity?.shared.find((item) => item.runId === lease.runId);
+                return (
+                  <div key={lease.id}>
+                    <RunCell id={lease.runId} run={byId.get(lease.runId)} />
+                    <span className="faint">
+                      {reservation
+                        ? ` · ${gib(reservation.reservedMiB)} GiB reserved`
+                        : " · exclusive"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : external ? (
+            <span className="faint">
+              external or unattributed memory use ({gib(g.externalMemMiB)} GiB)
+            </span>
+          ) : (
+            <span className="faint">{unknown ? "Availability unknown" : "available"}</span>
+          )}
+        </div>
+      )}
       {capacity && (
         <div className="col" style={{ gap: 4, fontSize: 12 }}>
           <div
