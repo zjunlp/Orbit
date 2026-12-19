@@ -189,6 +189,8 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 
 ### 4.2 资源账本与准入
 
+[调度问题模型](scheduling-model.md)区分框架等待的报告组、Bench 冻结的评测位置和 RunService 可准入的物理 Run。下文规定实际准入契约。
+
 - **ResourceRequest**：`{ gpus, gpuMemGB?, gpuReservationGB?, gpuIds?, gpuModels?, cpus, memGB, node?, devices? }`。
   没有可满足的节点时预检拒绝；符合条件的资源暂时被占用时排队。**Lease**：`{ id, runId, node, gpuIds, cpus, memGB, roles[], state: active|released }`，
   只有确认容器（含服务、网络、卷）已清理才释放。

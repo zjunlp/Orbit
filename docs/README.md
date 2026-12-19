@@ -20,6 +20,7 @@ Rules for keeping documents are in [AGENTS.md §5](../AGENTS.md).
 | [refactoring.md](refactoring.md) | Evaluation-core refactor: audit conclusions, module dispositions, decisions, phased plan and progress | Plan and progress of the refactor; implemented contracts move into design.md |
 | [evaluation-engine.md](evaluation-engine.md) | D3 attempts, recovery and report publication | Adopted Runs, atomic publication, read-only selectors and D4 handoff |
 | [benchmark-design.md](benchmark-design.md) | D2 benchmark selection, preparation, versioning and RSI acceptance plan | Proposal and dated inventory. Current contracts live in design.md |
+| [scheduling-model.md](scheduling-model.md) | Mainline B: what Orbit knows, what each task supplies and when feedback is ready | Problem formulation and worked examples. Proposed inputs are separate from current contracts |
 | [scheduling.md](scheduling.md) | Mainline B: resource scheduling and evaluation-efficiency design and plan | Target design and phased plan; implemented parts move into design.md |
 | [scheduling-scenarios.md](scheduling-scenarios.md) | Mainline B: taxonomy of RSI resource scheduling scenarios and constraints | Problem catalog and scenario input for scheduling.md |
 | [status.md](status.md) | What works now, main gaps, next steps | Current state; replace, never append history |
