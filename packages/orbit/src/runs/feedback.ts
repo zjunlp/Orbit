@@ -18,6 +18,7 @@ import { type CaasConfig, chooseRun, defaultCaas, type Work } from "../resources
 import type { RunContext } from "./context.ts";
 import type { OnlineForecasts } from "./forecast.ts";
 import { dockerSlots, holdsDocker, startBlocker } from "./placement.ts";
+import { reservation } from "./reservation.ts";
 
 export function schedulingPolicy(value = process.env.ORBIT_SCHEDULING_POLICY) {
   if (!value) return undefined;
@@ -82,8 +83,11 @@ export async function propose(
   // rescan the whole remaining queue once for every waiting Run.
   const current = ctx.store.activeLeases();
   if (
-    !allocateRoles(roleRequests(first.spec), res, protection ? [...current, protection] : current)
-      .ok
+    !allocateRoles(
+      roleRequests(reservation(first.spec)),
+      res,
+      protection ? [...current, protection] : current,
+    ).ok
   )
     return;
   const candidates: Run[] = [];
@@ -132,12 +136,12 @@ export async function propose(
     const docker = holdsDocker(r.spec);
     if (startBlocker(snapshot, r.spec)) continue;
     if (
-      !allocateRoles(roleRequests(r.spec), snapshot, guarded).ok ||
+      !allocateRoles(roleRequests(reservation(r.spec)), snapshot, guarded).ok ||
       ctx.store.getRun(r.id)?.state !== "queued"
     )
       continue;
     const x = work(r);
-    const req = leaseRequest(r.spec);
+    const req = leaseRequest(reservation(r.spec));
     x.fit = req.cpus / cpu + req.memGB / memory + req.gpus / Math.max(1, snapshot.gpus.length);
     slots = Math.min(
       slots,

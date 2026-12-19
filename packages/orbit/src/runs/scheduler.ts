@@ -39,6 +39,7 @@ import {
 } from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import * as remoteRuns from "./remote.ts";
+import { reservation } from "./reservation.ts";
 
 /** What the scheduler asks of the Run lifecycle. */
 export interface SchedulerHost {
@@ -232,7 +233,7 @@ export class Scheduler {
         protectedShares.set(chain, q.id);
       const preview =
         !gate && rejectedLeases
-          ? allocateRoles(roleRequests(q.spec), res, rejectedLeases)
+          ? allocateRoles(roleRequests(reservation(q.spec)), res, rejectedLeases)
           : undefined;
       const rejection = preview && !preview.ok ? preview : undefined;
       const proposal =
@@ -295,7 +296,7 @@ export class Scheduler {
           protections.delete(node);
           protection = undefined;
         }
-        const roles = roleRequests(run.spec);
+        const roles = roleRequests(node === ctx.node ? reservation(run.spec) : run.spec);
         const actual = denied ?? allocateRoles(roles, resources, leases);
         if (protection) {
           if (!actual.ok) return actual;

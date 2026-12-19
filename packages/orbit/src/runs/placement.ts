@@ -11,6 +11,7 @@ import {
   roleRequests,
 } from "../contracts/index.ts";
 import { hostProtection, infeasible, MEM_LEASABLE_FRACTION } from "../resources/allocate.ts";
+import { holdsDocker, reservation } from "./reservation.ts";
 
 /** A worker node as last reported by its heartbeat. */
 export interface RemoteNode {
@@ -72,9 +73,7 @@ export function remoteBlocker(spec: RunSpec, node: RemoteNode): string | null {
   return infeasible(leaseRequest(spec), node.resources, roleRequests(spec));
 }
 
-/** Docker and compose-backed process Runs share one local concurrency limit. */
-export const holdsDocker = (spec: RunSpec) =>
-  spec.backend === "docker" || spec.composeProjects !== undefined;
+export { holdsDocker } from "./reservation.ts";
 
 export function dockerSlots(resources: NodeResources): number {
   const a = resources.admission;
@@ -100,7 +99,7 @@ export function splitBlocker(
   const label = `static-split chain ${chain}`;
   if (!usage) return `${label} is not in ORBIT_STATIC_CHAINS`;
   const k = split.chains.length;
-  const req = leaseRequest(spec);
+  const req = leaseRequest(reservation(spec));
   if (holdsDocker(spec) && !split.dockerPerChain)
     return `${label} needs max-docker-runs set to at least ${k}`;
   if (req.cpus > resources.cpu.count / k) return `${label} request exceeds its CPU quota`;

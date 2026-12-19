@@ -189,6 +189,9 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 
 ### 4.2 资源账本与准入
 
+- 同时设置正有限的 `ORBIT_BENCH_RESERVATION_CPUS` 和 `ORBIT_BENCH_RESERVATION_MEM_GB` 后，本机带 `bench` 和 `job` 标签的 Docker 或 Compose 评测按原值和各自上限的较小值预约无 GPU 的主角色。服务全额记账，租约汇总实际分配。默认关闭。
+- 可行性仍检查原始单任务需求。运行器、Compose 校验和容器上限使用原始配置。预约低于实际峰值可能造成争用或 OOM，需检查宿主机余量与峰值。
+
 - **ResourceRequest**：`{ gpus, gpuMemGB?, gpuReservationGB?, gpuIds?, gpuModels?, cpus, memGB, node?, devices? }`。
   没有可满足的节点时预检拒绝；符合条件的资源暂时被占用时排队。**Lease**：`{ id, runId, node, gpuIds, cpus, memGB, roles[], state: active|released }`，
   只有确认容器（含服务、网络、卷）已清理才释放。
@@ -244,7 +247,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 `CUDA_VISIBLE_DEVICES` 为租约 GPU）。PATH 最前面是 Run 私有的 docker shim（`executor/process/shim.ts`）：给 runner 创建的容器、网络、卷
 和 commit 镜像加 `orbit.parent` 标签，把 `--gpus` 换成租约中的 GPU，有 auth 时注入 Agent CLI 与凭据挂载。`docker compose up/create/run`
 由 shim 追加一个覆盖文件（`executor/process/compose.ts`）：所有服务、自有网络和卷加同样的标签，GPU 请求绑定到租约的 UUID，
-无 GPU 的服务设 `NVIDIA_VISIBLE_DEVICES=void`；GPU 超出租约或存活项目声明的限额之和超过租约（无限额服务按 1 CPU / 1 GB）时拒绝。
+无 GPU 的服务设 `NVIDIA_VISIBLE_DEVICES=void`；GPU 超出租约或存活项目声明的限额之和超过原始运行配置（无限额服务按 1 CPU / 1 GB）时拒绝。
 绕过预留的 GPU 访问（`privileged`、`devices` 中的 GPU 设备或 CDI 名、无预留却用 NVIDIA runtime / `NVIDIA_VISIBLE_DEVICES` 选卡）一律拒绝。
 同一项目的服务共用其卡；同时存在的多个项目只分到其他项目未占用的卡。同一 Run 的 compose 创建在 Run 级锁内依次规划，
 项目在其容器存在或创建它的 shim 进程仍在运行时都算占用（覆盖容器出现前的窗口与前台 `compose run`）。

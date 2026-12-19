@@ -22,6 +22,7 @@ import {
   startBlocker,
 } from "./placement.ts";
 import { mirrors, remoteNodes } from "./remote.ts";
+import { reservation } from "./reservation.ts";
 
 type Context = RunContext;
 
@@ -167,7 +168,7 @@ export async function startCheck(
     const blocked = startBlocker(resources, spec);
     const a = blocked
       ? { ok: false as const, reason: blocked }
-      : allocateRoles(roleRequests(spec), resources, ctx.store.activeLeases());
+      : allocateRoles(roleRequests(reservation(spec)), resources, ctx.store.activeLeases());
     if (a.ok)
       return {
         name: "placement",
