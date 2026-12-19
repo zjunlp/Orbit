@@ -13,4 +13,6 @@ function readVersion(): string {
   return "0.0.0";
 }
 
-export const VERSION: string = readVersion();
+declare const ORBIT_BUNDLED_VERSION: string | undefined;
+export const VERSION: string =
+  typeof ORBIT_BUNDLED_VERSION === "string" ? ORBIT_BUNDLED_VERSION : readVersion();

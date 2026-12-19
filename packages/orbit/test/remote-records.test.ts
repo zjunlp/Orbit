@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { afterEach, expect, it, vi } from "vitest";
 import { formatRun } from "../src/cli/format.ts";
-import { NodeClient } from "../src/cluster/client.ts";
+import { NodeClient, NodeError } from "../src/cluster/client.ts";
 import { ClusterService } from "../src/cluster/service.ts";
 import { createWorkerApp } from "../src/cluster/worker.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
@@ -106,13 +106,14 @@ async function fixture() {
     .spyOn(NodeClient.prototype, "raw")
     .mockResolvedValue({ size: 0, data: Buffer.alloc(0) });
   const cluster = new ClusterService({
+    link: async () => new NodeClient("http://fixture.invalid", "synthetic-records-token"),
     store,
     runs,
     datasets: new DatasetRegistry(paths.datasets),
     profiles: async () => [],
-    files: { nodes: paths.nodes, cluster: paths.cluster, bundles: paths.bundles },
+    files: { nodes: paths.nodes, bundles: paths.bundles },
   });
-  await cluster.addNode("http://fixture.invalid", "synthetic-records-token");
+  await cluster.addNode("worker");
   const app = new Hono();
   registerRunsRoutes(app, { runs, cluster, store } as AppDeps);
   return { home, store, runs, run, remote, dirs, events, raw, cluster, app };
@@ -306,4 +307,14 @@ it("serves exact worker byte ranges, distinguishes missing files and preserves r
   mkdirSync(f.dirs.log);
   vi.spyOn(console, "error").mockImplementation(() => {});
   expect((await read()).status).toBe(500);
+});
+
+it.each([
+  [new TypeError("truncated response"), "unknown"],
+  [new NodeError("worker failure", 500), "unknown"],
+  [new NodeError("rejected", 400), "rejected"],
+])("preserves uncertain acceptance on a broken submit reply (%s)", async (error, kind) => {
+  const f = await fixture();
+  vi.spyOn(NodeClient.prototype, "submit").mockRejectedValue(error);
+  expect(await f.cluster.dispatch(f.run)).toMatchObject({ ok: false, kind });
 });

@@ -1,11 +1,11 @@
 // Real CPU Docker execution and two daemons on this host; no simulated worker or Docker replies.
 import { createHash } from "node:crypto";
 import { createReadStream, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
+import { NodeClient } from "../src/cluster/client.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { isTerminal, type Run } from "../src/contracts/index.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
@@ -19,7 +19,13 @@ let workerClient: OrbitClient;
 let runId: string | undefined;
 const image = process.env.ORBIT_REMOTE_RECORDS_IMAGE ?? "python:3.12-slim";
 // Mirroring is advanced explicitly, so final backlog and restart offsets are deterministic.
-const options = { port: 0, tickMs: 100, heartbeatMs: 200, syncMs: 3_600_000 };
+const options = {
+  link: async () => new NodeClient(worker.url, worker.cluster.workerToken()),
+  port: 0,
+  tickMs: 100,
+  heartbeatMs: 200,
+  syncMs: 3_600_000,
+};
 const endpoint = (daemon: StartedDaemon) =>
   new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
 const clean = (run: Run) => isTerminal(run.state) && run.cleanup === "done";
@@ -69,16 +75,8 @@ describe.runIf(process.env.ORBIT_REMOTE_RECORDS_E2E === "1")(
         options,
       );
       workerClient = endpoint(worker);
-      const port = await new Promise<number>((resolve) => {
-        const listener = createServer().listen(0, "127.0.0.1", () => {
-          const address = listener.address();
-          if (!address || typeof address === "string") throw new Error("no test port");
-          listener.close(() => resolve(address.port));
-        });
-      });
-      await worker.cluster.setExpose(`127.0.0.1:${port}`);
       await startPrimary();
-      await client.nodeAdd(`http://127.0.0.1:${port}`, worker.cluster.clusterToken());
+      await client.nodeAdd("records-worker");
     }, 60_000);
     afterAll(async () => {
       let cleaned = false;

@@ -6,7 +6,7 @@ import { type ServerType, serve } from "@hono/node-server";
 import { AuthStore } from "../auth/index.ts";
 import { BenchmarkRegistry } from "../bench/library/registry.ts";
 import { BenchService } from "../bench/service.ts";
-import { ClusterService } from "../cluster/service.ts";
+import { type ClusterDeps, ClusterService } from "../cluster/service.ts";
 import { removeDaemonInfo, writeDaemonInfo } from "../config/daemon-info.ts";
 import { ensureHome, type OrbitPaths, tightenPrivateState } from "../config/paths.ts";
 import { loadSampling } from "../config/sampling.ts";
@@ -72,6 +72,8 @@ export interface DaemonOptions {
    * built-in bench adapters.
    */
   self?: string[];
+  /** Explicit test transport for two in-process daemons. */
+  link?: ClusterDeps["link"];
   /** Worker heartbeat and remote-run sync periods (tests shorten them). */
   heartbeatMs?: number;
   syncMs?: number;
@@ -82,7 +84,8 @@ export interface DaemonOptions {
 /** `node [execArgv] <entry>` when this process is the orbit CLI (not e.g. a test runner). */
 function detectSelf(): string[] | undefined {
   const entry = process.argv[1];
-  if (!entry || !/^(bin\.ts|cli\.mjs|orbit)$/.test(basename(entry))) return undefined;
+  if (!entry || !/^(bin\.ts|cli\.mjs|[a-f0-9]{64}-worker\.mjs|orbit)$/.test(basename(entry)))
+    return undefined;
   return [process.execPath, ...process.execArgv, entry];
 }
 
@@ -147,7 +150,8 @@ async function startLockedDaemon(
           };
         }),
       ),
-    files: { nodes: paths.nodes, cluster: paths.cluster, bundles: paths.bundles },
+    files: { nodes: paths.nodes, bundles: paths.bundles },
+    link: opts.link,
     heartbeatMs: opts.heartbeatMs,
     syncMs: opts.syncMs,
   });
@@ -209,24 +213,27 @@ async function startLockedDaemon(
       return;
     void notifier.onTerminal(run);
   });
-  app = createApp({
-    token,
-    startedAt: new Date().toISOString(),
-    runs,
-    auth,
-    agents,
-    agentVersions,
-    notifyStore,
-    notifier,
-    feishu,
-    bench,
-    benchmarks,
-    cluster,
-    datasets,
-    store,
-    paths,
-    webDir: findWebDir(),
-  });
+  app = createApp(
+    {
+      token,
+      startedAt: new Date().toISOString(),
+      runs,
+      auth,
+      agents,
+      agentVersions,
+      notifyStore,
+      notifier,
+      feishu,
+      bench,
+      benchmarks,
+      cluster,
+      datasets,
+      store,
+      paths,
+      webDir: findWebDir(),
+    },
+    cluster.workerApp(),
+  );
 
   const listen = (port: number) =>
     new Promise<ServerType>((resolve, reject) => {

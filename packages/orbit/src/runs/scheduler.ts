@@ -32,10 +32,12 @@ import {
   holdsDocker,
   joinReasons,
   nodeLeases,
+  placementSpec,
   remoteBlocker,
   remoteStartBlocker,
   splitBlocker,
   startBlocker,
+  targetBlocker,
 } from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import * as remoteRuns from "./remote.ts";
@@ -139,7 +141,8 @@ export class Scheduler {
   async pass(): Promise<void> {
     const ctx = this.ctx;
     if (ctx.stopped) return;
-    const queued = ctx.store.queuedRuns();
+    const queued = ctx.store.queuedRuns().filter((r) => r.placement?.mode !== "manual");
+    for (const candidate of queued) candidate.spec = placementSpec(candidate);
     if (queued.length === 0) {
       if (
         this.adaptive &&
@@ -277,10 +280,12 @@ export class Scheduler {
       )
         continue;
       const mirrors = nodes.length ? remoteRuns.mirrors(ctx) : [];
-      // Re-read after the awaits: a cancel may have ended the run meanwhile. No await from here on
-      // until it is leased, placed or its reason saved.
+      // Re-read after awaits. Cancellation or a new placement invalidates the checked proposal.
+      // No await from here on until it is leased, placed or its reason saved.
       const run = ctx.store.getRun(q.id);
-      if (run?.state !== "queued") continue;
+      if (run?.state !== "queued" || JSON.stringify(run.placement) !== JSON.stringify(q.placement))
+        continue;
+      const spec = q.spec;
       const decision: NonNullable<Run["queue"]> = { blockedBy: [] };
       let candidate: Lease | null = null;
       const mature = Date.now() - Date.parse(run.createdAt) >= this.queueGraceMs;
@@ -295,7 +300,11 @@ export class Scheduler {
           protections.delete(node);
           protection = undefined;
         }
-        const roles = roleRequests(run.spec);
+        if (run.placement?.mode === "target") {
+          const reason = targetBlocker(run.spec, run.placement, resources);
+          if (reason) return { ok: false as const, reason };
+        }
+        const roles = roleRequests(spec);
         const actual = denied ?? allocateRoles(roles, resources, leases);
         if (protection) {
           if (!actual.ok) return actual;
@@ -342,7 +351,7 @@ export class Scheduler {
       for (const n of run.origin ? [] : nodes) {
         const why =
           remoteRuns.refusal(ctx, `${run.id}@${n.name}`) ??
-          remoteBlocker(run.spec, n) ??
+          remoteBlocker(spec, n) ??
           remoteStartBlocker(n, mirrors);
         if (why) {
           reasons.push([n.name, why]);

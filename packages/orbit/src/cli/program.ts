@@ -11,7 +11,12 @@ import {
   writeConfig,
 } from "../config/paths.ts";
 import { loadSampling, samplingFile } from "../config/sampling.ts";
-import { type Run, type RunSpecInput, RunSubmissionRequestId } from "../contracts/index.ts";
+import {
+  type Run,
+  type RunPlacement,
+  type RunSpecInput,
+  RunSubmissionRequestId,
+} from "../contracts/index.ts";
 import { acquireProcessLock, ProcessLockError } from "../lib/lock.ts";
 import { VERSION } from "../lib/version.ts";
 import { registerAgent } from "./agent.ts";
@@ -155,6 +160,47 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
       if (o.wait) return waitAll(c, [run.id], Boolean(o.json), true);
       print(o.json, run, () => `${run.id}  ${run.state}${run.reason ? ` (${run.reason})` : ""}`);
     });
+
+  program
+    .command("place <id>")
+    .description("place an undispatched queued run without bypassing the scheduler")
+    .option("--node <name>", "choose a node")
+    .option("--gpu-ids <uuids>", "choose the exact GPUs on that node (comma-separated UUIDs)")
+    .option("--auto", "return to automatic scheduling with the original resource constraints")
+    .option("--manual", "wait for a placement without reserving capacity")
+    .option("--check", "preview the placement without changing the run")
+    .option("--json", "print JSON")
+    .action(
+      async (
+        id: string,
+        o: {
+          node?: string;
+          gpuIds?: string;
+          auto?: boolean;
+          manual?: boolean;
+          check?: boolean;
+          json?: boolean;
+        },
+      ) => {
+        if ([o.node, o.auto, o.manual].filter(Boolean).length !== 1)
+          throw new Error("choose one of --node, --auto or --manual");
+        if (o.gpuIds !== undefined && !o.node) throw new Error("--gpu-ids requires --node");
+        const target: RunPlacement = o.node
+          ? { mode: "target", node: o.node, gpuIds: o.gpuIds?.split(",").map((x) => x.trim()) }
+          : o.manual
+            ? { mode: "manual" }
+            : { mode: "auto" };
+        const c = await client();
+        if (o.check) {
+          const preview = await c.previewPlacement(id, target);
+          print(o.json, preview, () => `${preview.status}  ${preview.reason}`);
+          if (preview.status === "blocked") process.exitCode = 1;
+          return;
+        }
+        const run = await c.place(id, target);
+        print(o.json, run, () => `${run.id}  ${run.state}  ${o.node ?? target.mode}`);
+      },
+    );
 
   program
     .command("submission <requestId>")

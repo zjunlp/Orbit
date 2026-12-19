@@ -7,6 +7,7 @@ import {
   type NodeProfile,
   type NodeResources,
   type Run,
+  type RunPlacement,
   type RunSpec,
   roleRequests,
 } from "../contracts/index.ts";
@@ -40,6 +41,48 @@ export interface RemotePlacement {
   cancel(run: Run): Promise<void>;
 }
 
+export const MANUAL_REASON = "waiting for manual placement";
+
+/** Only the scheduler and outbound worker see this overlay. Keep the submitted spec intact. */
+export function placementSpec({ spec, placement }: Run): RunSpec {
+  if (placement?.mode !== "target" && !spec.manual) return spec;
+  const { manual: _manual, ...effective } = spec;
+  if (placement?.mode === "target") {
+    effective.resources = {
+      ...spec.resources,
+      node: placement.node,
+      ...(placement.gpuIds && { gpuIds: placement.gpuIds }),
+    };
+  }
+  return effective;
+}
+
+export function placementBlocker(run: Run): string | null {
+  return run.state !== "queued" || run.remote || run.origin || run.lease || run.stopRequested
+    ? "only an undispatched queued run can be placed"
+    : null;
+}
+
+export function targetBlocker(
+  spec: RunSpec,
+  target: Extract<RunPlacement, { mode: "target" }>,
+  resources: NodeResources,
+): string | null {
+  const requested = spec.resources;
+  if (requested.node && requested.node !== target.node) return `run is pinned to ${requested.node}`;
+  if (!target.gpuIds) return null;
+  if (target.gpuIds.length !== requested.gpus || new Set(target.gpuIds).size !== requested.gpus)
+    return `select exactly ${requested.gpus} distinct GPU(s) for this run`;
+  for (const id of target.gpuIds) {
+    const gpu = resources.gpus.find((g) => g.uuid === id);
+    if (!gpu) return `GPU UUID ${id} not found on ${target.node}`;
+    const ids = requested.gpuIds;
+    if (ids?.length && !ids.includes(gpu.uuid) && !ids.includes(String(gpu.index)))
+      return `GPU ${id} is outside the requested GPU set`;
+  }
+  return null;
+}
+
 /**
  * Why `spec` can never run on `node` as it is configured now, or null. Offline nodes are judged on
  * their last report; the scheduler additionally waits for them to be online.
@@ -57,7 +100,10 @@ export function remoteBlocker(spec: RunSpec, node: RemoteNode): string | null {
   if (spec.checkpoint) return "checkpoint runs stay on the submitting node";
   if (spec.services.length) return "runs with services stay on the submitting node";
   const host = spec.mounts.find((m) => m.source);
-  if (host) return `host path mount ${host.source} stays on the submitting node`;
+  if (host && !spec.solveInputs)
+    return `host path mount ${host.source} stays on the submitting node`;
+  if (spec.inputPins?.length && !spec.solveInputs)
+    return "local input pins stay on the submitting node";
   if (spec.project && !spec.snapshot)
     return "a project without snapshot stays on the submitting node";
   const missing = spec.mounts

@@ -236,3 +236,23 @@ it("picks the report recording by Run, path and kind when phases share a filenam
     content: true,
   });
 });
+
+it("sends SSH aliases and uses identical assignment bodies for previews and updates", async () => {
+  const fetch = vi.fn().mockImplementation(async () => new Response("{}"));
+  vi.stubGlobal("fetch", fetch);
+  const target = { mode: "target" as const, node: "worker", gpuIds: ["GPU-0", "GPU-1"] };
+  const signal = new AbortController().signal;
+  await api.nodeAdd("worker");
+  await api.nodeAdd("observer", true);
+  await api.previewPlacement("task+1", target, signal);
+  await api.place("task+1", target);
+  expect(
+    fetch.mock.calls.map(([url, options]) => [url, options.method, JSON.parse(options.body)]),
+  ).toEqual([
+    ["/api/v1/cluster/nodes", "POST", { host: "worker" }],
+    ["/api/v1/cluster/nodes", "POST", { host: "observer", observeOnly: true }],
+    ["/api/v1/runs/task%2B1/placement/check", "POST", target],
+    ["/api/v1/runs/task%2B1/placement", "PUT", target],
+  ]);
+  expect(fetch.mock.calls[2]?.[1].signal).toBe(signal);
+});

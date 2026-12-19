@@ -59,6 +59,8 @@ export const ORBIT_OWNED_SPEC_FIELDS = [
   "agentOptions",
   "agentPin",
   "inputPins",
+  "solveInputs",
+  "manual",
   "agent",
   "parentId",
   "priority",

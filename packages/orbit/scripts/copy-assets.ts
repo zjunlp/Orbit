@@ -6,6 +6,7 @@ import {
   preparationDefinition,
   preparationRecipes,
 } from "../src/bench/library/preparation-recipes.ts";
+import { VERSION } from "../src/lib/version.ts";
 
 const pkg = join(import.meta.dirname, "..");
 const from = join(pkg, "../web/dist");
@@ -30,6 +31,20 @@ const plugin = join(pkg, "../../plugin");
 rmSync(join(pkg, "dist/plugin/skills"), { recursive: true, force: true });
 cpSync(join(plugin, "skills"), join(pkg, "dist/plugin/skills"), { recursive: true });
 cpSync(join(plugin, "cordis.patch.yml"), join(pkg, "dist/plugin/cordis.patch.yml"));
+// One relocatable CLI for SSH workers, with no package manager on the target.
+await build({
+  config: false,
+  entry: { worker: join(pkg, "src/bin.ts") },
+  outDir: join(pkg, "dist"),
+  format: "esm",
+  platform: "node",
+  target: "node24",
+  define: { ORBIT_BUNDLED_VERSION: JSON.stringify(VERSION) },
+  deps: { alwaysBundle: [/^[^./]/], onlyBundle: false },
+  outputOptions: { codeSplitting: false },
+  dts: false,
+  clean: false,
+});
 const examples = join(pkg, "../../examples");
 await build({
   config: false,

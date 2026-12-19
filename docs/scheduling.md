@@ -1,6 +1,6 @@
 # 资源调度与评测效率：设计方案与计划（主线 B）
 
-**更新于 2026-12-17。** §2 记录基线，M0–M8 和 P0–P3 是分阶段计划。M0 和 M3 的一部分已在单机 Run 调度中实现。现行契约见 [design.md](design.md)，跨层职责与验收顺序见[总体架构](architecture.md#control)。
+**更新于 2026-12-19。** §2 记录基线，M0–M8 和 P0–P3 是分阶段计划。M0、M3 和 M8 已部分实现。现行契约见 [design.md](design.md)，跨层职责与验收顺序见[总体架构](architecture.md#control)。
 
 ## 0. 摘要
 
@@ -51,7 +51,7 @@
 | 用量采样 | [`sampling.json`](guides/sampling.md)、`executor/usage.ts` | 每个 Run 的 CPU、内存和 IO，节点与 GPU 共享采集，按窗口保存。内存准入扣除已测的匿名驻留量 |
 | 失败快照 | `runs/checkpoint.ts` | 本地 Docker `commit` 与工作区副本；显式续跑 |
 | 服务容器与 after 阶段 | `runs/services.ts`、`runs/phases.ts` | Run 旁的附属容器；同一容器内的后续阶段 |
-| 多节点 | `cluster/`、`runs/placement.ts` | 主节点规划、worker 本机准入、镜像同步 |
+| 多节点 | `cluster/`、`runs/placement.ts` | SSH 资源观测、手动或自动放置、worker 本机准入、镜像同步与评测输出回收 |
 | Bench 作业 | `bench/trials.ts`、`bench/service.ts` | 独立 verify、同 Run 的 `after`、单 Job 内多 Trial 共享 solve 均已存在 |
 | 评测 SDK | `assets/python/orbit_evals/client.py` | `prepare / submit / wait / evaluate`，可选 `context`；产物按文件读取 |
 
@@ -278,8 +278,12 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
 
 ### M8 多节点放置
 
+[SSH 资源池](guides/multi-node.md)已分四步接入现有调度循环。第一步汇总各服务器观测，第二步通过 SSH 启动执行端并复用租约与恢复机制，
+第三步支持排队 Run 的手动等待、指定节点或 GPU 和恢复自动调度，第四步让可移植的评测及 RSI solve 跨机执行，回收产物后在本地验证。
+调度器仍优先本机。预览和放置约束见[设计 §8](design.md#8-多节点)。后续优化如下。
+
 - 放置打分：`score = 资源对齐 + α·镜像已存在 + β·模板已存在 + γ·端点同节点 − δ·节点压力`。
-- 异构分工：GPU 节点承载推理服务和 VLA，CPU 节点承载容器评测；独立验证可以在产物按节点、Run、相对路径及摘要校验后跨机。当前 Bench 评分读取本地输出，须先解除该依赖并核对放置资格。
+- 异构分工：GPU 节点承载推理服务和 VLA，CPU 节点承载容器评测；扩展可移植输入范围，评估把独立验证也移至数据所在节点。
 - 镜像分发：本地 registry 镜像；预取（M2）按目标节点执行。
 - 主节点只做规划，worker 仍以本机测量准入（design §8）；两台真机的验证是这个模块的前提。
 

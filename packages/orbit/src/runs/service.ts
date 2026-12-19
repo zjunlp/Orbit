@@ -16,12 +16,14 @@ import {
   type Lease,
   leaseRequest,
   type NodeResources,
+  type PlacementPreview,
   type RemoteSubmit,
   type RoleAllocation,
   type Run,
   type RunDeletion,
   type RunEvent,
   type RunFilter,
+  RunPlacement,
   RunResume,
   type RunResumeInput,
   RunSpec,
@@ -68,7 +70,13 @@ import * as checkpoint from "./checkpoint.ts";
 import * as cleanup from "./cleanup.ts";
 import type { RunContext } from "./context.ts";
 import { RunSubmissionConflict } from "./errors.ts";
-import { holdsDocker, type RemoteNode, type RemotePlacement } from "./placement.ts";
+import {
+  holdsDocker,
+  MANUAL_REASON,
+  placementBlocker,
+  type RemoteNode,
+  type RemotePlacement,
+} from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import { type ReconcileResult, reconcile as reconcileRuns } from "./reconcile.ts";
 import * as remoteRuns from "./remote.ts";
@@ -339,6 +347,10 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     this.remote = remote;
   }
 
+  get hasWorkers(): boolean {
+    return Boolean(this.remote?.nodes().length);
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
@@ -526,6 +538,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     submission?: RunSubmissionIdentity,
   ): Promise<Run> {
     const spec = RunSpec.parse(input);
+    if (spec.solveInputs && !opts.onAccepted)
+      throw new UserError("only evaluation trials can stage portable solve inputs");
     const folder = Folder.safeParse(opts.folder ?? "");
     if (!folder.success) throw new UserError(folder.error.issues[0]?.message ?? "invalid folder");
     const failed = (await this.preflight(spec)).find((c) => !c.ok);
@@ -550,8 +564,9 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       id,
       ...(submission ? { submission } : {}),
       spec,
+      ...(spec.manual && { placement: { mode: "manual" } }),
       state: "queued",
-      reason: null,
+      reason: spec.manual ? MANUAL_REASON : null,
       exitCode: null,
       node: this.node,
       image: spec.image ?? null,
@@ -617,6 +632,30 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       );
       this.changed(run, event);
     }
+    void this.tick();
+    return run;
+  }
+
+  previewPlacement(id: string, input: RunPlacement): Promise<PlacementPreview> {
+    return preflight.previewPlacement(this.context, this.mustGet(id), RunPlacement.parse(input));
+  }
+
+  async place(id: string, input: RunPlacement): Promise<Run> {
+    const placement = RunPlacement.parse(input);
+    const before = this.mustGet(id);
+    const preview = await preflight.previewPlacement(this.context, before, placement, true);
+    if (preview.status === "blocked") throw new UserError(preview.reason);
+    // An admission probe may yield to scheduling, cancellation or a concurrent drop.
+    const run = this.mustGet(id);
+    const invalid = placementBlocker(run);
+    if (invalid) throw new UserError(invalid);
+    if (JSON.stringify(run.placement) !== JSON.stringify(before.placement))
+      throw new UserError("placement changed during validation, refresh and retry");
+    if (JSON.stringify(run.placement ?? { mode: "auto" }) === JSON.stringify(placement)) return run;
+    run.placement = placement;
+    delete run.queue;
+    run.reason = placement.mode === "manual" ? MANUAL_REASON : null;
+    this.save(run, "placement", JSON.stringify(placement));
     void this.tick();
     return run;
   }
@@ -869,18 +908,21 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return remoteRuns.applyRemote(this.context, id, remote, events);
   }
 
-  /** Close the existing mirror after final log and metric bytes have been drained. */
-  completeRemoteSync(id: string): void {
+  /** Publish solve output retention and the final record state atomically. */
+  completeRemoteSync(id: string, output?: Run["remoteOutput"]): void {
     const run = this.mustGet(id);
     const sync = this.store.getSync(id);
     if (!run.remote || !sync || sync.done || !isTerminal(run.state) || run.cleanup !== "done")
       return;
     this.store.tx(() => {
+      let message = `logs and metrics synced from ${run.node}`;
+      if (output) {
+        run.remoteOutput = output;
+        this.store.putRun(run);
+        message += "error" in output ? `, ${output.error}` : ", solve output retained";
+      }
       this.store.putSync({ ...sync, done: true });
-      this.changed(
-        run,
-        this.store.addEvent(id, "records", `logs and metrics synced from ${run.node}`),
-      );
+      this.changed(run, this.store.addEvent(id, "records", message));
     });
   }
 
@@ -890,6 +932,12 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
    * Accept a run placed here by another node. Idempotent by id. Its code arrives as bundles already
    * stored under `cache/bundles`; secrets, datasets and auth come from this node's own configuration.
    */
+  /** An interrupted POST may still be copying the snapshot before the first durable write. */
+  async receivedRun(id: string): Promise<Run | null> {
+    await this.receiving.get(id)?.catch(() => {});
+    return this.get(id);
+  }
+
   submitRemote(input: RemoteSubmit): Promise<Run> {
     return remoteRuns.submitRemote(this.context, input);
   }
@@ -1060,16 +1108,11 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   }
 
   /** Reattach to runs that were active when the daemon last stopped. */
-  private async recover(first = true): Promise<void> {
+  private async recover(): Promise<void> {
     for (const run of this.store.listRuns({ states: ["starting", "running"], limit: 10_000 })) {
       if (this.active.has(run.id)) continue;
-      if (run.remote) {
-        if (!first) continue;
-        // Mirrored from a worker; the cluster sync resumes it (or re-sends it if never confirmed).
-        const sync = this.store.getSync(run.id);
-        if (sync && !sync.confirmed) void remoteRuns.dispatchRemote(this.context, run.id);
-        continue;
-      }
+      // Reconnect and look up even unconfirmed submissions before deciding whether to requeue.
+      if (run.remote) continue;
       if (run.spec.backend === "process") {
         await processBackend.recoverProcess(this.context, run);
         continue;
@@ -1080,7 +1123,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       } catch (e) {
         // Docker is not answering: never conclude the run is lost from that; try again later.
         console.error(`orbit: recover ${run.id}:`, (e as Error).message);
-        setTimeout(() => void this.recover(false), DOCKER_RETRY_MS * 6).unref();
+        setTimeout(() => void this.recover(), DOCKER_RETRY_MS * 6).unref();
         return;
       }
       // Gone with no recorded exit code: Orbit cannot tell how the command ended, so the run is lost

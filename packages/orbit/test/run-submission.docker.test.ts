@@ -176,6 +176,41 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real recoverable run creation", (
     expect(await client.list()).toHaveLength(1);
   }, 90_000);
 
+  it("waits for manual placement before leasing and executing once on the selected node", async () => {
+    const input = {
+      requestId: randomUUID(),
+      spec: {
+        name: "Manual placement check",
+        manual: true,
+        image,
+        network: false,
+        resources: { cpus: 1, memGB: 1, gpus: 0 },
+        timeoutMin: 1,
+        command: ["sh", "-c", 'echo placed >> "$ORBIT_OUTPUT/placed"'],
+      },
+    };
+    const held = await client.submit(input);
+    await daemon.runs.tick();
+    const target = { mode: "target" as const, node: daemon.runs.nodeName };
+    expect((await client.previewPlacement(held.id, target)).status).toBe("ready");
+    expect(await client.get(held.id)).toMatchObject({
+      placement: { mode: "manual" },
+      state: "queued",
+      lease: null,
+      containerId: null,
+    });
+    await client.place(held.id, target);
+    const done = await until(held.id, (r) => isTerminal(r.state) && r.cleanup === "done");
+    expect(done).toMatchObject({
+      state: "succeeded",
+      lease: { state: "released", node: target.node },
+      placement: target,
+    });
+    expect((await client.submit(input)).id).toBe(held.id);
+    expect((await client.events(held.id)).filter((e) => e.kind === "leased")).toHaveLength(1);
+    expect(readFileSync(join(daemon.runs.dirs(held.id).output, "placed"), "utf8")).toBe("placed\n");
+  }, 60_000);
+
   it("retires live and queued Warm runs on upgrade while preserving ordinary execution", async () => {
     const spec = {
       image,

@@ -47,7 +47,9 @@ import type {
   LogChunk,
   MethodList,
   Metrics,
+  NodeStatus,
   NotifyTarget,
+  PlacementPreview,
   PolicyList,
   PreparationCatalog,
   PreparationGuide,
@@ -59,6 +61,7 @@ import type {
   RunDeletion,
   RunEvent,
   RunList,
+  RunPlacement,
   RunSessions,
   RunSubmissionInput,
   RunSubmissionLookup,
@@ -207,6 +210,14 @@ export const api = {
     }),
   runSubmission: (requestId: string, signal?: AbortSignal) =>
     req<RunSubmissionLookup>(`/runs/submissions/${enc(requestId)}`, { signal, cache: "no-store" }),
+  previewPlacement: (id: string, target: RunPlacement, signal?: AbortSignal) =>
+    req<PlacementPreview>(`/runs/${enc(id)}/placement/check`, {
+      method: "POST",
+      body: JSON.stringify(target),
+      signal,
+    }),
+  place: (id: string, target: RunPlacement) =>
+    req<Run>(`/runs/${enc(id)}/placement`, { method: "PUT", body: JSON.stringify(target) }),
   resume: (id: string) =>
     req<Run>(`/runs/${enc(id)}/resume`, { method: "POST", body: JSON.stringify({}) }),
   cancel: (id: string) => req<Run>(`/runs/${enc(id)}/cancel`, { method: "POST" }),
@@ -275,6 +286,11 @@ export const api = {
   session: (id: string, signal?: AbortSignal) =>
     req<RunSessions>(`/runs/${enc(id)}/session`, { signal }),
   ledger: (signal?: AbortSignal) => req<Ledger>("/ledger", { signal }),
+  nodeAdd: (host: string, observeOnly?: boolean) =>
+    req<NodeStatus>("/cluster/nodes", {
+      method: "POST",
+      body: JSON.stringify({ host, observeOnly }),
+    }),
   doctor: (signal?: AbortSignal) => req<DoctorReport>("/doctor", { signal }),
   authProfiles: (signal?: AbortSignal) =>
     req<{ profiles: AuthProfile[] }>("/auth", { signal }).then((r) => r.profiles),

@@ -425,6 +425,72 @@ it("uses real HTTP from run CLI and exact lookup, without bypassing body conflic
   expect(f.store.listRuns()).toHaveLength(1);
 });
 
+it("never submits a held Run to an older endpoint that might ignore the manual flag", async () => {
+  const f = await fixture();
+  const paths: string[] = [];
+  f.rewriteResponse(async (incoming, response) => {
+    if (incoming.method === "POST") paths.push(new URL(incoming.url).pathname);
+    return response;
+  });
+  const input = { ...spec, manual: true };
+  await f.client.submit(input);
+  await f.client.submit(request(input));
+  expect(paths).toEqual(["/api/v1/runs/manual", "/api/v1/runs/manual"]);
+  const invalid = await fetch(`${f.url}/api/v1/runs/manual`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(spec),
+  });
+  expect(invalid.status).toBe(400);
+  expect(f.store.listRuns()).toHaveLength(2);
+});
+
+it("round-trips manual submission, placement preview and release over the CLI and HTTP", async () => {
+  const f = await fixture();
+  const output = vi.spyOn(console, "log").mockImplementation(() => {});
+  const invoke = (args: string[]) =>
+    createProgram({ runDaemon: vi.fn() }, f.paths)
+      .exitOverride()
+      .configureOutput({ writeErr: () => {} })
+      .parseAsync(args, { from: "user" });
+  const requestId = randomUUID();
+  const args = [
+    "run",
+    "--request-id",
+    requestId,
+    "--manual",
+    "--no-project",
+    "--image",
+    "fixture",
+    "--",
+    "true",
+  ];
+  await invoke(args);
+  const held = (await f.client.runSubmission(requestId)).run;
+  if (!held) throw new Error("manual run missing");
+  expect(held.placement).toEqual({ mode: "manual" });
+  await invoke(["place", held.id, "--auto", "--check", "--json"]);
+  expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({ status: "ready" });
+  expect((await f.client.get(held.id)).placement).toEqual({ mode: "manual" });
+  await expect(invoke(["place", held.id, "--auto", "--node", "worker"])).rejects.toThrow(
+    /choose one/,
+  );
+  await expect(invoke(["place", held.id, "--gpu-ids", "GPU-a", "--manual"])).rejects.toThrow(
+    /requires/,
+  );
+  await invoke(["place", held.id, "--auto"]);
+  await invoke(args);
+  expect((await f.client.get(held.id)).placement).toEqual({ mode: "auto" });
+  expect(f.store.listRuns()).toHaveLength(1);
+  await f.stop();
+  const rebooted = await f.boot();
+  expect((await rebooted.client.runSubmission(requestId)).run).toMatchObject({
+    id: held.id,
+    placement: { mode: "auto" },
+    spec: { manual: true },
+  });
+});
+
 it.each(
   [
     ["run", "--check"],

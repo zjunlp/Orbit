@@ -195,8 +195,18 @@ function Outcome({ run }: { run: Run }) {
         <div className="grow">
           {s === "queued" ? (
             <>
-              <b>Queued</b> — {run.reason ?? "waiting for resources"}. It starts automatically when
-              resources free up. <Link href="/resources">See resources →</Link>
+              {run.placement?.mode === "manual" ? (
+                <b>Waiting for manual assignment.</b>
+              ) : (
+                <>
+                  <b>Queued{run.placement?.mode === "target" && ` on ${run.placement.node}`}</b>
+                  {" — "}
+                  {run.reason ?? "waiting for resources"}.
+                </>
+              )}{" "}
+              <Link href={`/resources?queue=${encodeURIComponent(run.id)}`}>
+                {run.placement?.mode === "manual" ? "Assign resources" : "See resources"} →
+              </Link>
             </>
           ) : s === "starting" ? (
             <>

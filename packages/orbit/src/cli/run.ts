@@ -31,6 +31,7 @@ export interface RunOpts {
   mount: string[];
   dataset: string[];
   node?: string;
+  manual?: boolean;
   env: string[];
   passEnv: string[];
   network: boolean;
@@ -89,6 +90,7 @@ export function addRunOptions(cmd: Command): Command {
       [],
     )
     .option("--node <name>", "run on this node (default: any node that can run it)")
+    .option("--manual", "keep queued until placed in Resources or with orbit place")
     .option(
       "-e, --env <KEY=VALUE>",
       "environment variable (stored with the run: no secrets)",
@@ -205,6 +207,7 @@ export async function buildSpec(
   params: Record<string, string> = {},
 ): Promise<RunSpecInput> {
   if (!o.image && !o.dockerfile) throw new Error("--image or --dockerfile is required");
+  if (o.manual && o.smoke) throw new Error("--manual cannot be combined with --smoke");
   let project: string | undefined;
   if (typeof o.project === "string") project = resolve(o.project);
   else if (o.project !== false && (await gitRoot(process.cwd()))) project = process.cwd();
@@ -221,6 +224,7 @@ export async function buildSpec(
   return {
     name: o.name,
     group: o.group,
+    manual: o.manual,
     project,
     image: o.image,
     dockerfile: o.dockerfile ? resolve(o.dockerfile) : undefined,
