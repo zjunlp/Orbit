@@ -465,6 +465,8 @@ export const RunSpec = z
     dockerfile: z.string().optional(),
     command: z.array(z.string()).min(1),
     resources: ResourceRequest.prefault({}),
+    /** Submit without entering automatic scheduling until a placement is selected. */
+    manual: z.boolean().optional(),
     /** Device requirements of the main container; an alternative to resources.devices. */
     devices: z.array(DeviceRequest).default([]),
     mounts: z.array(Mount).default([]),
@@ -542,6 +544,8 @@ export const RunSpec = z
     agentBundle: z.string().optional(),
     /** Read-only local inputs to recheck after queueing, just before execution. */
     inputPins: z.array(InputPin).optional(),
+    /** Private, read-only solve inputs staged by the evaluation engine. */
+    solveInputs: InputPin.optional(),
     /** Frozen content expected when the Agent bundle is installed, including generated tools. */
     agentBundleDigest: z
       .string()
@@ -967,10 +971,29 @@ export const RunTrajectory = z.object({
 });
 export type RunTrajectory = z.infer<typeof RunTrajectory>;
 
+export const RunPlacement = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("auto") }),
+  z.strictObject({ mode: z.literal("manual") }),
+  z.strictObject({
+    mode: z.literal("target"),
+    node: z.string().min(1),
+    gpuIds: z.array(z.string().min(1)).min(1).optional(),
+  }),
+]);
+export type RunPlacement = z.infer<typeof RunPlacement>;
+
+export const PlacementPreview = z.strictObject({
+  status: z.enum(["ready", "wait", "blocked"]),
+  reason: z.string(),
+});
+export type PlacementPreview = z.infer<typeof PlacementPreview>;
+
 export const Run = z.object({
   transcript: RunTranscript.optional(),
   id: z.string(),
   submission: RunSubmissionIdentity.optional(),
+  /** Overlay on the original resource constraints. Absent on older and ordinary automatic Runs. */
+  placement: RunPlacement.optional(),
   // Retired Warm settings are readable evidence, never accepted by RunSpec submissions.
   spec: RunSpec.safeExtend({ warm: z.unknown().optional() }),
   warm: z.unknown().optional(),
@@ -1001,6 +1024,10 @@ export const Run = z.object({
   remote: z.boolean().default(false),
   /** Read projection of the existing remote_sync row; absent on local Runs/older APIs. */
   recordSync: z.enum(["pending", "complete", "unknown"]).optional(),
+  /** Receipt for a remote solve's verified local copy, independent of execution and cleanup. */
+  remoteOutput: z
+    .union([z.object({ digest: InputPin.shape.digest }), z.object({ error: z.string() })])
+    .optional(),
   /** On a worker: the primary node that submitted the run. */
   origin: z.string().nullable().default(null),
   note: z.string(),

@@ -1,15 +1,17 @@
-// The cluster API a node serves to its primary on the exposed address. It only reaches runs that
+// The worker API reached through the authenticated SSH tunnel. It only reaches runs that
 // arrived from a primary, and code bundles; local runs and secrets are not exposed.
 
 import { existsSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
 import {
   AtifSource,
   CLUSTER_PREFIX,
   CLUSTER_PROTOCOL,
+  isTerminal,
   type NodeInfo,
   type NodeProfile,
   RemoteSubmit,
@@ -22,8 +24,15 @@ import { tokenMatches } from "../lib/tokens.ts";
 import { VERSION } from "../lib/version.ts";
 import { decodePath, listArtifacts, outputFile } from "../records/index.ts";
 import type { RunService } from "../runs/service.ts";
-import { bundleDir, isBundleHash, receiveBundle } from "../workspace/bundle.ts";
+import {
+  bundleDir,
+  isBundleHash,
+  packBundle,
+  receiveBundle,
+  treeHash,
+} from "../workspace/bundle.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";
+import { inspectSolveOutput } from "./solve-output.ts";
 
 export const MAX_RAW_CHUNK = 4 * 1024 * 1024;
 
@@ -70,7 +79,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
 
   api.get("/info", async (c) => c.json(await nodeInfo(deps)));
 
-  api.on("HEAD", "/bundles/:hash", (c) => {
+  api.get("/bundles/:hash", (c) => {
     const hash = c.req.param("hash");
     return c.body(
       null,
@@ -91,7 +100,11 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
   api.post("/runs", async (c) =>
     c.json(await runs.submitRemote(RemoteSubmit.parse(await c.req.json()))),
   );
-  api.get("/runs/:id", (c) => c.json(own(c)));
+  api.get("/runs/:id", async (c) => {
+    const run = await runs.receivedRun(c.req.param("id"));
+    if (!run?.origin) throw new NotFoundError("run not found");
+    return c.json(run);
+  });
   api.post("/runs/:id/cancel", async (c) => c.json(await runs.cancel(own(c).id)));
   api.get("/runs/:id/events", (c) =>
     c.json({ events: runs.events(own(c).id, Number(c.req.query("after") ?? 0)) }),
@@ -154,6 +167,21 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
       return c.body(null);
     }
     return c.body(f.body);
+  });
+
+  api.get("/runs/:id/solve-output", async (c) => {
+    const run = own(c);
+    if (!run.spec.solveInputs || !isTerminal(run.state) || run.cleanup !== "done")
+      return c.json({ error: "solve output is not ready" }, 409);
+    const output = runs.dirs(run.id).output;
+    try {
+      await inspectSolveOutput(output);
+      c.header("x-orbit-tree", await treeHash(output));
+    } catch {
+      return c.json({ error: "solve output cannot be retained" }, 422);
+    }
+    c.header("content-type", "application/gzip");
+    return c.body(Readable.toWeb(packBundle(output)) as ReadableStream);
   });
 
   api.get("/runs/:id/artifacts", async (c) =>

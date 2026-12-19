@@ -43,7 +43,9 @@ export function table(rows: string[][], trim = false): string {
 
 export function formatRuns(runs: Run[]): string {
   if (runs.length === 0) return "no runs";
-  const multi = new Set(runs.map((r) => r.node)).size > 1 || runs.some((r) => r.remote);
+  const multi =
+    new Set(runs.map((r) => r.node)).size > 1 ||
+    runs.some((r) => r.remote || r.placement?.mode === "target");
   const rows = [["ID", "STATE", "GROUP", "NAME", "GPUS", "TIME", "COMMIT", "INFO"]];
   if (multi) rows[0]?.splice(5, 0, "NODE");
   for (const r of runs) {
@@ -61,7 +63,8 @@ export function formatRuns(runs: Run[]): string {
       code,
       r.reason ?? "",
     ];
-    if (multi) row.splice(5, 0, r.state === "queued" ? "-" : r.node);
+    const target = r.placement?.mode === "target" ? r.placement.node : "-";
+    if (multi) row.splice(5, 0, r.state === "queued" ? target : r.node);
     rows.push(row);
   }
   return table(rows);
@@ -76,6 +79,10 @@ export function formatRun(r: Run, summary?: Record<string, number>, metrics?: Me
     `  request  ${r.spec.resources.gpus} GPU, ${r.spec.resources.cpus} CPU, ${r.spec.resources.memGB} GB`,
     `  node     ${r.node}${r.remote ? " (remote; outputs stay there)" : ""}${r.origin ? ` (from ${r.origin})` : ""}`,
   ];
+  if (r.state === "queued" && r.placement?.mode === "target")
+    lines.push(
+      `  target   ${r.placement.node}${r.placement.gpuIds ? ` · ${r.placement.gpuIds.join(", ")}` : ""}`,
+    );
   if (r.spec.services.length) {
     const status = (name: string) => r.services.find((s) => s.name === name);
     const svc = r.spec.services.map((s) => {
@@ -324,7 +331,9 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
 export function formatLedger(l: Ledger): string {
   const lines = formatNode(l.resources, l.leases, `node ${l.resources.node}`);
   for (const n of l.nodes) {
-    const state = n.online ? "online" : `offline${n.error ? ` (${n.error})` : ""}`;
+    const state =
+      (n.online ? (n.mode === "observe" ? "observe only" : "online") : "offline") +
+      (n.error ? ` (${n.error})` : "");
     const head = `\nnode ${n.name}  ${n.url}  ${state}`;
     if (!n.info) {
       lines.push(head);

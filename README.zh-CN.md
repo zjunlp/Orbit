@@ -170,8 +170,17 @@ Codex 和 Claude Code 支持将原生会话转换为 ATIF。要让宿主 Agent *
 `orbit bench timeline JOB_ID` 查看排队、启动、执行和清理分别花了多久。
 
 Orbit 记录 [CPU 与内存](docs/guides/cpu-scheduling.md)占用，支持 GPU 独占或[按显存预留共享](docs/guides/gpu-memory-sharing.md)。
-显存预留用于调度，无法强制限制进程的显存用量。符合条件的普通 Run 可以分配给[其他节点](docs/guides/multi-node.md)，
-基准评测任务固定在提交节点执行。多节点放置目前已在同一台机器的两个 daemon 之间验证。
+显存预留用于调度，无法强制限制进程的显存用量。
+
+### 通过 SSH 接入服务器
+
+在运行 daemon 的账号下配置好 SSH 别名并验证主机密钥。用 `orbit node add gpu-lab` 登记服务器，
+替换示例中的别名。Orbit 会在满足条件时缓存并启动执行服务，之后可自动派发任务。
+只看资源用 `orbit node add gpu-lab --observe-only`。用 `orbit node ls` 检查状态。
+
+在 **Resources** 页面可以把未派发的任务拖到服务器或同机的一张或多张 GPU，预检后点 **Confirm assignment**。
+如需等待人工选择，请在 `orbit run` 或 `orbit sweep` 中添加 `--manual`。
+符合条件的独立 Docker 解题任务也可以跨机运行，回收产物后在主机验证评分。详见[多节点指南](docs/guides/multi-node.md)。
 
 <details>
 <summary>运行普通命令或批量尝试参数</summary>
@@ -230,7 +239,7 @@ with EvaluationClient(work_root=Path.home() / "orbit-study") as client:
 | [FlashRSI](integrations/rsi/orbit_rsi/flashrsi/README.md) | 适用于公开文本题，要求按均值汇总且指标越高越好。重复测量需分次调用，恢复同一次调用需提供稳定的 `call_id`。 |
 
 被测实现可以是已登记的 CLI、带可编辑指令包的 CLI，或框架提供的源码候选。
-**源码候选**要求基准支持 `external` 和 `orbit.candidate/1`，并在同机 Docker 中预先准备好依赖。
+**源码候选**要求基准支持 `external` 和 `orbit.candidate/1`，并在执行节点的 Docker 环境中预先准备好依赖。
 提交评测、读取反馈和跨框架复用 Harness 的方法见 [SDK 与框架接入指南](docs/guides/rsi-evaluation.md)。
 
 <a id="build-from-source"></a>

@@ -44,6 +44,7 @@ import { pinEnvironment } from "./evidence/environment.ts";
 import { type AdapterClient, AdapterError, type TrialInput } from "./library/adapter-client.ts";
 import { trialInputs } from "./library/content.ts";
 import { applyOverride } from "./library/resources.ts";
+import { stageSolveInputs } from "./portable.ts";
 import { toRunSpec } from "./run-spec.ts";
 
 export interface TrialMachineDeps {
@@ -192,6 +193,17 @@ export class TrialMachine {
     return { run: workload ? { ...run, spec } : run, output: this.deps.runs.dirs(run.id).output };
   }
 
+  private verificationInputs(job: BenchJob, t: Trial, solve: Run) {
+    const pins = trialInputs(job, t.task);
+    if (!solve.remote) return pins;
+    const output = solve.remoteOutput;
+    if (!output || "error" in output || solve.recordSync !== "complete")
+      throw new UserError(
+        output && "error" in output ? output.error : "missing remote solve output",
+      );
+    return [...(pins ?? []), { path: this.deps.runs.dirs(solve.id).output, digest: output.digest }];
+  }
+
   private async submitRun(
     job: BenchJob,
     t: Trial,
@@ -216,10 +228,11 @@ export class TrialMachine {
       {
         ...spec,
         ...(job.spec.workload && { workload: job.spec.workload }),
-        ...(phase === "verify" && job.benchmarkContent && { inputPins: trialInputs(job, t.task) }),
         ...(phase === "solve" && job.spec.checkpoint ? { checkpoint: job.spec.checkpoint } : {}),
-        // Scoring reads run outputs from this node's disk, so benchmark runs stay here.
-        resources: { ...spec.resources, node: this.deps.runs.nodeName },
+        resources: {
+          ...spec.resources,
+          node: spec.solveInputs ? undefined : this.deps.runs.nodeName,
+        },
         name: fitRunName(t.task, ` · ${t.method}${sample} · ${phase}`),
         group: benchGroup(job.id),
         tags: {
@@ -605,6 +618,14 @@ export class TrialMachine {
       by: "orbit",
       environment: spec.after ? "shared" : "separate",
     };
+    if (
+      this.deps.runs.hasWorkers &&
+      !job.spec.checkpoint &&
+      !batch &&
+      verification.by === "orbit" &&
+      verification.environment === "separate"
+    )
+      spec.solveInputs = await stageSolveInputs(spec, trial.staging, b.adapter);
     return { spec, issues: reply.issues, verification };
   }
 
@@ -711,6 +732,14 @@ export class TrialMachine {
 
   private async stepSolving(job: BenchJob, t: Trial, solve: Run): Promise<void> {
     if (!isTerminal(solve.state)) return this.cancelIfJobCancelled(job.id, t, solve.id);
+    if (
+      solve.remote &&
+      solve.recordSync === "pending" &&
+      solve.cleanup !== "failed" &&
+      solveVerdict(solve).verify &&
+      !this.cancelled(job.id, t)
+    )
+      return;
     if (t.batch && solve.cleanup === "pending") return;
     if (job.spec.calibration?.mode === "policy" && this.cancelled(job.id, t)) {
       const outcome = classify(solve, null, null, t.issues);
@@ -754,15 +783,19 @@ export class TrialMachine {
     let spec: RunSpecInput;
     try {
       const { b, trial } = this.context(job, t);
-      await verifyInputs(trialInputs(job, t.task));
+      const pins = this.verificationInputs(job, t, solve);
+      await verifyInputs(pins);
       const reply = await this.deps.adapter(b).verify(trial, this.ref(solve));
       spec = toRunSpec(reply.spec, trial.method, b, "verify", () =>
         this.deps.agentDef(trial.method),
       );
+      if (pins) spec.inputPins = pins;
       // A rescore asks again; the same solve output yields the same issues.
       t.issues = [...new Set([...t.issues, ...reply.issues])];
     } catch (e) {
-      return this.finish(t, failed(solve, t.issues, `verify spec: ${(e as Error).message}`));
+      const outcome = failed(solve, t.issues, `verify spec: ${(e as Error).message}`);
+      if (solve.remote && !(e instanceof AdapterError)) outcome.failure = "infra";
+      return this.finish(t, outcome);
     }
     try {
       const run = await this.submitRun(job, t, "verify", spec, (verify) => {
@@ -797,7 +830,7 @@ export class TrialMachine {
     if (ran) {
       try {
         const { b, trial } = this.context(job, t);
-        await verifyInputs(trialInputs(job, t.task));
+        await verifyInputs(this.verificationInputs(job, t, solve));
         score = await this.deps.adapter(b).score(trial, this.ref(solve), this.ref(verify));
       } catch (e) {
         const message = (e as Error).message;

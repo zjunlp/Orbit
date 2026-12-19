@@ -55,7 +55,7 @@ export interface AppDeps {
 
 const COOKIE = "orbit_token";
 
-export function createApp(deps: AppDeps): Hono {
+export function createApp(deps: AppDeps, worker?: Hono): Hono {
   const app = new Hono();
   const api = new Hono();
   const loginCodes = new Map<string, number>();
@@ -98,6 +98,10 @@ export function createApp(deps: AppDeps): Hono {
   registerBenchRoutes(api, deps);
 
   app.route(API_PREFIX, api);
+  if (worker) {
+    app.route("/", worker);
+    app.all("/cluster/v1/*", (c) => c.json({ error: "not found" }, 404));
+  }
 
   app.get("/login", (c) => {
     c.header("cache-control", "no-store");

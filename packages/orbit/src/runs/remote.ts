@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
+import { join } from "node:path";
 import { runDirs } from "../config/paths.ts";
 import type { RoleAllocation } from "../contracts/index.ts";
 import {
@@ -13,10 +14,11 @@ import {
 import { REFUSAL_TTL_MS } from "../executor/control.ts";
 import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
+import { verifyInputs } from "../lib/input-pins.ts";
 import { safeJoin } from "../records/index.ts";
 import { bundleDir, isBundleHash } from "../workspace/bundle.ts";
 import type { RunContext } from "./context.ts";
-import type { DispatchResult, RemoteNode } from "./placement.ts";
+import { type DispatchResult, placementSpec, type RemoteNode } from "./placement.ts";
 import { hostNetworkError } from "./preflight.ts";
 
 type Context = RunContext;
@@ -80,7 +82,7 @@ export async function dispatchRemote(ctx: Context, id: string): Promise<void> {
   const remote = ctx.remote;
   const r: DispatchResult = remote
     ? await remote
-        .dispatch(run)
+        .dispatch({ ...run, spec: placementSpec(run) })
         .catch((e) => ({ ok: false, kind: "unknown", message: (e as Error).message }) as const)
     : { ok: false, kind: "unreachable", message: "cluster not running" };
   const sync = ctx.store.getSync(id);
@@ -173,7 +175,8 @@ export function applyRemote(ctx: Context, id: string, remote: Run, events: RunEv
   run.trajectory = remote.trajectory;
   run.feedback = remote.feedback;
   run.tokens = remote.tokens;
-  const lease = remote.lease ?? run.lease;
+  // The worker's local node name may differ from its SSH alias on the primary.
+  const lease = remote.lease ? { ...remote.lease, node: run.node } : run.lease;
   if (lease)
     run.lease = cleaned
       ? { ...lease, state: "released", releasedAt: lease.releasedAt ?? remote.endedAt ?? nowIso() }
@@ -216,7 +219,6 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
   if (spec.backend !== "docker") throw new UserError("only docker runs can run on another node");
   if (spec.checkpoint) throw new UserError("checkpoint runs stay on the submitting node");
   if (spec.services.length) throw new UserError("runs with services stay on the submitting node");
-  if (spec.mounts.some((m) => m.source)) throw new UserError("host path mounts are not portable");
   if (spec.project && !input.workspace)
     throw new UserError("a project run needs its code snapshot");
   const bundle = (hash: string) => {
@@ -226,6 +228,23 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
     return dir;
   };
   spec.resources.node = ctx.node;
+  if (input.inputBundle || spec.solveInputs) {
+    if (!input.inputBundle || !spec.solveInputs)
+      throw new UserError("missing solve input bundle or digest");
+    const path = bundle(input.inputBundle);
+    spec.solveInputs = { path, digest: spec.solveInputs.digest };
+    spec.inputPins = [spec.solveInputs];
+    await verifyInputs(spec.inputPins);
+    for (const [index, mount] of spec.mounts.entries()) {
+      const file = join(path, String(index));
+      if (mount.mode !== "ro" || mount.source !== `/inputs/${index}` || !existsSync(file))
+        throw new UserError("invalid staged solve mount");
+      mount.source = file;
+    }
+  } else if (spec.mounts.some((m) => m.source)) {
+    throw new UserError("host path mounts are not portable");
+  }
+  delete spec.manual;
   delete spec.agent;
   if (input.dockerfile) {
     const df = safeJoin(bundle(input.dockerfile.bundle), input.dockerfile.path);

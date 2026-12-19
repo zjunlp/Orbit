@@ -59,7 +59,6 @@ import {
   EvidencePage,
   type EvidenceQueryInput,
   ExperimentConfig,
-  ExposeStatus,
   Folder,
   FolderExportResult,
   FolderList,
@@ -75,6 +74,7 @@ import {
   NodeStatus,
   NotifyTarget,
   type NotifyTargetInput,
+  PlacementPreview,
   PolicyDefinition,
   type PolicyDefinitionInput,
   PolicyList,
@@ -89,6 +89,7 @@ import {
   RunEvents,
   type RunFilter,
   RunList,
+  type RunPlacement,
   type RunResumeInput,
   RunSessions,
   type RunSpecInput,
@@ -101,6 +102,7 @@ import {
   TaskFileInput,
   type TrajectoryExportInput,
   TrajectoryExportResult,
+  WorkerSession,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 
@@ -178,14 +180,17 @@ export class OrbitClient {
   submit = async (input: RunSubmissionInput, folder?: string) => {
     const envelope =
       input?.requestId === undefined ? null : SubmissionEnvelope.parse(structuredClone(input));
+    // An old daemon would silently strip an unknown manual flag and launch the run.
+    const manual = input.requestId === undefined ? input.manual : input.spec.manual;
+    const path = `${manual ? "/runs/manual" : "/runs"}${folderQuery(folder)}`;
     if (!envelope)
-      return this.call(Run, `/runs${folderQuery(folder)}`, {
+      return this.call(Run, path, {
         method: "POST",
         body: input,
         timeoutMs: 600_000,
       });
     await this.runSubmission(envelope.requestId);
-    const body = await this.call(z.unknown(), `/runs${folderQuery(folder)}`, {
+    const body = await this.call(z.unknown(), path, {
       method: "POST",
       body: envelope,
       timeoutMs: 600_000,
@@ -227,6 +232,13 @@ export class OrbitClient {
     return this.call(RunList, `/runs?${p}`);
   };
   get = (id: string) => this.call(Run, `/runs/${enc(id)}`);
+  previewPlacement = (id: string, target: RunPlacement) =>
+    this.call(PlacementPreview, `/runs/${enc(id)}/placement/check`, {
+      method: "POST",
+      body: target,
+    });
+  place = (id: string, target: RunPlacement) =>
+    this.call(Run, `/runs/${enc(id)}/placement`, { method: "PUT", body: target });
   cancel = (id: string) => this.call(Run, `/runs/${enc(id)}/cancel`, { method: "POST" });
   resume = (id: string, body: RunResumeInput = {}) =>
     this.call(Run, `/runs/${enc(id)}/resume`, { method: "POST", body, timeoutMs: 600_000 });
@@ -331,18 +343,14 @@ export class OrbitClient {
     this.call(Ok, `/notify/${enc(name)}/pair`, { method: "POST", body: { code } });
 
   nodes = () => this.call(NodeList, "/cluster/nodes").then((r) => r.nodes);
-  nodeAdd = (url: string, token: string) =>
-    this.call(NodeStatus, "/cluster/nodes", { method: "POST", body: { url, token } });
+  nodeAdd = (host: string, observeOnly?: boolean) =>
+    this.call(NodeStatus, "/cluster/nodes", {
+      method: "POST",
+      body: { host, observeOnly },
+      timeoutMs: 420_000,
+    });
   nodeRemove = (name: string) => this.call(Ok, `/cluster/nodes/${enc(name)}`, { method: "DELETE" });
-  exposeStatus = () => this.call(ExposeStatus, "/cluster/expose");
-  expose = (listen: string | null) =>
-    this.call(ExposeStatus, "/cluster/expose", { method: "POST", body: { listen } });
-  clusterToken = (rotate = false) =>
-    this.call(
-      z.object({ token: z.string() }),
-      rotate ? "/cluster/token/rotate" : "/cluster/token",
-      rotate ? { method: "POST" } : {},
-    ).then((r) => r.token);
+  workerSession = () => this.call(WorkerSession, "/cluster/session", { method: "POST" });
 
   datasets = () => this.call(DatasetList, "/datasets").then((r) => r.datasets);
   datasetPut = (d: DatasetInput) => this.call(Dataset, "/datasets", { method: "POST", body: d });

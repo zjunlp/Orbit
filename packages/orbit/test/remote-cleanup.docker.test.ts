@@ -1,10 +1,10 @@
 // Two real daemons on this host and one task-owned CPU Docker Run; no simulated Docker replies.
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
+import { NodeClient } from "../src/cluster/client.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { isTerminal, type Run } from "../src/contracts/index.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
@@ -15,10 +15,15 @@ let primary: StartedDaemon;
 let worker: StartedDaemon;
 let client: OrbitClient;
 let workerClient: OrbitClient;
-let workerUrl: string;
 let runId: string | undefined;
 const image = process.env.ORBIT_REMOTE_CLEANUP_IMAGE ?? "python:3.12-slim";
-const options = { port: 0, tickMs: 100, heartbeatMs: 200, syncMs: 200 };
+const options = {
+  link: async () => new NodeClient(worker.url, worker.cluster.workerToken()),
+  port: 0,
+  tickMs: 100,
+  heartbeatMs: 200,
+  syncMs: 200,
+};
 const endpoint = (daemon: StartedDaemon) =>
   new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
 async function until(client: OrbitClient, id: string, ready: (run: Run) => boolean): Promise<Run> {
@@ -49,15 +54,6 @@ describe.runIf(process.env.ORBIT_REMOTE_CLEANUP_E2E === "1")(
         options,
       );
       workerClient = endpoint(worker);
-      const port = await new Promise<number>((resolve) => {
-        const listener = createServer().listen(0, "127.0.0.1", () => {
-          const address = listener.address();
-          if (!address || typeof address === "string") throw new Error("no test port");
-          listener.close(() => resolve(address.port));
-        });
-      });
-      await worker.cluster.setExpose(`127.0.0.1:${port}`);
-      workerUrl = `http://127.0.0.1:${port}`;
       primary = await startDaemon(
         orbitPaths({
           ORBIT_HOME: join(root, "primary"),
@@ -67,7 +63,7 @@ describe.runIf(process.env.ORBIT_REMOTE_CLEANUP_E2E === "1")(
         options,
       );
       client = endpoint(primary);
-      await client.nodeAdd(workerUrl, worker.cluster.clusterToken());
+      await client.nodeAdd("cleanup-worker");
     });
     afterAll(async () => {
       let cleaned = false;
@@ -131,7 +127,7 @@ describe.runIf(process.env.ORBIT_REMOTE_CLEANUP_E2E === "1")(
         cleanup: "failed",
         lease: { state: "active" },
       });
-      await client.nodeAdd(workerUrl, worker.cluster.clusterToken());
+      await client.nodeAdd("cleanup-worker");
       const recovered = await until(client, runId, clean);
       expect(recovered).toMatchObject({
         state: "lost",

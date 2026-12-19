@@ -180,8 +180,33 @@ and `orbit bench timeline JOB_ID` to see time spent queueing, starting, running 
 
 Orbit accounts for [CPU and memory](docs/guides/cpu-scheduling.md) and offers exclusive GPUs or
 [shared GPU reservations](docs/guides/gpu-memory-sharing.md). A reservation affects scheduling
-without enforcing a GPU memory limit. Eligible standalone Runs can use [workers](docs/guides/multi-node.md).
-Benchmark trials stay on the submitting node. Placement has been tested with two daemons on one host.
+without enforcing a GPU memory limit.
+
+### Add a server over SSH
+
+Use an SSH alias available to the user running the local Orbit daemon. Verify the host key and
+non-interactive login first. Replace `gpu-lab` with your alias.
+
+```bash
+orbit node add gpu-lab
+orbit node ls
+orbit resources
+```
+
+Orbit checks the Linux host and tries to prepare a worker over an SSH tunnel. A compatible worker
+can receive queued work automatically. To monitor resources without setting up execution, use
+`orbit node add gpu-lab --observe-only` instead. Both options are available under
+**Resources → Add SSH server**.
+
+For manual placement, submit with `orbit run --manual` or `orbit sweep --manual`. In **Resources**,
+drag a queued Run to a server or GPU, review the preview and select **Confirm assignment**.
+You can also preview with `orbit place RUN_ID --node gpu-lab --check` and repeat without `--check`
+to confirm. Only undispatched Runs can be reassigned.
+
+Eligible standalone Docker Runs and some benchmark solve Runs can execute remotely.
+Orbit brings portable solve outputs back to the submitting node for verification and scoring.
+See the [multi-node guide](docs/guides/multi-node.md) for runtime caching, SSH prerequisites,
+placement limits, recovery and migration from URL-based workers.
 
 <details>
 <summary>Run a command or a parameter sweep</summary>

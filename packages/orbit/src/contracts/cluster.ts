@@ -31,7 +31,7 @@ export type NodeProfile = z.infer<typeof NodeProfile>;
 
 export const CLUSTER_PREFIX = "/cluster/v1";
 /** Bumped when the node-to-node protocol changes incompatibly. */
-export const CLUSTER_PROTOCOL = 2;
+export const CLUSTER_PROTOCOL = 3;
 
 /** A worker's answer to the primary's heartbeat. */
 export const NodeInfo = z.object({
@@ -50,6 +50,7 @@ export type NodeInfo = z.infer<typeof NodeInfo>;
 export const NodeStatus = z.object({
   name: z.string(),
   url: z.string(),
+  mode: z.enum(["observe", "execute"]).optional(),
   online: z.boolean(),
   lastSeen: z.string().nullable(),
   error: z.string().nullable(),
@@ -58,21 +59,17 @@ export const NodeStatus = z.object({
 export type NodeStatus = z.infer<typeof NodeStatus>;
 export const NodeList = z.object({ nodes: z.array(NodeStatus) });
 
-export const NodeAddInput = z.object({
-  url: z.string().url(),
-  token: z.string().min(16),
-});
+export const SshHost = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/, "expected an SSH host alias");
+export const NodeAddInput = z.strictObject({ host: SshHost, observeOnly: z.boolean().optional() });
 export type NodeAddInput = z.infer<typeof NodeAddInput>;
 
-/** This node's cluster listener (what other nodes connect to). */
-export const ExposeStatus = z.object({
-  node: z.string(),
-  /** `host:port` the listener is configured for, or null when not exposed. */
-  listen: z.string().nullable(),
-  listening: z.boolean(),
-  error: z.string().nullable(),
+export const WorkerSession = z.object({
+  port: z.int().min(1).max(65535),
+  token: z.string().min(32),
 });
-export type ExposeStatus = z.infer<typeof ExposeStatus>;
+export type WorkerSession = z.infer<typeof WorkerSession>;
 
 /** Primary -> worker: run `spec` under the same id. Code arrives as content-addressed bundles. */
 export const RemoteSubmit = z.object({
@@ -86,6 +83,11 @@ export const RemoteSubmit = z.object({
   dockerfile: z.object({ bundle: z.string(), path: z.string() }).nullable(),
   /** Bundle hash of the method bundle. */
   agentBundle: z.string().nullable(),
+  /** Only for read-only, staged evaluation inputs. */
+  inputBundle: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 export type RemoteSubmit = z.infer<typeof RemoteSubmit>;
 

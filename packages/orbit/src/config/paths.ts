@@ -56,9 +56,9 @@ export interface OrbitPaths {
   bench: string;
   /** Named datasets / weights: name -> path on this node (datasets.json). */
   datasets: string;
-  /** Worker nodes registered on this (primary) node, with their tokens (0600). */
+  /** SSH host registrations (0600). */
   nodes: string;
-  /** This node's cluster listener: address and token (0600). */
+  /** Retired listener config, still protected on upgrades (0600). */
   cluster: string;
   /** Content-addressed code bundles received from a primary: `cache/bundles/<sha256>`. */
   bundles: string;

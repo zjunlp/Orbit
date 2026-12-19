@@ -1,13 +1,13 @@
 // Multi-node placement for the run service: worker registry and heartbeats, code transfer as
 // content-addressed bundles, and mirroring of remote runs (state, events, log, metrics) into this
-// node's store. Also serves this node's own cluster listener when it is exposed to a primary.
+// node's store.
+
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, statSync, truncateSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { type ServerType, serve } from "@hono/node-server";
 import {
   type AtifSource,
   CLUSTER_PROTOCOL,
-  type ExposeStatus,
   isTerminal,
   type NodeInfo,
   type NodeProfile,
@@ -18,13 +18,16 @@ import {
 } from "../contracts/index.ts";
 import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
+import { verifyInputs } from "../lib/input-pins.ts";
 import type { DispatchResult, RemoteNode, RemotePlacement } from "../runs/placement.ts";
 import type { RunService } from "../runs/service.ts";
 import type { RemoteSync, Store } from "../store/index.ts";
 import { packBundle, treeHash } from "../workspace/bundle.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";
-import { NodeClient, NodeError } from "./client.ts";
-import { ExposeStore, type NodeEntry, NodeRegistry, parseListen } from "./registry.ts";
+import { type NodeClient, NodeError } from "./client.ts";
+import { SshConnection } from "./connection.ts";
+import { type NodeEntry, NodeRegistry } from "./registry.ts";
+import { retainSolveOutput } from "./solve-output.ts";
 import { createWorkerApp, MAX_RAW_CHUNK } from "./worker.ts";
 
 export interface ClusterDeps {
@@ -32,13 +35,14 @@ export interface ClusterDeps {
   runs: RunService;
   datasets: DatasetRegistry;
   profiles: () => Promise<NodeProfile[]>;
-  /** nodes.json, cluster.json and the bundle cache. */
-  files: { nodes: string; cluster: string; bundles: string };
+  files: { nodes: string; bundles: string };
+  link?: (host: string) => Promise<NodeClient>;
   heartbeatMs?: number;
   syncMs?: number;
 }
 
 interface Seen {
+  mode: "observe" | "execute";
   online: boolean;
   lastSeen: string | null;
   error: string | null;
@@ -51,128 +55,64 @@ const MAX_CHUNKS_PER_PASS = 16;
 export class ClusterService implements RemotePlacement {
   private readonly deps: ClusterDeps;
   private readonly registry: NodeRegistry;
-  private readonly expose: ExposeStore;
   private readonly seen = new Map<string, Seen>();
-  /** Runs whose submission is in flight: not resolved by the sync loop meanwhile. */
+  private readonly links = new Map<string, SshConnection>();
+  private readonly refreshing = new Map<string, Promise<void>>();
   private readonly dispatching = new Set<string>();
-  private token: string;
-  private listener: { server: ServerType; listen: string } | null = null;
-  private listenError: string | null = null;
+  private readonly token = randomBytes(32).toString("hex");
   private timers: NodeJS.Timeout[] = [];
-  private beating: Promise<void> | null = null;
   private syncing: Promise<void> | null = null;
 
   constructor(deps: ClusterDeps) {
     this.deps = deps;
     this.registry = new NodeRegistry(deps.files.nodes);
-    this.expose = new ExposeStore(deps.files.cluster);
-    this.token = this.expose.read().token;
   }
 
   async start(): Promise<void> {
-    const cfg = this.expose.read();
-    if (cfg.listen) await this.listen(cfg.listen).catch(() => {});
-    await this.heartbeat();
-    this.timers.push(setInterval(() => void this.heartbeat(), this.deps.heartbeatMs ?? 2000));
+    this.heartbeat();
+    this.timers.push(setInterval(() => this.heartbeat(), this.deps.heartbeatMs ?? 3000));
     this.timers.push(setInterval(() => void this.syncAll(), this.deps.syncMs ?? 1000));
   }
 
   async stop(): Promise<void> {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
-    await Promise.all([this.beating, this.syncing]);
-    await this.closeListener();
+    await Promise.all([...this.refreshing.values(), this.syncing]);
+    for (const link of this.links.values()) link.close();
+    this.links.clear();
   }
 
-  // ---- this node as a worker ----
-
-  exposeStatus(): ExposeStatus {
-    return {
-      node: this.deps.runs.nodeName,
-      listen: this.expose.read().listen,
-      listening: this.listener !== null,
-      error: this.listenError,
-    };
-  }
-
-  /** Start (or stop, with null) serving the cluster API on `listen`, and remember the choice. */
-  async setExpose(listen: string | null): Promise<ExposeStatus> {
-    if (listen)
-      try {
-        parseListen(listen);
-      } catch (e) {
-        throw new UserError((e as Error).message);
-      }
-    const previous = this.listener?.listen ?? null;
-    await this.closeListener();
-    this.listenError = null;
-    if (listen)
-      try {
-        await this.listen(listen);
-      } catch (e) {
-        // Keep serving (and remembering) the previous address.
-        if (previous) await this.listen(previous).catch(() => {});
-        throw e;
-      }
-    this.expose.setListen(listen);
-    return this.exposeStatus();
-  }
-
-  clusterToken(rotate = false): string {
-    this.token = (rotate ? this.expose.rotate() : this.expose.read()).token;
+  workerToken(): string {
     return this.token;
   }
 
-  private async listen(listen: string): Promise<void> {
-    const { host, port } = parseListen(listen);
-    const app = createWorkerApp({
+  workerApp() {
+    return createWorkerApp({
       runs: this.deps.runs,
       datasets: this.deps.datasets,
       profiles: this.deps.profiles,
       bundles: this.deps.files.bundles,
       token: () => this.token,
     });
-    try {
-      const server = await new Promise<ServerType>((resolve, reject) => {
-        const s = serve({ fetch: app.fetch, hostname: host, port }, () => resolve(s));
-        s.once("error", reject);
-      });
-      this.listener = { server, listen };
-    } catch (e) {
-      this.listenError = `cannot listen on ${listen}: ${(e as Error).message}`;
-      console.error(`orbit cluster: ${this.listenError}`);
-      throw new UserError(this.listenError);
-    }
   }
-
-  private async closeListener(): Promise<void> {
-    const l = this.listener;
-    this.listener = null;
-    if (!l) return;
-    await new Promise<void>((resolve) => {
-      l.server.close(() => resolve());
-      (l.server as { closeAllConnections?: () => void }).closeAllConnections?.();
-    });
-  }
-
-  // ---- worker nodes ----
 
   private client(e: NodeEntry): NodeClient {
-    return new NodeClient(e.url, e.token);
+    const client = this.links.get(e.name)?.client;
+    if (!client) throw new NodeError("SSH worker is unavailable", null);
+    return client;
   }
 
   nodes(): RemoteNode[] {
-    return this.registry.list().map((e) => {
-      const s = this.seen.get(e.name);
-      return {
-        name: e.name,
-        online: s?.online ?? false,
-        resources: s?.info?.resources ?? null,
-        leases: s?.info?.leases ?? [],
-        datasets: s?.info?.datasets ?? [],
-        profiles: s?.info?.profiles ?? [],
-      };
-    });
+    return this.nodeStatus()
+      .filter((s) => s.mode === "execute")
+      .map((s) => ({
+        name: s.name,
+        online: s.online,
+        resources: s.info?.resources ?? null,
+        leases: s.info?.leases ?? [],
+        datasets: s.info?.datasets ?? [],
+        profiles: s.info?.profiles ?? [],
+      }));
   }
 
   nodeStatus(): NodeStatus[] {
@@ -180,41 +120,56 @@ export class ClusterService implements RemotePlacement {
       const s = this.seen.get(e.name);
       return {
         name: e.name,
-        url: e.url,
+        url: e.host ? `ssh://${e.host}` : "legacy",
+        mode: s?.mode ?? "observe",
         online: s?.online ?? false,
         lastSeen: s?.lastSeen ?? null,
-        error: s?.error ?? (s ? null : "not contacted yet"),
+        error: s
+          ? s.error
+          : e.host
+            ? "Connecting via SSH"
+            : "Legacy registration. Add the same host over SSH.",
         info: s?.info ?? null,
       };
     });
   }
 
-  /** Register a worker by URL and token; its name is what the worker reports. */
-  async addNode(url: string, token: string): Promise<NodeStatus> {
-    let info: NodeInfo;
+  async addNode(host: string, observeOnly = false): Promise<NodeStatus> {
+    if (host === this.deps.runs.nodeName) throw new UserError("Cannot add the local node");
+    if (observeOnly && this.deps.store.openSyncs().some((s) => s.node === host))
+      throw new UserError("Cannot switch to observation while remote records are pending");
+    const link = new SshConnection(host, this.deps.link);
+    const old = this.registry.get(host);
     try {
-      info = await new NodeClient(url, token).info();
+      const unique = (machine: string) => {
+        if (
+          machine === this.deps.runs.nodeName ||
+          this.registry.list().some((e) => e.name !== host && e.machine === machine)
+        )
+          throw new UserError("This machine is already in the pool");
+      };
+      const report = await link.read(observeOnly, old?.machine, unique);
+      unique(report.machine);
+      if (report.mode === "observe" && this.deps.store.openSyncs().some((s) => s.node === host))
+        throw new UserError(
+          "Cannot replace an executing worker with an observation while remote records are pending",
+        );
+      this.registry.put({ name: host, host, observeOnly, machine: report.machine });
+      this.links.get(host)?.close();
+      this.links.set(host, link);
+      this.seen.set(host, { ...report, online: true, lastSeen: nowIso() });
     } catch (e) {
-      throw new UserError(`cannot reach node: ${(e as Error).message}`);
+      link.close();
+      throw new UserError(`cannot add ${host}: ${(e as Error).message}`);
     }
-    if (info.protocol !== CLUSTER_PROTOCOL)
-      throw new UserError(
-        `node ${info.name} speaks cluster protocol ${info.protocol}, this node ${CLUSTER_PROTOCOL}; upgrade Orbit on both`,
-      );
-    if (info.name === this.deps.runs.nodeName)
-      throw new UserError(`node ${info.name} has this node's name; set ORBIT_NODE on one of them`);
-    const other = this.registry.get(info.name);
-    if (other && other.url.replace(/\/+$/, "") !== url.replace(/\/+$/, ""))
-      throw new UserError(`a node named ${info.name} is already registered at ${other.url}`);
-    this.registry.put({ name: info.name, url: url.replace(/\/+$/, ""), token });
-    this.seen.set(info.name, { online: true, lastSeen: nowIso(), error: null, info });
     void this.deps.runs.tick();
-    return this.nodeStatus().find((n) => n.name === info.name) as NodeStatus;
+    return this.nodeStatus().find((n) => n.name === host) as NodeStatus;
   }
-
   /** Forget a worker. Runs mirrored from it end as `lost` (they may still run there). */
   removeNode(name: string): boolean {
     if (!this.registry.remove(name)) return false;
+    this.links.get(name)?.close();
+    this.links.delete(name);
     this.seen.delete(name);
     for (const s of this.deps.store.openSyncs())
       if (s.node === name) {
@@ -225,42 +180,35 @@ export class ClusterService implements RemotePlacement {
     return true;
   }
 
-  private heartbeat(): Promise<void> {
-    this.beating ??= (async () => {
-      try {
-        let cameOnline = false;
-        await Promise.all(
-          this.registry.list().map(async (e) => {
-            const was = this.seen.get(e.name);
-            try {
-              const info = await this.client(e).info();
-              let error: string | null = null;
-              if (info.protocol !== CLUSTER_PROTOCOL)
-                error = `cluster protocol ${info.protocol}, expected ${CLUSTER_PROTOCOL}`;
-              else if (info.name !== e.name) error = `node now reports name ${info.name}`;
-              this.seen.set(e.name, { online: !error, lastSeen: nowIso(), error, info });
-              if (!error && !was?.online) cameOnline = true;
-            } catch (err) {
-              this.seen.set(e.name, {
-                online: false,
-                lastSeen: was?.lastSeen ?? null,
-                error: (err as Error).message,
-                info: was?.info ?? null,
-              });
-            }
-          }),
-        );
-        if (cameOnline) void this.deps.runs.tick();
-      } finally {
-        this.beating = null;
-      }
-    })();
-    return this.beating;
+  private heartbeat(): void {
+    for (const e of this.registry.list()) {
+      if (!e.host || this.refreshing.has(e.name)) continue;
+      const name = e.name;
+      const link = this.links.get(name) ?? new SshConnection(e.host, this.deps.link);
+      this.links.set(name, link);
+      const pending = link
+        .read(Boolean(e.observeOnly), e.machine)
+        .then((report) => {
+          if (this.links.get(name) !== link) {
+            link.close();
+            return;
+          }
+          const was = this.seen.get(name);
+          this.seen.set(name, { ...report, online: true, lastSeen: nowIso() });
+          if (report.mode === "execute" && (!was?.online || was.mode !== "execute"))
+            void this.deps.runs.tick();
+        })
+        .catch((err) => {
+          if (this.links.get(name) === link) this.markOffline(name, (err as Error).message);
+        })
+        .finally(() => this.refreshing.delete(name));
+      this.refreshing.set(name, pending);
+    }
   }
-
   private markOffline(name: string, error: string): void {
     const s = this.seen.get(name);
     this.seen.set(name, {
+      mode: s?.mode ?? "observe",
       online: false,
       lastSeen: s?.lastSeen ?? null,
       error,
@@ -275,9 +223,14 @@ export class ClusterService implements RemotePlacement {
     if (!entry) return { ok: false, kind: "rejected", message: "node is not registered" };
     this.dispatching.add(run.id);
     try {
-      const c = this.client(entry);
+      let c: NodeClient;
       try {
+        c = this.client(entry);
         const info = await c.info();
+        if (info.name !== entry.name && info.name !== entry.machine) {
+          this.markOffline(entry.name, "Unexpected worker identity");
+          return { ok: false, kind: "rejected", message: "Unexpected worker identity" };
+        }
         if (info.protocol !== CLUSTER_PROTOCOL) {
           const message = `node ${info.name} speaks cluster protocol ${info.protocol}, this node ${CLUSTER_PROTOCOL}; upgrade Orbit on both`;
           this.markOffline(entry.name, message);
@@ -320,10 +273,14 @@ export class ClusterService implements RemotePlacement {
         await c.submit(prepared.input);
         return { ok: true };
       } catch (e) {
-        const err = e as NodeError;
-        return err.status === null
-          ? { ok: false, kind: "unknown", message: err.message }
-          : { ok: false, kind: "rejected", message: err.message };
+        // A truncated response or a server failure may follow an accepted submission.
+        if (
+          e instanceof NodeError &&
+          e.status !== null &&
+          [400, 401, 403, 404, 409, 422].includes(e.status)
+        )
+          return { ok: false, kind: "rejected", message: e.message };
+        return { ok: false, kind: "unknown", message: "Worker submission could not be confirmed" };
       }
     } finally {
       this.dispatching.delete(run.id);
@@ -350,6 +307,16 @@ export class ClusterService implements RemotePlacement {
     }
     const agentBundle = run.spec.agentBundle ? await add(run.spec.agentBundle) : null;
     const { agent: _agent, ...spec } = run.spec;
+    let inputBundle: string | undefined;
+    if (spec.solveInputs) {
+      if (!this.deps.store.trialsByRun(run.id, "solve").length)
+        throw new UserError("staged inputs require a linked solve");
+      await verifyInputs(spec.inputPins);
+      inputBundle = await add(spec.solveInputs.path);
+      spec.solveInputs = { path: "/inputs", digest: spec.solveInputs.digest };
+      spec.inputPins = [spec.solveInputs];
+      spec.mounts = spec.mounts.map((m, i) => ({ ...m, source: `/inputs/${i}` }));
+    }
     return {
       input: {
         id: run.id,
@@ -359,6 +326,7 @@ export class ClusterService implements RemotePlacement {
         workspace,
         dockerfile,
         agentBundle,
+        inputBundle,
       },
       bundles,
     };
@@ -392,7 +360,7 @@ export class ClusterService implements RemotePlacement {
 
   private async syncOne(sync: RemoteSync): Promise<void> {
     const entry = this.registry.get(sync.node);
-    if (!entry || !this.seen.get(sync.node)?.online) return;
+    if (!entry || !this.seen.get(sync.node)?.online || !this.links.get(sync.node)?.client) return;
     const c = this.client(entry);
     const remote = await c.run(sync.runId);
     if (!remote) {
@@ -413,11 +381,15 @@ export class ClusterService implements RemotePlacement {
       this.deps.runs.applyRemote(sync.runId, remote, []);
       throw error;
     }
-    this.deps.runs.applyRemote(sync.runId, remote, events);
+    const run = this.deps.runs.applyRemote(sync.runId, remote, events);
     const logDone = await this.pull(c, sync.runId, "log", dirs.log);
     const metricsDone = await this.pull(c, sync.runId, "metrics", dirs.metrics);
-    if (isTerminal(remote.state) && remote.cleanup === "done" && logDone && metricsDone)
-      this.deps.runs.completeRemoteSync(sync.runId);
+    if (isTerminal(remote.state) && remote.cleanup === "done" && logDone && metricsDone) {
+      const output = run.spec.solveInputs
+        ? await retainSolveOutput(c, run.id, dirs.output)
+        : undefined;
+      this.deps.runs.completeRemoteSync(sync.runId, output);
+    }
   }
 
   /** Append a bounded pass; true only when caught up to the worker's reported file size. */

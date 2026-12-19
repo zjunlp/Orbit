@@ -29,7 +29,7 @@ import {
 import { RunSubmissionConflict } from "../../runs/errors.ts";
 import { loadTranscript, projectTranscript } from "../../sessions/index.ts";
 import type { AppDeps } from "../app.ts";
-import { EvidenceFileError, evidenceSources } from "../evidence-sources.ts";
+import { EvidenceFileError, evidenceSources, outputOnWorker } from "../evidence-sources.ts";
 import { must, num, remoteRecords, signed } from "../http.ts";
 
 export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
@@ -76,10 +76,16 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
           : null,
     });
   });
-  api.post("/runs", async (c) => {
+  api.on("POST", ["/runs", "/runs/manual"], async (c) => {
     c.header("cache-control", "no-store");
     try {
-      return c.json(await runs.submit(await c.req.json(), { folder: c.req.query("folder") }), 201);
+      const input = await c.req.json();
+      if (
+        c.req.path.endsWith("/manual") &&
+        (input?.requestId === undefined ? input?.manual : input.spec?.manual) !== true
+      )
+        return c.json({ error: "manual placement requires manual: true" }, 400);
+      return c.json(await runs.submit(input, { folder: c.req.query("folder") }), 201);
     } catch (error) {
       if (error instanceof RunSubmissionConflict) return c.json({ error: error.message }, 409);
       throw error;
@@ -94,6 +100,12 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
   api.post("/runs/check", async (c) => c.json(await runs.check(await c.req.json())));
 
   api.get("/runs/:id", (c) => c.json(must(runs.get(c.req.param("id")))));
+  api.post("/runs/:id/placement/check", async (c) =>
+    c.json(await runs.previewPlacement(c.req.param("id"), await c.req.json())),
+  );
+  api.put("/runs/:id/placement", async (c) =>
+    c.json(await runs.place(c.req.param("id"), await c.req.json())),
+  );
   api.post("/runs/:id/cancel", async (c) => c.json(await runs.cancel(c.req.param("id"))));
   api.post("/runs/:id/resume", async (c) =>
     c.json(await runs.resume(c.req.param("id"), await c.req.json()), 201),
@@ -195,11 +207,12 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
     );
   });
 
-  // Outputs of a run on another node stay there and are read through it on demand.
+  // Read through the worker unless evaluation retained a verified local output tree.
   api.get("/runs/:id/artifacts", async (c) => {
     const run = must(runs.get(c.req.param("id")));
     const { path } = ArtifactQuery.parse({ path: c.req.query("path") });
-    if (run.remote) return c.json(must(await remoteRecords(() => cluster.artifacts(run, path))));
+    if (outputOnWorker(run))
+      return c.json(must(await remoteRecords(() => cluster.artifacts(run, path))));
     return c.json(await listArtifacts(runs.dirs(run.id).output, path));
   });
 
@@ -211,7 +224,7 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
     c.header("x-content-type-options", "nosniff");
     c.header("content-type", contentType(rel));
     if (c.req.query("download")) c.header("content-disposition", attachment(rel));
-    if (run.remote) {
+    if (outputOnWorker(run)) {
       const res = await remoteRecords(() => cluster.file(run, rel));
       if (!res || res.status === 404) return c.json({ error: "not found" }, 404);
       c.header("content-length", res.headers.get("content-length") ?? undefined);

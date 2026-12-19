@@ -1,6 +1,6 @@
 # Orbit 设计
 
-状态：执行、资源、评测与多节点（同机双 daemon 验证）已实现；主线 B 的反馈排序已可选用，其他优化按阶段验证，见 [资源调度方案](scheduling.md)。
+状态：执行、资源、评测与 SSH 多节点已实现；主线 B 的反馈排序已可选用，其他优化按阶段验证，见 [资源调度方案](scheduling.md)。
 实现进度见 [status.md](status.md)，文档分工见 [docs/README](README.md)。
 
 本文是架构与契约的唯一权威来源，只记录**模块边界、公共契约、不变量与关键决策**。字段以 `contracts/` 为准，
@@ -663,20 +663,18 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 
 ## 8. 多节点
 
-每台机器运行一个 daemon。Agent 所在节点为**主节点**，其他机器为 **worker**；不引入 Ray。见[多节点指南](guides/multi-node.md)。
+[多节点指南](guides/multi-node.md)列出环境要求和迁移步骤。提交节点管理队列，执行节点的 daemon 负责最终准入与清理。
 
-- **加入**：worker `orbit node expose --listen <addr>` 开启 `/cluster/v1`（独立的 cluster token，0600）；主节点 `orbit node add <url>` 登记。
-  明文 HTTP，只用于 Tailscale / 内网 / SSH 隧道；cluster token 等同于在该节点运行容器的权限。登记、心跳与派发前都检查集群协议版本。
-- **放置**（`runs/service.ts` 决定，`cluster/` 实现 `RemotePlacement`）：先本机，再按名字顺序的在线 worker。process 后端、宿主路径 mount、
-  `snapshot: false` 与有服务的 Run 只在提交节点运行。worker 资格按心跳（资源、租约、数据集、auth profile、CLI）判断；
-  Bench 评分读取本地输出，Trial 提交的 Run 还显式绑定提交节点。主节点为已派出未上报的 Run 保留预测租约。**主节点只做规划，worker 以本机测量最终准入。**
-- **派发**：主节点置 Run 为 `starting`、`remote: true`，按 Run ID 幂等提交；worker 以同一 ID 保存（`origin` = 主节点），按本机规则执行，
-  密钥与 auth 取 worker 上的同名配置。
-- **代码与数据**：快照、Dockerfile 目录与 agent bundle 按内容哈希打包传输并缓存（上限 2 GiB）；数据集在每个节点各自登记同名路径，
-  调度只选登记了全部数据集的节点，从不复制数据。
-- **镜像同步**：主节点周期拉取 worker 上 Run 的状态、事件、日志与指标增量；产物不复制，经主节点代理读取。只有终态、worker 已清理且
-  日志指标追平才关闭同步。失去 worker 不作为清理证据：保持 `cleanup: failed` 与预留，直到原 worker 重新登记或 `orbit node rm`。
-- **已知限制**：bundle 缓存不自动回收；提交者会话与 diff 只在主节点；两台真机的放置尚未验证（只在同机双 daemon 上验证）。
+- **接入**。主 daemon 使用本机 OpenSSH 别名，采集 Linux 主机与 GPU 观测。只读、离线或环境不满足的节点不接收新任务。
+  执行节点按需缓存经摘要校验的运行时和程序，通过 SSH 转发访问仅监听回环的 daemon。独立的 worker 会话凭据只驻内存，集群协议为 3。
+- **放置**。自动模式先本机再按名尝试在线 worker。手动等待仍是 queued，不参与容量保护。只有未派发的排队 Run 能改目标。
+  放置选择只收窄原请求，提交身份不变。预览不占资源，调度器复查后才获租，已派发未上报的资源由主机预测预留。
+- **派发**。主节点持久化 starting 和 remote 后按同一 Run ID 发送。worker 只在本机执行。进程、服务、检查点、一般宿主挂载和无快照项目留在本机。
+  代码快照、Dockerfile 和方法包经内容寻址缓存传输。命名数据集、CLI 和同名认证配置由执行节点提供。
+- **评测**。满足隔离要求的 Docker solve 可在 worker 执行。仅传冻结的只读输入，主节点等待清理、日志和指标追平、输出校验及原子落盘，再本地验证评分。
+  回收失败属于基础设施错误。其他 Run 的产物仍按需代理读取。
+- **恢复**。状态、事件、日志与指标增量回传。提交结果不明时按原 ID 对账，不能以 SSH 断线或移除登记作为清理证据。
+  只有确认清理才释放租约。重连原节点可继续取消与回收，已记录的 lost 仍保留。
 
 ## 9. 不做与后置
 

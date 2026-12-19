@@ -1,142 +1,144 @@
 # 多节点
 
-模型与规则见 [design §8](../design.md#8-多节点)。
+在提交任务的机器上，把常用的 SSH 别名加入 **Resources**。你可以只看各台服务器的负载，
+也可以让 Orbit 自动选择执行节点，或把排队中的 Run 拖到特定服务器和 GPU 上。
+提交端称为主节点，能接收任务的执行端称为 worker。调度与清理规则见 [design §8](../design.md#8-多节点)。
 
-前提：每台机器装好 Orbit、Docker（GPU 机器需 NVIDIA 容器运行时），`orbit doctor` 通过；
-**主节点能连到 worker 的一个端口**（单向即可，不需要互相 SSH 或共享存储；推荐 Tailscale，或内网、SSH 隧道）。
-集群协议是明文 HTTP，不要暴露到公网。
+## 1. 接入 SSH 服务器
 
-主节点与 worker 应运行同版 Orbit。当前集群协议为 2（接口路径仍为 `/cluster/v1`），
-以保留 bundle 的完整可执行权限和安装时摘要校验。升级时同时更新并重启两端 daemon；
-协议不一致时节点不会参与新任务调度。旧 bundle 缓存仍保留，新树哈希会重新上传一次。
-
-## 1. 加入 worker
-
-在 worker 上（例：Tailscale 地址 `100.64.0.12`）：
+以下示例假定主节点上**运行 Orbit daemon 的用户**已配置 SSH 别名 `gpu-lab`。
+在该用户的 `~/.ssh/config` 配置地址、账号、端口、密钥或跳板机。Orbit 只接收别名或主机名。
+先核实并信任远端主机密钥，再检查能否免交互登录。
 
 ```bash
-orbit node expose --listen 100.64.0.12:7718   # 记住设置，daemon 重启后自动恢复监听
-orbit node token                              # 打印 cluster token（只给主节点用），复制它
+ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes gpu-lab hostname
+orbit node add gpu-lab
+orbit node ls
+orbit resources
+orbit web --open
 ```
 
-worker 开着防火墙时，只对主节点放行该端口，例如 ufw：
-`sudo ufw allow from <主节点 IP> to any port 7718 proto tcp`。在主节点上检查：
-`curl -s -o /dev/null -w "%{http_code}\n" http://100.64.0.12:7718/cluster/v1/info` 返回 `401` 即网络已通
-（超时多半是防火墙丢包）。
+也可在 **Resources → Add SSH server** 填写别名，点击 **Add server**。
+默认接入会尝试在远端准备运行环境。一旦具备执行条件，符合要求的排队任务就可能自动派到该机。
 
-在主节点（Agent 所在机器）上：
+**只看资源**时，改用 `orbit node add gpu-lab --observe-only`，或在添加前勾选 **Observe only**。
+这样只做 SSH 探测，跳过 worker 上传和启动。以后要启用调度，重新运行 `orbit node add gpu-lab`。
+有待同步的远端任务时，先等同步完成再切到只读模式。
+
+| 页面状态 | 含义 |
+| --- | --- |
+| Online | 本机或可执行的 worker，具体任务还要通过资源与环境检查 |
+| Observe only | 可看 CPU、内存、主目录所在磁盘和可探测到的 GPU，无法派发。主动选择只读或执行环境未就绪都会进入此状态 |
+| Offline | 连接或采样失败。页面如有上次报告，会标明时间，当前容量未知 |
+
+SSH 探测需要 Linux 的 `/proc` 和常用系统工具。GPU 信息来自 `nvidia-smi`。
+只读探测看不到远端 Orbit 的完整租约、队列和数据集登记。服务器在线数包含能正常上报的只读节点。
+
+### 自动准备执行环境
+
+- 远端账号需能直接运行 Docker。探测到 GPU 时，还要在 Docker 的运行时列表中看到 NVIDIA 运行时。
+  SSH 服务需允许本地端口转发，远端账号需有空间写入缓存和运行目录。
+- Orbit 将随包提供的 worker 按内容哈希缓存到远端 `~/.cache/orbit/worker/`。
+  远端有 Node.js 24.18 及以上的 24.x 版本时直接使用。否则，主节点与远端同为 Linux 且同为
+  x86-64 或同为 ARM64 时，Orbit 会尝试一并缓存本机的 Node 可执行文件。跨架构时需先在远端提供兼容的 Node。
+  从源码开发时，先在仓库根目录运行 `pnpm build` 生成 worker。
+- Orbit 在该账号下复用或启动 daemon，使用 SSH 隧道连接远端回环端口。无需开放集群入站端口或手动传递令牌。
+  worker 保留自己的 Orbit 状态，任务结束或断开 SSH 后仍可能在运行。请给同一台服务器保留一个稳定的别名。
+- 默认接入遇到执行环境不满足时，可先查看资源并按页面或 `orbit node ls` 的提示修复。Orbit 会重试准备执行环境。
+  显式的 `--observe-only` 会一直保持只读。
+
+### 从旧版迁移
+
+升级前等远端任务完成、清理并同步记录。使用旧版的两端分别执行 `orbit daemon --stop`，保留原账号和
+Orbit 数据目录，升级主节点。如果远端自行安装并运行 Orbit，也应升级至兼容版本再启动。
+旧的 URL 登记会保留为离线记录，旧监听设置和令牌不能用于新连接。将原节点名配置为指向原机器的
+SSH 别名，再运行 `orbit node add gpu-lab`，把示例别名换成原节点名。用 `orbit node ls` 确认状态。
+当前集群协议为 3，协议不匹配的 worker 不会接收新任务。
+
+## 2. 自动或手动放置
+
+自动调度先尝试本机，再按名称依次检查在线 worker。提交时用 `--node gpu-lab` 可限定节点。
+暂时忙碌时任务排队，`orbit ps` 和 Web 会显示原因。系统可用内存与扣除预留后的可调度内存可能不同。
+
+想自己选卡时，提交时加 `--manual`。以下示例假设当前 Git 项目有 `train.py`，目标机器可以使用训练镜像，
+任务需要两张 GPU。按项目实际情况替换镜像、命令和资源量。
 
 ```bash
-orbit node add http://100.64.0.12:7718   # 提示输入 token：粘贴（不回显）后回车
-orbit node ls           # online，显示 GPU 数、租约、排队
-orbit resources         # 本机 + 每个 worker 的 GPU 与队列
+orbit run --manual --image my-project:tag --gpus 2 --mem 32 -n training -- python train.py
 ```
 
-token 不走命令行参数。脚本里可以用管道（`ssh gpu2 orbit node token | orbit node add <url> --token-stdin`）
-或 `--token-env VAR`。`orbit node token --rotate` 使旧 token 失效，
-之后需在主节点重新 `node add`。`orbit node expose --off` 停止监听。
+手动等待的 Run 保持 `queued`，不拿租约，也不为自己保护队列容量。`orbit sweep` 同样支持
+`--manual`，每个 Run 可单独分配。`--manual` 与 `--smoke` 不能一起用。
 
-## 2. 数据与凭据
+1. 在 **Resources** 的队列中拖动尚未派发的 Run，或点 **Assign** 后选择目标。
+2. 放到服务器名称上让调度器选卡，放到具体 GPU 上则限定该卡。多卡任务需要在同一服务器上选满所需数量。
+3. 查看预览。**Ready** 表示当前资源匹配，**Will wait** 表示可以确认并排队，**Blocked** 会说明不能分配的原因。
+   点击 **Confirm assignment** 后才生效。**Cancel** 只放弃此次选择。
+4. 仍未派发时，可以选择 **Automatic** 恢复自动调度，或选 **Hold** 返回手动等待。已启动的任务不能通过拖放迁移。
 
-数据集在各节点分别登记，名字相同、路径各自本地：
+CLI 也可以预览和确认。将 `RUN_ID` 换成提交返回的 ID。只指定服务器时可省略 `--gpu-ids`。
+指定 GPU 时，从 `orbit resources --json` 的目标服务器报告中复制完整的 GPU UUID，按逗号分隔。
 
 ```bash
-orbit data add imagenet /data/imagenet        # 在每台有这份数据的机器上执行
-orbit run -d imagenet --gpus 1 -- python train.py      # 挂载到 /data/imagenet（只读）
-orbit run -d weights:/models:rw -- ...                 # 指定目标与读写
+orbit resources --json
+orbit place RUN_ID --node gpu-lab --gpu-ids GPU_UUID_1,GPU_UUID_2 --check
+orbit place RUN_ID --node gpu-lab --gpu-ids GPU_UUID_1,GPU_UUID_2
+orbit show RUN_ID
 ```
 
-需要 Agent 凭据（`--auth`）的 Run 只放到有同名 auth profile 且装有对应 CLI 的节点，排队原因会写明。
-`passEnv` 的变量取自 worker daemon 的环境，放置时不检查，需自行保证各节点一致。
+`--check` 只预览。`orbit place RUN_ID --auto` 和 `orbit place RUN_ID --manual` 分别对应
+**Automatic** 和 **Hold**。重新分配始终保留提交时的节点、GPU 范围、卡型和显存等限制。
 
-## 3. 放置规则
+预览不预留资源。确认时会重新检查任务是否仍在本机队列，启动前还会检查队列保护、启动并发、
+磁盘和租约。主节点会计入已派发但尚未出现在 worker 报告中的预留。worker 按本机最新测量决定能否启动，
+所以远端任务可能显示 `starting` 和 `queued on …`。镜像拉取、构建等准备阶段会占用启动名额。
+任务开始运行后，CPU、内存和 GPU 的预留仍然有效，直至确认清理。
 
-- 先本机，再按名字顺序的在线 worker；都放不下时排队，`orbit ps` / Web 显示每个节点的原因。
-- `--node <name>` 钉住节点。process 后端、`-m` 宿主路径 mount、`--no-snapshot` 的项目只在提交节点运行。
-- 代码快照按内容哈希上传一次，之后同样内容的 Run 不再上传。
-- 远端 Run 的日志、指标、事件回传主节点（`orbit logs/show`、Web 照常可用）；产物留在 worker，
-  Web Artifacts 与 `files/*` 经主节点代理读取，worker 离线时暂不可读。
-- `orbit cancel` 转发到 worker；worker 暂时不可达时，取消会在其恢复后送达。
+## 3. 哪些任务可以远程执行
 
-远程任务可以已经 `succeeded`、清理完成，但日志和指标仍在回传。`orbit show <id>` 与 Web 会显示
-`Records are still syncing`；此时下载只含主节点已收到的日志，暂不能删除该 Run。保持原 worker 在线即可继续同步，
-主节点重启会从已收集的文件长度续传；记录传输不会延长已经确认清理的资源预留。
-`orbit logs <id> --follow` 等到日志收齐才退出；`orbit wait` 等待的是执行与清理，不保证镜像记录已经收齐。
-API 的远程 `recordSync` 为 `pending` / `complete`，没有同步记录时为 `unknown`；旧 API 可不含此字段。
-同步完成仅指 worker 可提供的日志和指标，产物仍在 worker，lost 的执行结果与证据局限不会改变。
+**普通 Run** 使用 Docker。项目代码快照按内容哈希传输，同一份快照可复用远端缓存。
+process 后端、带服务或 checkpoint 的 Run、带 `-m` 宿主路径挂载的 Run、关闭快照的项目留在提交节点。
+大数据集和权重应放在快照之外，分别在有数据的节点登记同名数据集，路径可不同。
 
-worker 恢复时可能重新收集日志。Web 会提示日志已替换或缩短，显示当前版本，并清除旧行号选择；
-搜索词保留并重新搜索。`orbit logs --follow` 会向 stderr 提示并重新打印当前日志，所以恢复前的部分内容
-可能再次出现在终端。需要最终完整文件时，在同步完成后下载；不要把恢复后的重复输出当成任务执行了两次。
-上述行为也适用于本地 Run 的日志替换与恢复。
+```bash
+orbit data add imagenet /data/imagenet
+orbit run --image my-project:tag -d imagenet --gpus 1 -- python train.py
+```
 
-## 4. 故障
+在远端登记数据需要该账号下可用的 Orbit CLI。使用 `--auth` 需要执行端具备同名凭据配置和相应的
+Agent 运行环境。`--pass-env` 读取执行端 daemon 的环境，放置预检不会验证变量是否存在。
+
+**评测**只允许部分 solve Run 远程执行。创建 solve 时，主节点需已接入执行节点，任务使用预构建
+Docker 镜像，由 Orbit 单独启动 verify，且没有共享批次或 checkpoint。能打包的输入限于该试验暂存目录
+内的只读文件和经过固定校验的适配器脚本。依赖项目目录、外部数据挂载、可写挂载、服务、宿主网络、
+Agent 凭据、传入环境变量或 Agent bundle 的 solve 留在主节点。由上游 runner 评分或与 solve 共用容器
+的评测也留在主节点。
+
+远端 solve 清理后，主节点取回并校验 `output/`，随后在本机验证和评分。只支持有大小和文件数限制的
+普通目录与文件树。缺失、超限、含链接或摘要不匹配的结果不能作为有效评分输入，回收失败按基础设施
+错误处理。重新评分也依赖这份本地副本。
+
+## 4. 记录、断线与恢复
+
+- `orbit logs RUN_ID`、`orbit show RUN_ID` 和 Web 使用主节点同步的状态、日志、事件和指标。
+  普通 Run 的产物留在 worker，Web 的 **Artifacts** 经过主节点按需读取，worker 离线时暂不可读。
+- `orbit wait RUN_ID` 等待执行与清理。`Records are still syncing` 表示记录还在回传，
+  此时暂不能删除 Run，下载的日志也可能不完整。`orbit logs RUN_ID --follow` 会等到日志收齐。
+  断线或主节点重启后会续传。worker 恢复时如果日志被替换，CLI 会提示并重印，Web 会清除旧行号选择。
+- API 的 `recordSync` 为 `pending`、`complete` 或 `unknown`。记录同步和清理分别确认，
+  等待日志传输不会延长已确认清理的资源预留。
+- `orbit cancel RUN_ID` 会在 worker 不可达时保留取消请求，重连后再送达。**Cancellation requested**
+  表示请求已保存。等待清理确认后，才可视为资源已经释放。
+- 临时离线时先恢复原 SSH 连接，并保留原 worker 状态。`orbit node rm gpu-lab` 只移除登记，
+  不会停止远端容器。已派发且未结束的任务可能变成 `lost`。清理未确认时保留活动预留，
+  也不能删除记录。重新添加原节点后可继续同步和确认清理，既有的 `lost` 结果不会变为成功。
+  如果原 worker 的状态永久丢失，Orbit 无法自动确认清理。
+
+### 常见问题
 
 | 现象 | 处理 |
 | --- | --- |
-| `node ls` 显示 offline | 查 worker daemon 是否在运行、`orbit node expose` 是否 listening、网络与端口 |
-| 远端 Run 停在 starting，原因 `queued on <node>` | worker 本机资源不够，正在它自己的队列里 |
-| `cluster protocol … expected …` 或 `upgrade Orbit on both` | 同时更新并重启主节点与 worker 的 Orbit daemon，再检查 `node ls` |
-| worker 永久下线 | `orbit node rm <name>`；其上未结束的 Run 记为 `lost`，清理与资源释放仍需确认 |
-| `bundle exceeds 2048 MiB` | 快照过大：把数据和权重移出仓库，改用 `orbit data` |
-
-bundle 缓存（`~/.orbit/cache/bundles`）不会自动清理；确认没有运行中的 Run 后可以手动删除。
-
-## 5. 同机仿真（开发用）
-
-一台机器上用两个 daemon 模拟两节点，GPU 分开：
-
-```bash
-ORBIT_HOME=/tmp/w ORBIT_PORT=7741 ORBIT_NODE=w1 ORBIT_GPUS=2,3 orbit daemon &
-ORBIT_HOME=/tmp/p ORBIT_PORT=7740 ORBIT_NODE=p0 ORBIT_GPUS=0,1 orbit daemon &
-ORBIT_HOME=/tmp/w ORBIT_PORT=7741 orbit node expose --listen 127.0.0.1:7742
-ORBIT_HOME=/tmp/w ORBIT_PORT=7741 orbit node token | ORBIT_HOME=/tmp/p ORBIT_PORT=7740 orbit node add http://127.0.0.1:7742 --token-stdin
-```
-
-仿真共用同一个 Docker 与文件系统，不能代替两台真实机器的验证（网络、时钟、不同路径、不同 Docker）。
-
-
-### Resource reports during dispatch and cleanup
-
-The primary keeps predicted leases for work a worker has not reported yet. These retain RAM not
-yet observed in container use, and do not explain away the worker's CPU load merely by aging.
-A remote Run that has ended but still holds an active lease during cleanup remains charged until
-release is confirmed. Worker admission remains authoritative; old reports without RAM attribution
-are treated conservatively. Resources distinguishes system-available RAM from schedulable capacity.
-
-
-### Startup capacity
-
-Resources and `orbit resources` show each updated node's current environment preparation count,
-its concurrent-start limit and any waiting reason. Image pulls, builds and service readiness are
-part of preparation; running commands no longer occupy a startup slot. CPU/RAM/GPU reservations
-still apply separately.
-
-The primary skips workers whose data disk is below 5 GB or whose reported startup limit is full,
-and considers other eligible workers. Dispatches not in the last worker lease report also count
-until the worker reports them or confirms they are running. Existing execution is not interrupted.
-Old workers without startup counts still receive the disk check; their startup limit is explicitly
-unknown and their local scheduler remains responsible for enforcing it.
-
-`orbit run --check` uses the same protection rules. A resource fit is a snapshot, not a start-time
-promise: queued work may go first, and the selected worker checks again before launching.
-
-
-### Remote cleanup and cancellation
-
-Removing a worker registration does not stop its containers. A confirmed Run that disappears from
-its worker is also not evidence of cleanup. Orbit keeps `cleanup: failed` (unconfirmed) and its
-active reservation; CLI/Web explain that execution may still be using resources. The record cannot
-be deleted while cleanup is unconfirmed. An already recorded command failure retains its outcome.
-
-Reconnect the original worker with `orbit node add`, preserving its Orbit state. Mirroring resumes
-and releases the reservation only after cleanup is confirmed. A previously recorded `lost` outcome
-stays lost; later cleanup does not turn it into a successful evaluation. Available logs and outputs
-may be incomplete.
-
-`orbit cancel <id>` and **Run → Cancel on worker** can retain a cancellation request for such a lost
-Run. The request survives primary restart and is sent when the original worker is connected again.
-The Web button shows **Cancellation requested** until confirmation; this is not a promise that an
-offline container has already stopped. You can also inspect or cancel the Run directly on its worker.
-If the worker's state has been permanently lost, cleanup remains unconfirmed; no automatic force
-release or fresh execution is inferred. Older saved lost records are not retroactively rewritten.
+| `offline` 或主机身份变更 | 用 daemon 账号核对 SSH 别名、跳板机、主机密钥和远端主机名，确认能免交互登录 |
+| 只有资源报告，没有执行能力 | 查只读选项、Docker 权限、NVIDIA 运行时、缓存目录、Node 版本、SSH 端口转发和远端 daemon 日志 |
+| 资源看似空闲但需等待 | 查看 `orbit show RUN_ID` 中的原因，检查队列保护、现有预留、环境准备并发和数据盘剩余空间 |
+| `bundle exceeds 2048 MiB` | 缩小项目快照，把权重和数据集移出仓库并分别登记 |

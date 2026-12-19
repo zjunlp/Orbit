@@ -1,6 +1,6 @@
 # Orbit status
 
-Updated 2026-12-17. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
+Updated 2026-12-19. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
 
 **Positioning.** Two mainlines: **(A)** onboard benchmarks and agents and evaluate them Harbor-style; **(B)** schedule resources to speed up agent evaluation and large-scale RSI experiments. Other implemented features are maintained, not expanded.
 
@@ -17,7 +17,7 @@ Updated 2026-12-17. [Current design](design.md) · [Target architecture](archite
 
 ## Mainline B: resources and efficiency
 
-- **Implemented.** One daemon/state writer and Run lifecycle (Docker and native process runners, snapshots, sweeps, preflight, timeouts, cancellation, durable ending phases, confirmed cleanup); GPU exclusive/shared reservations and role allocation, CPU/RAM/device accounting, external-use detection, queue capacity protection, startup/disk limits, live Docker concurrency limits, measured usage and retained phase timing events; request identities and restart recovery; bounded Docker [checkpoints](guides/checkpoints.md); worker placement, code bundles, datasets and mirrored records.
+- **Implemented.** One daemon/state writer and Run lifecycle (Docker and native process runners, snapshots, sweeps, preflight, timeouts, cancellation, durable ending phases, confirmed cleanup); GPU exclusive/shared reservations and role allocation, CPU/RAM/device accounting, external-use detection, queue capacity protection, startup/disk limits, live Docker concurrency limits, measured usage and retained phase timing events; request identities and restart recovery; bounded Docker [checkpoints](guides/checkpoints.md); [SSH resource pool](guides/multi-node.md), queued Run placement by node or GPU UUID, code bundles, datasets and mirrored records. Real SSH checks cover remote CPU Docker placement and a manifest solve with local verification.
 - **[Feedback scheduling](guides/feedback-scheduling.md).** Opt-in local Run ordering across ready Jobs, non-borrowable static shares, online longest-first and adapted CAAS, measured DGM/RRSI/GEPA/OPRO progress, shared cold-start estimates and per-policy fallback evidence. Optional adaptive Docker admission uses one controller across shared-queue policies. Default admission stays unchanged. Production speedup and quality remain unverified.
 - **Planned.** [Scheduling plan](scheduling.md) P0–P3 covers profiling and replay, verify preparation, prefetch, adaptive endpoint limits, environment templates, memory elasticity, placement and evaluation budgets.
 - **Measured motivation.** A real SWE-bench Verified RSI run was bounded by container start throughput and conservative memory reservations, with evaluation resources idle during improvement; model serving did not queue.
@@ -26,8 +26,8 @@ Updated 2026-12-17. [Current design](design.md) · [Target architecture](archite
 
 - **Prior validation.** [SWE-bench Verified](tasks/20261207-swebench-verified-rsi.md) records a passing `pnpm verify`, sampled calibration and native parity, a real HarnessGrad improvement and held-out loop, audits and confirmed cleanup. This covers the integration only.
 - **Architecture.** Four layers with [dependency checks](refactoring.md) cover API, BENCH, RUNS and EXEC. Exact identity, including the profile model and credential kind, is pinned at Run start. `bench run --expect-identity` refuses daemons that do not check pins. For JSON or SDK submissions with `expectedIdentities`, first confirm the daemon advertises `bench.expectedIdentities`. Compose creations of one Run plan one at a time. [D3](evaluation-engine.md) links accepted Runs to Trials atomically, retains attempts and publishes report revisions on cleanup. Pending publication survives restart. Scheduling replay is still open.
-- **RSI limits.** Candidate execution is same-host Docker with prepared dependencies. FlashRSI supports text input with public prompts and mean scoring. HarnessGrad resumes by round and FlashRSI requires a stable call ID for replay. Live budgets and SICA statistical selection remain unverified.
-- **Real validation gaps.** Two-machine placement; several GUI/KVM/GPU integrations; full-suite parity for every adapter.
+- **RSI limits.** Portable Docker solves with separate verification can run on workers. Verification and scoring use retained local outputs. Host-dependent candidates remain local. FlashRSI supports text input with public prompts and mean scoring. HarnessGrad resumes by round and FlashRSI requires a stable call ID for replay. Live budgets and SICA statistical selection remain unverified.
+- **Real validation gaps.** Several GUI/KVM/GPU integrations, full-suite parity for every adapter.
 - **Known issues.** Docker userns-remap/rootless output-permission adaptation is missing; independent users' daemons can lease the same free GPU.
 - **Auxiliary (maintained).** Notifications and Feishu read-only bots, folders, Run setup reuse, npm/PyPI distribution and agent plugins. Retired workflows (Warm, Scenario, Curricula, Gate, Evolver, Transfer Matrix, HarnessGrad commands) stay rejected with readable history.
 

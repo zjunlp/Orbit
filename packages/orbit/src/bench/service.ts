@@ -927,7 +927,11 @@ export class BenchService {
     if (t.state !== "done" || !t.outcome || this.trials.isBusy(t.id)) return "is not finished";
     const solve = t.solveRunId ? this.deps.runs.get(t.solveRunId) : null;
     if (!solve) return "has no solve run";
-    if (solve.remote) return `solve output stays on ${solve.node}`;
+    if (
+      solve.remote &&
+      (!solve.remoteOutput || !("digest" in solve.remoteOutput) || solve.recordSync !== "complete")
+    )
+      return `solve output not retained from ${solve.node}`;
     if (!solveVerdict(solve).verify && !this.trials.hasEpisodeEvidence(t, solve))
       return `solve run ${solve.state}; nothing to verify`;
     if (solve.spec.after) return "verified in the solve environment, which is gone";

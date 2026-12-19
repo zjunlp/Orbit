@@ -1,5 +1,5 @@
 // Readers of saved Run evidence shared by Run routes, trajectory export and evidence queries. Local
-// Runs read their own directory; worker Runs go through the existing cluster record APIs.
+// Runs and retained solve outputs read their own directory; other worker evidence is proxied.
 import { join } from "node:path";
 import { EnvironmentFileChanged, replayLimit } from "../bench/evidence/environment.ts";
 import {
@@ -16,6 +16,9 @@ import { MAX_SESSION_BYTES } from "../sessions/files.ts";
 import { trajectoryDigest, versionPath } from "../sessions/trajectory.ts";
 import type { AppDeps } from "./app.ts";
 import { must, remoteRecords } from "./http.ts";
+
+export const outputOnWorker = (run: Run) =>
+  run.remote && !(run.remoteOutput && "digest" in run.remoteOutput);
 
 /** An environment file that cannot be read, with the HTTP status the Run route answers. */
 export class EvidenceFileError extends Error {
@@ -86,7 +89,7 @@ export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): Eviden
       );
     },
     async feedback(run, path, signal) {
-      const file = run.remote
+      const file = outputOnWorker(run)
         ? await remoteRecords(() => cluster.file(run, path))
         : await outputFile(runs.dirs(run.id).output, path, signal);
       if (file && "ok" in file && !file.ok) {
@@ -97,14 +100,14 @@ export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): Eviden
       return readEvidence(file.body);
     },
     async artifacts(run) {
-      if (run.remote) return must(await remoteRecords(() => cluster.artifacts(run)));
+      if (outputOnWorker(run)) return must(await remoteRecords(() => cluster.artifacts(run)));
       return listArtifacts(runs.dirs(run.id).output);
     },
     async environment(run, path, kind, session, options = {}) {
       const limit = replayLimit(kind);
       let body: ReadableStream<Uint8Array> | null;
       let size: number;
-      if (run.remote) {
+      if (outputOnWorker(run)) {
         const response = await remoteRecords(() => cluster.file(run, path));
         if (!response.ok) {
           await response.body?.cancel();

@@ -40,6 +40,7 @@ export class NodeClient {
     try {
       res = await fetch(`${this.url}${CLUSTER_PREFIX}${path}`, {
         ...init,
+        redirect: "error",
         headers: {
           ...(init.headers as Record<string, string>),
           authorization: `Bearer ${this.token}`,

@@ -21,8 +21,8 @@ import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { parseDataset } from "../src/cli/cluster.ts";
-import { parseListen } from "../src/cluster/registry.ts";
 import { orbitPaths } from "../src/config/paths.ts";
+import { SshHost } from "../src/contracts/cluster.ts";
 import { type Lease, type NodeResources, type Run, RunSpec } from "../src/contracts/index.ts";
 import { inspectBundle } from "../src/lib/bundle.ts";
 import { tokenMatches } from "../src/lib/tokens.ts";
@@ -343,11 +343,21 @@ describe("node configuration", () => {
     expect(filterGpus(gs, null)).toHaveLength(3);
   });
 
-  it("parses listen addresses and dataset flags", () => {
-    expect(parseListen("100.64.0.2:7718")).toEqual({ host: "100.64.0.2", port: 7718 });
-    expect(parseListen("[::1]:80")).toEqual({ host: "::1", port: 80 });
-    expect(() => parseListen("7718")).toThrow(/HOST:PORT/);
-    expect(() => parseListen("h:70000")).toThrow();
+  it("accepts only literal SSH aliases and parses dataset flags", () => {
+    expect(SshHost.parse("worker-01")).toBe("worker-01");
+    for (const bad of [
+      "-p",
+      "x y",
+      "user@host",
+      "host:123",
+      "a;echo",
+      "x\n",
+      "../x",
+      "$(echo)",
+      "*",
+      "",
+    ])
+      expect(SshHost.safeParse(bad).success).toBe(false);
     expect(parseDataset("imagenet")).toEqual({
       dataset: "imagenet",
       target: "/data/imagenet",

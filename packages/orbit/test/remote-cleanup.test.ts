@@ -124,15 +124,14 @@ it.each(["running", "failed"] as const)(
     f.store.putRun(f.run);
     new NodeRegistry(f.paths.nodes).put({
       name: "worker",
-      url: "http://127.0.0.1:1",
-      token: "synthetic-worker-token",
+      host: "worker",
     });
     const cluster = new ClusterService({
       store: f.store,
       runs: f.runs,
       datasets: new DatasetRegistry(f.paths.datasets),
       profiles: async () => [],
-      files: { nodes: f.paths.nodes, cluster: f.paths.cluster, bundles: f.paths.bundles },
+      files: { nodes: f.paths.nodes, bundles: f.paths.bundles },
     });
     expect(cluster.removeNode("worker")).toBe(true);
     expect(f.store.getSync(f.run.id)?.done).toBe(false);

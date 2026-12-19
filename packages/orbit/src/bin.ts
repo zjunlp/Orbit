@@ -4,7 +4,13 @@
 // runs see and `__adapter` runs a built-in bench adapter (both kept light: they load nothing else).
 const [, , first, ...rest] = process.argv;
 
-if (first === "__docker-shim") {
+if (first === "__worker") {
+  if (!process.env.SSH_CONNECTION || process.stdout.isTTY) throw new Error("SSH session required");
+  const { connect } = await import("./cli/program.ts");
+  const { orbitPaths } = await import("./config/paths.ts");
+  const client = await connect(orbitPaths());
+  process.stdout.write(JSON.stringify(await client.workerSession()));
+} else if (first === "__docker-shim") {
   const { shimMain } = await import("./executor/process/shim.ts");
   shimMain(rest[0] ?? "", rest.slice(1));
 } else if (first === "__agent-install") {

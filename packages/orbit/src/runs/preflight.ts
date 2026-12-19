@@ -5,6 +5,9 @@ import {
   type DoctorCheck,
   leaseRequest,
   type NodeResources,
+  type PlacementPreview,
+  type Run,
+  type RunPlacement,
   type RunSpec,
   roleRequests,
 } from "../contracts/index.ts";
@@ -14,12 +17,16 @@ import { diskCheck, lowFreeGB } from "../resources/disk.ts";
 import type { RunContext } from "./context.ts";
 import {
   joinReasons,
+  MANUAL_REASON,
   nodeLeases,
+  placementBlocker,
+  placementSpec,
   type RemoteNode,
   remoteBlocker,
   remoteStartBlocker,
   splitBlocker,
   startBlocker,
+  targetBlocker,
 } from "./placement.ts";
 import { mirrors, remoteNodes } from "./remote.ts";
 
@@ -145,6 +152,7 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
     return !why;
   });
   if (local && candidates.length === 0) add("placement", false, joinReasons(reasons));
+  else if (full && spec.manual) add("placement", true, MANUAL_REASON);
   else if (full) checks.push(await startCheck(ctx, spec, local === null, candidates));
   if (full && spec.backend === "docker" && local === null) {
     const { permissions } = await docker.dockerHostInfo();
@@ -159,17 +167,61 @@ export async function startCheck(
   here: boolean,
   candidates: RemoteNode[],
 ): Promise<DoctorCheck> {
+  const { ready: _ready, ...check } = await estimateStart(ctx, spec, here, candidates);
+  return check;
+}
+
+/** A preview never reserves resources. The queue and worker remain authoritative at dispatch. */
+export async function previewPlacement(
+  ctx: Context,
+  run: Run,
+  target: RunPlacement,
+  refresh = false,
+): Promise<PlacementPreview> {
+  const blocked = (reason: string): PlacementPreview => ({ status: "blocked", reason });
+  const invalid = placementBlocker(run);
+  if (invalid) return blocked(invalid);
+  if (target.mode === "manual") return { status: "ready", reason: MANUAL_REASON };
+  if (target.mode === "auto")
+    return { status: "ready", reason: "schedule automatically with the submitted constraints" };
+  const spec = placementSpec({ ...run, placement: target });
+  const here = target.node === ctx.node;
+  const worker = here ? undefined : remoteNodes(ctx).find((n) => n.name === target.node);
+  if (!here && ctx.staticChains && spec.workload)
+    return blocked("static-split workloads stay on the submitting node");
+  if (!here && !worker?.online) return blocked(`${target.node} is not available for execution`);
+  const resources = here ? await ctx.resources(refresh) : worker?.resources;
+  if (!resources) return blocked(`no resource report from ${target.node}`);
+  const reason =
+    targetBlocker(run.spec, target, resources) ??
+    (worker ? remoteBlocker(spec, worker) : await ctx.localBlocker(spec, resources));
+  if (reason) return blocked(reason);
+  const estimate = await estimateStart(ctx, spec, here, worker ? [worker] : [], run.id, resources);
+  return { status: estimate.ready ? "ready" : "wait", reason: estimate.detail };
+}
+
+async function estimateStart(
+  ctx: Context,
+  spec: RunSpec,
+  here: boolean,
+  candidates: RemoteNode[],
+  runId?: string,
+  local?: NodeResources,
+): Promise<DoctorCheck & { ready: boolean }> {
   const waits: [string, string][] = [];
-  const ahead = ctx.store.queuedRuns().length;
+  const ahead = ctx.store
+    .queuedRuns()
+    .filter((r) => r.id !== runId && r.placement?.mode !== "manual").length;
   const queue = ahead ? `; ${ahead} run(s) already queued may go first` : "";
   if (here) {
-    const resources = await ctx.resources(true);
+    const resources = local ?? (await ctx.resources(true));
     const blocked = startBlocker(resources, spec);
     const a = blocked
       ? { ok: false as const, reason: blocked }
       : allocateRoles(roleRequests(spec), resources, ctx.store.activeLeases());
     if (a.ok)
       return {
+        ready: true,
         name: "placement",
         ok: true,
         warn: ahead > 0,
@@ -192,13 +244,20 @@ export async function startCheck(
     }
     const low = r.disk.freeGB < lowFreeGB(r.disk.totalGB);
     return {
+      ready: true,
       name: "placement",
       ok: true,
       warn: low || ahead > 0 || !r.admission,
       detail: `resources fit on ${n.name}${low ? ` (its data disk has ${Math.round(r.disk.freeGB)} GB free)` : ""}; ${r.admission ? "checked again at start" : "worker startup limit not reported; checked by worker at start"}${queue}`,
     };
   }
-  return { name: "placement", ok: true, warn: true, detail: `queues: ${joinReasons(waits)}` };
+  return {
+    ready: false,
+    name: "placement",
+    ok: true,
+    warn: true,
+    detail: `queues: ${joinReasons(waits)}`,
+  };
 }
 
 export async function localBlocker(

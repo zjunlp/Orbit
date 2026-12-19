@@ -6,11 +6,11 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type OrbitClient, tryConnect } from "../src/client/index.ts";
+import { NodeClient } from "../src/cluster/client.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { CLUSTER_PROTOCOL, isTerminal, NodeInfo, Run } from "../src/contracts/index.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
@@ -42,14 +42,7 @@ let worker: StartedDaemon;
 let client: OrbitClient;
 let workerUrl: string;
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const s = createServer().listen(0, "127.0.0.1", () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-
+let legacyUrl = "";
 async function until<T>(f: () => Promise<T>, ok: (v: T) => boolean, ms = 15_000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
@@ -81,14 +74,18 @@ beforeAll(async () => {
     }),
   };
   worker = await startDaemon(wPaths, opts);
-  primary = await startDaemon(pPaths, opts);
+  primary = await startDaemon(pPaths, {
+    ...opts,
+    link: async (host) =>
+      new NodeClient(
+        host === "legacy" ? legacyUrl : worker.url,
+        host === "wrong" ? "wrong" : worker.cluster.workerToken(),
+      ),
+  });
   const c = await tryConnect(pPaths);
   if (!c) throw new Error("primary not reachable");
   client = c;
-  const port = await freePort();
-  const s = await worker.cluster.setExpose(`127.0.0.1:${port}`);
-  expect(s).toMatchObject({ node: "w1", listening: true });
-  workerUrl = `http://127.0.0.1:${port}`;
+  workerUrl = worker.url;
 });
 
 afterAll(async () => {
@@ -101,7 +98,7 @@ describe("multi-node", () => {
   it("serves the cluster API only with the node token", async () => {
     expect((await fetch(`${workerUrl}/cluster/v1/info`)).status).toBe(401);
     const res = await fetch(`${workerUrl}/cluster/v1/info`, {
-      headers: { authorization: `Bearer ${worker.cluster.clusterToken()}` },
+      headers: { authorization: `Bearer ${worker.cluster.workerToken()}` },
     });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ name: "w1", protocol: CLUSTER_PROTOCOL });
@@ -114,7 +111,7 @@ describe("multi-node", () => {
 
   it("rejects an older cluster protocol before registering or sending work to the node", async () => {
     const res = await fetch(`${workerUrl}/cluster/v1/info`, {
-      headers: { authorization: `Bearer ${worker.cluster.clusterToken()}` },
+      headers: { authorization: `Bearer ${worker.cluster.workerToken()}` },
     });
     const info = NodeInfo.parse(await res.json());
     let protocol = CLUSTER_PROTOCOL - 1;
@@ -128,13 +125,13 @@ describe("multi-node", () => {
     try {
       const address = legacy.address();
       if (!address || typeof address === "string") throw new Error("fixture listener unavailable");
-      const url = `http://127.0.0.1:${address.port}`;
-      await expect(client.nodeAdd(url, worker.cluster.clusterToken())).rejects.toThrow(
-        /cluster protocol 1, this node 2; upgrade Orbit on both/,
+      legacyUrl = `http://127.0.0.1:${address.port}`;
+      await expect(client.nodeAdd("legacy")).rejects.toThrow(
+        /cluster protocol 2, this node 3; upgrade Orbit on both/,
       );
       expect((await client.ledger()).nodes).toHaveLength(0);
       protocol = CLUSTER_PROTOCOL;
-      await client.nodeAdd(url, worker.cluster.clusterToken());
+      await client.nodeAdd("legacy");
       protocol = CLUSTER_PROTOCOL - 1;
       // Recovery dispatches unconfirmed Runs directly, without placement's heartbeat check.
       const run = Run.parse({
@@ -178,9 +175,13 @@ describe("multi-node", () => {
     }
   });
 
-  it("adds a worker by URL and token", async () => {
-    await expect(client.nodeAdd(workerUrl, "orbit-node-wrong-token-0000")).rejects.toThrow();
-    const n = await client.nodeAdd(workerUrl, worker.cluster.clusterToken());
+  it("registers an SSH alias with authenticated worker transport", async () => {
+    await expect(client.nodeAdd("wrong")).rejects.toThrow();
+    await expect(client.nodeAdd("-F")).rejects.toThrow(/SSH host alias/);
+    await expect(client.nodeAdd("http://old-host")).rejects.toThrow(/SSH host alias/);
+    const n = await client.nodeAdd("w1");
+    expect(n).toMatchObject({ url: "ssh://w1", mode: "execute" });
+    expect(JSON.stringify(n)).not.toContain(worker.cluster.workerToken());
     expect(n).toMatchObject({ name: "w1", online: true });
     expect(n.info?.resources.gpus).toEqual([]);
     const ledger = await client.ledger();
