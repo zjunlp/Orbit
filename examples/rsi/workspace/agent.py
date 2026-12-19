@@ -193,6 +193,25 @@ def encode(framework, identity, steps, prompt, completion, stop_reason):
         trajectory["final_metrics"]["extra"] = {"stop_reason": stop_reason}
     return json.dumps(trajectory, ensure_ascii=False).replace(os.environ["SOLVER_API_KEY"], "[redacted]")
 
+
+def publish_trajectory(path, payload, owner):
+    out = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False)
+    try:
+        with out:
+            out.write(payload + "\n")
+            out.flush()
+            fd = out.fileno()
+            os.fchmod(fd, 0o600)
+            if owner is not None:
+                os.fchown(fd, *owner)
+            info = os.fstat(fd)
+        os.replace(out.name, path)
+        return info.st_ino
+    except BaseException:
+        Path(out.name).unlink(missing_ok=True)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("framework", choices=["loop", "miniagent"])
@@ -207,15 +226,15 @@ def main():
     if args.framework == "loop" and (Path("trace.jsonl").exists() or Path("trace.jsonl").is_symlink()):
         raise FileExistsError("Loop expects a fresh trace.jsonl")
     identity = str(uuid.uuid4())
+    # Capture the mounted Agent home's owner before running candidate code.
+    directory = home.stat()
+    owner = (directory.st_uid, directory.st_gid) if os.geteuid() == 0 and directory.st_uid != 0 else None
     published = None
 
     def publish(*values):
         nonlocal published
         payload = encode(args.framework, identity, *values)
-        with tempfile.NamedTemporaryFile(dir=home, mode="w", delete=False) as out:
-            out.write(payload + "\n")
-        os.replace(out.name, path)
-        published = path.stat().st_ino
+        published = publish_trajectory(path, payload, owner)
 
     with tempfile.TemporaryDirectory(dir=os.environ.pop("SOLVER_SCRATCH", None)) as d:
         execute = loop if args.framework == "loop" else miniagent
