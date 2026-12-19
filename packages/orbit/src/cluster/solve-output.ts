@@ -9,10 +9,15 @@ import { type NodeClient, NodeError } from "./client.ts";
 /** Only output/ is exported. No account files, parent directories, links or special files. */
 export async function inspectSolveOutput(path: string) {
   if (!(await lstat(path)).isDirectory()) throw new Error("not a solve output directory");
-  return pinInput(path, {
-    entries: PATH_DIGEST_MAX_FILES - 8192,
-    bytes: PATH_DIGEST_MAX_BYTES - 128 * 1024 ** 2,
-  });
+  // An alias outside output/ becomes an ordinary file in tar, so check before packing as well.
+  return pinInput(
+    path,
+    {
+      entries: PATH_DIGEST_MAX_FILES - 8192,
+      bytes: PATH_DIGEST_MAX_BYTES - 128 * 1024 ** 2,
+    },
+    { rejectHardLinks: true },
+  );
 }
 
 /** Finish the mirror only after atomic installation. An interrupted transfer can retry. */

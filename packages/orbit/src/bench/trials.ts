@@ -44,7 +44,7 @@ import { pinEnvironment } from "./evidence/environment.ts";
 import { type AdapterClient, AdapterError, type TrialInput } from "./library/adapter-client.ts";
 import { trialInputs } from "./library/content.ts";
 import { applyOverride } from "./library/resources.ts";
-import { stageSolveInputs } from "./portable.ts";
+import { retainedSolveDigest, stageSolveInputs } from "./portable.ts";
 import { toRunSpec } from "./run-spec.ts";
 
 export interface TrialMachineDeps {
@@ -196,12 +196,14 @@ export class TrialMachine {
   private verificationInputs(job: BenchJob, t: Trial, solve: Run) {
     const pins = trialInputs(job, t.task);
     if (!solve.remote) return pins;
-    const output = solve.remoteOutput;
-    if (!output || "error" in output || solve.recordSync !== "complete")
+    const digest = retainedSolveDigest(solve);
+    if (!digest)
       throw new UserError(
-        output && "error" in output ? output.error : "missing remote solve output",
+        solve.remoteOutput && "error" in solve.remoteOutput
+          ? solve.remoteOutput.error
+          : "missing remote solve output",
       );
-    return [...(pins ?? []), { path: this.deps.runs.dirs(solve.id).output, digest: output.digest }];
+    return [...(pins ?? []), { path: this.deps.runs.dirs(solve.id).output, digest }];
   }
 
   private async submitRun(

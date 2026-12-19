@@ -1,6 +1,31 @@
 .resources-topbar > .btn {
   flex: none;
 }
+.resources-topbar > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.resources-workspace .observed-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 1020px) {
+  .resources-workspace .observed-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 700px) {
+  .resources-topbar > span {
+    flex-basis: 100%;
+  }
+  .resources-topbar .resource-node-picker {
+    flex: 1 1 0;
+  }
+  .resources-topbar .resource-node-picker select {
+    flex: 1;
+  }
+}
 .resources-workspace .resource-jumps span {
   color: var(--text-2);
   background: var(--bg-sunken);
@@ -71,6 +96,15 @@
 .server-add .input {
   width: 100%;
 }
+.server-access {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
 .server-pool .resource-nodes {
   grid-template-columns: repeat(auto-fit, minmax(min(305px, 100%), 1fr));
   align-items: start;
@@ -101,6 +135,7 @@
 }
 .server-gpus {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .server-gpu {
@@ -128,6 +163,22 @@
 }
 .server-gpu .muted {
   text-align: right;
+}
+.server-gpu strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.server-gpu-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  grid-column: 1 / -1;
+}
+.server-share {
+  grid-column: 1 / -1;
+  color: var(--text-2);
 }
 @media (min-width: 1060px) {
   .resource-board.with-queue {
@@ -214,16 +265,26 @@
   position: relative;
   overflow-wrap: anywhere;
 }
-.resource-node-open[aria-pressed]::after {
+.resource-node-open::after {
   content: "";
   position: absolute;
   inset: 0;
 }
-.resource-node-open[aria-pressed] {
-  padding: 6px 10px;
+.resource-node-open:enabled:hover {
+  text-decoration: underline;
+}
+.resource-node-open[aria-pressed]::after {
+  inset: 5px;
   border-radius: var(--radius);
   border: 1px dashed var(--accent);
-  flex: 1;
+}
+.resource-board [data-drop-target="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.resource-node-open[data-drop-target="true"]::after {
+  background: var(--leaf-soft);
+  opacity: 0.5;
 }
 .resource-node-open:disabled,
 .server-gpu:disabled {

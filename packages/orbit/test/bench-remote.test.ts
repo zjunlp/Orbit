@@ -1,6 +1,7 @@
 // Real scheduling, trial linkage, worker HTTP handlers, bundle transport and SQLite.
 // Adapter replies, SSH transport, resource probes and container completion are fixtures.
 import {
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -18,6 +19,7 @@ import { stageSolveInputs } from "../src/bench/portable.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { NodeClient, NodeError } from "../src/cluster/client.ts";
 import { ClusterService } from "../src/cluster/service.ts";
+import { inspectSolveOutput } from "../src/cluster/solve-output.ts";
 import { createWorkerApp } from "../src/cluster/worker.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
@@ -33,6 +35,7 @@ import { inspectCandidate } from "../src/lib/candidate.ts";
 import { pinInput, verifyInputs } from "../src/lib/input-pins.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
+import { packBundle, receiveBundle, treeHash } from "../src/workspace/bundle.ts";
 import { DatasetRegistry } from "../src/workspace/datasets.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -241,20 +244,59 @@ it("dispatches a portable candidate, waits for retained evidence, and rescores w
   expect(verify).toHaveBeenCalledTimes(2);
 });
 
-it("invalidates unsafe returned outputs without scoring or fabricating an execution failure", async () => {
-  const { cluster, worker, remote, output, verify, trial } = await fixture();
-  symlinkSync("../metrics.jsonl", join(output, "invalid-link"));
+it("exports retained remote outputs offline, skipping missing or changed copies", async () => {
+  const { cluster, worker, primary, bench, remote, trial } = await fixture();
   worker.store.putRun(done(remote));
   await cluster.syncAll();
-  await expect.poll(() => trial()?.state).toBe("done");
-  expect(verify).not.toHaveBeenCalled();
-  expect(trial()?.outcome).toMatchObject({
-    execution: "succeeded",
-    cleanup: "done",
-    evaluation: "invalid",
-    failure: "infra",
-    score: null,
+  await expect.poll(() => trial()?.state).toBe("verifying");
+  cluster.removeNode("worker");
+  const run = primary.runs.get(remote.id) as Run;
+  primary.store.putRun({ ...run, id: "ordinary", remoteOutput: undefined });
+  const dest = mkdtempSync(join(tmpdir(), "orbit-bench-export-"));
+  cleanups.push(() => rmSync(dest, { recursive: true, force: true }));
+  const result = await bench.exportFolder("", dest);
+  expect(result.skipped).toEqual(["ordinary: outputs stay on worker"]);
+  const solve = join(dest, "runs", run.id);
+  expect(readFileSync(join(solve, "orbit", "output", "answer"), "utf8")).toBe("4");
+  expect(JSON.parse(readFileSync(join(solve, "run.json"), "utf8"))).toMatchObject({
+    remoteOutput: run.remoteOutput,
+    recordSync: "complete",
   });
+  writeFileSync(join(primary.runs.dirs(run.id).output, "answer"), "changed");
+  const next = await bench.exportFolder("", join(dest, "again"));
+  expect(next.skipped).toContainEqual(expect.stringContaining(`${run.id}: retained solve output`));
+});
+
+it.each(["symbolic", "hard"])(
+  "invalidates %s links in returned outputs without scoring or fabricating an execution failure",
+  async (kind) => {
+    const { cluster, worker, remote, output, verify, trial } = await fixture();
+    const link = join(output, "invalid-link");
+    if (kind === "symbolic") symlinkSync("../metrics.jsonl", link);
+    else linkSync(join(output, "../metrics.jsonl"), link);
+    worker.store.putRun(done(remote));
+    await cluster.syncAll();
+    await expect.poll(() => trial()?.state).toBe("done");
+    expect(verify).not.toHaveBeenCalled();
+    expect(trial()?.outcome).toMatchObject({
+      execution: "succeeded",
+      cleanup: "done",
+      evaluation: "invalid",
+      failure: "infra",
+      score: null,
+    });
+  },
+);
+
+it("rejects hard links preserved by the archive at the receiving end", async () => {
+  const { paths } = node("primary");
+  const output = join(paths.home, "output");
+  mkdirSync(output);
+  writeFileSync(join(output, "a"), "answer");
+  linkSync(join(output, "a"), join(output, "b"));
+  const received = await receiveBundle(paths.bundles, await treeHash(output), packBundle(output));
+  await expect(pinInput(received)).resolves.toMatchObject({ digest: expect.any(String) });
+  await expect(inspectSolveOutput(received)).rejects.toThrow(/hard link/);
 });
 
 it("keeps the received output pinned through verification and scoring", async () => {

@@ -2,6 +2,7 @@
 // Runs and retained solve outputs read their own directory; other worker evidence is proxied.
 import { join } from "node:path";
 import { EnvironmentFileChanged, replayLimit } from "../bench/evidence/environment.ts";
+import { retainedSolveDigest } from "../bench/portable.ts";
 import {
   type Artifacts,
   AtifTrajectory,
@@ -17,8 +18,7 @@ import { trajectoryDigest, versionPath } from "../sessions/trajectory.ts";
 import type { AppDeps } from "./app.ts";
 import { must, remoteRecords } from "./http.ts";
 
-export const outputOnWorker = (run: Run) =>
-  run.remote && !(run.remoteOutput && "digest" in run.remoteOutput);
+export const outputOnWorker = (run: Run) => run.remote && !retainedSolveDigest(run);
 
 /** An environment file that cannot be read, with the HTTP status the Run route answers. */
 export class EvidenceFileError extends Error {

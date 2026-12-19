@@ -6,12 +6,18 @@ import {
   leaseRequest,
   type NodeProfile,
   type NodeResources,
+  type RoleRequest,
   type Run,
   type RunPlacement,
   type RunSpec,
   roleRequests,
 } from "../contracts/index.ts";
-import { hostProtection, infeasible, MEM_LEASABLE_FRACTION } from "../resources/allocate.ts";
+import {
+  allocateRoles,
+  hostProtection,
+  infeasible,
+  MEM_LEASABLE_FRACTION,
+} from "../resources/allocate.ts";
 
 /** A worker node as last reported by its heartbeat. */
 export interface RemoteNode {
@@ -57,10 +63,12 @@ export function placementSpec({ spec, placement }: Run): RunSpec {
   return effective;
 }
 
-export function placementBlocker(run: Run): string | null {
-  return run.state !== "queued" || run.remote || run.origin || run.lease || run.stopRequested
-    ? "only an undispatched queued run can be placed"
-    : null;
+export function placementBlocker(run: Run, before?: Run): string | null {
+  if (run.state !== "queued" || run.remote || run.origin || run.lease || run.stopRequested)
+    return "only an undispatched queued run can be placed";
+  if (before && JSON.stringify(run.placement) !== JSON.stringify(before.placement))
+    return "placement changed during validation, refresh and retry";
+  return null;
 }
 
 export function targetBlocker(
@@ -195,6 +203,22 @@ export function nodeLeases(node: RemoteNode, mirrors: Run[]): Lease[] {
     .filter((r) => r.node === node.name && r.lease?.state === "active" && !seen.has(r.id))
     .map((r) => r.lease as Lease);
   return [...node.leases, ...extra];
+}
+
+/** A request that fits now must also fit around a higher-ranked run's protected capacity. */
+export function guardedAllocation(
+  roles: RoleRequest[],
+  resources: NodeResources,
+  leases: Lease[],
+  protection: Lease,
+) {
+  const guarded = allocateRoles(roles, resources, [...leases, protection]);
+  return guarded.ok
+    ? guarded
+    : {
+        ok: false as const,
+        reason: `waiting for queued run ${protection.runId}; its needed capacity is protected`,
+      };
 }
 
 /** One queue reason for all candidate nodes. */

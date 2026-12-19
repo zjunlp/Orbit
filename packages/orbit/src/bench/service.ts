@@ -3,8 +3,8 @@
 // other run. BenchService owns job-level operations; the TrialMachine (trials.ts) advances trials
 // when their runs change and recovers open trials from the store after a daemon restart.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { cp } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { cp, mkdtemp, rename, rm } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import type { AuthEntry, AuthStore } from "../auth/index.ts";
 import type { OrbitPaths } from "../config/paths.ts";
 import {
@@ -57,6 +57,7 @@ import {
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
+import { pinInput } from "../lib/input-pins.ts";
 import { VERSION } from "../lib/version.ts";
 import { dirBytes } from "../records/index.ts";
 import { AUTH_TEST_GROUP, type RunService } from "../runs/service.ts";
@@ -86,6 +87,7 @@ import { BenchmarkLibrary } from "./library/index.ts";
 import { usesHarbor } from "./library/preparation-recipes.ts";
 import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
 import { freezePlan, methodAgent, type PlanningDeps } from "./planning.ts";
+import { retainedSolveDigest } from "./portable.ts";
 import { compareJobs, summarize } from "./summary.ts";
 import { jobTimeline } from "./timeline.ts";
 
@@ -694,20 +696,38 @@ export class BenchService {
     let bytes = 0;
     let copied = 0;
     for (const r of runs) {
-      if (r.remote) {
+      const digest = retainedSolveDigest(r);
+      if (r.remote && !digest) {
         skipped.push(`${r.id}: outputs stay on ${r.node}`);
         continue;
       }
       const to = join(dest, "runs", r.id);
+      let staging: string | undefined;
       try {
-        await cp(this.deps.runs.dirs(r.id).root, to, {
+        const dirs = this.deps.runs.dirs(r.id);
+        if (digest) {
+          const current = await pinInput(dirs.output, undefined, { rejectHardLinks: true });
+          if (current.digest !== digest) throw new Error("retained solve output changed");
+          staging = await mkdtemp(join(dest, "runs", ".copy-"));
+        }
+        await cp(dirs.root, staging ?? to, {
           recursive: true,
           verbatimSymlinks: true,
           errorOnExist: true,
         });
+        if (staging) {
+          const output = join(staging, relative(dirs.root, dirs.output));
+          const copied = await pinInput(output, undefined, { rejectHardLinks: true });
+          if (copied.digest !== digest)
+            throw new Error("retained solve output changed during export");
+          await rename(staging, to);
+          staging = undefined;
+        }
       } catch (e) {
         skipped.push(`${r.id}: ${(e as Error).message}`);
         continue;
+      } finally {
+        if (staging) await rm(staging, { recursive: true, force: true });
       }
       writeFileSync(join(to, "run.json"), `${JSON.stringify(r, null, 2)}\n`);
       bytes += (await dirBytes(to)) ?? 0;
@@ -927,10 +947,7 @@ export class BenchService {
     if (t.state !== "done" || !t.outcome || this.trials.isBusy(t.id)) return "is not finished";
     const solve = t.solveRunId ? this.deps.runs.get(t.solveRunId) : null;
     if (!solve) return "has no solve run";
-    if (
-      solve.remote &&
-      (!solve.remoteOutput || !("digest" in solve.remoteOutput) || solve.recordSync !== "complete")
-    )
+    if (solve.remote && !retainedSolveDigest(solve))
       return `solve output not retained from ${solve.node}`;
     if (!solveVerdict(solve).verify && !this.trials.hasEpisodeEvidence(t, solve))
       return `solve run ${solve.state}; nothing to verify`;

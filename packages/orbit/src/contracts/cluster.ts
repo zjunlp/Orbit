@@ -50,6 +50,8 @@ export type NodeInfo = z.infer<typeof NodeInfo>;
 export const NodeStatus = z.object({
   name: z.string(),
   url: z.string(),
+  /** Saved SSH preference. An execution host may temporarily report mode "observe". */
+  observeOnly: z.boolean().optional(),
   mode: z.enum(["observe", "execute"]).optional(),
   online: z.boolean(),
   lastSeen: z.string().nullable(),

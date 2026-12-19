@@ -180,7 +180,7 @@ describe("multi-node", () => {
     await expect(client.nodeAdd("-F")).rejects.toThrow(/SSH host alias/);
     await expect(client.nodeAdd("http://old-host")).rejects.toThrow(/SSH host alias/);
     const n = await client.nodeAdd("w1");
-    expect(n).toMatchObject({ url: "ssh://w1", mode: "execute" });
+    expect(n).toMatchObject({ url: "ssh://w1", mode: "execute", observeOnly: false });
     expect(JSON.stringify(n)).not.toContain(worker.cluster.workerToken());
     expect(n).toMatchObject({ name: "w1", online: true });
     expect(n.info?.resources.gpus).toEqual([]);

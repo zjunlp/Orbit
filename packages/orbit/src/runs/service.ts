@@ -636,8 +636,15 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     return run;
   }
 
-  previewPlacement(id: string, input: RunPlacement): Promise<PlacementPreview> {
-    return preflight.previewPlacement(this.context, this.mustGet(id), RunPlacement.parse(input));
+  async previewPlacement(id: string, input: RunPlacement): Promise<PlacementPreview> {
+    const before = this.mustGet(id);
+    const preview = await preflight.previewPlacement(
+      this.context,
+      before,
+      RunPlacement.parse(input),
+    );
+    const reason = placementBlocker(this.mustGet(id), before);
+    return reason ? { status: "blocked", reason } : preview;
   }
 
   async place(id: string, input: RunPlacement): Promise<Run> {
@@ -647,10 +654,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     if (preview.status === "blocked") throw new UserError(preview.reason);
     // An admission probe may yield to scheduling, cancellation or a concurrent drop.
     const run = this.mustGet(id);
-    const invalid = placementBlocker(run);
+    const invalid = placementBlocker(run, before);
     if (invalid) throw new UserError(invalid);
-    if (JSON.stringify(run.placement) !== JSON.stringify(before.placement))
-      throw new UserError("placement changed during validation, refresh and retry");
     if (JSON.stringify(run.placement ?? { mode: "auto" }) === JSON.stringify(placement)) return run;
     run.placement = placement;
     delete run.queue;

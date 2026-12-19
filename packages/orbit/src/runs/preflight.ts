@@ -3,6 +3,7 @@ import { isAbsolute, resolve } from "node:path";
 import {
   type AgentDefinition,
   type DoctorCheck,
+  type Lease,
   leaseRequest,
   type NodeResources,
   type PlacementPreview,
@@ -14,8 +15,10 @@ import {
 import * as docker from "../executor/docker.ts";
 import { allocateRoles, gpuCapabilityWarnings, infeasible } from "../resources/allocate.ts";
 import { diskCheck, lowFreeGB } from "../resources/disk.ts";
+import { queueReservation } from "../resources/queue.ts";
 import type { RunContext } from "./context.ts";
 import {
+  guardedAllocation,
   joinReasons,
   MANUAL_REASON,
   nodeLeases,
@@ -28,7 +31,7 @@ import {
   startBlocker,
   targetBlocker,
 } from "./placement.ts";
-import { mirrors, remoteNodes } from "./remote.ts";
+import { mirrors, refusal, remoteNodes } from "./remote.ts";
 
 type Context = RunContext;
 
@@ -196,7 +199,7 @@ export async function previewPlacement(
     targetBlocker(run.spec, target, resources) ??
     (worker ? remoteBlocker(spec, worker) : await ctx.localBlocker(spec, resources));
   if (reason) return blocked(reason);
-  const estimate = await estimateStart(ctx, spec, here, worker ? [worker] : [], run.id, resources);
+  const estimate = await estimateStart(ctx, spec, here, worker ? [worker] : [], run, resources);
   return { status: estimate.ready ? "ready" : "wait", reason: estimate.detail };
 }
 
@@ -205,20 +208,34 @@ async function estimateStart(
   spec: RunSpec,
   here: boolean,
   candidates: RemoteNode[],
-  runId?: string,
+  run?: Run,
   local?: NodeResources,
 ): Promise<DoctorCheck & { ready: boolean }> {
   const waits: [string, string][] = [];
-  const ahead = ctx.store
-    .queuedRuns()
-    .filter((r) => r.id !== runId && r.placement?.mode !== "manual").length;
+  const ahead = run
+    ? 0
+    : ctx.store.queuedRuns().filter((r) => r.placement?.mode !== "manual").length;
   const queue = ahead ? `; ${ahead} run(s) already queued may go first` : "";
+  const roles = roleRequests(spec);
+  const fit = (node: string, resources: NodeResources, leases: Lease[]) => {
+    const actual = allocateRoles(roles, resources, leases);
+    if (!actual.ok || !run || !leases.length) return actual;
+    const owner = ctx.store.queueProtection(node, run);
+    if (!owner) return actual;
+    const protection = queueReservation(
+      owner.id,
+      roleRequests(placementSpec(owner)),
+      resources,
+      leases,
+    );
+    return protection ? guardedAllocation(roles, resources, leases, protection) : actual;
+  };
   if (here) {
     const resources = local ?? (await ctx.resources(true));
     const blocked = startBlocker(resources, spec);
     const a = blocked
       ? { ok: false as const, reason: blocked }
-      : allocateRoles(roleRequests(spec), resources, ctx.store.activeLeases());
+      : fit(ctx.node, resources, ctx.store.activeLeases());
     if (a.ok)
       return {
         ready: true,
@@ -231,13 +248,13 @@ async function estimateStart(
   }
   const pending = candidates.length ? mirrors(ctx) : [];
   for (const n of candidates) {
-    const blocked = remoteStartBlocker(n, pending);
+    const blocked = (run && refusal(ctx, `${run.id}@${n.name}`)) ?? remoteStartBlocker(n, pending);
     if (blocked) {
       waits.push([n.name, blocked]);
       continue;
     }
     const r = n.resources as NodeResources;
-    const a = allocateRoles(roleRequests(spec), r, nodeLeases(n, pending));
+    const a = fit(n.name, r, nodeLeases(n, pending));
     if (!a.ok) {
       waits.push([n.name, a.reason]);
       continue;

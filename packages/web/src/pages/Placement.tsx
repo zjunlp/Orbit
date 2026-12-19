@@ -4,10 +4,13 @@ import {
   type DragEvent,
   type ReactNode,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { api, type Ledger, type Run } from "../lib/api.ts";
+import { overlayOpen, useHotkeys } from "../lib/hotkeys.ts";
 import { reloadRuns, upsertRun } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 
@@ -34,24 +37,88 @@ function targetLabel(target: RunPlacement, ledger: Ledger) {
 type CardMatch = PlacementPreview | { status: "checking" | "error"; reason: string };
 const cardKey = (node: string, uuid: string) => JSON.stringify([node, uuid]);
 
-/** Reuse unchanged node reports. Reserve a separate request for the explicit drop/click check. */
-function useCardMatches(id: string | undefined, ledger: Ledger) {
+type Card = { node: string; uuid: string; version: string; blocked?: string };
+type Reading = { version: string; value: CardMatch };
+
+function reportVersion(info: Pick<Ledger, "resources" | "leases">, queued: number) {
+  return JSON.stringify([
+    info.resources.probedAt,
+    info.leases.filter((l) => l.state === "active").map((l) => l.id),
+    queued,
+  ]);
+}
+
+function check(id: string, target: RunPlacement, signal: AbortSignal) {
+  return api.previewPlacement(id, target, AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+}
+
+/** New reports replace pending reads without cancelling work in progress. A slow card rejoins at the back. */
+export function cardPreviewReader(id: string, publish: (values: Map<string, Reading>) => void) {
+  let cards = new Map<string, Card>();
+  const pending = new Set<string>();
+  const active = new Map<string, AbortController>();
+  const results = new Map<string, Reading>();
+
+  async function read(key: string, card: Card) {
+    const controller = new AbortController();
+    active.set(key, controller);
+    let value: CardMatch;
+    try {
+      value = await check(
+        id,
+        { mode: "target", node: card.node, gpuIds: [card.uuid] },
+        controller.signal,
+      );
+    } catch (e) {
+      value = { status: "error", reason: (e as Error).message };
+    }
+    if (controller.signal.aborted) return;
+    active.delete(key);
+    results.set(key, { version: card.version, value });
+    publish(new Map(results));
+    if (cards.get(key)?.version !== card.version) pending.add(key);
+    pump();
+  }
+
+  function pump() {
+    for (const key of pending) {
+      if (active.size >= 3) break;
+      pending.delete(key);
+      const card = cards.get(key);
+      if (card) void read(key, card);
+    }
+  }
+
+  return (next: Map<string, Card>, focused?: string) => {
+    let removed = false;
+    for (const key of cards.keys()) {
+      const available = next.has(key) && !next.get(key)?.blocked;
+      if (available && key !== focused) continue;
+      active.get(key)?.abort();
+      active.delete(key);
+      pending.delete(key);
+      if (!available && results.delete(key)) removed = true;
+    }
+    cards = next;
+    for (const [key, card] of cards) {
+      if (card.blocked || key === focused || active.has(key)) continue;
+      const saved = results.get(key);
+      if (saved?.version !== card.version || saved.value.status === "error") pending.add(key);
+      else pending.delete(key);
+    }
+    if (removed) publish(new Map(results));
+    pump();
+  };
+}
+
+function useCardMatches(id: string | undefined, ledger: Ledger, focused: string | undefined) {
   const cards = useMemo(() => {
-    const candidates = new Map<
-      string,
-      { node: string; uuid: string; version: string; blocked?: string }
-    >();
+    const candidates = new Map<string, Card>();
     if (!id) return candidates;
     function include(node: string, info: Pick<Ledger, "resources" | "leases">, blocked?: string) {
-      const { resources, leases } = info;
-      if (resources.gpuError) return;
-      const version = JSON.stringify([
-        resources.probedAt,
-        leases.filter((l) => l.state === "active").map((l) => l.id),
-        ledger.queued.length,
-        blocked,
-      ]);
-      for (const { uuid } of resources.gpus)
+      if (info.resources.gpuError) return;
+      const version = reportVersion(info, ledger.queued.length);
+      for (const { uuid } of info.resources.gpus)
         candidates.set(cardKey(node, uuid), { node, uuid, version, blocked });
     }
     include(ledger.resources.node, ledger);
@@ -69,55 +136,31 @@ function useCardMatches(id: string | undefined, ledger: Ledger) {
     }
     return candidates;
   }, [id, ledger]);
-  const key = JSON.stringify([...cards.values()]);
-  const matches = useAsync<Map<string, { version: string; value: CardMatch }>>(
-    async (signal, previous) => {
-      const results = new Map<string, { version: string; value: CardMatch }>();
-      if (!id) return results;
-      const queue = [...cards].filter(([card, { version, blocked }]) => {
-        const cached = previous?.get(card);
-        if (blocked) results.set(card, { version, value: { status: "blocked", reason: blocked } });
-        else if (cached?.version === version && cached.value.status !== "error")
-          results.set(card, cached);
-        else return true;
-        return false;
-      });
-      const worker = async () => {
-        for (let job = queue.shift(); job; job = queue.shift()) {
-          signal.throwIfAborted();
-          const [card, { node, uuid, version }] = job;
-          try {
-            const value = await api.previewPlacement(
-              id,
-              { mode: "target", node, gpuIds: [uuid] },
-              signal,
-            );
-            results.set(card, { version, value });
-          } catch (e) {
-            signal.throwIfAborted();
-            results.set(card, {
-              version,
-              value: { status: "error", reason: (e as Error).message },
-            });
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
-      return results;
-    },
-    [id, key],
-    { resetKey: id },
+  const [snapshot, setSnapshot] = useState<{ id: string; values: Map<string, Reading> }>();
+  const update = useMemo(
+    () => (id ? cardPreviewReader(id, (values) => setSnapshot({ id, values })) : undefined),
+    [id],
   );
+  useEffect(
+    () => () => {
+      update?.(new Map());
+    },
+    [update],
+  );
+  useEffect(() => {
+    update?.(cards, focused);
+  }, [update, cards, focused]);
 
   return (node: string, uuid: string): CardMatch | null => {
     const key = cardKey(node, uuid);
     const card = cards.get(key);
     if (!card) return null;
     if (card.blocked) return { status: "blocked", reason: card.blocked };
-    const entry = matches.data?.get(key);
-    return entry?.version === card.version
+    const entry = snapshot && snapshot.id === id ? snapshot.values.get(key) : undefined;
+    if (!entry) return { status: "checking", reason: "Checking this GPU" };
+    return entry.version === card.version
       ? entry.value
-      : { status: "checking", reason: "Checking this GPU" };
+      : { ...entry.value, reason: `Refreshing · ${entry.value.reason}` };
   };
 }
 
@@ -132,55 +175,98 @@ function usePlacement(ledger: Ledger, byId: Map<string, Run>, reload: () => void
   const changed = selected && JSON.stringify(selected.placement) !== JSON.stringify(run?.placement);
   const count = run?.spec.resources.gpus ?? 0;
   const ids = target?.mode === "target" ? target.gpuIds : undefined;
-  const remote =
-    target?.mode === "target" && target.node !== ledger.resources.node
-      ? ledger.nodes.find((node) => node.name === target.node)
-      : undefined;
-  const local = target?.mode === "target" && target.node === ledger.resources.node;
-  const unavailable =
-    target?.mode === "target" &&
-    !local &&
-    (!remote?.online || !remote.info || remote.mode === "observe");
-  const resources = local ? ledger.resources : remote?.info?.resources;
-  const missingGpu = ids?.some((id) => !resources?.gpus.some((gpu) => gpu.uuid === id));
-  const issue = stale
-    ? "Refresh resources and run details to continue."
-    : selected && !queued
-      ? "This run has left the queue."
-      : changed
-        ? "The assignment changed. Select the run again."
-        : unavailable
-          ? "This server is unavailable for execution."
-          : missingGpu
-            ? "A selected GPU is no longer in the report. Select a new target."
-            : ids && ids.length !== count
-              ? `Choose ${count} GPUs on one server · ${ids.length} selected`
-              : null;
+  const node = target?.mode === "target" ? target.node : undefined;
+  const remote = ledger.nodes.find((candidate) => candidate.name === node);
+  const info =
+    node === ledger.resources.node
+      ? ledger
+      : remote?.online && remote.mode !== "observe"
+        ? remote.info
+        : null;
+  const missingGpu = ids?.some((id) => !info?.resources.gpus.some((gpu) => gpu.uuid === id));
+  let issue: string | null = null;
+  if (stale) issue = "Refresh resources and run details to continue.";
+  else if (selected && !queued) issue = "This run has left the queue.";
+  else if (changed) issue = "The assignment changed. Select the run again.";
+  else if (node && !info) issue = "This server is unavailable for execution.";
+  else if (ids && info?.resources.gpuError) issue = "The GPU report is unavailable.";
+  else if (missingGpu) issue = "A selected GPU is no longer in the report. Select a new target.";
+  else if (ids && ids.length !== count)
+    issue = `Choose ${count} GPUs on one server · ${ids.length} selected`;
   const id = run?.id;
-  const cardMatch = useCardMatches(
+  const focused = !issue && count === 1 && node && ids?.[0] ? cardKey(node, ids[0]) : undefined;
+  const matches = useCardMatches(
     queued && !changed && !stale && count === 1 ? id : undefined,
     ledger,
+    focused,
   );
+  const version = info ? reportVersion(info, ledger.queued.length) : null;
   const preview = useAsync(
-    (signal) =>
-      id && target && !issue ? api.previewPlacement(id, target, signal) : Promise.resolve(null),
+    async (signal) =>
+      id && target && !issue ? { ...(await check(id, target, signal)), version } : null,
     [id, target, issue],
     { resetKey: issue ? null : target },
   );
+  // Coalesce polls while a check is running. Only a change of run, target or eligibility cancels it.
+  const outdated = !!preview.data && preview.data.version !== version;
+  const { loading, error: previewError, reload: recheck } = preview;
+  useEffect(() => {
+    if (outdated && !loading && !previewError && !saving) recheck();
+  }, [outdated, loading, previewError, saving, recheck]);
 
-  function select(next: Run | null) {
+  function cardMatch(node: string, uuid: string) {
+    if (focused !== cardKey(node, uuid)) return matches(node, uuid);
+    if (preview.error) return { status: "error" as const, reason: preview.error };
+    if (preview.data && outdated)
+      return { ...preview.data, reason: `Refreshing · ${preview.data.reason}` };
+    return preview.data ?? matches(node, uuid);
+  }
+  const origin = useRef<HTMLElement | null>(null);
+  const dragging = useRef(false);
+  const [hovered, setHovered] = useState<string>();
+  // Removing the source row during a drag can prevent dragend from reaching the board.
+  useEffect(() => {
+    if (issue && dragging.current) {
+      dragging.current = false;
+      setHovered(undefined);
+    }
+  }, [issue]);
+  function select(next: Run | null, trigger?: HTMLElement, drag = false) {
+    dragging.current = drag;
+    setHovered(undefined);
+    if (next) origin.current = trigger ?? null;
+    else {
+      const button = origin.current;
+      origin.current = null;
+      requestAnimationFrame(() => {
+        if (button?.isConnected && !button.matches(":disabled")) button.focus();
+        else document.getElementById("placement")?.focus({ preventScroll: true });
+      });
+    }
     setSelected(next);
     setTarget(null);
     setError("");
     setNotice("");
   }
 
+  useHotkeys({
+    Escape: (event) => {
+      if (!selected || saving || overlayOpen()) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest("form, input, textarea, select, dialog")
+      )
+        return;
+      select(null);
+    },
+  });
+
+  // The daemon validates again on submit. Keep a successful check usable during slower polls.
   const canSave =
     run &&
     target &&
     !issue &&
     !saving &&
-    !preview.loading &&
     !preview.error &&
     preview.data &&
     preview.data.status !== "blocked";
@@ -196,7 +282,7 @@ function usePlacement(ledger: Ledger, byId: Map<string, Run>, reload: () => void
     } catch (e) {
       setError((e as Error).message);
       void reloadRuns();
-      preview.reload();
+      setTarget({ ...target }); // Discard this target's earlier preview after a failed assignment.
     } finally {
       setSaving(false);
       reload();
@@ -204,6 +290,7 @@ function usePlacement(ledger: Ledger, byId: Map<string, Run>, reload: () => void
   }
 
   function destination(choice: RunPlacement, disabled = false) {
+    const destinationKey = JSON.stringify(choice);
     const gpu = choice.mode === "target" ? choice.gpuIds?.[0] : undefined;
     const sameNode =
       target?.mode === "target" && choice.mode === "target" && target.node === choice.node;
@@ -211,12 +298,26 @@ function usePlacement(ledger: Ledger, byId: Map<string, Run>, reload: () => void
       choice.mode === "target"
         ? sameNode && (gpu ? ids?.includes(gpu) === true : !ids)
         : target?.mode === choice.mode;
-    const blocked = !queued || saving || stale || changed || disabled || Boolean(gpu && !count);
+    const full = !!(
+      gpu &&
+      count > 1 &&
+      sameNode &&
+      ids?.length === count &&
+      !pressed &&
+      !missingGpu
+    );
+    const blocked =
+      !queued || saving || stale || changed || disabled || full || Boolean(gpu && !count);
     const choose = () => {
       if (blocked) return;
+      dragging.current = false;
+      setHovered(undefined);
       setError("");
       if (gpu && choice.mode === "target" && count > 1 && sameNode && ids) {
-        const next = pressed ? ids.filter((id) => id !== gpu) : [...ids, gpu];
+        const present = missingGpu
+          ? ids.filter((id) => info?.resources.gpus.some((card) => card.uuid === id))
+          : ids;
+        const next = pressed ? present.filter((id) => id !== gpu) : [...present, gpu];
         if (next.length > count) return;
         setTarget(next.length ? { ...choice, gpuIds: next } : null);
       } else {
@@ -224,15 +325,26 @@ function usePlacement(ledger: Ledger, byId: Map<string, Run>, reload: () => void
       }
     };
     return {
+      "data-drop-target": hovered === destinationKey || undefined,
       "aria-pressed": pressed,
-      disabled: Boolean(
-        blocked || (gpu && count > 1 && sameNode && ids?.length === count && !pressed),
-      ),
+      disabled: Boolean(blocked),
       onClick: choose,
+      onDragEnter(event: DragEvent<HTMLButtonElement>) {
+        if (!blocked && event.dataTransfer.types.includes(dragType)) setHovered(destinationKey);
+      },
       onDragOver(event: DragEvent<HTMLButtonElement>) {
         if (blocked || !event.dataTransfer.types.includes(dragType)) return;
         event.preventDefault();
+        if (hovered !== destinationKey) setHovered(destinationKey);
         event.dataTransfer.dropEffect = "move";
+      },
+      onDragLeave(event: DragEvent<HTMLButtonElement>) {
+        if (
+          event.relatedTarget instanceof Node &&
+          event.currentTarget.contains(event.relatedTarget)
+        )
+          return;
+        setHovered((key) => (key === destinationKey ? undefined : key));
       },
       onDrop(event: DragEvent<HTMLButtonElement>) {
         event.preventDefault();
@@ -245,6 +357,8 @@ function usePlacement(ledger: Ledger, byId: Map<string, Run>, reload: () => void
     ledger,
     selected,
     select,
+    dragging,
+    outdated,
     destination,
     cardMatch,
     target,
@@ -310,7 +424,14 @@ export function QueueEntry({
           return;
         event.dataTransfer.setData(dragType, run.id);
         event.dataTransfer.effectAllowed = "move";
-        p.select(run);
+        p.select(
+          run,
+          event.currentTarget.querySelector("button[aria-controls=placement]") ?? undefined,
+          true,
+        );
+      }}
+      onDragEnd={() => {
+        if (p?.dragging.current) p.select(null);
       }}
     >
       {children}
@@ -329,10 +450,11 @@ export function AssignmentButton({ run }: { run: Run }) {
         draggable={!p.disabled}
         disabled={p.disabled}
         aria-label={`Assign ${run.id}`}
+        aria-controls="placement"
         title="Drag this run to a server or GPU, or click to choose"
         aria-pressed={p.selected?.id === run.id}
-        onClick={() => {
-          p.select(run);
+        onClick={(event) => {
+          p.select(run, event.currentTarget);
           const panel = document.getElementById("placement");
           panel?.scrollIntoView({ block: "nearest" });
           panel?.focus({ preventScroll: true });
@@ -359,12 +481,16 @@ export function useCardMatch(node: string, uuid: string) {
 export function PlacementControls() {
   const p = useContext(Placement);
   if (!p || (!p.ledger.queued.length && !p.selected && !p.notice)) return null;
-  const { selected, target, preview, issue } = p;
+  const { target, preview, issue } = p;
+  // Expanding the confirmation panel during a drag moves every target under the pointer.
+  const selected = p.dragging.current && !issue ? null : p.selected;
   const status = preview.data?.status;
   return (
     <section id="placement" className="card placement" aria-label="Run assignment" tabIndex={-1}>
       <div className="placement-toolbar">
-        <strong className="grow">{selected ? selected.id : "Run assignment"}</strong>
+        <strong className="grow" id="placement-run" title={selected?.id}>
+          {selected?.spec.name || selected?.id || "Run assignment"}
+        </strong>
         <button type="button" className="btn sm" {...p.destination({ mode: "auto" })}>
           Automatic
         </button>
@@ -376,6 +502,7 @@ export function PlacementControls() {
             type="button"
             className="btn sm"
             disabled={p.saving}
+            aria-keyshortcuts="Escape"
             onClick={() => p.select(null)}
           >
             Cancel
@@ -389,13 +516,14 @@ export function PlacementControls() {
       ) : (
         <>
           <div className="placement-toolbar">
-            <span className="grow">
+            <span className="grow" id="placement-target">
               {target ? targetLabel(target, p.ledger) : "Choose a server, GPU, Automatic or Hold."}
             </span>
             <button
               type="button"
               className="btn sm primary"
               disabled={!p.canSave}
+              aria-describedby="placement-run placement-target"
               onClick={() => void p.apply()}
             >
               {p.saving ? "Saving…" : "Confirm assignment"}
@@ -425,8 +553,8 @@ export function PlacementControls() {
                 </button>
               </div>
             ) : (
-              <div role="status" className="placement-check">
-                {preview.loading || !status ? (
+              <div role="status" className="placement-check" aria-busy={!status && preview.loading}>
+                {!status ? (
                   "Checking assignment…"
                 ) : (
                   <>
@@ -436,6 +564,7 @@ export function PlacementControls() {
                       {status === "ready" ? "Ready" : status === "wait" ? "Will wait" : "Blocked"}
                     </span>{" "}
                     {preview.data?.reason}
+                    {p.outdated && " · Refreshing… Rechecked on confirmation."}
                   </>
                 )}
               </div>

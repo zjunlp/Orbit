@@ -1,7 +1,6 @@
 import { CLUSTER_PROTOCOL, type NodeInfo } from "../contracts/index.ts";
-import { CpuMeter } from "../resources/probe.ts";
 import type { NodeClient } from "./client.ts";
-import { observe } from "./ssh.ts";
+import { SshObserver } from "./ssh.ts";
 import { openWorker, type WorkerLink } from "./tunnel.ts";
 
 interface Report {
@@ -14,18 +13,20 @@ interface Report {
 export class SshConnection {
   readonly host: string;
   private readonly testLink?: (host: string) => Promise<NodeClient>;
-  private readonly meter = new CpuMeter();
+  private readonly observer: SshObserver;
   private worker?: WorkerLink;
   private retryAt = 0;
   private issue: string | null = null;
   constructor(host: string, link?: (host: string) => Promise<NodeClient>) {
     this.host = host;
+    this.observer = new SshObserver(host);
     this.testLink = link;
   }
   get client() {
     return this.worker?.client;
   }
   close() {
+    this.observer.close();
     this.worker?.close();
     this.worker = undefined;
   }
@@ -35,6 +36,7 @@ export class SshConnection {
     expected?: string,
     checkMachine?: (machine: string) => void,
   ): Promise<Report> {
+    if (observeOnly && this.worker) this.close();
     if (this.testLink && !observeOnly) {
       this.worker ??= { client: await this.testLink(this.host), close: () => {} };
       expected = this.host;
@@ -47,10 +49,12 @@ export class SshConnection {
         throw err;
       }
     }
-    const snapshot = await observe(this.host, this.meter);
+    const snapshot = await this.observer.read(observeOnly);
     const { info, machine } = snapshot;
-    if (expected && expected !== machine)
+    if (expected && expected !== machine) {
+      this.close();
       throw new Error("SSH host identity changed. Check the SSH alias.");
+    }
     checkMachine?.(machine);
     if (!observeOnly) {
       if (!snapshot.docker) this.issue = "Docker missing or not accessible";
@@ -58,6 +62,7 @@ export class SshConnection {
         this.issue = "NVIDIA container runtime unavailable";
       else if (Date.now() >= this.retryAt) {
         try {
+          this.observer.close();
           this.worker = await openWorker(this.host, snapshot.arch);
           return await this.report(this.worker.client, machine);
         } catch (error) {
@@ -67,7 +72,7 @@ export class SshConnection {
         }
       }
     }
-    return { mode: "observe", machine, info, error: this.issue };
+    return { mode: "observe", machine, info, error: observeOnly ? null : this.issue };
   }
 
   private async report(client: NodeClient, machine: string): Promise<Report> {

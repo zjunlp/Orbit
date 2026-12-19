@@ -7,7 +7,11 @@ import { PATH_DIGEST_MAX_BYTES, PATH_DIGEST_MAX_FILES } from "./path-digest.ts";
 const cached = new Map<string, { stamp: string; digest: string }>();
 
 /** Hash declared local inputs without buffering a dataset or following links outside it. */
-export async function pinInput(path: string, budget = { entries: 0, bytes: 0 }) {
+export async function pinInput(
+  path: string,
+  budget = { entries: 0, bytes: 0 },
+  options: { rejectHardLinks?: boolean } = {},
+) {
   const entries: [string, string, number][] = [];
   async function visit(file: string, relative: string) {
     const stat = await lstat(file, { bigint: true });
@@ -21,6 +25,7 @@ export async function pinInput(path: string, budget = { entries: 0, bytes: 0 }) 
       return;
     }
     if (!stat.isFile()) throw new Error("input contains a symbolic link or special file");
+    if (options.rejectHardLinks && stat.nlink !== 1n) throw new Error("input contains a hard link");
     const stamp = [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join(":");
     const old = cached.get(file);
     let digest = old?.stamp === stamp ? old.digest : undefined;

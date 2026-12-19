@@ -10,10 +10,16 @@ function formatNodes(nodes: NodeStatus[]): string {
   return nodes
     .map((n) => {
       const i = n.info;
-      const gpus = i
-        ? `${i.resources.gpus.length} GPU, ${i.leases.length} leases, ${i.queued} queued`
-        : "";
-      const state = n.online ? (n.mode === "observe" ? "observe" : "online ") : "offline";
+      const queue =
+        i && n.mode !== "observe" ? `, ${i.leases.length} leases, ${i.queued} queued` : "";
+      const gpus = i ? `${i.resources.gpus.length} GPU${queue}` : "";
+      const state = !n.online
+        ? "offline"
+        : n.mode !== "observe"
+          ? "online "
+          : n.observeOnly === false
+            ? "setup pending"
+            : "observe";
       return `${n.name.padEnd(16)} ${state} ${n.url}  ${gpus}${n.error ? `  (${n.error})` : ""}`;
     })
     .join("\n");

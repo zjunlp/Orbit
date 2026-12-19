@@ -57,6 +57,7 @@ export class ClusterService implements RemotePlacement {
   private readonly registry: NodeRegistry;
   private readonly seen = new Map<string, Seen>();
   private readonly links = new Map<string, SshConnection>();
+  private readonly registering = new Set<string>();
   private readonly refreshing = new Map<string, Promise<void>>();
   private readonly dispatching = new Set<string>();
   private readonly token = randomBytes(32).toString("hex");
@@ -121,6 +122,7 @@ export class ClusterService implements RemotePlacement {
       return {
         name: e.name,
         url: e.host ? `ssh://${e.host}` : "legacy",
+        observeOnly: e.host ? Boolean(e.observeOnly) : undefined,
         mode: s?.mode ?? "observe",
         online: s?.online ?? false,
         lastSeen: s?.lastSeen ?? null,
@@ -136,10 +138,12 @@ export class ClusterService implements RemotePlacement {
 
   async addNode(host: string, observeOnly = false): Promise<NodeStatus> {
     if (host === this.deps.runs.nodeName) throw new UserError("Cannot add the local node");
+    if (this.registering.has(host)) throw new UserError("This server is already connecting");
     if (observeOnly && this.deps.store.openSyncs().some((s) => s.node === host))
       throw new UserError("Cannot switch to observation while remote records are pending");
     const link = new SshConnection(host, this.deps.link);
     const old = this.registry.get(host);
+    this.registering.add(host);
     try {
       const unique = (machine: string) => {
         if (
@@ -161,12 +165,15 @@ export class ClusterService implements RemotePlacement {
     } catch (e) {
       link.close();
       throw new UserError(`cannot add ${host}: ${(e as Error).message}`);
+    } finally {
+      this.registering.delete(host);
     }
     void this.deps.runs.tick();
     return this.nodeStatus().find((n) => n.name === host) as NodeStatus;
   }
   /** Forget a worker. Runs mirrored from it end as `lost` (they may still run there). */
   removeNode(name: string): boolean {
+    if (this.registering.has(name)) throw new UserError("This server is still connecting");
     if (!this.registry.remove(name)) return false;
     this.links.get(name)?.close();
     this.links.delete(name);
