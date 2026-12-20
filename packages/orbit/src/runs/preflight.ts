@@ -218,14 +218,19 @@ async function estimateStart(
     : ctx.store.queuedRuns().filter((r) => r.placement?.mode !== "manual").length;
   const queue = ahead ? `; ${ahead} run(s) already queued may go first` : "";
   const fit = (node: string, resources: NodeResources, leases: Lease[]) => {
-    const request = (value: RunSpec) =>
-      roleRequests(node === ctx.node ? reservation(value) : value);
-    const roles = request(spec);
+    const requests = (candidate: RunSpec) =>
+      roleRequests(node === ctx.node ? reservation(candidate) : candidate);
+    const roles = requests(spec);
     const actual = allocateRoles(roles, resources, leases);
     if (!actual.ok || !run || !leases.length) return actual;
     const owner = ctx.store.queueProtection(node, run);
     if (!owner) return actual;
-    const protection = queueReservation(owner.id, request(placementSpec(owner)), resources, leases);
+    const protection = queueReservation(
+      owner.id,
+      requests(placementSpec(owner)),
+      resources,
+      leases,
+    );
     return protection ? guardedAllocation(roles, resources, leases, protection) : actual;
   };
   if (here) {
