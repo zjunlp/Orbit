@@ -344,6 +344,12 @@ export function BenchJobs() {
             >
               Clear selection
             </button>
+            <Link
+              className="btn sm"
+              href={`/schedule?jobs=${selected.map(encodeURIComponent).join(",")}`}
+            >
+              Schedule
+            </Link>
             {!canCompare && <span role="alert">Choose up to {MAX_COMPARE_JOBS} evaluations.</span>}
             <button
               type="button"

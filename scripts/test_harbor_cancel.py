@@ -54,7 +54,8 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
             "harbor.agents.installed.base": SimpleNamespace(NonZeroAgentExitCodeError=RuntimeError),
         }
         with patch.dict(sys.modules, modules):
-            cls = runner._connector_class()
+            self.collections = []
+            cls = runner._connector_class(self.collections)
         self.agent = object.__new__(cls)
         self.agent._argv = ["true"]
         self.agent._sentinel = None
@@ -72,7 +73,24 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("kill -STOP", stop.args[0])
         self.assertEqual(stop.kwargs, {"timeout_sec": 120, "user": "root"})
         env.download_dir.assert_awaited_once_with("/home/test", "logs")
+        self.assertTrue(self.collections[-1]["copied"])
+        self.assertLessEqual(self.collections[-1]["startMs"], self.collections[-1]["endMs"])
         return raised.exception
+
+    async def test_collection_duration_on_success_and_failure(self):
+        for copied in (False, True):
+            env = SimpleNamespace(
+                exec=AsyncMock(return_value=SimpleNamespace(return_code=0, stdout="", stderr="")),
+                upload_file=AsyncMock(),
+                download_dir=AsyncMock(side_effect=None if copied else OSError("copy failed")),
+            )
+            self.agent.logger = SimpleNamespace(warning=lambda _: None)
+            with tempfile.TemporaryDirectory() as logs, patch.object(
+                runner.time, "time_ns", side_effect=[17_000_000, 31_100_000]
+            ):
+                self.agent.logs_dir = logs
+                await self.agent.run("fixture", env, None)
+            self.assertEqual(self.collections[-1], {"startMs": 17, "endMs": 31, "copied": copied})
 
     async def test_confirmed_stop_preserves_harbor_cancellation(self):
         await self.cancelled(SimpleNamespace(return_code=0), asyncio.CancelledError)

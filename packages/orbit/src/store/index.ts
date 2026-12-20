@@ -184,7 +184,12 @@ export class Store {
   readonly migrationBackup: string | null;
   private readonly commits: (() => void)[][] = [];
 
-  constructor(file: string) {
+  constructor(file: string, options?: { readOnly: true }) {
+    if (options?.readOnly) {
+      this.db = new DatabaseSync(file, { readOnly: true });
+      this.migrationBackup = null;
+      return;
+    }
     if (file !== ":memory:") {
       try {
         closeSync(openSync(file, "wx", 0o600));

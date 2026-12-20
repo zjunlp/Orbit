@@ -1,6 +1,6 @@
 # Orbit status
 
-Updated 2026-12-18. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
+Updated 2026-12-20. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
 
 **Positioning.** Two mainlines: **(A)** onboard benchmarks and agents and evaluate them Harbor-style; **(B)** schedule resources to speed up agent evaluation and large-scale RSI experiments. Other implemented features are maintained, not expanded.
 
@@ -18,6 +18,7 @@ Updated 2026-12-18. [Current design](design.md) · [Target architecture](archite
 ## Mainline B: resources and efficiency
 
 - **Implemented.** One daemon/state writer and Run lifecycle (Docker and native process runners, snapshots, sweeps, preflight, timeouts, cancellation, durable ending phases, confirmed cleanup); GPU exclusive/shared reservations and role allocation, CPU/RAM/device accounting, external-use detection, queue capacity protection, startup/disk limits, live Docker concurrency limits, measured usage and retained phase timing events; request identities and restart recovery; bounded Docker [checkpoints](guides/checkpoints.md); worker placement, code bundles, datasets and mirrored records.
+- **[Schedule inspection](guides/schedule-trace.md).** Export whole or time-selected Runs as JSON or gzip. Web inspects leases, recorded queue reasons, Harbor stages, model waits, tool results, retries and optional endpoint metrics by time window.
 - **[Feedback scheduling](guides/feedback-scheduling.md).** Opt-in local Run ordering across ready Jobs, non-borrowable static shares, online longest-first and adapted CAAS, measured DGM/RRSI/GEPA/OPRO progress, shared cold-start estimates and per-policy fallback evidence. Optional adaptive Docker admission uses one controller across shared-queue policies. Default admission stays unchanged. Production speedup and quality remain unverified.
 - **Planned.** [Scheduling plan](scheduling.md) P0–P3 covers profiling and replay, verify preparation, prefetch, adaptive endpoint limits, environment templates, memory elasticity, placement and evaluation budgets.
 - **Measured motivation.** A real SWE-bench Verified RSI run was bounded by container start throughput and conservative memory reservations, with evaluation resources idle during improvement; model serving did not queue.

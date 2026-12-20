@@ -1,6 +1,8 @@
 """Run a frozen Loop or MiniAgent workspace bundle and emit its native actions as ATIF."""
 import argparse
 import asyncio
+from contextlib import nullcontext
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -78,6 +80,21 @@ def mini_steps(result):
     return steps, total("prompt_tokens"), total("completion_tokens")
 
 
+_TIMING = Path(__file__).resolve().with_name("agent_timing.py")
+
+
+def _capture(home, runtime):
+    if os.environ.get("SOLVER_TIMING") != "0":
+        try:
+            spec = importlib.util.spec_from_file_location("orbit_agent_timing", _TIMING)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module.capture(home, runtime)
+        except Exception:
+            pass
+    return nullcontext()
+
+
 def loop(home, scratch, instruction):
     spec = json.loads((home / "harness.json").read_text())
     entry = (home / spec["entrypoint"]).resolve(strict=True)
@@ -92,7 +109,8 @@ def loop(home, scratch, instruction):
                HG_AGENT_BASE_URL=os.environ["SOLVER_BASE_URL"], HG_AGENT_MODEL=os.environ["SOLVER_MODEL"],
                HG_AGENT_MAX_STEPS=os.environ["SOLVER_TURNS"],
                HG_AGENT_MAX_OUTPUT_TOKENS=os.environ["SOLVER_MAX_TOKENS"])
-    subprocess.run([sys.executable, "-B", str(entry), "--task", str(task),
+    wrapper = [str(_TIMING)] if os.environ.get("SOLVER_TIMING") != "0" and _TIMING.is_file() else []
+    subprocess.run([sys.executable, "-B", *wrapper, str(entry), "--task", str(task),
                     "--workdir", str(Path.cwd())], env=env, check=True)
     if trace.is_symlink() or not trace.is_file():
         raise ValueError("Loop did not return a regular trace")
@@ -117,14 +135,17 @@ def mini_result(result):
 
 def miniagent(home, scratch, instruction):
     sys.path.insert(0, str(home))
-    from runtime.agent import run
-    result = asyncio.run(run(
-        question=instruction, workspace_dir=str(home), runs_root=str(scratch / "runs"),
-        working_dir=str(Path.cwd()), max_turns=int(os.environ["SOLVER_TURNS"]),
-        llm_config={"model_name": os.environ["SOLVER_MODEL"], "api_key": os.environ["SOLVER_API_KEY"],
-                    "base_url": os.environ["SOLVER_BASE_URL"], "max_tokens": int(os.environ["SOLVER_MAX_TOKENS"]),
-                    "llm_max_retries": 3},
-    ))
+    from runtime import agent
+    with _capture(home, agent) as recorder:
+        result = asyncio.run(agent.run(
+            question=instruction, workspace_dir=str(home), runs_root=str(scratch / "runs"),
+            working_dir=str(Path.cwd()), max_turns=int(os.environ["SOLVER_TURNS"]),
+            llm_config={"model_name": os.environ["SOLVER_MODEL"], "api_key": os.environ["SOLVER_API_KEY"],
+                        "base_url": os.environ["SOLVER_BASE_URL"], "max_tokens": int(os.environ["SOLVER_MAX_TOKENS"]),
+                        "llm_max_retries": 3},
+        ))
+        if recorder is not None:
+            recorder.verify_mini(result)
     return mini_result(result)
 
 
@@ -193,6 +214,25 @@ def encode(framework, identity, steps, prompt, completion, stop_reason):
         trajectory["final_metrics"]["extra"] = {"stop_reason": stop_reason}
     return json.dumps(trajectory, ensure_ascii=False).replace(os.environ["SOLVER_API_KEY"], "[redacted]")
 
+
+def publish_trajectory(path, payload, owner):
+    out = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False)
+    try:
+        with out:
+            out.write(payload + "\n")
+            out.flush()
+            fd = out.fileno()
+            os.fchmod(fd, 0o600)
+            if owner is not None:
+                os.fchown(fd, *owner)
+            info = os.fstat(fd)
+        os.replace(out.name, path)
+        return info.st_ino
+    except BaseException:
+        Path(out.name).unlink(missing_ok=True)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("framework", choices=["loop", "miniagent"])
@@ -207,15 +247,15 @@ def main():
     if args.framework == "loop" and (Path("trace.jsonl").exists() or Path("trace.jsonl").is_symlink()):
         raise FileExistsError("Loop expects a fresh trace.jsonl")
     identity = str(uuid.uuid4())
+    # Capture the mounted Agent home's owner before running candidate code.
+    directory = home.stat()
+    owner = (directory.st_uid, directory.st_gid) if os.geteuid() == 0 and directory.st_uid != 0 else None
     published = None
 
     def publish(*values):
         nonlocal published
         payload = encode(args.framework, identity, *values)
-        with tempfile.NamedTemporaryFile(dir=home, mode="w", delete=False) as out:
-            out.write(payload + "\n")
-        os.replace(out.name, path)
-        published = path.stat().st_ino
+        published = publish_trajectory(path, payload, owner)
 
     with tempfile.TemporaryDirectory(dir=os.environ.pop("SOLVER_SCRATCH", None)) as d:
         execute = loop if args.framework == "loop" else miniagent

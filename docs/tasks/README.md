@@ -8,6 +8,9 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261220](20261220-schedule-analysis.md) Schedule window analysis, call coverage and recorded queue reasons
+- [20261219](20261219-schedule-timing.md) Per-Run workspace Agent and gateway call timing
+- [20261219](20261219-schedule-trace.md) Schedule export and interactive inspection
 - [20261219](20261219-bench-reservations.md) Opt-in local benchmark reservations independent of execution limits
 - [20261217](20261217-sampling-config.md) Configurable Run and node sampling with windowed history
 - [20261217](20261217-adaptive-concurrency.md) Shared adaptive Docker admission and window evidence

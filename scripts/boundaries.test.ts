@@ -38,6 +38,11 @@ describe("boundaries", () => {
 
   it("keeps the web bundle on type-only contracts", () => {
     const web = (text: string) => checkWebFile("/w/src", "/w/src/pages/a.tsx", text);
+    expect(web('import { validateScheduleTrace } from "@zjunlp/orbit/schedule-trace";')).toEqual(
+      [],
+    );
+    expect(web('import { X } from "@zjunlp/orbit/schedule-trace/internal";')).toHaveLength(1);
+    expect(web('import { X } from "@zjunlp/orbit/schedule";')).toHaveLength(1);
     expect(web('import type { Run } from "@zjunlp/orbit/contracts";')).toEqual([]);
     expect(web('import { Run } from "@zjunlp/orbit/contracts";')[0]?.message).toContain(
       "import type",

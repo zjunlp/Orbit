@@ -112,6 +112,42 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertNotIn("fixture-key", path.read_text())
                 self.assertEqual(json.loads(path.read_text())["final_metrics"]["extra"]["stop_reason"], "completed")
 
+    def test_private_ownership_before_each_publication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "orbit-trajectory.json"
+            called = []
+            owner = (123, 456)
+
+            def transfer(fd, uid, gid):
+                info = os.fstat(fd)
+                self.assertEqual((uid, gid), owner)
+                self.assertEqual(info.st_mode & 0o777, 0o600)
+                self.assertGreater(info.st_size, 0)
+                if called:
+                    self.assertEqual(path.read_text(), "partial\n")
+                else:
+                    self.assertFalse(path.exists())
+                called.append(info.st_ino)
+
+            with patch.object(os, "fchown", side_effect=transfer):
+                for payload in ("partial", "final"):
+                    inode = agent.publish_trajectory(path, payload, owner)
+                    self.assertEqual(inode, called[-1])
+                    self.assertEqual(inode, path.stat().st_ino)
+            self.assertEqual(len(called), 2)
+            self.assertEqual(path.read_text(), "final\n")
+
+    def test_publication_failure_keeps_previous_file_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "orbit-trajectory.json"
+            with patch.object(os, "fchown", side_effect=PermissionError) as transfer:
+                agent.publish_trajectory(path, "partial", None)
+                transfer.assert_not_called()
+                with self.assertRaises(PermissionError):
+                    agent.publish_trajectory(path, "final", (123, 456))
+            self.assertEqual(path.read_text(), "partial\n")
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+
     def test_interruptions_preserve_native_responses_only(self):
         import time
 
