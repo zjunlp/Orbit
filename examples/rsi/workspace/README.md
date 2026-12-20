@@ -52,6 +52,10 @@ Both drivers emit `orbit-trajectory.json` in the Agent home. They require eviden
 of a response. During execution the driver checkpoints complete native events.
 Loop uses the native event position as each shell call's ID so multiple commands
 in one reply keep their own observations in both checkpoints and final exports.
+When running as root in an Agent home owned by a non-root user, the driver
+assigns each private temporary file to the original home owner and group before
+atomic publication. Checkpoints and final files retain mode `0600` even when
+the later container hook is delayed. Rebuild the runtime to use this change.
 An interrupted trajectory carries `partial_trace` and omits unknown token counts.
 A normal return replaces it with the final trajectory. Caught solver errors
 discard the checkpoint. A candidate may earn zero with a valid trajectory. Check the
