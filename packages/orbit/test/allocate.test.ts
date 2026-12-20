@@ -172,6 +172,7 @@ describe("CPU use outside Orbit", () => {
   it("measures /proc/stat: rises at once, falls slowly", () => {
     expect(parseProcStat("cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 2 3 4\n")).toEqual({
       busy: 150,
+      iowait: 50,
       total: 1000,
     });
     expect(parseProcStat("garbage")).toBeNull();

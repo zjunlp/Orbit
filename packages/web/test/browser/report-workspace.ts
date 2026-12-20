@@ -109,6 +109,8 @@ await page.route("**/api/v1/**", async (route) => {
           jobId: job.id,
           createdAt: at,
           endedAt: at,
+          schemaVersion: 2,
+          analysis: { trialCount: 1, validExecuted: 0, measuredRuns: 0, complete: false },
           runs: [
             {
               runId: "solve-2",
@@ -116,6 +118,13 @@ await page.route("**/api/v1/**", async (route) => {
               method: "empty",
               trials: [changed.id],
               state: "succeeded",
+              at: { leased: at, released: null },
+              measurement: {
+                seconds: { command: 16, postCommand: 2 },
+                waits: [{ category: "startup", seconds: 15 }],
+                cleanup: "pending",
+                phases: [],
+              },
               waitedFor: ["Startup slots"],
               seconds: { queue: 15, start: 3, run: 18, cleanup: null },
             },
@@ -177,7 +186,16 @@ try {
   assert(file);
   assert.equal(await readFile(file, "utf8"), content);
   await exact("Timing").click();
-  await page.getByText("Startup slots", { exact: true }).waitFor();
+  await page.getByText("Partial timing", { exact: false }).waitFor();
+  await page.getByText("Stage details", { exact: true }).click();
+  await page.getByText("After command", { exact: false }).waitFor();
+  await page.getByText("startup 15s", { exact: true }).click();
+  await page.getByText("Startup slots", { exact: false }).waitFor();
+  const downloading = page.waitForEvent("download");
+  await exact("Timeline JSON").click();
+  const jsonFile = await (await downloading).path();
+  assert(jsonFile);
+  assert.equal(JSON.parse(await readFile(jsonFile, "utf8")).schemaVersion, 2);
   await page.goto(`${base}?report=77`);
   await page.getByText("Report r77 was not found.", { exact: false }).waitFor();
   assert.equal(await page.locator(".inspection-list").count(), 0);

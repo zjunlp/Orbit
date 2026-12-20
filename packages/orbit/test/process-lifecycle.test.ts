@@ -135,6 +135,11 @@ setInterval(() => {}, 10000);
     writeFileSync(join(f.home, "allow-cleanup"), "continue");
     await f.watched;
     expect(existsSync(join(f.home, "cleanup-complete"))).toBe(true);
+    expect(f.ctx.store.addEvent).toHaveBeenCalledWith(
+      f.run.id,
+      "command",
+      "main process exit observed",
+    );
     expect(readFileSync(join(f.home, "exit-code"), "utf8").trim()).toBe("23");
     expect(f.run).toMatchObject({ state: "cancelled", exitCode: 23, cleanup: "done" });
     expect(groupAlive(f.proc)).toBe(false);

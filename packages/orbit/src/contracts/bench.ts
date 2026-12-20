@@ -23,9 +23,12 @@ import {
 import { Folder } from "./folders.ts";
 import { Method, MethodLineage, MethodRevision } from "./method.ts";
 import {
+  AfterStatus,
   CheckpointPolicy,
   InputPin,
+  RunPhase,
   RunTokens,
+  RunUsage,
   SchedulingDecision,
   SchedulingWorkload,
   TokenUsage,
@@ -777,6 +780,102 @@ export const BenchReport = z.object({
 
 export type BenchReport = z.infer<typeof BenchReport>;
 
+const MaybeSeconds = z.number().nonnegative().nullable();
+const RunMeasurement = z.object({
+  reserved: z
+    .object({ cpus: z.number(), memGB: z.number(), gpus: z.number() })
+    .nullable()
+    .optional(),
+  remote: z.boolean(),
+  cleanup: z.enum(["pending", "done", "failed"]),
+  timedOut: z.boolean(),
+  usage: RunUsage.nullable(),
+  tokens: RunTokens.nullable(),
+  at: z.object({
+    mountsReady: z.string().nullable(),
+    networkStart: z.string().nullable(),
+    networkReady: z.string().nullable(),
+    agentPrepare: z.string().nullable(),
+    agentReady: z.string().nullable(),
+    containerCreated: z.string().nullable(),
+    containerRunning: z.string().nullable(),
+    installEnded: z.string().nullable(),
+    commandEnded: z.string().nullable(),
+  }),
+  install: z.enum(["installed", "failed"]).nullable(),
+  seconds: z.object({
+    image: MaybeSeconds,
+    mounts: MaybeSeconds,
+    network: MaybeSeconds,
+    agentPrepare: MaybeSeconds,
+    containerStart: MaybeSeconds,
+    agentInstall: MaybeSeconds,
+    command: MaybeSeconds,
+    postCommand: MaybeSeconds,
+    lease: MaybeSeconds,
+  }),
+  waits: z.array(
+    z.object({
+      at: z.string(),
+      category: z.enum([
+        "unattributed",
+        "cpu",
+        "memory",
+        "gpu",
+        "device",
+        "startup",
+        "concurrency",
+        "protection",
+        "disk",
+        "other",
+      ]),
+      seconds: MaybeSeconds,
+    }),
+  ),
+  after: AfterStatus.omit({ reason: true }).nullable(),
+  phases: z.array(RunPhase.omit({ reason: true })),
+});
+
+export type RunMeasurement = z.infer<typeof RunMeasurement>;
+
+const TimelineAnalysis = z.object({
+  asOf: z.string(),
+  benchmark: z.string(),
+  benchmarkDigest: z.string().nullable(),
+  methods: z.record(
+    z.string(),
+    z.object({ revision: z.string(), identity: z.string().nullable() }),
+  ),
+  report: z
+    .object({ revision: z.number(), createdAt: z.string(), deliverable: z.boolean().nullable() })
+    .nullable(),
+  complete: z.boolean(),
+  trialCount: z.number(),
+  validExecuted: z.number(),
+  measuredRuns: z.number(),
+  peakLeases: z.number().nullable(),
+  meanLeases: z.number().nullable(),
+  executionSeconds: MaybeSeconds,
+  lastTrialSeconds: MaybeSeconds,
+  publicationSeconds: MaybeSeconds,
+  validPerHour: z.number().nullable(),
+  trials: z.array(
+    z.object({
+      id: z.string(),
+      state: TrialState,
+      evaluation: Evaluation.nullable(),
+      imported: z.boolean(),
+      solveRunId: z.string().nullable(),
+      verifyRunId: z.string().nullable(),
+      priorAttempts: z.number(),
+      priorScorings: z.number(),
+      releasedAt: z.string().nullable(),
+    }),
+  ),
+});
+
+export type TimelineAnalysis = z.infer<typeof TimelineAnalysis>;
+
 /**
  * Where a job's wall-clock time went, per Run (design §4.2, scheduling M0): requests, measured
  * peaks and the timestamps of queueing, leasing, start, end and the release after cleanup.
@@ -811,6 +910,7 @@ export const TimelineRun = z.object({
   }),
   /** Distinct reasons the Run waited for admission, in order. */
   waitedFor: z.array(z.string()),
+  measurement: RunMeasurement.optional(),
 });
 
 export type TimelineRun = z.infer<typeof TimelineRun>;
@@ -820,6 +920,8 @@ export const BenchTimeline = z.object({
   createdAt: z.string(),
   endedAt: z.string().nullable(),
   runs: z.array(TimelineRun),
+  schemaVersion: z.literal(2).optional(),
+  analysis: TimelineAnalysis.optional(),
 });
 
 export type BenchTimeline = z.infer<typeof BenchTimeline>;

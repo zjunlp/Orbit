@@ -982,6 +982,10 @@ export const RunUsage = z.object({
   /** Successful RAM/GPU readings; absent when historical coverage is unknown. */
   memorySamples: z.number().int().nonnegative().optional(),
   gpuSamples: z.number().int().nonnegative().optional(),
+  /** Complete io.stat readings and observed cumulative block I/O across container cgroups. */
+  ioSamples: z.number().int().nonnegative().optional(),
+  ioReadBytes: z.number().int().nonnegative().optional(),
+  ioWriteBytes: z.number().int().nonnegative().optional(),
   /** Peak memory: container cgroup peak; process runs: RSS of the group plus child containers. */
   peakMemGB: z.number(),
   peakCpus: z.number(),

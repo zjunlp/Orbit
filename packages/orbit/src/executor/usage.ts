@@ -208,19 +208,25 @@ function addIo(counters: IoCounters, key: string, r?: string, w?: string) {
     counters.set(key, { readBytes, writeBytes });
 }
 
-function readCgroupIo(dir: string, counters: IoCounters) {
-  const text = read(join(dir, "io.stat"));
-  if (!text) return;
-  for (const line of text.split("\n")) {
-    const device = /^(\d+:\d+)\s/.exec(line)?.[1];
-    if (device)
-      addIo(
-        counters,
-        `cgroup:${dir}:${device}`,
-        /\srbytes=(\d+)(?=\s|$)/.exec(line)?.[1],
-        /\swbytes=(\d+)(?=\s|$)/.exec(line)?.[1],
-      );
+/** One read serves per-device interval deltas and complete container totals. */
+function readCgroupIo(dir: string, counters: IoCounters): boolean {
+  if (dir === CGROUP_ROOT) return false;
+  const text = read(join(dir, "io.stat"))?.trim();
+  if (!text) return false;
+  const rows: IoCounters = new Map();
+  for (const row of text.split("\n")) {
+    const [device, ...fields] = row.trim().split(/\s+/);
+    if (!device || !/^\d+:\d+$/.test(device) || rows.has(device)) return false;
+    const counter = (name: string) => {
+      const values = fields.filter((part) => part.startsWith(name));
+      const value = values[0]?.slice(name.length);
+      return values.length === 1 && value && /^\d+$/.test(value) ? value : undefined;
+    };
+    addIo(rows, device, counter("rbytes="), counter("wbytes="));
+    if (!rows.has(device)) return false;
   }
+  for (const [device, value] of rows) counters.set(`cgroup:${dir}:${device}`, value);
+  return true;
 }
 
 /** Deltas only for devices or live processes observed on both sides of the interval. */
@@ -315,14 +321,18 @@ export class UsageMeter {
     const dirs = [...new Set(t.cgroups.map((dir) => resolve(dir)))];
     const roots = cgroupRoots(dirs);
     const pids: number[] = [];
+    let completeIo = !t.group && roots.length > 0;
     let found = 0;
     for (const dir of dirs) {
       const r = readCgroup(dir);
-      if (!r) continue;
+      if (!r) {
+        if (roots.includes(dir)) completeIo = false;
+        continue;
+      }
       found += 1;
       pids.push(...r.pids);
       if (!roots.includes(dir)) continue;
-      if (t.io !== false) readCgroupIo(dir, io);
+      if ((!t.group || t.io !== false) && !readCgroupIo(dir, io)) completeIo = false;
       mem += r.memBytes;
       peak += r.peakBytes;
       if (r.cpuUsec !== null) counters.set(`cgroup:${dir}`, r.cpuUsec / 1e6);
@@ -371,6 +381,21 @@ export class UsageMeter {
     const u = this.usage;
     if (u.memorySamples !== undefined) u.memorySamples += 1;
     u.peakMemGB = round3(Math.max(u.peakMemGB, peak / GIB, mem / GIB));
+    // Never add cumulative counters across ticks or daemon restarts. A disappearing
+    // container can only leave a lower bound on this Run's I/O.
+    if (completeIo) {
+      let readBytes = 0;
+      let writeBytes = 0;
+      for (const device of io.values()) {
+        readBytes += device.readBytes;
+        writeBytes += device.writeBytes;
+      }
+      if (Number.isSafeInteger(readBytes) && Number.isSafeInteger(writeBytes)) {
+        u.ioSamples = (u.ioSamples ?? 0) + 1;
+        u.ioReadBytes = Math.max(u.ioReadBytes ?? 0, readBytes);
+        u.ioWriteBytes = Math.max(u.ioWriteBytes ?? 0, writeBytes);
+      }
+    }
     if (t.gpus) {
       const apps = await this.readGpuApps();
       const memory = apps ? gpuMemory(apps, pids) : null;

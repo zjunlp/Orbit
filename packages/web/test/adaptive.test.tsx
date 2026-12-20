@@ -78,6 +78,7 @@ function renderResources(adaptive: AdaptiveConcurrency) {
     queued: [],
     nodes: [],
   });
+  mockResponse(null); // No placement target is selected.
   return renderToStaticMarkup(<Resources />);
 }
 

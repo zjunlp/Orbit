@@ -2,8 +2,11 @@ import type {
   AdaptiveConcurrency,
   BenchJob,
   BenchReport,
+  BenchTimeline,
+  RunMeasurement,
   SchedulingDecision,
 } from "@zjunlp/orbit/contracts";
+import { resourceReadings } from "@zjunlp/orbit/metrics";
 import { useState } from "react";
 import { IconDownload } from "../../components/icons.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
@@ -256,6 +259,67 @@ function DispatchEstimates({
   );
 }
 
+function seconds(v: number | null | undefined) {
+  return duration(v == null ? null : v * 1000);
+}
+
+function TimingDetails({ data }: { data: RunMeasurement }) {
+  const m = data.seconds;
+  const usage = data.usage;
+  const coverage = resourceReadings(usage);
+  return (
+    <details className="inspection-breakdown">
+      <summary>Stage details</summary>
+      <div>
+        Image {seconds(m.image)} · Mounts {seconds(m.mounts)}
+      </div>
+      <div>Network and services {seconds(m.network)}</div>
+      <div>Agent preparation {seconds(m.agentPrepare)}</div>
+      <div>Container launch {seconds(m.containerStart)}</div>
+      {data.install && (
+        <div>
+          Agent install ({data.install}) {seconds(m.agentInstall)}
+        </div>
+      )}
+      <div>
+        Command {seconds(m.command)} · After command {seconds(m.postCommand)}
+      </div>
+      {data.after && <div>After step · {data.after.state}</div>}
+      {data.phases.map((p) => (
+        <div key={p.name}>
+          {p.name} · {p.state} ·{" "}
+          {duration(
+            p.startedAt && p.endedAt ? Date.parse(p.endedAt) - Date.parse(p.startedAt) : null,
+          )}
+        </div>
+      ))}
+      <div>
+        Lease {seconds(m.lease)} · Cleanup {data.cleanup}
+      </div>
+      <div>
+        Peak CPU {coverage.cpu ? usage?.peakCpus : "—"} · RAM{" "}
+        {coverage.memory ? `${usage?.peakMemGB} GiB` : "—"}
+      </div>
+      <div>
+        GPU memory {coverage.gpu && usage?.peakGpuMemGB != null ? `${usage.peakGpuMemGB} GiB` : "—"}
+      </div>
+      {!!usage?.ioSamples && (
+        <div>
+          Read {usage.ioReadBytes} B · Wrote {usage.ioWriteBytes} B
+        </div>
+      )}
+      {data.tokens && (
+        <div>
+          Model calls {data.tokens.calls ?? "—"} · Tokens in {data.tokens.input ?? "—"} / out{" "}
+          {data.tokens.output ?? "—"}
+        </div>
+      )}
+      {data.timedOut && <div>Command timed out</div>}
+      {usage?.oomKilled && <div>Out of memory</div>}
+    </details>
+  );
+}
+
 function DispatchLimits({ state }: { state: AdaptiveConcurrency }) {
   const { limit, ceiling, inference, last } = state;
   const q = last?.inference;
@@ -279,6 +343,45 @@ function DispatchLimits({ state }: { state: AdaptiveConcurrency }) {
           {diagnostics && <div>{diagnostics}</div>}
         </div>
       )}
+    </div>
+  );
+}
+
+function TimingSummary({ timeline }: { timeline: BenchTimeline }) {
+  const a = timeline.analysis;
+  if (!a) return null;
+  return (
+    <div className="inspection-actions">
+      <div>
+        <div>
+          {a.trialCount} trials · {a.validExecuted} valid executions · {a.measuredRuns}/
+          {timeline.runs.length} local runs measured
+        </div>
+        {a.complete ? (
+          <div>
+            Execution {seconds(a.executionSeconds)} · Last trial alone {seconds(a.lastTrialSeconds)}{" "}
+            · Report delay {seconds(a.publicationSeconds)} · {a.validPerHour?.toFixed(1) ?? "—"}{" "}
+            valid/h
+          </div>
+        ) : (
+          <div>
+            Partial timing · {timeline.runs.filter((r) => r.state === "queued").length} queued ·{" "}
+            {timeline.runs.filter((r) => r.at.leased && !r.at.released).length} leases open
+          </div>
+        )}
+        {a.complete && (
+          <div className="muted">
+            Concurrent leases · mean {a.meanLeases?.toFixed(1) ?? "—"} · peak {a.peakLeases ?? "—"}
+          </div>
+        )}
+      </div>
+      <button
+        type="button"
+        className="btn sm"
+        onClick={() => download(`${timeline.jobId}-timeline.json`, JSON.stringify(timeline))}
+      >
+        <IconDownload size={14} /> Timeline JSON
+      </button>
     </div>
   );
 }
@@ -311,6 +414,7 @@ export function JobTiming({ id, active }: { id: string; active: boolean }) {
         <p>No runs recorded.</p>
       ) : (
         <>
+          <TimingSummary timeline={db.data.timeline} />
           <div className="inspection-grid">
             <table className="table">
               <thead>
@@ -362,13 +466,29 @@ export function JobTiming({ id, active }: { id: string; active: boolean }) {
                         <DispatchEstimates forecast={r.scheduling.forecast} />
                       )}
                     </td>
-                    <td>{r.state}</td>
+                    <td>
+                      {r.state}
+                      {r.measurement && <TimingDetails data={r.measurement} />}
+                    </td>
                     {[r.seconds.queue, r.seconds.start, r.seconds.run, r.seconds.cleanup].map(
                       (v, i) => (
-                        <td key={String(i)}>{duration(v === null ? null : v * 1000)}</td>
+                        <td key={String(i)}>{seconds(v)}</td>
                       ),
                     )}
-                    <td className="wrap">{r.waitedFor.join(" → ") || "—"}</td>
+                    <td className="wrap">
+                      {r.measurement && r.waitedFor.length > 0 ? (
+                        <details className="inspection-breakdown">
+                          <summary>
+                            {r.measurement.waits
+                              .map((w) => `${w.category} ${seconds(w.seconds)}`)
+                              .join(" → ")}
+                          </summary>
+                          {r.waitedFor.join(" → ")}
+                        </details>
+                      ) : (
+                        r.waitedFor.join(" → ") || "—"
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

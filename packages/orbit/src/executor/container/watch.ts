@@ -13,7 +13,12 @@ import { DOCKER_RETRY_MS, LOG_DRAIN_TIMEOUT_MS, outcome, sleep } from "../contro
 import * as docker from "../docker.ts";
 import type { ExecutionHost } from "../host.ts";
 import { containerCgroups, startUsage, stopUsage } from "../sampling.ts";
-import { AGENT_INSTALL_FAILED, AGENT_SETUP_FAILED, AGENT_SETUP_TIMEOUT } from "./agent-setup.ts";
+import {
+  AGENT_INSTALL_FAILED,
+  AGENT_SETUP_FAILED,
+  AGENT_SETUP_TIMEOUT,
+  agentSetupTiming,
+} from "./agent-setup.ts";
 import {
   checkWatching,
   collectAfter,
@@ -73,6 +78,14 @@ async function watchContainer(ctx: Context, id: string, containerId: string, rec
     run = ctx.mustGet(id);
     run.exitCode = exitCode;
     ctx.save(run, "command", `main command exited with code ${exitCode}`);
+    const setup = spec.auth && agentSetupTiming(dirs);
+    if (setup)
+      ctx.store.addEvent(
+        id,
+        setup.failed ? "agent_install_failed" : "agent_installed",
+        "Agent installation marker observed",
+        setup.at,
+      );
   }
   ctx.disarmTimeout(id);
   const preCollected = join(phaseStateDir(ctx, id), "solve-collected");

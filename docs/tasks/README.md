@@ -24,6 +24,9 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 - [20261217](20261217-online-lpt-caas.md) Online LPT, adapted CAAS, cold starts and independent scheduling fallbacks
 - [20261217](20261217-core-quality.md) Integration audit, reproducible replay, evidence and queue scaling
 - [20261217](20261217-feedback-scheduling.md) Feedback-aware local Run ordering, causal SDK estimates and decision traces
+- [20261216](20261216-scheduling-p2.md) Multi-chain replay, contention estimates, scheduling baselines and feedback-aware admission
+- [20261215](20261215-scheduling-p0.md) Phase 0 scheduling measurements, derived profiles, SDK callbacks and offline replay
+
 - [20261215](20261215-release-030.md) Orbit 0.3.0 release checks, installation guides and evaluation overview
 - [20261213](20261213-evaluation-core-refactor.md) Audit and refactor plan; compose-aware process shim; official Harbor Trial runtime; four-layer reshaping (executor/, bench engine/adapters/library, scheduler); OSB merge-gate fixes
 

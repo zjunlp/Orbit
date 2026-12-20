@@ -141,8 +141,12 @@ it.each([
     const setupFailure = "Agent install failed (timed out after 2s); see orbit/agent/setup.log";
     if (setupTimedOut) writeFileSync(join(dirs.root, AGENT_SETUP_TIMEOUT), setupFailure);
     store.putRun(run);
+    if (backend === "docker")
+      store.addEvent(run.id, "container_created", "already recorded", run.createdAt);
     vi.mocked(docker.inspectContainer).mockResolvedValue({
       id: "fixture-container",
+      createdAt: "2020-01-01T00:00:00.000123456Z",
+      startedAt: "2020-01-01T00:00:00.001234567Z",
       running: false,
       exitCode: code ?? 0,
       oomKilled: false,
@@ -177,7 +181,14 @@ it.each([
           state: code === 0 && !setupTimedOut ? "succeeded" : "failed",
           reason: setupTimedOut ? setupFailure : code === 0 ? null : "exit code 7",
         });
-      expect(store.events(run.id).some((e) => e.kind === "timeout")).toBe(false);
+      const events = store.events(run.id);
+      expect(events.some((e) => e.kind === "timeout")).toBe(false);
+      if (backend === "docker") {
+        expect(events.filter((e) => e.kind === "container_created")).toHaveLength(1);
+        expect(events.find((e) => e.kind === "container_running")?.at).toBe(
+          "2020-01-01T00:00:00.001Z",
+        );
+      } else expect(events.some((e) => e.kind === "command")).toBe(false);
     } finally {
       await runs.stop();
       delayed.mockRestore();

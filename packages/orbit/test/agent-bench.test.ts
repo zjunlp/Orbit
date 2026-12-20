@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -19,9 +28,11 @@ import {
   RunSpec,
 } from "../src/contracts/index.ts";
 import {
+  AGENT_SETUP_BUDGET,
   AGENT_SETUP_DONE,
   AGENT_SETUP_FAILED,
   AGENT_SETUP_FILE,
+  agentSetupTiming,
   withAgentSetup,
 } from "../src/executor/container/agent-setup.ts";
 import { runArgs } from "../src/executor/docker.ts";
@@ -148,6 +159,31 @@ describe("Agents installed inside the run", () => {
     expect(r.stdout).toContain("ran");
     expect(r.stdout).toContain(`${dir}/.local/bin`);
     expect(readFileSync(join(agentDir, "setup.log"), "utf8")).toContain("installing");
+  });
+
+  it("records setup marker times only for real, unambiguous files after setup preparation", () => {
+    const root = mkdtempSync(join(dir, "timing-"));
+    const agent = join(root, "agent");
+    mkdirSync(agent);
+    const done = join(agent, AGENT_SETUP_DONE);
+    const failed = join(agent, AGENT_SETUP_FAILED);
+    const budget = join(root, AGENT_SETUP_BUDGET);
+    const timing = () => agentSetupTiming({ root, agent });
+    writeFileSync(done, "");
+    expect(timing()).toBeNull();
+    writeFileSync(budget, "900");
+    utimesSync(budget, 10, 10);
+    utimesSync(done, 9, 9);
+    expect(timing()).toBeNull();
+    utimesSync(done, 12, 12);
+    expect(timing()).toEqual({ failed: false, at: new Date(12000).toISOString() });
+    writeFileSync(failed, "7");
+    expect(timing()).toBeNull();
+    rmSync(done);
+    expect(timing()?.failed).toBe(true);
+    rmSync(failed);
+    symlinkSync(budget, done);
+    expect(timing()).toBeNull();
   });
 
   it("stops before the command and marks the failure when the install fails", () => {

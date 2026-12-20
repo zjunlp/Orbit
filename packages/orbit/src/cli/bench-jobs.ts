@@ -4,13 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { Command } from "commander";
-import {
-  canCompareSchedulingChoices,
-  latestSchedulingWindow,
-  type OrbitClient,
-  schedulingAdaptiveLimits,
-  schedulingForecastCoverage,
-} from "../client/index.ts";
+import type { OrbitClient } from "../client/index.ts";
 import {
   BenchJobFilter,
   BenchSubmissionRequestId,
@@ -20,7 +14,6 @@ import {
   type Health,
   SamplePlan,
   ScheduleTraceRequest,
-  type SchedulingPolicy,
   SchedulingWorkload,
   trialRunIds,
 } from "../contracts/index.ts";
@@ -33,8 +26,9 @@ import {
   formatUsageTable,
   suggestFragment,
 } from "./bench-format.ts";
+import { registerTiming } from "./bench-timing.ts";
 import { confirmTyped } from "./confirm.ts";
-import { formatAdaptiveWindow, compactTable as table } from "./format.ts";
+import { compactTable as table } from "./format.ts";
 import { kv, numericOption } from "./options.ts";
 import { readTaskFile } from "./task-file.ts";
 
@@ -417,88 +411,7 @@ export function registerBenchJobs(
       },
     );
 
-  bench
-    .command("timeline <job>")
-    .description(
-      "where a job's time went: each Run's queueing, start, run and cleanup, requests and peaks",
-    )
-    .option("--json", "print JSON")
-    .action(async (id: string, o: { json?: boolean }) => {
-      const t = await (await client()).benchTimeline(id);
-      const s = (v: number | null) => (v === null ? "-" : v.toFixed(1));
-      const pct = (xs: number[], q: number) =>
-        xs.length
-          ? [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(q * xs.length))]
-          : null;
-      print(o.json, t, () => {
-        const rows = t.runs.map((r) => [
-          r.runId,
-          r.phase ?? "-",
-          r.tasks.join(",").slice(0, 32),
-          s(r.seconds.queue),
-          s(r.seconds.start),
-          s(r.seconds.run),
-          s(r.seconds.cleanup),
-          `${r.requested.cpus}/${r.requested.memGB}G/${r.requested.gpus}`,
-          r.usage ? `${r.usage.peakCpus.toFixed(2)}/${r.usage.peakMemGB.toFixed(2)}G` : "-",
-        ]);
-        const stats = (["queue", "start", "run", "cleanup"] as const).map((k) => {
-          const xs = t.runs.map((r) => r.seconds[k]).filter((v): v is number => v !== null);
-          return `${k} p50 ${s(pct(xs, 0.5) ?? null)} s / p95 ${s(pct(xs, 0.95) ?? null)} s`;
-        });
-        const text = `${table([["RUN", "PHASE", "TASKS", "QUEUE s", "START s", "RUN s", "CLEANUP s", "REQ cpu/mem/gpu", "PEAK cpu/mem"], ...rows])}\n${stats.join(" · ")}`;
-        const decisions = t.runs.flatMap((r) => r.scheduling ?? []);
-        if (!decisions.length) return text;
-        const multi = decisions.filter((d) => d.feasibleChains >= 2);
-        const compare = (left: SchedulingPolicy, right: SchedulingPolicy) => {
-          const comparable = multi.filter((d) => canCompareSchedulingChoices(d, left, right));
-          const differences = comparable.filter((d) => d.choices[left] !== d.choices[right]);
-          const summary = comparable.length
-            ? `differ in ${differences.length}/${comparable.length} comparisons`
-            : "no comparable decisions";
-          return `${left} vs ${right} · ${summary}`;
-        };
-        const total = decisions.reduce((ms, d) => ms + d.planningMs, 0);
-        const lines = [
-          text,
-          `Scheduling · ${decisions.length} decisions · ${multi.length} with ≥2 feasible chains · ${total.toFixed(2)} ms planning total`,
-          compare("lookahead", "feedback-first"),
-        ];
-        const structured = decisions.filter((d) => d.structure);
-        if (structured.length) {
-          const count = (mode: string) =>
-            structured.filter((d) => d.structure?.mode === mode).length;
-          lines.push(
-            `Structure · ${count("coverage")} first solves · ${count("rotation")} rotations · ${count("work") + count("work-gap")} ranked · ${count("visible")} visible`,
-            compare("structure-first", "coverage-first"),
-          );
-          if (structured.some((d) => d.policy === "delivery-first"))
-            lines.push(
-              `Delivery · ${count("first-due")} first solves due · ${count("measurement")} by measurement · ${count("delivery-fraction")} by fraction · ${count("delivery-work")} by work`,
-              compare("delivery-first", "structure-first"),
-            );
-        }
-        for (const scope of ["host", "inference"] as const) {
-          const limits = schedulingAdaptiveLimits(decisions, scope);
-          if (!limits) continue;
-          const { min, max, count } = limits;
-          const name = scope === "host" ? "Docker" : "inference";
-          lines.push(
-            `Adaptive ${name} limit at dispatch · ${min === max ? min : `${min}–${max}`} · ${count}/${decisions.length} decisions`,
-          );
-        }
-        const latest = latestSchedulingWindow(decisions);
-        if (latest) lines.push(`Latest window seen at dispatch · ${formatAdaptiveWindow(latest)}`);
-        const coverage = Object.entries(schedulingForecastCoverage(t))
-          .filter(([, counts]) => counts.total > 0)
-          .map(([name, counts]) => `${name} ${counts.estimated}/${counts.total}`);
-        if (coverage.length) lines.push(`Dispatch estimates · ${coverage.join(" · ")}`);
-        for (const policy of ["online-lpt", "caas-adapted"] as const) {
-          if (decisions.some((d) => d.choices[policy])) lines.push(compare(policy, "fifo"));
-        }
-        return lines.join("\n");
-      });
-    });
+  registerTiming(bench, client, print);
 
   bench
     .command("report <job>")

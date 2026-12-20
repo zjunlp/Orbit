@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { RunUsage } from "../src/contracts/index.ts";
 import {
   cgroupOf,
   gpuMemory,
@@ -222,6 +223,57 @@ describe("interval readings", () => {
     });
     processIo(700, 700, 2000, 99);
     expect(await meter.sample(targets, 20_000, 100, proc)).not.toHaveProperty("readBytes");
+  });
+});
+
+describe("cgroup block I/O", () => {
+  it("counts distinct roots and devices once across samples, resets and restarts", async () => {
+    const first = cgroup("io", 1, 1, 0);
+    const child = cgroup("io/child", 1, 1, 0);
+    const second = cgroup("io-service", 1, 1, 0);
+    put(join(first, "io.stat"), "8:1 rbytes=100 wbytes=80 rios=3\n8:2 wbytes=20 rbytes=60\n");
+    put(join(child, "io.stat"), "8:1 rbytes=99 wbytes=11");
+    put(join(second, "io.stat"), "8:1 rbytes=40 wbytes=20");
+    const targets = { cgroups: [first, child, first, second], group: null, gpus: false };
+    const meter = new UsageMeter(null);
+    await meter.sample(targets, 0);
+    expect(meter.usage).toMatchObject({ ioSamples: 1, ioReadBytes: 200, ioWriteBytes: 120 });
+    const resumed = new UsageMeter(RunUsage.parse(meter.usage));
+    await resumed.sample(targets, 5000);
+    expect(resumed.usage).toMatchObject({ ioSamples: 2, ioReadBytes: 200, ioWriteBytes: 120 });
+    put(join(first, "io.stat"), "8:1 rbytes=0 wbytes=240");
+    await resumed.sample(targets, 10000);
+    expect(resumed.usage).toMatchObject({ ioSamples: 3, ioReadBytes: 200, ioWriteBytes: 260 });
+    rmSync(second, { recursive: true });
+    await resumed.sample(targets, 15000);
+    expect(resumed.usage).toMatchObject({ ioSamples: 3, ioReadBytes: 200, ioWriteBytes: 260 });
+  });
+
+  it("omits missing, partial, malformed and process-group I/O without losing other telemetry", async () => {
+    const dir = cgroup("io-incomplete", 1, 1, 0);
+    const other = cgroup("io-missing", 1, 1, 0);
+    const targets = { cgroups: [dir], group: null, gpus: false };
+    const meter = new UsageMeter(null);
+    for (const text of [
+      "",
+      "8:0 wbytes=68",
+      "8:0 wbytes=-2 rbytes=42",
+      "8:0 wbytes=22 rbytes=33 rbytes=42",
+      "8:0 wbytes=22 rbytes=9007199254740992",
+      "8:0 wbytes=12 rbytes=42\n8:0 wbytes=12 rbytes=42",
+    ]) {
+      put(join(dir, "io.stat"), text);
+      await meter.sample(targets, 0);
+    }
+    put(join(dir, "io.stat"), "8:0 wbytes=0 rbytes=0");
+    await meter.sample({ ...targets, cgroups: [dir, other] }, 0);
+    await meter.sample({ ...targets, group: { pgid: 800, since: 1 } }, 0, 100, join(tmp, "proc"));
+    expect(meter.usage.memorySamples).toBeGreaterThan(0);
+    expect(meter.usage.ioSamples).toBeUndefined();
+    expect(meter.usage.ioWriteBytes).toBeUndefined();
+    expect(meter.usage.ioReadBytes).toBeUndefined();
+    await meter.sample(targets, 1000);
+    expect(meter.usage).toMatchObject({ ioSamples: 1, ioReadBytes: 0, ioWriteBytes: 0 });
   });
 });
 
