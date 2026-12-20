@@ -170,6 +170,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Agents, auth, plugins, notifications
 
+- [20261220](20261220-miniswe-rsi.md) Editable mini-SWE-agent workspace and fixed HarnessGrad editor
 - [20261218](20261218-harbor-cancellation.md) Give Docker a separate deadline to confirm Agent cancellation and skip grading on failure
 - [20261219](20261219-workspace-trajectory-owner.md) Publish private workspace trajectories with the Agent home owner
 - [20261218](20261218-agent-return.md) Allow for slow Docker dispatch when returning private Agent transcripts

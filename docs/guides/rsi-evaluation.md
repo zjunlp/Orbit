@@ -209,7 +209,7 @@ For fixed and bundle modes configure execution on the Harness itself. Keep sourc
 such as `python`, `command` and `mounts` out of the plugin configuration.
 
 The [workspace example](../../examples/rsi/workspace/) packages a dedicated Python
-runtime for Loop or MiniAgent. A CLI that declares a literal ATIF file under its Agent
+runtime for Loop, MiniSWE or MiniAgent. A CLI that declares a literal ATIF file under its Agent
 home must emit readable evidence of at least one model response. Missing or malformed
 evidence invalidates the trial. Check execution, evaluation and cleanup independently.
 

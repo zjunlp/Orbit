@@ -9,7 +9,7 @@ import tarfile
 SHELL = b'''#!/bin/sh
 set -eu
 if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
-  echo "orbit-workspace 1.2.0"
+  echo "orbit-workspace 1.3.0"
   exit 0
 fi
 base=/tmp
@@ -73,18 +73,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prefix", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--loop-version", required=True)
-    parser.add_argument("--miniagent-version", required=True)
+    names = ("loop", "miniagent", "miniswe")
+    for name in names:
+        parser.add_argument(f"--{name}-version")
     parser.add_argument("--turns", type=int, default=32)
     parser.add_argument("--tokens", type=int, default=2048)
     args = parser.parse_args()
+    selected = {name: getattr(args, name + "_version") for name in names if getattr(args, name + "_version")}
+    if not selected:
+        parser.error("Specify at least one solver version")
     if min(args.turns, args.tokens) < 1:
         parser.error("Budgets must be positive")
     args.out.mkdir(exist_ok=False, parents=True)
     binary = args.out / "orbit-workspace"
     print(build(args.prefix, binary))
-    for name in ("loop", "miniagent"):
-        obj = definition(binary, name, getattr(args, name + "_version"), args.turns, args.tokens)
+    for name, version in selected.items():
+        obj = definition(binary, name, version, args.turns, args.tokens)
         (args.out / f"{name}.json").write_text(json.dumps(obj, indent=2) + "\n")
 
 

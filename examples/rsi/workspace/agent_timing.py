@@ -460,7 +460,7 @@ def main():
     sys.argv.pop(0)
     entry = Path(sys.argv[0])
     home = Path(os.environ.get("SOLVER_HOME", entry.parent))
-    trace = Path.cwd() / "trace.jsonl"
+    trace = Path(os.environ.get("HG_TRACE_PATH", "trace.jsonl"))
     with capture(home, entry=entry) as recorder:
         sys.path[0] = str(entry.parent)
         try:
