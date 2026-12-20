@@ -22,6 +22,15 @@ def _structured(body):
     return isinstance(body.get("workload"), dict) and "structure" in body["workload"]
 
 
+def _agent_versions(body):
+    methods = body.get("methods")
+    if not isinstance(methods, (list, tuple)) or not all(isinstance(m, dict) for m in methods):
+        return None
+    if any("agentVersion" in m for m in methods):
+        return [(m.get("name"), m.get("agent"), m.get("agentVersion")) for m in methods]
+    return None
+
+
 def _delivery(on_invalid, prefetch):
     if on_invalid not in ("raise", "return"):
         raise ValueError("on_invalid must be 'raise' or 'return'")
@@ -178,7 +187,7 @@ class EvaluationClient:
 
     def check(self, body):
         """Resolve the current selection on the daemon without reserving a job."""
-        if body.get("expectedBenchmarkContentDigest") or _structured(body):
+        if body.get("expectedBenchmarkContentDigest") or _structured(body) or _agent_versions(body):
             self._plan(body, self.folder)
         return json.loads(self._call("bench", "submit", "-", "--check", "--json",
                                      "--folder", self.folder, payload=encode(body).decode()).stdout)
@@ -189,6 +198,12 @@ class EvaluationClient:
         if (not isinstance(plan.get("body"), dict) or plan.get("folder") != folder
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", plan.get("payloadDigest", ""))):
             raise EvaluationError("invalid benchmark plan; use the CLI packaged with this SDK")
+        versions = _agent_versions(body)
+        if versions and (
+                not isinstance(plan.get("enforcedChecks"), list)
+                or "bench.agentVersion" not in plan["enforcedChecks"]
+                or _agent_versions(plan["body"]) != versions):
+            raise EvaluationRejected("CLI cannot enforce agentVersion for each method; upgrade the CLI")
         if _structured(body) and (
                 not isinstance(plan.get("enforcedChecks"), list)
                 or "bench.schedulingStructure" not in plan["enforcedChecks"]

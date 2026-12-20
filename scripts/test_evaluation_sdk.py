@@ -244,6 +244,37 @@ class EvaluationTests(unittest.TestCase):
             self.client.prepare(body)
         self.assertEqual(self.client.jobs, {})
 
+    def test_agent_version_requires_support_and_matching_methods_before_submission(self):
+        first = {"name": "one", "agent": "codex", "auth": "test", "agentVersion": "1.2.3"}
+        other = {"name": "two", "agent": "codex", "auth": "test"}
+        body = {**self.body, "methods": [first, other]}
+        for action in (self.client.check, self.client.prepare):
+            with self.assertRaisesRegex(EvaluationRejected, "agentVersion"):
+                action(body)
+        self.assertEqual(list(self.client.work_root.iterdir()), [])
+        plan = {"folder": "", "enforcedChecks": ["bench.agentVersion"], "body": body,
+                "payloadDigest": "sha256:" + "a" * 64}
+        with patch.object(self.client, "_call") as cli:
+            unpinned = {k: v for k, v in first.items() if k != "agentVersion"}
+            for methods in ([unpinned, other], [first], [other, first],
+                            [{**first, "agentVersion": "1.2.4"}, other],
+                            [{**first, "agent": "custom"}, other],
+                            [unpinned, {**other, "agentVersion": "1.2.3"}],
+                            [first, {**other, "agentVersion": "1.2.3"}]):
+                cli.return_value.stdout = json.dumps({**plan, "body": {**body, "methods": methods}})
+                with self.assertRaisesRegex(EvaluationRejected, "agentVersion"):
+                    self.client.prepare(body)
+            cli.return_value.stdout = json.dumps({**plan, "enforcedChecks": "bench.agentVersion"})
+            with self.assertRaisesRegex(EvaluationRejected, "agentVersion"):
+                self.client.prepare(body)
+            cli.return_value.stdout = json.dumps(plan)
+            ticket = self.client.prepare(body)
+            self.assertEqual(ticket.read()["body"], body)
+        with self.assertRaisesRegex(EvaluationRejected, "agentVersion"):
+            self.client.submit(ticket)
+        self.assertTrue(all("--plan" in args for args in self.client.calls))
+        self.assertEqual(self.client.jobs, {})
+
     def test_structure_requires_cli_enforcement_and_an_unchanged_plan(self):
         structure = {"version": 1, "planId": "full", "measurement": 0, "stage": "train",
                      "current": {"solves": 1, "separateVerifies": 0},
