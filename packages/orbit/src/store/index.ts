@@ -212,6 +212,9 @@ export class Store {
       this.db.exec("PRAGMA busy_timeout = 5000;");
       this.migrationBackup = this.migrate(file);
       this.db.exec("PRAGMA journal_mode = WAL;");
+      // Writes are synchronous on the event loop: an fsync per commit on a busy disk stalls the
+      // daemon. WAL stays consistent under NORMAL; a power loss can drop only the latest commits.
+      this.db.exec("PRAGMA synchronous = NORMAL;");
     } catch (e) {
       this.db.close();
       throw e;

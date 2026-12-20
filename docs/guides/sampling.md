@@ -26,6 +26,10 @@ The CLI reads the file on disk. An already running daemon retains its startup se
 | `gpuSec` | positive integer | Utilization and memory of local GPUs selected by `ORBIT_GPUS`, plus optional inference signals. |
 | `historySec` | positive integer or 0 | Window duration. Zero disables history and its host and GPU polls. Run summaries and scheduling still operate. |
 
+Each window writes one sample per active Run in a single transaction. For long, busy experiments on
+slow storage a longer window (for example 60) keeps database writes rare; every Run still records a
+final usage summary when it ends.
+
 Missing fields use defaults. Unknown keys, invalid periods and malformed JSON fail at startup.
 [CPU attribution](cpu-scheduling.md) needs two readings at most 15 seconds apart.
 Leave room for scheduling delays when choosing `runSec`. Sampling periods do not set the dispatch,

@@ -65,6 +65,9 @@ orbit daemon (one per node; single writer of local state)
 Web (local SPA served by the daemon): runs, evaluations, benchmarks, agents, resources
 ```
 
+状态库写入在 daemon 事件循环上同步执行：使用 WAL 与 `synchronous=NORMAL`（断电最多丢最近提交，不损坏库），
+批量事件合并为单个事务，慢的清理重试与调度遍历并行，不阻塞派发。
+
 技术栈：TypeScript（Node 24，开发时直接运行 `.ts`，只用可擦除语法），`node:sqlite`（无原生依赖），直接调用
 `docker` / `nvidia-smi` / `git` 命令行，Hono HTTP，zod 契约，commander CLI，vitest，Biome，tsdown 打包。
 

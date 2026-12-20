@@ -110,6 +110,34 @@ it("shares probes across Runs, records means and byte deltas, drains partial win
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it("writes one window of all Runs as one batch and keeps sampling after a failed batch", async () => {
+  vi.useFakeTimers();
+  const host = vi.fn(async () => ({ cpuPct: 20 }));
+  const gpu = vi.fn(async () => ({}));
+  const order: string[] = [];
+  const write = vi.fn((id: string) => void order.push(id));
+  const batch = vi.fn((writes: () => void) => {
+    order.push("begin");
+    writes();
+    order.push("commit");
+  });
+  const history = new UsageHistory(DEFAULT_SAMPLING, write, () => ({ host, gpu }), batch);
+  history.start("a");
+  history.start("b");
+  await vi.advanceTimersByTimeAsync(DEFAULT_SAMPLING.historySec * 1000);
+  expect(order).toEqual(["begin", "a", "b", "commit"]);
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  batch.mockImplementationOnce(() => {
+    throw new Error("database is locked");
+  });
+  await vi.advanceTimersByTimeAsync(DEFAULT_SAMPLING.historySec * 1000);
+  expect(error).toHaveBeenCalledWith("orbit: could not record resource samples", expect.any(Error));
+  await vi.advanceTimersByTimeAsync(DEFAULT_SAMPLING.historySec * 1000);
+  expect(order.slice(-4)).toEqual(["begin", "a", "b", "commit"]);
+  history.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("honors independent clocks and skips overlapping probes and empty windows", async () => {
   vi.useFakeTimers();
   const slow = Promise.withResolvers<Record<string, number>>();

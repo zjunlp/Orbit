@@ -56,15 +56,19 @@ export class UsageHistory {
   private readonly config: SamplingConfig;
   private readonly create: () => NodeSampler;
   private readonly write: (id: string, message: string) => void;
+  private readonly batch: (writes: () => void) => void;
 
+  /** `batch` wraps the writes of one window (all active Runs), e.g. in a single transaction. */
   constructor(
     config: SamplingConfig,
     write: (id: string, message: string) => void,
     create: () => NodeSampler,
+    batch: (writes: () => void) => void = (writes) => writes(),
   ) {
     this.config = config;
     this.write = write;
     this.create = create;
+    this.batch = batch;
   }
 
   start(id: string) {
@@ -73,10 +77,14 @@ export class UsageHistory {
     const node = this.create();
     this.timers.push(
       setInterval(() => {
-        for (const [key, data] of this.active) {
-          this.flush(key, data);
-          this.active.set(key, bucket());
+        try {
+          this.batch(() => {
+            for (const [key, data] of this.active) this.flush(key, data);
+          });
+        } catch (error) {
+          console.error("orbit: could not record resource samples", error);
         }
+        for (const key of this.active.keys()) this.active.set(key, bucket());
       }, this.config.historySec * 1000).unref(),
     );
     for (const source of ["host", "gpu"] as const) {
