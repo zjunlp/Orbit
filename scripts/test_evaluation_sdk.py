@@ -172,6 +172,34 @@ class EvaluationTests(unittest.TestCase):
             self.client.prepare(body)
         self.assertEqual(self.client.jobs, {})
 
+    def test_structure_requires_cli_enforcement_and_an_unchanged_plan(self):
+        structure = {"version": 1, "planId": "full", "measurement": 0, "stage": "train",
+                     "current": {"solves": 1, "separateVerifies": 0},
+                     "remainingMeasurements": 0, "outgoing": {"kind": "terminal"}}
+        workload = {"chain": "one", "batch": "train-0", "structure": structure,
+                    "progress": {"releasedAtMs": 1, "rounds": 0, "sumMs": 0},
+                    "online": {"stage": "step"}}
+        body = {**self.body, "workload": workload}
+        for action in (self.client.check, self.client.prepare):
+            with self.assertRaisesRegex(EvaluationRejected, "scheduling structure"):
+                action(body)
+        plan = {"folder": "", "body": body, "enforcedChecks": ["bench.schedulingStructure"],
+                "payloadDigest": "sha256:" + "a" * 64}
+        with patch.object(self.client, "_call") as cli:
+            for changed in (self.body, {**body, "workload": {**workload, "batch": "train-1"}},
+                            {**body, "workload": {**workload, "structure": {**structure, "measurement": False}}}):
+                cli.return_value.stdout = json.dumps({**plan, "body": changed})
+                with self.assertRaisesRegex(EvaluationRejected, "scheduling structure"):
+                    self.client.prepare(body)
+            cli.return_value.stdout = json.dumps(plan)
+            ticket = self.client.prepare(body)
+            self.assertEqual(ticket.read()["body"], body)
+        # Reconnecting after a CLI downgrade must not submit the frozen ticket.
+        with self.assertRaisesRegex(EvaluationRejected, "scheduling structure"):
+            self.client.submit(ticket)
+        self.assertTrue(all("--plan" in args for args in self.client.calls))
+        self.assertEqual(self.client.jobs, {})
+
     def test_generic_harness_and_ordered_selection(self):
         catalog = {"benchmarkDigest": "sha256:" + "b"*64, "tasks": [{"id": "a"}, {"id": "b"}]}
         method = {"name": "h1", "agent": "custom", "auth": "demo"}

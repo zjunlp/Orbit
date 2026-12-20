@@ -16,6 +16,10 @@ from .checkpoint import (EvaluationConflict, EvaluationError, EvaluationRejected
 from .protocol import encode, write_json
 
 
+def _structured(body):
+    return isinstance(body.get("workload"), dict) and "structure" in body["workload"]
+
+
 def _delivery(on_invalid, prefetch):
     if on_invalid not in ("raise", "return"):
         raise ValueError("on_invalid must be 'raise' or 'return'")
@@ -125,7 +129,7 @@ class EvaluationClient:
 
     def check(self, body):
         """Resolve the current selection on the daemon without reserving a job."""
-        if body.get("expectedBenchmarkContentDigest"):
+        if body.get("expectedBenchmarkContentDigest") or _structured(body):
             self._plan(body, self.folder)
         return json.loads(self._call("bench", "submit", "-", "--check", "--json",
                                      "--folder", self.folder, payload=encode(body).decode()).stdout)
@@ -136,6 +140,11 @@ class EvaluationClient:
         if (not isinstance(plan.get("body"), dict) or plan.get("folder") != folder
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", plan.get("payloadDigest", ""))):
             raise EvaluationError("invalid benchmark plan; use the CLI packaged with this SDK")
+        if _structured(body) and (
+                not isinstance(plan.get("enforcedChecks"), list)
+                or "bench.schedulingStructure" not in plan["enforcedChecks"]
+                or encode(plan["body"].get("workload")) != encode(body["workload"])):
+            raise EvaluationRejected("CLI cannot enforce scheduling structure; upgrade the CLI")
         if body.get("expectedBenchmarkContentDigest") and (
                 "bench.expectedBenchmarkContentDigest" not in plan.get("enforcedChecks", [])
                 or plan["body"].get("expectedBenchmarkContentDigest") != body["expectedBenchmarkContentDigest"]):

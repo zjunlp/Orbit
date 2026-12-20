@@ -1,10 +1,15 @@
-import type { BenchJob, BenchReport, SchedulingDecision } from "@zjunlp/orbit/contracts";
+import type {
+  AdaptiveConcurrency,
+  BenchJob,
+  BenchReport,
+  SchedulingDecision,
+} from "@zjunlp/orbit/contracts";
 import { useState } from "react";
 import { IconDownload } from "../../components/icons.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { Link, Loading, toast } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
-import { dateTime, duration, runPath, shortId } from "../../lib/format.ts";
+import { adaptiveDiagnostics, dateTime, duration, runPath, shortId } from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import { Conditions } from "./Conditions.tsx";
@@ -217,6 +222,21 @@ function DispatchEstimates({
       <summary>Estimates at dispatch</summary>
       <div>Solve {lease(forecast.solveMs, forecast.solveSamples)}</div>
       <div>Verify {lease(forecast.verifyMs, forecast.verifySamples)}</div>
+      {forecast.structure && (
+        <div>
+          Successor · {forecast.structure.kind}
+          {forecast.structure.next && (
+            <>
+              {" "}
+              · {forecast.structure.next.stage} · {forecast.structure.next.solves} solves ·{" "}
+              {forecast.structure.next.separateVerifies} separate checks · projected work{" "}
+              {forecast.structure.workMs === undefined
+                ? "unknown"
+                : `${forecast.structure.workMs} ms`}
+            </>
+          )}
+        </div>
+      )}
       {opportunities > 0 && (
         <div>
           Observed continuations {continuations}/{opportunities}
@@ -233,6 +253,33 @@ function DispatchEstimates({
         </>
       )}
     </details>
+  );
+}
+
+function DispatchLimits({ state }: { state: AdaptiveConcurrency }) {
+  const { limit, ceiling, inference, last } = state;
+  const q = last?.inference;
+  const diagnostics = last && adaptiveDiagnostics(last);
+  return (
+    <div className="muted">
+      Docker limit at dispatch {limit} · Ceiling {ceiling}
+      {inference && (
+        <div>
+          Inference limit at dispatch {inference.limit} · Ceiling {inference.ceiling}
+        </div>
+      )}
+      {last && (q || last.ioState || diagnostics) && (
+        <div title={last.at}>
+          Last window · Docker {last.from} → {last.to} ({last.reason})
+          {!!last.pressure?.length && ` · Host pressure ${last.pressure.join(", ")}`}
+          {last.ioState && ` · I/O ${last.ioState}`}
+          {q && ` · Inference ${q.from} → ${q.to} (${q.reason})`}
+          {!!q?.pressure?.length && ` · Inference pressure ${q.pressure.join(", ")}`}
+          {last.jointProbe && " · Joint probe"}
+          {diagnostics && <div>{diagnostics}</div>}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -287,10 +334,28 @@ export function JobTiming({ id, active }: { id: string; active: boolean }) {
                       <div className="muted">
                         {r.method} · {r.trials.length} trials
                       </div>
-                      {r.scheduling?.adaptive && (
+                      {r.scheduling?.adaptive && <DispatchLimits state={r.scheduling.adaptive} />}
+                      {r.scheduling?.structure && (
                         <div className="muted">
-                          Docker limit at dispatch {r.scheduling.adaptive.limit} · Ceiling{" "}
-                          {r.scheduling.adaptive.ceiling}
+                          {r.scheduling.policy} · {r.scheduling.structure.mode} ·{" "}
+                          {r.scheduling.structure.comparableBatches} comparable batches
+                          {r.scheduling.structure.delivery && (
+                            <>
+                              {" · "}measurement {r.scheduling.structure.delivery.measurement}
+                              {" · "}
+                              {r.scheduling.structure.delivery.solves} solves and{" "}
+                              {r.scheduling.structure.delivery.separateVerifies} separate checks
+                              left
+                              {r.scheduling.structure.delivery.direct && " · direct successor"}
+                              {r.scheduling.structure.delivery.remainingMs !== undefined && (
+                                <>
+                                  {" "}
+                                  · estimated lease work{" "}
+                                  {duration(r.scheduling.structure.delivery.remainingMs)}
+                                </>
+                              )}
+                            </>
+                          )}
                         </div>
                       )}
                       {r.scheduling?.forecast && (

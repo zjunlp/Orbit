@@ -28,6 +28,7 @@ class History {
   readonly verify: number[] = [];
   pending: Sample[] = [];
   asOf = 0;
+  firstSolveMs = Infinity;
 
   advance(now: number) {
     this.asOf = now;
@@ -98,6 +99,8 @@ function successors(
     opportunities,
     continuations: gaps.length,
     workSamples: work.length,
+    // Zero is also the SDK placeholder for repeated or absent proposals.
+    generationGap: hint.structure ? median(gaps.filter((ms) => ms > 0)) : undefined,
     gapMs,
     probability,
     next,
@@ -124,10 +127,7 @@ export class OnlineForecasts {
       !hint.progress ||
       run.origin ||
       run.remote ||
-      run.state !== "succeeded" ||
-      run.cleanup !== "done" ||
-      lease?.state !== "released" ||
-      !lease.releasedAt ||
+      !lease ||
       (phase !== "solve" && phase !== "verify")
     )
       return;
@@ -135,8 +135,17 @@ export class OnlineForecasts {
     if (!history || history.seen.has(run.id)) return;
     const created = Date.parse(run.createdAt);
     const start = Date.parse(lease.createdAt);
+    if (!(hint.progress.releasedAtMs <= created && created <= start)) return;
+    if (phase === "solve") history.firstSolveMs = Math.min(history.firstSolveMs, start);
+    if (
+      run.state !== "succeeded" ||
+      run.cleanup !== "done" ||
+      lease.state !== "released" ||
+      !lease.releasedAt
+    )
+      return;
     const released = Date.parse(lease.releasedAt);
-    if (!(hint.progress.releasedAtMs <= created && created <= start && start < released)) return;
+    if (!(start < released)) return;
     history.seen.add(run.id);
     history.pending.push({
       batch: hint.batch,
@@ -171,12 +180,31 @@ export class OnlineForecasts {
       for (const r of store.onlineRuns(hint.chain, releasedAtMs)) this.observe(r);
     }
     history.advance(now);
-    return {
+    const solveMs = median(history.solve) ?? hint.solveMs;
+    const verifyMs = median(history.verify) ?? hint.verifyMs;
+    const { generationGap, ...prior } = successors(hint, hint.online, history.batches, created);
+    const forecast: Forecast = {
       solveSamples: history.solve.length,
       verifySamples: history.verify.length,
-      solveMs: median(history.solve) ?? hint.solveMs,
-      verifyMs: median(history.verify) ?? hint.verifyMs,
-      ...successors(hint, hint.online, history.batches, created),
+      solveMs,
+      verifyMs,
+      ...prior,
     };
+    const edge = hint.structure?.outgoing;
+    if (edge) {
+      const next = "next" in edge ? edge.next : undefined;
+      const work =
+        next && solveMs && (verifyMs || !next.separateVerifies)
+          ? next.solves * solveMs + next.separateVerifies * (verifyMs ?? 0)
+          : undefined;
+      forecast.structure = {
+        firstSolveLeased: history.firstSolveMs <= now,
+        kind: edge.kind,
+        next,
+        workMs: Number.isSafeInteger(work) ? work : undefined,
+        gapMs: next?.gate === "direct" ? 0 : next && generationGap,
+      };
+    }
+    return forecast;
   }
 }

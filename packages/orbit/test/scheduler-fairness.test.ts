@@ -1580,3 +1580,347 @@ it.each([
     expect(f.runs.get(winner)?.spec.workload?.solveMs).toBeUndefined();
   },
 );
+
+it.each(["feasible", "startup", "memory", "auth", "protection"])(
+  "v2 counts only demand blocked by the Docker limit alone (%s)",
+  async (gate) => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(pressure, "readPressure").mockResolvedValue({ ioPct: 1 });
+    vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "2");
+    vi.stubEnv("ORBIT_ADAPTIVE_INITIAL", "1");
+    const f = withPolicy("fifo", gate === "startup" ? 1 : 4);
+    const tags = { bench: "job", phase: "solve" };
+    queue(f, "busy", 0, 900_000, {
+      ...hinted("current", 10),
+      tags,
+      resources: { cpus: 8, memGB: 1 },
+    });
+    if (gate === "protection")
+      queue(f, "mature", 0, 800_000, { tags, resources: { cpus: 12, memGB: 1 } });
+    queue(f, "next", 0, 1000, {
+      ...hinted("other", 10),
+      tags,
+      resources: { cpus: 6, memGB: gate === "memory" ? 100 : 1 },
+    });
+    if (gate === "auth")
+      vi.mocked(f.internal.localBlocker).mockImplementation(async (spec) =>
+        spec.name === "next" ? "auth profile missing" : null,
+      );
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledTimes(1);
+    const holder = f.store.getRun("busy");
+    if (!holder) throw new Error("missing busy run");
+    if (gate !== "startup") {
+      f.store.putRun({ ...holder, state: "running", startedAt: new Date(now).toISOString() });
+      f.runs.observeEvaluation?.("busy", true);
+    }
+    clock.mockReturnValue(now + 60_000);
+    await f.runs.tick();
+    const feasible = gate === "feasible";
+    expect((await f.runs.resources()).admission?.adaptive).toMatchObject({
+      version: 2,
+      limit: feasible ? 2 : 1,
+      last: {
+        blockedMs: feasible ? 60_000 : 0,
+        backlogged: feasible,
+        reason: feasible ? "probe-grow" : "unsaturated",
+      },
+    });
+    expect(f.launch).toHaveBeenCalledTimes(feasible ? 2 : 1);
+    if (!feasible) return;
+    // Empty queue, but the trial slot is occupied. It should still retract on hard pressure.
+    vi.mocked(pressure.readPressure).mockResolvedValue({ ioPct: 25 });
+    clock.mockReturnValue(now + 120_000);
+    await f.runs.tick();
+    expect((await f.runs.resources()).admission).toMatchObject({
+      activeDockerRuns: 2,
+      adaptive: { limit: 1, cooldown: 2, last: { reason: "io", probeUsedMs: 60_000 } },
+    });
+    expect(f.store.getRun("next")?.lease?.state).toBe("active");
+  },
+);
+
+it("covers distinct solve chains while the first lease is still active", async () => {
+  const f = withPolicy("structure-first", 2);
+  const release = Date.now() - 5000;
+  for (const [id, chain, age] of [
+    ["a1", "a", 3000],
+    ["a2", "a", 2000],
+    ["b1", "b", 1000],
+  ] as const) {
+    queue(f, id, 0, age, {
+      resources: { cpus: 1, memGB: 1 },
+      tags: { phase: "solve" },
+      workload: {
+        chain,
+        batch: "h0",
+        online: { stage: "step" },
+        progress: { releasedAtMs: release, rounds: 0, sumMs: 0 },
+        structure: {
+          version: 1,
+          planId: "full",
+          stage: "train",
+          measurement: 0,
+          remainingMeasurements: 1,
+          current: { solves: 2, separateVerifies: 0 },
+          outgoing: { kind: "unknown" },
+        },
+      },
+    });
+  }
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["a1", "b1"]);
+  const ev = f.store.events("b1").find((e) => e.kind === "scheduling");
+  expect(SchedulingDecision.parse(JSON.parse(ev?.message ?? "{}"))).toMatchObject({
+    id: "b1",
+    structure: { mode: "coverage", referenceId: "a2" },
+  });
+});
+
+function deliveryJob(
+  f: ReturnType<typeof fixture>,
+  job: string,
+  age: number,
+  states: Parameters<Store["putTrial"]>[0]["state"][],
+  chain = job,
+) {
+  const phase = states[0] === "verifying" ? "verify" : "solve";
+  const run = queue(f, job, 0, age, {
+    resources: { cpus: 1, memGB: 1 },
+    priority: phase === "verify" ? 1 : 0,
+    tags: { job, trial: `${job}.0`, phase, verification: "orbit:separate" },
+    workload: {
+      chain,
+      batch: "h0",
+      online: { stage: "step" },
+      progress: { releasedAtMs: Date.now() - 120_000, rounds: 0, sumMs: 0 },
+      structure: {
+        version: 1,
+        planId: "fixture",
+        measurement: 0,
+        stage: "train",
+        current: { solves: states.length, separateVerifies: states.length },
+        remainingMeasurements: 1,
+        outgoing: { kind: "unknown" },
+      },
+    },
+  });
+  states.forEach((state, i) => {
+    const id = `${job}.${i}`;
+    f.store.putTrial({
+      id,
+      jobId: job,
+      method: "fixture",
+      task: String(i),
+      seed: 1,
+      state,
+      solveRunId: state === "pending" ? null : state === "solving" ? run.id : `${id}.solve`,
+      verifyRunId: state === "verifying" ? run.id : state === "done" ? `${id}.verify` : null,
+      issues: [],
+      history: [],
+      createdAt: run.createdAt,
+      endedAt: state === "done" ? new Date().toISOString() : null,
+      outcome:
+        state === "done"
+          ? {
+              execution: "succeeded",
+              evaluation: "valid",
+              score: 1,
+              maxScore: 1,
+              issues: [],
+              cleanup: "done",
+              review: null,
+            }
+          : null,
+    });
+  });
+}
+
+it("counts outstanding delivery trials by Job, including unmaterialized solves and a rescore once", () => {
+  const f = withPolicy("delivery-first");
+  deliveryJob(f, "job", 1000, ["solving", "pending", "done", "done"]);
+  deliveryJob(f, "other", 500, ["solving"]);
+  const counts = () => f.store.outstandingTrials(["job", "job", "missing"]);
+  expect([...counts().keys()]).toEqual(["job"]);
+  expect(counts().get("job")).toMatchObject({ total: 4, solves: 2, verifying: 0 });
+  const old = f.store.getTrial("job.2");
+  if (!old?.outcome) throw new Error("missing completed trial");
+  const { verifyRunId, outcome, endedAt } = old;
+  f.store.putTrial({
+    ...old,
+    state: "verifying",
+    verifyRunId: "rescore",
+    outcome: null,
+    endedAt: null,
+    history: [{ verifyRunId, outcome, endedAt }],
+  });
+  expect(counts().get("job")).toMatchObject({ total: 4, solves: 2, verifying: 1 });
+});
+
+it("delivery-first separates sibling Jobs and ranks their outstanding fractions before timing samples", async () => {
+  const f = withPolicy("delivery-first");
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  deliveryJob(f, "small", 3000, ["solving", "done"]);
+  deliveryJob(
+    f,
+    "early",
+    2000,
+    ["solving", "pending", "pending", "done", "done", "done"],
+    "siblings",
+  );
+  deliveryJob(f, "late", 1000, ["solving", "pending", "done", "done", "done", "done"], "siblings");
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("late");
+  expect(f.store.getRun("late")?.lease?.state).toBe("active");
+  const event = f.store.events("late").find((e) => e.kind === "scheduling");
+  expect(SchedulingDecision.parse(JSON.parse(event?.message ?? "{}"))).toMatchObject({
+    policy: "delivery-first",
+    choices: { fifo: "small", "delivery-first": "late" },
+    structure: {
+      mode: "delivery-fraction",
+      comparableBatches: 3,
+      delivery: { solves: 2, separateVerifies: 2 },
+    },
+  });
+});
+
+it("delivery-first protects the oldest due first solve without overtaking independent verification", async () => {
+  const f = withPolicy("delivery-first", 2);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  deliveryJob(f, "due", 10_000, ["solving", "pending", "pending"]);
+  deliveryJob(f, "nearly", 9_999, ["solving", "done", "done"]);
+  deliveryJob(f, "grader", 1000, ["verifying"]);
+  vi.stubEnv("ORBIT_QUEUE_GRACE_SEC", "40");
+  try {
+    await f.runs.tick();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["grader", "due"]);
+  const event = f.store.events("due").find((e) => e.kind === "scheduling");
+  expect(SchedulingDecision.parse(JSON.parse(event?.message ?? "{}"))).toMatchObject({
+    structure: { mode: "first-due" },
+    forecast: { structure: { firstSolveLeased: false } },
+  });
+});
+
+it("v4 keeps a full inference budget unavailable to arbitrary verify tags but leases local scoring", async () => {
+  vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "4");
+  vi.stubEnv("ORBIT_ADAPTIVE_INITIAL", "3");
+  vi.stubEnv("ORBIT_ADAPTIVE_INFERENCE_INITIAL", "1");
+  const f = withPolicy("delivery-first", 4);
+  const tags = { bench: "job", phase: "verify" };
+  queue(f, "solve", 0, 5000, { ...hinted("a", 10), tags: { ...tags, phase: "solve" } });
+  await f.runs.tick();
+  queue(f, "ordinary", 0, 3000, { ...hinted("b", 10), tags });
+  const run = queue(f, "local", 0, 2000, { ...hinted("a", 10), tags });
+  f.store.putRun({ ...run, inferenceFree: true });
+  await f.runs.tick();
+  expect(f.store.getRun("local")?.lease?.state).toBe("active");
+  expect(f.store.getRun("ordinary")?.reason).toContain("inference concurrency");
+  expect((await f.runs.resources()).admission).toMatchObject({
+    activeDockerRuns: 2,
+    activeInferenceRuns: 1,
+    adaptive: { limit: 3, inference: { limit: 1 } },
+  });
+  const solve = f.store.getRun("solve");
+  if (!solve) throw new Error("missing solve");
+  f.store.putRun({ ...solve, state: "succeeded", cleanup: "pending" });
+  await f.runs.tick();
+  expect(f.store.getRun("ordinary")?.state).toBe("queued");
+  expect((await f.runs.resources()).admission?.activeInferenceRuns).toBe(1);
+});
+
+it.each(["joint", "inference", "memory"])(
+  "v4 tests only additional feasible capacity and watches an empty-queue probe (%s)",
+  async (mode) => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(pressure, "readPressure").mockResolvedValue({ ioPct: 1, waiting: 0, latencyMs: 50 });
+    vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "4");
+    vi.stubEnv("ORBIT_ADAPTIVE_INITIAL", mode === "inference" ? "3" : "1");
+    vi.stubEnv("ORBIT_ADAPTIVE_INFERENCE_INITIAL", "1");
+    vi.stubEnv("ORBIT_ADAPTIVE_INFERENCE_FILE", "/test");
+    const f = withPolicy("fifo", 4);
+    const tags = { bench: "job", phase: "solve" };
+    queue(f, "busy", 0, 5000, { ...hinted("a", 10), tags });
+    queue(f, "next", 0, 3000, {
+      ...hinted("b", 10),
+      tags,
+      resources: { cpus: 1, memGB: mode === "memory" ? 100 : 1 },
+    });
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledTimes(1);
+    for (const i of [1, 2]) {
+      clock.mockReturnValue(now + i * 60000);
+      await f.runs.tick();
+    }
+    const joint = mode === "joint";
+    expect((await f.runs.resources()).admission?.adaptive).toMatchObject({
+      limit: joint ? 2 : mode === "inference" ? 3 : 1,
+      inference: { limit: mode === "memory" ? 1 : 2 },
+      last: {
+        jointBlockedMs: joint ? 60000 : 0,
+        inference: { blockedMs: mode === "inference" ? 60000 : 0 },
+      },
+    });
+    if (mode === "memory") return;
+    expect(f.launch).toHaveBeenCalledTimes(2);
+    vi.mocked(pressure.readPressure).mockResolvedValue({ ioPct: 1, waiting: 2 });
+    clock.mockReturnValue(now + 180000);
+    await f.runs.tick();
+    expect((await f.runs.resources()).admission).toMatchObject({
+      activeInferenceRuns: 2,
+      adaptive: { limit: joint ? 1 : 3, inference: { limit: 1, cooldown: 2 } },
+    });
+  },
+);
+
+it.each(["local", "memory"])(
+  "v5 checks real queue demand before a floor probe (%s)",
+  async (mode) => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(pressure, "readPressure").mockResolvedValue({ ioPct: 17, waiting: 0 });
+    vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "5");
+    vi.stubEnv("ORBIT_ADAPTIVE_INITIAL", "1");
+    vi.stubEnv("ORBIT_ADAPTIVE_INFERENCE_INITIAL", "4");
+    vi.stubEnv("ORBIT_ADAPTIVE_INFERENCE_FILE", "/test");
+    const f = withPolicy("fifo", 4);
+    const tags = { bench: "job", phase: "solve" };
+    queue(f, "busy", 0, 5000, { ...hinted("a", 10), tags });
+    queue(f, "next", 0, 3000, {
+      ...hinted("b", 10),
+      tags,
+      resources: { cpus: 1, memGB: mode === "memory" ? 100 : 1 },
+    });
+    await f.runs.tick();
+    for (const tick of [1, 2]) {
+      clock.mockReturnValue(now + tick * 60_000);
+      await f.runs.tick();
+    }
+    const eligible = mode === "local";
+    expect(f.launch).toHaveBeenCalledTimes(eligible ? 2 : 1);
+    expect((await f.runs.resources()).admission?.adaptive).toMatchObject({
+      version: 5,
+      limit: eligible ? 2 : 1,
+      inference: { limit: 4 },
+      last: { reason: eligible ? "probe-floor" : "unsaturated", floorWindows: eligible ? 2 : 0 },
+    });
+    if (!eligible) return;
+    vi.mocked(pressure.readPressure).mockResolvedValue({ waiting: 1, localWaiting: 0, ioPct: 10 });
+    clock.mockReturnValue(now + 180000);
+    await f.runs.tick();
+    expect((await f.runs.resources()).admission).toMatchObject({
+      activeDockerRuns: 2,
+      activeInferenceRuns: 2,
+      adaptive: {
+        limit: 1,
+        inference: { limit: 4 },
+        last: { reason: "rollback-floor-gateway", inference: { queueScope: "external" } },
+      },
+    });
+    expect(f.store.getRun("next")?.lease?.state).toBe("active");
+  },
+);

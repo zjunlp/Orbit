@@ -2,6 +2,7 @@ import { z } from "zod";
 import { type DaemonInfo, readDaemonInfo } from "../config/daemon-info.ts";
 import type { OrbitPaths } from "../config/paths.ts";
 import {
+  type AdaptiveWindow,
   AgentCatalog,
   AgentDefinition,
   type AgentDefinitionInput,
@@ -511,11 +512,18 @@ const folderQuery = (f?: string) => (f ? `?folder=${enc(f)}` : "");
 /** Each dispatched Run contributes once, including cold starts and fallbacks. */
 export function schedulingForecastCoverage({ runs }: BenchTimeline) {
   const coverage = {
+    structuralWork: { estimated: 0, total: 0 },
+    deliveryWork: { estimated: 0, total: 0 },
     solve: { estimated: 0, total: 0 },
     verify: { estimated: 0, total: 0 },
     next: { estimated: 0, total: 0 },
   };
   for (const { scheduling, phase } of runs) {
+    const detail = scheduling?.structure;
+    if (detail?.mode === "delivery-work" || detail?.mode === "delivery-fraction") {
+      coverage.deliveryWork.total++;
+      if (detail.delivery?.remainingMs !== undefined) coverage.deliveryWork.estimated++;
+    }
     const forecast = scheduling?.forecast;
     if (!forecast) continue;
     if (phase === "solve" || phase === "verify") {
@@ -523,21 +531,49 @@ export function schedulingForecastCoverage({ runs }: BenchTimeline) {
       const ms = phase === "solve" ? forecast.solveMs : forecast.verifyMs;
       if (ms !== undefined) coverage[phase].estimated++;
     }
+    if (forecast.structure?.next) {
+      coverage.structuralWork.total++;
+      if (forecast.structure.workMs !== undefined) coverage.structuralWork.estimated++;
+    }
     coverage.next.total++;
     if (forecast.next) coverage.next.estimated++;
   }
   return coverage;
 }
 
+/** Only consider diagnostic windows actually seen at dispatch. Runs may be out of order. */
+export function latestSchedulingWindow(decisions: readonly SchedulingDecision[]) {
+  let latest: AdaptiveWindow | undefined;
+  let timestamp = -Infinity;
+  for (const { adaptive } of decisions) {
+    const last = adaptive?.last;
+    if (
+      !last ||
+      (!last.inference && !last.ioState && last.floorWindows === undefined && !last.floorProbe)
+    )
+      continue;
+    const at = Date.parse(last.at);
+    if (at > timestamp) {
+      latest = last;
+      timestamp = at;
+    }
+  }
+  return latest;
+}
+
 /** Dispatch snapshots can omit windows in which no Run was admitted. */
-export function schedulingAdaptiveLimits(decisions: readonly SchedulingDecision[]) {
+export function schedulingAdaptiveLimits(
+  decisions: readonly SchedulingDecision[],
+  scope: "host" | "inference" = "host",
+) {
   let min = Infinity;
   let max = 0;
   let count = 0;
   for (const { adaptive } of decisions) {
-    if (!adaptive) continue;
-    min = Math.min(min, adaptive.limit);
-    max = Math.max(max, adaptive.limit);
+    const state = scope === "inference" ? adaptive?.inference : adaptive;
+    if (!state) continue;
+    min = Math.min(min, state.limit);
+    max = Math.max(max, state.limit);
     count++;
   }
   return count ? { min, max, count } : undefined;
