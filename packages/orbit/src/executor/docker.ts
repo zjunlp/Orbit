@@ -134,6 +134,8 @@ export interface ContainerSpec {
 
 export interface ContainerStatus {
   id: string;
+  createdAt?: string;
+  startedAt?: string;
   running: boolean;
   exitCode: number;
   oomKilled: boolean;
@@ -456,7 +458,9 @@ export async function inspectContainer(idOrName: string): Promise<ContainerStatu
   }
   const [c] = JSON.parse(r.stdout) as {
     Id: string;
+    Created?: string;
     State: {
+      StartedAt?: string;
       Running: boolean;
       ExitCode: number;
       OOMKilled: boolean;
@@ -468,6 +472,8 @@ export async function inspectContainer(idOrName: string): Promise<ContainerStatu
   if (!c) return null;
   return {
     id: c.Id,
+    createdAt: c.Created,
+    startedAt: c.State.StartedAt,
     running: c.State.Running,
     exitCode: c.State.ExitCode,
     oomKilled: c.State.OOMKilled,

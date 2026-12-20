@@ -109,6 +109,11 @@ export const NodeResources = z.object({
   cpu: z.object({
     count: z.number().int(),
     load1: z.number(),
+    /** Linux aggregate /proc/stat counters for interval deltas. */
+    ticks: z
+      .object({ busy: z.number(), total: z.number(), iowait: z.number() })
+      .nullable()
+      .optional(),
     /** CPUs in use by all processes (Orbit's and others'), measured from /proc/stat and smoothed. */
     busy: z.number(),
     /** Recent CPU rates from known Run cgroups/processes; missing readings remain unknown. */

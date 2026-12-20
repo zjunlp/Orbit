@@ -1,6 +1,6 @@
 # Orbit 设计
 
-状态：执行、资源、评测与多节点（同机双 daemon 验证）已实现；主线 B 的调度优化是目标设计，见 [资源调度方案](scheduling.md)。
+状态：执行、资源、评测、多节点（同机双 daemon 验证）与主线 B 的测量及离线回放已实现。后续调度优化见 [资源调度方案](scheduling.md)。
 实现进度见 [status.md](status.md)，文档分工见 [docs/README](README.md)。
 
 本文是架构与契约的唯一权威来源，只记录**模块边界、公共契约、不变量与关键决策**。字段以 `contracts/` 为准，
@@ -213,9 +213,8 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
   可容纳分配并保护该容量；每节点最多保护一个请求。保护只在本轮调度内以临时分配表示，不写租约、不承诺开始时间。
 - **对账回收**（`runs/reconcile.ts`）：每 10 分钟（或 `orbit reconcile`）列出带本 home 标签的容器、网络与卷，只删除其 Run
   已结束且清理确认、或记录已不存在的资源；任何列表失败则整轮跳过。
-- **阶段计时**：Run 事件保留排队原因变化、`image_ready`、`container_start`，与租约、命令、阶段和清理时间戳一起可归因等待与启动，
-  不另建计时存储。`GET /bench/jobs/:id/timeline`（`orbit bench timeline`，`bench/timeline.ts`）按 Run 汇总申请与峰值、各时间点、
-  排队/启动/运行/清理秒数与等待原因，是主线 B 画像与回放（[scheduling.md](scheduling.md) M0）的输入。
+- **阶段计时**。时间线 v2（`GET /bench/jobs/:id/timeline`）从当前 Job 的所有尝试、Run、租约、事件、用量和报告派生。保留原字段，新增 `measurement` 与 `analysis`。本地租约按物理 Run 计一次，按计划 Trial 计算有效产出。缺失时长不补零。
+- [测量、画像与回放](guides/scheduling-measurement.md)只读取既有记录。资源采样由客户端显式开启，框架改进与反馈由 SDK 调用方计时。画像按需生成，离线策略不参与 RunService 准入。
 
 ### 4.3 容器、服务与阶段
 

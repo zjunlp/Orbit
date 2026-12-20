@@ -1,6 +1,8 @@
 """Benchmark evaluation through Orbit's CLI and existing daemon-owned jobs."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
@@ -45,7 +47,7 @@ class _AsyncCall:
 class EvaluationClient:
     # A report is published right after its trials end; wait this long for it before giving up.
     report_attempts, report_delay = 10, 3
-    def __init__(self, *, work_root, orbit=("orbit",), folder=""):
+    def __init__(self, *, work_root, orbit=("orbit",), folder="", on_timing=None):
         self.work_root = Path(work_root).resolve()
         self.work_root.mkdir(parents=True, exist_ok=True)
         self.orbit = [orbit] if isinstance(orbit, str) else list(orbit)
@@ -53,6 +55,45 @@ class EvaluationClient:
         self._pending = {}
         self._lock = threading.RLock()
         self._closing = False
+        self.on_timing = on_timing
+        self.timing_errors = 0
+
+    @contextmanager
+    def _timing(self, phase, *, job_id=None, request_id=None, run_id=None):
+        observer = self.on_timing
+        if observer is None:
+            yield {}
+            return
+        event = {"phase": phase, "job_id": job_id, "request_id": request_id, "ok": False,
+                 "started_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
+        if run_id is not None:
+            event["run_id"] = run_id
+        start = time.monotonic()
+        try:
+            yield event
+            event["ok"] = True
+        finally:
+            event["seconds"] = time.monotonic() - start
+            try:
+                observer(event)
+            except Exception:
+                # Observation must not cause a retry or mask the original evaluation failure.
+                with self._lock:
+                    self.timing_errors += 1
+
+    @contextmanager
+    def phase(self, phase, *, job_id=None, request_id=None):
+        """Time framework-owned improvement or feedback alongside automatic SDK timings.
+
+        The optional on_timing callback receives one dictionary per finished span on the
+        calling thread (including async workers). Keep it fast and thread-safe. ok indicates
+        that the span returned normally, independently of the score or evaluation validity.
+        """
+        if phase not in ("improve", "feedback"):
+            raise ValueError("framework phase must be 'improve' or 'feedback'")
+        identity = str(uuid.UUID(request_id)) if request_id is not None else None
+        with self._timing(phase, job_id=job_id, request_id=identity):
+            yield
 
     def _call(self, *args, payload=None, timeout=660, allow_failure=False):
         try:
@@ -119,6 +160,14 @@ class EvaluationClient:
         """Read a submitted job with its frozen methods and trials, including plugin submissions."""
         return json.loads(self._read("bench", "show", job_id, "--json").stdout)
 
+    def timeline(self, job_id):
+        """Read the job's current Run timings, including attempts outside an adopted revision."""
+        data = json.loads(self._read("bench", "timeline", job_id, "--json").stdout)
+        if (not isinstance(data, dict) or data.get("jobId") != job_id
+                or not isinstance(data.get("runs"), list)):
+            raise EvaluationError("invalid benchmark timeline", job_id=job_id)
+        return data
+
     def check(self, body):
         """Resolve the current selection on the daemon without reserving a job."""
         if body.get("expectedBenchmarkContentDigest"):
@@ -146,7 +195,8 @@ class EvaluationClient:
         if body.get("requestId") is not None:
             raise ValueError("pass request_id separately from the benchmark submission")
         identity = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
-        plan = self._plan(body, self.folder)
+        with self._timing("plan", request_id=identity):
+            plan = self._plan(body, self.folder)
         return {"schema": "orbit.evaluation-ticket/1", "request_id": identity,
                 "body": plan["body"], "folder": self.folder,
                 "payload_digest": plan["payloadDigest"], "context": context or {}}
@@ -162,7 +212,8 @@ class EvaluationClient:
         if data.get("schema") != "orbit.evaluation-ticket/1":
             raise EvaluationConflict("unsupported evaluation ticket")
         uuid.UUID(data["request_id"])
-        plan = self._plan(data["body"], data["folder"])
+        with self._timing("plan", request_id=data["request_id"]):
+            plan = self._plan(data["body"], data["folder"])
         if data["payload_digest"] != plan["payloadDigest"]:
             raise EvaluationConflict("evaluation ticket changed; prepare a new request identity")
         return plan["payloadDigest"]
@@ -184,6 +235,12 @@ class EvaluationClient:
         return ticket
 
     def _submit(self, ticket, data, digest):
+        with self._timing("submit", request_id=data["request_id"]) as event:
+            job = self._acknowledge(ticket, data, digest)
+            event["job_id"] = job["id"]
+            return job
+
+    def _acknowledge(self, ticket, data, digest):
         identity = data["request_id"]
         with self._lock:
             if self._closing:
@@ -226,6 +283,10 @@ class EvaluationClient:
         return job
 
     def _wait_job(self, job_id):
+        with self._timing("wait", job_id=job_id):
+            return self._wait_cleanup(job_id)
+
+    def _wait_cleanup(self, job_id):
         raw = self._call("bench", "wait", job_id, "--json", timeout=None, allow_failure=True)
         try:
             detail = json.loads(raw.stdout)
@@ -280,7 +341,8 @@ class EvaluationClient:
                 if detail["job"].get("reportDue"):
                     raise EvaluationError("the report for the latest results is not published yet",
                                           job_id=job["id"], retryable=True)
-                report, entries, incomplete = self._published_report(job, detail, trials)
+                with self._timing("report", job_id=job["id"]):
+                    report, entries, incomplete = self._published_report(job, detail, trials)
                 check_scope(data, job, trials)
                 if incomplete and options["on_invalid"] == "raise":
                     raise EvaluationError("benchmark report is incomplete", job_id=job["id"], detail=detail)
@@ -288,7 +350,8 @@ class EvaluationClient:
             except EvaluationError as exc:
                 if not exc.retryable or attempt == self.report_attempts - 1:
                     raise
-                time.sleep(self.report_delay)
+                with self._timing("publication_wait", job_id=job["id"]):
+                    time.sleep(self.report_delay)
         from .results import EvaluationResult
         reason = "invalid_trials" if invalid else "incomplete_report" if incomplete else None
         validity = {"valid": reason is None, "reason": reason}
@@ -309,19 +372,9 @@ class EvaluationClient:
 
     def _historical(self, job_id, revision, options, job=None, report_digest=None):
         from .results import EvaluationResult, revision_trials
-        selector = ["--latest"] if revision is None else ["--revision", str(revision)]
-        report = json.loads(self._read("bench", "report", job_id, *selector, "--json").stdout)
-        if report is None and revision is not None:
-            raise EvaluationError(f"the job has no report revision {revision}", job_id=job_id)
-        if report is None:
-            raise EvaluationError("the job has no current report: it is running, being rescored "
-                                  "or awaiting publication", job_id=job_id, retryable=True)
-        if (not isinstance(report, dict) or report.get("jobId") != job_id
-                or (revision is not None and report.get("revision") != revision)):
-            raise EvaluationError("invalid benchmark report revision", job_id=job_id)
-        if report_digest and report_digest != fingerprint(report):
-            raise EvaluationConflict("the previously delivered report has changed", job_id=job_id)
-        job = job if job is not None else self.job(job_id)["job"]
+        with self._timing("historical_report", job_id=job_id):
+            report = self._historical_report(job_id, revision, report_digest)
+            job = job if job is not None else self.job(job_id)["job"]
         result = EvaluationResult({
             "schema": "orbit.evaluation-result/1", "job": job, "report": report, "context": None}, self)
         if options["artifacts"]:
@@ -336,10 +389,26 @@ class EvaluationClient:
         result["cleanup"] = {"complete": cleaned}
         return result
 
+    def _historical_report(self, job_id, revision, report_digest):
+        selector = ["--latest"] if revision is None else ["--revision", str(revision)]
+        report = json.loads(self._read("bench", "report", job_id, *selector, "--json").stdout)
+        if report is None and revision is not None:
+            raise EvaluationError(f"the job has no report revision {revision}", job_id=job_id)
+        if report is None:
+            raise EvaluationError("the job has no current report: it is running, being rescored "
+                                  "or awaiting publication", job_id=job_id, retryable=True)
+        if (not isinstance(report, dict) or report.get("jobId") != job_id
+                or (revision is not None and report.get("revision") != revision)):
+            raise EvaluationError("invalid benchmark report revision", job_id=job_id)
+        if report_digest and report_digest != fingerprint(report):
+            raise EvaluationConflict("the previously delivered report has changed", job_id=job_id)
+        return report
+
     def query_evidence(self, body):
         """One page of a published revision's samples (``orbit evidence query``)."""
-        raw = self._read("evidence", "query", "--input", "-", "--json", payload=json.dumps(body))
-        return json.loads(raw.stdout)
+        with self._timing("evidence", job_id=body.get("job")):
+            raw = self._read("evidence", "query", "--input", "-", "--json", payload=json.dumps(body))
+            return json.loads(raw.stdout)
 
     @staticmethod
     def _listings(samples):
@@ -366,7 +435,8 @@ class EvaluationClient:
                 run_id = entry.get(f"{phase}RunId")
                 if run_id and run_id not in seen:
                     seen.add(run_id)
-                    files = json.loads(self._read("artifacts", run_id, "--json").stdout)
+                    with self._timing("artifacts", job_id=result.job_id, run_id=run_id):
+                        files = json.loads(self._read("artifacts", run_id, "--json").stdout)
                     artifacts.append({"run_id": run_id, "phase": phase, "files": files["files"],
                                       "truncated": files.get("truncated", False)})
         return artifacts
@@ -470,10 +540,12 @@ class EvaluationClient:
 
     def read_trajectory(self, run_id):
         """Read the adopted Run's ATIF, or None when no trajectory was recorded."""
-        return json.loads(self._read("trajectory", "show", run_id, "--json").stdout)
+        with self._timing("trajectory", run_id=run_id):
+            return json.loads(self._read("trajectory", "show", run_id, "--json").stdout)
 
     def read_artifact(self, run_id, path):
-        return self._read("artifact", run_id, path).stdout
+        with self._timing("artifact", run_id=run_id):
+            return self._read("artifact", run_id, path).stdout
 
     def evaluate(self, body, *, checkpoint=None, context=None, request_id=None,
                  on_invalid="raise", prefetch=None, intent=None):

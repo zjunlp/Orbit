@@ -21,6 +21,7 @@ import {
   formatUsageTable,
   suggestFragment,
 } from "./bench-format.ts";
+import { registerTiming } from "./bench-timing.ts";
 import { confirmTyped } from "./confirm.ts";
 import { compactTable as table } from "./format.ts";
 import { kv, numericOption } from "./options.ts";
@@ -330,38 +331,7 @@ export function registerBenchJobs(
       print(o.json, d, () => formatJob(d));
     });
 
-  bench
-    .command("timeline <job>")
-    .description(
-      "where a job's time went: each Run's queueing, start, run and cleanup, requests and peaks",
-    )
-    .option("--json", "print JSON")
-    .action(async (id: string, o: { json?: boolean }) => {
-      const t = await (await client()).benchTimeline(id);
-      const s = (v: number | null) => (v === null ? "-" : v.toFixed(1));
-      const pct = (xs: number[], q: number) =>
-        xs.length
-          ? [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(q * xs.length))]
-          : null;
-      print(o.json, t, () => {
-        const rows = t.runs.map((r) => [
-          r.runId,
-          r.phase ?? "-",
-          r.tasks.join(",").slice(0, 32),
-          s(r.seconds.queue),
-          s(r.seconds.start),
-          s(r.seconds.run),
-          s(r.seconds.cleanup),
-          `${r.requested.cpus}/${r.requested.memGB}G/${r.requested.gpus}`,
-          r.usage ? `${r.usage.peakCpus.toFixed(2)}/${r.usage.peakMemGB.toFixed(2)}G` : "-",
-        ]);
-        const stats = (["queue", "start", "run", "cleanup"] as const).map((k) => {
-          const xs = t.runs.map((r) => r.seconds[k]).filter((v): v is number => v !== null);
-          return `${k} p50 ${s(pct(xs, 0.5) ?? null)} s / p95 ${s(pct(xs, 0.95) ?? null)} s`;
-        });
-        return `${table([["RUN", "PHASE", "TASKS", "QUEUE s", "START s", "RUN s", "CLEANUP s", "REQ cpu/mem/gpu", "PEAK cpu/mem"], ...rows])}\n${stats.join(" · ")}`;
-      });
-    });
+  registerTiming(bench, client, print);
 
   bench
     .command("report <job>")

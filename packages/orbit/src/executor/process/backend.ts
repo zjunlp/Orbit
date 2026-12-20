@@ -90,6 +90,7 @@ export async function launchProcess(
       },
     };
     if (run.spec.auth) {
+      ctx.store.addEvent(id, "agent_prepare", "preparing Agent on host");
       const h = await ctx.prepareAgent(run, dirs);
       if (h.setup)
         throw new Error(
@@ -113,6 +114,7 @@ export async function launchProcess(
         ...cfg.auth,
       };
       writeFileSync(handoffFile(dirs), `${JSON.stringify(handoff, null, 2)}\n`, { mode: 0o600 });
+      ctx.store.addEvent(id, "agent_ready", "host Agent preparation complete");
     }
     writeShim(binDir, join(dirs.root, "shim.json"), ctx.shim as string[], cfg);
     const cwd =
@@ -199,6 +201,7 @@ export async function watchProcess(
     }
   }
   ctx.disarmTimeout(id);
+  if (exited) ctx.store.addEvent(id, "command", "main process exit observed");
   const run = ctx.mustGet(id);
   await stopUsage(ctx, run, false);
   code = readExitFile(join(ctx.dirs(id).root, "exit-code")) ?? code;
