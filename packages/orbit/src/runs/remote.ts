@@ -18,7 +18,12 @@ import { verifyInputs } from "../lib/input-pins.ts";
 import { safeJoin } from "../records/index.ts";
 import { bundleDir, isBundleHash } from "../workspace/bundle.ts";
 import type { RunContext } from "./context.ts";
-import { type DispatchResult, placementSpec, type RemoteNode } from "./placement.ts";
+import {
+  type DispatchResult,
+  placementSpec,
+  type RemoteNode,
+  remoteExecutionBlocker,
+} from "./placement.ts";
 import { hostNetworkError } from "./preflight.ts";
 
 type Context = RunContext;
@@ -174,6 +179,8 @@ export function applyRemote(ctx: Context, id: string, remote: Run, events: RunEv
   const cleaned = isTerminal(remote.state) && remote.cleanup === "done";
   run.cleanup = lost && !cleaned ? "failed" : remote.cleanup;
   run.stopRequested = sync.cancel ? "cancel" : (remote.stopRequested ?? run.stopRequested);
+  run.after = remote.after;
+  run.phases = remote.phases;
   run.usage = remote.usage;
   run.transcript = remote.transcript;
   run.trajectory = remote.trajectory;
@@ -220,9 +227,8 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
     return existing;
   }
   const spec = RunSpec.parse(input.spec);
-  if (spec.backend !== "docker") throw new UserError("only docker runs can run on another node");
-  if (spec.checkpoint) throw new UserError("checkpoint runs stay on the submitting node");
-  if (spec.services.length) throw new UserError("runs with services stay on the submitting node");
+  const blocker = remoteExecutionBlocker(spec);
+  if (blocker) throw new UserError(blocker);
   if (spec.project && !input.workspace)
     throw new UserError("a project run needs its code snapshot");
   const bundle = (hash: string) => {

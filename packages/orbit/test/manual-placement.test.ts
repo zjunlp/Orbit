@@ -176,6 +176,48 @@ it("previews without changes, rejects conflicting pins, and queues an exact busy
   expect(launch).toHaveBeenCalledExactlyOnceWith(run.id);
 });
 
+it("keeps after.copy on the submitting node even when only the worker is free", async () => {
+  const { runs, launch, resources } = fixture();
+  const worker = fixture("worker");
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  runs.setRemote({ nodes: () => [remoteNode(worker.resources)], dispatch, cancel: async () => {} });
+  resources.memory.availableGB = 0;
+  const phase = { command: ["true"], timeoutMin: 1 };
+  const after = { ...phase, copy: [{ source: "/primary/input", target: "/input" }] };
+  const local = await runs.submit({ ...spec(), after });
+  const choice = target("worker");
+  expect(await runs.previewPlacement(local.id, choice)).toMatchObject({
+    status: "blocked",
+    reason: expect.stringContaining("after.copy"),
+  });
+  await expect(runs.place(local.id, choice)).rejects.toThrow(/after\.copy/);
+  await expect(runs.submit({ ...spec({ node: "worker" }), after })).rejects.toThrow(/after\.copy/);
+  await expect(
+    worker.runs.submitRemote({
+      id: local.id,
+      origin: runs.nodeName,
+      spec: local.spec,
+      code: null,
+      workspace: null,
+      dockerfile: null,
+      agentBundle: null,
+    }),
+  ).rejects.toThrow(/after\.copy/);
+  expect(worker.runs.get(local.id)).toBeNull();
+
+  await runs.place(local.id, { mode: "auto" });
+  await runs.tick();
+  expect(runs.get(local.id)).toMatchObject({ state: "queued", remote: false, lease: null });
+  expect(dispatch).not.toHaveBeenCalled();
+  const portable = await runs.submit({ ...spec(), manual: false, after: phase });
+  await runs.tick();
+  expect(runs.get(portable.id)).toMatchObject({ remote: true, node: "worker" });
+  resources.memory.availableGB = 60;
+  await runs.tick();
+  expect(launch).toHaveBeenCalledExactlyOnceWith(local.id);
+  expect(dispatch).toHaveBeenCalledOnce();
+});
+
 it("honors a worker pin and preserves the exact multi-GPU assignment through worker admission", async () => {
   const { runs, launch } = fixture();
   const worker = fixture("worker-internal");

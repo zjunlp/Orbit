@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { afterEach, expect, it, vi } from "vitest";
+import { timelineRun } from "../src/bench/timeline.ts";
 import { formatRun } from "../src/cli/format.ts";
 import { NodeClient, NodeError } from "../src/cluster/client.ts";
 import { ClusterService } from "../src/cluster/service.ts";
@@ -273,6 +274,52 @@ it("projects sync progress through API, CLI and change events and withholds log 
     eof: false,
   });
 });
+
+it.each([false, true])(
+  "mirrors failed after-phase timing independently of the main outcome (lost: %s)",
+  async (lost) => {
+    const { run, remote, store, runs, cluster, app } = await fixture();
+    const spec = { ...run.spec, after: { command: ["false"], timeoutMin: 1 } };
+    store.putRun(Run.parse({ ...run, spec }));
+    const startedAt = "2026-01-01T00:00:01.300Z";
+    const endedAt = "2026-01-01T00:00:01.800Z";
+    const phase = { name: "finalize", attempts: 1, startedAt, deadlineAt: "2026-01-01T00:01:02Z" };
+    const pending = Run.parse({
+      ...run,
+      spec,
+      remote: false,
+      origin: "primary",
+      after: { state: "running", startedAt, endedAt: null, exitCode: null, reason: null },
+      phases: [{ ...phase, state: "running" }],
+    });
+    const failure = { state: "failed", startedAt, endedAt, reason: "exit code 1" };
+    const finished = Run.parse({
+      ...remote,
+      spec,
+      after: { ...failure, exitCode: 1 },
+      phases: [{ ...phase, ...failure }],
+    });
+    vi.mocked(NodeClient.prototype.run).mockResolvedValueOnce(pending).mockResolvedValue(finished);
+    await cluster.syncAll();
+    expect(runs.get(run.id)).toMatchObject({ after: pending.after, phases: pending.phases });
+    if (lost) runs.loseRemote(run.id, "worker removed");
+    await cluster.syncAll();
+    const saved = Run.parse(await (await app.request(`/runs/${run.id}`)).json());
+    expect(saved).toMatchObject({
+      state: lost ? "lost" : "succeeded",
+      exitCode: lost ? null : 0,
+      cleanup: "done",
+      recordSync: "complete",
+      after: finished.after,
+      phases: finished.phases,
+    });
+    expect(timelineRun(saved, [], []).measurement).toMatchObject({
+      after: { state: "failed", exitCode: 1, startedAt, endedAt },
+      phases: [{ ...phase, state: "failed", endedAt }],
+    });
+    expect(runs.applyRemote(run.id, pending, [])).toEqual(saved);
+  },
+);
 
 it("keeps cleanup current even when fetching events fails", async () => {
   const f = await fixture();

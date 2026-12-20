@@ -92,6 +92,15 @@ export function targetBlocker(
   return null;
 }
 
+/** Check the same execution constraints before dispatch and when accepting a new worker Run. */
+export function remoteExecutionBlocker(spec: RunSpec): string | null {
+  if (spec.backend !== "docker") return "process runs stay on the submitting node";
+  if (spec.checkpoint) return "checkpoint runs stay on the submitting node";
+  if (spec.services.length) return "runs with services stay on the submitting node";
+  if (spec.after?.copy.length) return "runs with after.copy host paths stay on the submitting node";
+  return null;
+}
+
 /**
  * Why `spec` can never run on `node` as it is configured now, or null. Offline nodes are judged on
  * their last report; the scheduler additionally waits for them to be online.
@@ -105,9 +114,8 @@ export function remoteBlocker(spec: RunSpec, node: RemoteNode): string | null {
     node.resources.gpuSharingVersion !== 1
   )
     return "shared GPU reservations require an updated worker";
-  if (spec.backend === "process") return "process runs stay on the submitting node";
-  if (spec.checkpoint) return "checkpoint runs stay on the submitting node";
-  if (spec.services.length) return "runs with services stay on the submitting node";
+  const blocker = remoteExecutionBlocker(spec);
+  if (blocker) return blocker;
   const host = spec.mounts.find((m) => m.source);
   if (host && !spec.solveInputs)
     return `host path mount ${host.source} stays on the submitting node`;
