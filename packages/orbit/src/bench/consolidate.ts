@@ -15,6 +15,7 @@ import {
   type Trial,
   trialRunIds,
 } from "../contracts/index.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import { UserError } from "../lib/errors.ts";
 import type { AgentFailure } from "../sessions/index.ts";
 import { batchConditions } from "./batches.ts";
@@ -149,6 +150,7 @@ function pruneInvalidRuns(attempt: ExecutionAttempt) {
 export function planConsolidation(input: {
   target: BenchJobDetail;
   donors: BenchJobDetail[];
+  reportRevisions?: ReadonlyMap<string, number | null>;
   oldRuns: ReadonlyMap<string, Run>;
   failures: ReadonlyMap<string, AgentFailure>;
   flags: BenchConsolidateInput;
@@ -329,9 +331,21 @@ export function planConsolidation(input: {
   }
   const retained = new Set([...trials.values()].flatMap(trialRunIds));
   const removedRuns = [...oldRuns.keys()].filter((rid) => !retained.has(rid));
+  // A rescore can keep every adoption and deletion ID. Pin the original attempts and
+  // verdicts too, including jobs that do not yet have a published report.
+  const results = [input.target, ...input.donors]
+    .map(({ job, trials }) => ({
+      id: job.id,
+      revision: input.reportRevisions?.get(job.id) ?? null,
+      pending: job.reportDue,
+      trials: trials.map(contentDigest).sort(),
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
   const digest = createHash("sha256")
     .update(
       JSON.stringify({
+        target: id,
+        results,
         adopted: [...adopted].sort((a, b) => a.trial.localeCompare(b.trial)),
         reclassified: [...reclassified].sort((a, b) => a.trial.localeCompare(b.trial)),
         removedRuns: [...removedRuns].sort(),

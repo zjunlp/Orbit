@@ -847,6 +847,9 @@ export class BenchService {
     const { job, trials, moved, ...out } = planConsolidation({
       target,
       donors,
+      reportRevisions: new Map(
+        all.map(({ job }) => [job.id, this.deps.store.latestReport(job.id)?.revision ?? null]),
+      ),
       oldRuns,
       failures,
       flags: f,

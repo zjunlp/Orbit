@@ -6,6 +6,7 @@ import { afterEach, expect, it } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
+import { buildReport } from "../src/bench/summary.ts";
 import { tryConnect } from "../src/client/index.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { BenchJob, Outcome, Run, Trial } from "../src/contracts/index.ts";
@@ -46,6 +47,62 @@ it("rejects a changed preview before mutating jobs, ownership or files", async (
   expect(f.store.trialByRun("source.a-solve")?.id).toBe("source.a");
   for (const id of changed.removedRuns) expect(existsSync(join(f.paths.runs, id))).toBe(true);
 });
+
+it("requires a new preview after a source rescore with the same adoption and deletion lists", async () => {
+  const f = fixture();
+  const body = { sources: ["source"] };
+  const preview = await f.bench.consolidate("target", body);
+  const trial = f.store.getTrial("source.a");
+  const verify = f.store.getRun("source.a-verify");
+  if (!trial?.outcome || !trial.solveRunId || !verify) throw new Error("missing fixture");
+  const next = { ...verify, id: "verify-again" };
+  f.store.putRun(next);
+  f.store.putTrial({
+    ...trial,
+    history: [{ verifyRunId: verify.id, outcome: trial.outcome, endedAt: at }],
+    verifyRunId: next.id,
+    outcome: { ...trial.outcome, score: 1 },
+  });
+  const fresh = await f.bench.consolidate("target", body);
+  expect(fresh).toEqual({ ...preview, digest: fresh.digest });
+  await expect(
+    f.bench.consolidate("target", { ...body, dryRun: false, expect: preview.digest }),
+  ).rejects.toThrow("plan changed since preview");
+  expect(f.store.getTrial("target.a")?.solveRunId).toBe("target.a-solve");
+  expect(f.store.getJob("source")).not.toBeNull();
+  for (const id of [trial.solveRunId, verify.id, next.id])
+    expect(f.store.trialByRun(id)?.id).toBe(trial.id);
+  expect(existsSync(join(f.runs.dirs(verify.id).output, "answer"))).toBe(true);
+  await f.bench.consolidate("target", { ...body, dryRun: false, expect: fresh.digest });
+  expect(f.store.getTrial("target.a")).toMatchObject({
+    verifyRunId: next.id,
+    outcome: { score: 1 },
+    history: [{ verifyRunId: verify.id, outcome: { score: 0 } }],
+  });
+});
+
+it.each(["target", "source"])(
+  "pins the %s report revision and verdict independently",
+  async (id) => {
+    const f = fixture();
+    const body = { sources: ["source"] };
+    const { job, trials } = f.bench.job(id);
+    const preview = await f.bench.consolidate("target", body);
+    f.store.addReport(buildReport(job, trials, "finished", 1, at));
+    await expect(
+      f.bench.consolidate("target", { ...body, dryRun: false, expect: preview.digest }),
+    ).rejects.toThrow("plan changed since preview");
+    const published = await f.bench.consolidate("target", body);
+    const t = f.store.getTrial(id === "target" ? "target.b" : "source.a");
+    if (!t?.outcome) throw new Error("missing fixture");
+    f.store.putTrial({ ...t, outcome: { ...t.outcome, score: 1 } });
+    await expect(
+      f.bench.consolidate("target", { ...body, dryRun: false, expect: published.digest }),
+    ).rejects.toThrow("plan changed since preview");
+    expect(f.store.latestReport(id)?.revision).toBe(1);
+    expect(f.store.trialByRun("source.a-solve")?.id).toBe("source.a");
+  },
+);
 
 it("refuses to prune a donor whose prior attempt is unknown", async () => {
   const f = fixture();
