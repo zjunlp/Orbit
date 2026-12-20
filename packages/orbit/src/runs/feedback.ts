@@ -124,7 +124,9 @@ export async function propose(
         }
       : submitted;
     const ms = workloadDuration(hint, run.spec.tags, elapsed, Boolean(run.endedAt));
-    return { id: run.id, hint, ms, fit: 0, createdAtMs, forecast };
+    const firstSolveLeased =
+      run.spec.tags.phase === "solve" ? forecast?.structure?.firstSolveLeased : undefined;
+    return { id: run.id, hint, ms, fit: 0, createdAtMs, forecast, firstSolveLeased };
   }
   const ready: Work[] = [];
   let slots = Infinity;

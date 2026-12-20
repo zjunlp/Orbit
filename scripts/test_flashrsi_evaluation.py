@@ -21,6 +21,7 @@ sys.path[:0] = [
 ]
 
 from orbit_evals import EvaluationError, EvaluationResult, predict_workload, scheduling_progress
+from orbit_rsi._scheduling import StructurePlan
 from orbit_rsi.flashrsi import create_evaluator
 from orbit_rsi.flashrsi.candidate import credentials, solve
 from orbit_rsi.flashrsi.feedback import _cli, _native, project, scoring
@@ -34,6 +35,55 @@ if AVAILABLE:
 
 class FeedbackContracts(unittest.TestCase):
     """These checks do not require an external checkout."""
+
+    def test_full_and_native_gepa_guards(self):
+        settings = dict(id="full", method="gepa", mode="full", rounds=10,
+                        train=100, dev=12, separate_verifies=True)
+        def compile_plan(**changes):
+            return StructurePlan({**settings, **changes}, methods=("gepa", "opro")).structure
+
+        full = compile_plan()
+        baseline = full("gepa-baseline")
+        self.assertEqual(baseline["current"], {"solves": 12, "separateVerifies": 12})
+        self.assertEqual(baseline["outgoing"], {"kind": "required", "next": {
+            "stage": "parent", "gate": "direct", "solves": 100, "separateVerifies": 100}})
+        for i in range(10):
+            parent = full(f"gepa-{i}-parent")
+            self.assertEqual(parent["measurement"], i)
+            self.assertEqual(parent["outgoing"]["next"]["gate"], "proposal-or-replay")
+            screen = full(f"gepa-{i}-screen")
+            self.assertEqual(screen["measurement"], i + 1)
+            self.assertEqual(screen["current"]["solves"], 100)
+            dev = full(f"gepa-{i}-dev")
+            self.assertEqual(dev["measurement"], i + 1)
+            self.assertEqual(dev["remainingMeasurements"], 9 - i)
+            if i < 9:
+                self.assertEqual(screen["outgoing"], {"kind": "conditional"})
+                self.assertEqual(dev["outgoing"], baseline["outgoing"])
+        self.assertEqual(screen["outgoing"], {"kind": "conditional", "next": {
+            "stage": "dev", "gate": "direct", "solves": 12, "separateVerifies": 12}})
+        self.assertEqual(dev["outgoing"], {"kind": "terminal"})
+        with self.assertRaises(ValueError):
+            full("gepa-10-parent")
+        native = compile_plan(mode="native", minibatch=3)
+        self.assertEqual(native("gepa-0-parent")["outgoing"], {"kind": "conditional"})
+        self.assertEqual(native("gepa-0-screen")["current"]["solves"], 3)
+        self.assertEqual(native("gepa-1-dev")["outgoing"]["kind"], "conditional")
+        for invalid in ({}, {"minibatch": 0}, {"minibatch": 101}):
+            with self.assertRaises(ValueError):
+                compile_plan(mode="native", **invalid)
+
+    def test_opro_replays_and_native_members(self):
+        plan = dict(id="full", method="opro", mode="full", rounds=10,
+                    train=14, separate_verifies=False)
+        full = StructurePlan(plan, methods=("opro",)).structure
+        self.assertEqual(full("opro-baseline")["measurement"], 0)
+        self.assertEqual(full("opro-0")["outgoing"], {"kind": "required", "next": {
+            "stage": "train", "gate": "proposal-or-replay", "solves": 14, "separateVerifies": 0}})
+        self.assertEqual(full("opro-9")["outgoing"], {"kind": "terminal"})
+        native = StructurePlan({**plan, "mode": "native"}, methods=("opro",)).structure
+        self.assertEqual(native("opro-0")["outgoing"], {"kind": "conditional"})
+        self.assertEqual(native("opro-9")["outgoing"], {"kind": "conditional"})
 
     def test_score_units_use_official_not_primary(self):
         catalog = {
@@ -467,6 +517,31 @@ class FlashRSIEvaluationTests(unittest.TestCase):
         self.assertEqual(schedule(batch="gepa-5-parent")["online"], {
             "stage": "parent", "previous": "gepa-3-parent",
         })
+
+    def test_planned_gepa_preserves_replay_and_expansion(self):
+        options = {"scheduling": {"chain": "flash", "released_at_ms": 100,
+            "plan": dict(id="full", method="gepa", mode="full", rounds=2,
+                         train=1, dev=1, separate_verifies=False)}}
+        provider = FlashRSIBenchmark(options, self.config, self.client, self.catalog)
+        provider.load()
+        schedule = provider.scheduling_workload
+        schedule(batch="gepa-baseline")
+        schedule(batch="gepa-0-parent")
+        replay = schedule(batch="gepa-0-screen")
+        self.assertEqual(replay["progress"]["rounds"], 0)
+        self.assertEqual(replay["structure"]["measurement"], 1)
+        self.assertEqual(schedule(batch="gepa-1-parent")["online"]["continued"], False)
+        screen = schedule(batch="gepa-1-screen", proposal="gepa-1-screen", elapsed_ms=11)
+        dev = schedule(batch="gepa-1-dev")
+        self.assertEqual(dev["progress"], screen["progress"])
+        self.assertEqual(dev["structure"]["outgoing"]["kind"], "terminal")
+        self.assertNotIn("structure", schedule(batch="test"))
+        def run():
+            return asyncio.run(provider.evaluate(self.target, provider.dev,
+                                                 call_id="flash-gepa-1-dev", workload=dev))
+        self.assertEqual(run(), run())
+        self.assertEqual(len(self.client.calls), 1)
+        self.assertEqual(self.client.calls[0][0]["workload"], dev)
 
     def test_opro_siblings_share_one_edge_and_heldout_is_excluded(self):
         options = {"scheduling": {"chain": "opro", "released_at_ms": 100,

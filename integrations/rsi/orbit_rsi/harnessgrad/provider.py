@@ -13,10 +13,14 @@ from orbit_evals import (
 )
 
 from .._binding import HarnessBinding, selected_agent
+from .._scheduling import StructurePlan
 from .feedback import TRACE_PATH, measurement
 
 
 class _HarnessGradSchedule(ChainSchedule):
+    def _prepare_plan(self, plan):
+        return StructurePlan(plan, methods=("dgm", "rrsi"))
+
     def _transition(self, previous, batch):
         if batch.startswith("eval-"):
             return None, None
@@ -130,7 +134,7 @@ class HarnessGradProvider:
 
     def evaluate(self, candidate, task_ids, trials, context, *, workload=None):
         if self.scheduling_workload is not None:
-            self.scheduling_workload.check(workload)
+            self.scheduling_workload.check(workload, solves=len(task_ids) * trials)
         if context.get('jobs', 1) != 1:
             raise ValueError('HarnessGrad jobs is a native worker limit; configure concurrency through Orbit resource policies instead')
         checkpoint = Path(context['artifacts_dir']) / 'orbit'
@@ -157,7 +161,7 @@ class HarnessGradProvider:
         """Reopen the exact submission, without reconstructing a source or bundle."""
         checkpoint = Path(context['artifacts_dir']) / 'orbit'
         if self.scheduling_workload is not None:
-            self.scheduling_workload.check(workload)
+            self.scheduling_workload.check(workload, solves=len(task_ids) * trials)
         if not (checkpoint / 'ticket.json').exists():
             raise EvaluationConflict('the retained HarnessGrad round has no Orbit checkpoint')
         intent = self._intent(candidate, task_ids, trials, context, workload=workload)

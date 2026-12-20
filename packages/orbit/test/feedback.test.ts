@@ -350,3 +350,83 @@ it("keeps an unknown successor distinct from a terminal while comparing current 
   };
   expect(pick([known, short], "gap-only").id).toBe("long");
 });
+
+function planned(id: string, ms: number, tail?: number, gapMs?: number): Work {
+  const counts = { solves: 1, separateVerifies: 0 };
+  const next = { ...counts, stage: "train", gate: "generate" as const };
+  return {
+    ...cold(id),
+    ms,
+    firstSolveLeased: true,
+    hint: {
+      ...cold(id).hint,
+      online: { stage: "step" },
+      structure: {
+        version: 1,
+        planId: "demo",
+        stage: "train",
+        measurement: 0,
+        current: counts,
+        remainingMeasurements: 1,
+        outgoing: { kind: "conditional", next },
+      },
+    },
+    forecast: {
+      solveSamples: 1,
+      verifySamples: 0,
+      workSamples: 0,
+      continuations: 0,
+      opportunities: 0,
+      structure: { firstSolveLeased: true, kind: "conditional", workMs: tail, gapMs, next },
+    },
+  };
+}
+it("covers a feasible chain before ranking work and only rotates on missing durations", () => {
+  const a = planned("a", 10, 100),
+    b = planned("b", 20, 200);
+  b.firstSolveLeased = false;
+  expect(pick([a, b], "structure-first")).toMatchObject({
+    id: "b",
+    structure: { mode: "coverage" },
+  });
+  expect(pick([a, b], "coverage-first").id).toBe("b");
+  expect(pick([a, b], "fifo").id).toBe("a");
+  b.firstSolveLeased = true;
+  b.ms = undefined;
+  expect(chooseRun("structure-first", [a, b], [], [], 1, new Map([["a", 1]]))).toMatchObject({
+    id: "b",
+    structure: { mode: "rotation" },
+  });
+});
+it("uses physical work before the first known gap and preserves the visible winner on ties", () => {
+  const a = planned("a", 10, 100, 500),
+    b = planned("b", 20, 200);
+  const result = pick([a, b], "structure-first");
+  expect(result).toMatchObject({
+    id: "b",
+    structure: { mode: "work", referenceId: "a", comparableBatches: 2 },
+  });
+  expect(pick([a, b], "coverage-first").id).toBe("a");
+  expect(pick([a, planned("b", 20, 200, 10)], "structure-first")).toMatchObject({
+    id: "a",
+    structure: { mode: "work-gap" },
+  });
+  expect(pick([a, planned("b", 20, 100)], "structure-first").id).toBe("a");
+  expect(pick([planned("c", 5), a, b], "structure-first")).toMatchObject({
+    id: "c",
+    fallback: "missing-successor",
+  });
+  expect(SchedulingDecision.parse({ ...result, planningMs: 1 }).id).toBe("b");
+});
+it("does not rank through an inconsistent declaration or mix releases", () => {
+  const a = planned("a", 10, 100),
+    b = planned("b", 20, 200);
+  const conflict = planned("b", 10, 15);
+  if (conflict.hint.structure) conflict.hint.structure.measurement = 1;
+  expect(chooseRun("structure-first", [a, b], [conflict], [], 1, new Map()).fallback).toBe(
+    "inconsistent",
+  );
+  b.firstSolveLeased = false;
+  if (b.hint.progress) b.hint.progress.releasedAtMs++;
+  expect(pick([a, b], "structure-first").id).toBe("a");
+});

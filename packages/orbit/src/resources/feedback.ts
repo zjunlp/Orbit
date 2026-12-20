@@ -10,6 +10,7 @@ export type Work = {
   id: string;
   hint: SchedulingWorkload;
   forecast?: SchedulingDecision["forecast"];
+  firstSolveLeased?: boolean;
   ms?: number;
   createdAtMs?: number;
   fit: number;
@@ -90,7 +91,7 @@ function project(first: Candidate, order: Batch[], initial: number[], masked: bo
   };
 }
 
-type Ordering = Exclude<SchedulingPolicy, "static-split">;
+type Ordering = Exclude<SchedulingPolicy, "static-split" | "coverage-first" | "structure-first">;
 type Fallbacks = Partial<Record<SchedulingPolicy, NonNullable<SchedulingDecision["fallback"]>>>;
 export type CaasConfig = Pick<NonNullable<SchedulingDecision["caas"]>, "bandSec" | "bucketSec">;
 export const defaultCaas: CaasConfig = { bandSec: 30, bucketSec: 1 };
@@ -188,7 +189,20 @@ export function chooseRun(
   } satisfies Record<Ordering, string>;
   const idle = Math.max(1, Math.min(freeSlots, ready.length + pending.length));
   const projections = batchChoices(ready, active, pending, idle, choices, fallbacks);
-  const id = policy === "static-split" ? oldest.id : choices[policy];
+  const extra: Partial<Record<SchedulingPolicy, string>> = {};
+  let structure: SchedulingDecision["structure"];
+  if (policy === "coverage-first" || policy === "structure-first") {
+    const result = structuredOrder(ready, active, pending, choices, fallbacks);
+    extra["coverage-first"] = result.coverage;
+    extra["structure-first"] = result.pick;
+    structure = policy === "structure-first" ? result.details : result.base;
+  }
+  const id =
+    policy === "static-split"
+      ? oldest.id
+      : policy === "structure-first" || policy === "coverage-first"
+        ? (extra[policy] ?? oldest.id)
+        : choices[policy];
   return {
     id,
     forecast: ready.find((x) => x.id === id)?.forecast,
@@ -197,12 +211,80 @@ export function chooseRun(
     fallbacks,
     caas: caas?.caas,
     // Static quotas change the feasible set. Only report this choice when enforced.
-    choices: policy === "static-split" ? { ...choices, "static-split": oldest.id } : choices,
+    choices:
+      policy === "static-split"
+        ? { ...choices, "static-split": oldest.id }
+        : { ...choices, ...extra },
+    ...(structure && { structure }),
     projections,
     feasibleRuns: ready.length,
     feasibleChains: new Set(ready.map((x) => x.hint.chain)).size,
     slots: active.length + idle,
   };
+}
+
+/** Compare one declared successor per batch. Unknown gaps are omitted for all
+ * candidates together. A conditional cost is work on arrival, never a promise. */
+function structuredOrder(
+  ready: Work[],
+  active: Work[],
+  pending: Work[],
+  choices: Record<Ordering, string>,
+  fallbacks: Fallbacks,
+) {
+  type Detail = NonNullable<SchedulingDecision["structure"]>;
+  const visible = choices["no-feedback"];
+  const release = ready[0]?.hint.progress?.releasedAtMs;
+  const eligible =
+    release !== undefined &&
+    ready.every((x) => x.forecast?.structure && x.hint.progress?.releasedAtMs === release);
+  const first = eligible && ready.find((x) => x.firstSolveLeased === false);
+  const missing = fallbacks["no-feedback"] === "missing-duration";
+  const coverage = first ? first.id : eligible && missing ? choices["chain-rr"] : visible;
+  const base: Detail = {
+    mode: first ? "coverage" : eligible && missing ? "rotation" : "visible",
+    referenceId: visible,
+    comparableBatches: 0,
+  };
+  const keep = (reason?: NonNullable<SchedulingDecision["fallback"]>) => {
+    if (reason) fallbacks["structure-first"] = reason;
+    return { coverage, pick: coverage, base, details: base };
+  };
+  if (first) return keep();
+  if (fallbacks["no-feedback"]) {
+    fallbacks["coverage-first"] = fallbacks["no-feedback"];
+    return keep(fallbacks["no-feedback"]);
+  }
+  if (!eligible) return keep("missing-successor");
+  const candidates = new Map<string, Work>();
+  for (const x of ready) {
+    const prev = candidates.get(key(x));
+    if (!prev || (x.ms ?? 0) > (prev.ms ?? 0)) candidates.set(key(x), x);
+  }
+  if (candidates.size < 2) return keep();
+  for (const x of [...ready, ...active, ...pending]) {
+    const rep = candidates.get(key(x));
+    if (rep && JSON.stringify(rep.hint.structure) !== JSON.stringify(x.hint.structure))
+      return keep("inconsistent");
+  }
+  const costs: { id: string; work: number; gap?: number }[] = [];
+  for (const x of candidates.values()) {
+    const f = x.forecast?.structure;
+    if (f?.kind === "terminal") costs.push({ id: x.id, work: 0, gap: 0 });
+    else if (f?.workMs !== undefined) costs.push({ id: x.id, work: f.workMs, gap: f.gapMs });
+  }
+  // No unknown candidate loses its turn. Do not compare a declared tail against an implicit zero.
+  const reference = costs.find((x) => x.id === visible);
+  if (!reference || costs.length < 2) return keep("missing-successor");
+  const withGap = costs.every((x) => x.gap !== undefined);
+  const score = (x: typeof reference) => x.work + (withGap ? (x.gap ?? 0) : 0);
+  const best = costs.reduce((a, b) => (score(b) > score(a) ? b : a), reference);
+  const details: Detail = {
+    mode: withGap ? "work-gap" : "work",
+    referenceId: visible,
+    comparableBatches: costs.length,
+  };
+  return { coverage, pick: best.id, base, details };
 }
 
 function batchChoices(

@@ -511,6 +511,7 @@ const folderQuery = (f?: string) => (f ? `?folder=${enc(f)}` : "");
 /** Each dispatched Run contributes once, including cold starts and fallbacks. */
 export function schedulingForecastCoverage({ runs }: BenchTimeline) {
   const coverage = {
+    structuralWork: { estimated: 0, total: 0 },
     solve: { estimated: 0, total: 0 },
     verify: { estimated: 0, total: 0 },
     next: { estimated: 0, total: 0 },
@@ -522,6 +523,10 @@ export function schedulingForecastCoverage({ runs }: BenchTimeline) {
       coverage[phase].total++;
       const ms = phase === "solve" ? forecast.solveMs : forecast.verifyMs;
       if (ms !== undefined) coverage[phase].estimated++;
+    }
+    if (forecast.structure?.next) {
+      coverage.structuralWork.total++;
+      if (forecast.structure.workMs !== undefined) coverage.structuralWork.estimated++;
     }
     coverage.next.total++;
     if (forecast.next) coverage.next.estimated++;

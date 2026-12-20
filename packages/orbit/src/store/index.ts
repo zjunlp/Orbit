@@ -353,7 +353,10 @@ export class Store {
   *onlineRuns(chain: string, releasedAtMs: number): Iterable<Run> {
     const rows = this.db
       .prepare(
-        `SELECT doc FROM runs WHERE created_at >= ? AND state = 'succeeded'
+        `SELECT doc FROM runs WHERE created_at >= ?
+       AND (state = 'succeeded' OR (json_type(doc, '$.lease') = 'object'
+         AND json_extract(doc, '$.spec.tags.phase') = 'solve'
+         AND json_type(doc, '$.spec.workload.structure') = 'object'))
        AND json_extract(doc, '$.spec.workload.chain') = ?
        AND json_extract(doc, '$.spec.workload.progress.releasedAtMs') = ?
        AND json_type(doc, '$.spec.workload.online') = 'object'`,

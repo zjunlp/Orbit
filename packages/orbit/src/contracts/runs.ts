@@ -342,6 +342,32 @@ const OnlineBatch = z
     "a labeled edge requires a predecessor and a gap only on continuation",
   );
 
+const PhysicalCounts = z.strictObject({
+  solves: z.int().positive(),
+  separateVerifies: z.int().nonnegative(),
+});
+const NextStage = PhysicalCounts.extend({
+  stage: ProfileName,
+  gate: z.enum(["direct", "generate", "proposal-or-replay"]),
+});
+const StageKind = z.enum(["required", "conditional", "terminal", "unknown"]);
+
+/** Frozen protocol facts. A measurement can advance even when a proposal did not. */
+const Structure = z.strictObject({
+  version: z.literal(1),
+  planId: ProfileName,
+  measurement: z.int().nonnegative(),
+  stage: ProfileName,
+  current: PhysicalCounts,
+  remainingMeasurements: z.int().nonnegative(),
+  outgoing: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("required"), next: NextStage }),
+    z.strictObject({ kind: z.literal("conditional"), next: NextStage.optional() }),
+    z.strictObject({ kind: z.literal("terminal") }),
+    z.strictObject({ kind: z.literal("unknown") }),
+  ]),
+});
+
 /** Queue order only. Cold starts can declare identity and progress without forecasts. */
 export const SchedulingWorkload = z
   .strictObject({
@@ -352,7 +378,12 @@ export const SchedulingWorkload = z
     verifyMs: z.int().positive().optional(),
     next: Successor.optional(),
     online: OnlineBatch.optional(),
+    structure: Structure.optional(),
   })
+  .refine(
+    (w) => !w.structure || (!!w.online && !w.next && !w.solveMs && !w.verifyMs),
+    "structure requires online estimates without imported priors",
+  )
   .refine(
     (w) => !w.online || (w.progress !== undefined && w.online.previous !== w.batch),
     "online estimation requires progress and a distinct predecessor",
@@ -392,6 +423,8 @@ export const SchedulingPolicy = z.enum([
   "feedback-first",
   "no-feedback",
   "lookahead",
+  "coverage-first",
+  "structure-first",
 ]);
 export type SchedulingPolicy = z.infer<typeof SchedulingPolicy>;
 
@@ -412,8 +445,24 @@ export const SchedulingDecision = z
     policy: z.string().min(1),
     fallback: SchedulingFallback.optional(),
     adaptive: AdaptiveConcurrency.optional(),
+    structure: z
+      .object({
+        mode: z.enum(["coverage", "rotation", "visible", "work", "work-gap"]),
+        referenceId: z.string().min(1),
+        comparableBatches: z.int().nonnegative(),
+      })
+      .optional(),
     forecast: z
       .object({
+        structure: z
+          .object({
+            firstSolveLeased: z.boolean(),
+            kind: StageKind,
+            next: NextStage.optional(),
+            workMs: z.int().positive().optional(),
+            gapMs: z.int().nonnegative().optional(),
+          })
+          .optional(),
         solveSamples: z.int().nonnegative(),
         verifySamples: z.int().nonnegative(),
         opportunities: z.int().nonnegative(),

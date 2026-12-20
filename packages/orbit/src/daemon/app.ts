@@ -13,6 +13,7 @@ import {
   CHECK_AGENT_VERSION,
   CHECK_BENCHMARK_CONTENT,
   CHECK_EXPECTED_IDENTITIES,
+  CHECK_SCHEDULING_STRUCTURE,
   type Health,
   type LoginCode,
 } from "../contracts/index.ts";
@@ -76,7 +77,12 @@ export function createApp(deps: AppDeps): Hono {
       version: VERSION,
       pid: process.pid,
       startedAt: deps.startedAt,
-      checks: [CHECK_EXPECTED_IDENTITIES, CHECK_BENCHMARK_CONTENT, CHECK_AGENT_VERSION],
+      checks: [
+        CHECK_EXPECTED_IDENTITIES,
+        CHECK_BENCHMARK_CONTENT,
+        CHECK_AGENT_VERSION,
+        CHECK_SCHEDULING_STRUCTURE,
+      ],
     }),
   );
   api.post("/login-code", (c) => {

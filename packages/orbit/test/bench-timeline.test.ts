@@ -127,6 +127,73 @@ it("keeps a historical decision with a retired policy and a smaller choice set",
   expect(timelineRun(run, events, []).scheduling).toEqual(legacy);
 });
 
+function timelineCli(data: BenchTimeline) {
+  const client = new OrbitClient({ url: "http://127.0.0.1:7717", token: "fixture", pid: 1 });
+  const timeline = vi.spyOn(client, "benchTimeline").mockResolvedValue(data);
+  async function invoke(...flags: string[]) {
+    const cli = new Command();
+    let output: unknown;
+    registerBenchJobs(
+      cli,
+      async () => client,
+      (json, value, text) => {
+        output = json ? value : text();
+      },
+    );
+    await cli.parseAsync(["timeline", "j", ...flags], { from: "user" });
+    return output;
+  }
+  return { timeline, invoke };
+}
+
+it("preserves structure decisions and counts only declared successors for work coverage", async () => {
+  const { run, events, ev } = fixture();
+  const next = { stage: "train", gate: "generate", solves: 2, separateVerifies: 0 };
+  const modes = ["coverage", "rotation", "visible", "work", "work-gap"];
+  const runs = modes.map((mode) => {
+    const ranked = mode === "work" || mode === "work-gap";
+    const referenceId = ranked ? "other" : mode;
+    const scheduling = {
+      ...decision,
+      id: mode,
+      policy: "structure-first",
+      choices: { "coverage-first": referenceId, "structure-first": mode },
+      structure: { mode, referenceId, comparableBatches: ranked ? 2 : 0 },
+      projections: [],
+      forecast: {
+        solveSamples: ranked ? 1 : 0,
+        verifySamples: 0,
+        workSamples: 0,
+        opportunities: 0,
+        continuations: 0,
+        ...(ranked && { solveMs: 100 }),
+        structure: {
+          firstSolveLeased: mode !== "coverage",
+          ...(mode === "visible" ? { kind: "terminal" } : { kind: "conditional", next }),
+          ...(ranked && { workMs: 200 }),
+          ...(mode === "work-gap" && { gapMs: 25 }),
+        },
+      },
+    };
+    const event = { ...ev(7, "00:10", "scheduling", JSON.stringify(scheduling)), runId: mode };
+    const row = timelineRun({ ...run, id: mode }, [...events, event], []);
+    expect(row.scheduling).toEqual(scheduling);
+    return row;
+  });
+  const data = BenchTimeline.parse({
+    jobId: "j",
+    createdAt: run.createdAt,
+    endedAt: run.endedAt,
+    runs: [...runs, { ...timelineRun(run, events, []), scheduling: decision }],
+  });
+  const { invoke } = timelineCli(data);
+  const summary = await invoke();
+  expect(summary).toContain("Structure · 1 first solves · 1 rotations · 2 ranked · 1 visible");
+  expect(summary).toContain("structure-first vs coverage-first · differ in 2/5 comparisons");
+  expect(summary).toContain("Dispatch estimates · structuralWork 2/4 · solve 2/5 · next 0/5");
+  expect(JSON.parse(JSON.stringify(await invoke("--json")))).toEqual(data);
+});
+
 it("summarizes multi-chain comparisons without counting fallbacks or changing JSON", async () => {
   const { run, events } = fixture();
   const row = timelineRun(run, events, []);
@@ -149,21 +216,7 @@ it("summarizes multi-chain comparisons without counting fallbacks or changing JS
       { ...row, runId: "u" },
     ],
   });
-  const client = new OrbitClient({ url: "http://127.0.0.1:7717", token: "fixture", pid: 1 });
-  const timeline = vi.spyOn(client, "benchTimeline").mockResolvedValue(data);
-  async function invoke(...flags: string[]) {
-    const cli = new Command();
-    let output: unknown;
-    registerBenchJobs(
-      cli,
-      async () => client,
-      (json, value, text) => {
-        output = json ? value : text();
-      },
-    );
-    await cli.parseAsync(["timeline", "j", ...flags], { from: "user" });
-    return output;
-  }
+  const { timeline, invoke } = timelineCli(data);
   const summary = await invoke();
   expect(summary).toContain("3 decisions · 2 with ≥2 feasible chains");
   expect(summary).toContain("lookahead vs feedback-first · differ in 1/1 comparisons");

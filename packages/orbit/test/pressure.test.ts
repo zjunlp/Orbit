@@ -70,3 +70,49 @@ it("rejects symlinks and named pipes without waiting for a writer", async () => 
   for (const other of [`${path}.link`, `${path}.fifo`])
     expect(await readPressure(now, other)).toMatchObject({ stale: true });
 });
+
+it("v2 keeps queue pressure when the latency series is absent, invalid or older", async () => {
+  const path = fixture();
+  for (const latency of [
+    {},
+    { latencyMs: -1 },
+    { latencyMs: 15, latencyAtMs: now - 30_001 },
+    { latencyMs: 15, latencyAtMs: now + 1 },
+  ]) {
+    writeFileSync(path, JSON.stringify({ observedAtMs: now, waiting: 3, ...latency }));
+    const signals = await readPressure(now, path, 2);
+    expect(signals).toMatchObject({ waiting: 3, queueAgeMs: 0, latencyStale: true });
+    expect(signals.latencyMs).toBeUndefined();
+    expect(signals.stale).toBeUndefined();
+  }
+  writeFileSync(
+    path,
+    JSON.stringify({ ...snapshot, observedAtMs: now - 40_000, latencyAtMs: now }),
+  );
+  const stale = await readPressure(now, path, 2);
+  expect(stale).toMatchObject({ stale: true, latencyMs: 3.5 });
+  expect(stale.waiting).toBeUndefined();
+});
+
+it("v2 accepts only bounded rolling coverage and retains the safe file reader", async () => {
+  const path = fixture();
+  const rolling = { windowMs: 60_000, queueCoverageMs: 55_000, queuePeak: 2, requests: 24 };
+  const group = { latencySamples: 18, latencyGroup: "small-1" };
+  writeFileSync(path, JSON.stringify({ ...snapshot, ...rolling, ...group }));
+  expect(await readPressure(now, path, 2)).toMatchObject({
+    ...rolling,
+    ...group,
+    waiting: 0,
+    latencyMs: 3.5,
+  });
+  expect((await readPressure(now, path)).queueCoverageMs).toBeUndefined();
+  writeFileSync(path, JSON.stringify({ ...snapshot, ...rolling, queueCoverageMs: 61_000 }));
+  expect((await readPressure(now, path, 2)).queueCoverageMs).toBeUndefined();
+  symlinkSync(path, `${path}.link`);
+  expect(await readPressure(now, `${path}.link`, 2)).toMatchObject({
+    stale: true,
+    latencyStale: true,
+  });
+  writeFileSync(path, JSON.stringify(snapshot) + " ".repeat(65_536));
+  expect(await readPressure(now, path, 2)).toMatchObject({ stale: true, latencyStale: true });
+});
