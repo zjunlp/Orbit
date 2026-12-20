@@ -1,4 +1,4 @@
-# Loop and MiniAgent workspace agents
+# Loop, MiniSWE and MiniAgent workspace agents
 
 Use this example with the [RSI evaluation guide](../../../docs/guides/rsi-evaluation.md).
 Orbit runs the selected candidate inside each benchmark workspace. The benchmark
@@ -35,6 +35,55 @@ orbit auth add solver-miniagent --harness orbit-miniagent --kind relay \
   --base-url "$SOLVER_URL" --model "$SOLVER_MODEL" --key-stdin < "$RELAY_KEY_FILE"
 ```
 
+## Prepare MiniSWE for HarnessGrad
+
+Use HarnessGrad's reviewed mini-SWE-agent 2.4.6 source. The builder checks the
+package against its source manifest and carries the license into the bundle.
+Keep the original agent loop, local environment, tool parser and YAML prompts.
+The entrypoint supplies an OpenAI-compatible chat client, records token usage
+and returns tool results to the agent. The relay must support chat completions
+with tool calls. A provider key belongs only in the upstream relay.
+
+Use a prefix with the OpenAI SDK, Jinja2, PyYAML, python-dotenv, platformdirs,
+rich, Pydantic and their dependencies. Use a dedicated editor virtual environment
+with the same dependencies inside the method sandbox. The solver prefix and the
+editor must remain separate from the editable candidate.
+
+```sh
+python3 examples/rsi/workspace/miniswe_bundle.py "$HG/base_harness/miniswe" "$STUDY/h0"
+cp -a "$STUDY/h0" "$STUDY/editor"
+python3 examples/rsi/workspace/pack.py "$PREFIX" "$STUDY/runtime" \
+  --miniswe-version 2.4.6 --turns 32 --tokens 8192
+orbit agent add "$STUDY/runtime/miniswe.json"
+orbit auth add solver-miniswe --harness orbit-miniswe --kind relay \
+  --base-url "$SOLVER_URL" --model "$SOLVER_MODEL" --key-stdin < "$RELAY_KEY_FILE"
+```
+
+For the fixed editor, create an executable `$STUDY/editor/mini` as follows.
+
+```sh
+#!/bin/sh
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+exec "$here/../editor-env/bin/python3.12" -I -B "$here/agent.py" "$@"
+```
+
+Use a HarnessGrad checkout supporting `argv_style: miniswe`. Running candidates
+through Orbit also requires the [external evaluation hooks](../../../docs/guides/rsi-evaluation.md#harnessgrad).
+The editor can be used independently. Point
+`HG_IMPROVER_CONFIG` at a private registry with a `miniswe` CLI entry.
+Set `launcher` to the absolute editor launcher path and include the prefix
+and editor environment in `runtime`. Supply `base_url`, `model`, `provider` and
+`api_key_env: HG_IMPROVER_API_KEY`. Use a separate scoped relay token for the
+editor. Select `--harness-path "$STUDY/h0" --improver miniswe`. The editor
+must submit successfully for its changes to be accepted.
+
+Check both CLIs against a synthetic loopback endpoint without running a benchmark.
+
+```sh
+ORBIT_MINISWE_FIXTURE="$STUDY" python3 -B scripts/test_rsi_miniswe.py
+```
+
 ## Connect a candidate
 
 Use the framework provider with `bundle_from: "."`. Keep the CLI runtime fixed while
@@ -44,11 +93,15 @@ the candidate changes. Review the exported tree before submitting it.
   `harness.json` and its relative entrypoint. The entrypoint accepts `--task` and
   `--workdir`, reads the task's `goal` and writes a fresh `trace.jsonl` in the work
   directory. Use a release implementing this contract.
+- For MiniSWE, select `orbit-miniswe` and `solver-miniswe` with the same HarnessGrad
+  bundle scope. The entrypoint writes to the private `HG_TRACE_PATH` outside the task
+  checkout. A final event records the native stop reason. The model's reasoning
+  field stays in the chat session and is omitted from the published trajectory.
 - FlashRSI uses `orbit-miniagent` and `solver-miniagent`. Select
   `bundle_scope: execution` to include `runtime/agent.py`, prompts, tools and skills.
   The editing scope remains under the algorithm's control.
 
-Both drivers emit `orbit-trajectory.json` in the Agent home. They require evidence
+All three drivers emit `orbit-trajectory.json` in the Agent home. They require evidence
 of a response. During execution the driver checkpoints complete native events.
 Loop uses the native event position as each shell call's ID so multiple commands
 in one reply keep their own observations in both checkpoints and final exports.
@@ -79,7 +132,7 @@ credential outside both the candidate trees and the DSH workspace.
 
 ## Measure model and tool calls
 
-Runtime 1.2.0 collects per-Run timings by default. Set `SOLVER_TIMING=0` in the solver
+Runtime 1.3.0 collects per-Run timings by default. Set `SOLVER_TIMING=0` in the solver
 environment to disable collection. Use a fresh Agent home for each solve. The collector
 exclusively creates a private `orbit-timing.jsonl` there. It appends a start record and a completion
 per observed call, then a count when coverage checks pass. Unmatched starts preserve
@@ -89,7 +142,7 @@ Normal scoring and trajectory files are independent.
 
 The collector wraps non-streaming sync and async HTTPX sends to chat completions and
 responses at `SOLVER_BASE_URL`. Every attempt receives a random `X-Orbit-Request-Id`.
-Loop measures shell subprocesses using `-c`. MiniAgent measures its tool dispatcher.
+Loop and MiniSWE measure shell subprocesses using `-c`. MiniAgent measures its tool dispatcher.
 The collector records recognized application retries, retry sleeps and supported nonzero
 exits, cancellations and timeouts. Retry numbers require an observed counter. The
 collector checks model and tool coverage against available trajectory evidence.

@@ -73,6 +73,29 @@ class WorkspaceTests(unittest.TestCase):
                               for c, r in zip(calls, results)], expected)
         self.assertEqual([r["tool_calls"] for r in final], [r["tool_calls"] for r in partial[1:]])
 
+    def test_miniswe_uses_private_trace_and_requires_a_terminal_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "harness.json").write_text(json.dumps({"entrypoint": "candidate.py"}))
+            (home / "candidate.py").write_text(
+                "import json, os, pathlib, sys\n"
+                "goal = json.loads(pathlib.Path(sys.argv[2]).read_text())['goal']\n"
+                "rows = [{'step':1, 'reply':'', 'command':'pwd', 'output':'ok'}]\n"
+                "if goal == 'complete': rows.append({'usage':{'input_tokens':7}, 'exit_status':'LimitsExceeded'})\n"
+                "pathlib.Path(os.environ['HG_TRACE_PATH']).write_text('\\n'.join(map(json.dumps, rows)))\n"
+            )
+            env = dict(SOLVER_MODEL="fixture", SOLVER_BASE_URL="http://localhost/v1",
+                       SOLVER_API_KEY="fixture", SOLVER_TURNS="1", SOLVER_MAX_TOKENS="32")
+            with patch.dict(os.environ, env):
+                with tempfile.TemporaryDirectory() as scratch:
+                    with self.assertRaisesRegex(ValueError, "Incomplete MiniSWE"):
+                        agent.loop(home, Path(scratch), "partial", miniswe=True)
+                with tempfile.TemporaryDirectory() as scratch:
+                    steps, prompt, completion, reason = agent.loop(home, Path(scratch), "complete", miniswe=True)
+            self.assertEqual((prompt, completion, reason), (7, None, "LimitsExceeded"))
+            self.assertEqual(steps[1]["tool_calls"][0]["arguments"], {"command": "pwd"})
+            self.assertFalse((home / "trace.jsonl").exists())
+
     def test_miniagent_preserves_tool_evidence_and_generation_limits(self):
         response = {
             "messages": [

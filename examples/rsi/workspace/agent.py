@@ -1,4 +1,4 @@
-"""Run a frozen Loop or MiniAgent workspace bundle and emit its native actions as ATIF."""
+"""Run a frozen Loop, MiniSWE or MiniAgent workspace bundle and emit its native actions as ATIF."""
 import argparse
 import asyncio
 from contextlib import nullcontext
@@ -95,31 +95,40 @@ def _capture(home, runtime):
     return nullcontext()
 
 
-def loop(home, scratch, instruction):
+def loop(home, scratch, instruction, *, miniswe=False):
     spec = json.loads((home / "harness.json").read_text())
     entry = (home / spec["entrypoint"]).resolve(strict=True)
     if not entry.is_relative_to(home):
-        raise ValueError("Loop entrypoint must stay inside the bundle")
+        raise ValueError("HarnessGrad entrypoint must stay inside the bundle")
     task = scratch / "task.json"
     task.write_text(json.dumps({"goal": instruction}))
-    trace = Path.cwd() / "trace.jsonl"
+    trace = (scratch if miniswe else Path.cwd()) / "trace.jsonl"
     if trace.exists() or trace.is_symlink():
         raise FileExistsError("Loop expects a fresh trace.jsonl")
     env = dict(os.environ, HG_AGENT_BACKEND="openai", HG_AGENT_API_KEY=os.environ["SOLVER_API_KEY"],
                HG_AGENT_BASE_URL=os.environ["SOLVER_BASE_URL"], HG_AGENT_MODEL=os.environ["SOLVER_MODEL"],
                HG_AGENT_MAX_STEPS=os.environ["SOLVER_TURNS"],
                HG_AGENT_MAX_OUTPUT_TOKENS=os.environ["SOLVER_MAX_TOKENS"])
+    if miniswe:
+        env["HG_TRACE_PATH"] = str(trace)
     wrapper = [str(_TIMING)] if os.environ.get("SOLVER_TIMING") != "0" and _TIMING.is_file() else []
-    subprocess.run([sys.executable, "-B", *wrapper, str(entry), "--task", str(task),
+    subprocess.run([sys.executable, "-B", *(["-I"] if miniswe else []), *wrapper, str(entry), "--task", str(task),
                     "--workdir", str(Path.cwd())], env=env, check=True)
     if trace.is_symlink() or not trace.is_file():
-        raise ValueError("Loop did not return a regular trace")
+        raise ValueError("HarnessGrad did not return a regular trace")
     with trace.open() as stream:
-        steps, prompt, completion = loop_steps(json.loads(line) for line in stream if line.strip())
+        events = [json.loads(line) for line in stream if line.strip()]
+    reason = None
+    if miniswe:
+        if not events or events[-1].get("exit_status") not in (
+                "Submitted", "LimitsExceeded", "RepeatedFormatError", "TimeExceeded"):
+            raise ValueError("Incomplete MiniSWE trace")
+        reason = events[-1]["exit_status"]
+    steps, prompt, completion = loop_steps(events)
     steps.insert(0, {"step_id": 1, "source": "user", "message": instruction})
     for i, row in enumerate(steps, 1):
         row["step_id"] = i
-    return steps, prompt, completion, None
+    return steps, prompt, completion, reason
 
 
 def mini_result(result):
@@ -152,7 +161,7 @@ def miniagent(home, scratch, instruction):
 def partial_steps(framework, instruction, events):
     steps = []
     step(steps, "user", instruction)
-    if framework == "loop":
+    if framework in ("loop", "miniswe"):
         turns, _, _ = loop_steps(events)
         steps.extend(turns)
     else:
@@ -177,7 +186,9 @@ def monitor(stop, args, scratch, publish):
     previous = 0
     while not stop.wait(0.5):
         try:
-            if args.framework == "loop":
+            if args.framework == "miniswe":
+                trace = scratch / "trace.jsonl"
+            elif args.framework == "loop":
                 trace = Path.cwd() / "trace.jsonl"
             else:
                 trace, = (scratch / "runs").glob("run_*/trace.jsonl")
@@ -235,7 +246,7 @@ def publish_trajectory(path, payload, owner):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("framework", choices=["loop", "miniagent"])
+    parser.add_argument("framework", choices=["loop", "miniswe", "miniagent"])
     parser.add_argument("instruction")
     args = parser.parse_args()
     home = Path(os.environ["SOLVER_HOME"]).resolve(strict=True)
@@ -258,13 +269,14 @@ def main():
         published = publish_trajectory(path, payload, owner)
 
     with tempfile.TemporaryDirectory(dir=os.environ.pop("SOLVER_SCRATCH", None)) as d:
-        execute = loop if args.framework == "loop" else miniagent
+        execute = miniagent if args.framework == "miniagent" else loop
         stop = threading.Event()
         watcher = threading.Thread(target=monitor, args=(stop, args, Path(d), publish), daemon=True)
         watcher.start()
         try:
             try:
-                values = execute(home, Path(d), args.instruction)
+                options = {"miniswe": True} if args.framework == "miniswe" else {}
+                values = execute(home, Path(d), args.instruction, **options)
             finally:
                 stop.set()
                 watcher.join()
