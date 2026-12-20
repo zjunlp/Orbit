@@ -81,6 +81,17 @@ export async function readAgentEvidence(agentDir: string, reader?: Run["transcri
 }
 
 export async function loadAgentTrajectory(agentDir: string, reader?: Run["transcript"]) {
+  if (reader?.source?.format === "atif") {
+    const home = resolve(agentDir, reader.home);
+    const root = await realpath(agentDir);
+    const real = await realpath(home);
+    if (real !== resolve(root, reader.home) || !real.startsWith(root + sep))
+      throw new Error("unsafe ATIF Agent home");
+    const result = await loadAtifTrajectory(home, { format: "atif", path: reader.source.glob });
+    const orbit = result.trajectory.extra?.orbit;
+    if (orbit) orbit.metadata = { ...orbit.metadata, source_root: "agent", home: reader.home };
+    return result;
+  }
   const source = await readAgentEvidence(agentDir, reader);
   if (!source) return null;
   const result = await convertSessionFile(source.file, source.harness, agentDir, source.input);
@@ -188,7 +199,8 @@ export function trajectorySummary(trajectory: AtifTrajectory): NonNullable<Run["
   const orbit = trajectory.extra?.orbit;
   if (!orbit) throw new Error("trajectory is missing Orbit provenance");
   return {
-    ...(AtifSource.safeParse(orbit.metadata?.source).success
+    ...(orbit.metadata?.source_root !== "agent" &&
+    AtifSource.safeParse(orbit.metadata?.source).success
       ? { source: AtifSource.parse(orbit.metadata?.source) }
       : {}),
     schema: trajectory.schema_version,

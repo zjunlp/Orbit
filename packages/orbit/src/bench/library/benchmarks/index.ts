@@ -60,6 +60,7 @@ import { robotwin } from "./robotwin.ts";
 import { simplerEnv } from "./simpler-env.ts";
 import { swebench } from "./swebench.ts";
 import { tau2Bench } from "./tau2-bench.ts";
+import { terminalBench21 } from "./terminal-bench-2-1.ts";
 import { terminalBench4 } from "./terminal-bench-4.ts";
 import { terminalBenchScience } from "./terminal-bench-science.ts";
 import { textarena } from "./textarena.ts";
@@ -95,6 +96,7 @@ const definitions: Omit<SupportedBenchmark, "registrationNames">[] = [
   bfcl,
   tau2Bench,
   terminalBenchScience,
+  terminalBench21,
   terminalBench4,
   textarena,
   embodiedFirstExam,

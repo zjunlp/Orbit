@@ -21,6 +21,7 @@ import { writePrivateJson } from "../../lib/private-json.ts";
 import type { RunService } from "../../runs/service.ts";
 import type { Store } from "../../store/index.ts";
 import type { DatasetRegistry } from "../../workspace/datasets.ts";
+import { terminalBench21Hub } from "./benchmarks/terminal-bench-2-1.ts";
 import { terminalBenchHub } from "./benchmarks/terminal-bench-4.ts";
 import { PullPlan, PullResult, pulledResources } from "./dataset-pull-worker.ts";
 import {
@@ -216,7 +217,7 @@ export class DatasetPulls {
       target.catalog &&
       target.version.resources.length === 1 &&
       resource &&
-      sameSource(terminalBenchHub, resource) &&
+      (sameSource(terminalBenchHub, resource) || sameSource(terminalBench21Hub, resource)) &&
       paths[resource.id] === directory;
     if (foreign.length && !pulledHere && !hubExport)
       throw new UserError(

@@ -16,6 +16,7 @@ async def create_evaluator(options, *, benchmark_config):
         "work_root",
         "harness",
         "bundle_from",
+        "bundle_scope",
         "orbit",
         "folder",
         "score_scale",

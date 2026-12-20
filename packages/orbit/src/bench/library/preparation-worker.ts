@@ -505,6 +505,9 @@ export async function prepareResources(
         ...(!importFile && taskSource?.revision
           ? { version: taskSource.revision, variant: "Git source" }
           : {}),
+        ...(!importFile && family === "terminal-bench-2-1" && resources.hub
+          ? { version: "2.1", variant: "Harbor Hub revision 6" }
+          : {}),
         ...(!importFile && family === "terminal-bench-4" && resources.hub
           ? { version: "4.1.1", variant: "Harbor Hub revision 6" }
           : {}),

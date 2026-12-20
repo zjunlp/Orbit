@@ -157,6 +157,8 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Agents, auth, plugins, notifications
 
+- [20261218](20261218-harbor-cancellation.md) Give Docker a separate deadline to confirm Agent cancellation and skip grading on failure
+- [20261218](20261218-agent-return.md) Allow for slow Docker dispatch when returning private Agent transcripts
 - [20261215](20261215-d1-harness-core.md) D1.1–D1.4 Harness launch, admission, portable identity and shared framework interfaces
 - [20261215](20261215-d1-harness-audit.md) D1 Agent and Harness audit, offline reproductions and design for reusable RSI configurations
 
@@ -216,6 +218,10 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Harbor and code / research benchmarks
 
+- [HarnessGrad score scale](20261218-harnessgrad-score-scale.md) — explicit unit fitness with original benchmark evidence.
+- [Loop command identities](20261218-loop-atif.md) — distinct shell call and observation pairs within one reply.
+- [Terminal-Bench 2.1 and workspace RSI](20261218-tb21-rsi.md) — independent Hub recipe, declared Agent ATIF and execution bundles.
+- [Harbor verifier cache](20261218-verifier-cache.md) — stage a pinned uv archive only after Agent execution.
 - [SWE-bench Verified and Terminal-Bench 4.1.1](20261217-swe-tb411.md) — pinned preparation, image inventories, Harbor resources and fixed RSI splits.
 - [20261214](20261214-retire-ts-harbor.md) Retire TS Harbor execution and preserve historical reports
 - [20261214](20261214-harbor-migration.md) Official Harbor preparation, direct evidence and native bridges

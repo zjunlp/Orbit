@@ -234,6 +234,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 - **after 阶段**：主命令结束后在**同一容器**内运行，先采集命令留下的状态，再复制 `tests/` 等输入
   并按需切换网络。主命令以阶段脚本包装，退出码落文件，daemon 重启后接着等。Run 的 state/exitCode 只反映主命令。
 - **hooks / mkdirs**：主命令结束后、采集前在主容器和服务容器执行的命令，失败只记事件。
+  以 root 运行 CLI Agent 的 Docker 求解先用内置 hook 归还私有轨迹目录的所有权。该步骤含 Docker 派发，限时 300 秒。求解、判分与适配器自定义 hook 的时限各自不变。
 - **结束阶段持久化**：`Run.phases` 按 quiesce → finalize → render → collect 记录进度与绝对 deadline；重启后继续、不重复已完成步骤；
   取消仍执行 finalize 与采集，只跳过 render。服务按逆拓扑顺序停止。租约直到主容器、服务、网络和卷确认删除才释放。
 
@@ -511,7 +512,8 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
   认证与 bundle，连接器经 `$ORBIT_AGENT_HANDOFF` 把 CLI 与 Agent home 上传到 Harbor 环境、以 Harbor 的指令运行、再取回 home，原生任务与 Harbor 任务因此运行同一 Harness。
   失败不切换运行时；Harbor 的官方口径（mean reward，无奖励计 0）声明为 `official`。
-  四个直连与三个桥接配方都要求 `harborPython`，探测并固定 `harborVersion`，版本不符时终止。源码登记注明 Git 修订，官方 Trial 的任务摘要取自其锁文件。
+  Harbor 取消 CLI 执行时，连接器先核对本次启动标识与独立进程组，再立即发出终止指令并取回轨迹。解题时限不变，Docker 取消确认另限 120 秒。未确认停止时禁止判分，按运行异常处理。
+  五个直连与三个桥接配方都要求 `harborPython`，探测并固定 `harborVersion`，版本不符时终止。源码登记注明 Git 修订，官方 Trial 的任务摘要取自其锁文件。
   桥接只补充上游要求的配置、镜像与判分，保留官方 Trial 的无效判定。自行验证的可信进程 runner 从 `passEnv` 解析判分变量，Agent 使用独立的交接文件。
   旧登记须重新登记后再提交。旧作业沿用冻结快照，报告与产物可读。内置 Harbor 与随包桥接均不支持 `rescore`，在修改已有裁决前拒绝请求。
 - **ASI 原生包装**（`bench/adapters/asi.ts`）：solve 以 process 后端运行原生 runner，verify 运行原生 scorer；拒绝已知不兼容的上游版本，不 monkey-patch。
@@ -560,7 +562,9 @@ calibration  empty / oracle / 重复的期望，及其依据
   `orbit bench prepare <family> --plan` 只读本地元数据，列出缺项与待执行的校验。显式解释器优先于节点 `ORBIT_HARBOR_PYTHON`，执行时仍校验并固定版本。
   `orbit bench prepare <family>` 创建普通 process Run 执行下载与准备，成功且清理完成后由 daemon 校验并写登记；不托管或再分发上游数据，
   需要人工申请或许可时明确提示。指南随包分发（`bench resources <family> --guide`）。见[资源准备](guides/benchmark-resources.md)。
-  SWE-bench Verified 将固定 Parquet 转为完整的 500 题 JSON，核验评分器并冻结所选题的镜像映射。Terminal-Bench 4.1.1 固定 Harbor Hub 修订 6，下载与复用都核验官方配置和全部任务摘要。
+  SWE-bench Verified 将固定 Parquet 转为完整的 500 题 JSON，核验评分器并冻结所选题的镜像映射。Terminal-Bench 2.1 和 4.1.1 各自固定 Harbor Hub 修订 6，下载和复用时按各自的清单核验全部任务。仅 4.1.1 要求官方配置文件。任务摘要不覆盖可变镜像标签。
+  Harbor 单步验证可要求非空 CTRF，只有任务声明允许公网时才可配置验证阶段专用的下载代理和 uv 镜像。
+  显式配置的 uv 归档须通过固定摘要校验。共享单步任务在 Agent 结束后才将工具加入验证器搜索路径末尾。
 - **数据集拉取**（`bench/library/datasets.ts`、`dataset-pull.ts`，`contracts/datasets.ts`）：`orbit pull <id>[@version]` 的目录由维护的条目
   （适配器只读不下载的数据，每个版本按 commit / SHA-256 固定）与各家族配方中可下载的来源组成；也接受 `hf:`、Git 仓库与 https 文件直链。
   拉取是普通 process Run，只下载与校验（Hugging Face 经 HTTP 列出同一 commit 的文件并按 LFS SHA-256 / Git blob ID 校验）；成功且清理完成后
@@ -631,7 +635,8 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   `save_harness/load_harness` 保存可迁移的源码或 bundle、配置和精确身份。插件可选框架源码、固定 Harness 或登记 CLI 加可编辑 bundle。
 - [参考插件](../integrations/rsi/README.md) 只依赖公开 SDK，框架负责候选、划分和调用身份。HarnessGrad 按轮次目录恢复，FlashRSI 仅对显式 `call_id` 恢复。
   FlashRSI 指定 `split_manifest` 时按框架的原生格式读取有序划分，恢复时同时校验各划分及其任务顺序。
-  `feedback_samples` 返回按修订选定的官方指标值，同时保留主指标。插件负责框架特有格式和尺度。固定 Harness 的版本与精确身份随实验目录持久保存。
+  `feedback_samples` 返回按修订选定的官方指标值，同时保留主指标。两种插件都可显式选择 `score_scale=unit`，只换算搜索使用的分数，原始证据与报告保留官方单位。恢复时必须匹配计分设置。
+  固定 Harness 的版本与精确身份随实验目录持久保存。
 - 可选 `candidate.feedback` 指定 solve 输出根目录下的一个 JSON 或 JSONL 文件，最大 16 MiB。清理时记录内容摘要，报告冻结引用。
   取 `solve_feedback` 时按采用的 Run、共享范围、摘要与敏感内容策略检查。缺失或替换单独标记，永不参与评分。
 
@@ -639,6 +644,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 
 - **交付边界**。Orbit 按报告关联样本和采用的 Run，框架决定如何使用反馈。已有可见证据无需另设审批。按修订查询与导出共用[证据接口](guides/evidence.md)。
 - **ATIF**：Agent 侧直接采用 Harbor 的 ATIF（`contracts/atif.ts`，读 v1.5–v1.8，原生转换写 v1.7），不另建事件格式。
+  自定义 Agent 可在其 home 内声明一个 ATIF 文件的相对路径。此时评测要求文件可读且包含模型响应。FlashRSI 可独立选择完整执行包，候选的可编辑范围仍由框架控制。
   Orbit 扩展放在 `extra.orbit`（来源摘要、导入器版本、完整度等）。原生会话始终是真源。
 - 启动时在 `Run.transcript` 记录 Agent 名称、相对 home、glob 与解析格式。自定义 Agent 可复用 Codex 或 Claude Code 的会话格式。只有通用 JSONL 或未指定解析器时，证据接口将原生会话转换标为不支持。旧 Run 和外部启动器保留原有目录查找。
 - 评分时固定声明的 GUI、episode 和 conversation 回放 JSON 摘要。按报告修订读取时核对文件，缺失、已替换和旧版未固定分别标记。图片或视频引用不在摘要范围内。分页可复用同一修订的选样结果，跨页重新核对当前报告状态与证据。

@@ -3,6 +3,8 @@ import json
 
 from orbit_evals import EvaluationError, feedback_samples
 
+from .._scoring import fitness
+
 TRACE_PATH = 'candidate-trace.jsonl'
 
 
@@ -20,7 +22,9 @@ def _feedback(row, kind, catalog, native):
     verification = row['evidence']['verification']
     review = verification.get('review') or {}
     public = {k: review[k] for k in ('items', 'details') if k in review}
-    score = row['value'] if row['evaluation'] == 'valid' else None
+    bounds = catalog['metric'].get('native_range')
+    native_score = row['value'] if row['evaluation'] == 'valid' else None
+    score = fitness(native_score, bounds) if native_score is not None else None
     evidence = {
         'benchmark': catalog['benchmark'], 'job_id': row['job'],
         'benchmark_digest': native['benchmarkDigest'],
@@ -29,13 +33,17 @@ def _feedback(row, kind, catalog, native):
         'trial': row['trial'], 'seed': row['seed'], 'attempt': row.get('attempt'),
         'scoring': row.get('scoring'), 'solve_run_id': row['solveRunId'],
         'verify_run_id': row['verifyRunId'], 'verification': row['verification'],
-        'metric': row['metric'], 'value': score, 'evaluation': row['evaluation'],
+        'metric': row['metric'], 'value': native_score, 'evaluation': row['evaluation'],
         'execution': row['outcome'].get('execution'), 'cleanup': row.get('cleanup'),
         'failure': row.get('failure'), 'review': public, 'review_status': verification['status'],
         'trace_format': 'jsonl' if kind == 'solve_feedback' else 'atif',
         'trace_status': status,
     }
     detail = f"Benchmark {row['metric']}: {score}. Evaluation: {row['evaluation']}."
+    if bounds:
+        evidence['native_range'] = bounds
+        detail = (f"Normalized {row['metric']} is {score} (original {native_score}). "
+                  f"Evaluation is {row['evaluation']}.")
     if row.get('failure'):
         detail += f" Failure: {row['failure']}."
     if public:
@@ -87,10 +95,14 @@ def measurement(result, candidate_digest, task_ids, trials, catalog, native):
              and not official.get('partial'))
     if not valid:
         validity = {'valid': False, 'reason': validity.get('reason') or 'incomplete task measurement'}
+    bounds = catalog['metric'].get('native_range')
+    source = 'Orbit benchmark official metric values'
+    if bounds:
+        source += ' scaled to [0, 1]'
     measured = {
         'trials': trials, 'planned_task_ids': list(task_ids),
         'per_task_aggregation': {'kind': 'arithmetic_mean', 'metric': catalog['metric']['name'],
-                                 'source': 'Orbit benchmark official metric values'},
+                                 'source': source},
         'per_task': {task: sum(values) / trials for task, values in scores.items()},
         'per_task_trials': scores, 'invalid': invalid,
         'traces': {task: rows[0] for task, rows in traces.items()}, 'trial_traces': traces,
@@ -106,8 +118,8 @@ def measurement(result, candidate_digest, task_ids, trials, catalog, native):
     return {
         'schema': 'harnessgrad.evaluation-result/1', 'benchmark': catalog['benchmark'],
         'candidate_digest': candidate_digest, 'measurement': measured,
-        'aggregate': {'value': official['value'] if valid else None, 'metric': catalog['metric'],
-                      'rule': report['official']},
+        'aggregate': {'value': fitness(official['value'], bounds) if valid else None,
+                      'metric': catalog['metric'], 'rule': report['official']},
         'execution': {'status': 'succeeded', 'job_id': result['job']['id']},
         'cleanup': result['cleanup'], 'validity': validity, 'report': report,
     }

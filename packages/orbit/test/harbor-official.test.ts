@@ -22,7 +22,7 @@ import {
   trialResources,
 } from "../src/bench/adapters/harbor/official-runtime.ts";
 import { harborReward } from "../src/bench/adapters/harbor/reward.ts";
-import { parseHarborTask, toBenchTask } from "../src/bench/adapters/harbor/task.ts";
+import { harborOptions, parseHarborTask, toBenchTask } from "../src/bench/adapters/harbor/task.ts";
 import { agentBlocker } from "../src/bench/hub.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { checkTaskMethods } from "../src/bench/planning.ts";
@@ -224,6 +224,68 @@ environment_mode = "${mode}"
     },
   });
   expect(solve.spec.timeoutMin).toBe(expected);
+});
+
+it("shows incompatible verifier network options before submission", () => {
+  const r = root();
+  const path = task(r, "offline", '[environment]\nnetwork_mode = "no-network"\n');
+  expect(parseHarborTask(path, "offline").supported).toBe(true);
+  expect(parseHarborTask(path, "offline", { verifierUvMirror: "http://cache" }).reason).toContain(
+    "public verifier network",
+  );
+  expect(parseHarborTask(path, "offline", { requireCtrf: "true" }).supported).toBe(true);
+});
+
+it("validates public verifier dependency origins without accepting credentials", () => {
+  const base = { runtime: "official", harborPython: "/opt/harbor/bin/python" };
+  for (const key of ["verifierProxy", "verifierUvMirror"]) {
+    expect(harborOptions({ ...base, [key]: "http://fixture:8080" })).toMatchObject({
+      [key]: "http://fixture:8080",
+    });
+    for (const url of [
+      "http://user@proxy",
+      "http://proxy/private",
+      "http://proxy?x",
+      "file:///tmp/x",
+    ]) {
+      expect(() => harborOptions({ ...base, [key]: url })).toThrow(/HTTP origin/);
+    }
+  }
+  expect(() => harborOptions({ ...base, requireCtrf: "yes" })).toThrow(/requireCtrf/);
+});
+
+it("restricts the pinned verifier archive to shared single-step public tasks", () => {
+  const r = root();
+  const verifierUvArchive = join(r, "uv.tar.gz");
+  const base = { runtime: "official", harborPython: "/opt/bin/python" };
+  expect(() => harborOptions({ ...base, verifierUvArchive: "relative" })).toThrow(/absolute/);
+  const opts = harborOptions({ ...base, verifierUvArchive });
+  const offline = task(r, "private", '[environment]\nnetwork_mode = "no-network"\n');
+  expect(parseHarborTask(offline, "private", opts).reason).toContain("public verifier network");
+  const sep = task(r, "sep", SEPARATE);
+  expect(parseHarborTask(sep, "sep", opts).reason).toContain("single-step shared verifier");
+  const multi = task(r, "multi", '[[steps]]\nname = "one"\n');
+  expect(parseHarborTask(multi, "multi", opts).reason).toContain("single-step shared verifier");
+  const dir = task(r, "one", "[environment]\nallow_internet=true\n");
+  expect(parseHarborTask(dir, "one", opts).supported).toBe(true);
+  const req = AdapterRequest.parse({
+    protocol: 1,
+    op: "solve",
+    benchmark: { name: "fixture", path: r, config: { ...base, verifierUvArchive } },
+    trial: {
+      id: "job.00001",
+      task: "one",
+      method: { name: "o", agent: "oracle" },
+      seed: 1,
+      options: {},
+      staging: join(r, "stage"),
+      hostNetwork: false,
+    },
+  });
+  const { spec } = handle(harborAdapter, req) as { spec: AdapterRunSpec };
+  const request = JSON.parse(readFileSync(spec.command?.[3] ?? "", "utf8"));
+  expect(request.verifierUvArchive).toBe(verifierUvArchive);
+  expect(request.environmentEnv).toBeUndefined();
 });
 
 it("plans one process Run that the runner verifies, with the frozen runtime choice", () => {
@@ -455,6 +517,22 @@ it("does not score an official Harness that stopped before any model response", 
     invalid: false,
     score: 0,
     issues: expect.arrayContaining([expect.stringMatching(/no readable Agent session/)]),
+  });
+  const declared = {
+    ...solve,
+    run: {
+      ...solve.run,
+      transcript: {
+        agent: "custom",
+        home: "custom",
+        source: { format: "atif" as const, glob: "trajectory.json" },
+      },
+    },
+  };
+  expect(await officialScore(t, "t1", declared, true)).toMatchObject({
+    invalid: true,
+    score: null,
+    failure: "infra",
   });
   // A Codex session holding only the task: the endpoint never answered (the real failure: a
   // relay on a closed port kept Codex retrying until Harbor's agent limit; it was a valid 0).
@@ -709,6 +787,40 @@ it.each([
     bench.stop();
   },
 );
+
+it("scopes downloads to the verifier and checks its CTRF evidence", () => {
+  const script = fileURLToPath(new URL("../assets/python/orbit_harbor_trial.py", import.meta.url));
+  const code = `
+from pathlib import Path
+import json, runpy, sys
+runner = runpy.run_path(sys.argv[1])
+options, check = runner["_verifier_options"], runner["_check_ctrf"]
+assert options({}) == {}
+config = options({"verifierProxy": "http://proxy:1234", "verifierUvMirror": "http://cache:1234"})
+assert set(config) == {"verifier"}
+env = config["verifier"]["env"]
+assert env["HTTPS_PROXY"] == "http://proxy:1234"
+assert "cache" in env["NO_PROXY"].split(",")
+assert env["UV_DEFAULT_INDEX"] == "http://cache:1234/simple"
+trial = Path(sys.argv[2])
+report = trial / "verifier" / "ctrf.json"
+report.parent.mkdir()
+for cases, total in [(None, 0), ([], 0), ([{"status": "failed"}], 2)]:
+    if cases is not None:
+        report.write_text(json.dumps({"results": {"summary": {"tests": total}, "tests": cases}}))
+    try:
+        check(trial)
+    except ValueError:
+        continue
+    raise AssertionError("accepted a missing or incomplete test report")
+report.write_text(json.dumps({"results": {"summary": {"tests": 1}, "tests": [{"status": "failed"}]}}))
+check(trial)
+`;
+  const result = spawnSync("python3", ["-I", "-B", "-c", code, script, root()], {
+    encoding: "utf8",
+  });
+  expect(result.status, result.stderr).toBe(0);
+});
 
 // Real Harbor result models (set ORBIT_HARBOR_PYTHON to a Python with Harbor installed); no Trial runs.
 describe.runIf(process.env.ORBIT_HARBOR_PYTHON)("runner summary of real Harbor results", () => {

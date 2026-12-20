@@ -11,6 +11,7 @@ import {
 } from "../../contracts/index.ts";
 import { UserError } from "../../lib/errors.ts";
 import { verifiedSplit } from "./benchmarks/swebench.ts";
+import { terminalBench21Hub } from "./benchmarks/terminal-bench-2-1.ts";
 import { terminalBenchHub } from "./benchmarks/terminal-bench-4.ts";
 import { preparationRecipes } from "./preparation-recipes.ts";
 import { gitResource } from "./recipe.ts";
@@ -61,6 +62,28 @@ const source = (repo: string, revision: string, label = "Original benchmark sour
 const guide = (family: string) => `Setup guide: orbit bench resources ${family} --guide`;
 
 const CURATED: z.input<typeof DatasetEntry>[] = [
+  {
+    id: "terminal-bench-2-1",
+    name: "Terminal-Bench 2.1",
+    description:
+      "Published single-step Harbor tasks. Docker tags are separate from the task packages.",
+    homepage: terminalBench21Hub.url,
+    family: "terminal-bench-2-1",
+    origin: "curated",
+    versions: [
+      {
+        version: "2.1",
+        default: true,
+        description: terminalBench21Hub.label,
+        resources: [terminalBench21Hub],
+        notes:
+          "Pass --harbor-python or configure ORBIT_HARBOR_PYTHON on the daemon. Check Docker tag digests separately.",
+        usage: [
+          "orbit bench prepare terminal-bench-2-1 --name tb21 --set harborPython=/absolute/path/to/python",
+        ],
+      },
+    ],
+  },
   {
     id: "terminal-bench-4",
     name: "Terminal-Bench 4",

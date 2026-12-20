@@ -573,7 +573,11 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
           <dt>MCP wiring</dt>
           <dd className="mono">{d.command.mcp.kind}</dd>
           <dt>Transcript</dt>
-          <dd className="mono">{d.command.transcript ? d.command.transcript.format : "none"}</dd>
+          <dd className="mono">
+            {d.command.transcript?.format === "atif"
+              ? `ATIF · ${d.command.transcript.glob}`
+              : (d.command.transcript?.format ?? "none")}
+          </dd>
           <dt>Command</dt>
           <dd className="mono">{d.command.run.join(" ")}</dd>
         </dl>

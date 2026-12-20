@@ -28,7 +28,7 @@ evaluation:
 
 ## Workspace benchmarks and fixed task IDs
 
-For SWE-bench Verified and single-step Terminal-Bench 4.1.1, select a registered CLI
+For SWE-bench Verified and single-step Terminal-Bench 2.1 or 4.1.1, select a registered CLI
 with a reviewed profile. For an editable CLI, choose a Snapshot directory containing
 the instruction file that the CLI actually reads. The following example assumes
 that the editable file is `instructions/AGENTS.md`. Replace the benchmark and profile
@@ -46,6 +46,12 @@ evaluation:
     harness: {name: solver, agent: codex, auth: reviewed-profile}
     bundle_from: instructions
 ```
+
+The default `bundle_scope: editing` exports the selected files visible for editing. For
+[MiniAgent](../../../../examples/rsi/workspace/), set `bundle_from: "."` and
+`bundle_scope: execution` to deploy the complete execution tree with runtime and tools.
+The algorithm still controls which components it can change. Only deploy reviewed
+snapshots that contain no credentials. Both scopes use the same Orbit CLI submission.
 
 Use FlashRSI's ordered JSON manifest, for example
 `{"train":["task-b","task-a"],"dev":["task-c"],"test":["task-d"]}`.

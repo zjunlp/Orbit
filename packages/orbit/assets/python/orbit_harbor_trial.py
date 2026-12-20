@@ -25,6 +25,65 @@ SUMMARY = "orbit-harbor.json"
 CONNECTOR = "orbit"
 
 
+class OrbitCancellationError(RuntimeError):
+    """Harbor must not grade while the Agent could still be writing."""
+
+
+def _agent_commands(command: str, remote: str) -> tuple[str, str]:
+    """Give the Docker exec its own group. Cancelling the compose client alone leaves it running."""
+    import shlex
+
+    marker = shlex.quote(remote + ".pid")
+    name = "orbit-" + os.urandom(16).hex()
+    script = (
+        f"(umask 077; set -C; printf '%s\\n' \"$$\" > {marker}) || exit 125\n"
+        f"(\n{command}\n)\n"
+        "status=$?\n"
+        "exit \"$status\""
+    )
+    launch = (
+        'read -ra group < /proc/$$/stat || exit 125\n'
+        'prefix=()\n'
+        'if [[ ${group[4]} != "$$" || ${group[5]} != "$$" ]]; then prefix=(setsid --wait); fi\n'
+        'exec "${prefix[@]}" ' + shlex.join(["bash", "-c", script, name])
+    )
+    # The Agent can edit the PID file. Verify the launcher's random
+    # argv marker and session ownership before addressing a group.
+    cancel = f"""
+read -r pid < {marker} || exit 1
+[[ $pid =~ ^[1-9][0-9]*$ && $pid -gt 1 ]] || exit 1
+[[ -d /proc/$pid ]] || exit 0
+mapfile -d '' -t args < /proc/$pid/cmdline || exit 1
+read -ra fields < /proc/$pid/stat || exit 1
+[[ ${{args[3]}} = {name} && ${{fields[4]}} = "$pid" && ${{fields[5]}} = "$pid" ]] || exit 1
+kill -STOP -- "-$pid" || exit 1
+# A shell tool may create a new session. Freeze descendants before their
+# parents exit, including children forked by a worker thread.
+tree=("$pid")
+for ((i=0; i<${{#tree[@]}}; i++)); do
+    for file in /proc/${{tree[i]}}/task/*/children; do
+        [[ -r $file ]] || continue
+        for child in $(<"$file"); do
+            if kill -STOP "$child" 2>/dev/null; then tree+=("$child"); fi
+        done
+    done
+done
+kill -KILL -- "${{tree[@]}}" 2>/dev/null
+for attempt in {{1..50}}; do
+    live=0
+    for target in "${{tree[@]}}"; do
+        [[ -r /proc/$target/stat ]] || continue
+        line=$(<"/proc/$target/stat") || continue
+        case "${{line##*) }}" in Z*|X*) ;; *) live=1 ;; esac
+    done
+    if ((live == 0)); then exit 0; fi
+    sleep 0.05
+done
+exit 1
+"""
+    return launch, cancel
+
+
 def _connector_class():
     """Orbit's Harness as a Harbor agent; defined lazily so this file parses without Harbor."""
     import shlex
@@ -95,8 +154,19 @@ def _connector_class():
                 local.chmod(0o600)
                 await environment.upload_file(local, remote)
             command = f". {remote}; command -p rm -f {remote}; exec {shlex.join(argv)}"
+            launch, cancel = _agent_commands(command, remote)
             try:
-                result = await environment.exec(command)
+                result = await environment.exec(launch)
+            except asyncio.CancelledError:
+                # Dispatch immediately. The Docker round trip has its own limit after Harbor cancels.
+                try:
+                    stopped = await environment.exec(cancel, timeout_sec=120, user="root")
+                except Exception as exc:
+                    # A bare TimeoutError here would be classified as a gradable Agent timeout.
+                    raise OrbitCancellationError("Agent cancellation failed before grading") from exc
+                if stopped.return_code != 0:
+                    raise OrbitCancellationError("Could not confirm Agent cancellation before grading") from None
+                raise
             finally:
                 try:
                     await environment.download_dir(h["home"], h["agentDir"])
@@ -159,6 +229,81 @@ def _recorder_overlay(request: dict) -> list[Path]:
     return [overlay]
 
 
+UV_ARCHIVE_SHA256 = "2cf10babba653310606f8b49876cfb679928669e7ddaa1fb41fb00ce73e64f66"
+
+
+def _verified_uv(path: Path) -> bytes:
+    import hashlib
+    import stat
+
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Expected a regular verifier uv archive")
+        content = f.read(32 * 1024 * 1024)
+    if hashlib.sha256(content).hexdigest() != UV_ARCHIVE_SHA256:
+        raise ValueError("Expected the uv 0.9.5 x86_64 Linux GNU release archive")
+    return content
+
+
+def _add_verifier_cache(trial, archive: Path) -> None:
+    import tempfile
+    from harbor.trial.hooks import TrialEvent
+
+    # The Solver must never see cached verifier tools. Harbor emits this event
+    # after the Agent stops, before constructing the single-step shared verifier.
+    async def stage(_event):
+        env = trial.agent_environment
+        remote = "/tmp/.orbit-verifier-" + os.urandom(16).hex()
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "uv.tar.gz"
+            local.write_bytes(_verified_uv(archive))
+            await env.upload_file(local, remote + ".tar.gz")
+        result = await env.exec(
+            f"set -e; mkdir -m 755 {remote}; "
+            f"tar -xzf {remote}.tar.gz --strip-components=1 -C {remote}; "
+            f"test -x {remote}/uvx && test -x {remote}/uv || exit 1; "
+            f"rm -f {remote}.tar.gz; printf '%s' \"$PATH\"",
+            # Staging shares the outer runner allowance. Harbor starts its verifier timer later.
+            user="root", timeout_sec=300,
+        )
+        if result.return_code or not result.stdout or "\n" in result.stdout:
+            raise RuntimeError("Could not stage verifier uv cache")
+        overrides = trial.config.verifier.env
+        overrides["PATH"] = overrides.get("PATH", result.stdout) + ":" + remote
+
+    trial.add_hook(TrialEvent.VERIFICATION_START, stage)
+
+
+def _verifier_options(request: dict) -> dict:
+    from urllib.parse import urlsplit
+
+    proxy = request.get("verifierProxy")
+    mirror = request.get("verifierUvMirror")
+    env = {}
+    if proxy:
+        direct = "localhost,127.0.0.1,::1"
+        if mirror:
+            direct += "," + urlsplit(mirror).hostname
+        env.update(http_proxy=proxy, https_proxy=proxy, HTTP_PROXY=proxy, HTTPS_PROXY=proxy,
+                   no_proxy=direct, NO_PROXY=direct)
+    if mirror:
+        env.update(UV_INSTALLER_GITHUB_BASE_URL=mirror,
+                   UV_PYTHON_INSTALL_MIRROR=mirror + "/python", UV_DEFAULT_INDEX=mirror + "/simple")
+    return {"verifier": {"env": env}} if env else {}
+
+
+def _check_ctrf(trial_dir: Path) -> None:
+    path = trial_dir / "verifier" / "ctrf.json"
+    if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
+            or path.stat().st_size > 32 * 1024 * 1024):
+        raise ValueError("Missing or unsafe verifier CTRF report")
+    results = json.loads(path.read_bytes())["results"]
+    cases = results["tests"]
+    if not isinstance(cases, list) or not cases or results["summary"]["tests"] != len(cases):
+        raise ValueError("Incomplete verifier CTRF report")
+
+
 async def _run(request: dict, argv: list[str]) -> dict:
     from harbor.models.trial.config import (
         AgentConfig,
@@ -183,6 +328,10 @@ async def _run(request: dict, argv: list[str]) -> dict:
         trial_name=request["trialName"],
         trials_dir=_trials_dir(request),
         agent=AgentConfig(**selected, override_timeout_sec=agent.get("overrideTimeoutSec")),
+        override_error_policy={
+            OrbitCancellationError.__name__: {"should_grade": False, "has_valid_reward": False}
+        } if agent["name"] == CONNECTOR else {},
+        **_verifier_options(request),
         # Orbit removes the run's containers, networks and volumes by label once the Run ends; Harbor's
         # delete=True would also remove the images it built and rebuild them for every trial.
         environment=EnvironmentConfig(
@@ -192,6 +341,8 @@ async def _run(request: dict, argv: list[str]) -> dict:
         ),
     )
     trial = await Trial.create(config)
+    if archive := request.get("verifierUvArchive"):
+        _add_verifier_cache(trial, Path(archive))
     return _outcome(await trial.run())
 
 
@@ -249,6 +400,8 @@ def main() -> int:
                 "Restore the pinned version or prepare a new registration."
             )
         outcome = asyncio.run(_run(request, argv))
+        if request.get("requireCtrf") and outcome.get("rewards"):
+            _check_ctrf(trial_dir)
     except KeyboardInterrupt:
         _summary(request, trial_dir, runtime=runtime, state="cancelled")
         return 130
