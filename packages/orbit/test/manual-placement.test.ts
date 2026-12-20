@@ -247,6 +247,8 @@ it("honors a worker pin and preserves the exact multi-GPU assignment through wor
   expect((await runs.previewPlacement(job.id, choice)).status).toBe("ready");
   await runs.place(job.id, choice);
   await runs.tick();
+  // Dispatch to a worker is asynchronous; the pass does not wait for it.
+  await vi.waitFor(() => expect(worker.runs.get(job.id)).not.toBeNull());
   await worker.runs.tick();
   expect(launch).not.toHaveBeenCalled();
   expect(dispatch).toHaveBeenCalledTimes(1);
