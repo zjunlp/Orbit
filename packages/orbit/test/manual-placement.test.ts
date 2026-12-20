@@ -320,3 +320,34 @@ it("previews a temporary worker refusal only on the affected worker", async () =
   expect((await runs.previewPlacement(job.id, target())).status).toBe("ready");
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
+
+it("uses capped benchmark reservations only for local placement and keeps execution limits", async () => {
+  vi.stubEnv("ORBIT_BENCH_RESERVATION_CPUS", "1");
+  vi.stubEnv("ORBIT_BENCH_RESERVATION_MEM_GB", "4");
+  try {
+    const { runs, resources } = fixture();
+    resources.memory.availableGB = 10;
+    const dispatch = vi.fn(async () => ({ ok: true as const }));
+    runs.setRemote({ nodes: () => [remoteNode(resources)], dispatch, cancel: async () => {} });
+    const request = { cpus: 2, memGB: 16 };
+    const job = await runs.submit({ ...spec(request), tags: { bench: "demo", job: "sample" } });
+    expect(await runs.previewPlacement(job.id, target("worker"))).toMatchObject({
+      status: "wait",
+      reason: expect.stringContaining("waiting for memory"),
+    });
+    await runs.place(job.id, target("worker"));
+    await runs.tick();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(runs.get(job.id)?.state).toBe("queued");
+    expect((await runs.previewPlacement(job.id, target())).status).toBe("ready");
+    await runs.place(job.id, target());
+    await runs.tick();
+    expect(runs.get(job.id)).toMatchObject({
+      state: "starting",
+      lease: { node: "primary", cpus: 1, memGB: 4 },
+      spec: { resources: request },
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

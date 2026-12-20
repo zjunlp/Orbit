@@ -85,6 +85,11 @@ const ConfigurationsPage = lazy(() =>
 const Overview = lazy(() =>
   pageModule(import("./pages/Overview.tsx")).then((module) => ({ default: module.Overview })),
 );
+const Schedule = lazy(() =>
+  pageModule(import("./pages/schedule/Schedule.tsx")).then((module) => ({
+    default: module.Schedule,
+  })),
+);
 const Resources = lazy(() =>
   pageModule(import("./pages/Resources.tsx")).then((module) => ({ default: module.Resources })),
 );
@@ -111,6 +116,7 @@ const VIEWS: Record<RouteName, (params: string[]) => React.ReactNode> = {
   runs: () => <Runs />,
   compare: () => <Compare />,
   resources: () => <Resources />,
+  schedule: () => <Schedule />,
   settings: () => <Settings />,
   run: ([id]) => <RunDetail key={id} id={id as string} />,
   trial: ([job, trial]) => (

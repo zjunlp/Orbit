@@ -25,6 +25,7 @@
     "test:browser:runs-workspace": "node test/browser/runs-workspace.ts",
     "test:browser:metrics": "node test/browser/metrics.ts",
     "test:browser:launch-export": "node test/browser/launch-export.ts",
+    "test:browser:schedule": "node test/browser/schedule.ts",
     "test:browser:page-loading": "node test/browser/page-loading.ts",
     "test:browser:agents": "node test/browser/agents.ts",
     "test:browser:preparation": "node test/browser/preparation.ts",

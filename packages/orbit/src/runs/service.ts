@@ -14,7 +14,6 @@ import {
   Folder,
   isTerminal,
   type Lease,
-  leaseRequest,
   type NodeResources,
   type PlacementPreview,
   type RemoteSubmit,
@@ -845,8 +844,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       node: this.node,
       gpuIds,
       roles,
-      cpus: leaseRequest(run.spec).cpus,
-      memGB: leaseRequest(run.spec).memGB,
+      cpus: roles.reduce((n, role) => n + role.cpus, 0),
+      memGB: roles.reduce((n, role) => n + role.memGB, 0),
       state: "active",
       createdAt: nowIso(),
       releasedAt: null,
@@ -858,6 +857,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     this.store.tx(() => {
       this.store.putLease(lease);
       if (decision) this.store.addEvent(run.id, "scheduling", JSON.stringify(decision));
+      else if (run.spec.workload)
+        this.store.addEvent(run.id, "scheduling_policy", this.scheduler.policy ?? "fifo");
       this.save(run, "leased", gpuIds.length ? `GPUs ${gpuIds.join(", ")}` : "no GPUs");
     });
     void this.launch(run.id).catch((e) =>

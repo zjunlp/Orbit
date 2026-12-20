@@ -58,6 +58,15 @@ describe("dataset catalog", () => {
   });
 
   it("resolves catalog versions and direct sources", () => {
+    const tb21 = resolveDatasetTarget("terminal-bench-2-1@2.1").version;
+    expect(resolveDatasetTarget("terminal-bench-2-1").version).toEqual(tb21);
+    expect(tb21.resources).toEqual(
+      preparationRecipes().find((r) => r.id === "terminal-bench-2-1")?.resources,
+    );
+    expect(tb21.resources[0]).toMatchObject({
+      revision: "6",
+      sha256: "7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a",
+    });
     const hub = resolveDatasetTarget("terminal-bench-4@4.1.1").version;
     expect(resolveDatasetTarget("terminal-bench-4").version).toEqual(hub);
     expect(hub.resources).toEqual(

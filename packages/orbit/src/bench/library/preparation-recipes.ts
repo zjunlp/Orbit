@@ -12,6 +12,7 @@ import { supportedBenchmarks } from "./benchmarks/index.ts";
 import { miniwobRecipe } from "./benchmarks/miniwob.ts";
 import { source } from "./benchmarks/shared.ts";
 import { swebenchRecipe } from "./benchmarks/swebench.ts";
+import { terminalBench21Recipe } from "./benchmarks/terminal-bench-2-1.ts";
 import { terminalBench4Recipe } from "./benchmarks/terminal-bench-4.ts";
 import { terminalBenchScienceRecipe } from "./benchmarks/terminal-bench-science.ts";
 import {
@@ -200,6 +201,7 @@ const definitions: Record<string, RecipeDefinition> = {
     path: "{prepared}",
   },
   "terminal-bench-science": terminalBenchScienceRecipe,
+  "terminal-bench-2-1": terminalBench21Recipe,
   "terminal-bench-4": terminalBench4Recipe,
   "frontierswe-v2": {
     resources: [

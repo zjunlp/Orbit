@@ -2,6 +2,7 @@
 // remove, measure usage and compare.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import type { Command } from "commander";
 import {
   canCompareSchedulingChoices,
@@ -16,6 +17,7 @@ import {
   CHECK_EXPECTED_IDENTITIES,
   type Health,
   SamplePlan,
+  ScheduleTraceRequest,
   type SchedulingPolicy,
   SchedulingWorkload,
   trialRunIds,
@@ -361,6 +363,51 @@ export function registerBenchJobs(
       const d = await (await client()).benchJob(id);
       print(o.json, d, () => formatJob(d));
     });
+
+  bench
+    .command("trace <jobs...>")
+    .description("export a read-only schedule snapshot as JSON for Orbit Web")
+    .option("--title <title>", "display title")
+    .option("--capacity <n>", "annotate the concurrency limit (C)", numericOption())
+    .option("--max-starting <n>", "annotate the simultaneous launch limit (S)", numericOption())
+    .option(
+      "--from-ms <ms>",
+      "select runs overlapping the window starting at this Unix millisecond",
+      numericOption(),
+    )
+    .option(
+      "--to-ms <ms>",
+      "select runs overlapping the window ending before this Unix millisecond",
+      numericOption(),
+    )
+    .option("--gzip", "write compact gzip-compressed JSON to standard output")
+    .option("--json", "pretty-print JSON (default: compact JSON)")
+    .action(
+      async (
+        jobIds: string[],
+        o: Omit<ScheduleTraceRequest, "jobIds"> & { json?: boolean; gzip?: boolean },
+      ) => {
+        if (o.gzip && (o.json || process.stdout.isTTY))
+          throw new Error("Use --gzip with redirected output and without --json.");
+        const input = ScheduleTraceRequest.parse({
+          fromMs: o.fromMs,
+          toMs: o.toMs,
+          jobIds,
+          title: o.title,
+          capacity: o.capacity,
+          maxStarting: o.maxStarting,
+        });
+        const trace = await (await client()).benchScheduleTrace(input);
+        if (o.gzip) {
+          const data = gzipSync(JSON.stringify(trace), { level: 4 });
+          await new Promise<void>((resolve, reject) =>
+            process.stdout.write(data, (error) => (error ? reject(error) : resolve())),
+          );
+          return;
+        }
+        print(o.json, trace, () => JSON.stringify(trace));
+      },
+    );
 
   bench
     .command("timeline <job>")

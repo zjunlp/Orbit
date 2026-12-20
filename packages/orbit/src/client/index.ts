@@ -4,7 +4,7 @@ import type { OrbitPaths } from "../config/paths.ts";
 import {
   AgentCatalog,
   AgentDefinition,
-  type AgentDefinitionInput,
+  AgentDefinitionInput,
   AgentInfo,
   AgentList,
   type AgentVersionInstall,
@@ -97,6 +97,8 @@ import {
   type RunSubmissionInput,
   RunSubmissionLookup,
   RunSubmissionRequestId,
+  ScheduleTrace,
+  type ScheduleTraceRequest,
   type SchedulingDecision,
   type SchedulingPolicy,
   TaskFileInput,
@@ -313,7 +315,7 @@ export class OrbitClient {
   agentList = () => this.call(AgentList, "/agents").then((r) => r.agents);
   agentGet = (name: string) => this.call(AgentInfo, `/agents/${enc(name)}`);
   agentPut = (d: AgentDefinitionInput) =>
-    this.call(AgentDefinition, "/agents", { method: "POST", body: d });
+    this.call(AgentDefinition, "/agents", { method: "POST", body: AgentDefinitionInput.parse(d) });
   agentRemove = (name: string) => this.call(Ok, `/agents/${enc(name)}`, { method: "DELETE" });
   agentVersions = (name: string, upstream = false) =>
     this.call(AgentVersions, `/agents/${enc(name)}/versions${upstream ? "?upstream=1" : ""}`, {
@@ -483,6 +485,12 @@ export class OrbitClient {
     );
   benchJobs = (limit = 200) => this.benchJobsPage({ limit }).then((r) => r.jobs);
   benchJob = (id: string) => this.call(BenchJobDetail, `/bench/jobs/${enc(id)}`);
+  benchScheduleTrace = (input: ScheduleTraceRequest) =>
+    this.call(ScheduleTrace, "/bench/schedule-trace", {
+      method: "POST",
+      body: input,
+      timeoutMs: 180_000,
+    });
   benchTimeline = (id: string) => this.call(BenchTimeline, `/bench/jobs/${enc(id)}/timeline`);
   benchReports = (id: string, revision?: number | "latest") =>
     this.call(

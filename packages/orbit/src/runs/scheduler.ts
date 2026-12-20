@@ -42,6 +42,7 @@ import {
 } from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import * as remoteRuns from "./remote.ts";
+import { reservation } from "./reservation.ts";
 
 /** What the scheduler asks of the Run lifecycle. */
 export interface SchedulerHost {
@@ -66,7 +67,7 @@ function splitChains() {
 export class Scheduler {
   private readonly ctx: RunContext;
   private readonly host: SchedulerHost;
-  private readonly policy = schedulingPolicy();
+  readonly policy = schedulingPolicy();
   readonly adaptive = adaptiveController(this.policy);
   readonly staticChains = this.policy === "static-split" ? splitChains() : undefined;
   private readonly caas = this.policy ? caasConfig() : undefined;
@@ -236,7 +237,7 @@ export class Scheduler {
         protectedShares.set(chain, q.id);
       const preview =
         !gate && rejectedLeases
-          ? allocateRoles(roleRequests(q.spec), res, rejectedLeases)
+          ? allocateRoles(roleRequests(reservation(q.spec)), res, rejectedLeases)
           : undefined;
       const rejection = preview && !preview.ok ? preview : undefined;
       const proposal =
@@ -312,7 +313,7 @@ export class Scheduler {
           const reason = targetBlocker(run.spec, run.placement, resources);
           if (reason) return { ok: false as const, reason };
         }
-        const roles = roleRequests(spec);
+        const roles = roleRequests(node === ctx.node ? reservation(spec) : spec);
         const actual = denied ?? allocateRoles(roles, resources, leases);
         if (protection) {
           if (!actual.ok) return actual;

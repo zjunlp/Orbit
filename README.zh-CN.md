@@ -100,12 +100,12 @@ Orbit 先对每个任务的有效结果求均值，再对各任务求均值。�
 
 ### 查找基准
 
-当前源码的 `orbit bench catalog` 列出 **63 个基准家族、65 条接入路径**。
+当前源码的 `orbit bench catalog` 列出 **64 个基准家族、66 条接入路径**。
 `orbit bench ls` 列出当前 daemon 已登记的配置。运行前请在[基准目录](docs/catalog.md)核对所需数据、适用任务和验证记录。
 
 | 方向 | 示例 |
 | --- | --- |
-| 代码与终端 | HumanEval、SWE-bench、Terminal-Bench 4.1.1 |
+| 代码与终端 | HumanEval、SWE-bench、Terminal-Bench 2.1 和 4.1.1 |
 | 科研与模型开发 | ASI-Bench、LongDS-Bench、ResearchClawBench、PostTrainBench |
 | 工具、交互与游戏 | BFCL、τ²-bench、AppWorld、AgentDojo、TextArena |
 | 浏览器、桌面与移动端 | MiniWoB++、WebVoyager、Online-Mind2Web、OSWorld-V2、MobileWorld |

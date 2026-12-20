@@ -54,6 +54,14 @@ interface HarborOptions {
   hostNamespaces?: string;
   /** `any`: do not enforce solve/verifier `gpu_types` (a recorded deviation for each phase). */
   gpuTypes?: string;
+  /** Credential-free HTTP proxy for public, single-step verifier downloads only. */
+  verifierProxy?: string;
+  /** Optional dependency mirror for the verifier's uv installer, Python and package index. */
+  verifierUvMirror?: string;
+  /** Optional host archive for the verifier only, pinned to uv 0.9.5, x86_64 Linux GNU. */
+  verifierUvArchive?: string;
+  /** Require a nonempty pytest CTRF report before accepting the verifier reward. */
+  requireCtrf?: string;
 }
 
 export interface HarborRegistration extends HarborOptions {
@@ -77,6 +85,10 @@ const HARBOR_CONFIG = new Set([
   "runtime",
   "harborPython",
   "harborVersion",
+  "verifierProxy",
+  "verifierUvMirror",
+  "verifierUvArchive",
+  "requireCtrf",
 ]);
 
 export function harborOptions(config: Record<string, string>): HarborRegistration {
@@ -96,6 +108,25 @@ export function harborOptions(config: Record<string, string>): HarborRegistratio
   if (config.gpuTypes && config.gpuTypes !== "any") throw new Error("gpuTypes must be any");
   if (config.harborVersion !== undefined && !config.harborVersion.trim())
     throw new Error("harborVersion must be a non-empty version");
+  for (const key of ["verifierProxy", "verifierUvMirror"] as const) {
+    const value = config[key];
+    if (value === undefined) continue;
+    const url = URL.parse(value);
+    if (
+      url?.protocol !== "http:" ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== "/" ||
+      value !== `http://${url.host}`
+    )
+      throw new Error(`${key} must be an HTTP origin without credentials, path or query`);
+  }
+  if (config.verifierUvArchive !== undefined && !config.verifierUvArchive.startsWith("/"))
+    throw new Error("verifierUvArchive must be an absolute path");
+  if (config.requireCtrf !== undefined && config.requireCtrf !== "true")
+    throw new Error("requireCtrf must be true when specified");
   return { ...config, harborPython };
 }
 
@@ -265,6 +296,15 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
   const mode = stepModes.size === 1 ? ([...stepModes][0] as string) : taskMode;
   if (mode !== "shared" && mode !== "separate")
     problems.push(`verifier environment_mode "${mode}" is not supported`);
+  if (opts.verifierUvArchive && (steps || mode !== "shared"))
+    problems.push("verifierUvArchive requires a single-step shared verifier");
+  const downloads = opts.verifierProxy || opts.verifierUvMirror || opts.verifierUvArchive;
+  if ((downloads || opts.requireCtrf) && steps)
+    problems.push("verifier download options and requireCtrf require single-step tasks");
+  const network = publicNetwork(agent, environment);
+  const verifierNetwork = publicNetwork(verifier, verifierEnv);
+  if (downloads && (!verifierNetwork || (mode === "shared" && !network)))
+    problems.push("verifier download options require a public verifier network");
   const tests = join(dir, "tests");
   const bundled =
     mode === "separate" &&
@@ -345,10 +385,10 @@ export function parseHarborTask(dir: string, id: string, opts: HarborOptions = {
     buildTimeoutSec: num(environment.build_timeout_sec) ?? 600,
     agentTimeoutSec: num(agent.timeout_sec),
     verifierTimeoutSec: num(verifier.timeout_sec),
-    env: { ...envRes, network: publicNetwork(agent, environment) },
+    env: { ...envRes, network },
     verifier: {
       ...verifyRes,
-      network: publicNetwork(verifier, verifierEnv),
+      network: verifierNetwork,
       compose: verifierCompose,
       mode: mode === "shared" ? "shared" : "separate",
     },

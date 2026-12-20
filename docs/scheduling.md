@@ -1,6 +1,6 @@
 # 资源调度与评测效率：设计方案与计划（主线 B）
 
-**更新于 2026-12-19。** §2 记录基线，M0–M8 和 P0–P3 是分阶段计划。M0、M3 和 M8 已部分实现。现行契约见 [design.md](design.md)，跨层职责与验收顺序见[总体架构](architecture.md#control)。
+**更新于 2026-12-20。** §2 记录基线，M0–M8 和 P0–P3 是分阶段计划。M0、M3 和 M8 已部分实现。现行契约见 [design.md](design.md)，跨层职责与验收顺序见[总体架构](architecture.md#control)。
 
 ## 0. 摘要
 
@@ -190,6 +190,7 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
   缺少任务维度时退化到 benchmark 维度。
 - **端点统计**：从 ATIF 和 token 记账中提取每次模型请求的延迟与 token 数，按端点汇总。
 - **轨迹导出**（**已实现**）：`GET bench/jobs/:id/timeline` 与 `orbit bench timeline <job> --json`，供回放模拟器和用户分析使用。
+- **跨 Job 调度检查**（已实现）通过 `orbit bench trace` 和 [Web Schedule](guides/schedule-trace.md) 查看租约、排队和并发。按选区区分 C/S 满载与实际记录的调度阻塞，按链、策略和端点等筛选。Agent 分别记录模型等待、重试退避和工具执行。网关转发属于模型等待，负载采样只用于关联分析。
 - **改进器作为 Run**：在 RSI 评测指南中给出改进阶段以普通 Run 执行的示例，用来拆分模型调用、工具操作和候选校验的耗时。
 - 落点：`runs/`（事件）、`records/`、`bench/resources.ts`（画像汇总）；contracts 增加时间线与画像 schema。
 
@@ -265,6 +266,8 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
 统计意义上的提前停止、子集评测属于“近似模式”，以后再评估，并且必须由框架开启。
 
 ### M7 内存弹性
+
+已支持[本地评测的固定 CPU 和内存预约](tasks/20261219-bench-reservations.md)，默认按原额记账。以下自动调整仍为规划。
 
 按风险从低到高：
 

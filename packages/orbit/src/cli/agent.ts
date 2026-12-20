@@ -122,7 +122,9 @@ export function registerAgent(program: Command, client: () => Promise<OrbitClien
 
   agent
     .command("add <file>")
-    .description("register a definition from a JSON file (built-in names cannot be replaced)")
+    .description(
+      "register a JSON definition (built-ins cannot be replaced, ATIF uses a single Agent-relative file)",
+    )
     .option("--json", "print JSON")
     .action(async (file: string, o: { json?: boolean }) => {
       const input = JSON.parse(readFileSync(file, "utf8")) as AgentDefinitionInput;

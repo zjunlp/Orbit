@@ -71,6 +71,24 @@ export async function agentResponded(
   agentDir: string,
   reader?: RunTranscript,
 ): Promise<boolean | null> {
+  if (reader?.source?.format === "atif") {
+    const result = await loadAgentTrajectory(agentDir, reader);
+    return (
+      result?.trajectory.steps.some(
+        (step) =>
+          step.source === "agent" &&
+          !step.is_copied_context &&
+          step.llm_call_count !== 0 &&
+          Boolean(
+            step.tool_calls?.length ||
+              step.reasoning_content?.trim() ||
+              (typeof step.message === "string"
+                ? step.message.trim()
+                : step.message.some((part) => part.type !== "text" || part.text.trim())),
+          ),
+      ) ?? null
+    );
+  }
   const source = await readAgentEvidence(agentDir, reader);
   return source ? source.status.responded : null;
 }
@@ -92,6 +110,17 @@ export async function runAgentFailure(
   failedLauncher?: string,
   reader?: RunTranscript,
 ): Promise<AgentFailure | null> {
+  if (reader?.source?.format === "atif") {
+    const response = await agentResponded(agentDir, reader).catch(() => null);
+    if (response === null)
+      return {
+        kind: "agent_configuration_failed",
+        message: "Missing or unreadable declared Agent ATIF trajectory",
+      };
+    return response
+      ? null
+      : { kind: "model_unavailable", message: "No model response in Agent ATIF" };
+  }
   const source = await readAgentEvidence(agentDir, reader);
   if (!source) {
     const failure = log ? await startupFailure(agentDir, log, failedLauncher) : null;

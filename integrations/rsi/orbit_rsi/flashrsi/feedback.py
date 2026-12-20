@@ -5,6 +5,8 @@ import math
 
 from orbit_evals import EvaluationError, evaluation_metric, feedback_samples
 
+from .._scoring import fitness, score_range
+
 NATIVE_FILE = "flashrsi-trajectories.json"
 
 
@@ -19,18 +21,7 @@ def scoring(catalog, scale):
         raise ValueError("unknown official metric")
     if metric["direction"] != "maximize":
         raise ValueError("FlashRSI requires a higher-is-better metric")
-    if scale == "native":
-        return name, None
-    if scale != "unit":
-        raise ValueError("score_scale must be 'native' or 'unit'")
-    bounds = (
-        [0, 100]
-        if name == "score"
-        else next((m.get("range") for m in catalog.get("metrics", ()) if m["name"] == name), None)
-    )
-    if not bounds or len(bounds) != 2 or not bounds[0] < bounds[1]:
-        raise ValueError("unit scaling requires a declared metric range")
-    return name, tuple(bounds)
+    return name, score_range(catalog, name, scale)
 
 
 def _native(item, snapshot_id, task):
@@ -105,12 +96,7 @@ def project(tasks, result, method, metric, bounds, native_snapshot_id):
             raw = _native(evidence[kind], native_snapshot_id, task.task_id)
         else:
             raw = _cli(evidence)
-        value = row["value"]
-        if bounds:
-            low, high = bounds
-            if not low <= value <= high:
-                raise EvaluationError("official score falls outside its declared range")
-            value = (value - low) / (high - low)
+        value = fitness(row["value"], bounds)
         receipt = {
             "type": "OrbitEvaluation",
             "job_id": row["job"],

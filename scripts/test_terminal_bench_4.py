@@ -43,6 +43,25 @@ class HubExportTest(unittest.TestCase):
         pins.start()
         self.addCleanup(pins.stop)
 
+    def test_v21_has_its_own_task_list_and_no_dataset_configuration(self):
+        self.config.unlink()
+        for i in range(66, 89):
+            task = self.root / f"t{i}"
+            task.mkdir()
+            path = task / "task.toml"
+            path.write_text(str(i))
+            self.expected[task.name] = FakePackager.compute_file_hash(path)
+        pairs = "\n".join(sorted(f"{k}:{v}" for k, v in self.expected.items()))
+        with patch.object(hub, "TB21_TASKS", hashlib.sha256(pairs.encode()).hexdigest()):
+            self.assertEqual(hub.check(self.root, FakePackager, release=hub.TB21), set(self.expected))
+            with self.assertRaisesRegex(ValueError, "official-config"):
+                hub.check(self.root, FakePackager)
+            self.config.write_text("fixture")
+            with self.assertRaisesRegex(ValueError, "Unexpected entry"):
+                hub.check(self.root, FakePackager, release=hub.TB21)
+        with self.assertRaisesRegex(ValueError, "Unknown"):
+            hub.release_info("0" * 64)
+
     def test_binds_names_configuration_and_export_files(self):
         self.assertEqual(hub.check(self.root, FakePackager), set(self.expected))
         stray = self.root / "t0" / "stale"
@@ -83,6 +102,24 @@ class HubExportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Refusing to change"):
             hub.check_partial(export, self.expected, FakePackager)
         self.assertEqual((export / temp.name).read_text(), "keep")
+
+    def test_v21_inventory_requires_a_local_digest_and_records_the_tag_binding(self):
+        selected = self.root.parent / "selected.json"
+        selected.write_text('["t0"]')
+        (self.root / "t0/task.toml").write_text('[environment]\ndocker_image = "org/test:v1"\n')
+        out = self.root.parent / "out"
+        row = {"Repository": "org/test", "Tag": "v1", "ID": "sha256:" + "c" * 64, "Digest": "<none>"}
+        with patch.object(hub, "check", return_value={"t0"}) as check, \
+             patch.object(hub.subprocess, "run") as docker:
+            docker.return_value.stdout = json.dumps(row)
+            self.assertEqual(hub.inventory(self.root, selected, out, False, release=hub.TB21), 2)
+            check.assert_called_once_with(self.root, release=hub.TB21)
+            row["Digest"] = "sha256:" + "b" * 64
+            docker.return_value.stdout = json.dumps(row)
+            current = out.with_name("hit")
+            self.assertEqual(hub.inventory(self.root, selected, current, False, release=hub.TB21), 0)
+            self.assertEqual(json.loads((current / "resolved-images.json").read_text()),
+                             {"org/test:v1": {"id": row["ID"], "digests": [row["Digest"]]}})
 
     def test_image_inventory_checks_digests_and_never_reports_partial_hits_as_ready(self):
         selected = self.root.parent / "selected.json"

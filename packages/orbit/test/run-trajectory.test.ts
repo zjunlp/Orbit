@@ -21,10 +21,10 @@ import { NodeClient } from "../src/cluster/client.ts";
 import type { ClusterService } from "../src/cluster/service.ts";
 import { createWorkerApp } from "../src/cluster/worker.ts";
 import { orbitPaths } from "../src/config/paths.ts";
-import { type AtifSource, AtifTrajectory, Run } from "../src/contracts/index.ts";
+import { type AtifSource, AtifTrajectory, Run, RunTranscript } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import { RunService } from "../src/runs/service.ts";
-import { projectTranscript, runAgentFailure } from "../src/sessions/index.ts";
+import { agentResponded, projectTranscript, runAgentFailure } from "../src/sessions/index.ts";
 import { trajectoryTokens } from "../src/sessions/tokens.ts";
 import { trajectoryDigest, versionPath } from "../src/sessions/trajectory.ts";
 import { Store } from "../src/store/index.ts";
@@ -86,6 +86,75 @@ function client(f: ReturnType<typeof fixture>, cluster?: ClusterService) {
 }
 
 describe("Run trajectories", () => {
+  it("reads and rebuilds declared ATIF from a literal Agent home path", async () => {
+    const f = fixture();
+    const transcript = RunTranscript.parse({
+      agent: "custom",
+      home: "custom",
+      source: { format: "atif", glob: "traces/session.json" },
+    });
+    f.store.putRun({ ...f.run, transcript });
+    const agent = f.runs.dirs(f.run.id).agent;
+    const dir = join(agent, "custom", "traces");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, "session.json");
+    const raw = {
+      schema_version: "ATIF-v1.7",
+      trajectory_id: "example",
+      agent: { name: "custom", version: "1" },
+      steps: [{ step_id: 1, source: "agent", message: "hello" }],
+      final_metrics: { total_prompt_tokens: 12, total_completion_tokens: 3 },
+    };
+    writeFileSync(path, JSON.stringify(raw));
+    const failure = () => runAgentFailure(agent, undefined, undefined, undefined, transcript);
+    expect(await agentResponded(agent, transcript)).toBe(true);
+    expect(await failure()).toBeNull();
+    const { c } = client(f);
+    const t = await c.trajectory(f.run.id);
+    expect(t?.steps[0]?.message).toBe("hello");
+    expect(t?.extra?.orbit?.metadata?.source_root).toBe("agent");
+    expect(f.runs.get(f.run.id)?.trajectory?.source).toBeUndefined();
+    expect(await c.rebuildTrajectory(f.run.id)).toEqual(t);
+    writeFileSync(
+      path,
+      JSON.stringify({ ...raw, steps: [{ step_id: 1, source: "user", message: "task" }] }),
+    );
+    expect(await agentResponded(agent, transcript)).toBe(false);
+    expect(await failure()).toMatchObject({ kind: "model_unavailable" });
+    for (const step of [
+      { message: "  " },
+      { message: [{ type: "text", text: "" }] },
+      { is_copied_context: true },
+      { llm_call_count: 0 },
+    ]) {
+      writeFileSync(path, JSON.stringify({ ...raw, steps: [{ ...raw.steps[0], ...step }] }));
+      expect(await agentResponded(agent, transcript)).toBe(false);
+    }
+    writeFileSync(path, "not-json");
+    expect(await failure()).toMatchObject({ kind: "agent_configuration_failed" });
+    expect(
+      await runAgentFailure(agent, undefined, undefined, undefined, {
+        ...transcript,
+        home: "missing",
+      }),
+    ).toMatchObject({ kind: "agent_configuration_failed" });
+    for (const glob of ["*.json", "../run.json", "/out.json", "x//t.json", "."]) {
+      expect(
+        RunTranscript.safeParse({ ...transcript, source: { format: "atif", glob } }).success,
+      ).toBe(false);
+    }
+    symlinkSync(dir, join(agent, "linked"));
+    await expect(agentResponded(agent, { ...transcript, home: "linked" })).rejects.toThrow(
+      /unsafe/,
+    );
+    symlinkSync(f.path, join(dir, "link.json"));
+    await expect(
+      agentResponded(agent, {
+        ...transcript,
+        source: { format: "atif", glob: "traces/link.json" },
+      }),
+    ).rejects.toThrow();
+  });
   it.each(["codex", "claude"])(
     "backfills an old %s run and serves the same trajectory to CLI and session projection",
     async (kind) => {

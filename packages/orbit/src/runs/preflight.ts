@@ -32,6 +32,7 @@ import {
   targetBlocker,
 } from "./placement.ts";
 import { mirrors, refusal, remoteNodes } from "./remote.ts";
+import { reservation } from "./reservation.ts";
 
 type Context = RunContext;
 
@@ -216,15 +217,17 @@ async function estimateStart(
     ? 0
     : ctx.store.queuedRuns().filter((r) => r.placement?.mode !== "manual").length;
   const queue = ahead ? `; ${ahead} run(s) already queued may go first` : "";
-  const roles = roleRequests(spec);
   const fit = (node: string, resources: NodeResources, leases: Lease[]) => {
+    const requests = (candidate: RunSpec) =>
+      roleRequests(node === ctx.node ? reservation(candidate) : candidate);
+    const roles = requests(spec);
     const actual = allocateRoles(roles, resources, leases);
     if (!actual.ok || !run || !leases.length) return actual;
     const owner = ctx.store.queueProtection(node, run);
     if (!owner) return actual;
     const protection = queueReservation(
       owner.id,
-      roleRequests(placementSpec(owner)),
+      requests(placementSpec(owner)),
       resources,
       leases,
     );

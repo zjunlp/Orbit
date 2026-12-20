@@ -1,0 +1,116 @@
+# Loop and MiniAgent workspace agents
+
+Use this example with the [RSI evaluation guide](../../../docs/guides/rsi-evaluation.md).
+Orbit runs the selected candidate inside each benchmark workspace. The benchmark
+owns the verifier. HarnessGrad and FlashRSI select the next candidate.
+
+## Package the solver runtime
+
+Use a dedicated, relocatable Linux CPython 3.12 prefix that matches the containers'
+architecture and libc. Include the standard library, the OpenAI Python SDK and its
+dependencies, requests and PyYAML, pinned for the versions of the agents in use.
+The prefix must contain `bin/python3.12` and regular files only. Use a clean prefix
+outside the checkout. Never package a home directory, caches, symlinks or credentials.
+The task image needs a POSIX shell, mktemp, tail, tar and gzip.
+
+```sh
+python3 examples/rsi/workspace/pack.py "$PREFIX" "$STUDY/runtime" \
+  --loop-version "$LOOP_VERSION" --miniagent-version "$MINIAGENT_VERSION" \
+  --turns 32 --tokens 2048
+orbit agent add "$STUDY/runtime/loop.json"
+orbit agent add "$STUDY/runtime/miniagent.json"
+```
+
+Use an absolute study path and a new output directory. Record the printed SHA-256,
+versions and candidate identities. The Loop registration sets `HG_AGENT_TIMEOUT_S`
+to 600 seconds, matching the read timeout used in the tested MiniAgent setup.
+The task's total deadline still applies. The single executable unpacks in an
+isolated temporary directory for each solve. Point each registered CLI at a relay reachable
+from its task containers. Read the scoped relay credential from a private file.
+
+```sh
+orbit auth add solver-loop --harness orbit-loop --kind relay \
+  --base-url "$SOLVER_URL" --model "$SOLVER_MODEL" --key-stdin < "$RELAY_KEY_FILE"
+orbit auth add solver-miniagent --harness orbit-miniagent --kind relay \
+  --base-url "$SOLVER_URL" --model "$SOLVER_MODEL" --key-stdin < "$RELAY_KEY_FILE"
+```
+
+## Connect a candidate
+
+Use the framework provider with `bundle_from: "."`. Keep the CLI runtime fixed while
+the candidate changes. Review the exported tree before submitting it.
+
+- HarnessGrad uses `orbit-loop` and `solver-loop`. The bundle root contains
+  `harness.json` and its relative entrypoint. The entrypoint accepts `--task` and
+  `--workdir`, reads the task's `goal` and writes a fresh `trace.jsonl` in the work
+  directory. Use a release implementing this contract.
+- FlashRSI uses `orbit-miniagent` and `solver-miniagent`. Select
+  `bundle_scope: execution` to include `runtime/agent.py`, prompts, tools and skills.
+  The editing scope remains under the algorithm's control.
+
+Both drivers emit `orbit-trajectory.json` in the Agent home. They require evidence
+of a response. During execution the driver checkpoints complete native events.
+Loop uses the native event position as each shell call's ID so multiple commands
+in one reply keep their own observations in both checkpoints and final exports.
+An interrupted trajectory carries `partial_trace` and omits unknown token counts.
+A normal return replaces it with the final trajectory. Caught solver errors
+discard the checkpoint. A candidate may earn zero with a valid trajectory. Check the
+trial's execution, evaluation and cleanup separately. Calibrate with empty and
+reference controls on a small development split before comparing schedulers.
+
+## Optional DSH improvement worker
+
+HarnessGrad launches its own resolved improver. For FlashRSI, import `DshWorker`
+from [flash_dsh.py](flash_dsh.py) in the framework Python environment and supply
+it as the worker for OPRO or GEPA. The worker accepts text requests only.
+
+Use Linux with bubblewrap, zstd and Node at `/usr/bin/node`. Set `DSH_PACKAGE_ROOT`
+to the self-contained CLI package with `lib/bin.js` and dependencies. Set
+`DSH_SEED_HOME` to a credentials-free configuration containing a headless profile
+with the desired model and relay. Supply only a short-lived relay credential via
+`DEEPSEEK_API_KEY` in the worker process. Each request runs in a fresh directory
+with a copy of the profile. The worker checks completion and the model reported
+in the DSH v4 session before returning text and token counts. Keep the provider
+credential outside both the candidate trees and the DSH workspace.
+
+## Measure model and tool calls
+
+Runtime 1.2.0 collects per-Run timings by default. Set `SOLVER_TIMING=0` in the solver
+environment to disable collection. Use a fresh Agent home for each solve. The collector
+exclusively creates a private `orbit-timing.jsonl` there. It appends a start record and a completion
+per observed call, then a count when coverage checks pass. Unmatched starts preserve
+evidence of interruptions. Both the 4,096-call and 2 MiB limits apply per Run. A failure to create or append this
+optional file leaves solving enabled. The daemon reads it on [schedule export](../../../docs/guides/schedule-trace.md).
+Normal scoring and trajectory files are independent.
+
+The collector wraps non-streaming sync and async HTTPX sends to chat completions and
+responses at `SOLVER_BASE_URL`. Every attempt receives a random `X-Orbit-Request-Id`.
+Loop measures shell subprocesses using `-c`. MiniAgent measures its tool dispatcher.
+The collector records recognized application retries, retry sleeps and supported nonzero
+exits, cancellations and timeouts. Retry numbers require an observed counter. The
+collector checks model and tool coverage against available trajectory evidence.
+If a candidate switches to streaming, other HTTP clients, a different endpoint or another
+tool path, check coverage again. If neither solver hook observes a model attempt, the
+Run has partial coverage. Instrumentation is local to the solver interpreter.
+
+For a compatible non-streaming gateway use [gateway_timing.py](gateway_timing.py).
+Create one `GatewayTiming(request.headers)` immediately before forwarding. Keep the
+correlation ID at the gateway. Forward only the usual upstream headers. Call `finish()`
+as soon as the entire response body is available, including on HTTP errors. Merge
+`response_headers()` into the downstream response and include `log_fields()` in the
+final request record even on cancellation or connection failure. Without a complete
+response, the gateway log marks elapsed time as incomplete. The Agent accepts a gateway
+duration only if the returned ID matches. It can measure its own wait with an older relay.
+
+Optionally keep one `LoadSamples()` in the gateway. Feed it per-endpoint `running`,
+`waiting`, `kvCachePct` and `gpuPct` readings using `observe(endpoint, **readings)`.
+Use `cache_percent(metrics)` for an unambiguous vLLM KV gauge. Pass the short label and
+sampler to `GatewayTiming(request.headers, endpoint=label, samples=samples)`. Each
+reading expires independently after 12 seconds by default. After `finish()`, call
+`completion(usage, headers)` with the response usage object and upstream response
+headers. Token counts come from reported usage. Per-request `X-Orbit-TTFT-Ms` and
+`X-Orbit-TPOT-Ms` are optional. Omit them without a measured value.
+
+Package and register a new runtime for a new study. Pin the runtime, gateway and collector
+versions together and verify a small test against the chosen candidates. Keep ongoing
+studies on their existing versions. The same Agent home must reach Orbit after the solve.

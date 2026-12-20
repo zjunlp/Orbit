@@ -88,8 +88,9 @@ export function toRunSpec(
     if (uid === undefined || gid === undefined)
       throw new AdapterError("root Agent runs require Unix file ownership support");
     // Root CLIs write private transcripts; return them before an adapter hook stops the container.
+    // The hook deadline also covers Docker inspection and dispatch under disk contention.
     spec.hooks = [
-      { command: `chown -hR ${uid}:${gid} /orbit/agent`, timeoutSec: 30 },
+      { command: `chown -hR ${uid}:${gid} /orbit/agent`, timeoutSec: 300 },
       ...(spec.hooks ?? []),
     ];
   }
