@@ -452,9 +452,17 @@ export async function startContainer(spec: ContainerSpec): Promise<string> {
   return r.stdout.trim();
 }
 
+/** Attempts of a read-only `docker inspect` that timed out (exit 124) before it counts as failed. */
+export const INSPECT_ATTEMPTS = 3;
+
 /** The container's status, null when it does not exist; throws when docker itself fails. */
 export async function inspectContainer(idOrName: string): Promise<ContainerStatus | null> {
-  const r = await docker(["inspect", "--type", "container", idOrName]);
+  const args = ["inspect", "--type", "container", idOrName];
+  // A Docker daemon stalled on slow storage can miss one timeout; inspect only reads, so retry
+  // (within any phase deadline) instead of failing the Run.
+  let r = await docker(args);
+  for (let attempt = 1; r.code === 124 && attempt < INSPECT_ATTEMPTS; attempt++)
+    r = await docker(args);
   if (r.code !== 0) {
     if (/no such (object|container)/i.test(r.stderr)) return null;
     throw new Error(`docker inspect failed: ${r.stderr.trim().split("\n")[0] ?? `exit ${r.code}`}`);

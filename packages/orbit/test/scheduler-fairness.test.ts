@@ -147,6 +147,17 @@ it("still backfills before the waiting grace", async () => {
   await f.runs.tick();
   expect(f.runs.get("younger")?.state).toBe("starting");
 });
+it("keeps dispatching while a cleanup retry is slow and never overlaps retries", async () => {
+  const f = fixture();
+  const slow = Promise.withResolvers<void>();
+  vi.mocked(cleanupModule.retryCleanup).mockClear().mockReturnValueOnce(slow.promise);
+  await f.runs.tick();
+  queue(f, "next", 2);
+  await f.runs.tick();
+  expect(f.runs.get("next")?.state).toBe("starting");
+  expect(cleanupModule.retryCleanup).toHaveBeenCalledOnce();
+  slow.resolve();
+});
 
 it("lets the protected request start once cleanup releases enough capacity, without granting a planning lease", async () => {
   const f = fixture();

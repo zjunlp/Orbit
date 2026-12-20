@@ -164,6 +164,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   private reconciling: Promise<ReconcileResult> | null = null;
   private ticking: Promise<void> | null = null;
   private tickAgain = false;
+  private cleaning: Promise<void> | null = null;
   private stopped = false;
   /** Runs with an active launch/watch task in this process. */
   private readonly active = new Map<string, Control>();
@@ -191,6 +192,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
               deps.paths.gpus,
               sampling.inferenceFile ?? process.env.ORBIT_ADAPTIVE_INFERENCE_FILE,
             ),
+          (writes) => deps.store.tx(writes),
         )
       : undefined;
     this.context = {
@@ -359,6 +361,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     this.timer = null;
     await this.ticking;
+    await this.cleaning;
     await this.reconciling?.catch(() => null);
     for (const a of this.active.values()) {
       a.logs?.kill();
@@ -822,7 +825,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
           this.tickAgain = false;
           await this.scheduler.pass();
           if (this.stopped) return;
-          await cleanup.retryCleanup(this.context);
+          this.retryCleanup();
         } while (this.tickAgain && !this.stopped);
       } catch (e) {
         console.error("orbit scheduler:", e);
@@ -831,6 +834,19 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
       }
     })();
     return this.ticking;
+  }
+
+  /**
+   * Retry failed cleanups beside the scheduling passes (at most one round at a time): a slow
+   * container removal must not hold back dispatch. Released leases are seen by the next pass.
+   */
+  private retryCleanup(): void {
+    this.cleaning ??= cleanup
+      .retryCleanup(this.context)
+      .catch((e) => console.error("orbit cleanup:", e))
+      .finally(() => {
+        this.cleaning = null;
+      });
   }
 
   /**

@@ -102,6 +102,12 @@ function fixture() {
   return { home, paths, store, runs, bench, log, job, trial, run };
 }
 
+it("opens the database in WAL mode without an fsync on every commit", () => {
+  const { store } = fixture();
+  expect(store.db.prepare("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
+  expect(store.db.prepare("PRAGMA synchronous").get()?.synchronous).toBe(1);
+});
+
 it("delivers run changes after the outer commit, allowing a listener to write a trial", () => {
   const f = fixture();
   f.store.putRun(f.run);
