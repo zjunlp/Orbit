@@ -8,6 +8,8 @@ it.each([
   "test_rsi_workspace.py",
   "test_rsi_workspace_timing.py",
   "test_gateway_timing.py",
+  "test_harbor_cancel.py",
+  "test_harbor_verifier_cache.py",
 ])("checks the evaluation SDK with %s", (file) => {
   const result = spawnSync("python3", ["-B", join(import.meta.dirname, file)], {
     encoding: "utf8",

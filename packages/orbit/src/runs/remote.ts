@@ -73,7 +73,9 @@ export function placeRemote(ctx: Context, run: Run, node: string, roles: RoleAll
       `node ${node}${roles.length ? `, roles ${roles.map((x) => `${x.role}:${x.gpuIds.length}`).join(" ")}` : ""}`,
     );
   });
-  void dispatchRemote(ctx, run.id);
+  void dispatchRemote(ctx, run.id).catch((e) =>
+    console.error(`orbit: dispatch ${run.id}:`, (e as Error).message),
+  );
   return run;
 }
 
@@ -113,10 +115,9 @@ export async function dispatchRemote(ctx: Context, id: string): Promise<void> {
 export function requeueRemote(ctx: Context, id: string, why: string): void {
   const run = ctx.mustGet(id);
   if (!run.remote || isTerminal(run.state)) return;
-  const sync = ctx.store.getSync(id);
-  ctx.store.deleteSync(id);
-  const cancelled = sync?.cancel ?? false;
+  const cancelled = ctx.store.getSync(id)?.cancel ?? false;
   run.remote = false;
+  delete run.recordSync;
   run.node = ctx.node;
   run.lease = null;
   run.state = cancelled ? "cancelled" : "queued";
@@ -125,7 +126,10 @@ export function requeueRemote(ctx: Context, id: string, why: string): void {
     run.endedAt = nowIso();
     run.cleanup = "done";
   }
-  ctx.save(run, cancelled ? "cancelled" : "requeued", why);
+  ctx.store.tx(() => {
+    ctx.store.deleteSync(id);
+    ctx.save(run, cancelled ? "cancelled" : "requeued", why);
+  });
   void ctx.tick();
 }
 

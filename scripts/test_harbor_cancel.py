@@ -26,6 +26,12 @@ class CancellationTests(unittest.TestCase):
             r = subprocess.run(["bash", "-c", launch], capture_output=True, text=True, timeout=10)
             self.assertEqual((r.returncode, r.stdout), (17, "a $ b"))
 
+    def test_exited_launcher_cannot_confirm_cancellation(self):
+        with tempfile.TemporaryDirectory() as root:
+            launch, stop = runner._agent_commands("true", root + "/tag")
+            subprocess.run(["bash", "-c", launch], check=True, timeout=5)
+            self.assertNotEqual(subprocess.run(["bash", "-c", stop], timeout=5).returncode, 0)
+
     def test_cancel_only_the_matching_group(self):
         with tempfile.TemporaryDirectory() as root:
             marker = root + "/entry"
@@ -105,7 +111,8 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(importlib.util.find_spec("harbor"), "requires the official Harbor runtime")
 class CancellationPolicyTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_unconfirmed_stop_disables_grading(self):
-        from harbor.models.trial.result import ExceptionInfo
+        from harbor.models.trial.result import ExceptionInfo, StepResult, TrialResult
+        from harbor.trial.single_step import SingleStepTrial
         from harbor.trial.trial import Trial
 
         class ConfigCaptured(Exception):
@@ -128,6 +135,15 @@ class CancellationPolicyTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(error.policy.should_grade)
         self.assertFalse(error.policy.has_valid_reward)
+
+        result = TrialResult.model_construct(exception_info=error)
+        step = StepResult(step_name="fixture", exception_info=error)
+        trial = SimpleNamespace(config=config, result=result, _emit=AsyncMock())
+        await SingleStepTrial._run_verifier(trial)
+        await Trial._run_step_verifier(trial, None, step, artifacts_dir=Path(root), mode=None)
+        trial._emit.assert_not_awaited()
+        self.assertIsNone(result.verifier)
+        self.assertIsNone(step.verifier)
 
 
 if __name__ == "__main__":

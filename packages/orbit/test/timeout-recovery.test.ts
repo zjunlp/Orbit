@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
-import { Run } from "../src/contracts/index.ts";
+import { DEFAULT_SAMPLING } from "../src/config/sampling.ts";
+import { NodeResources, Run } from "../src/contracts/index.ts";
 import { AGENT_SETUP_TIMEOUT } from "../src/executor/container/agent-setup.ts";
 import * as docker from "../src/executor/docker.ts";
+import * as group from "../src/executor/process/group.ts";
 import { UsageSampler } from "../src/executor/usage.ts";
+import { Redactor } from "../src/lib/redact.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 
@@ -25,24 +28,88 @@ vi.mock("../src/executor/docker.ts", async (original) => ({
 }));
 vi.mock("../src/executor/process/group.ts", async (original) => ({
   ...(await original<typeof import("../src/executor/process/group.ts")>()),
-  procAlive: () => false,
+  procAlive: vi.fn(() => false),
+  killGroup: vi.fn(),
+  spawnProcess: vi.fn(() => {
+    throw new Error("unexpected process launch");
+  }),
   groupAlive: () => false,
 }));
 
+const sampling = { ...DEFAULT_SAMPLING, historySec: 0 };
+
+it.each(["queued", "leased"] as const)(
+  "does not start a process cancelled while %s",
+  async (when) => {
+    const home = mkdtempSync(join(tmpdir(), "orbit-process-cancel-"));
+    const paths = orbitPaths({ ORBIT_HOME: home });
+    ensureHome(paths);
+    const store = new Store(paths.db);
+    const probe = async () =>
+      NodeResources.parse({
+        node: paths.node,
+        probedAt: new Date().toISOString(),
+        gpuError: null,
+        gpus: [],
+        cpu: { count: 8, busy: 0, load1: 0 },
+        memory: { totalGB: 32, availableGB: 30 },
+        disk: { path: "/", totalGB: 100, freeGB: 50 },
+      });
+    const runs = new RunService({ store, paths, probe, shim: ["fixture"], sampling });
+    vi.mocked(group.spawnProcess).mockClear();
+    // A non-empty redactor yields to scheduling while rewriting process logs.
+    vi.spyOn(runs, "redactor").mockReturnValue(new Redactor(["fixture-value"]));
+    try {
+      const { id } = await runs.submit({
+        backend: "process",
+        command: ["true"],
+        manual: true,
+        resources: { cpus: 1, memGB: 1, gpus: 0 },
+      });
+      await runs.tick();
+      runs.on("change", ({ event }) => {
+        if (event?.kind === (when === "queued" ? "placement" : "leased")) void runs.cancel(id);
+      });
+      await runs.place(id, { mode: "auto" });
+      await runs.tick();
+      await expect.poll(() => runs.get(id)?.sizeBytes).not.toBeNull();
+      expect(group.spawnProcess).not.toHaveBeenCalled();
+      expect(runs.get(id)).toMatchObject({ state: "cancelled", cleanup: "done" });
+      expect(runs.get(id)?.lease?.state ?? null).toBe(when === "queued" ? null : "released");
+      expect(store.activeLeases()).toEqual([]);
+    } finally {
+      await runs.stop();
+      store.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
 it.each([
-  ["docker", 0, false],
-  ["docker", 7, false],
-  ["process", 0, false],
-  ["process", 7, false],
-  ["docker", 0, true],
+  ["docker", 0, false, null, false],
+  ["docker", 7, false, null, false],
+  ["process", 0, false, null, false],
+  ["process", 7, false, null, false],
+  ["docker", 0, true, null, false],
+  ["process", null, false, "cancel", false],
+  ["process", 0, false, "cancel", false],
+  ["process", 0, false, "timeout", false],
+  ["process", 0, false, "cancel", true],
+  ["process", 0, false, "timeout", true],
 ] as const)(
-  "recovers an exited %s run (%i) with its persisted setup timeout (present=%s)",
-  async (backend, code, setupTimedOut) => {
+  "recovers %s (exit=%i, setup timeout=%s, stop=%s, alive=%s)",
+  async (backend, code, setupTimedOut, stopRequested, alive) => {
     const home = mkdtempSync(join(tmpdir(), "orbit-timeout-recovery-"));
     const paths = orbitPaths({ ORBIT_HOME: home });
     ensureHome(paths);
     const store = new Store(paths.db);
-    const runs = new RunService({ store, paths, probe: vi.fn() });
+    const runs = new RunService({ store, paths, probe: vi.fn(), sampling });
+    vi.mocked(group.procAlive).mockReturnValue(alive);
+    vi.mocked(group.killGroup)
+      .mockClear()
+      .mockImplementation(() => {
+        vi.mocked(group.procAlive).mockReturnValue(false);
+      });
     const run = Run.parse({
       id: "recovered",
       spec: {
@@ -51,32 +118,33 @@ it.each([
         command: ["true"],
         timeoutMin: 1,
       },
-      state: "running",
+      state: code === null ? "starting" : "running",
+      stopRequested,
       reason: null,
       exitCode: null,
       node: paths.node,
       image: "fixture",
       containerId: backend === "docker" ? "fixture-container" : null,
-      proc: backend === "process" ? { pid: 123456, start: "0" } : null,
+      proc: backend === "process" && code !== null ? { pid: 123456, start: "0" } : null,
       lease: null,
       code: null,
       cleanup: "pending",
       note: "",
       createdAt: "2020-01-01T00:00:00Z",
-      startedAt: "2020-01-01T00:00:00Z",
+      startedAt: code === null ? null : alive ? new Date().toISOString() : "2020-01-01T00:00:00Z",
       endedAt: null,
     });
     const dirs = runs.dirs(run.id);
     mkdirSync(dirs.output, { recursive: true });
     writeFileSync(dirs.log, "");
-    writeFileSync(join(dirs.root, "exit-code"), String(code));
+    if (code !== null) writeFileSync(join(dirs.root, "exit-code"), String(code));
     const setupFailure = "Agent install failed (timed out after 2s); see orbit/agent/setup.log";
     if (setupTimedOut) writeFileSync(join(dirs.root, AGENT_SETUP_TIMEOUT), setupFailure);
     store.putRun(run);
     vi.mocked(docker.inspectContainer).mockResolvedValue({
       id: "fixture-container",
       running: false,
-      exitCode: code,
+      exitCode: code ?? 0,
       oomKilled: false,
       health: null,
       gpuIds: [],
@@ -84,7 +152,7 @@ it.each([
     });
     vi.mocked(docker.waitContainer).mockImplementation(async () => {
       await new Promise((r) => setTimeout(r, 20));
-      return code;
+      return code ?? 0;
     });
     const stop = UsageSampler.prototype.stop;
     const delayed = vi.spyOn(UsageSampler.prototype, "stop").mockImplementation(async function (
@@ -96,12 +164,19 @@ it.each([
     try {
       await runs.start();
       await expect.poll(() => runs.get(run.id)?.sizeBytes).not.toBeNull();
-      expect(runs.get(run.id)).toMatchObject({
-        state: code === 0 && !setupTimedOut ? "succeeded" : "failed",
-        exitCode: code,
-        reason: setupTimedOut ? setupFailure : code === 0 ? null : "exit code 7",
-        cleanup: "done",
-      });
+      if (alive) expect(group.killGroup).toHaveBeenCalledWith(123456, "SIGTERM");
+      else expect(group.killGroup).not.toHaveBeenCalled();
+      const result = runs.get(run.id);
+      expect(result).toMatchObject({ exitCode: code, cleanup: "done" });
+      if (stopRequested === "cancel")
+        expect(result).toMatchObject({ state: "cancelled", reason: "cancelled" });
+      else if (stopRequested === "timeout")
+        expect(result).toMatchObject({ state: "failed", reason: "timeout after 1 min" });
+      else
+        expect(result).toMatchObject({
+          state: code === 0 && !setupTimedOut ? "succeeded" : "failed",
+          reason: setupTimedOut ? setupFailure : code === 0 ? null : "exit code 7",
+        });
       expect(store.events(run.id).some((e) => e.kind === "timeout")).toBe(false);
     } finally {
       await runs.stop();

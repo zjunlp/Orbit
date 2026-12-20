@@ -53,7 +53,8 @@ def _agent_commands(command: str, remote: str) -> tuple[str, str]:
     cancel = f"""
 read -r pid < {marker} || exit 1
 [[ $pid =~ ^[1-9][0-9]*$ && $pid -gt 1 ]] || exit 1
-[[ -d /proc/$pid ]] || exit 0
+# A launcher that exited during dispatch may have left live children behind.
+[[ -d /proc/$pid ]] || exit 1
 mapfile -d '' -t args < /proc/$pid/cmdline || exit 1
 read -ra fields < /proc/$pid/stat || exit 1
 [[ ${{args[3]}} = {name} && ${{fields[4]}} = "$pid" && ${{fields[5]}} = "$pid" ]] || exit 1

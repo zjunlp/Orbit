@@ -44,7 +44,8 @@ export async function finalize(
   }
   const endedAt = nowIso();
   if (run.spec.auth) ctx.finishAuth(run);
-  if (run.spec.backend === "process") await redactLog(ctx, run);
+  // A queued process has no execution log. Persist cancellation before yielding to the scheduler.
+  if (now.state !== "queued" && run.spec.backend === "process") await redactLog(ctx, run);
   const fresh = ctx.mustGet(run.id);
   if (isTerminal(fresh.state)) {
     if (fresh.cleanup !== "done") await cleanup(ctx, fresh);

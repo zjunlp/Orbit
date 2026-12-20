@@ -119,6 +119,57 @@ async function fixture() {
   return { home, store, runs, run, remote, dirs, events, raw, cluster, app };
 }
 
+it.each([
+  { cancel: false, failure: "UPDATE ON runs" },
+  { cancel: true, failure: "INSERT ON events" },
+])(
+  "reconciles a rejected dispatch after a failed $failure (cancel requested: $cancel)",
+  async ({ cancel, failure }) => {
+    const { runs, store, cluster, run } = await fixture();
+    await cluster.syncAll();
+    runs.setRemote(cluster);
+    const response = Promise.withResolvers<Run>();
+    const submit = vi.spyOn(NodeClient.prototype, "submit").mockReturnValue(response.promise);
+    vi.spyOn(NodeClient.prototype, "cancel").mockResolvedValue();
+    const lookup = vi.mocked(NodeClient.prototype.run).mockResolvedValue(null);
+    const { id } = await runs.submit({
+      ...run.spec,
+      resources: { ...run.spec.resources, node: "worker" },
+    });
+    await expect.poll(() => submit.mock.calls.length).toBe(1);
+    if (cancel) await runs.cancel(id);
+    const before = runs.get(id);
+    const changes: Run[] = [];
+    runs.on("change", ({ run }) => changes.push(run));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    store.db.exec(`CREATE TEMP TRIGGER interrupt BEFORE ${failure}
+      BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+    response.reject(new NodeError("worker declined", 400));
+    await expect.poll(() => error.mock.calls[0]?.[1]).toContain("interrupted");
+    expect(runs.get(id)).toEqual(before);
+    expect(store.openSyncs()).toMatchObject([{ runId: id, confirmed: false, cancel }]);
+    expect(changes).toEqual([]);
+
+    store.db.exec("DROP TRIGGER interrupt");
+    await cluster.syncAll();
+    await runs.tick();
+    expect(lookup).toHaveBeenCalledWith(id);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(store.getSync(id)).toBeNull();
+    expect(runs.get(id)).toMatchObject({
+      remote: false,
+      node: "primary",
+      state: cancel ? "cancelled" : "queued",
+      cleanup: cancel ? "done" : "pending",
+      lease: null,
+    });
+    expect(changes[0]).toMatchObject({ id, remote: false });
+    expect(changes[0]).not.toHaveProperty("recordSync");
+    const kind = cancel ? "cancelled" : "requeued";
+    expect(runs.events(id).filter((e) => e.kind === kind)).toHaveLength(1);
+  },
+);
+
 it.each(["log", "metrics"] as const)(
   "drains a final %s backlog over bounded passes before closing sync",
   async (kind) => {

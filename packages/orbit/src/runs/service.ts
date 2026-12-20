@@ -875,9 +875,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   private launch(id: string): Promise<void> {
     const run = this.mustGet(id);
     if (run.spec.backend !== "process") return launch.launch(this.context, id);
-    const ctl: Control = {};
-    this.active.set(id, ctl);
-    return processBackend.launchProcess(this.context, run, this.dirs(id), ctl);
+    return processBackend.launchProcess(this.context, run, this.dirs(id), this.control(id));
   }
 
   /**

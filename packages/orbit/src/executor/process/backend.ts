@@ -137,13 +137,10 @@ export async function launchProcess(
       },
     });
     await verifyInputs(run.spec.inputPins);
-    if (ctl.cancel)
-      return void (await ctx.finalize(
-        ctx.mustGet(id),
-        "cancelled",
-        null,
-        "cancelled before start",
-      ));
+    const current = ctx.mustGet(id);
+    if (current.state !== "starting" || current.lease?.state !== "active") return;
+    if (ctl.cancel || current.stopRequested)
+      return void (await ctx.finalize(current, "cancelled", null, "cancelled before start"));
     appendFileSync(dirs.log, `[orbit] process in ${cwd}\n`);
     const child = spawnProcess({ command: run.spec.command, cwd, env, log: dirs.log });
     const exited = new Promise<number | null>((done) => {
@@ -241,7 +238,9 @@ export async function cleanupProcess(ctx: Context, run: Run): Promise<boolean> {
 
 export async function recoverProcess(ctx: Context, run: Run): Promise<void> {
   if (!run.proc) {
-    await ctx.finalize(run, "lost", null, "process never started before daemon restart");
+    if (run.stopRequested)
+      await ctx.finalize(run, ...outcome(run, { cancel: run.stopRequested }, null, null));
+    else await ctx.finalize(run, "lost", null, "process never started before daemon restart");
     return;
   }
   const alive = procAlive(run.proc);
@@ -250,8 +249,12 @@ export async function recoverProcess(ctx: Context, run: Run): Promise<void> {
     "recovered",
     alive ? "reattached to process after daemon restart" : "collected after daemon restart",
   );
-  ctx.control(run.id);
-  if (alive) ctx.armTimeout(run);
+  const ctl = ctx.control(run.id);
+  ctl.cancel ??= run.stopRequested ?? undefined;
+  if (alive) {
+    if (ctl.cancel) void stopProcess(ctx, run);
+    else ctx.armTimeout(run);
+  }
   void watchProcess(ctx, run.id, null)
     .catch((e) => console.error(`orbit: run ${run.id}:`, (e as Error).message))
     .finally(() => ctx.active.delete(run.id));

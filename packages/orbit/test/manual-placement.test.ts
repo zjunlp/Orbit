@@ -302,7 +302,7 @@ it("explains only the selected worker's wait and resumes there after it returns"
 });
 
 it("previews a temporary worker refusal only on the affected worker", async () => {
-  const { runs, resources } = fixture();
+  const { runs, resources, store } = fixture();
   const dispatch = vi.fn(async () => ({
     ok: false as const,
     kind: "rejected" as const,
@@ -313,6 +313,15 @@ it("previews a temporary worker refusal only on the affected worker", async () =
   const choice = target("worker");
   await runs.place(job.id, choice);
   await runs.tick();
+  expect(runs.get(job.id)).toMatchObject({
+    state: "queued",
+    remote: false,
+    node: "primary",
+    placement: { mode: "target", node: "worker" },
+    lease: null,
+  });
+  expect(store.getSync(job.id)).toBeNull();
+  expect(runs.events(job.id).filter((e) => e.kind === "requeued")).toHaveLength(1);
   expect(await runs.previewPlacement(job.id, choice)).toMatchObject({
     status: "wait",
     reason: expect.stringContaining("refused: worker declined"),
