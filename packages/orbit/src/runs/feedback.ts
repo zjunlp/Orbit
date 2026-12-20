@@ -28,6 +28,7 @@ import {
   holdsDocker,
   holdsInference,
   inferenceSlots,
+  placementSpec,
   startBlocker,
 } from "./placement.ts";
 import { reservation } from "./reservation.ts";
@@ -192,8 +193,11 @@ export async function propose(
   if (!ready.length) return;
   const active: Work[] = [];
   for (const l of leases) {
-    const r = ctx.store.getRun(l.runId);
-    if (r && local(r)) active.push(work(r, Math.max(0, now - Date.parse(l.createdAt))));
+    const run = ctx.store.getRun(l.runId);
+    if (!run || run.remote) continue;
+    // Stored Runs retain their submitted spec. Apply the same placement as the queued candidates.
+    const r = { ...run, spec: placementSpec(run) };
+    if (local(r)) active.push(work(r, Math.max(0, now - Date.parse(l.createdAt))));
   }
   const running = new Set([...ready, ...active].map((x) => x.id));
   const chains = new Set([...ready, ...active].map((x) => x.hint.chain));

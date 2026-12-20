@@ -1191,6 +1191,57 @@ it("compares only feasible peers and rechecks hard constraints after ranking", a
   });
 });
 
+it.each([
+  ["fixture", "b", 3],
+  ["worker", "a", 2],
+] as const)(
+  "counts a manually placed sibling on %s only when it holds a local lease",
+  async (node, winner, slots) => {
+    const f = withPolicy("sjf-cp", 2);
+    vi.mocked(f.internal.localBlocker).mockRestore();
+    const worker = {
+      name: "worker",
+      online: true,
+      resources: f.resources,
+      leases: [],
+      profiles: [],
+      datasets: [],
+    };
+    f.runs.setRemote({
+      nodes: () => [worker],
+      dispatch: async () => ({ ok: true }),
+      cancel: async () => {},
+    });
+    const resources = { cpus: 1, memGB: 1 };
+    const sibling = queue(f, "sibling", 0, 3000, {
+      resources,
+      workload: { chain: "a", batch: "0", solveMs: 60000 },
+    });
+    await f.runs.place(sibling.id, { mode: "target", node });
+    await f.runs.tick();
+    expect(f.runs.get(sibling.id)?.lease?.node).toBe(node);
+    expect(f.runs.get(sibling.id)?.spec.resources.node).toBeUndefined();
+    f.launch.mockClear();
+
+    for (const [chain, solveMs] of [
+      ["a", 1000],
+      ["b", 2000],
+    ] as const)
+      queue(f, chain, 0, 3000 - solveMs, {
+        resources: { ...resources, node: "fixture" },
+        workload: { chain, batch: "0", solveMs },
+      });
+    await f.runs.tick();
+    expect(f.launch.mock.calls[0]?.[0]).toBe(winner);
+    const event = f.store.events(winner).find((e) => e.kind === "scheduling");
+    expect(SchedulingDecision.parse(JSON.parse(event?.message ?? "{}"))).toMatchObject({
+      slots,
+      feasibleRuns: 2,
+      choices: { fifo: "a", "sjf-cp": winner },
+    });
+  },
+);
+
 it("ranks feasible Runs by total current work across batches despite conflicting forecasts", async () => {
   const f = withPolicy("online-lpt");
   const first = hinted("a", 1);
