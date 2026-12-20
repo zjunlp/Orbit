@@ -36,8 +36,14 @@ export async function startServices(
   const images = new Map<string, string>();
   for (const s of run.spec.services) {
     if (ctl.cancel) return;
-    images.set(s.name, await serviceImage(ctx, run, dirs, s));
+    try {
+      images.set(s.name, await serviceImage(ctx, run, dirs, s));
+    } catch (e) {
+      if (ctl.cancel) return;
+      throw e;
+    }
   }
+  if (ctl.cancel) return;
   const labels = { [LABEL_PARENT]: id, [LABEL_HOME]: ctx.homeLabel };
   for (const v of run.spec.volumes) {
     const err = await docker.createVolume(volumeName(id, v), labels);
@@ -109,10 +115,16 @@ export async function serviceImage(
   dirs: RunDirs,
   s: ServiceSpec,
 ): Promise<string> {
+  const timeoutMs = docker.imageDeadlineMs();
+  const timeout = (operation: string) =>
+    new Error(
+      `service ${s.name}: docker ${operation} timed out after ${timeoutMs / 60_000} min (ORBIT_IMAGE_DEADLINE_MIN)`,
+    );
   if (s.image) {
     if (await docker.imageExists(s.image)) return s.image;
     ctx.store.addEvent(run.id, "pull", `service ${s.name}: pulling ${s.image}`);
-    const code = await docker.pullImage(s.image, dirs.log);
+    const code = await docker.pullImage(s.image, dirs.log, timeoutMs);
+    if (code === docker.IMAGE_TIMEOUT) throw timeout(`pull ${s.image}`);
     if (code !== 0) throw new Error(`service ${s.name}: docker pull ${s.image} failed`);
     return s.image;
   }
@@ -128,7 +140,8 @@ export async function serviceImage(
     dirs.log,
     `[orbit] service ${s.name}: docker build -f ${df} -t ${tag} ${context}\n`,
   );
-  const code = await docker.buildImage(df, context, tag, dirs.log);
+  const code = await docker.buildImage(df, context, tag, dirs.log, { timeoutMs });
+  if (code === docker.IMAGE_TIMEOUT) throw timeout("build");
   if (code !== 0) throw new Error(`service ${s.name}: docker build failed with exit code ${code}`);
   return tag;
 }

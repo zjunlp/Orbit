@@ -415,14 +415,15 @@ function spawnToLog(args: string[], logFile: string, timeoutMs?: number): Promis
   return new Promise<number>((resolve) => {
     try {
       const p = spawn("docker", args, { stdio: ["ignore", fd, fd] });
+      let forceStop: NodeJS.Timeout | undefined;
       const timer = timeoutMs
         ? setTimeout(() => {
             appendFileSync(
               logFile,
               `[orbit] docker ${args[0]} stopped after ${timeoutMs / 60_000} min\n`,
             );
+            forceStop = setTimeout(() => p.kill("SIGKILL"), 10_000).unref();
             p.kill("SIGTERM");
-            setTimeout(() => p.kill("SIGKILL"), 10_000).unref();
           }, timeoutMs)
         : null;
       timer?.unref();
@@ -430,9 +431,11 @@ function spawnToLog(args: string[], logFile: string, timeoutMs?: number): Promis
         if (timer) clearTimeout(timer);
         resolve(127);
       });
-      p.on("close", (code, signal) => {
+      p.on("close", (code) => {
         if (timer) clearTimeout(timer);
-        resolve(timer && (signal || code === null) ? IMAGE_TIMEOUT : (code ?? 1));
+        clearTimeout(forceStop);
+        // The CLI can handle SIGTERM and exit normally even after the deadline.
+        resolve(forceStop ? IMAGE_TIMEOUT : (code ?? 1));
       });
     } finally {
       closeSync(fd);
