@@ -291,6 +291,10 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
     lines.push(
       `adaptive  Docker limit ${limit}, ceiling ${ceiling}, initial ${initial}, step ${step}, window ${windowSec}s`,
     );
+    if (adaptive.version)
+      lines.push(
+        `          v${adaptive.version} · probe from ${adaptive.probeFrom ?? "-"} · cooldown ${adaptive.cooldown ?? 0} windows`,
+      );
     if (last) {
       const signals = [
         `CPU ${last.cpuPct.toFixed(1)}%`,
@@ -302,6 +306,10 @@ function formatNode(r: NodeResources, leases: Lease[], head: string): string[] {
         signals.push(`mean startup ${Math.round(last.startupMs)} ms`);
       if (last.waiting !== undefined) signals.push(`inference waiting ${last.waiting}`);
       if (last.latencyMs !== undefined) signals.push(`latency ${Math.round(last.latencyMs)} ms`);
+      if (last.blockedMs !== undefined)
+        signals.push(`blocked ${(last.blockedMs / 1000).toFixed(1)}s`);
+      if (last.evidence) signals.push(`activity ${last.evidence}`);
+      if (last.latencyStale) signals.push("no recent latency");
       if (last.stale) signals.push("inference data stale or unavailable");
       lines.push(
         `          ${last.at} · ${last.from} → ${last.to} (${last.reason}) · ${last.backlogged ? "backlogged" : "no backlog"}`,

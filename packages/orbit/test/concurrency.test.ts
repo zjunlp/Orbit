@@ -144,3 +144,428 @@ it("tracks mean Docker startup and gateway latency within a busy period", () => 
   expect(snapshot().limit).toBe(2);
   expect(c.due(960000, snapshot(), true)).toBe(false);
 });
+
+const rolling = {
+  latencyGroup: "medium",
+  latencySamples: 6,
+  latencyMs: 100,
+  waiting: 0,
+  queuePeak: 0,
+  queueCoverageMs: 55_000,
+  windowMs: 60_000,
+  requests: 6,
+};
+function recoveryFixture(initial = 1, ceiling = 16, gateway = true, version: 2 | 3 = 2) {
+  const { res } = fixture();
+  const c = new AdaptiveController({
+    version,
+    initial,
+    step: 4,
+    windowSec: 60,
+    inferenceFile: gateway ? "/signals" : undefined,
+  });
+  let now = 0;
+  const snapshot = () => AdaptiveConcurrency.parse(c.snapshot(ceiling));
+  function sample(
+    trials = 0,
+    signals: Parameters<typeof c.advance>[2] = rolling,
+    active = snapshot().limit,
+    blocked = true,
+    verify = 0,
+    bench = true,
+  ) {
+    const adaptive = snapshot();
+    c.due(now, adaptive, bench);
+    c.observeLoad(now, active, blocked, verify);
+    for (let i = 0; i < trials; i++) c.observeTrial(true);
+    now += 60_000;
+    res.admission = {
+      starting: 0,
+      maxStarting: 4,
+      adaptive,
+      reason: null,
+      activeDockerRuns: active,
+    };
+    const last = c.advance(now, res, { ioPct: 1, ...signals });
+    expect(snapshot().last).toEqual(last);
+    return last;
+  }
+  return { c, res, snapshot, sample };
+}
+
+it("v2 is opt-in, preserves fixed mode and rejects static partitioning", () => {
+  vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "2");
+  expect(adaptiveController("fifo")?.snapshot()).toMatchObject({ version: 2, limit: 8 });
+  expect(() => adaptiveController("static-split")).toThrow("fixed");
+});
+
+it.each([
+  [1, 2],
+  [2, 3],
+  [8, 10],
+  [15, 16],
+])("probes a bounded step at %s and confirms only after actual use", (initial, target) => {
+  const { sample, snapshot } = recoveryFixture(initial);
+  expect(sample(1)).toMatchObject({
+    from: initial,
+    to: target,
+    probeFrom: initial,
+    reason: "probe-grow",
+  });
+  expect(sample(1, rolling, initial)).toMatchObject({
+    to: target,
+    probeUsedMs: 0,
+    reason: "probe-pending",
+  });
+  expect(sample(1)).toMatchObject({ to: target, probeUsedMs: 60_000, reason: "probe-observing" });
+  expect(sample(1)).toMatchObject({ to: target, reason: "probe-accepted" });
+  expect(snapshot().probeFrom).toBeUndefined();
+});
+
+it("does not claim progress or lasting capacity for a probe with no additional lease", () => {
+  const { sample } = recoveryFixture();
+  sample(1);
+  expect(sample(1, rolling, 1)?.reason).toBe("probe-pending");
+  expect(sample(1, rolling, 1)).toMatchObject({ to: 1, reason: "probe-unused", cooldown: 2 });
+  expect(sample(1)?.to).toBe(1);
+  expect(sample(1)?.to).toBe(1);
+  expect(sample(1)?.to).toBe(2);
+});
+
+it("exposes a single no-sample slot on sustained low pressure until real goodput returns", () => {
+  const { sample } = recoveryFixture();
+  expect(sample()?.to).toBe(1);
+  expect(sample()).toMatchObject({ to: 2, reason: "probe-no-samples", validTrials: 0 });
+  expect(sample()?.reason).toBe("probe-observing");
+  expect(sample()).toMatchObject({ to: 2, reason: "probe-progress", validTrials: 0 });
+  for (let i = 0; i < 4; i++) expect(sample()?.to).toBe(2);
+  expect(sample(1)).toMatchObject({ to: 3, reason: "probe-grow" });
+});
+
+it("refuses to extrapolate a point reading, stale data or a missing service signal", () => {
+  for (const signals of [
+    { waiting: 0 },
+    { ...rolling, queueAgeMs: 20_000 },
+    { ...rolling, requests: 0, latencySamples: 0 },
+    { ...rolling, queuePeak: undefined },
+    { ...rolling, queueCoverageMs: 44_999 },
+    { ...rolling, stale: true },
+    { ...rolling, ioPct: 10 },
+  ]) {
+    const { sample } = recoveryFixture();
+    for (let i = 0; i < 3; i++) expect(sample(0, signals)?.to).toBe(1);
+  }
+  const { sample } = recoveryFixture(1, 16, false);
+  for (let i = 0; i < 3; i++) expect(sample(0, {})?.to).toBe(1);
+});
+
+it("rolls back on a newly reported queue, invalid results or lack of evidence without cancelling leases", () => {
+  for (const reason of ["invalid", "inference-queue", "stale"]) {
+    const { sample, c } = recoveryFixture();
+    sample(1);
+    if (reason === "invalid") c.observeTrial(false);
+    const signals =
+      reason === "inference-queue"
+        ? { waiting: 1, latencyStale: true }
+        : { waiting: 0, stale: reason === "stale" };
+    expect(sample(0, signals)).toMatchObject({
+      reason: `rollback-${reason}`,
+      from: 2,
+      to: 1,
+      cooldown: 2,
+    });
+    expect(sample(1, { waiting: 1 }, 2)).toMatchObject({
+      to: 1,
+      reason: "draining",
+      drainingMs: 60_000,
+    });
+  }
+  const { sample } = recoveryFixture();
+  sample(1);
+  sample(0, { waiting: 0 });
+  expect(sample(0, { waiting: 0 })).toMatchObject({ reason: "probe-unconfirmed", to: 1 });
+});
+
+it("delays soft reductions during drain and settling but always honors hard pressure", () => {
+  const { sample, c } = recoveryFixture(8);
+  expect(sample(0, { waiting: 1 })).toMatchObject({ reason: "inference-queue", to: 6 });
+  expect(sample(0, { waiting: 1 }, 8)).toMatchObject({
+    reason: "draining",
+    pressure: ["inference-queue"],
+    to: 6,
+  });
+  expect(sample(0, { waiting: 1 }, 6)).toMatchObject({ reason: "settling", to: 6 });
+  expect(sample(0, { waiting: 1 }, 6)).toMatchObject({ reason: "inference-queue", to: 4 });
+  c.observeCleanup(true, false, true);
+  expect(sample(0, { waiting: 1, ioPct: 30 }, 6)).toMatchObject({
+    reason: "oom",
+    to: 3,
+    pressure: ["oom", "io", "inference-queue"],
+  });
+});
+
+it("holds for one slow comparable window; changes of latency group or sample count do not count", () => {
+  const { sample } = recoveryFixture(8);
+  const signals = { waiting: 0, latencyGroup: "medium", latencySamples: 7, latencyMs: 100 };
+  sample(0, signals);
+  expect(sample(0, { ...signals, latencyMs: 200, latencySamples: 4 })?.to).toBe(8);
+  expect(sample(0, { ...signals, latencyMs: 200, latencyGroup: "large" })?.to).toBe(8);
+  expect(sample(0, { ...signals, latencyMs: 160 })).toMatchObject({
+    reason: "soft-pressure",
+    to: 8,
+  });
+  expect(sample(0, { ...signals, latencyMs: 170 })).toMatchObject({
+    reason: "inference-latency",
+    to: 6,
+  });
+});
+
+it("checks stable rates only with comparable workload mix and preserves observed pressure on reset", () => {
+  const { sample, c } = recoveryFixture(8, 8);
+  sample(5);
+  expect(sample(2, rolling, 8, true, 7)?.to).toBe(8);
+  sample(5);
+  expect(sample(2)).toMatchObject({ reason: "throughput", to: 6 });
+  c.observeCleanup(true, false, true);
+  c.idle();
+  expect(sample()).toMatchObject({ reason: "oom", to: 4 });
+});
+
+it("clears unconfirmed slots at idle without overwriting a lower ceiling", () => {
+  const { sample, c } = recoveryFixture(8);
+  sample(1);
+  expect(c.snapshot(9).limit).toBe(9);
+  c.idle();
+  expect(c.snapshot()).toMatchObject({ limit: 8, cooldown: 0 });
+  expect(c.snapshot().probeFrom).toBeUndefined();
+});
+
+it("allows only measured small steps on a gateway without comparable latency", () => {
+  const { sample } = recoveryFixture(8);
+  expect(sample(1, { waiting: 0, latencyMs: 80 })).toMatchObject({ reason: "probe-grow", to: 9 });
+});
+
+it("requires comparable latency spikes in the same group and backs off immediately during a probe", () => {
+  const { sample } = recoveryFixture(8);
+  const group = { ...rolling, latencyGroup: "small" };
+  sample(0, { ...rolling, windowMs: undefined });
+  sample(0, { ...group, windowMs: undefined });
+  expect(sample(0, { ...group, latencyMs: 250 })?.to).toBe(8);
+  expect(sample(0, { ...rolling, latencyMs: 250 })?.to).toBe(8);
+  expect(sample(1)?.to).toBe(10);
+  expect(sample(1, { ...rolling, latencyMs: 250 })).toMatchObject({
+    reason: "rollback-inference-latency",
+    to: 8,
+  });
+});
+
+it("integrates demand time, requires an eligible waiter at the end and excludes partial probe windows", () => {
+  const { c, snapshot, res } = recoveryFixture();
+  function finish(now: number, active: number, blocked: boolean) {
+    c.observeLoad(now, active, blocked);
+    c.observeTrial(true);
+    res.admission = {
+      starting: 0,
+      maxStarting: 4,
+      adaptive: snapshot(),
+      reason: null,
+      activeDockerRuns: active,
+    };
+    return c.advance(now, res, { ioPct: 2, ...rolling });
+  }
+  c.due(0, snapshot(), true);
+  c.observeLoad(0, 1, false);
+  c.observeLoad(40_000, 1, true);
+  expect(finish(60_000, 1, true)).toMatchObject({ blockedMs: 20_000, to: 1 });
+  expect(finish(120_000, 1, false)).toMatchObject({ blockedMs: 60_000, to: 1 });
+  c.observeLoad(130_000, 1, true);
+  expect(finish(180_000, 1, true)).toMatchObject({ blockedMs: 50_000, to: 2 });
+  c.observeLoad(199_000, 2, true);
+  expect(finish(240_000, 2, true)).toMatchObject({ probeUsedMs: 41_000, reason: "probe-started" });
+  expect(finish(300_000, 2, true)?.reason).toBe("probe-observing");
+  expect(finish(360_000, 2, true)?.reason).toBe("probe-accepted");
+});
+
+const point = { waiting: 0, latencyMs: 120 };
+
+it("opts into v3 without changing fixed or static partition admission", () => {
+  vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "3");
+  expect(adaptiveController("fifo")?.snapshot()).toMatchObject({ version: 3, limit: 8 });
+  expect(() => adaptiveController("static-split")).toThrow("fixed");
+});
+
+it("v3 can use legacy point observations for one long-running probe but cannot stack them", () => {
+  const { sample } = recoveryFixture(1, 8, true, 3);
+  expect(sample(0, point)).toMatchObject({ reason: "no-samples", evidence: "point" });
+  expect(sample(0, point)).toMatchObject({ reason: "probe-activity", to: 2, validTrials: 0 });
+  expect(sample(0, point)?.reason).toBe("probe-observing");
+  expect(sample(0, point)).toMatchObject({ reason: "probe-progress", to: 2, validTrials: 0 });
+  for (let n = 0; n < 5; n++) expect(sample(0, point)?.to).toBe(2);
+  expect(sample(1, point)).toMatchObject({ to: 3, reason: "probe-grow", evidence: "valid" });
+});
+
+it("v3 can recover on a local completion below the starting limit without claiming a valid trial", () => {
+  const { c, sample } = recoveryFixture(4, 8, true, 3);
+  const noLatency = { waiting: 0, latencyStale: true };
+  expect(sample(0, { ...noLatency, ioPct: 20 })).toMatchObject({ to: 3, reason: "io" });
+  sample(0, noLatency);
+  c.observeCleanup(true, true, false);
+  expect(sample(0, noLatency)).toMatchObject({
+    to: 4,
+    reason: "probe-run",
+    evidence: "run",
+    validTrials: 0,
+  });
+  c.observeCleanup(true, true, false);
+  expect(sample(0, noLatency)).toMatchObject({ to: 4, reason: "probe-progress", validTrials: 0 });
+  for (let n = 0; n < 3; n++) expect(sample(0, noLatency)?.to).toBe(4);
+});
+
+it("v3 bounds catch-up by initial capacity and confirms only observed extra usage", () => {
+  const { sample } = recoveryFixture(8, 16, true, 3);
+  expect(sample(0, { waiting: 1 })?.to).toBe(6);
+  expect(sample(1, point)).toMatchObject({ to: 8, reason: "probe-recover", probeFrom: 6 });
+  expect(sample(1, point, 7)).toMatchObject({ to: 7, reason: "probe-accepted", probeFrom: 6 });
+  expect(sample(1, point)).toMatchObject({ to: 8, reason: "probe-recover" });
+});
+
+it.each([true, false])(
+  "v3 waits through an isolated startup spike and retracts sustained slow starts (repeat %s)",
+  (repeat) => {
+    const { c, snapshot, sample } = recoveryFixture(1, 8, true, 3);
+    c.due(0, snapshot(), true);
+    c.observeStart(300);
+    expect(sample(1, point)?.to).toBe(2);
+    c.observeStart(1900);
+    expect(sample(1, point)).toMatchObject({
+      to: 2,
+      reason: "probe-startup-hold",
+      pressure: ["startup"],
+    });
+    c.observeStart(repeat ? 2000 : 400);
+    expect(sample(1, point)).toMatchObject(
+      repeat
+        ? { to: 1, reason: "rollback-startup", cooldown: 2 }
+        : { to: 2, reason: "probe-accepted" },
+    );
+  },
+);
+
+it("v3 does not turn missing telemetry or infeasible backlog into growth", () => {
+  for (const signals of [
+    { waiting: 0 },
+    { latencyMs: 100 },
+    { ...point, stale: true },
+    { ...point, latencyStale: true },
+    { ...point, ioPct: undefined },
+  ]) {
+    const { sample } = recoveryFixture(1, 8, true, 3);
+    for (let n = 0; n < 4; n++) expect(sample(0, signals)?.to).toBe(1);
+  }
+  const { sample } = recoveryFixture(1, 8, true, 3);
+  for (let n = 0; n < 4; n++) expect(sample(1, point, 1, false)?.to).toBe(1);
+});
+
+it.each(["oom", "cpu", "memory", "io", "inference-queue", "invalid", "stale"])(
+  "v3 never masks %s behind a startup spike",
+  (reason) => {
+    const { c, res, snapshot, sample } = recoveryFixture(8, 16, true, 3);
+    c.due(0, snapshot(), true);
+    c.observeStart(300);
+    sample(1, point);
+    c.observeStart(2500);
+    if (reason === "oom") c.observeCleanup(true, false, true);
+    if (reason === "invalid") c.observeTrial(false);
+    if (reason === "cpu") res.cpu.busy = res.cpu.count;
+    if (reason === "memory") res.memory.availableGB = 5;
+    const hard = ["oom", "cpu", "memory", "io"].includes(reason);
+    const result = sample(0, {
+      ...point,
+      ioPct: reason === "io" ? 20 : 0,
+      stale: reason === "stale",
+      waiting: reason === "inference-queue" ? 1 : 0,
+    });
+    expect(result?.pressure).toContain(reason);
+    expect(result?.to).toBe(hard ? 6 : 8);
+    expect(result?.cooldown).toBe(2);
+  },
+);
+
+it.each(["fit", "still-draining", "stale", "busy-io", "short-demand", "backpressure"])(
+  "v3 can recover 1 to 3 only after old leases drained and at least half a healthy window has eligible work (%s)",
+  (mode) => {
+    const { sample, c, res, snapshot } = recoveryFixture(3, 8, true, 3);
+    expect(sample(0, { ioPct: 24, waiting: 0 })?.to).toBe(2);
+    expect(sample(0, { ioPct: 24, waiting: 0 })?.to).toBe(1);
+    const adaptive = snapshot();
+    c.due(120_000, adaptive, true);
+    c.observeLoad(120_000, 2, false);
+    const active = mode === "still-draining" ? 2 : 1;
+    c.observeLoad(mode === "short-demand" ? 151_000 : 148_000, active, true);
+    c.observeTrial(true);
+    res.admission = {
+      starting: 0,
+      maxStarting: 4,
+      adaptive,
+      reason: null,
+      activeDockerRuns: active,
+    };
+    const last = c.advance(180_000, res, {
+      ioPct: mode === "busy-io" ? 17 : 2,
+      stale: mode === "stale",
+      waiting: mode === "backpressure" ? 1 : 0,
+      latencyMs: 120,
+    });
+    if (mode === "fit")
+      expect(last).toMatchObject({
+        reason: "probe-recover",
+        from: 1,
+        to: 3,
+        drainingMs: 28_000,
+        blockedMs: 32_000,
+      });
+    else expect(last?.to).toBe(1);
+  },
+);
+
+it("v3 hard rollback never leaves an unconfirmed slot when catching up by two", () => {
+  const { sample } = recoveryFixture(3, 8, true, 3);
+  expect(sample(0, { ...point, ioPct: 24 })?.to).toBe(2);
+  expect(sample(0, { ...point, ioPct: 24 })?.to).toBe(1);
+  expect(sample(1, point)).toMatchObject({ reason: "probe-recover", from: 1, to: 3 });
+  expect(sample(1, { ...point, ioPct: 24 })).toMatchObject({
+    from: 3,
+    to: 1,
+    reason: "io",
+    cooldown: 2,
+  });
+});
+
+it("v3 can use the immediately preceding valid trial once after pressure clears", () => {
+  const { sample } = recoveryFixture(4, 8, true, 3);
+  expect(sample(1, { ...point, ioPct: 22 })).toMatchObject({ from: 4, to: 3, reason: "io" });
+  expect(sample(0, point)).toMatchObject({
+    from: 3,
+    to: 4,
+    reason: "probe-recent",
+    evidence: "recent-valid",
+    validTrials: 0,
+    ratePerMinute: 0,
+  });
+  expect(sample(0, point)?.reason).toBe("probe-observing");
+  expect(sample(0, point)?.reason).toBe("probe-progress");
+  expect(sample(0, point)?.to).toBe(4);
+});
+
+it("v3 drops prior trial evidence across stale windows, invalid trials and OOM", () => {
+  for (const mode of ["stale", "invalid", "oom", "idle"]) {
+    const { sample, c, snapshot } = recoveryFixture(4, 8, true, 3);
+    c.due(0, snapshot(), true);
+    if (mode === "invalid") c.observeTrial(false);
+    if (mode === "oom") c.observeCleanup(true, false, true);
+    expect(sample(1, { ...point, ioPct: 22 })?.to).toBe(3);
+    if (mode === "stale") expect(sample(0, { ...point, stale: true })?.to).toBe(3);
+    if (mode === "idle") c.idle();
+    expect(sample(0, point)?.to).toBe(3);
+  }
+});

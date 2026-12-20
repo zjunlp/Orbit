@@ -5,7 +5,7 @@ import {
   type SchedulingWorkload,
   workloadDuration,
 } from "../src/contracts/index.ts";
-import { chooseRun, expectedFinish, type Work } from "../src/resources/feedback.ts";
+import { chooseRun, deliveryInput, expectedFinish, type Work } from "../src/resources/feedback.ts";
 import { caasConfig } from "../src/runs/feedback.ts";
 
 function work(
@@ -349,4 +349,194 @@ it("keeps an unknown successor distinct from a terminal while comparing current 
     gapMs: 100,
   };
   expect(pick([known, short], "gap-only").id).toBe("long");
+});
+
+function planned(id: string, ms: number, tail?: number, gapMs?: number): Work {
+  const counts = { solves: 1, separateVerifies: 0 };
+  const next = { ...counts, stage: "train", gate: "generate" as const };
+  return {
+    ...cold(id),
+    ms,
+    firstSolveLeased: true,
+    hint: {
+      ...cold(id).hint,
+      online: { stage: "step" },
+      structure: {
+        version: 1,
+        planId: "demo",
+        stage: "train",
+        measurement: 0,
+        current: counts,
+        remainingMeasurements: 1,
+        outgoing: { kind: "conditional", next },
+      },
+    },
+    forecast: {
+      solveSamples: 1,
+      verifySamples: 0,
+      workSamples: 0,
+      continuations: 0,
+      opportunities: 0,
+      structure: { firstSolveLeased: true, kind: "conditional", workMs: tail, gapMs, next },
+    },
+  };
+}
+it("covers a feasible chain before ranking work and only rotates on missing durations", () => {
+  const a = planned("a", 10, 100),
+    b = planned("b", 20, 200);
+  b.firstSolveLeased = false;
+  expect(pick([a, b], "structure-first")).toMatchObject({
+    id: "b",
+    structure: { mode: "coverage" },
+  });
+  expect(pick([a, b], "coverage-first").id).toBe("b");
+  expect(pick([a, b], "fifo").id).toBe("a");
+  b.firstSolveLeased = true;
+  b.ms = undefined;
+  expect(chooseRun("structure-first", [a, b], [], [], 1, new Map([["a", 1]]))).toMatchObject({
+    id: "b",
+    structure: { mode: "rotation" },
+  });
+});
+it("uses physical work before the first known gap and preserves the visible winner on ties", () => {
+  const a = planned("a", 10, 100, 500),
+    b = planned("b", 20, 200);
+  const result = pick([a, b], "structure-first");
+  expect(result).toMatchObject({
+    id: "b",
+    structure: { mode: "work", referenceId: "a", comparableBatches: 2 },
+  });
+  expect(pick([a, b], "coverage-first").id).toBe("a");
+  expect(pick([a, planned("b", 20, 200, 10)], "structure-first")).toMatchObject({
+    id: "a",
+    structure: { mode: "work-gap" },
+  });
+  expect(pick([a, planned("b", 20, 100)], "structure-first").id).toBe("a");
+  expect(pick([planned("c", 5), a, b], "structure-first")).toMatchObject({
+    id: "c",
+    fallback: "missing-successor",
+  });
+  expect(SchedulingDecision.parse({ ...result, planningMs: 1 }).id).toBe("b");
+});
+it("does not rank through an inconsistent declaration or mix releases", () => {
+  const a = planned("a", 10, 100),
+    b = planned("b", 20, 200);
+  const conflict = planned("b", 10, 15);
+  if (conflict.hint.structure) conflict.hint.structure.measurement = 1;
+  expect(chooseRun("structure-first", [a, b], [conflict], [], 1, new Map()).fallback).toBe(
+    "inconsistent",
+  );
+  b.firstSolveLeased = false;
+  if (b.hint.progress) b.hint.progress.releasedAtMs++;
+  expect(pick([a, b], "structure-first").id).toBe("a");
+});
+
+function deliveryJob(id: string, total: number, solves: number, verifying = 0, separate = false) {
+  const x = planned(id, 100);
+  const plan = x.hint.structure;
+  if (!plan) throw new Error("missing plan");
+  plan.current = { solves: total, separateVerifies: separate ? total : 0 };
+  x.hint.solveMs = 100;
+  const tags = { job: id, phase: "solve", ...(separate && { verification: "orbit:separate" }) };
+  x.delivery = deliveryInput(x.hint, tags, { total, solves, verifying }, 0, 400);
+  return x;
+}
+
+it("compares only the earliest measurement, keeping direct edges as a tie break", () => {
+  const a = deliveryJob("first", 4, 2);
+  const b = deliveryJob("direct", 4, 2);
+  const c = deliveryJob("later", 4, 1);
+  const plan = b.hint.structure;
+  if (!plan || !c.hint.structure) throw new Error("missing plan");
+  plan.outgoing = {
+    kind: "required",
+    next: { stage: "parent", gate: "direct", solves: 4, separateVerifies: 0 },
+  };
+  c.hint.structure.measurement = 1;
+  expect(pick([a, b, c], "delivery-first")).toMatchObject({
+    id: "direct",
+    structure: {
+      mode: "delivery-work",
+      comparableBatches: 2,
+      delivery: { remainingMs: 200, direct: true },
+    },
+  });
+  expect(pick([a, c], "delivery-first")).toMatchObject({
+    id: "first",
+    structure: { mode: "measurement" },
+  });
+  plan.outgoing = { kind: "conditional", next: plan.outgoing.next };
+  expect(pick([a, b], "delivery-first").id).toBe("first");
+});
+
+it("charges outstanding solve and verification once, including the unmaterialized part", () => {
+  const a = deliveryJob("a", 10, 2, 1, true);
+  const b = deliveryJob("b", 4, 3);
+  a.hint.verifyMs = 50;
+  // One active solve and a verification are already included in the five remaining phases.
+  const running = {
+    ...a,
+    id: "active",
+    delivery: deliveryInput(
+      a.hint,
+      { job: "a", phase: "solve", verification: "orbit:separate" },
+      { total: 10, solves: 2, verifying: 1 },
+      0,
+      400,
+      80,
+    ),
+  };
+  const pending = {
+    ...a,
+    id: "verify",
+    delivery: deliveryInput(
+      a.hint,
+      { job: "a", phase: "verify" },
+      { total: 10, solves: 2, verifying: 1 },
+      0,
+      400,
+    ),
+  };
+  expect(pick([a, b], "delivery-first").id).toBe("b");
+  const choice = chooseRun("delivery-first", [a, b], [running], [pending], 1, new Map());
+  expect(choice).toMatchObject({
+    id: "a",
+    structure: {
+      mode: "delivery-work",
+      delivery: { total: 10, solves: 2, separateVerifies: 3, remainingMs: 270 },
+    },
+  });
+  a.hint.verifyMs = undefined;
+  expect(pick([b, a], "delivery-first")).toMatchObject({
+    id: "a",
+    structure: { mode: "delivery-fraction" },
+  });
+});
+
+it("does not treat an unknown verify cost as free, or override unsupported job shapes", () => {
+  const a = deliveryJob("a", 2, 1, 1, true);
+  const b = deliveryJob("b", 10, 9);
+  expect(pick([a, b], "delivery-first")).toMatchObject({
+    id: "b",
+    structure: { mode: "delivery-fraction" },
+  });
+  const counts = { total: 2, solves: 1, verifying: 1 };
+  expect(deliveryInput(a.hint, { job: "a", phase: "solve" }, counts, 0, 400)).toBeUndefined();
+  expect(
+    deliveryInput(a.hint, { job: "a", phase: "verify" }, { ...counts, total: 3 }, 0, 400),
+  ).toBeUndefined();
+  expect(
+    deliveryInput(
+      a.hint,
+      { job: "a", phase: "solve", batch_size: "2", verification: "orbit:separate" },
+      counts,
+      0,
+      400,
+    ),
+  ).toBeUndefined();
+  const missing = pick([a, { ...b, delivery: undefined }], "delivery-first");
+  expect(missing.id).toBe(missing.choices["no-feedback"]);
+  expect(missing.fallback).toBe("missing-progress");
+  b.hint.progress = { rounds: 0, sumMs: 0, releasedAtMs: 500 };
+  expect(pick([a, b], "delivery-first").fallback).toBe("invalid-release");
 });

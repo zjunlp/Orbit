@@ -233,6 +233,13 @@ function AdaptiveLimit({ state }: { state: AdaptiveConcurrency }) {
       </strong>
       <span className="muted">
         Initial {initial} · Step {step} · Window {windowSec} s
+        {state.version && (
+          <>
+            {" "}
+            · v{state.version} · Probe from {state.probeFrom ?? "—"} · Cooldown{" "}
+            {state.cooldown ?? 0} windows
+          </>
+        )}
       </span>
       {last ? (
         <>
@@ -256,6 +263,14 @@ function AdaptiveLimit({ state }: { state: AdaptiveConcurrency }) {
             {last.waiting !== undefined && ` · Inference waiting ${last.waiting}`}
             {last.latencyMs !== undefined && ` · Latency ${Math.round(last.latencyMs)} ms`}
           </span>
+          {last.blockedMs !== undefined && (
+            <span>
+              Concurrency blocked {(last.blockedMs / 1000).toFixed(1)} s · Draining{" "}
+              {((last.drainingMs ?? 0) / 1000).toFixed(1)} s
+            </span>
+          )}
+          {last.evidence && <span className="muted">Activity evidence · {last.evidence}</span>}
+          {last.latencyStale && <span className="muted">No recent latency observation</span>}
           {last.stale && <span className="warn-text">Inference data stale or unavailable</span>}
         </>
       ) : (

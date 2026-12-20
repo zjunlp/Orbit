@@ -217,6 +217,21 @@ function DispatchEstimates({
       <summary>Estimates at dispatch</summary>
       <div>Solve {lease(forecast.solveMs, forecast.solveSamples)}</div>
       <div>Verify {lease(forecast.verifyMs, forecast.verifySamples)}</div>
+      {forecast.structure && (
+        <div>
+          Successor · {forecast.structure.kind}
+          {forecast.structure.next && (
+            <>
+              {" "}
+              · {forecast.structure.next.stage} · {forecast.structure.next.solves} solves ·{" "}
+              {forecast.structure.next.separateVerifies} separate checks · projected work{" "}
+              {forecast.structure.workMs === undefined
+                ? "unknown"
+                : `${forecast.structure.workMs} ms`}
+            </>
+          )}
+        </div>
+      )}
       {opportunities > 0 && (
         <div>
           Observed continuations {continuations}/{opportunities}
@@ -291,6 +306,29 @@ export function JobTiming({ id, active }: { id: string; active: boolean }) {
                         <div className="muted">
                           Docker limit at dispatch {r.scheduling.adaptive.limit} · Ceiling{" "}
                           {r.scheduling.adaptive.ceiling}
+                        </div>
+                      )}
+                      {r.scheduling?.structure && (
+                        <div className="muted">
+                          {r.scheduling.policy} · {r.scheduling.structure.mode} ·{" "}
+                          {r.scheduling.structure.comparableBatches} comparable batches
+                          {r.scheduling.structure.delivery && (
+                            <>
+                              {" · "}measurement {r.scheduling.structure.delivery.measurement}
+                              {" · "}
+                              {r.scheduling.structure.delivery.solves} solves and{" "}
+                              {r.scheduling.structure.delivery.separateVerifies} separate checks
+                              left
+                              {r.scheduling.structure.delivery.direct && " · direct successor"}
+                              {r.scheduling.structure.delivery.remainingMs !== undefined && (
+                                <>
+                                  {" "}
+                                  · estimated lease work{" "}
+                                  {duration(r.scheduling.structure.delivery.remainingMs)}
+                                </>
+                              )}
+                            </>
+                          )}
                         </div>
                       )}
                       {r.scheduling?.forecast && (

@@ -170,3 +170,88 @@ it("rejects malformed transition labels", () => {
     );
   expect(SchedulingWorkload.safeParse({ ...a, progress: undefined }).success).toBe(false);
 });
+
+const counts = { solves: 3, separateVerifies: 3 };
+const train: NonNullable<SchedulingWorkload["structure"]> = {
+  version: 1,
+  planId: "demo",
+  measurement: 0,
+  stage: "train",
+  remainingMeasurements: 1,
+  current: counts,
+  outgoing: { kind: "required", next: { ...counts, stage: "train", gate: "proposal-or-replay" } },
+};
+it("validates a frozen plan without importing priors or inventing a terminal", () => {
+  const fixed = { ...hint("h0"), structure: train };
+  expect(SchedulingWorkload.parse(fixed)).toEqual(fixed);
+  for (const change of [
+    { online: undefined },
+    { next: { gapMs: 1, workMs: 1 } },
+    { verifyMs: 2 },
+    { structure: { ...train, outgoing: { kind: "required" } } },
+    { structure: { ...train, outgoing: { ...train.outgoing, kind: "terminal" } } },
+    { structure: { ...train, current: { ...counts, solves: 0 } } },
+    { structure: { ...train, measurement: -1 } },
+  ]) {
+    expect(SchedulingWorkload.safeParse({ ...fixed, ...change }).success).toBe(false);
+  }
+});
+it("counts first leases independently of success and prices H1 inside H0 after cleanup", () => {
+  const { store, forecasts, sample } = fixture();
+  const a = { ...hint("h0"), structure: train };
+  const read = (now: number, f = forecasts) => f.estimate(store, a, 10, now)?.structure;
+  expect(read(15)?.firstSolveLeased).toBe(false);
+  sample(a, 20, 20, "solve", { state: "failed" });
+  expect(read(20)?.firstSolveLeased).toBe(true);
+  expect(read(45, new OnlineForecasts())).toEqual(read(45));
+  expect(forecasts.estimate(store, a, 10, 45)?.solveSamples).toBe(0);
+  sample(a, 50, 15);
+  expect(read(67)?.workMs).toBeUndefined();
+  sample(a, 70, 10, "verify");
+  expect(read(80)?.workMs).toBeUndefined();
+  expect(read(81)).toMatchObject({ kind: "required", firstSolveLeased: true, workMs: 75 });
+  expect(read(81)?.gapMs).toBeUndefined();
+  expect(read(81, new OnlineForecasts())).toEqual(read(81));
+  expect(forecasts.estimate(store, a, 10, 81)?.workSamples).toBe(0);
+  const b = { ...a, progress: { ...progress, releasedAtMs: 2 } };
+  expect(forecasts.estimate(store, b, 10, 81)?.structure?.firstSolveLeased).toBe(false);
+});
+
+it("counts an integrated trial once without needing a separate verifier", () => {
+  const { store, forecasts, sample } = fixture();
+  const a: SchedulingWorkload = {
+    ...hint("h0"),
+    structure: {
+      ...train,
+      current: { solves: 1, separateVerifies: 0 },
+      outgoing: {
+        kind: "conditional",
+        next: { solves: 4, separateVerifies: 0, stage: "dev", gate: "direct" },
+      },
+    },
+  };
+  sample(a, 20, 50);
+  expect(forecasts.estimate(store, a, 10, 71)?.structure).toMatchObject({
+    kind: "conditional",
+    workMs: 200,
+    gapMs: 0,
+  });
+});
+
+it("separates an unmeasured proposal from direct transitions", () => {
+  const { store, forecasts, sample } = fixture();
+  const a = { ...hint("h0"), structure: train };
+  const b = {
+    ...hint("h1", { ...step, previous: "h0", continued: true, gapMs: 0 }),
+    structure: train,
+  };
+  const c = {
+    ...hint("h2", { ...step, previous: "h1", continued: true, gapMs: 80 }),
+    structure: train,
+  };
+  sample(a, 20, 10);
+  sample(b, 40, 10);
+  const estimate = forecasts.estimate(store, c, 140, 141);
+  expect(estimate?.gapMs).toBe(40);
+  expect(estimate?.structure?.gapMs).toBe(80);
+});

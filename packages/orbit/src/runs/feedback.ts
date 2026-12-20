@@ -14,7 +14,13 @@ import {
   hostProtection,
   memoryCapacity,
 } from "../resources/allocate.ts";
-import { type CaasConfig, chooseRun, defaultCaas, type Work } from "../resources/feedback.ts";
+import {
+  type CaasConfig,
+  chooseRun,
+  defaultCaas,
+  deliveryInput,
+  type Work,
+} from "../resources/feedback.ts";
 import type { RunContext } from "./context.ts";
 import type { OnlineForecasts } from "./forecast.ts";
 import { dockerSlots, holdsDocker, startBlocker } from "./placement.ts";
@@ -109,6 +115,10 @@ export async function propose(
       : leases;
   const cpu = cpuCapacity(snapshot.cpu, guarded).freeCpus;
   const memory = memoryCapacity(snapshot.memory, guarded).freeGB;
+  const counts =
+    policy === "delivery-first"
+      ? ctx.store.outstandingTrials([...new Set(candidates.flatMap((r) => r.spec.tags.job ?? []))])
+      : undefined;
   const now = Date.now();
   function work(run: Run, elapsed = 0): Work {
     const submitted = run.spec.workload;
@@ -124,7 +134,19 @@ export async function propose(
         }
       : submitted;
     const ms = workloadDuration(hint, run.spec.tags, elapsed, Boolean(run.endedAt));
-    return { id: run.id, hint, ms, fit: 0, createdAtMs, forecast };
+    const firstSolveLeased =
+      run.spec.tags.phase === "solve" ? forecast?.structure?.firstSolveLeased : undefined;
+    const delivery =
+      counts &&
+      deliveryInput(
+        hint,
+        run.spec.tags,
+        counts.get(run.spec.tags.job ?? ""),
+        now - createdAtMs,
+        graceMs,
+        run.endedAt ? 0 : elapsed,
+      );
+    return { id: run.id, hint, ms, fit: 0, createdAtMs, forecast, firstSolveLeased, delivery };
   }
   const ready: Work[] = [];
   let slots = Infinity;

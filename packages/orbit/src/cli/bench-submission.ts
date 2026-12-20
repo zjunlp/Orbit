@@ -7,6 +7,7 @@ import {
   CHECK_AGENT_VERSION,
   CHECK_BENCHMARK_CONTENT,
   CHECK_EXPECTED_IDENTITIES,
+  CHECK_SCHEDULING_STRUCTURE,
   Folder,
   isTerminal,
   MethodAgent,
@@ -14,7 +15,11 @@ import {
   trialRunIds,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
-import { requireAgentVersionChecks, requireIdentityChecks } from "./bench-jobs.ts";
+import {
+  requireAgentVersionChecks,
+  requireIdentityChecks,
+  requireStructureChecks,
+} from "./bench-jobs.ts";
 import { readBounded } from "./task-file.ts";
 
 const MAX_SUBMISSION_BYTES = 1024 * 1024;
@@ -172,6 +177,7 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
             ...(pinned ? [CHECK_EXPECTED_IDENTITIES] : []),
             ...(body.expectedBenchmarkContentDigest ? [CHECK_BENCHMARK_CONTENT] : []),
             ...(versioned ? [CHECK_AGENT_VERSION] : []),
+            ...(body.workload?.structure ? [CHECK_SCHEDULING_STRUCTURE] : []),
           ];
           const plan = {
             body,
@@ -190,6 +196,7 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
           if (enforcedChecks.length) {
             const health = await c.health();
             if (pinned) requireIdentityChecks(health);
+            if (body.workload?.structure) requireStructureChecks(health);
             requireAgentVersionChecks(health, body.methods);
             if (
               body.expectedBenchmarkContentDigest &&

@@ -131,6 +131,47 @@ export class Scheduler {
     };
   }
 
+  // Counterfactual only: preserve every other gate and aged capacity claim.
+  // No dispatch or resource reservation is made from this snapshot.
+  private async oneMore(res: NodeResources, queue: Run[], leases: Lease[]) {
+    const { ctx } = this;
+    const a = res.admission;
+    if (!a?.adaptive || a.activeDockerRuns !== a.adaptive.limit || hostProtection(res))
+      return false;
+    const expanded = { ...res, admission: { ...a, maxConcurrentDockerRuns: a.adaptive.limit + 1 } };
+    let claim: Lease | null = null;
+    let inspected = 0;
+    for (const { id, spec, createdAt } of queue) {
+      if (++inspected % 256 === 0) await setImmediate();
+      if (ctx.stopped) return false;
+      if (spec.warm !== undefined || (spec.resources.node && spec.resources.node !== ctx.node))
+        continue;
+      if (startBlocker(expanded, spec)) continue;
+      const roles = roleRequests(spec);
+      const fit = allocateRoles(roles, expanded, claim ? [...leases, claim] : leases);
+      if (!fit.ok && (claim || Date.now() - Date.parse(createdAt) < this.queueGraceMs)) continue;
+      if (ctx.store.getRun(id)?.state !== "queued" || (await ctx.localBlocker(spec, expanded)))
+        continue;
+      if (ctx.store.getRun(id)?.state !== "queued") continue;
+      if (fit.ok) return holdsDocker(spec);
+      claim = queueReservation(id, roles, expanded, leases);
+    }
+    return false;
+  }
+
+  private async observeDemand(res: NodeResources, queue: Run[]) {
+    if (this.ctx.stopped) return;
+    const leases = this.ctx.store.activeLeases();
+    const active = res.admission?.activeDockerRuns ?? 0;
+    let verify = 0;
+    for (const lease of leases) {
+      const spec = this.ctx.store.getRun(lease.runId)?.spec;
+      if (spec?.tags.phase === "verify" && holdsDocker(spec)) verify++;
+    }
+    const blocked = await this.oneMore(res, queue, leases);
+    this.adaptive?.observeLoad(Date.now(), active, blocked, verify);
+  }
+
   /**
    * One pass over the queue in priority order. Each queued run goes to this node when it can run
    * now, else to the first worker node (by name) that can; runs received from a primary stay here.
@@ -140,36 +181,60 @@ export class Scheduler {
     const ctx = this.ctx;
     if (ctx.stopped) return;
     const queued = ctx.store.queuedRuns();
+    const recovery = this.adaptive?.config.version !== undefined;
     if (queued.length === 0) {
-      if (
-        this.adaptive &&
-        !ctx.store.activeLeases().some((l) => {
-          const active = ctx.store.getRun(l.runId);
-          return active && holdsDocker(active.spec);
-        })
-      )
-        this.adaptive.idle();
-      return;
+      if (!this.adaptive) return;
+      const active = ctx.store.activeLeases().filter((l) => {
+        const run = ctx.store.getRun(l.runId);
+        return run && holdsDocker(run.spec);
+      });
+      if (!active.length) this.adaptive.idle();
+      if (!recovery || !active.length) return;
+      if (!this.adaptive.snapshot().probeFrom) {
+        this.adaptive.observeLoad(Date.now(), active.length, false);
+        return;
+      }
     }
     let res = await ctx.resources(true);
     if (ctx.stopped) return;
     if (this.adaptive && res.admission?.adaptive) {
-      const candidate = queued.find(
+      const waiting = queued.find(
         (r) =>
           r.spec.warm === undefined &&
           holdsDocker(r.spec) &&
           (!r.spec.resources.node || r.spec.resources.node === ctx.node),
       );
+      // A probe must finish even when its new slot emptied the queue.
+      const candidate =
+        waiting ??
+        (recovery && res.admission.adaptive.probeFrom
+          ? ctx.store
+              .activeLeases()
+              .map((l) => ctx.store.getRun(l.runId))
+              .find((r) => r && holdsDocker(r.spec))
+          : undefined);
       if (!candidate) {
         if (!res.admission.activeDockerRuns) this.adaptive.idle();
       } else if (
         this.adaptive.due(Date.now(), res.admission.adaptive, Boolean(candidate.spec.tags.bench))
       ) {
-        const signals = await readPressure(Date.now(), this.adaptive.config.inferenceFile);
+        const signals = await readPressure(
+          Date.now(),
+          this.adaptive.config.inferenceFile,
+          this.adaptive.config.version,
+        );
         if (ctx.stopped) return;
         res = await ctx.resources();
         if (ctx.stopped) return;
-        if (ctx.store.getRun(candidate.id)?.state === "queued") {
+        if (recovery) {
+          await this.observeDemand(res, queued);
+          if (ctx.stopped) return;
+        }
+        if (
+          waiting
+            ? ctx.store.getRun(candidate.id)?.state === "queued"
+            : ctx.store.getRun(candidate.id)?.lease?.state === "active"
+        ) {
           const window = this.adaptive.advance(Date.now(), res, signals);
           if (window) {
             ctx.store.addEvent(candidate.id, "concurrency", JSON.stringify(window));
@@ -373,6 +438,7 @@ export class Scheduler {
         ctx.save(run, "waiting", reason);
       }
     }
+    if (recovery) await this.observeDemand(await ctx.resources(), queued);
   }
 
   private get queueGraceMs(): number {

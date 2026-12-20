@@ -10,6 +10,8 @@ export type Work = {
   id: string;
   hint: SchedulingWorkload;
   forecast?: SchedulingDecision["forecast"];
+  firstSolveLeased?: boolean;
+  delivery?: ReturnType<typeof deliveryInput>;
   ms?: number;
   createdAtMs?: number;
   fit: number;
@@ -90,7 +92,10 @@ function project(first: Candidate, order: Batch[], initial: number[], masked: bo
   };
 }
 
-type Ordering = Exclude<SchedulingPolicy, "static-split">;
+type Ordering = Exclude<
+  SchedulingPolicy,
+  "static-split" | "coverage-first" | "structure-first" | "delivery-first"
+>;
 type Fallbacks = Partial<Record<SchedulingPolicy, NonNullable<SchedulingDecision["fallback"]>>>;
 export type CaasConfig = Pick<NonNullable<SchedulingDecision["caas"]>, "bandSec" | "bucketSec">;
 export const defaultCaas: CaasConfig = { bandSec: 30, bucketSec: 1 };
@@ -188,7 +193,27 @@ export function chooseRun(
   } satisfies Record<Ordering, string>;
   const idle = Math.max(1, Math.min(freeSlots, ready.length + pending.length));
   const projections = batchChoices(ready, active, pending, idle, choices, fallbacks);
-  const id = policy === "static-split" ? oldest.id : choices[policy];
+  const extra: Partial<Record<SchedulingPolicy, string>> = {};
+  let structure: SchedulingDecision["structure"];
+  const planned =
+    policy === "coverage-first" || policy === "structure-first" || policy === "delivery-first";
+  if (planned) {
+    const result = structuredOrder(ready, active, pending, choices, fallbacks);
+    extra["coverage-first"] = result.coverage;
+    extra["structure-first"] = result.pick;
+    structure = policy === "structure-first" ? result.details : result.base;
+    if (policy === "delivery-first") {
+      const delivery = deliveryOrder(ready, active, pending, choices["no-feedback"], fallbacks);
+      structure = delivery.details;
+      extra[policy] = delivery.pick;
+    }
+  }
+  const id =
+    policy === "static-split"
+      ? oldest.id
+      : planned
+        ? (extra[policy] ?? oldest.id)
+        : choices[policy];
   return {
     id,
     forecast: ready.find((x) => x.id === id)?.forecast,
@@ -197,12 +222,228 @@ export function chooseRun(
     fallbacks,
     caas: caas?.caas,
     // Static quotas change the feasible set. Only report this choice when enforced.
-    choices: policy === "static-split" ? { ...choices, "static-split": oldest.id } : choices,
+    choices:
+      policy === "static-split"
+        ? { ...choices, "static-split": oldest.id }
+        : { ...choices, ...extra },
+    ...(structure && { structure }),
     projections,
     feasibleRuns: ready.length,
     feasibleChains: new Set(ready.map((x) => x.hint.chain)).size,
     slots: active.length + idle,
   };
+}
+
+/** Compare one declared successor per batch. Unknown gaps are omitted for all
+ * candidates together. A conditional cost is work on arrival, never a promise. */
+function structuredOrder(
+  ready: Work[],
+  active: Work[],
+  pending: Work[],
+  choices: Record<Ordering, string>,
+  fallbacks: Fallbacks,
+) {
+  type Detail = NonNullable<SchedulingDecision["structure"]>;
+  const visible = choices["no-feedback"];
+  const release = ready[0]?.hint.progress?.releasedAtMs;
+  const eligible =
+    release !== undefined &&
+    ready.every((x) => x.forecast?.structure && x.hint.progress?.releasedAtMs === release);
+  const first = eligible && ready.find((x) => x.firstSolveLeased === false);
+  const missing = fallbacks["no-feedback"] === "missing-duration";
+  const coverage = first ? first.id : eligible && missing ? choices["chain-rr"] : visible;
+  const base: Detail = {
+    mode: first ? "coverage" : eligible && missing ? "rotation" : "visible",
+    referenceId: visible,
+    comparableBatches: 0,
+  };
+  const keep = (reason?: NonNullable<SchedulingDecision["fallback"]>) => {
+    if (reason) fallbacks["structure-first"] = reason;
+    return { coverage, pick: coverage, base, details: base };
+  };
+  if (first) return keep();
+  if (fallbacks["no-feedback"]) {
+    fallbacks["coverage-first"] = fallbacks["no-feedback"];
+    return keep(fallbacks["no-feedback"]);
+  }
+  if (!eligible) return keep("missing-successor");
+  const candidates = new Map<string, Work>();
+  for (const x of ready) {
+    const prev = candidates.get(key(x));
+    if (!prev || (x.ms ?? 0) > (prev.ms ?? 0)) candidates.set(key(x), x);
+  }
+  if (candidates.size < 2) return keep();
+  for (const x of [...ready, ...active, ...pending]) {
+    const rep = candidates.get(key(x));
+    if (rep && JSON.stringify(rep.hint.structure) !== JSON.stringify(x.hint.structure))
+      return keep("inconsistent");
+  }
+  const costs: { id: string; work: number; gap?: number }[] = [];
+  for (const x of candidates.values()) {
+    const f = x.forecast?.structure;
+    if (f?.kind === "terminal") costs.push({ id: x.id, work: 0, gap: 0 });
+    else if (f?.workMs !== undefined) costs.push({ id: x.id, work: f.workMs, gap: f.gapMs });
+  }
+  // No unknown candidate loses its turn. Do not compare a declared tail against an implicit zero.
+  const reference = costs.find((x) => x.id === visible);
+  if (!reference || costs.length < 2) return keep("missing-successor");
+  const withGap = costs.every((x) => x.gap !== undefined);
+  const score = (x: typeof reference) => x.work + (withGap ? (x.gap ?? 0) : 0);
+  const best = costs.reduce((a, b) => (score(b) > score(a) ? b : a), reference);
+  const details: Detail = {
+    mode: withGap ? "work-gap" : "work",
+    referenceId: visible,
+    comparableBatches: costs.length,
+  };
+  return { coverage, pick: best.id, base, details };
+}
+
+// Counts come from one job snapshot, including trials whose Run does not yet exist.
+export function deliveryInput(
+  hint: SchedulingWorkload,
+  tags: Record<string, string>,
+  counts: { total: number; solves: number; verifying: number } | undefined,
+  waitedMs: number,
+  graceMs: number,
+  elapsedMs = 0,
+) {
+  const plan = hint.structure?.current;
+  const { phase, job } = tags;
+  if (
+    !job ||
+    !plan ||
+    counts?.total !== plan.solves ||
+    (phase !== "solve" && phase !== "verify") ||
+    (tags.batch_size !== undefined && tags.batch_size !== "1")
+  )
+    return;
+  const separate = plan.separateVerifies > 0;
+  if (
+    (separate && plan.separateVerifies !== plan.solves) ||
+    (phase === "solve" && separate !== (tags.verification === "orbit:separate")) ||
+    (!separate && (phase === "verify" || counts.verifying > 0))
+  )
+    return;
+  return {
+    job,
+    total: counts.total,
+    phase,
+    elapsedMs,
+    firstDue: phase === "solve" && waitedMs >= graceMs / 4,
+    solves: counts.solves,
+    verifies: separate ? counts.solves + counts.verifying : 0,
+  };
+}
+
+function deliveryOrder(
+  ready: Work[],
+  active: Work[],
+  pending: Work[],
+  referenceId: string,
+  fallbacks: Fallbacks,
+) {
+  type Detail = NonNullable<SchedulingDecision["structure"]>;
+  const keep = (reason?: NonNullable<SchedulingDecision["fallback"]>) => {
+    if (reason) fallbacks["delivery-first"] = reason;
+    const details: Detail = { mode: "visible", referenceId, comparableBatches: 0 };
+    return { pick: referenceId, details };
+  };
+  const release = ready[0]?.hint.progress?.releasedAtMs;
+  if (release === undefined || ready.some((x) => x.hint.progress?.releasedAtMs !== release))
+    return keep("invalid-release");
+  const jobs = new Map<
+    string,
+    {
+      head: Work;
+      remaining: NonNullable<Work["delivery"]>;
+      measurement: number;
+      direct: boolean;
+      serialized: string;
+      elapsed: number;
+    }
+  >();
+  for (const x of ready) {
+    const d = x.delivery;
+    if (!d || !x.hint.structure || !x.forecast?.structure) return keep("missing-progress");
+    if (!jobs.has(d.job)) {
+      const { measurement, outgoing } = x.hint.structure;
+      jobs.set(d.job, {
+        head: x,
+        remaining: d,
+        measurement,
+        direct: outgoing.kind === "required" && outgoing.next.gate === "direct",
+        serialized: JSON.stringify(x.hint.structure),
+        elapsed: 0,
+      });
+    }
+  }
+  if (jobs.size < 2) return keep();
+  for (const x of [...ready, ...pending, ...active]) {
+    const d = x.delivery;
+    if (!d) continue;
+    const b = jobs.get(d.job);
+    if (!b) continue;
+    if (key(x) !== key(b.head) || b.serialized !== JSON.stringify(x.hint.structure))
+      return keep("inconsistent");
+    const ms = d.phase === "solve" ? x.hint.solveMs : x.hint.verifyMs;
+    if (ms) b.elapsed += Math.min(d.elapsedMs, ms - 1);
+  }
+
+  const options = [...jobs.values()].map(({ head, elapsed, remaining, measurement, direct }) => {
+    const { solves, verifies, total } = remaining;
+    const { solveMs, verifyMs } = head.hint;
+    const known = (!solves || solveMs) && (!verifies || verifyMs);
+    const solve = solves ? (solveMs ?? 0) : 0;
+    const verify = verifies ? (verifyMs ?? 0) : 0;
+    // Rank remaining lease time, without assuming today's free slots will
+    // stay available until publication. Never charge an in-flight verify twice.
+    const work = solves * solve + verifies * verify - elapsed;
+    const remainingMs = known && Number.isSafeInteger(work) && work > 0 ? work : undefined;
+    return {
+      head,
+      direct,
+      solves,
+      verifies,
+      measurement,
+      total,
+      fraction: Math.max(solves, verifies) / total,
+      remainingMs,
+    };
+  });
+  if (options.some((x) => x.fraction <= 0 || x.fraction > 1)) return keep("inconsistent");
+  // A short chain cannot keep jumping ahead just by submitting its next measurement.
+  // A job waiting for its first solve still gets a turn before ordinary queue aging.
+  const due = options.find((x) => x.head.firstSolveLeased === false && x.head.delivery?.firstDue);
+  const earliest = options.reduce((m, x) => Math.min(m, x.measurement), Infinity);
+  const pool = options.filter((x) => x.measurement === earliest);
+  const timed = pool.every((x) => x.remainingMs !== undefined);
+  const score = (x: (typeof options)[number]) =>
+    timed && x.remainingMs !== undefined ? x.remainingMs : x.fraction;
+  const winner =
+    due ??
+    pool.reduce((a, b) =>
+      score(b) < score(a) || (score(b) === score(a) && b.direct && !a.direct) ? b : a,
+    );
+  const details: Detail = {
+    mode: due
+      ? "first-due"
+      : pool.length === 1
+        ? "measurement"
+        : timed
+          ? "delivery-work"
+          : "delivery-fraction",
+    referenceId,
+    comparableBatches: due ? 0 : pool.length,
+    delivery: {
+      measurement: winner.measurement,
+      total: winner.total,
+      solves: winner.solves,
+      separateVerifies: winner.verifies,
+      direct: winner.direct,
+      ...(!due && timed && { remainingMs: winner.remainingMs }),
+    },
+  };
+  return { pick: winner.head.id, details };
 }
 
 function batchChoices(
