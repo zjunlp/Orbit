@@ -7,6 +7,7 @@ export default defineConfig({
     contracts: "src/contracts/index.ts",
     naming: "src/contracts/naming.ts",
     metrics: "src/contracts/metrics.ts",
+    "schedule-trace": "src/contracts/schedule-trace.ts",
     taxonomy: "src/contracts/taxonomy.ts",
     "plugin/dsh": "src/dsh.ts",
   },

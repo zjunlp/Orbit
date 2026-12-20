@@ -190,6 +190,7 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
   缺少任务维度时退化到 benchmark 维度。
 - **端点统计**：从 ATIF 和 token 记账中提取每次模型请求的延迟与 token 数，按端点汇总。
 - **轨迹导出**（**已实现**）：`GET bench/jobs/:id/timeline` 与 `orbit bench timeline <job> --json`，供回放模拟器和用户分析使用。
+  [调度快照](guides/schedule-trace.md)支持跨 Job 导出与 Web 本地导入、按时间窗检查租约和队列。C 与 S 的阈值统计只描述同时发生的条件，无法据此推断更改并发数后的节时。
 - **改进器作为 Run**：在 RSI 评测指南中给出改进阶段以普通 Run 执行的示例，用来拆分模型调用、工具操作和候选校验的耗时。
 - 落点：`runs/`（事件）、`records/`、`bench/resources.ts`（画像汇总）；contracts 增加时间线与画像 schema。
 

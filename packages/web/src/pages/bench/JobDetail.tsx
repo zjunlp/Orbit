@@ -96,6 +96,9 @@ export function BenchJobDetail({ id }: { id: string }) {
   return (
     <>
       <TopBar crumbs={crumbs} className="inspection-bar">
+        <Link className="btn sm ghost" href={`/schedule?jobs=${encodeURIComponent(job.id)}`}>
+          Schedule
+        </Link>
         <Link className="btn sm ghost" href={`/runs?q=${encodeURIComponent(`bench-${job.id}`)}`}>
           Runs
         </Link>

@@ -145,6 +145,10 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.json(bench.experimentConfig(c.req.queries("job") ?? [])),
   );
   api.get("/bench/jobs/:id/timeline", (c) => c.json(bench.timeline(c.req.param("id"))));
+  api.post("/bench/schedule-trace", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(bench.scheduleTrace(await c.req.json()));
+  });
   api.get("/bench/jobs/:id/reports", (c) => {
     c.header("Cache-Control", "no-store");
     const id = c.req.param("id");

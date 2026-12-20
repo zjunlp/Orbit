@@ -16,6 +16,7 @@ import {
   CHECK_EXPECTED_IDENTITIES,
   type Health,
   SamplePlan,
+  ScheduleTraceRequest,
   type SchedulingPolicy,
   SchedulingWorkload,
   trialRunIds,
@@ -361,6 +362,26 @@ export function registerBenchJobs(
       const d = await (await client()).benchJob(id);
       print(o.json, d, () => formatJob(d));
     });
+
+  bench
+    .command("trace <jobs...>")
+    .description("export a read-only schedule snapshot as JSON for Orbit Web")
+    .option("--title <title>", "display title")
+    .option("--capacity <n>", "annotate the concurrency limit (C)", numericOption())
+    .option("--max-starting <n>", "annotate the simultaneous launch limit (S)", numericOption())
+    .option("--json", "pretty-print JSON (default: compact JSON)")
+    .action(
+      async (jobIds: string[], o: Omit<ScheduleTraceRequest, "jobIds"> & { json?: boolean }) => {
+        const input = ScheduleTraceRequest.parse({
+          jobIds,
+          title: o.title,
+          capacity: o.capacity,
+          maxStarting: o.maxStarting,
+        });
+        const trace = await (await client()).benchScheduleTrace(input);
+        print(o.json, trace, () => JSON.stringify(trace));
+      },
+    );
 
   bench
     .command("timeline <job>")

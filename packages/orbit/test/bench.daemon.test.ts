@@ -518,6 +518,20 @@ describe("bench jobs", () => {
     const verify = await client.get(d.trials[0]?.verifyRunId ?? "");
     expect(verify.spec.priority).toBe(1);
     expect(verify.spec.tags).toMatchObject({ bench: "asi", job: job.id, phase: "verify" });
+    const trace = await client.benchScheduleTrace({ jobIds: [job.id] });
+    expect(trace.runs).toHaveLength(8);
+    expect(trace.runs.find((r) => r.id === verify.id)).toMatchObject({
+      jobId: job.id,
+      phase: "verify",
+      trialIds: [d.trials[0]?.id],
+      leasedMs: Date.parse(verify.lease?.createdAt ?? ""),
+    });
+    await expect(client.benchScheduleTrace({ jobIds: [job.id, job.id] })).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(client.benchScheduleTrace({ jobIds: [job.id, "missing"] })).rejects.toMatchObject({
+      status: 404,
+    });
     // Staging copies are removed when trials finish.
     expect(
       existsSync(join(paths.bench, job.id)) ? readdirSync(join(paths.bench, job.id)) : [],

@@ -49,6 +49,8 @@ import {
   type Outcome,
   type Run,
   type RunDeletion,
+  type ScheduleTrace,
+  ScheduleTraceRequest,
   sampleTasks,
   type TaskFileInput,
   type Trial,
@@ -86,6 +88,7 @@ import { BenchmarkLibrary } from "./library/index.ts";
 import { usesHarbor } from "./library/preparation-recipes.ts";
 import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
 import { freezePlan, methodAgent, type PlanningDeps } from "./planning.ts";
+import { scheduleTrace } from "./schedule-trace.ts";
 import { compareJobs, summarize } from "./summary.ts";
 import { jobTimeline } from "./timeline.ts";
 
@@ -413,6 +416,10 @@ export class BenchService {
       (runId) => this.deps.runs.events(runId),
       (runId) => this.deps.store.trialsByRun(runId),
     );
+  }
+
+  scheduleTrace(input: unknown): ScheduleTrace {
+    return scheduleTrace(ScheduleTraceRequest.parse(input), this.deps);
   }
 
   job(id: string): BenchJobDetail {

@@ -21,6 +21,7 @@ describe("page table", () => {
       "agents",
       "runs",
       "resources",
+      "schedule",
       "settings",
     ]);
   });
