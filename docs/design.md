@@ -258,7 +258,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 `maxConcurrentDockerRuns`。有 `auth` 的 process Run 还得到 `$ORBIT_AGENT_HANDOFF`（`executor/process/backend.ts` 的 `AgentHandoff`）：
 CLI 挂载、Agent home、非密钥环境、私有密钥文件与 PATH 目录，供自行启动 Agent 的 runner 使用（如官方 Harbor 运行时）；文件本身不含密钥。
 取消/超时先 SIGTERM，10 秒后 SIGKILL；进程组与带标签的资源都确认消失才释放租约。
-daemon 重启后按 pid + 启动时间重新接管。process Run 只在提交节点运行。
+排队取消先写入终态，启动进程前复核 starting 状态、活动租约和停止请求。daemon 重启后按 pid 和启动时间接管，恢复已持久化的取消或超时，必要时再次停止进程。process Run 只在提交节点运行。
 
 ### 4.5 快照、预检与证据
 
@@ -518,7 +518,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   oracle / empty 用 Harbor 的 `oracle` / `nop`；CLI Agent 由 runner 中的 `orbit` 连接器（Harbor `import_path` agent）执行：Orbit 照常渲染该 Harness 的 argv、
   认证与 bundle，连接器经 `$ORBIT_AGENT_HANDOFF` 把 CLI 与 Agent home 上传到 Harbor 环境、以 Harbor 的指令运行、再取回 home，原生任务与 Harbor 任务因此运行同一 Harness。
   失败不切换运行时；Harbor 的官方口径（mean reward，无奖励计 0）声明为 `official`。
-  Harbor 取消 CLI 执行时，连接器先核对本次启动标识与独立进程组，再立即发出终止指令并取回轨迹。解题时限不变，Docker 取消确认另限 120 秒。未确认停止时禁止判分，按运行异常处理。
+  Harbor 取消 CLI 执行时，连接器先核对本次启动标识与独立进程组，再立即发出终止指令并取回轨迹。解题时限不变，Docker 取消确认另限 120 秒。启动器消失不能证明子进程已停止。未确认停止时禁止判分，按运行异常处理。
   五个直连与三个桥接配方都要求 `harborPython`，探测并固定 `harborVersion`，版本不符时终止。源码登记注明 Git 修订，官方 Trial 的任务摘要取自其锁文件。
   桥接只补充上游要求的配置、镜像与判分，保留官方 Trial 的无效判定。自行验证的可信进程 runner 从 `passEnv` 解析判分变量，Agent 使用独立的交接文件。
   旧登记须重新登记后再提交。旧作业沿用冻结快照，报告与产物可读。内置 Harbor 与随包桥接均不支持 `rescore`，在修改已有裁决前拒绝请求。
@@ -684,6 +684,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **放置**。自动模式先本机再按名尝试在线 worker。手动等待仍是 queued，不参与容量保护。只有未派发的排队 Run 能改目标。
   放置选择只收窄原请求，提交身份不变。预览考虑已发布的队列保护，不占资源。调度器复查后才获租，已派发未上报的资源由主机预测预留。
 - **派发**。主节点持久化 starting 和 remote 后按同一 Run ID 发送。worker 只在本机执行。进程、服务、检查点、一般宿主挂载和无快照项目留在本机。
+  worker 明确拒单后，删除同步记录、解除预留、重新排队或完成取消及记录事件在同一事务内完成。
   代码快照、Dockerfile 和方法包经内容寻址缓存传输。命名数据集、CLI 和同名认证配置由执行节点提供。
 - **评测**。满足隔离要求的 Docker solve 可在 worker 执行。仅传冻结的只读输入，主节点等待清理、日志和指标追平、输出校验及原子落盘，再本地验证评分。
   回收失败属于基础设施错误。其他 Run 的产物仍按需代理读取。
