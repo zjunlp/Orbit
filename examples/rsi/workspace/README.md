@@ -76,7 +76,11 @@ Set `launcher` to the absolute editor launcher path and include the prefix
 and editor environment in `runtime`. Supply `base_url`, `model`, `provider` and
 `api_key_env: HG_IMPROVER_API_KEY`. Use a separate scoped relay token for the
 editor. Select `--harness-path "$STUDY/h0" --improver miniswe`. The editor
-must submit successfully for its changes to be accepted.
+must submit successfully for its changes to be accepted. Its role-specific instructions
+cover file edits and structured reviews. Every tool observation includes a remaining
+turn count, a clipped output and the required submission command. Only return codes,
+step counts, usage and exit status are recorded as additional diagnostics. The solver
+keeps the original MiniSWE templates.
 
 Check both CLIs against a synthetic loopback endpoint without running a benchmark.
 

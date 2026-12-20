@@ -230,7 +230,7 @@ export function formatJob(d: BenchJobDetail): string {
       o?.evaluation ?? "-",
       (o?.score == null ? "-" : `${o.score}/${o.maxScore}`) +
         (t.history.length
-          ? ` (was ${t.history.map((h) => h.outcome.score ?? h.outcome.evaluation).join(", ")})`
+          ? ` (was ${t.history.map((h) => (h.automaticRetry ? "invalid, retried automatically" : (h.outcome.score ?? h.outcome.evaluation))).join(", ")})`
           : ""),
       t.solveRunId ?? "-",
       t.verifyRunId ?? "-",

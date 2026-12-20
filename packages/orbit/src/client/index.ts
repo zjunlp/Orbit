@@ -485,6 +485,7 @@ export class OrbitClient {
       `/bench/experiment-config?${jobs.map((j) => `job=${enc(j)}`).join("&")}`,
     );
   benchJobs = (limit = 200) => this.benchJobsPage({ limit }).then((r) => r.jobs);
+  /** Includes automatic verifier retries in history and earlier runner solves in priorAttempts. */
   benchJob = (id: string) => this.call(BenchJobDetail, `/bench/jobs/${enc(id)}`);
   benchScheduleTrace = (input: ScheduleTraceRequest) =>
     this.call(ScheduleTrace, "/bench/schedule-trace", {

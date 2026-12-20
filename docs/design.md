@@ -457,6 +457,8 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 
 ### 7.4 重评分、归并与用量建议
 
+- **自动重试**。daemon 的 `ORBIT_BENCH_SCORER_RETRIES` 默认关闭，可设为 1 或 2。仅运行中的非校准、非批处理任务在求解成功、清理完成且评分为 `invalid/scorer_error` 时重试。独立验证复用解答，历史评分用 `automaticRetry` 标记，取消仍跟随作业。由 runner 验证时会消耗新的求解预算，旧尝试保存在 `priorAttempts`。有效零分、显式重评与共享 after 阶段不触发重试。
+
 - **重新评分**（`orbit bench rescore`）：不重跑 Agent。对已结束 job 中 solve 输出仍在本机的 trial，把当前 verify 与 outcome 移入
   `Trial.history`，由同一状态机提交新的 verify Run；当前结果始终是最新一次。shared verifier（after 阶段）的 trial 不能重评。
 - **重试归并**（`orbit bench consolidate <job> [sources...]`，默认只预览，`--apply` 携带预览 `digest` 执行）：来源 job 须同 benchmark、

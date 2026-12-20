@@ -414,6 +414,8 @@ export type Outcome = z.infer<typeof Outcome>;
 
 /** A scoring of a trial that a rescore replaced: its verify run and outcome. */
 export const Scoring = z.object({
+  /** An in-job verifier retry still follows the original job's cancellation. */
+  automaticRetry: z.literal(true).optional(),
   verifyRunId: z.string().nullable(),
   outcome: Outcome,
   endedAt: z.string().nullable(),
