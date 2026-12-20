@@ -31,6 +31,10 @@ How a pin is honoured depends on the Agent (`pinning` in `orbit agent versions`)
 - **none** (aider, goose, copilot-cli, image-provided and most custom Agents): a pin is refused.
   Define a separate Agent whose installer names the release.
 
+With a pinned release the Python evaluation SDK checks that the CLI plan declares
+`bench.agentVersion` and preserves each method's Agent and version. If the check fails,
+use the CLI packaged with the SDK and retry with the original request or ticket.
+
 For a host CLI the executable bytes determine the identity. Naming the same release explicitly
 keeps that identity. A changed executable after submission blocks launch. A versioned installer
 is part of the definition, but the installed program's bytes are unknown at submission. Without a pin, Orbit records the default CLI's `--version` at

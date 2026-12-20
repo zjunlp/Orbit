@@ -8,6 +8,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261220](20261220-evaluation-consistency.md) Image deadlines, remote phases, scoring previews and Agent version pins
 - [20261220](20261220-orbit-integration.md) Process cancellation, recovery, remote requeue and scheduling integration
 - [20261220](20261220-schedule-analysis.md) Schedule window analysis, call coverage and recorded queue reasons
 - [20261219](20261219-ssh-pool-ux.md) SSH observation, placement feedback and retained solve export

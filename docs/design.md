@@ -209,7 +209,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 - **主机保护**（`hostProtection`）：数据盘少于 5 GB，或本地 starting 数达到 `ORBIT_MAX_STARTING`（默认 4）时新任务等待。
   有 compose 项目的 process Run 在 shim 记录首个 `compose up` 成功（`compose/started`）之前也计为 starting，因为其 runner 在 Run 内构建与启动环境。
   `maxConcurrentDockerRuns`（`orbit config max-docker-runs`，默认不限）限制持有活动租约的本地 Docker Run 数（含启动与未确认清理），
-  下个调度轮次生效。镜像拉取与构建有 `ORBIT_IMAGE_DEADLINE_MIN`（默认 60 分钟）期限，到期记为基础设施失败。
+  下个调度轮次生效。主容器与服务容器每次拉取或构建镜像均受 `ORBIT_IMAGE_DEADLINE_MIN`（默认 60 分钟）约束。超时后即使 Docker 正常退出也记为基础设施失败。
 - **调度循环**（`Scheduler.pass`）：默认按显式 priority 降序、提交时间、ID 依次尝试；先本机，再在线 worker；
   都不能运行时记录按节点列出的排队原因（`Run.reason`、`Run.queue`）。无抢占，只影响准入。
   预检和调度共用启动与 Docker 并发限制，Compose 进程 Run 也占用 Docker 名额。长队列可沿用本轮快照排除暂时不可行的请求，获租前仍按当前账本复核。
@@ -344,7 +344,7 @@ Trial 页的标签由 adapter 的 `review` 决定（§7.5），按证据形态�
 注册表把它解析为带 `version` 的定义（不落盘）。精确身份按实际 CLI 内容或安装脚本计算，同一个程序显式选定相同版本时身份不变。`host` 的 codex / claude-code 使用
 `<data>/agent-versions/<agent>/<version>` 中由 `orbit agent install`（process Run，npm 不跑包脚本，安装后核对 `--version`）装好的版本，
 默认 CLI 恰为该版本时直接用默认 CLI，否则拒绝提交；`install` 型把安装脚本中的 `@latest` / uv 包名改为指定版本；其余定义拒绝固定版本。
-未固定时仍按 §7.2 记录提交节点的 `cliVersion`。daemon 以 health check `bench.agentVersion` 声明支持，旧 daemon 不接收带版本的方法。
+未固定时仍按 §7.2 记录提交节点的 `cliVersion`。daemon 以 health check `bench.agentVersion` 声明支持，旧 daemon 不接收带版本的方法。Python SDK 在预检与生成或复查票据时核对 CLI 计划中的版本检查能力和逐方法版本。
 
 **Auth profile**（公开字段不含密钥）：`{ name, harness, kind: login | api-key | relay, baseUrl?, model?, env, hostNetwork, secretHint }`，
 保存在 `~/.orbit/auth.json`（0600）。密钥只经本机 HTTP 提交一次（CLI 从 stdin 或环境变量读取，不走 argv）。注入由 kind 与定义决定：
@@ -458,7 +458,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   `Trial.history`，由同一状态机提交新的 verify Run；当前结果始终是最新一次。shared verifier（after 阶段）的 trial 不能重评。
 - **重试归并**（`orbit bench consolidate <job> [sources...]`，默认只预览，`--apply` 携带预览 `digest` 执行）：来源 job 须同 benchmark、
   配置版本、options 与指标，按 task × method × seed 对齐。原则是**有效重试只替换无效位置**，不覆盖真正有效的成绩（包括 0 分），
-  不从多份有效成绩中挑选。归并前重新复核 solve 的模型访问故障，可把旧 valid / unknown 改为 invalid（原始分数保留）。
+  不从多份有效成绩中挑选。预览摘要绑定目标与来源的报告修订、待发布状态和原始 Trial，重评分后须重新预览。归并前重新复核 solve 的模型访问故障，可把旧 valid / unknown 改为 invalid（原始分数保留）。
   显式选项：`--replace-failed`（采用 solve 正常成功的新尝试替换 solve 失败的位置，不按分数选）、`--prune-invalid`、`--append-tasks`、
   `--allow-transport-differences`（只放宽代理与 hostNetwork 差异）。默认归档被替换尝试、来源和旧验证。单事务更新归属，随后清除未保留的 Run。显式裁剪不重排尝试或评分序号。
 - **用量建议**（`orbit bench usage <job>... [--suggest]`）：汇总 Agent 配置 solve Run 的实测峰值（不含 oracle/empty），多 job 须执行条件一致。
@@ -683,12 +683,12 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   执行节点按需缓存经摘要校验的运行时和程序，通过 SSH 转发访问仅监听回环的 daemon。独立的 worker 会话凭据只驻内存，集群协议为 3。
 - **放置**。自动模式先本机再按名尝试在线 worker。手动等待仍是 queued，不参与容量保护。只有未派发的排队 Run 能改目标。
   放置选择只收窄原请求，提交身份不变。预览考虑已发布的队列保护，不占资源。调度器复查后才获租，已派发未上报的资源由主机预测预留。
-- **派发**。主节点持久化 starting 和 remote 后按同一 Run ID 发送。worker 只在本机执行。进程、服务、检查点、一般宿主挂载和无快照项目留在本机。
+- **派发**。主节点持久化 starting 和 remote 后按同一 Run ID 发送。worker 只在本机执行。进程、服务、检查点、一般宿主挂载、非空 `after.copy` 和无快照项目留在本机。
   worker 明确拒单后，删除同步记录、解除预留、重新排队或完成取消及记录事件在同一事务内完成。
   代码快照、Dockerfile 和方法包经内容寻址缓存传输。命名数据集、CLI 和同名认证配置由执行节点提供。
 - **评测**。满足隔离要求的 Docker solve 可在 worker 执行。仅传冻结的只读输入，主节点等待清理、日志和指标追平、输出校验及原子落盘，再本地验证评分。
   回收失败属于基础设施错误。其他 Run 的产物仍按需代理读取。
-- **恢复**。状态、事件、日志与指标增量回传。提交结果不明时按原 ID 对账，不能以 SSH 断线或移除登记作为清理证据。
+- **恢复**。状态、事件、日志与指标增量回传。主节点同步 `after` 与 `phases` 的结果和计时，保留已判定的 lost。提交结果不明时按原 ID 对账，不能以 SSH 断线或移除登记作为清理证据。
   只有确认清理才释放租约。重连原节点可继续取消与回收，已记录的 lost 仍保留。
 
 ## 9. 不做与后置
