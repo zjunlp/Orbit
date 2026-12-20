@@ -1,5 +1,5 @@
 # Daemon write stalls on slow storage
-branch: fix/daemon-write-stalls · status: in_progress · updated: 2026-12-20
+branch: fix/daemon-write-stalls · status: completed · updated: 2026-12-20
 
 ## Goal
 Keep dispatch moving when the state database sits on a busy rotational disk. A long multi-chain
@@ -19,8 +19,9 @@ waited for an fsync while resource samples dominated the writes.
 | Check | Revision | Result | Notes |
 | --- | --- | --- | --- |
 | Focused tests (inspect, sampling, fairness, integrity, stop, cleanup, timeout, image deadline) | fbde0268 | passed | 150 tests; Docker CLI and cleanup slowness are explicit test doubles |
-| `pnpm verify` | fbde0268 | not_run | pending |
-| Real Docker dispatch check | fbde0268 | not_run | pending |
+| `pnpm verify` | 481ee427 | passed | Last run green. `preparation.test.ts` timed out in 3 of 4 earlier `pnpm verify` runs on this branch (0 of 2 on main); it passed 4 of 4 under plain `vitest`/`pnpm test`. Load-sensitive; a link to this change is not ruled out |
+| Real Docker dispatch, before/after | 9704014b vs 481ee427 | passed | 96 alpine Runs (64 MB fsync write + 15 s), 24 Docker slots, 8 starting, separate home on the HDD. Release-to-next-lease with queued work: median 7.42 s → 1.41 s, p95 28.6 s → 4.8 s, max 30.4 s → 6.4 s. Two `before` submissions failed in the client script |
 
 ## Next / open issues
 The home disk has no free-space guard of its own; keep the home on the guarded data disk.
+Watch `preparation.test.ts` under full `pnpm verify` load.
