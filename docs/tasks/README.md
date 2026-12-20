@@ -10,6 +10,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 - [20261219](20261219-ssh-pool-ux.md) SSH observation, placement feedback and retained solve export
 - [20261219](20261219-ssh-resource-pool.md) SSH resource pool, interactive placement and portable evaluation solves
+- [20261219](20261219-bench-reservations.md) Opt-in local benchmark reservations independent of execution limits
 - [20261217](20261217-sampling-config.md) Configurable Run and node sampling with windowed history
 - [20261217](20261217-adaptive-concurrency.md) Shared adaptive Docker admission and window evidence
 - [20261217](20261217-online-forecasts.md) Shared online scheduling estimates from a cold start
