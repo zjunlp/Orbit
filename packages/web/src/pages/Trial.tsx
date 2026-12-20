@@ -558,9 +558,11 @@ function TrialResult(props: { t: Trial; binary: boolean | null; evidence: boolea
     return (
       <span className="chip">
         {t.state !== "done" && t.history.length
-          ? props.evidence
-            ? "Rechecking evidence"
-            : "Rescoring"
+          ? t.history.at(-1)?.automaticRetry
+            ? "Retrying verification"
+            : props.evidence
+              ? "Rechecking evidence"
+              : "Rescoring"
           : STATE_LABEL[t.state]}
       </span>
     );
@@ -730,6 +732,7 @@ function ScoringHistory({ history }: { history: Scoring[] }) {
           ) : (
             <span className="faint">no verify run</span>
           )}
+          {h.automaticRetry && <span className="faint">Retried automatically</span>}
           {h.endedAt && <span className="faint">{dateTime(h.endedAt)}</span>}
           {h.outcome.issues.length > 0 && (
             <span className="faint ellipsis" title={h.outcome.issues.join(" · ")}>

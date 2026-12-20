@@ -88,6 +88,10 @@ class MiniSWEIntegration(unittest.TestCase):
                                     cwd=edit, text=True, capture_output=True, check=True, timeout=45)
             self.assertEqual((edit / "fixture.txt").read_text(), "checked\n")
             self.assertEqual(result.stdout.count("miniswe-usage "), 2)
+            self.assertIn("miniswe-exit Submitted", result.stdout)
+            self.assertIn("HarnessGrad CLI improver", server.requests[2]["messages"][0]["content"])
+            self.assertIn("31 turns left", server.requests[3]["messages"][-1]["content"])
+            self.assertNotIn("HarnessGrad CLI improver", server.requests[0]["messages"][0]["content"])
             self.assertNotIn("Edited task", server.requests[2]["messages"][1]["content"])
             failed = work / "failed"
             shutil.copytree(root / "h0", failed)

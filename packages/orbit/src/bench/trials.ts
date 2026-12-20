@@ -64,6 +64,15 @@ export interface TrialMachineDeps {
   report: (jobId: string) => void;
 }
 
+function manualRescore(t: Trial): boolean {
+  return t.history.length > 0 && !t.history.at(-1)?.automaticRetry;
+}
+
+function retryLimit(): number {
+  const raw = process.env.ORBIT_BENCH_SCORER_RETRIES;
+  return raw === "1" || raw === "2" ? Number(raw) : 0;
+}
+
 /** Verification could not be set up: keep the solve's issues and add why. */
 function failed(solve: Run, issues: string[], issue: string): Outcome {
   const c = classify(solve, null, null, issues);
@@ -373,7 +382,7 @@ export class TrialMachine {
       const reason =
         job.state === "running"
           ? "finished"
-          : t.history.length
+          : manualRescore(t)
             ? "rescore"
             : job.state === "cancelled"
               ? "cancelled"
@@ -403,7 +412,7 @@ export class TrialMachine {
     const job = this.deps.store.getJob(jobId);
     return (
       job?.state === "cancelled" &&
-      (t.history.length === 0 ||
+      (!manualRescore(t) ||
         (job.spec.calibration?.mode === "policy" && !job.calibrationExecutionEndedAt))
     );
   }
@@ -424,7 +433,7 @@ export class TrialMachine {
     const linked = new Set(all.flatMap(trialRunIds));
     const active = all
       .filter(
-        (t) => t.state !== "done" && !t.history.length && !(t.batch && t.state === "verifying"),
+        (t) => t.state !== "done" && !manualRescore(t) && !(t.batch && t.state === "verifying"),
       )
       .map((t) =>
         t.state === "solving" ? t.solveRunId : t.state === "verifying" ? t.verifyRunId : null,
@@ -436,7 +445,7 @@ export class TrialMachine {
         if (run.spec.tags.phase === "solve") return true;
         if (run.spec.tags.phase !== "verify") return false;
         const owner = all.find((t) => t.id === run.spec.tags.trial);
-        return owner && !owner.batch && !owner.history.length;
+        return owner && !owner.batch && !manualRescore(owner);
       })
       .map((run) => (run as Run).id);
     return [...new Set([...active, ...unlinked])];
@@ -868,6 +877,18 @@ export class TrialMachine {
 
   /** Score a trial whose verification has ended; `verify` is the solve run for an after phase. */
   private async score(job: BenchJob, t: Trial, solve: Run, verify: Run): Promise<void> {
+    const budget = retryLimit();
+    const retryable =
+      budget > 0 &&
+      job.state === "running" &&
+      !job.spec.calibration &&
+      !t.batch &&
+      !manualRescore(t) &&
+      solve.state === "succeeded" &&
+      (t.verification?.by === "runner" || verify.id !== solve.id) &&
+      t.history.length + (t.priorAttempts?.length ?? 0) < budget;
+    // A retry can reuse a trial workspace only after both Run leases are gone.
+    if (retryable && cleanupOf(solve, verify) === "pending") return;
     const inline = verify.id === solve.id;
     const runner = inline && t.verification?.by === "runner";
     const ran = runner
@@ -928,6 +949,44 @@ export class TrialMachine {
         this.deps.runs.dirs(verify.id).output,
       );
     this.recordMetrics(job, verify, outcome);
+    if (
+      retryable &&
+      outcome.evaluation === "invalid" &&
+      outcome.failure === "scorer_error" &&
+      outcome.cleanup === "done" &&
+      this.deps.store.getJob(job.id)?.state === "running"
+    ) {
+      if (runner) {
+        // Runner-owned verification lost its environment. Keep the entire attempt.
+        t.priorAttempts = [
+          ...(t.priorAttempts ?? []),
+          {
+            solveRunId: solve.id,
+            verifyRunId: null,
+            verification: t.verification,
+            outcome,
+            history: t.history,
+          },
+        ];
+        t.solveRunId = null;
+        delete t.verification;
+        t.history = [];
+        t.issues = [];
+        t.state = "pending";
+      } else {
+        t.history.push({
+          automaticRetry: true,
+          verifyRunId: verify.id,
+          outcome,
+          endedAt: nowIso(),
+        });
+        t.verifyRunId = null;
+        t.state = "solving";
+      }
+      this.deps.store.putTrial(t);
+      this.again.add(t.id);
+      return;
+    }
     this.finish(t, outcome);
   }
 

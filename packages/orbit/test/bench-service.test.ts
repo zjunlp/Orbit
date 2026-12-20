@@ -10,12 +10,14 @@ import { jobRevision } from "../src/bench/hub.ts";
 import { AdapterClient, AdapterError } from "../src/bench/library/adapter-client.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService, summarize } from "../src/bench/service.ts";
+import { formatJob } from "../src/cli/bench-format.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterTasksResponse,
   BenchCatalog,
   BenchCompare,
   BenchJob,
+  BenchJobDetail,
   BenchUsage,
   MetricSpec,
   Outcome,
@@ -872,6 +874,141 @@ process.stdin.on("end", () => {
     ["verify", "coord"],
     ["score", "coord"],
   ]);
+});
+
+function retryFixture(runner: boolean) {
+  const f = fixture();
+  const verify = Run.parse({
+    ...f.run,
+    id: "verify",
+    spec: { ...f.run.spec, tags: { bench: "fixture" } },
+  });
+  f.store.putJob(f.job);
+  f.store.putRun(f.run);
+  if (!runner) f.store.putRun(verify);
+  const verification = runner
+    ? ({ by: "runner", environment: "shared" } as const)
+    : ({ by: "orbit", environment: "separate" } as const);
+  f.store.putTrial({
+    ...f.trial,
+    state: runner ? "solving" : "verifying",
+    solveRunId: f.run.id,
+    verifyRunId: runner ? null : verify.id,
+    verification,
+  });
+  const score = vi.spyOn(AdapterClient.prototype, "score").mockResolvedValue({
+    score: null,
+    maxScore: 1,
+    issues: ["verifier timeout"],
+    failure: "scorer_error",
+    invalid: true,
+  });
+  const spec = { backend: "process", command: ["true"] };
+  vi.spyOn(AdapterClient.prototype, "solve").mockResolvedValue({
+    spec,
+    verification: verification.by === "runner" ? verification : undefined,
+    issues: [],
+  });
+  vi.spyOn(AdapterClient.prototype, "verify").mockResolvedValue({ spec, issues: [] });
+  const current = () => f.store.getTrial(f.trial.id);
+  const complete = () => {
+    const run = f.store.getRun("submitted");
+    if (!run) throw new Error("no retry submitted");
+    const finished = {
+      ...run,
+      state: "succeeded" as const,
+      startedAt: at,
+      endedAt: at,
+      cleanup: "done" as const,
+    };
+    f.store.putRun(finished);
+    f.runs.emit("change", { run: finished });
+  };
+  return { ...f, current, score, verify, complete };
+}
+
+it.each([false, true])(
+  "keeps the original score failure and bounds retries (runner %s)",
+  async (runner) => {
+    vi.stubEnv("ORBIT_BENCH_SCORER_RETRIES", "1");
+    const f = retryFixture(runner);
+    f.bench.start();
+    await expect.poll(() => f.current()?.[runner ? "solveRunId" : "verifyRunId"]).toBe("submitted");
+    const trial = f.current();
+    expect(trial?.solveRunId).toBe(runner ? "submitted" : f.run.id);
+    if (runner) {
+      expect(trial?.priorAttempts).toMatchObject([
+        { solveRunId: f.run.id, outcome: { failure: "scorer_error" } },
+      ]);
+    } else {
+      expect(trial?.history).toMatchObject([
+        { verifyRunId: f.verify.id, automaticRetry: true, outcome: { failure: "scorer_error" } },
+      ]);
+    }
+    expect(f.store.getJob(f.job.id)?.state).toBe("running");
+    f.complete();
+    await expect.poll(() => f.current()?.state).toBe("done");
+    expect(f.current()?.outcome).toMatchObject({ evaluation: "invalid", failure: "scorer_error" });
+    expect(f.submit).toHaveBeenCalledTimes(1);
+    expect(f.score).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("delays the retry until cleanup and publishes a valid zero without further retries", async () => {
+  vi.stubEnv("ORBIT_BENCH_SCORER_RETRIES", "2");
+  const f = retryFixture(false);
+  f.store.putRun({ ...f.verify, cleanup: "pending" });
+  f.bench.start();
+  await setImmediate();
+  expect(f.score).not.toHaveBeenCalled();
+  expect(f.submit).not.toHaveBeenCalled();
+  f.store.putRun(f.verify);
+  f.runs.emit("change", { run: f.verify });
+  await expect.poll(() => f.current()?.verifyRunId).toBe("submitted");
+  const detail = BenchJobDetail.parse({ job: f.job, trials: [f.current()], summary: [] });
+  expect(formatJob(detail)).toContain("retried automatically");
+  f.score.mockResolvedValue({ score: 0, maxScore: 1, issues: [], invalid: false });
+  f.complete();
+  await expect.poll(() => f.current()?.outcome).toMatchObject({ evaluation: "valid", score: 0 });
+  expect(f.submit).toHaveBeenCalledTimes(1);
+});
+
+it("cancels an in-flight automatic verifier retry with its job", async () => {
+  vi.stubEnv("ORBIT_BENCH_SCORER_RETRIES", "2");
+  const f = retryFixture(false);
+  f.bench.start();
+  await expect.poll(() => f.current()?.verifyRunId).toBe("submitted");
+  const cancel = vi.spyOn(f.runs, "cancel").mockImplementation(async (id) => {
+    const run = f.store.getRun(id);
+    if (!run) throw new Error("missing verifier");
+    const requested = { ...run, stopRequested: "cancel" as const };
+    f.store.putRun(requested);
+    return requested;
+  });
+  await f.bench.cancel(f.job.id);
+  await setImmediate();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(cancel).toHaveBeenCalledWith("submitted");
+  expect(f.submit).toHaveBeenCalledTimes(1);
+});
+
+it.each([undefined, "3", "yes"])("leaves retries disabled with setting %s", async (value) => {
+  vi.stubEnv("ORBIT_BENCH_SCORER_RETRIES", value);
+  const f = retryFixture(false);
+  f.bench.start();
+  await expect.poll(() => f.current()?.state).toBe("done");
+  expect(f.current()?.history).toEqual([]);
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
+it.each(["infra", "agent_install"] as const)("does not retry %s failures", async (failure) => {
+  vi.stubEnv("ORBIT_BENCH_SCORER_RETRIES", "2");
+  const f = retryFixture(false);
+  f.score.mockResolvedValue({ score: null, maxScore: 1, issues: [], invalid: true, failure });
+  f.bench.start();
+  await expect.poll(() => f.current()?.state).toBe("done");
+  expect(f.current()?.outcome?.failure).toBe(failure);
+  expect(f.submit).not.toHaveBeenCalled();
 });
 
 it("observes a valid zero-score trial once after cleanup commits while other trials remain open", async () => {
