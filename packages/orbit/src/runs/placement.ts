@@ -129,6 +129,26 @@ export function remoteBlocker(spec: RunSpec, node: RemoteNode): string | null {
 
 export { holdsDocker } from "./reservation.ts";
 
+// Only a local verifier certified at submission can release the inference requirement.
+export const holdsInference = (run: Run): boolean =>
+  holdsDocker(run.spec) &&
+  !(run.inferenceFree === true && run.spec.backend === "docker" && !run.remote && !run.origin);
+
+export function inferenceSlots(resources: NodeResources): number {
+  const a = resources.admission;
+  const limit = a?.adaptive?.inference?.limit;
+  return limit === undefined
+    ? Infinity
+    : limit - (a?.activeInferenceRuns ?? a?.activeDockerRuns ?? limit);
+}
+
+function inferenceBlocker(resources: NodeResources, pending = 0): string | null {
+  const q = resources.admission?.adaptive?.inference;
+  const free = inferenceSlots(resources) - pending;
+  if (!q || free > 0) return null;
+  return `waiting for inference concurrency (${q.limit - free}/${q.limit} active; includes cleanup)`;
+}
+
 export function dockerSlots(resources: NodeResources): number {
   const a = resources.admission;
   return (a?.maxConcurrentDockerRuns ?? Infinity) - (a?.activeDockerRuns ?? 0);
@@ -167,10 +187,13 @@ export function splitBlocker(
   return null;
 }
 
-export function startBlocker(resources: NodeResources, spec: RunSpec): string | null {
+export function startBlocker(resources: NodeResources, spec: RunSpec, run?: Run): string | null {
+  const docker = holdsDocker(spec);
+  const inference = run?.spec === spec ? holdsInference(run) : docker;
   return (
     hostProtection(resources) ??
-    (holdsDocker(spec) ? dockerBlocker(resources) : null) ??
+    (docker ? dockerBlocker(resources) : null) ??
+    (inference ? inferenceBlocker(resources) : null) ??
     splitBlocker(resources, spec)
   );
 }
@@ -188,7 +211,8 @@ export function remoteStartBlocker(node: RemoteNode, mirrors: Run[]): string | n
   // Only Docker Runs can be placed remotely. Startup ends before the Docker slot is released.
   return (
     hostProtection(resources, (resources.admission?.starting ?? 0) + starting) ??
-    dockerBlocker(resources, pending.length)
+    dockerBlocker(resources, pending.length) ??
+    inferenceBlocker(resources, pending.length)
   );
 }
 

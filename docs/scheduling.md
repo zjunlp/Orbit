@@ -306,8 +306,8 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
 | 阶段 | 内容 | 涉及模块 | 验收 |
 | --- | --- | --- | --- |
 | **P0 测量与回放** | M0 阶段计时、画像派生表、时间线导出；改进器作为 Run 的示例；回放模拟器最小版，能复现一次真实运行的轮次时间（误差 ≤ 15%） | runs, records, bench, contracts, scripts | `pnpm verify`；对真实运行的回放误差达标 |
-| **P1 启动与准入** | M2 的 verify 提前准备、镜像预取与构建去重；M1 有效预约与启动闸门；M6 的流式进度与按修订批量读取（依赖总体架构阶段 2） | executor, runs, resources, bench, client, SDK | S1 真实运行：批执行时间与回传开销显著下降；trial 条件不变；校准一致 |
-| **P2 结构感知** | 工作负载声明（contracts 与 SDK）、跨 Job 的本机 Run 排序和批内 LPT 已实现。本机自适应准入已实现。待做 DRF、M4 端点限速与按端点自适应并发；M2 环境模板（只对声明 `templateSafe` 的 adapter 启用） | contracts, bench, runs, resources, auth, adapter 协议 | S1、S2、S3 回放与真实运行；多分支公平性指标；模板路径通过校准 |
+| **P1 启动与准入** | 已实现单机 [I/O 压力确认与宿主、推理双上限](guides/feedback-scheduling.md#宿主与推理双上限)，支持[共享排队归属与单槽恢复](guides/feedback-scheduling.md#共享推理排队与单槽恢复)。待验证逐请求归属覆盖、单槽连续时长、排空与完整反馈交付。后续包括 M2 的 verify 提前准备、镜像预取与构建去重；M1 有效预约与启动闸门；M6 的流式进度与按修订批量读取（依赖总体架构阶段 2） | executor, runs, resources, bench, client, SDK | S1 真实运行：批执行时间与回传开销显著下降；trial 条件不变；校准一致 |
+| **P2 结构感知** | 工作负载声明（contracts 与 SDK）、跨 Job 的本机 Run 排序和批内 LPT 已实现。本机自适应准入可选择小步试增和[低并发恢复](guides/feedback-scheduling.md#低并发恢复)。[完整反馈优先](guides/feedback-scheduling.md#完整反馈优先)按测量轮、剩余工时或未完成比例排序。可声明一跳评测规模、优先让可行链首次获租，见[使用说明](guides/feedback-scheduling.md#结构提示与首次覆盖)。待做多分支推演、DRF、M4 端点限速与按端点自适应并发；M2 环境模板（只对声明 `templateSafe` 的 adapter 启用） | contracts, bench, runs, resources, auth, adapter 协议 | S1、S2、S3 回放与真实运行；多分支公平性指标；模板路径通过校准 |
 | **P3 弹性与扩展** | M7 内存弹性；M8 多节点打分（先在同机双 daemon 上验证，再上两台真机）；M5 填补空闲；M6 异步反馈、结果复用、严格提前终止、预算上限与置信区间 | resources, runs, cluster, bench | S4–S6；两台真机；决策一致性报告 |
 
 每个阶段一个 `feat/` 分支和一份任务记录；契约变化在同一分支同时更新 daemon、client、CLI、Web、SDK 与测试；

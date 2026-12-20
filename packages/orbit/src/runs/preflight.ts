@@ -230,7 +230,7 @@ async function estimateStart(
   };
   if (here) {
     const resources = local ?? (await ctx.resources(true));
-    const blocked = startBlocker(resources, spec);
+    const blocked = startBlocker(resources, spec, run && { ...run, spec });
     const a = blocked
       ? { ok: false as const, reason: blocked }
       : fit(ctx.node, resources, ctx.store.activeLeases());

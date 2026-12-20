@@ -14,12 +14,16 @@ from flashrsi.core import Benchmark, Task, Trajectory
 from orbit_evals import ChainSchedule, EvaluationError, evaluation_request, source_digest
 
 from .._binding import HarnessBinding
+from .._scheduling import StructurePlan
 from . import candidate
 from .candidate import credentials, load_agent, plain
 from .feedback import NATIVE_FILE, project, scoring
 
 
 class _FlashSchedule(ChainSchedule):
+    def _prepare_plan(self, plan):
+        return StructurePlan(plan, methods=("gepa", "opro"))
+
     def _transition(self, previous, batch):
         if batch in ("test", "frozen-test"):
             return None, None
@@ -179,7 +183,7 @@ class FlashRSIBenchmark(Benchmark):
         config = self._target(target) if self.binding.harness is None else None
         workload = plain(workload)
         if self.scheduling_workload is not None:
-            self.scheduling_workload.check(workload)
+            self.scheduling_workload.check(workload, solves=len(tasks))
             if call_id is None:
                 raise EvaluationError("scheduled FlashRSI evaluations require a stable call_id")
         checkpoint = None

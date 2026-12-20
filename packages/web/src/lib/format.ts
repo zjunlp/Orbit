@@ -1,4 +1,4 @@
-import type { RunTokens, TokenUsage } from "@zjunlp/orbit/contracts";
+import type { AdaptiveWindow, RunTokens, TokenUsage } from "@zjunlp/orbit/contracts";
 import { resourceReadings } from "@zjunlp/orbit/metrics";
 import { runDisplayName } from "@zjunlp/orbit/naming";
 import type { Run, RunState } from "./api.ts";
@@ -42,6 +42,25 @@ export function duration(ms: number | null | undefined): string {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h ${String(m % 60).padStart(2, "0")}m`;
   return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+export function adaptiveDiagnostics(last: AdaptiveWindow) {
+  const q = last.inference;
+  const parts = [];
+  if (last.floorWindows !== undefined) parts.push(`Single-slot windows ${last.floorWindows}`);
+  if (last.floorProbe) parts.push("Single-slot probe");
+  if (q?.queueState) parts.push(`Queue state ${q.queueState}`);
+  if (q?.queueScope) parts.push(`Queue ownership ${q.queueScope}`);
+  if (last.localWaiting !== undefined) parts.push(`Local waiting ${last.localWaiting}`);
+  if (last.queuedMs !== undefined) {
+    const coverage =
+      last.queueCoverageMs === undefined ? "" : ` of ${last.queueCoverageMs / 1000} s observed`;
+    parts.push(`Queue nonempty ${last.queuedMs / 1000} s${coverage}`);
+  }
+  if (last.localQueuedMs !== undefined)
+    parts.push(`Local queue nonempty ${last.localQueuedMs / 1000} s`);
+  if (last.localRequests !== undefined) parts.push(`Local requests ${last.localRequests}`);
+  return parts.join(" · ");
 }
 
 export function runDuration(r: Run, now = Date.now()): number | null {

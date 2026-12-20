@@ -326,6 +326,89 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(provider.recover(*args, workload=saved), original)
         self.assertEqual(provider.client.submissions, 1)
 
+    def test_structure_freezes_the_plan_independently_of_improvement_progress(self):
+        plan = dict(id="full-v1", method="dgm", mode="full", train=2, rounds=10,
+                    separate_verifies=True)
+        schedules = {"chain": "first", "released_at_ms": 100, "plan": dict(plan)}
+        options = {**self.provider.options, "scheduling": schedules}
+        provider = harnessgrad.create_provider(options)
+        provider.catalog("external-fixture")
+        schedule = provider.scheduling_workload
+        # A mutated launcher configuration cannot affect a running schedule.
+        schedules["plan"]["train"] = 3
+        initial = schedule(batch="train-0")
+        self.assertEqual(initial["structure"], {
+            "version": 1, "planId": "full-v1", "measurement": 0, "stage": "train",
+            "current": {"solves": 2, "separateVerifies": 2}, "remainingMeasurements": 10,
+            "outgoing": {"kind": "required", "next": {
+                "stage": "train", "gate": "proposal-or-replay", "solves": 2, "separateVerifies": 2}},
+        })
+        self.assertNotIn("next", initial)
+        args = (self.candidate, ["one"], 2, self.context)
+        with self.assertRaisesRegex(EvaluationConflict, "solve count"):
+            provider.evaluate(self.candidate, ["one"], 1, self.context, workload=initial)
+        self.assertEqual(provider.client.submissions, 0)
+        original = provider.evaluate(*args, workload=initial)
+        self.assertEqual(provider.client.body["workload"], initial)
+        with self.assertRaises(EvaluationConflict):
+            harnessgrad.create_provider(options).scheduling_workload(batch="train-0")
+        for i in range(1, 11):
+            kwargs = {"proposal": "dgm-1", "elapsed_ms": 20} if i == 1 else {}
+            step = schedule(batch=f"train-{i}", **kwargs)
+            self.assertEqual(step["structure"]["measurement"], i)
+            self.assertEqual(step["structure"]["remainingMeasurements"], 10 - i)
+            self.assertEqual(step["progress"]["rounds"], 1)
+        self.assertEqual(step["structure"]["outgoing"], {"kind": "terminal"})
+        self.assertNotIn("structure", schedule(batch="eval-0"))
+        self.assertEqual(provider.recover(*args, workload=initial), original)
+        self.assertEqual(provider.client.submissions, 1)
+        schedules["plan"] = plan
+        restored = harnessgrad.create_provider(options).scheduling_workload
+        self.assertEqual(restored(batch="train-0"), initial)
+        initial["structure"]["measurement"] = False
+        with self.assertRaises(EvaluationConflict):
+            restored.check(initial)
+        for batch in ("train-11", "opro-0", "ambiguous"):
+            with self.assertRaises(ValueError):
+                restored(batch=batch)
+        del schedules["plan"]
+        with self.assertRaises(EvaluationConflict):
+            harnessgrad.create_provider(options).scheduling_workload(batch="train-1")
+
+    def test_native_plan_preserves_uncertainty_and_sibling_identity(self):
+        plan = dict(id="native", method="dgm", mode="native", train=14, rounds=6,
+                    separate_verifies=False)
+        def schedule(**updates):
+            return harnessgrad._HarnessGradSchedule(
+                self.provider.client.work_root, chain=updates.get("method", "dgm"),
+                released_at_ms=100, plan={**plan, **updates})
+
+        dgm = schedule()
+        hint = dgm(batch="train-1", proposal="dgm-1", elapsed_ms=123)
+        self.assertEqual(hint["structure"]["outgoing"], {"kind": "conditional"})
+        self.assertEqual(dgm(batch="train-1", proposal="dgm-1", elapsed_ms=777), hint)
+        self.assertEqual(dgm(batch="train-3")["structure"]["measurement"], 3)
+        self.assertEqual(dgm(batch="train-6")["structure"]["outgoing"], {"kind": "terminal"})
+        rrsi = schedule(method="rrsi")
+        self.assertEqual(rrsi(batch="train-0")["structure"]["outgoing"], {
+            "kind": "conditional", "next": {
+                "stage": "train", "gate": "generate", "solves": 14, "separateVerifies": 0}})
+        self.assertEqual(rrsi(batch="train-6")["structure"]["outgoing"], {"kind": "terminal"})
+
+    def test_plan_rejects_invalid_or_conflicting_configuration(self):
+        plan = dict(id="full-v1", method="rrsi", mode="full", train=24, rounds=10,
+                    separate_verifies=True)
+        for change in ({"id": "../bad"}, {"mode": "unknown"}, {"method": "opro"},
+                       {"separate_verifies": 1}, {"train": 0}, {"rounds": True},
+                       {"rounds": 2**53}, {"extra": 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                harnessgrad._HarnessGradSchedule(self.provider.client.work_root, chain="r",
+                    released_at_ms=100, plan={**plan, **change})
+        with self.assertRaisesRegex(ValueError, "history"):
+            harnessgrad._HarnessGradSchedule(self.provider.client.work_root, chain="r",
+                released_at_ms=100, plan=plan, history=[
+                    {"issued_ms": 1, "known_ms": 10, "solve_ms": [7]}])
+
     def test_heldout_neither_uses_warm_estimates_nor_enters_the_search_chain(self):
         options = {**self.provider.options, "scheduling": {
             "chain": "rrsi", "released_at_ms": 100,

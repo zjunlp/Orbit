@@ -1,4 +1,5 @@
 import {
+  type AdaptiveWindow,
   type DoctorReport,
   type FolderStat,
   type GpuProcess,
@@ -211,6 +212,34 @@ function processLine(p: GpuProcess, now: number): string {
   return `      pid ${p.pid}  ${p.memMiB} MiB  ${p.user ?? "unknown"}  ${p.command ?? "unknown"}  ${where}  ${age}`;
 }
 
+export function formatAdaptiveWindow(last: AdaptiveWindow): string {
+  const q = last.inference;
+  const host = `${last.from} → ${last.to} (${last.reason})`;
+  const parts = [last.at, q || last.ioState ? `Docker ${host}` : host];
+  if (last.ioState) parts.push(`I/O ${last.ioState}`);
+  if ((q || last.ioState) && last.pressure?.length)
+    parts.push(`host pressure ${last.pressure.join(", ")}`);
+  if (q) {
+    parts.push(`Inference ${q.from} → ${q.to} (${q.reason})`);
+    if (q.pressure?.length) parts.push(`inference pressure ${q.pressure.join(", ")}`);
+    if (last.jointProbe) parts.push("joint probe");
+  }
+  if (last.floorWindows !== undefined) parts.push(`single-slot windows ${last.floorWindows}`);
+  if (last.floorProbe) parts.push("single-slot probe");
+  if (q?.queueState) parts.push(`queue state ${q.queueState}`);
+  if (q?.queueScope) parts.push(`queue ownership ${q.queueScope}`);
+  if (last.localWaiting !== undefined) parts.push(`local waiting ${last.localWaiting}`);
+  if (last.queuedMs !== undefined) {
+    const coverage =
+      last.queueCoverageMs === undefined ? "" : ` of ${last.queueCoverageMs / 1000}s observed`;
+    parts.push(`queue nonempty ${last.queuedMs / 1000}s${coverage}`);
+  }
+  if (last.localQueuedMs !== undefined)
+    parts.push(`local queue nonempty ${last.localQueuedMs / 1000}s`);
+  if (last.localRequests !== undefined) parts.push(`local requests ${last.localRequests}`);
+  return parts.join(" · ");
+}
+
 function formatNode(r: NodeResources, leases: Lease[], head: string, observe = false): string[] {
   const owners = (uuid: string) =>
     leases.filter((lease) => lease.state === "active" && lease.gpuIds.includes(uuid));
@@ -302,6 +331,21 @@ function formatNode(r: NodeResources, leases: Lease[], head: string, observe = f
     lines.push(
       `adaptive  Docker limit ${limit}, ceiling ${ceiling}, initial ${initial}, step ${step}, window ${windowSec}s`,
     );
+    if (adaptive.version)
+      lines.push(
+        `          v${adaptive.version} · probe from ${adaptive.probeFrom ?? "-"} · cooldown ${adaptive.cooldown ?? 0} windows`,
+      );
+    const switches = [];
+    if (adaptive.attributeQueue !== undefined)
+      switches.push(`queue attribution ${adaptive.attributeQueue ? "on" : "off"}`);
+    if (adaptive.recoverFloor !== undefined)
+      switches.push(`single-slot recovery ${adaptive.recoverFloor ? "on" : "off"}`);
+    if (switches.length) lines.push(`          ${switches.join(" · ")}`);
+    const q = adaptive.inference;
+    if (q)
+      lines.push(
+        `          Inference limit ${q.limit}, ceiling ${q.ceiling}, initial ${q.initial} · ${r.admission?.activeInferenceRuns ?? "-"}/${q.limit} active · probe from ${q.probeFrom ?? "-"} · cooldown ${q.cooldown ?? 0} windows`,
+      );
     if (last) {
       const signals = [
         `CPU ${last.cpuPct.toFixed(1)}%`,
@@ -309,13 +353,33 @@ function formatNode(r: NodeResources, leases: Lease[], head: string, observe = f
         `OOM events ${last.ooms}`,
       ];
       if (last.ioPct !== undefined) signals.push(`I/O pressure ${last.ioPct.toFixed(1)}%`);
+      if (last.ioAvg60Pct !== undefined) signals.push(`I/O avg60 ${last.ioAvg60Pct.toFixed(1)}%`);
+      if (last.ioFullPct !== undefined)
+        signals.push(`I/O full avg10 ${last.ioFullPct.toFixed(1)}%`);
       if (last.startupMs !== undefined)
         signals.push(`mean startup ${Math.round(last.startupMs)} ms`);
       if (last.waiting !== undefined) signals.push(`inference waiting ${last.waiting}`);
       if (last.latencyMs !== undefined) signals.push(`latency ${Math.round(last.latencyMs)} ms`);
+      if (last.blockedMs !== undefined)
+        signals.push(
+          `${last.inference ? "host " : ""}blocked ${(last.blockedMs / 1000).toFixed(1)}s`,
+        );
+      if (last.inference) {
+        if (last.drainingMs !== undefined)
+          signals.push(`host draining ${(last.drainingMs / 1000).toFixed(1)}s`);
+        signals.push(
+          `inference runs ${last.inference.active} active, ${last.inference.completedRuns} completed`,
+          `inference blocked ${(last.inference.blockedMs / 1000).toFixed(1)}s`,
+          `inference draining ${(last.inference.drainingMs / 1000).toFixed(1)}s`,
+        );
+        if (last.jointBlockedMs !== undefined)
+          signals.push(`jointly blocked ${(last.jointBlockedMs / 1000).toFixed(1)}s`);
+      }
+      if (last.evidence) signals.push(`activity ${last.evidence}`);
+      if (last.latencyStale) signals.push("no recent latency");
       if (last.stale) signals.push("inference data stale or unavailable");
       lines.push(
-        `          ${last.at} · ${last.from} → ${last.to} (${last.reason}) · ${last.backlogged ? "backlogged" : "no backlog"}`,
+        `          ${formatAdaptiveWindow(last)} · ${last.backlogged ? "backlogged" : "no backlog"}`,
         `          ${(last.elapsedMs / 1000).toFixed(1)}s · ${last.ratePerMinute.toFixed(2)} ${last.metric === "trials" ? "valid trials" : "successful runs"}/min · successful Runs ${last.completedRuns} · trials ${last.validTrials} valid, ${last.invalidTrials} invalid`,
         `          ${signals.join(" · ")}`,
       );

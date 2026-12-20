@@ -31,6 +31,7 @@ import { OnlineForecasts } from "./forecast.ts";
 import {
   guardedAllocation,
   holdsDocker,
+  holdsInference,
   joinReasons,
   nodeLeases,
   placementSpec,
@@ -94,9 +95,12 @@ export class Scheduler {
       this.staticChains &&
       new Map(this.staticChains.map((chain) => [chain, { chain, docker: 0, cpus: 0, memGB: 0 }]));
     let activeDockerRuns = 0;
+    let activeInferenceRuns = 0;
     for (const lease of leases) {
-      const spec = store.getRun(lease.runId)?.spec;
-      if (!spec) continue;
+      const run = store.getRun(lease.runId);
+      if (!run) continue;
+      const { spec } = run;
+      if (adaptive?.inference && holdsInference(run)) activeInferenceRuns++;
       const docker = holdsDocker(spec) ? 1 : 0;
       activeDockerRuns += docker;
       const share = spec.workload && shares?.get(spec.workload.chain);
@@ -129,10 +133,86 @@ export class Scheduler {
       maxStarting,
       activeDockerRuns,
       ...(adaptive && { adaptive }),
+      ...(adaptive?.inference && { activeInferenceRuns }),
       ...(staticSplit && { staticSplit }),
       ...(maxConcurrentDockerRuns === undefined ? {} : { maxConcurrentDockerRuns }),
       reason: hostProtection(value, starting, maxStarting),
     };
+  }
+
+  // Counterfactual only: preserve every other gate and aged capacity claim.
+  // No dispatch or resource reservation is made from this snapshot.
+  private async oneMore(
+    res: NodeResources,
+    queue: Run[],
+    leases: Lease[],
+    extra: "host" | "inference" | "both",
+  ) {
+    const { ctx } = this;
+    const a = res.admission;
+    if (!a?.adaptive || a.activeDockerRuns === undefined || hostProtection(res)) return false;
+    const { adaptive } = a;
+    const q = adaptive.inference;
+    const host = extra !== "inference";
+    if (host ? a.activeDockerRuns !== adaptive.limit : a.activeDockerRuns >= adaptive.limit)
+      return false;
+    if (extra !== "host" && (!q || a.activeInferenceRuns !== q.limit)) return false;
+    const limit = adaptive.limit + Number(host);
+    const expanded = {
+      ...res,
+      admission: {
+        ...a,
+        maxConcurrentDockerRuns: limit,
+        adaptive: {
+          ...adaptive,
+          limit,
+          ...(q && extra !== "host" && { inference: { ...q, limit: q.limit + 1 } }),
+        },
+      },
+    };
+    let claim: Lease | null = null;
+    let inspected = 0;
+    for (const run of queue) {
+      const { id, spec, createdAt } = run;
+      if (++inspected % 256 === 0) await setImmediate();
+      if (ctx.stopped) return false;
+      if (spec.warm !== undefined || (spec.resources.node && spec.resources.node !== ctx.node))
+        continue;
+      if (startBlocker(expanded, spec, run)) continue;
+      const roles = roleRequests(reservation(spec));
+      const fit = allocateRoles(roles, expanded, claim ? [...leases, claim] : leases);
+      if (!fit.ok && (claim || Date.now() - Date.parse(createdAt) < this.queueGraceMs)) continue;
+      if (ctx.store.getRun(id)?.state !== "queued" || (await ctx.localBlocker(spec, expanded)))
+        continue;
+      if (ctx.store.getRun(id)?.state !== "queued") continue;
+      if (fit.ok) return extra === "host" ? holdsDocker(spec) : holdsInference(run);
+      claim = queueReservation(id, roles, expanded, leases);
+    }
+    return false;
+  }
+
+  private async observeDemand(res: NodeResources, queue: Run[]) {
+    if (this.ctx.stopped) return;
+    const leases = this.ctx.store.activeLeases();
+    const active = res.admission?.activeDockerRuns ?? 0;
+    const q = res.admission?.adaptive?.inference;
+    let verify = 0;
+    for (const lease of leases) {
+      const run = this.ctx.store.getRun(lease.runId);
+      if (
+        run &&
+        holdsDocker(run.spec) &&
+        (q ? !holdsInference(run) : run.spec.tags.phase === "verify")
+      )
+        verify++;
+    }
+    const blocked = await this.oneMore(res, queue, leases, "host");
+    const inference = q && {
+      active: res.admission?.activeInferenceRuns ?? active,
+      blocked: await this.oneMore(res, queue, leases, "inference"),
+      joint: !blocked && (await this.oneMore(res, queue, leases, "both")),
+    };
+    this.adaptive?.observeLoad(Date.now(), active, blocked, verify, inference);
   }
 
   /**
@@ -145,36 +225,72 @@ export class Scheduler {
     if (ctx.stopped) return;
     const queued = ctx.store.queuedRuns().filter((r) => r.placement?.mode !== "manual");
     for (const candidate of queued) candidate.spec = placementSpec(candidate);
+    const recovery = this.adaptive?.config.version !== undefined;
     if (queued.length === 0) {
-      if (
-        this.adaptive &&
-        !ctx.store.activeLeases().some((l) => {
-          const active = ctx.store.getRun(l.runId);
-          return active && holdsDocker(active.spec);
-        })
-      )
-        this.adaptive.idle();
-      return;
+      if (!this.adaptive) return;
+      const active = ctx.store
+        .activeLeases()
+        .map((l) => ctx.store.getRun(l.runId))
+        .filter((run): run is Run => !!run && holdsDocker(run.spec));
+      if (!active.length) this.adaptive.idle();
+      if (!recovery || !active.length) return;
+      const snapshot = this.adaptive.snapshot();
+      if (!snapshot.probeFrom && !snapshot.inference?.probeFrom) {
+        this.adaptive.observeLoad(
+          Date.now(),
+          active.length,
+          false,
+          0,
+          snapshot.inference && {
+            active: active.filter(holdsInference).length,
+            blocked: false,
+            joint: false,
+          },
+        );
+        return;
+      }
     }
     let res = await ctx.resources(true);
     if (ctx.stopped) return;
     if (this.adaptive && res.admission?.adaptive) {
-      const candidate = queued.find(
+      const waiting = queued.find(
         (r) =>
           r.spec.warm === undefined &&
           holdsDocker(r.spec) &&
           (!r.spec.resources.node || r.spec.resources.node === ctx.node),
       );
+      // A probe must finish even when its new slot emptied the queue.
+      const candidate =
+        waiting ??
+        (recovery &&
+        (res.admission.adaptive.probeFrom || res.admission.adaptive.inference?.probeFrom)
+          ? ctx.store
+              .activeLeases()
+              .map((l) => ctx.store.getRun(l.runId))
+              .find((r) => r && holdsDocker(r.spec))
+          : undefined);
       if (!candidate) {
         if (!res.admission.activeDockerRuns) this.adaptive.idle();
       } else if (
         this.adaptive.due(Date.now(), res.admission.adaptive, Boolean(candidate.spec.tags.bench))
       ) {
-        const signals = await readPressure(Date.now(), this.adaptive.config.inferenceFile);
+        const signals = await readPressure(
+          Date.now(),
+          this.adaptive.config.inferenceFile,
+          this.adaptive.config.version,
+        );
         if (ctx.stopped) return;
         res = await ctx.resources();
         if (ctx.stopped) return;
-        if (ctx.store.getRun(candidate.id)?.state === "queued") {
+        if (recovery) {
+          await this.observeDemand(res, queued);
+          if (ctx.stopped) return;
+        }
+        if (
+          waiting
+            ? ctx.store.getRun(candidate.id)?.state === "queued"
+            : ctx.store.getRun(candidate.id)?.lease?.state === "active"
+        ) {
           const window = this.adaptive.advance(Date.now(), res, signals);
           if (window) {
             ctx.store.addEvent(candidate.id, "concurrency", JSON.stringify(window));
@@ -215,7 +331,7 @@ export class Scheduler {
       const gate =
         owner && ctx.store.getRun(owner)?.state === "queued"
           ? `waiting for static-split chain ${chain} share protected for queued run ${owner}`
-          : startBlocker(res, q.spec);
+          : startBlocker(res, q.spec, q);
       if (
         this.adaptive &&
         res.admission?.adaptive &&
@@ -331,7 +447,7 @@ export class Scheduler {
         run.spec.auth && ctx.deps.auth?.get(run.spec.auth)?.profile.hostNetwork,
       );
       const localErr =
-        startBlocker(res, run.spec) ??
+        startBlocker(res, run.spec, run) ??
         blocked ??
         (localHostNet ? preflight.hostNetworkError(run.spec) : null);
       if (localErr) {
@@ -389,6 +505,7 @@ export class Scheduler {
         ctx.save(run, "waiting", reason);
       }
     }
+    if (recovery) await this.observeDemand(await ctx.resources(), queued);
   }
 
   private get queueGraceMs(): number {

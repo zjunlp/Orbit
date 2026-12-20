@@ -361,7 +361,10 @@ export class Store {
   *onlineRuns(chain: string, releasedAtMs: number): Iterable<Run> {
     const rows = this.db
       .prepare(
-        `SELECT doc FROM runs WHERE created_at >= ? AND state = 'succeeded'
+        `SELECT doc FROM runs WHERE created_at >= ?
+       AND (state = 'succeeded' OR (json_type(doc, '$.lease') = 'object'
+         AND json_extract(doc, '$.spec.tags.phase') = 'solve'
+         AND json_type(doc, '$.spec.workload.structure') = 'object'))
        AND json_extract(doc, '$.spec.workload.chain') = ?
        AND json_extract(doc, '$.spec.workload.progress.releasedAtMs') = ?
        AND json_type(doc, '$.spec.workload.online') = 'object'`,
@@ -901,6 +904,25 @@ export class Store {
       | { doc: string }
       | undefined;
     return row ? Trial.parse(JSON.parse(row.doc)) : null;
+  }
+
+  // Include pending trials before their first Run is materialized. Each rescore
+  // replaces the current verification state rather than adding another trial.
+  outstandingTrials(jobIds: string[]) {
+    const rows = this.db
+      .prepare(
+        `SELECT job_id, COUNT(*) AS total,
+         SUM(state IN ('pending', 'solving')) AS solves,
+         SUM(state = 'verifying') AS verifying
+       FROM trials WHERE job_id IN (SELECT value FROM json_each(?)) GROUP BY job_id`,
+      )
+      .all(JSON.stringify(jobIds)) as {
+      job_id: string;
+      total: number;
+      solves: number;
+      verifying: number;
+    }[];
+    return new Map(rows.map((row) => [row.job_id, row]));
   }
 
   trials(jobId: string): Trial[] {

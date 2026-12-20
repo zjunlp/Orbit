@@ -14,10 +14,22 @@ import {
   hostProtection,
   memoryCapacity,
 } from "../resources/allocate.ts";
-import { type CaasConfig, chooseRun, defaultCaas, type Work } from "../resources/feedback.ts";
+import {
+  type CaasConfig,
+  chooseRun,
+  defaultCaas,
+  deliveryInput,
+  type Work,
+} from "../resources/feedback.ts";
 import type { RunContext } from "./context.ts";
 import type { OnlineForecasts } from "./forecast.ts";
-import { dockerSlots, holdsDocker, startBlocker } from "./placement.ts";
+import {
+  dockerSlots,
+  holdsDocker,
+  holdsInference,
+  inferenceSlots,
+  startBlocker,
+} from "./placement.ts";
 import { reservation } from "./reservation.ts";
 
 export function schedulingPolicy(value = process.env.ORBIT_SCHEDULING_POLICY) {
@@ -66,7 +78,7 @@ export async function propose(
   forecasts: OnlineForecasts,
 ): Promise<SchedulingDecision | undefined> {
   const first = queue[index];
-  if (!first?.spec.workload || startBlocker(res, first.spec)) return;
+  if (!first?.spec.workload || startBlocker(res, first.spec, first)) return;
   const started = performance.now();
   const standalone = !ctx.remote?.nodes().length;
   const local = (r: Run) =>
@@ -113,6 +125,10 @@ export async function propose(
       : leases;
   const cpu = cpuCapacity(snapshot.cpu, guarded).freeCpus;
   const memory = memoryCapacity(snapshot.memory, guarded).freeGB;
+  const counts =
+    policy === "delivery-first"
+      ? ctx.store.outstandingTrials([...new Set(candidates.flatMap((r) => r.spec.tags.job ?? []))])
+      : undefined;
   const now = Date.now();
   function work(run: Run, elapsed = 0): Work {
     const submitted = run.spec.workload;
@@ -128,13 +144,35 @@ export async function propose(
         }
       : submitted;
     const ms = workloadDuration(hint, run.spec.tags, elapsed, Boolean(run.endedAt));
-    return { id: run.id, hint, ms, fit: 0, createdAtMs, forecast };
+    const firstSolveLeased =
+      run.spec.tags.phase === "solve" ? forecast?.structure?.firstSolveLeased : undefined;
+    const delivery =
+      counts &&
+      deliveryInput(
+        hint,
+        run.spec.tags,
+        counts.get(run.spec.tags.job ?? ""),
+        now - createdAtMs,
+        graceMs,
+        run.endedAt ? 0 : elapsed,
+      );
+    return {
+      id: run.id,
+      hint,
+      ms,
+      fit: 0,
+      createdAtMs,
+      forecast,
+      firstSolveLeased,
+      delivery,
+      inference: holdsInference(run),
+    };
   }
   const ready: Work[] = [];
   let slots = Infinity;
   for (const r of candidates) {
     const docker = holdsDocker(r.spec);
-    if (startBlocker(snapshot, r.spec)) continue;
+    if (startBlocker(snapshot, r.spec, r)) continue;
     if (
       !allocateRoles(roleRequests(reservation(r.spec)), snapshot, guarded).ok ||
       ctx.store.getRun(r.id)?.state !== "queued"
@@ -169,7 +207,10 @@ export async function propose(
       : [],
   );
   const computeStart = performance.now();
-  const choice = chooseRun(policy, ready, active, pending, Math.floor(slots), last, caas);
+  const limits = snapshot.admission?.adaptive?.inference
+    ? { hostSlots: dockerSlots(snapshot), inferenceSlots: inferenceSlots(snapshot) }
+    : undefined;
+  const choice = chooseRun(policy, ready, active, pending, Math.floor(slots), last, caas, limits);
   const end = performance.now();
   return {
     ...choice,

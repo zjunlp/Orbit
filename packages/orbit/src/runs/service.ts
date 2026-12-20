@@ -71,6 +71,7 @@ import type { RunContext } from "./context.ts";
 import { RunSubmissionConflict } from "./errors.ts";
 import {
   holdsDocker,
+  holdsInference,
   MANUAL_REASON,
   placementBlocker,
   type RemoteNode,
@@ -119,6 +120,8 @@ export interface RunChange {
 }
 
 interface SubmitOptions {
+  /** The Trial machine alone certifies independent local verifiers. */
+  inferenceFree?: boolean;
   folder?: string;
   restoreFrom?: Run;
   /** Synchronous local linkage in the same transaction as a new Run, before events. */
@@ -561,6 +564,9 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     }
     const run: Run = {
       id,
+      ...(opts.onAccepted &&
+        !opts.restoreFrom &&
+        opts.inferenceFree && { inferenceFree: true as const }),
       ...(submission ? { submission } : {}),
       spec,
       ...(spec.manual && { placement: { mode: "manual" } }),
@@ -1204,6 +1210,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
             Boolean(run.spec.tags.bench),
             run.state === "succeeded",
             Boolean(run.usage?.oomKilled || run.usage?.oomKills),
+            holdsInference(run),
           );
       }
       this.emit("change", change);

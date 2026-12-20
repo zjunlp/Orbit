@@ -5,7 +5,7 @@ import {
   type SchedulingWorkload,
   workloadDuration,
 } from "../src/contracts/index.ts";
-import { chooseRun, expectedFinish, type Work } from "../src/resources/feedback.ts";
+import { chooseRun, deliveryInput, expectedFinish, type Work } from "../src/resources/feedback.ts";
 import { caasConfig } from "../src/runs/feedback.ts";
 
 function work(
@@ -74,6 +74,59 @@ it("includes blocked work in the barrier but never chooses it to run", () => {
   expect(choice.feasibleRuns).toBe(2);
   expect(choice.projections).toContainEqual({ id: "a", barrierMs: 12, finishMs: 12 });
   expect(Object.values(choice.choices)).not.toContain("blocked");
+});
+
+it("plans host-only work beside the inference pool and drains excess leases before reuse", () => {
+  const verify = (id: string, ms: number) => ({ ...work(id, ms), inference: false });
+  const project = (
+    ready: Work[],
+    active: Work[],
+    pending: Work[],
+    hostSlots: number,
+    inferenceSlots: number,
+  ) =>
+    chooseRun("lookahead", ready, active, pending, hostSlots, new Map(), undefined, {
+      hostSlots,
+      inferenceSlots,
+    });
+  const solves = [work("a", 3), work("b", 5)];
+  const serial = project(solves, [], [], 4, 1);
+  expect(serial.slots).toBe(1);
+  expect(serial.projections.map((x) => x.finishMs)).toEqual([8, 8]);
+  const mixed = project([...solves, verify("grader", 8)], [], [], 4, 1);
+  expect(mixed.slots).toBe(2);
+  expect(mixed.projections.map((x) => x.finishMs)).toEqual([8, 8, 8]);
+  const future = project(
+    [
+      { ...verify("graded", 2), hint: { chain: "graded", batch: "1", ...successor(0, 1, 8) } },
+      verify("other", 4),
+    ],
+    [],
+    [],
+    2,
+    1,
+  );
+  expect(future.projections.map((x) => x.finishMs)).toEqual([10, 10]);
+  const verifiers = [verify("v1", 1), verify("v2", 4)];
+  const draining = project(
+    verifiers,
+    [work("s1", 2), work("s2", 7), work("s3", 11)],
+    [work("waiting", 3)],
+    2,
+    -2,
+  );
+  expect(draining.slots).toBe(5);
+  expect(draining.projections.map((x) => x.finishMs)).toEqual([14, 14]);
+  expect(project(verifiers, [], [work("opaque", 1)], 2, 0)).toMatchObject({
+    fallback: "missing-duration",
+    projections: [],
+  });
+  expect(project(verifiers, [], [], 2, 0).projections.map((x) => x.finishMs)).toEqual([4, 4]);
+  expect(
+    project(solves, [work("old1", 2), work("old2", 7)], [], -1, 4).projections.map(
+      (x) => x.finishMs,
+    ),
+  ).toEqual([15, 15]);
 });
 
 it("compares the same legal choices under rotation, size, fit and feedback heuristics", () => {
@@ -349,4 +402,194 @@ it("keeps an unknown successor distinct from a terminal while comparing current 
     gapMs: 100,
   };
   expect(pick([known, short], "gap-only").id).toBe("long");
+});
+
+function planned(id: string, ms: number, tail?: number, gapMs?: number): Work {
+  const counts = { solves: 1, separateVerifies: 0 };
+  const next = { ...counts, stage: "train", gate: "generate" as const };
+  return {
+    ...cold(id),
+    ms,
+    firstSolveLeased: true,
+    hint: {
+      ...cold(id).hint,
+      online: { stage: "step" },
+      structure: {
+        version: 1,
+        planId: "demo",
+        stage: "train",
+        measurement: 0,
+        current: counts,
+        remainingMeasurements: 1,
+        outgoing: { kind: "conditional", next },
+      },
+    },
+    forecast: {
+      solveSamples: 1,
+      verifySamples: 0,
+      workSamples: 0,
+      continuations: 0,
+      opportunities: 0,
+      structure: { firstSolveLeased: true, kind: "conditional", workMs: tail, gapMs, next },
+    },
+  };
+}
+it("covers a feasible chain before ranking work and only rotates on missing durations", () => {
+  const a = planned("a", 10, 100),
+    b = planned("b", 20, 200);
+  b.firstSolveLeased = false;
+  expect(pick([a, b], "structure-first")).toMatchObject({
+    id: "b",
+    structure: { mode: "coverage" },
+  });
+  expect(pick([a, b], "coverage-first").id).toBe("b");
+  expect(pick([a, b], "fifo").id).toBe("a");
+  b.firstSolveLeased = true;
+  b.ms = undefined;
+  expect(chooseRun("structure-first", [a, b], [], [], 1, new Map([["a", 1]]))).toMatchObject({
+    id: "b",
+    structure: { mode: "rotation" },
+  });
+});
+it("uses physical work before the first known gap and preserves the visible winner on ties", () => {
+  const a = planned("a", 10, 100, 500),
+    b = planned("b", 20, 200);
+  const result = pick([a, b], "structure-first");
+  expect(result).toMatchObject({
+    id: "b",
+    structure: { mode: "work", referenceId: "a", comparableBatches: 2 },
+  });
+  expect(pick([a, b], "coverage-first").id).toBe("a");
+  expect(pick([a, planned("b", 20, 200, 10)], "structure-first")).toMatchObject({
+    id: "a",
+    structure: { mode: "work-gap" },
+  });
+  expect(pick([a, planned("b", 20, 100)], "structure-first").id).toBe("a");
+  expect(pick([planned("c", 5), a, b], "structure-first")).toMatchObject({
+    id: "c",
+    fallback: "missing-successor",
+  });
+  expect(SchedulingDecision.parse({ ...result, planningMs: 1 }).id).toBe("b");
+});
+it("does not rank through an inconsistent declaration or mix releases", () => {
+  const a = planned("a", 10, 100),
+    b = planned("b", 20, 200);
+  const conflict = planned("b", 10, 15);
+  if (conflict.hint.structure) conflict.hint.structure.measurement = 1;
+  expect(chooseRun("structure-first", [a, b], [conflict], [], 1, new Map()).fallback).toBe(
+    "inconsistent",
+  );
+  b.firstSolveLeased = false;
+  if (b.hint.progress) b.hint.progress.releasedAtMs++;
+  expect(pick([a, b], "structure-first").id).toBe("a");
+});
+
+function deliveryJob(id: string, total: number, solves: number, verifying = 0, separate = false) {
+  const x = planned(id, 100);
+  const plan = x.hint.structure;
+  if (!plan) throw new Error("missing plan");
+  plan.current = { solves: total, separateVerifies: separate ? total : 0 };
+  x.hint.solveMs = 100;
+  const tags = { job: id, phase: "solve", ...(separate && { verification: "orbit:separate" }) };
+  x.delivery = deliveryInput(x.hint, tags, { total, solves, verifying }, 0, 400);
+  return x;
+}
+
+it("compares only the earliest measurement, keeping direct edges as a tie break", () => {
+  const a = deliveryJob("first", 4, 2);
+  const b = deliveryJob("direct", 4, 2);
+  const c = deliveryJob("later", 4, 1);
+  const plan = b.hint.structure;
+  if (!plan || !c.hint.structure) throw new Error("missing plan");
+  plan.outgoing = {
+    kind: "required",
+    next: { stage: "parent", gate: "direct", solves: 4, separateVerifies: 0 },
+  };
+  c.hint.structure.measurement = 1;
+  expect(pick([a, b, c], "delivery-first")).toMatchObject({
+    id: "direct",
+    structure: {
+      mode: "delivery-work",
+      comparableBatches: 2,
+      delivery: { remainingMs: 200, direct: true },
+    },
+  });
+  expect(pick([a, c], "delivery-first")).toMatchObject({
+    id: "first",
+    structure: { mode: "measurement" },
+  });
+  plan.outgoing = { kind: "conditional", next: plan.outgoing.next };
+  expect(pick([a, b], "delivery-first").id).toBe("first");
+});
+
+it("charges outstanding solve and verification once, including the unmaterialized part", () => {
+  const a = deliveryJob("a", 10, 2, 1, true);
+  const b = deliveryJob("b", 4, 3);
+  a.hint.verifyMs = 50;
+  // One active solve and a verification are already included in the five remaining phases.
+  const running = {
+    ...a,
+    id: "active",
+    delivery: deliveryInput(
+      a.hint,
+      { job: "a", phase: "solve", verification: "orbit:separate" },
+      { total: 10, solves: 2, verifying: 1 },
+      0,
+      400,
+      80,
+    ),
+  };
+  const pending = {
+    ...a,
+    id: "verify",
+    delivery: deliveryInput(
+      a.hint,
+      { job: "a", phase: "verify" },
+      { total: 10, solves: 2, verifying: 1 },
+      0,
+      400,
+    ),
+  };
+  expect(pick([a, b], "delivery-first").id).toBe("b");
+  const choice = chooseRun("delivery-first", [a, b], [running], [pending], 1, new Map());
+  expect(choice).toMatchObject({
+    id: "a",
+    structure: {
+      mode: "delivery-work",
+      delivery: { total: 10, solves: 2, separateVerifies: 3, remainingMs: 270 },
+    },
+  });
+  a.hint.verifyMs = undefined;
+  expect(pick([b, a], "delivery-first")).toMatchObject({
+    id: "a",
+    structure: { mode: "delivery-fraction" },
+  });
+});
+
+it("does not treat an unknown verify cost as free, or override unsupported job shapes", () => {
+  const a = deliveryJob("a", 2, 1, 1, true);
+  const b = deliveryJob("b", 10, 9);
+  expect(pick([a, b], "delivery-first")).toMatchObject({
+    id: "b",
+    structure: { mode: "delivery-fraction" },
+  });
+  const counts = { total: 2, solves: 1, verifying: 1 };
+  expect(deliveryInput(a.hint, { job: "a", phase: "solve" }, counts, 0, 400)).toBeUndefined();
+  expect(
+    deliveryInput(a.hint, { job: "a", phase: "verify" }, { ...counts, total: 3 }, 0, 400),
+  ).toBeUndefined();
+  expect(
+    deliveryInput(
+      a.hint,
+      { job: "a", phase: "solve", batch_size: "2", verification: "orbit:separate" },
+      counts,
+      0,
+      400,
+    ),
+  ).toBeUndefined();
+  const missing = pick([a, { ...b, delivery: undefined }], "delivery-first");
+  expect(missing.id).toBe(missing.choices["no-feedback"]);
+  expect(missing.fallback).toBe("missing-progress");
+  b.hint.progress = { rounds: 0, sumMs: 0, releasedAtMs: 500 };
+  expect(pick([a, b], "delivery-first").fallback).toBe("invalid-release");
 });

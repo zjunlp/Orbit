@@ -15,7 +15,15 @@ import {
   type NodeStatus,
   type Run,
 } from "../lib/api.ts";
-import { ago, dateTime, duration, queuedFor, runPath, runTitle } from "../lib/format.ts";
+import {
+  adaptiveDiagnostics,
+  ago,
+  dateTime,
+  duration,
+  queuedFor,
+  runPath,
+  runTitle,
+} from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
 import { reloadRuns, useRuns, useRunsState } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
@@ -248,8 +256,16 @@ const NodeDot = ({ online }: { online: boolean }) => (
   />
 );
 
-function AdaptiveLimit({ state }: { state: AdaptiveConcurrency }) {
-  const { limit, ceiling, initial, step, windowSec, last } = state;
+function AdaptiveLimit({
+  state,
+  activeInferenceRuns,
+}: {
+  state: AdaptiveConcurrency;
+  activeInferenceRuns?: number;
+}) {
+  const { limit, ceiling, initial, step, windowSec, last, inference } = state;
+  const q = last?.inference;
+  const diagnostics = last && adaptiveDiagnostics(last);
   return (
     <div className="col" style={{ gap: 4 }}>
       <strong>
@@ -257,12 +273,46 @@ function AdaptiveLimit({ state }: { state: AdaptiveConcurrency }) {
       </strong>
       <span className="muted">
         Initial {initial} · Step {step} · Window {windowSec} s
+        {state.version && (
+          <>
+            {" "}
+            · v{state.version} · Probe from {state.probeFrom ?? "—"} · Cooldown{" "}
+            {state.cooldown ?? 0} windows
+          </>
+        )}
+        {state.attributeQueue !== undefined &&
+          ` · Queue attribution ${state.attributeQueue ? "on" : "off"}`}
+        {state.recoverFloor !== undefined &&
+          ` · Single-slot recovery ${state.recoverFloor ? "on" : "off"}`}
       </span>
+      {inference && (
+        <>
+          <strong>
+            Inference limit {inference.limit} · Ceiling {inference.ceiling} ·{" "}
+            {activeInferenceRuns ?? "—"} / {inference.limit} active
+          </strong>
+          <span className="muted">
+            Initial {inference.initial} · Probe from {inference.probeFrom ?? "—"} · Cooldown{" "}
+            {inference.cooldown ?? 0} windows
+          </span>
+        </>
+      )}
       {last ? (
         <>
           <span title={last.at}>
+            {q && "Docker "}
             {last.from} → {last.to} · {last.reason} · {dateTime(last.at)}
+            {(q || last.ioState) &&
+              !!last.pressure?.length &&
+              ` · Host pressure ${last.pressure.join(", ")}`}
           </span>
+          {q && (
+            <span>
+              Inference {q.from} → {q.to} · {q.reason}
+              {!!q.pressure?.length && ` · Inference pressure ${q.pressure.join(", ")}`}
+              {last.jointProbe && " · Joint probe"}
+            </span>
+          )}
           <span className="muted">
             {(last.elapsedMs / 1000).toFixed(1)} s · {last.backlogged ? "Backlogged" : "No backlog"}{" "}
             · {last.ratePerMinute.toFixed(2)}{" "}
@@ -276,10 +326,30 @@ function AdaptiveLimit({ state }: { state: AdaptiveConcurrency }) {
             CPU {last.cpuPct.toFixed(1)}% · RAM available {last.memoryAvailablePct.toFixed(1)}% ·{" "}
             OOM events {last.ooms}
             {last.ioPct !== undefined && ` · I/O pressure ${last.ioPct.toFixed(1)}%`}
+            {last.ioState && ` · I/O ${last.ioState}`}
+            {last.ioAvg60Pct !== undefined && ` · I/O avg60 ${last.ioAvg60Pct.toFixed(1)}%`}
+            {last.ioFullPct !== undefined && ` · I/O full avg10 ${last.ioFullPct.toFixed(1)}%`}
             {last.startupMs !== undefined && ` · Mean startup ${Math.round(last.startupMs)} ms`}
             {last.waiting !== undefined && ` · Inference waiting ${last.waiting}`}
             {last.latencyMs !== undefined && ` · Latency ${Math.round(last.latencyMs)} ms`}
           </span>
+          {diagnostics && <span>{diagnostics}</span>}
+          {last.blockedMs !== undefined && (
+            <span>
+              {q ? "Host" : "Concurrency"} blocked {(last.blockedMs / 1000).toFixed(1)} s · Draining{" "}
+              {((last.drainingMs ?? 0) / 1000).toFixed(1)} s
+            </span>
+          )}
+          {q && (
+            <span>
+              Inference runs {q.active} active, {q.completedRuns} completed · Blocked{" "}
+              {(q.blockedMs / 1000).toFixed(1)} s · Draining {(q.drainingMs / 1000).toFixed(1)} s
+              {last.jointBlockedMs !== undefined &&
+                ` · Jointly blocked ${(last.jointBlockedMs / 1000).toFixed(1)} s`}
+            </span>
+          )}
+          {last.evidence && <span className="muted">Activity evidence · {last.evidence}</span>}
+          {last.latencyStale && <span className="muted">No recent latency observation</span>}
           {last.stale && <span className="warn-text">Inference data stale or unavailable</span>}
         </>
       ) : (
@@ -401,7 +471,12 @@ function NodeDetail({
                     {res.admission.maxConcurrentDockerRuns} active, including startup and cleanup.
                   </p>
                 )}
-                {res.admission.adaptive && <AdaptiveLimit state={res.admission.adaptive} />}
+                {res.admission.adaptive && (
+                  <AdaptiveLimit
+                    state={res.admission.adaptive}
+                    activeInferenceRuns={res.admission.activeInferenceRuns}
+                  />
+                )}
                 {res.admission.staticSplit && (
                   <div className="muted">
                     <p>
