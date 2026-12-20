@@ -15,6 +15,7 @@ const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 function fixture(node = "primary") {
@@ -217,6 +218,114 @@ it("honors a worker pin and preserves the exact multi-GPU assignment through wor
   expect(runs.applyRemote(job.id, received, []).lease?.node).toBe("worker");
   expect(worker.launch).toHaveBeenCalledExactlyOnceWith(job.id);
   await expect(worker.runs.place(job.id, { mode: "auto" })).rejects.toThrow(/undispatched/);
+});
+
+it("uses benchmark reservations locally but previews and dispatches full limits on a worker", async () => {
+  vi.stubEnv("ORBIT_BENCH_RESERVATION_CPUS", "2");
+  vi.stubEnv("ORBIT_BENCH_RESERVATION_MEM_GB", "4");
+  const { runs, resources, launch } = fixture();
+  resources.cpu.busy = 15;
+  resources.memory.availableGB = 4;
+  const worker = remoteNode(structuredClone(resources));
+  const dispatch = vi.fn(async (_run: Run) => ({ ok: true as const }));
+  runs.setRemote({ nodes: () => [worker], dispatch, cancel: async () => {} });
+
+  const limits = { cpus: 8, memGB: 16, gpus: 0 };
+  const input = { ...spec(limits), tags: { bench: "fixture", job: "job", phase: "solve" } };
+  const local = await runs.submit(input);
+  const remote = await runs.submit(input);
+  const there = target("worker");
+  expect((await runs.previewPlacement(local.id, target())).status).toBe("ready");
+  expect(await runs.previewPlacement(remote.id, there)).toMatchObject({
+    status: "wait",
+    reason: expect.stringContaining("waiting for CPUs"),
+  });
+  await runs.place(remote.id, there);
+  await runs.place(local.id, target());
+  await runs.tick();
+  expect(launch).toHaveBeenCalledExactlyOnceWith(local.id);
+  expect(runs.get(local.id)).toMatchObject({
+    spec: { resources: limits },
+    lease: { cpus: 2, memGB: 4, roles: [{ role: "main", cpus: 2, memGB: 4 }] },
+  });
+  expect(runs.get(remote.id)?.reason).toContain("waiting for CPUs");
+
+  worker.resources.cpu.busy = 0;
+  expect((await runs.previewPlacement(remote.id, there)).reason).toContain("waiting for memory");
+  await runs.tick();
+  expect(runs.get(remote.id)?.reason).toContain("waiting for memory");
+  expect(dispatch).not.toHaveBeenCalled();
+  worker.resources.memory.availableGB = limits.memGB;
+  expect((await runs.previewPlacement(remote.id, there)).status).toBe("ready");
+  await runs.tick();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
+    id: remote.id,
+    spec: { resources: { ...limits, node: "worker" } },
+    lease: { cpus: 8, memGB: 16, roles: [{ role: "main", cpus: 8, memGB: 16 }] },
+  });
+});
+
+it("rebuilds local queue protection in a placement preview using the benchmark reservation", async () => {
+  vi.stubEnv("ORBIT_BENCH_RESERVATION_CPUS", "2");
+  vi.stubEnv("ORBIT_BENCH_RESERVATION_MEM_GB", "4");
+  const { runs, resources } = fixture();
+  // Four cores are leasable. Only the capped request can fit once the holder finishes.
+  resources.cpu.busy = 13;
+  await runs.submit({ ...spec({ cpus: 3, memGB: 1 }), manual: false });
+  await runs.tick();
+  const owner = await runs.submit({
+    ...spec({ cpus: 8, memGB: 16 }),
+    tags: { bench: "fixture", job: "job" },
+    priority: 1,
+  });
+  await runs.place(owner.id, target());
+  await runs.tick();
+  expect(runs.get(owner.id)?.queue?.protectedOn).toBe("primary");
+
+  const smaller = await runs.submit(spec({ cpus: 1, memGB: 1 }));
+  expect(await runs.previewPlacement(smaller.id, target())).toMatchObject({
+    status: "wait",
+    reason: expect.stringContaining(owner.id),
+  });
+  await runs.place(smaller.id, target());
+  await runs.tick();
+  expect(runs.get(smaller.id)?.queue?.blockedBy).toEqual([{ node: "primary", runId: owner.id }]);
+});
+
+it("previews and admits inference-free scoring only on the certifying node", async () => {
+  vi.stubEnv("ORBIT_ADAPTIVE_CONCURRENCY", "4");
+  vi.stubEnv("ORBIT_ADAPTIVE_INITIAL", "3");
+  vi.stubEnv("ORBIT_ADAPTIVE_INFERENCE_INITIAL", "1");
+  const { runs, launch } = fixture();
+  const request = spec({ cpus: 1, memGB: 1, gpus: 0 });
+  await runs.submit({ ...request, manual: false });
+  await runs.tick();
+  const worker = remoteNode(await runs.resources());
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  runs.setRemote({ nodes: () => [worker], dispatch, cancel: async () => {} });
+  const verify = { ...request, tags: { bench: "swebench-verified", job: "job", phase: "verify" } };
+  const ordinary = await runs.submit(verify);
+  const trusted = await runs.submit(verify, { onAccepted: () => undefined, inferenceFree: true });
+  const wait = { status: "wait", reason: expect.stringContaining("inference concurrency") };
+  expect(await runs.previewPlacement(ordinary.id, target())).toMatchObject(wait);
+  expect(await runs.previewPlacement(trusted.id, target("worker"))).toMatchObject(wait);
+  await runs.place(ordinary.id, target());
+  await runs.place(trusted.id, target("worker"));
+  await runs.tick();
+  for (const run of [ordinary, trusted]) {
+    expect(runs.get(run.id)).toMatchObject({ state: "queued", lease: null, reason: wait.reason });
+  }
+  expect(dispatch).not.toHaveBeenCalled();
+  expect((await runs.previewPlacement(trusted.id, target())).status).toBe("ready");
+  await runs.place(trusted.id, target());
+  await runs.tick();
+  expect(launch).toHaveBeenCalledWith(trusted.id);
+  expect(runs.get(ordinary.id)?.state).toBe("queued");
+  expect((await runs.resources()).admission).toMatchObject({
+    activeDockerRuns: 2,
+    activeInferenceRuns: 1,
+  });
 });
 
 it("rechecks queue state after asynchronous admission and discards obsolete placements", async () => {
