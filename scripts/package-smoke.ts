@@ -16,7 +16,10 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { preparationDefinition } from "../packages/orbit/src/bench/library/preparation-recipes.ts";
+import {
+  preparationDefinition,
+  preparationRecipes,
+} from "../packages/orbit/src/bench/library/preparation-recipes.ts";
 import { PreparationGuide } from "../packages/orbit/src/contracts/preparation.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -184,7 +187,14 @@ try {
   );
   assert.equal(typeof report.ok, "boolean");
   const resources = JSON.parse(run(cli, ["bench", "resources", "--json"]));
-  assert.equal(resources.recipes.length, 63);
+  const installedIds: string[] = resources.recipes.map((recipe: { id: string }) => recipe.id);
+  assert.deepEqual(
+    installedIds.toSorted(),
+    preparationRecipes()
+      .map((r) => r.id)
+      .sort(),
+  );
+  assert.ok(installedIds.includes("terminal-bench-2-1"));
   assert.ok(
     resources.recipes.every(
       (recipe: { id: string; resources: unknown[] }) => recipe.id && recipe.resources.length,
@@ -229,7 +239,7 @@ try {
     "embodied-first-exam",
   );
   console.log(
-    "All 63 installed benchmark guides match their bundled files; Markdown and JSON CLI reads passed",
+    `Checked ${installedIds.length} installed benchmark guides against bundled files and CLI output`,
   );
   const page = await fetch(info.url);
   assert.equal(page.status, 200);

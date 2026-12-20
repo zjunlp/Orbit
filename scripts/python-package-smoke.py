@@ -101,7 +101,10 @@ def exercise(cli, python, directory, env, manifest):
         assert isinstance(report["ok"], bool) and report["checks"]
         print(f"{directory.name}: doctor {'passed' if report['ok'] else 'prerequisites missing'} ({len(report['checks'])} real probes)", flush=True)
         resources = json.loads(orbit("bench", "resources", "--json").stdout)
-        assert len(resources["recipes"]) == 63
+        catalog = json.loads(orbit("bench", "catalog", "--static", "--json").stdout)
+        ids = sorted(recipe["id"] for recipe in resources["recipes"])
+        assert ids == sorted(benchmark["id"] for benchmark in catalog["supported"])
+        assert "terminal-bench-2-1" in ids
         guide = orbit("bench", "resources", "textarena", "--guide").stdout.strip()
         assert guide == (payload / "dist/bench-assets/docs/guides/textarena.md").read_text().strip()
         info = json.loads(endpoint.read_text())
