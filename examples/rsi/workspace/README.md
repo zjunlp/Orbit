@@ -79,16 +79,20 @@ credential outside both the candidate trees and the DSH workspace.
 
 ## Measure model and tool calls
 
-Runtime 1.1.0 collects per-Run timings by default. Set `SOLVER_TIMING=0` in the solver
+Runtime 1.2.0 collects per-Run timings by default. Set `SOLVER_TIMING=0` in the solver
 environment to disable collection. Use a fresh Agent home for each solve. The collector
-exclusively creates a private `orbit-timing.jsonl` there. It appends one compact record
-per completed call and a count on clean completion. A failure to create or append this
+exclusively creates a private `orbit-timing.jsonl` there. It appends a start record and a completion
+per observed call, then a count when coverage checks pass. Unmatched starts preserve
+evidence of interruptions. Both the 4,096-call and 2 MiB limits apply per Run. A failure to create or append this
 optional file leaves solving enabled. The daemon reads it on [schedule export](../../../docs/guides/schedule-trace.md).
 Normal scoring and trajectory files are independent.
 
 The collector wraps non-streaming sync and async HTTPX sends to chat completions and
 responses at `SOLVER_BASE_URL`. Every attempt receives a random `X-Orbit-Request-Id`.
 Loop measures shell subprocesses using `-c`. MiniAgent measures its tool dispatcher.
+The collector records recognized application retries, retry sleeps and supported nonzero
+exits, cancellations and timeouts. Retry numbers require an observed counter. The
+collector checks model and tool coverage against available trajectory evidence.
 If a candidate switches to streaming, other HTTP clients, a different endpoint or another
 tool path, check coverage again. If neither solver hook observes a model attempt, the
 Run has partial coverage. Instrumentation is local to the solver interpreter.
@@ -101,6 +105,15 @@ as soon as the entire response body is available, including on HTTP errors. Merg
 final request record even on cancellation or connection failure. Without a complete
 response, the gateway log marks elapsed time as incomplete. The Agent accepts a gateway
 duration only if the returned ID matches. It can measure its own wait with an older relay.
+
+Optionally keep one `LoadSamples()` in the gateway. Feed it per-endpoint `running`,
+`waiting`, `kvCachePct` and `gpuPct` readings using `observe(endpoint, **readings)`.
+Use `cache_percent(metrics)` for an unambiguous vLLM KV gauge. Pass the short label and
+sampler to `GatewayTiming(request.headers, endpoint=label, samples=samples)`. Each
+reading expires independently after 12 seconds by default. After `finish()`, call
+`completion(usage, headers)` with the response usage object and upstream response
+headers. Token counts come from reported usage. Per-request `X-Orbit-TTFT-Ms` and
+`X-Orbit-TPOT-Ms` are optional. Omit them without a measured value.
 
 Package and register a new runtime for a new study. Pin the runtime, gateway and collector
 versions together and verify a small test against the chosen candidates. Keep ongoing

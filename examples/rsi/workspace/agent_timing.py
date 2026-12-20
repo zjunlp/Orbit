@@ -40,7 +40,7 @@ def _gateway_fields(row, headers):
         row["endpoint"] = endpoint
     for suffix, name in _INTEGER_HEADERS.items():
         raw = headers.get("X-Orbit-" + suffix)
-        if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,16}", raw) and int(raw) < 2**53:
+        if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,16}", raw) and int(raw) < 2**31:
             row[name] = int(raw)
     for suffix, name in _FLOAT_HEADERS.items():
         raw = headers.get("X-Orbit-" + suffix)
@@ -53,7 +53,7 @@ def _gateway_fields(row, headers):
         if not math.isfinite(number) or number < 0:
             continue
         if (name.endswith("Pct") and number > 100) or (
-            name == "gatewayMs" and number > row["durationMs"] + 1
+            name.endswith("Ms") and number > row["durationMs"] + 1
         ):
             continue
         row[name] = number

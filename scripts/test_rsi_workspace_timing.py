@@ -282,14 +282,14 @@ pathlib.Path("trace.jsonl").write_text(chr(10).join(map(json.dumps, rows)))
         headers = {
             "Endpoint": "gpu-2", "Input-Tokens": "10", "Output-Tokens": "0",
             "Running": "22", "Waiting": "0", "GPU-Pct": "100",
-            "KV-Cache-Pct": "34.2", "TTFT-Ms": "1.5", "TPOT-Ms": "0.2",
+            "KV-Cache-Pct": "34.2", "TTFT-Ms": "0.5", "TPOT-Ms": "0.2",
         }
         good = {"X-Orbit-" + k: v for k, v in headers.items()}
         invalid = {
             **good, "X-Orbit-Endpoint": "private-fixture/path", "X-Orbit-Running": "-4",
-            "X-Orbit-Waiting": "9007199254740992", "X-Orbit-Output-Tokens": "3.7",
+            "X-Orbit-Waiting": "2147483648", "X-Orbit-Output-Tokens": "3.7",
             "X-Orbit-GPU-Pct": "101", "X-Orbit-KV-Cache-Pct": "nan",
-            "X-Orbit-TTFT-Ms": "-4", "X-Orbit-TPOT-Ms": "inf",
+            "X-Orbit-TTFT-Ms": "120000", "X-Orbit-TPOT-Ms": "inf",
         }
         for fields, match in [(good, True), (invalid, True), (good, False)]:
             call = recorder.begin("model")
@@ -299,7 +299,7 @@ pathlib.Path("trace.jsonl").write_text(chr(10).join(map(json.dumps, rows)))
         recorder.close(True)
         full, limited, missing = self.rows()
         expected = dict(endpoint="gpu-2", inputTokens=10, outputTokens=0, running=22, waiting=0,
-                        gpuPct=100, kvCachePct=34.2, ttftMs=1.5, tpotMs=0.2)
+                        gpuPct=100, kvCachePct=34.2, ttftMs=0.5, tpotMs=0.2)
         self.assertEqual({k: full[k] for k in expected}, expected)
         self.assertEqual(set(expected) & limited.keys(), {"inputTokens"})
         self.assertFalse(set(expected) & missing.keys())

@@ -190,7 +190,7 @@ if slack > 0: speculative(slack)           // M2 预取/预热、M5 后台评测
 **待验证。** 当前模型调用量与 token 依赖会话记录，单请求延迟与端点拥塞需要端点实测。线上策略与准入控制保持可选，离线预测需要用独立负载校准。
 
 - **资源曲线（已实现）** 使用 `orbit samples <run>` 读取当前 Run 的窗口统计。按时间对齐时，重叠 Run 的主机与 GPU 观测来自同一台机器，不能叠加。
-- **跨 Job 调度检查**（已实现）通过 `orbit bench trace` 和 [Web Schedule](guides/schedule-trace.md) 查看租约、排队和并发。工作区 Agent 可记录逐次模型等待和工具执行，网关转发计时是模型等待的一部分。
+- **跨 Job 调度检查**（已实现）通过 `orbit bench trace` 和 [Web Schedule](guides/schedule-trace.md) 查看租约、排队和并发。按选区区分 C/S 满载与实际记录的调度阻塞，按链、策略和端点等筛选。Agent 分别记录模型等待、重试退避和工具执行。网关转发属于模型等待，负载采样只用于关联分析。
 
 ### M1 多维准入、互补装箱与启动闸门
 

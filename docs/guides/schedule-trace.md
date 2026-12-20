@@ -9,8 +9,9 @@ to include later events from a running evaluation.
 - On **Evaluations**, select one or more jobs and choose **Schedule**. A single evaluation
   also has a **Schedule** link.
 - On **Schedule**, choose **Open example** to explore a synthetic workload, or **Open JSON**
-  for a local v1 or v2 file up to 64 MiB. You can also drop one file on the page. Local files
-  stay in this browser tab until reload. Use **Download** to save a copy of the snapshot.
+  for a local v1, v2 or v3 JSON or gzip file up to 256 MiB after decompression. You can also
+  drop one file on the page. Local files stay in this tab. **Download** and **Gzip** save the
+  entire snapshot with the current limit annotations, including Runs hidden by filters.
 - Drag across the chart to zoom into a time range. Click a stage to inspect its Run.
   Use **Fit run** to focus on the whole Run or click an individual stage for a closer look.
   **Jump** takes a date and time in the browser's local time zone. Files use Unix milliseconds.
@@ -21,6 +22,29 @@ to include later events from a running evaluation.
 - Under **Runs at cursor**, choose **Queued** to find the longest waits or **Occupied** to
   see what held leases at that instant. Switch to **All** before searching across the whole
   snapshot by task, Run, Trial, job or chain.
+
+### Analyze a time window
+
+Open **Window analysis** and drag across the chart. The table follows the visible time range.
+**Filters** selects whole Runs by benchmark, method, chain, batch, round, policy, endpoint
+or result. A Run that used multiple endpoints retains all its calls. Filtered views hide
+pool-wide C and S comparisons. Clear filters to restore them.
+
+- **Total** adds elapsed time across intervals. **Union** counts wall time covered by at
+  least one interval. **Overlap** counts wall time covered by at least two in the same row.
+  For two simultaneous 10 s waits, total is 20 s and both union and overlap are 10 s.
+- **Slot time** divides occupied time into exclusive stages. Earlier calls take precedence
+  in overlapping segments. Agent time includes work with no finer observation. Slot
+  utilization divides occupied time by the window duration times the annotated capacity.
+- **Calls** keeps overlapping operations. The totals clip calls crossing a window edge to
+  integer milliseconds. Complete calls retain their measured duration. Union and overlap
+  use wall timestamps. Only calls contained in the window contribute request counts by
+  endpoint, tokens, outcomes and retries. Load, TTFT and TPOT are averages over requests
+  with readings. Missing values have no weight. A request sample cannot establish how
+  much of its latency came from GPU execution or upstream queueing.
+- **Call coverage** shows how many eligible Runs have complete or partial evidence.
+  A start without a completion counts as open or interrupted. Its elapsed time remains
+  unknown and contributes nothing to completed call totals.
 
 ### Reading the lanes and queue
 
@@ -43,9 +67,14 @@ reference limits help identify intervals worth inspecting.
 | Queue nonempty and occupancy at least `capacity` (C) | Time at or above C with queued work |
 | Queue nonempty, occupancy below C and simultaneous launches at least `maxStarting` (S) | Time at or above S with spare capacity |
 
-Launches include `image`, `prepare` and `start`. These tests measure overlapping conditions.
-To identify a cause, check whether queued work could run and what the scheduler recorded
-with `orbit bench timeline "$job" --json`. Other jobs, per-node limits or changing admission
+Launches include `image`, `prepare` and `start`. When `startingUntilMs` is present,
+launch occupancy runs from lease acquisition to that timestamp. This covers the first
+Compose environment becoming ready after process launch if the marker time is available.
+The two tests above measure overlapping conditions. **Queue intervals** and **Queue reasons**
+use the last recorded scheduling decision until the next change or the end of the wait.
+Gaps before the first decision remain unattributed. A recorded reason can persist between
+scheduler checks. It gives no counterfactual estimate of time saved by raising a limit.
+Other jobs, per-node limits or changing admission
 limits can affect dispatch. Include all relevant jobs and supply C and S only when they
 describe the same resource pool and interval.
 
@@ -57,6 +86,7 @@ annotations. Orbit leaves the daemon's scheduling settings unchanged.
 
 ```sh
 orbit bench trace "$job_a" "$job_b" --title "Two jobs" --capacity 2 --max-starting 1 > trace.json
+orbit bench trace "$job_a" --from-ms 1700000000000 --to-ms 1700003600000 --gzip > trace.json.gz
 ```
 
 For the read-only HTTP query, send an authenticated `POST /api/v1/bench/schedule-trace`
@@ -66,7 +96,12 @@ with `Content-Type: application/json` and a body such as
 {"jobIds":["job-a","job-b"],"title":"Two jobs","capacity":2,"maxStarting":1}
 ```
 
-Responses use v2 when call evidence is available and v1 otherwise. The endpoint reads the current daemon's records.
+Responses use v3. Optional `fromMs` and `toMs` select whole Runs overlapping the
+half-open window from submission through release, cancellation or snapshot time. The job
+time range and original timestamps are preserved. The scan limit applies before filtering.
+The daemon limits concurrent exports to two. Each worker reads a consistent, read-only
+database snapshot, releases the transaction before reading optional files, and encodes JSON.
+Call files can still be changing while a job runs.
 Missing jobs return 404. Invalid requests, excessive counts or inconsistent timestamps
 return 400. Export fewer jobs if the result is too large. Review job and task identifiers,
 node names and labels before sharing a snapshot.
@@ -81,14 +116,17 @@ The exporter uses lease records and falls back to events for older Runs. It divi
 where image readiness and container launch events exist. It can separate a verifier that
 uses the same lease when its boundaries were recorded. A runner with internal grading can
 have a single combined execution interval. A process backend exposes process-level timing.
-The exporter reads optional Agent call evidence. It never infers activity from idle gaps.
+Where recorded, Harbor stages show environment and Agent setup, execution, Agent home
+transfer, finalization and verification. Missing or inconsistent stage evidence leaves
+the combined runner interval intact. The exporter reads optional Agent call evidence.
+It never infers activity from idle gaps.
 Add independently measured resource samples through series as shown below. See [Resource sampling](sampling.md)
 for measurements and their scope.
 
-## Inspect individual calls in v2
+## Inspect individual calls in v2 and v3
 
 [Workspace Agent runtimes](../../examples/rsi/workspace/README.md) with timing enabled
-write completed calls to `orbit-timing.jsonl` in each Run's declared Agent home.
+write call records to `orbit-timing.jsonl` in each Run's declared Agent home.
 Click a Run and select **Model wait** or **Tool execution** to filter its stages.
 Click a stage to zoom in. The totals cover the entire selected Run, even when zoomed.
 A task retried as a new Run has a separate record. A Run serving multiple Trials shares
@@ -96,19 +134,19 @@ one set of measurements. Keep these measurements at Run granularity.
 
 - **Model wait** sums non-streaming HTTP attempts from the Agent until the response body
   has been read or an error occurs. It includes transport, upstream queuing and generation.
-  A retry is a new attempt. Backoff between attempts stays outside the measurements.
+  A retry is a new attempt. Recorded backoff has its own duration and stays outside model wait.
 - **Gateway forwarding** covers the part of model wait spent forwarding to the upstream
   and reading its reply. Add nothing for this subtotal. The page reports how many responses
   supplied a matching request ID and a duration. Separating GPU execution from upstream
   queueing would require server-side measurements.
 - **Tool execution** measures a Loop shell invocation or a MiniAgent tool dispatch.
-  A completed dispatch can still return a tool-level error. Call status describes the
-  instrumented operation only. Task quality and evaluation validity come from scoring.
+  Supported nonzero exits and timeouts count as unsuccessful calls. A successful dispatch
+  can still return a domain-specific error. Call status describes the instrumented operation only. Task quality and evaluation validity come from scoring.
 - Totals sum individual durations. Concurrent calls can add up to more than wall time.
   The lane shows a single activity at each instant. The inspector preserves overlaps and
   sub-millisecond calls. The underlying lease and capacity accounting remain unchanged.
 
-A v2 Run can add the following pair of fields alongside a containing `solve` or `run` span.
+A v2 or v3 Run can add the following pair of fields alongside a containing `solve` or `run` span.
 Omit both for unavailable timing. Keep inline v1 model and tool spans separate from this
 representation on any one Run.
 
@@ -136,7 +174,24 @@ representation on any one Run.
   Agent timing evidence per Run. The timing schema excludes prompts, output, command
   text, request headers and credentials.
 
-## Base file format · orbit.schedule v1 and v2
+### Additions in v3
+
+- Runs can include `benchmark`, `method`, `policy`, nonnegative integer `round`, `result`,
+  `startingUntilMs` and `timingIssue`. The method can be inferred from a unique DGM, RRSI,
+  GEPA or OPRO identifier in the workload or Trial metadata. Result is separate from
+  execution state and can report invalid evaluation, mixed outcomes or timeout.
+- Each optional `waits` entry has `startMs`, `endMs` and a `reason` of `starting`,
+  `concurrency`, `cpu`, `memory`, `gpu`, `quota` or `other`. Waits are ordered, disjoint
+  intervals inside queue time and share the file's span budget.
+- New stages include `setup`, `collect` and `backoff`. A recorded call can also have kind
+  `backoff`. With partial timing, `pending` contains ordered entries with just `kind`,
+  `callId` and `startMs`. These share the completed calls' ID space and limits.
+- Model calls can add a short `endpoint` label, `inputTokens`, `outputTokens`, `running`,
+  `waiting`, `kvCachePct`, `gpuPct`, `ttftMs` and `tpotMs`. Counts are nonnegative integers
+  below 2³¹. Percentages use 0–100. Preserve absent readings as missing fields. Record
+  time to first token and time per output token only when measured for that request.
+
+## Base file format · orbit.schedule v1 through v3
 
 Save a single UTF-8 JSON object. This synthetic example has one second of queue time for
 `r1`, two seconds of startup while `r2` waits, and one second of cleanup. The gap between

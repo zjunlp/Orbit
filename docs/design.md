@@ -227,7 +227,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
   已结束且清理确认、或记录已不存在的资源；任何列表失败则整轮跳过。
 - **阶段计时**。时间线 v2（`GET /bench/jobs/:id/timeline`）从当前 Job 的所有尝试、Run、租约、事件、用量和报告派生。保留原字段，新增 `measurement` 与 `analysis`。本地租约按物理 Run 计一次，按计划 Trial 计算有效产出。缺失时长不补零。
 - [测量、画像与回放](guides/scheduling-measurement.md)只读取既有记录。资源采样由客户端显式开启，框架改进与反馈由 SDK 调用方计时。画像按需生成，单 Job 校准和多链回放共用同一个离线事件循环。多链策略只读取已就绪任务、历史调度、当前占用和事前预测，后续批次在父批交付并经过改进延迟后开放。离线策略不参与 RunService 准入。
-- `POST /bench/schedule-trace` 只读导出多 Job 租约和阶段，按 Run 的 Agent home 读取可选调用计时。Web 与 daemon 共用 [orbit.schedule](guides/schedule-trace.md) 校验，v2 将可重叠调用与互斥阶段分开。
+- `POST /bench/schedule-trace` 在只读工作线程中导出多 Job 租约、阶段、排队原因与可选调用计时。数据库快照在读取旁路文件前释放。Web 与 daemon 共用 [orbit.schedule](guides/schedule-trace.md) 校验，v3 分开记录互斥阶段、可重叠调用及未结束调用，兼容读取 v1/v2。
 
 ### 4.3 容器、服务与阶段
 
