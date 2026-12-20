@@ -1069,6 +1069,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         run.state = "running";
         run.startedAt ??= nowIso();
       }
+      if (st) launch.recordContainerTimes(this.context, run.id, st, true);
       this.save(
         run,
         "recovered",

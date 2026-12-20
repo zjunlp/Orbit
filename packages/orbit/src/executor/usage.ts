@@ -71,6 +71,32 @@ function cgroupRoots(cgroups: string[]): string[] {
   );
 }
 
+/** Block counters include descendants. Require a valid device row from every observed root. */
+function readIo(roots: string[]): { readBytes: number; writeBytes: number } | null {
+  if (!roots.length || roots.includes(CGROUP_ROOT)) return null;
+  let readBytes = 0;
+  let writeBytes = 0;
+  for (const dir of roots) {
+    const text = read(join(dir, "io.stat"))?.trim();
+    if (!text) return null;
+    const devices = new Set<string>();
+    for (const row of text.split("\n")) {
+      const [device, ...fields] = row.trim().split(/\s+/);
+      if (!device || !/^\d+:\d+$/.test(device) || devices.has(device)) return null;
+      devices.add(device);
+      const counter = (name: string) => {
+        const values = fields.filter((part) => part.startsWith(name));
+        const value = values[0]?.slice(name.length);
+        return values.length === 1 && value && /^\d+$/.test(value) ? Number(value) : Number.NaN;
+      };
+      readBytes += counter("rbytes=");
+      writeBytes += counter("wbytes=");
+      if (!Number.isSafeInteger(readBytes) || !Number.isSafeInteger(writeBytes)) return null;
+    }
+  }
+  return { readBytes, writeBytes };
+}
+
 /** Anonymous resident bytes only: filesystem cache is already reclaimable in MemAvailable. */
 export function residentMemoryGB(cgroups: string[]): number | null {
   const roots = cgroupRoots(cgroups);
@@ -295,6 +321,14 @@ export class UsageMeter {
     const u = this.usage;
     if (u.memorySamples !== undefined) u.memorySamples += 1;
     u.peakMemGB = round3(Math.max(u.peakMemGB, peak / GIB, mem / GIB));
+    // Never add cumulative counters across ticks or daemon restarts. A disappearing
+    // container can only leave a lower bound on this Run's I/O.
+    const io = t.group ? null : readIo(roots);
+    if (io) {
+      u.ioSamples = (u.ioSamples ?? 0) + 1;
+      u.ioReadBytes = Math.max(u.ioReadBytes ?? 0, io.readBytes);
+      u.ioWriteBytes = Math.max(u.ioWriteBytes ?? 0, io.writeBytes);
+    }
     if (t.gpus) {
       const apps = await this.readGpuApps();
       const memory = apps ? gpuMemory(apps, pids) : null;

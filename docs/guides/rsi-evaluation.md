@@ -48,6 +48,8 @@ Retain the original configuration for old solves and audit policy compliance sep
 
 ## Shared interface for any framework
 
+For optional SDK timing callbacks, an independent improvement Run and the current Job timeline, see [scheduling measurement](scheduling-measurement.md).
+
 Replace the benchmark, profile and task IDs with local values. Use a private study directory
 outside the source tree. The following example requests two independent trials per task.
 

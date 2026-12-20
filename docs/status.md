@@ -1,6 +1,6 @@
 # Orbit status
 
-Updated 2026-12-15. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
+Updated 2026-12-16. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
 
 **Positioning.** Two mainlines: **(A)** onboard benchmarks and agents and evaluate them Harbor-style; **(B)** schedule resources to speed up agent evaluation and large-scale RSI experiments. Other implemented features are maintained, not expanded.
 
@@ -17,13 +17,13 @@ Updated 2026-12-15. [Current design](design.md) · [Target architecture](archite
 ## Mainline B: resources and efficiency
 
 - **Implemented.** One daemon/state writer and Run lifecycle (Docker and native process runners, snapshots, sweeps, preflight, timeouts, cancellation, durable ending phases, confirmed cleanup); GPU exclusive/shared reservations and role allocation, CPU/RAM/device accounting, external-use detection, queue capacity protection, startup/disk limits, live Docker concurrency limits, measured usage and retained phase timing events; request identities and restart recovery; bounded Docker [checkpoints](guides/checkpoints.md); worker placement, code bundles, datasets and mirrored records.
-- **Planned.** [Scheduling plan](scheduling.md) P0–P3 covers profiling and replay, verify preparation, prefetch, adaptive admission, interleaving ready Runs across Jobs, endpoint limits, environment templates, memory elasticity, placement and evaluation budgets.
+- **[P0 measurement](guides/scheduling-measurement.md).** Job timeline v2, optional SDK timings and local resource sampling, derived profiles and single-job offline replay. [Multi-chain replay](tasks/20261216-scheduling-p2.md) compares contention, feedback ordering, reservations and adaptive starts offline. [P1–P3](scheduling.md) cover preparation, admission, cross-job scheduling, endpoints and placement.
 - **Measured motivation.** A real SWE-bench Verified RSI run was bounded by container start throughput and conservative memory reservations, with evaluation resources idle during improvement; model serving did not queue.
 
 ## Validation and gaps
 
 - **Prior validation.** [SWE-bench Verified](tasks/20261207-swebench-verified-rsi.md) records a passing `pnpm verify`, sampled calibration and native parity, a real HarnessGrad improvement and held-out loop, audits and confirmed cleanup. This covers the integration only.
-- **Architecture.** Four layers with [dependency checks](refactoring.md) cover API, BENCH, RUNS and EXEC. Exact identity, including the profile model and credential kind, is pinned at Run start. `bench run --expect-identity` refuses daemons that do not check pins. For JSON or SDK submissions with `expectedIdentities`, first confirm the daemon advertises `bench.expectedIdentities`. Compose creations of one Run plan one at a time. [D3](evaluation-engine.md) links accepted Runs to Trials atomically, retains attempts and publishes report revisions on cleanup. Pending publication survives restart. Scheduling replay is still open.
+- **Architecture.** Four layers with [dependency checks](refactoring.md) cover API, BENCH, RUNS and EXEC. Exact identity, including the profile model and credential kind, is pinned at Run start. `bench run --expect-identity` refuses daemons that do not check pins. For JSON or SDK submissions with `expectedIdentities`, first confirm the daemon advertises `bench.expectedIdentities`. Compose creations of one Run plan one at a time. [D3](evaluation-engine.md) links accepted Runs to Trials atomically, retains attempts and publishes report revisions on cleanup. Pending publication survives restart. Offline replay is restricted to single-attempt local jobs.
 - **RSI limits.** Candidate execution is same-host Docker with prepared dependencies. FlashRSI supports text input with public prompts and mean scoring. HarnessGrad resumes by round and FlashRSI requires a stable call ID for replay. Live budgets and SICA statistical selection remain unverified.
 - **Real validation gaps.** Two-machine placement; several GUI/KVM/GPU integrations; full-suite parity for every adapter.
 - **Known issues.** Docker userns-remap/rootless output-permission adaptation is missing; independent users' daemons can lease the same free GPU.
@@ -32,4 +32,4 @@ Updated 2026-12-15. [Current design](design.md) · [Target architecture](archite
 ## Next
 
 1. [Next](refactoring.md#phase-d) expand the verified workspace subset to a second SWE repository, repeat native comparisons and measure throughput. Live Codex rows require model authorization and a container network route.
-2. Mainline B starts in parallel with P0 timing, profiles and replay. P1 covers startup and admission, progress streaming and batch reads tied to report revisions ([scheduling §9](scheduling.md)).
+2. Mainline B needs cross-load calibration and randomized, equal-budget comparisons of the offline policies on fixed candidates. P1 covers startup and admission, progress streaming and batch reads tied to report revisions ([scheduling §9](scheduling.md)).

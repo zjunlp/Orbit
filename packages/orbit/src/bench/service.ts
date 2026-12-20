@@ -405,7 +405,8 @@ export class BenchService {
       job,
       this.deps.runs.storeList({ group: benchGroup(job.id), limit: 100_000 }),
       (runId) => this.deps.runs.events(runId),
-      (runId) => this.deps.store.trialsByRun(runId),
+      this.deps.store.trials(id),
+      this.deps.store.latestReport(id),
     );
   }
 

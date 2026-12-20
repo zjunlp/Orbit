@@ -23,8 +23,8 @@ import orbit_evals.protocol as protocol
 
 
 class FakeCLI(EvaluationClient):
-    def __init__(self, directory):
-        super().__init__(work_root=directory)
+    def __init__(self, directory, *, on_timing=None):
+        super().__init__(work_root=directory, on_timing=on_timing)
         self.jobs = {}
         self.calls = []
         self.reject = self.uncertain = self.bad_recovery = False
@@ -146,6 +146,78 @@ class EvaluationTests(unittest.TestCase):
     def ready(self):
         self.fixture()
         return self.client.submit(self.client.prepare(self.body))
+
+    def test_timeline_reads_current_job_only(self):
+        timeline = {"jobId": "job-1", "runs": [{"runId": "r", "phase": "solve"}]}
+        with patch.object(self.client, "_read") as read:
+            read.return_value.stdout = json.dumps(timeline)
+            self.assertEqual(self.client.timeline("job-1"), timeline)
+            read.assert_called_once_with("bench", "timeline", "job-1", "--json")
+            for bad in [None, {"jobId": "job-1"}, {**timeline, "jobId": "other"}]:
+                read.return_value.stdout = json.dumps(bad)
+                with self.assertRaisesRegex(EvaluationError, "invalid benchmark timeline"):
+                    self.client.timeline("job-1")
+
+    def test_timing_covers_framework_and_sdk_without_payloads_or_double_submission(self):
+        events = []
+        self.client = FakeCLI(self.root / "observed", on_timing=events.append)
+        self.fixture()
+        identity = "eaabe366-b72a-46ef-b4cd-25c906bcc66a"
+        checkpoint = self.root / "checkpoint"
+        with patch("time.monotonic", side_effect=[4.0, 6.5]):
+            with self.client.phase("improve", request_id=identity):
+                pass
+        result = self.client.evaluate(self.body, context={"private": "never exported"},
+                                      request_id=identity, checkpoint=checkpoint, prefetch=())
+        with self.client.phase("feedback", job_id=result.job_id):
+            self.assertEqual(len(result.scores), 1)
+        self.assertEqual(self.client.resume(checkpoint).job_id, result.job_id)
+        self.assertEqual([e["phase"] for e in events], [
+            "improve", "plan", "submit", "wait", "report", "evidence", "feedback",
+            "plan", "historical_report",
+        ])
+        self.assertEqual(events[0]["seconds"], 2.5)
+        self.assertTrue(all(e["request_id"] == identity for e in events[:3]))
+        self.assertTrue(all(e["job_id"] == "job-1" for e in events[2:7] + events[-1:]))
+        for event in events:
+            self.assertEqual(set(event), {"phase", "started_at", "seconds", "ok", "job_id", "request_id"})
+            self.assertTrue(event["ok"])
+            self.assertGreaterEqual(event["seconds"], 0)
+            self.assertTrue(event["started_at"].endswith("+00:00"))
+        self.assertNotIn("never exported", json.dumps(events))
+        self.assertNotIn("MODEL", json.dumps(events))
+
+    def test_timing_for_individual_reads_omits_paths_and_payloads(self):
+        events = []
+        self.client.on_timing = events.append
+        with patch.object(self.client, "_read") as read:
+            read.return_value.stdout = '{"private": "content"}'
+            self.client.read_artifact("run-1", "private/file")
+            self.client.read_trajectory("run-2")
+        self.assertEqual([(e["phase"], e["run_id"]) for e in events],
+                         [("artifact", "run-1"), ("trajectory", "run-2")])
+        self.assertNotIn("private", json.dumps(events))
+
+    def test_timing_is_best_effort_on_both_success_and_failure(self):
+        self.fixture()
+        def broken(event):
+            raise OSError("observer failed")
+        self.client.on_timing = broken
+        self.assertTrue(self.client.evaluate(self.body)["validity"]["valid"])
+        self.assertEqual(self.client.timing_errors, 5)
+        with self.assertRaisesRegex(RuntimeError, "framework failed"):
+            with self.client.phase("improve"):
+                raise RuntimeError("framework failed")
+        self.assertEqual(self.client.timing_errors, 6)
+        events = []
+        self.client.on_timing = events.append
+        self.client.reject = True
+        with self.assertRaises(EvaluationRejected):
+            self.client.evaluate(self.body)
+        self.assertEqual(events[-1]["phase"], "submit")
+        self.assertFalse(events[-1]["ok"])
+        self.assertIsNone(events[-1]["job_id"])
+        self.assertNotIn("conflicting request", json.dumps(events))
 
     def test_preparation_plan_is_read_only(self):
         with patch.object(self.client, "_read") as read:
@@ -439,6 +511,8 @@ class EvaluationTests(unittest.TestCase):
 
     def test_publication_retries_same_ticket_without_reading_history(self):
         ticket = self.ready()
+        events = []
+        self.client.on_timing = events.append
         job = next(iter(self.client.jobs.values()))
         job["reportDue"] = {"reason": "rescore"}
         self.client.calls.clear()
@@ -450,6 +524,9 @@ class EvaluationTests(unittest.TestCase):
             self.client.report["methods"][0]["entries"][0].update(attempt=1, scoring=2, cleanup="done")
         with patch("time.sleep", side_effect=publish):
             result = self.client.wait(ticket)
+        self.assertEqual([e["phase"] for e in events], [
+            "plan", "wait", "publication_wait", "wait", "report", "evidence",
+        ])
         self.assertEqual(result["report"]["revision"], 2)
         self.assertEqual(len(result["trials"][0]["history"]), 1)
         self.assertEqual([c for c in self.client.calls if c[:2] == ("bench", "report")],

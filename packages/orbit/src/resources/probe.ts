@@ -138,13 +138,15 @@ export function filterGpus<T extends { index: number; uuid: string }>(
 }
 
 /** Busy and total jiffies from the aggregate `cpu` line of /proc/stat (idle includes iowait). */
-export function parseProcStat(text: string): { busy: number; total: number } | null {
+export function parseProcStat(
+  text: string,
+): { busy: number; total: number; iowait: number } | null {
   const line = text.split("\n").find((l) => l.startsWith("cpu "));
   // user nice system idle iowait irq softirq steal (guest time is already in user/nice)
   const f = line?.trim().split(/\s+/).slice(1, 9).map(Number);
   if (!f || f.length < 5 || f.some(Number.isNaN)) return null;
   const total = f.reduce((a, b) => a + b, 0);
-  return { busy: total - (f[3] ?? 0) - (f[4] ?? 0), total };
+  return { busy: total - (f[3] ?? 0) - (f[4] ?? 0), total, iowait: f[4] ?? 0 };
 }
 
 /** Turns successive /proc/stat samples into "CPUs in use": fast to rise, slow to fall. */
@@ -300,6 +302,7 @@ export async function probeNode(
   ]);
   const count = availableParallelism();
   const load1 = loadavg()[0] ?? 0;
+  const ticks = parseProcStat(stat);
   return {
     node: opts.node ?? hostname(),
     probedAt: new Date().toISOString(),
@@ -310,7 +313,8 @@ export async function probeNode(
     cpu: {
       count,
       load1: round1(load1),
-      busy: round1(cpuMeter.sample(parseProcStat(stat), count, load1)),
+      ticks,
+      busy: round1(cpuMeter.sample(ticks, count, load1)),
     },
     memory: parseMeminfo(meminfo),
     disk: {

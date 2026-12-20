@@ -31,6 +31,7 @@ import {
 } from "./format.ts";
 import { collect, num } from "./options.ts";
 import { registerPlugin } from "./plugin.ts";
+import { sampleResources } from "./resource-samples.ts";
 import {
   addRunOptions,
   buildSpec,
@@ -486,7 +487,11 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
       "show GPUs, devices, CPU, memory, leases and the queue on this node and its workers",
     )
     .option("--json", "print JSON")
-    .action(async (o: { json?: boolean }) => {
+    .option("--sample <seconds>", "stream compact local resource samples as JSONL", num)
+    .option("--count <n>", "stop after n samples (default: until interrupted)", num)
+    .action(async (o: { json?: boolean; sample?: number; count?: number }) => {
+      if (o.sample !== undefined) return sampleResources(await client(), o.sample, o.count);
+      if (o.count !== undefined) throw new Error("--count requires --sample");
       const l = await (await client()).ledger();
       print(o.json, l, () => formatLedger(l));
     });

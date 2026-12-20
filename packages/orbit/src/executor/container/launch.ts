@@ -27,11 +27,35 @@ import {
   agentSetupBudgetSec,
   withAgentSetup,
 } from "./agent-setup.ts";
-import { keepsContainer, runCommand, stopMain, WatchStopped, writePhaseScript } from "./phases.ts";
+import {
+  checkWatching,
+  keepsContainer,
+  runCommand,
+  stopMain,
+  WatchStopped,
+  writePhaseScript,
+} from "./phases.ts";
 import { networkNames, startServices, volumeName } from "./services.ts";
 import { watch } from "./watch.ts";
 
 type Context = ExecutionHost;
+
+/** Reuse Docker's own timestamps. Recovery may re-inspect after either event was saved. */
+export function recordContainerTimes(
+  ctx: Context,
+  id: string,
+  status: docker.ContainerStatus,
+  recovered: boolean,
+): void {
+  const previous = recovered ? new Set(ctx.store.events(id).map((e) => e.kind)) : undefined;
+  const record = (kind: string, message: string, value: string | undefined) => {
+    const ms = Date.parse(value ?? "");
+    if (ms > 0 && !previous?.has(kind))
+      ctx.store.addEvent(id, kind, message, new Date(ms).toISOString());
+  };
+  record("container_created", "Docker container created", status.createdAt);
+  record("container_running", "Docker container started", status.startedAt);
+}
 
 /** Targets of digest-pinned mounts whose source no longer has the pinned content. */
 export function changedMounts(run: Run): string[] {
@@ -66,6 +90,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
       throw new Error(`mounted content changed since submission: ${changed.join(", ")}`);
 
     const spec = containerSpec(ctx, run, dirs, image);
+    ctx.store.addEvent(id, "mounts_ready", "inputs checked and main mount specifications prepared");
     if (run.spec.checkpoint) {
       const volumes = (await docker.imageVolumes(image)).filter(
         (p) => !spec.mounts.some((m) => m.target === p),
@@ -76,6 +101,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     if (keepsContainer(run.spec)) writePhaseScript(join(dirs.orbit, "phases"));
     if (usesRunNetworks(run.spec)) {
       // Before the run's container: a failure here is the environment's, not the method's.
+      ctx.store.addEvent(id, "network_start", "preparing networks, volumes and services");
       await startServices(ctx, id, dirs, ctl);
       if (ctl.cancel)
         return void (await ctx.finalize(
@@ -88,9 +114,11 @@ export async function launch(ctx: Context, id: string): Promise<void> {
       spec.networks = networkNames(ctx, run)
         .filter((n) => run.spec.runNetworks.includes(n.short))
         .map((n) => ({ name: n.name, aliases: ["main"] }));
+      ctx.store.addEvent(id, "network_ready", "networks, volumes and services prepared");
     }
     const secretEnv = passEnv(ctx, run);
     if (run.spec.auth) {
+      ctx.store.addEvent(id, "agent_prepare", "preparing Agent on host");
       const h = await ctx.prepareAgent(run, dirs);
       if (h.pathDirs.length) {
         const imagePath = h.env.PATH ?? run.spec.env.PATH ?? (await docker.imagePath(image));
@@ -110,6 +138,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
       spec.mounts.push(...h.mounts);
       Object.assign(spec.env, h.env);
       Object.assign(secretEnv, h.secretEnv);
+      ctx.store.addEvent(id, "agent_ready", "host Agent preparation complete");
     }
     if (Object.keys(secretEnv).length > 0) {
       writeFileSync(secrets, docker.envFileText(secretEnv), { mode: 0o600 });
@@ -119,6 +148,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     const containerId = await docker
       .startContainer(spec)
       .finally(() => rmSync(secrets, { force: true }));
+    checkWatching(ctx);
     run = ctx.mustGet(id);
     run.image = image;
     run.imageId = imageId;
@@ -132,6 +162,8 @@ export async function launch(ctx: Context, id: string): Promise<void> {
         : docker.stopContainer(containerId));
 
     const st = await docker.inspectContainer(containerId);
+    checkWatching(ctx);
+    if (st) recordContainerTimes(ctx, id, st, false);
     const want = [...mainGpus(run)].sort().join(",");
     const got = [...(st?.gpuIds ?? [])].sort().join(",");
     if (want !== got) {

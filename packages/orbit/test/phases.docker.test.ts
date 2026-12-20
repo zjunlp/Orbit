@@ -155,6 +155,26 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real durable ending phases", () =
         });
         expect(await docker.containersWithLabel(LABEL_PARENT, run.id)).toEqual([]);
         expect(existsSync(output(run.id, "agent"))).toBe(!stall);
+        const events = await client.events(run.id);
+        const kinds = [
+          "image_ready",
+          "mounts_ready",
+          "network_start",
+          "network_ready",
+          "agent_prepare",
+          "agent_ready",
+          "container_start",
+          "container_created",
+          "container_running",
+          stall ? "agent_install_failed" : "agent_installed",
+          "command",
+        ];
+        const times = kinds.map((kind) => {
+          const matches = events.filter((e) => e.kind === kind);
+          expect(matches, kind).toHaveLength(1);
+          return Date.parse(matches[0]?.at ?? "");
+        });
+        expect(times).toEqual([...times].sort((a, b) => a - b));
         if (stall) {
           expect(done.reason).toContain("Agent install failed (timed out after 3s)");
           expect(solveVerdict(done)).toMatchObject({ verify: false, failure: "agent_install" });
