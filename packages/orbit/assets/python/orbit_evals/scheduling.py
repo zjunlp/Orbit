@@ -115,13 +115,24 @@ class ChainSchedule:
     hint. Other evaluation phases consume the latest completed depth.
     """
 
-    def __init__(self, work_root, *, chain, released_at_ms, history=()):
+    def __init__(self, work_root, *, chain, released_at_ms, history=(), plan=None):
         _label(chain)
         self.chain = chain
         self.released_at_ms = _integer(released_at_ms)
         self.history = tuple(SchedulingObservation(**row) for row in history)
         self.directory = Path(work_root).resolve() / "scheduling" / chain
-        self.identity = fingerprint([chain, released_at_ms, history])
+        identity = [chain, released_at_ms, history]
+        self.plan = None
+        if plan is not None:
+            if self.history:
+                raise ValueError("a scheduling plan cannot use imported forecast history")
+            self.plan = self._prepare_plan(plan)
+            identity.append(plan)
+        self.identity = fingerprint(identity)
+
+    def _prepare_plan(self, plan):
+        """Providers validate their explicit protocol before freezing any batch."""
+        raise ValueError("this provider does not implement a scheduling plan")
 
     def _transition(self, previous, batch):
         """Return this search stage and whether it continued the previous opportunity.
@@ -144,7 +155,7 @@ class ChainSchedule:
                 "identity": self.identity, "batches": {}, "durations": {},
             }
             if data["identity"] != self.identity:
-                raise EvaluationConflict("changed release or forecast history for this chain")
+                raise EvaluationConflict("changed release, forecast history or scheduling plan for this chain")
             batches, durations = data["batches"], data["durations"]
             if batch in batches:
                 saved = batches[batch]
@@ -177,12 +188,14 @@ class ChainSchedule:
                         if continued:
                             online["gapMs"] = 0 if repeated or proposal is None else elapsed_ms
                 hint["online"] = online
+                if self.plan is not None:
+                    hint["structure"] = self.plan.structure(batch)
                 data["lastSearchBatch"] = batch
             batches[batch] = {"proposal": proposal, "hint": hint}
             receipt._save(data)
             return hint
 
-    def check(self, workload):
+    def check(self, workload, *, solves=None):
         if not workload or workload.get("chain") != self.chain:
             raise EvaluationConflict("missing scheduling workload from the framework or wrong chain")
         _label(workload.get("batch"))
@@ -193,6 +206,12 @@ class ChainSchedule:
         saved = data["batches"].get(workload["batch"])
         if data["identity"] != self.identity or not saved or saved["hint"] != workload:
             raise EvaluationConflict("workload differs from the frozen framework snapshot")
+        if "structure" in workload:
+            structure = workload["structure"]
+            if fingerprint(structure) != fingerprint(saved["hint"]["structure"]):
+                raise EvaluationConflict("structure differs from the frozen scheduling plan")
+            if solves is not None and structure["current"]["solves"] != _integer(solves, 1):
+                raise EvaluationConflict("solve count differs from the frozen scheduling plan")
 
 
 def _label(value):

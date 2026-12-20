@@ -28,13 +28,18 @@ import { inspectBundle } from "../src/lib/bundle.ts";
 import { tokenMatches } from "../src/lib/tokens.ts";
 import { allocate } from "../src/resources/allocate.ts";
 import { filterGpus } from "../src/resources/probe.ts";
+import type { RunContext } from "../src/runs/context.ts";
 import {
+  holdsInference,
+  inferenceSlots,
   joinReasons,
   nodeLeases,
   type RemoteNode,
   remoteBlocker,
   remoteStartBlocker,
+  startBlocker,
 } from "../src/runs/placement.ts";
+import { startCheck } from "../src/runs/preflight.ts";
 import { packBundle, receiveBundle, treeHash } from "../src/workspace/bundle.ts";
 import { DatasetRegistry } from "../src/workspace/datasets.ts";
 
@@ -407,6 +412,74 @@ it("does not explain away worker CPU use with an aged lease the worker never rep
   expect(
     allocate(spec({ resources: { gpus: 0, cpus: 2, memGB: 1 } }).resources, n.resources, leases).ok,
   ).toBe(false);
+});
+
+it("enforces both limits in preflight and dispatch, charging unreported mirrors through cleanup", async () => {
+  const r = resources(0);
+  r.admission = {
+    starting: 0,
+    maxStarting: 2,
+    reason: null,
+    activeDockerRuns: 3,
+    maxConcurrentDockerRuns: 8,
+    activeInferenceRuns: 2,
+    adaptive: {
+      version: 4,
+      limit: 8,
+      ceiling: 8,
+      initial: 8,
+      windowSec: 60,
+      step: 1,
+      inference: { limit: 2, ceiling: 8, initial: 2 },
+    },
+  };
+  const verify = spec({
+    tags: { phase: "verify", bench: "swebench-verified" },
+    inferenceFree: true,
+  });
+  const trusted = { spec: verify, inferenceFree: true } as Run;
+  const ctx = {
+    node: r.node,
+    resources: async () => r,
+    store: { queuedRuns: () => [] },
+  } as unknown as RunContext;
+  expect(await startCheck(ctx, verify, true, [])).toMatchObject({
+    ok: true,
+    warn: true,
+    detail: expect.stringContaining("inference concurrency (2/2"),
+  });
+  expect(startBlocker(r, verify)).toContain("inference concurrency");
+  expect(startBlocker(r, verify, trusted)).toBeNull();
+  expect(startBlocker(r, verify, { ...trusted, origin: "primary" })).toContain(
+    "inference concurrency",
+  );
+  expect(holdsInference({ ...trusted, remote: true })).toBe(true);
+  const process = spec({ image: undefined, backend: "process" });
+  expect(startBlocker(r, process)).toBeNull();
+  expect(startBlocker(r, { ...process, composeProjects: "concurrent" })).toContain(
+    "inference concurrency",
+  );
+  r.admission.activeDockerRuns = 8;
+  expect(startBlocker(r, verify, trusted)).toContain("Docker concurrency");
+  r.admission.activeDockerRuns = 3;
+  r.admission.activeInferenceRuns = 1;
+  const mirror = {
+    ...trusted,
+    id: "m",
+    state: "failed",
+    node: r.node,
+    lease: { runId: "m", state: "active" },
+  } as Run;
+  const n = worker({ resources: r });
+  expect(remoteStartBlocker(n, [mirror])).toContain("inference concurrency (2/2");
+  n.leases = [mirror.lease as Lease];
+  expect(remoteStartBlocker(n, [mirror])).toBeNull();
+  delete r.admission.activeInferenceRuns;
+  expect(inferenceSlots(r)).toBe(-1);
+  delete r.admission.activeDockerRuns;
+  expect(inferenceSlots(r)).toBe(0);
+  delete r.admission.adaptive;
+  expect(startBlocker(r, verify)).toBeNull();
 });
 
 it("counts unreported preparation once, with explicit legacy and offline behavior", () => {

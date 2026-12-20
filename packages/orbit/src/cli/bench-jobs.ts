@@ -10,10 +10,12 @@ import {
   schedulingForecastCoverage,
 } from "../client/index.ts";
 import {
+  type AdaptiveWindow,
   BenchJobFilter,
   BenchSubmissionRequestId,
   CHECK_AGENT_VERSION,
   CHECK_EXPECTED_IDENTITIES,
+  CHECK_SCHEDULING_STRUCTURE,
   type Health,
   SamplePlan,
   type SchedulingPolicy,
@@ -30,7 +32,7 @@ import {
   suggestFragment,
 } from "./bench-format.ts";
 import { confirmTyped } from "./confirm.ts";
-import { compactTable as table } from "./format.ts";
+import { formatAdaptiveWindow, compactTable as table } from "./format.ts";
 import { kv, numericOption } from "./options.ts";
 import { readTaskFile } from "./task-file.ts";
 
@@ -68,6 +70,11 @@ export function requireAgentVersionChecks(health: Health, methods: unknown[]): v
 }
 
 /** Refuse a pinned submission to a daemon that would not check the pin (older daemons drop it). */
+export function requireStructureChecks(health: Health): void {
+  if (!health.checks?.includes(CHECK_SCHEDULING_STRUCTURE))
+    throw new Error("daemon does not support scheduling structure. Nothing was submitted");
+}
+
 export function requireIdentityChecks(health: Health): void {
   if (!health.checks?.includes(CHECK_EXPECTED_IDENTITIES))
     throw new Error(
@@ -235,6 +242,7 @@ export function registerBenchJobs(
         const api = await client();
         const expectedIdentities = kv(o.expectIdentity, "--expect-identity");
         if (o.expectIdentity.length) requireIdentityChecks(await api.health());
+        if (workload?.structure) requireStructureChecks(await api.health());
         if (methods.some((m) => (m as { agentVersion?: string }).agentVersion))
           requireAgentVersionChecks(await api.health(), methods);
         const job = await api.benchSubmit(
@@ -409,13 +417,36 @@ export function registerBenchJobs(
           `Scheduling · ${decisions.length} decisions · ${multi.length} with ≥2 feasible chains · ${total.toFixed(2)} ms planning total`,
           compare("lookahead", "feedback-first"),
         ];
-        const limits = schedulingAdaptiveLimits(decisions);
-        if (limits) {
-          const { min, max, count } = limits;
+        const structured = decisions.filter((d) => d.structure);
+        if (structured.length) {
+          const count = (mode: string) =>
+            structured.filter((d) => d.structure?.mode === mode).length;
           lines.push(
-            `Adaptive Docker limit at dispatch · ${min === max ? min : `${min}–${max}`} · ${count}/${decisions.length} decisions`,
+            `Structure · ${count("coverage")} first solves · ${count("rotation")} rotations · ${count("work") + count("work-gap")} ranked · ${count("visible")} visible`,
+            compare("structure-first", "coverage-first"),
+          );
+          if (structured.some((d) => d.policy === "delivery-first"))
+            lines.push(
+              `Delivery · ${count("first-due")} first solves due · ${count("measurement")} by measurement · ${count("delivery-fraction")} by fraction · ${count("delivery-work")} by work`,
+              compare("delivery-first", "structure-first"),
+            );
+        }
+        for (const scope of ["host", "inference"] as const) {
+          const limits = schedulingAdaptiveLimits(decisions, scope);
+          if (!limits) continue;
+          const { min, max, count } = limits;
+          const name = scope === "host" ? "Docker" : "inference";
+          lines.push(
+            `Adaptive ${name} limit at dispatch · ${min === max ? min : `${min}–${max}`} · ${count}/${decisions.length} decisions`,
           );
         }
+        let latest: AdaptiveWindow | undefined;
+        for (const { adaptive } of decisions) {
+          const last = adaptive?.last;
+          if (!last?.inference && !last?.ioState) continue;
+          if (!latest || Date.parse(last.at) > Date.parse(latest.at)) latest = last;
+        }
+        if (latest) lines.push(`Latest window seen at dispatch · ${formatAdaptiveWindow(latest)}`);
         const coverage = Object.entries(schedulingForecastCoverage(t))
           .filter(([, counts]) => counts.total > 0)
           .map(([name, counts]) => `${name} ${counts.estimated}/${counts.total}`);

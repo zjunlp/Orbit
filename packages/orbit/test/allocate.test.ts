@@ -311,6 +311,42 @@ it("distinguishes active Docker Runs, adaptive limits, and the most recent windo
   expect(text).toContain("CPU 45.0% · RAM available 8.0% · OOM events 1 · I/O pressure 0.0%");
   expect(text).toContain("mean startup 200 ms · inference data stale or unavailable");
   expect(text).not.toContain("inference waiting");
+  expect(text).not.toContain("Inference limit");
+  const dual = report({
+    ...fixed,
+    activeInferenceRuns: 3,
+    adaptive: {
+      ...adaptive,
+      version: 4,
+      inference: { limit: 2, ceiling: 8, initial: 3, cooldown: 2 },
+      last: {
+        ...last,
+        ioState: "isolated",
+        ioPct: 32,
+        ioAvg60Pct: 2.5,
+        ioFullPct: 0,
+        pressure: ["oom"],
+        jointBlockedMs: 1200,
+        inference: {
+          from: 3,
+          to: 2,
+          active: 3,
+          completedRuns: 1,
+          reason: "rollback",
+          pressure: ["inference-queue"],
+          blockedMs: 2300,
+          drainingMs: 1200,
+        },
+      },
+    },
+  });
+  expect(dual).toContain(
+    "Inference limit 2, ceiling 8, initial 3 · 3/2 active · probe from - · cooldown 2 windows",
+  );
+  expect(dual).toContain("Docker 6 → 4 (oom) · I/O isolated · host pressure oom");
+  expect(dual).toContain("Inference 3 → 2 (rollback) · inference pressure inference-queue");
+  expect(dual).toContain("I/O pressure 32.0% · I/O avg60 2.5% · I/O full avg10 0.0%");
+  expect(dual).toContain("inference blocked 2.3s · inference draining 1.2s · jointly blocked 1.2s");
 });
 
 it("shows each static share and active reservations in the ledger", () => {

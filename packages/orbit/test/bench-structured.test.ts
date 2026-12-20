@@ -173,6 +173,65 @@ describe("structured benchmark input", () => {
     ])
       await expect(read(fields)).rejects.toThrow();
   });
+  it("pins the structure check offline and refuses an older daemon before checking or submitting", async () => {
+    const current = { solves: 1, separateVerifies: 1 };
+    const next = { ...current, stage: "train", gate: "proposal-or-replay" };
+    const structure = {
+      version: 1,
+      planId: "full-v1",
+      measurement: 0,
+      stage: "train",
+      current,
+      remainingMeasurements: 2,
+      outgoing: { kind: "required", next },
+    };
+    const workload = {
+      chain: "one",
+      batch: "train-0",
+      progress: { rounds: 0, sumMs: 0, releasedAtMs: 100 },
+      online: { stage: "step" },
+      structure,
+    };
+    for (const invalid of [
+      { online: undefined },
+      { solveMs: 100 },
+      { verifyMs: 100 },
+      { next: { gapMs: 0, workMs: 200 } },
+      { structure: { ...structure, current: { ...current, solves: 0 } } },
+      { structure: { ...structure, outgoing: { kind: "required" } } },
+      { structure: { ...structure, outgoing: { kind: "terminal", next } } },
+      { structure: { ...structure, outgoing: { kind: "unknown", next } } },
+    ]) {
+      await expect(
+        readBenchSubmission(inputFile({ ...spec, workload: { ...workload, ...invalid } })),
+      ).rejects.toThrow();
+    }
+    const output = capture();
+    const old = { ok: true as const, pid: 1, version: "old", startedAt: time };
+    const health = vi.spyOn(client, "health").mockResolvedValue(old);
+    const check = vi.spyOn(client, "benchCheck");
+    const submit = vi.spyOn(client, "benchSubmit").mockResolvedValue(fixtureDetail().job);
+    const args = ["node", "orbit", "bench", "submit", inputFile({ ...spec, workload }), "--json"];
+    await program().parseAsync([...args, "--plan"]);
+    expect(health).not.toHaveBeenCalled();
+    const plan = JSON.parse(String(output.mock.calls.at(-1)?.[0]));
+    expect(plan.enforcedChecks).toEqual(["bench.schedulingStructure"]);
+    expect(plan.body.workload).toEqual(workload);
+    expect(plan.payloadDigest).toBe(contentDigest({ body: plan.body, folder: plan.folder }));
+    for (const flags of [["--check"], []]) {
+      await program().parseAsync([...args, ...flags]);
+      expect(JSON.parse(String(output.mock.calls.at(-1)?.[0])).error).toMatchObject({
+        kind: "rejected",
+        message: expect.stringMatching(/does not support scheduling structure/),
+      });
+    }
+    expect(check).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    health.mockResolvedValue({ ...old, checks: ["bench.schedulingStructure"] });
+    await program().parseAsync(args);
+    expect(submit).toHaveBeenCalledWith(plan.body, plan.folder);
+  });
+
   it("refuses a pinned SDK or JSON request on a daemon without identity checks", async () => {
     const output = capture();
     const health = vi

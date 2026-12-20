@@ -88,7 +88,35 @@ export const DeviceAllocation = DeviceRequest.extend({
 });
 export type DeviceAllocation = z.infer<typeof DeviceAllocation>;
 
+const InferenceLimit = z.object({
+  limit: z.int().positive(),
+  ceiling: z.int().positive(),
+  initial: z.int().positive(),
+  probeFrom: z.int().positive().optional(),
+  cooldown: z.int().nonnegative().optional(),
+});
+
+const InferenceWindow = z.object({
+  from: z.int().positive(),
+  to: z.int().positive(),
+  reason: z.string().min(1),
+  active: z.int().nonnegative(),
+  completedRuns: z.int().nonnegative(),
+  blockedMs: z.number().nonnegative(),
+  drainingMs: z.number().nonnegative(),
+  probeFrom: z.int().positive().optional(),
+  probeUsedMs: z.number().nonnegative().optional(),
+  cooldown: z.int().nonnegative().optional(),
+  pressure: z.array(z.string()).optional(),
+});
+
 export const AdaptiveWindow = z.object({
+  inference: InferenceWindow.optional(),
+  jointBlockedMs: z.number().nonnegative().optional(),
+  jointProbe: z.boolean().optional(),
+  ioState: z.enum(["clear", "elevated", "isolated", "sustained", "critical", "missing"]).optional(),
+  ioAvg60Pct: z.number().min(0).max(100).optional(),
+  ioFullPct: z.number().min(0).max(100).optional(),
   at: z.string(),
   elapsedMs: z.number().positive(),
   from: z.int().positive(),
@@ -107,12 +135,35 @@ export const AdaptiveWindow = z.object({
   waiting: z.int().nonnegative().optional(),
   latencyMs: z.number().positive().optional(),
   stale: z.boolean().optional(),
+  latencyStale: z.boolean().optional(),
+  latencyAtMs: z.number().nonnegative().optional(),
+  latencySamples: z.int().nonnegative().optional(),
+  latencyGroup: z.string().max(64).optional(),
+  windowMs: z.int().positive().optional(),
+  queueAgeMs: z.number().nonnegative().optional(),
+  queueCoverageMs: z.int().nonnegative().optional(),
+  queuePeak: z.int().nonnegative().optional(),
+  requests: z.int().nonnegative().optional(),
+  activeVerify: z.int().nonnegative().optional(),
+  blockedMs: z.number().nonnegative().optional(),
+  drainingMs: z.number().nonnegative().optional(),
+  probeFrom: z.int().positive().optional(),
+  probeStartedAt: z.string().optional(),
+  probeUsedMs: z.number().nonnegative().optional(),
+  cooldown: z.int().nonnegative().optional(),
+  pressure: z.array(z.string()).optional(),
+  evidence: z.enum(["valid", "recent-valid", "run", "requests", "point", "none"]).optional(),
   metric: z.enum(["trials", "runs"]),
   ratePerMinute: z.number().nonnegative(),
 });
 export type AdaptiveWindow = z.infer<typeof AdaptiveWindow>;
 
 export const AdaptiveConcurrency = z.object({
+  version: z.literal([2, 3, 4]).optional(),
+  inference: InferenceLimit.optional(),
+  filterIo: z.boolean().optional(),
+  probeFrom: z.int().positive().optional(),
+  cooldown: z.int().nonnegative().optional(),
   limit: z.int().positive(),
   ceiling: z.int().positive(),
   initial: z.int().positive(),
@@ -133,6 +184,7 @@ export const NodeResources = z.object({
       starting: z.number().int().nonnegative(),
       maxStarting: z.number().int().positive(),
       activeDockerRuns: z.number().int().nonnegative().optional(),
+      activeInferenceRuns: z.int().nonnegative().optional(),
       maxConcurrentDockerRuns: z.number().int().positive().optional(),
       adaptive: AdaptiveConcurrency.optional(),
       staticSplit: z

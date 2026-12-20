@@ -43,6 +43,7 @@ import { benchGroup } from "./consolidate.ts";
 import { pinEnvironment } from "./evidence/environment.ts";
 import { type AdapterClient, AdapterError, type TrialInput } from "./library/adapter-client.ts";
 import { trialInputs } from "./library/content.ts";
+import { preparationBundle } from "./library/preparation-recipes.ts";
 import { applyOverride } from "./library/resources.ts";
 import { toRunSpec } from "./run-spec.ts";
 
@@ -81,6 +82,50 @@ export function verificationOf(solve: Run): TrialVerification {
   const parsed = TrialVerification.safeParse({ by, environment });
   if (parsed.success) return parsed.data;
   return { by: "orbit", environment: solve.spec.after ? "shared" : "separate" };
+}
+
+// The bundled SWE grader runs native tests in a fresh container. Both scripts must
+// be covered by the job's input pins, checked before verify() and again at launch.
+function localSweGrader(job: BenchJob, trial: Trial, spec: RunSpecInput): boolean {
+  const b = job.benchmarkSnapshot;
+  if (
+    !b ||
+    !job.benchmarkContent ||
+    trial.verification?.by !== "orbit" ||
+    trial.verification.environment !== "separate" ||
+    b.passEnv.length ||
+    Object.keys(b.env).length ||
+    (spec.backend ?? "docker") !== "docker" ||
+    spec.services?.length ||
+    spec.hooks?.length ||
+    spec.entrypoint ||
+    spec.hostNetwork ||
+    spec.agent ||
+    spec.auth ||
+    spec.command.length !== 3 ||
+    spec.command[0] !== "python" ||
+    spec.command[1] !== "/adapter/runtime.py" ||
+    spec.command[2] !== "verify"
+  )
+    return false;
+  let root: string;
+  try {
+    root = join(preparationBundle(), "examples/bench-adapters/swebench");
+  } catch {
+    return false;
+  }
+  const runtime = join(root, "runtime.py");
+  const pins = job.benchmarkContent.shared;
+  return (
+    b.adapter === join(root, "adapter.py") &&
+    pins.some((p) => p.path === b.adapter) &&
+    pins.some((p) => p.path === runtime) &&
+    Boolean(
+      spec.mounts?.some(
+        (m) => m.source === runtime && m.target === "/adapter/runtime.py" && m.mode === "ro",
+      ),
+    )
+  );
 }
 
 export class TrialMachine {
@@ -187,9 +232,10 @@ export class TrialMachine {
   }
 
   private ref(run: Run) {
-    // Verification and scoring should not see the scheduler's forecasts.
-    const { workload, ...spec } = run.spec;
-    return { run: workload ? { ...run, spec } : run, output: this.deps.runs.dirs(run.id).output };
+    // Keep scheduling hints and admission metadata out of adapter inputs.
+    const { workload: _workload, ...spec } = run.spec;
+    const { inferenceFree: _inferenceFree, ...record } = run;
+    return { run: { ...record, spec }, output: this.deps.runs.dirs(run.id).output };
   }
 
   private async submitRun(
@@ -251,6 +297,7 @@ export class TrialMachine {
       },
       {
         folder,
+        inferenceFree: phase === "verify" && localSweGrader(job, t, spec),
         onAccepted: (run) => {
           // Preflight is asynchronous. A concurrent cancellation can still veto admission.
           if (
