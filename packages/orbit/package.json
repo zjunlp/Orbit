@@ -39,6 +39,7 @@
     "./contracts": "./src/contracts/index.ts",
     "./naming": "./src/contracts/naming.ts",
     "./metrics": "./src/contracts/metrics.ts",
+    "./schedule-trace": "./src/contracts/schedule-trace.ts",
     "./taxonomy": "./src/contracts/taxonomy.ts"
   },
   "publishConfig": {
@@ -89,6 +90,10 @@
       "./metrics": {
         "types": "./dist/metrics.d.mts",
         "import": "./dist/metrics.mjs"
+      },
+      "./schedule-trace": {
+        "types": "./dist/schedule-trace.d.mts",
+        "import": "./dist/schedule-trace.mjs"
       },
       "./taxonomy": {
         "types": "./dist/taxonomy.d.mts",

@@ -67,7 +67,7 @@ function splitChains() {
 export class Scheduler {
   private readonly ctx: RunContext;
   private readonly host: SchedulerHost;
-  private readonly policy = schedulingPolicy();
+  readonly policy = schedulingPolicy();
   readonly adaptive = adaptiveController(this.policy);
   readonly staticChains = this.policy === "static-split" ? splitChains() : undefined;
   private readonly caas = this.policy ? caasConfig() : undefined;

@@ -9,7 +9,7 @@ import tarfile
 SHELL = b'''#!/bin/sh
 set -eu
 if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
-  echo "orbit-workspace 1.0.0"
+  echo "orbit-workspace 1.2.0"
   exit 0
 fi
 base=/tmp
@@ -27,6 +27,7 @@ def build(prefix, output):
     if output.resolve().is_relative_to(prefix):
         raise ValueError("Keep output outside the runtime")
     driver = Path(__file__).with_name("agent.py")
+    timing = driver.with_name("agent_timing.py")
     if not (prefix / "bin/python3.12").is_file():
         raise ValueError("Expected a relocatable Python 3.12 prefix")
     header = SHELL.replace(b"OFFSET", str(SHELL.count(b"\n") + 1).encode())
@@ -34,14 +35,14 @@ def build(prefix, output):
         executable.write(header)
         with gzip.GzipFile(filename="", fileobj=executable, mode="wb", mtime=0, compresslevel=3) as zipped:
             with tarfile.open(mode="w|", fileobj=zipped) as archive:
-                for p in [driver, *sorted(prefix.rglob("*"))]:
+                for p in [driver, timing, *sorted(prefix.rglob("*"))]:
                     if p.is_symlink() or not (p.is_file() or p.is_dir()):
                         raise ValueError("Expected a link-free, dedicated runtime prefix")
                     if p.is_dir() or "__pycache__" in p.parts or p.suffix == ".pyc":
                         continue
-                    name = "driver.py" if p == driver else str(p.relative_to(prefix))
-                    if name == "driver.py" and p != driver:
-                        raise ValueError("Reserved runtime path: driver.py")
+                    name = "driver.py" if p == driver else p.name if p == timing else str(p.relative_to(prefix))
+                    if name in ("driver.py", timing.name) and p not in (driver, timing):
+                        raise ValueError(f"Reserved runtime path: {name}")
                     info = tarfile.TarInfo(name)
                     info.mode = 0o755 if p.stat().st_mode & 0o111 else 0o644
                     info.size = p.stat().st_size

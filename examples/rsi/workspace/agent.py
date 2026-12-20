@@ -1,6 +1,8 @@
 """Run a frozen Loop or MiniAgent workspace bundle and emit its native actions as ATIF."""
 import argparse
 import asyncio
+from contextlib import nullcontext
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -78,6 +80,21 @@ def mini_steps(result):
     return steps, total("prompt_tokens"), total("completion_tokens")
 
 
+_TIMING = Path(__file__).resolve().with_name("agent_timing.py")
+
+
+def _capture(home, runtime):
+    if os.environ.get("SOLVER_TIMING") != "0":
+        try:
+            spec = importlib.util.spec_from_file_location("orbit_agent_timing", _TIMING)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module.capture(home, runtime)
+        except Exception:
+            pass
+    return nullcontext()
+
+
 def loop(home, scratch, instruction):
     spec = json.loads((home / "harness.json").read_text())
     entry = (home / spec["entrypoint"]).resolve(strict=True)
@@ -92,7 +109,8 @@ def loop(home, scratch, instruction):
                HG_AGENT_BASE_URL=os.environ["SOLVER_BASE_URL"], HG_AGENT_MODEL=os.environ["SOLVER_MODEL"],
                HG_AGENT_MAX_STEPS=os.environ["SOLVER_TURNS"],
                HG_AGENT_MAX_OUTPUT_TOKENS=os.environ["SOLVER_MAX_TOKENS"])
-    subprocess.run([sys.executable, "-B", str(entry), "--task", str(task),
+    wrapper = [str(_TIMING)] if os.environ.get("SOLVER_TIMING") != "0" and _TIMING.is_file() else []
+    subprocess.run([sys.executable, "-B", *wrapper, str(entry), "--task", str(task),
                     "--workdir", str(Path.cwd())], env=env, check=True)
     if trace.is_symlink() or not trace.is_file():
         raise ValueError("Loop did not return a regular trace")
@@ -117,14 +135,17 @@ def mini_result(result):
 
 def miniagent(home, scratch, instruction):
     sys.path.insert(0, str(home))
-    from runtime.agent import run
-    result = asyncio.run(run(
-        question=instruction, workspace_dir=str(home), runs_root=str(scratch / "runs"),
-        working_dir=str(Path.cwd()), max_turns=int(os.environ["SOLVER_TURNS"]),
-        llm_config={"model_name": os.environ["SOLVER_MODEL"], "api_key": os.environ["SOLVER_API_KEY"],
-                    "base_url": os.environ["SOLVER_BASE_URL"], "max_tokens": int(os.environ["SOLVER_MAX_TOKENS"]),
-                    "llm_max_retries": 3},
-    ))
+    from runtime import agent
+    with _capture(home, agent) as recorder:
+        result = asyncio.run(agent.run(
+            question=instruction, workspace_dir=str(home), runs_root=str(scratch / "runs"),
+            working_dir=str(Path.cwd()), max_turns=int(os.environ["SOLVER_TURNS"]),
+            llm_config={"model_name": os.environ["SOLVER_MODEL"], "api_key": os.environ["SOLVER_API_KEY"],
+                        "base_url": os.environ["SOLVER_BASE_URL"], "max_tokens": int(os.environ["SOLVER_MAX_TOKENS"]),
+                        "llm_max_retries": 3},
+        ))
+        if recorder is not None:
+            recorder.verify_mini(result)
     return mini_result(result)
 
 

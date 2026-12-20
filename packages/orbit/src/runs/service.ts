@@ -857,6 +857,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     this.store.tx(() => {
       this.store.putLease(lease);
       if (decision) this.store.addEvent(run.id, "scheduling", JSON.stringify(decision));
+      else if (run.spec.workload)
+        this.store.addEvent(run.id, "scheduling_policy", this.scheduler.policy ?? "fifo");
       this.save(run, "leased", gpuIds.length ? `GPUs ${gpuIds.join(", ")}` : "no GPUs");
     });
     void this.launch(run.id).catch((e) =>

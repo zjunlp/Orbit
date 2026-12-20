@@ -37,6 +37,7 @@ export * from "./preparation.ts";
 export * from "./records.ts";
 export * from "./resources.ts";
 export * from "./runs.ts";
+export * from "./schedule.ts";
 export * from "./task-sets.ts";
 export * from "./taxonomy.ts";
 export * from "./trajectory.ts";

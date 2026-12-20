@@ -49,6 +49,7 @@ import {
   type Outcome,
   type Run,
   type RunDeletion,
+  ScheduleTraceRequest,
   sampleTasks,
   type TaskFileInput,
   type Trial,
@@ -88,6 +89,7 @@ import { usesHarbor } from "./library/preparation-recipes.ts";
 import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
 import { freezePlan, methodAgent, type PlanningDeps } from "./planning.ts";
 import { retainedSolveDigest } from "./portable.ts";
+import { readSchedule } from "./schedule-worker.ts";
 import { compareJobs, summarize } from "./summary.ts";
 import { jobTimeline } from "./timeline.ts";
 
@@ -415,6 +417,21 @@ export class BenchService {
       (runId) => this.deps.runs.events(runId),
       (runId) => this.deps.store.trialsByRun(runId),
     );
+  }
+
+  private scheduleReaders = 0;
+  async scheduleTrace(input: unknown, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+    const request = ScheduleTraceRequest.parse(input);
+    if (this.scheduleReaders >= 2)
+      throw new UserError(
+        "Two schedule exports are already in progress. Retry after one finishes.",
+      );
+    this.scheduleReaders++;
+    try {
+      return await readSchedule(this.deps.paths, request, signal);
+    } finally {
+      this.scheduleReaders--;
+    }
   }
 
   job(id: string): BenchJobDetail {

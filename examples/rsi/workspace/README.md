@@ -76,3 +76,32 @@ with the desired model and relay. Supply only a short-lived relay credential via
 with a copy of the profile. The worker checks completion and the model reported
 in the DSH v4 session before returning text and token counts. Keep the provider
 credential outside both the candidate trees and the DSH workspace.
+
+## Measure model and tool calls
+
+Runtime 1.1.0 collects per-Run timings by default. Set `SOLVER_TIMING=0` in the solver
+environment to disable collection. Use a fresh Agent home for each solve. The collector
+exclusively creates a private `orbit-timing.jsonl` there. It appends one compact record
+per completed call and a count on clean completion. A failure to create or append this
+optional file leaves solving enabled. The daemon reads it on [schedule export](../../../docs/guides/schedule-trace.md).
+Normal scoring and trajectory files are independent.
+
+The collector wraps non-streaming sync and async HTTPX sends to chat completions and
+responses at `SOLVER_BASE_URL`. Every attempt receives a random `X-Orbit-Request-Id`.
+Loop measures shell subprocesses using `-c`. MiniAgent measures its tool dispatcher.
+If a candidate switches to streaming, other HTTP clients, a different endpoint or another
+tool path, check coverage again. If neither solver hook observes a model attempt, the
+Run has partial coverage. Instrumentation is local to the solver interpreter.
+
+For a compatible non-streaming gateway use [gateway_timing.py](gateway_timing.py).
+Create one `GatewayTiming(request.headers)` immediately before forwarding. Keep the
+correlation ID at the gateway. Forward only the usual upstream headers. Call `finish()`
+as soon as the entire response body is available, including on HTTP errors. Merge
+`response_headers()` into the downstream response and include `log_fields()` in the
+final request record even on cancellation or connection failure. Without a complete
+response, the gateway log marks elapsed time as incomplete. The Agent accepts a gateway
+duration only if the returned ID matches. It can measure its own wait with an older relay.
+
+Package and register a new runtime for a new study. Pin the runtime, gateway and collector
+versions together and verify a small test against the chosen candidates. Keep ongoing
+studies on their existing versions. The same Agent home must reach Orbit after the solve.

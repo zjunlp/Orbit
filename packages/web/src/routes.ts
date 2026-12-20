@@ -3,6 +3,7 @@
 import {
   IconBot,
   IconChip,
+  IconClock,
   IconCompare,
   IconDashboard,
   IconFlask,
@@ -105,6 +106,15 @@ export const PAGES = [
     icon: IconChip,
     rail: "Operate",
     terms: "resources gpu",
+  },
+  {
+    name: "schedule",
+    path: "/schedule",
+    label: "Schedule",
+    key: "t",
+    icon: IconClock,
+    rail: "Operate",
+    terms: "schedule trace timeline slots queue concurrency",
   },
   {
     name: "settings",

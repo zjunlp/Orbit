@@ -1,0 +1,252 @@
+.si-inspector {
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  overflow: auto;
+  font-size: var(--fs-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.si-inspector section {
+  padding: 12px;
+}
+.si-inspector section + section {
+  border-top: 1px solid var(--border);
+}
+.si-inspector h3 {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  margin: 0;
+}
+.si-inspector p {
+  color: var(--text-3);
+  margin: 6px 0 0;
+}
+.si-inspector button {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: var(--radius-xs);
+}
+.si-inspector button:hover:enabled {
+  background: var(--hover);
+}
+.si-inspector button[aria-current="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.si-inspector button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.si-inspector strong {
+  font-weight: 600;
+}
+.si-inspector time {
+  color: var(--text-3);
+  font: var(--fs-xs) var(--font-mono);
+}
+.si-heading,
+.si-caption,
+.si-pager,
+.si-related,
+.si-search,
+.si-modes,
+.si-timing {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.si-heading,
+.si-caption,
+.si-timing {
+  justify-content: space-between;
+}
+.si-heading button,
+.si-related {
+  flex: none;
+  color: var(--accent);
+  font-weight: 500;
+}
+.si-meta {
+  margin: 6px 0;
+}
+.si-meta > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  line-height: 1.7;
+}
+.si-meta dt,
+.si-timing,
+.si-caption {
+  color: var(--text-3);
+}
+.si-meta dd {
+  margin: 0;
+  font: var(--fs-xs) var(--font-mono);
+}
+.si-meta dd,
+.si-inspector h3,
+.si-related span,
+.si-result span,
+.si-result strong,
+.si-stage span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.si-timing {
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  background: var(--bg-sunken);
+  border-radius: var(--radius-sm);
+}
+.si-timing strong {
+  color: var(--text);
+}
+.si-caption {
+  margin: 10px 0 4px;
+  font-size: var(--fs-xs);
+}
+.si-pager button {
+  font-size: var(--fs-lg);
+  width: 24px;
+  line-height: 1;
+  border: 1px solid var(--border);
+}
+.si-stage,
+.si-result {
+  display: grid;
+  width: 100%;
+  align-items: center;
+  text-align: left;
+  column-gap: 6px;
+  font-size: var(--fs-sm);
+}
+.si-stage {
+  grid-template-columns: 8px minmax(0, 1fr) auto auto;
+}
+.si-stage i {
+  border-radius: 2px;
+  height: 12px;
+}
+.si-stage strong {
+  min-width: 44px;
+  text-align: right;
+  font-size: var(--fs-xs);
+}
+.si-related {
+  max-width: 100%;
+}
+.si-modes {
+  margin: 10px 0 8px;
+  padding: 3px;
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+}
+.si-modes button {
+  flex: 1;
+  color: var(--text-2);
+}
+.si-modes button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--surface);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.si-search {
+  padding: 0 8px;
+  color: var(--text-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.si-search:focus-within {
+  border-color: var(--focus);
+}
+.si-search input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  height: var(--ctrl-sm);
+  color: var(--text);
+  outline: none;
+}
+.si-result {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.si-result span {
+  grid-area: 2 / 1;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.si-calls button {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto minmax(52px, auto);
+  align-items: center;
+  width: 100%;
+  gap: 6px;
+  text-align: left;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.si-calls button:disabled {
+  cursor: default;
+  opacity: 1;
+  color: var(--text-3);
+}
+.si-calls button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.si-calls button i {
+  border-radius: 2px;
+  height: 12px;
+}
+.si-calls button strong {
+  text-align: right;
+}
+.si-calls .si-missing {
+  grid-column: span 2;
+}
+.si-calls p,
+.si-calls button span:last-of-type,
+.si-stage small {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.si-stage small {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+}
+.si-inspector .si-flags {
+  color: var(--st-failed);
+}
+.si-result .si-summary {
+  grid-area: 3 / 1 / auto / -1;
+  color: var(--text-2);
+}
+
+.si-result time {
+  grid-area: 1 / 2 / 3;
+  color: var(--text-2);
+}
+
+.si-pending,
+.si-waits,
+.si-calls p {
+  overflow-wrap: anywhere;
+}
+.si-pending,
+.si-waits {
+  margin: 8px 0;
+  font-size: var(--fs-xs);
+}
+.si-waits summary {
+  cursor: pointer;
+  color: var(--accent);
+}

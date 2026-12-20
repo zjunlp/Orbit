@@ -97,6 +97,8 @@ import {
   type RunSubmissionInput,
   RunSubmissionLookup,
   RunSubmissionRequestId,
+  ScheduleTrace,
+  type ScheduleTraceRequest,
   type SchedulingDecision,
   type SchedulingPolicy,
   TaskFileInput,
@@ -483,6 +485,12 @@ export class OrbitClient {
     );
   benchJobs = (limit = 200) => this.benchJobsPage({ limit }).then((r) => r.jobs);
   benchJob = (id: string) => this.call(BenchJobDetail, `/bench/jobs/${enc(id)}`);
+  benchScheduleTrace = (input: ScheduleTraceRequest) =>
+    this.call(ScheduleTrace, "/bench/schedule-trace", {
+      method: "POST",
+      body: input,
+      timeoutMs: 180_000,
+    });
   benchTimeline = (id: string) => this.call(BenchTimeline, `/bench/jobs/${enc(id)}/timeline`);
   benchReports = (id: string, revision?: number | "latest") =>
     this.call(

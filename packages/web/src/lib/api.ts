@@ -65,6 +65,8 @@ import type {
   RunSessions,
   RunSubmissionInput,
   RunSubmissionLookup,
+  ScheduleTrace,
+  ScheduleTraceRequest,
   TaskFileInput,
   TrajectoryExportInput,
   TrajectoryExportResult,
@@ -401,6 +403,12 @@ export const api = {
     req<BenchJobDetail>(`/bench/jobs/${enc(id)}`, { signal }),
   benchUsage: (ids: string[], signal?: AbortSignal) =>
     req<BenchUsage>(`/bench/usage?jobs=${ids.map(enc).join(",")}`, { signal }),
+  benchScheduleTrace: (input: ScheduleTraceRequest, signal?: AbortSignal) =>
+    req<ScheduleTrace>("/bench/schedule-trace", {
+      method: "POST",
+      body: JSON.stringify(input),
+      signal,
+    }),
   benchTimeline: (id: string, signal?: AbortSignal) =>
     req<BenchTimeline>(`/bench/jobs/${enc(id)}/timeline`, { signal }),
   benchReports: (id: string, signal?: AbortSignal, revision?: string) =>

@@ -18,6 +18,7 @@ import json
 import os
 import signal
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -84,7 +85,7 @@ exit 1
     return launch, cancel
 
 
-def _connector_class():
+def _connector_class(collections=None):
     """Orbit's Harness as a Harbor agent; defined lazily so this file parses without Harbor."""
     import shlex
     import tempfile
@@ -168,10 +169,17 @@ def _connector_class():
                     raise OrbitCancellationError("Could not confirm Agent cancellation before grading") from None
                 raise
             finally:
+                started = time.time_ns() // 1_000_000
+                copied = False
                 try:
                     await environment.download_dir(h["home"], h["agentDir"])
+                    copied = True
                 except Exception as e:  # The score never depends on it; Orbit reports missing sessions.
                     self.logger.warning(f"could not copy the Agent home back: {e}")
+                finally:
+                    if collections is not None:
+                        collections.append({"startMs": started, "endMs": time.time_ns() // 1_000_000,
+                                            "copied": copied})
             log = Path(self.logs_dir) / "orbit-agent.txt"
             output = (result.stdout or "") + (result.stderr or "")
             log.write_text(output)
@@ -304,7 +312,7 @@ def _check_ctrf(trial_dir: Path) -> None:
         raise ValueError("Incomplete verifier CTRF report")
 
 
-async def _run(request: dict, argv: list[str]) -> dict:
+async def _run(request: dict, argv: list[str], collections=None) -> dict:
     from harbor.models.trial.config import (
         AgentConfig,
         EnvironmentConfig,
@@ -316,7 +324,7 @@ async def _run(request: dict, argv: list[str]) -> dict:
     agent = request["agent"]
     if agent["name"] == CONNECTOR:
         # Harbor imports agents by path; this script is __main__.
-        globals()["OrbitHarness"] = _connector_class()
+        globals()["OrbitHarness"] = _connector_class(collections)
         selected = {
             "import_path": "__main__:OrbitHarness",
             "kwargs": {"argv": argv, "sentinel": agent["instructionSentinel"]},
@@ -392,6 +400,7 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, stop)
     runtime = _runtime()
+    collections = []
     try:
         expected = request.get("harborVersion")
         if expected is not None and runtime["harbor"] != expected:
@@ -399,11 +408,11 @@ def main() -> int:
                 f"Harbor version changed from {expected} to {runtime['harbor']}. "
                 "Restore the pinned version or prepare a new registration."
             )
-        outcome = asyncio.run(_run(request, argv))
+        outcome = asyncio.run(_run(request, argv, collections))
         if request.get("requireCtrf") and outcome.get("rewards"):
             _check_ctrf(trial_dir)
     except KeyboardInterrupt:
-        _summary(request, trial_dir, runtime=runtime, state="cancelled")
+        _summary(request, trial_dir, runtime=runtime, state="cancelled", agentCollections=collections)
         return 130
     except Exception as e:
         _summary(
@@ -411,11 +420,12 @@ def main() -> int:
             trial_dir,
             runtime=runtime,
             state="runner_error",
+            agentCollections=collections,
             error=f"{type(e).__name__}: {e}"[-2000:],
             traceback=traceback.format_exc()[-8000:],
         )
         return 1
-    _summary(request, trial_dir, runtime=runtime, state="finished", **outcome)
+    _summary(request, trial_dir, runtime=runtime, state="finished", agentCollections=collections, **outcome)
     return 0
 
 

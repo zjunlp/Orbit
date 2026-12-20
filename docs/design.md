@@ -128,7 +128,7 @@ examples/      external bench adapters, manifests, SDKs and tools (not part of t
 | daemon | 除 client/cli 外全部 |
 | client | contracts, lib, config |
 | cli | client, contracts, lib, config |
-| web | 自身文件；只能 `import type` 自 `@zjunlp/orbit/contracts`，运行时只可用无依赖的 `naming`、`metrics`、`taxonomy` 子路径 |
+| web | 自身文件；只能 `import type` 自 `@zjunlp/orbit/contracts`，运行时只可用无依赖的 `naming`、`metrics`、`taxonomy`、`schedule-trace` 子路径 |
 
 模块内按职责拆分，依赖方向不变。`RunService` 保留公共 API、生命周期与共享状态，并经三个接缝进入其他部分：
 `launch`（L3→L4，按 `spec.backend` 选后端）、`localBlocker`（准入硬约束）、`startCheck`（预检）；调度策略在
@@ -225,6 +225,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 - **阶段计时**：Run 事件保留排队原因变化、`image_ready`、`container_start`，与租约、命令、阶段和清理时间戳一起可归因等待与启动，
   不另建计时存储。`GET /bench/jobs/:id/timeline`（`orbit bench timeline`，`bench/timeline.ts`）按 Run 汇总申请与峰值、各时间点、
   排队/启动/运行/清理秒数与等待原因，是主线 B 画像与回放（[scheduling.md](scheduling.md) M0）的输入。
+- `POST /bench/schedule-trace` 只读导出多 Job 租约和阶段，按 Run 的 Agent home 读取可选调用计时。Web 与 daemon 共用 [orbit.schedule](guides/schedule-trace.md) 校验，v2 将可重叠调用与互斥阶段分开。
 
 ### 4.3 容器、服务与阶段
 
