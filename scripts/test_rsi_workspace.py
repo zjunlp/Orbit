@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -126,7 +127,10 @@ class WorkspaceTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "no model response"):
                         agent.main()
                 path = Path(tmp) / "orbit-trajectory.json"
-                self.assertFalse(path.exists())
+                failed = json.loads(path.read_text())
+                self.assertEqual([s["source"] for s in failed["steps"]], ["user"])
+                self.assertIn("no model response", failed["final_metrics"]["extra"]["error"])
+                path.unlink()
                 row["message"] = "visible fixture-key"
                 with patch.object(agent, "miniagent", return_value=([row], 3, 1, "completed")):
                     agent.main()
@@ -171,6 +175,36 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(path.read_text(), "partial\n")
             self.assertEqual(list(Path(tmp).iterdir()), [path])
 
+    def test_failed_candidate_keeps_exact_native_trace_and_child_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "harness.json").write_text(json.dumps({"entrypoint": "candidate.py"}))
+            raw = (b'{"step":1,"reply":"working"}\r\n'
+                   b'{"step":1,"command":"pwd","output":"out","returncode":0}\n'
+                   b'{"step":2,"reply":')
+            (home / "candidate.py").write_text(
+                "import os, pathlib\n"
+                f"pathlib.Path(os.environ['HG_TRACE_PATH']).write_bytes({raw!r})\n"
+                "().insert(0, 'test')\n")
+            env = dict(os.environ, SOLVER_HOME=tmp, SOLVER_TURNS="4", SOLVER_MAX_TOKENS="123",
+                       SOLVER_MODEL="fixture", SOLVER_VERSION="1", SOLVER_API_KEY="fixture-key",
+                       SOLVER_BASE_URL="http://localhost", SOLVER_TIMING="0")
+            process = subprocess.run([sys.executable, "-B", ROOT / "agent.py", "miniswe", "task"],
+                                     cwd=home, env=env, capture_output=True, timeout=20)
+            self.assertNotEqual(process.returncode, 0)
+            native = home / "orbit-failed-trace.jsonl"
+            self.assertEqual(native.read_bytes(), raw)
+            self.assertEqual(native.stat().st_mode & 0o777, 0o600)
+            trace = json.loads((home / "orbit-trajectory.json").read_text())
+            self.assertEqual(trace["extra"]["orbit"]["completeness"], "truncated")
+            self.assertEqual([s["source"] for s in trace["steps"]], ["user", "agent"])
+            self.assertEqual(trace["steps"][1]["observation"]["results"][0]["content"], "out")
+            extra = trace["final_metrics"]["extra"]
+            self.assertEqual(extra["stop_reason"], "workspace_error")
+            self.assertIn('candidate.py", line 3', extra["error"])
+            self.assertIn("AttributeError: 'tuple' object has no attribute 'insert'", extra["error"])
+            self.assertIn(extra["error"].encode(), process.stderr)
+
     def test_interruptions_preserve_native_responses_only(self):
         import time
 
@@ -205,7 +239,15 @@ class WorkspaceTests(unittest.TestCase):
                 with patch.object(sys, "argv", ["driver", "miniagent", "fail"]):
                     with self.assertRaisesRegex(RuntimeError, "fixture failure"):
                         agent.main()
-                self.assertFalse(path.exists())
+                failed = json.loads(path.read_text())
+                self.assertEqual(failed["final_metrics"]["extra"]["stop_reason"], "workspace_error")
+                self.assertIn("RuntimeError: fixture failure", failed["final_metrics"]["extra"]["error"])
+                self.assertEqual(failed["steps"][1]["tool_calls"][0]["function_name"], "shell")
+                self.assertNotIn("fixture-key", path.read_text())
+                native = (home / "orbit-failed-trace.jsonl").read_bytes()
+                self.assertIn(b"fixture-key", native)
+                self.assertTrue(native.endswith(b'{"incomplete":'))
+                path.unlink()
                 with patch.object(sys, "argv", ["driver", "miniagent", "ok"]):
                     agent.main()
                 final = json.loads(path.read_text())["final_metrics"]

@@ -534,6 +534,22 @@ it("does not score an official Harness that stopped before any model response", 
     score: null,
     failure: "infra",
   });
+  // A diagnostic trajectory with prior model work is still a failed workspace.
+  write(
+    join(r, "agent", "custom", "trajectory.json"),
+    JSON.stringify({
+      schema_version: "ATIF-v1.7",
+      agent: { name: "miniswe", version: "fixture" },
+      steps: [{ step_id: 1, source: "agent", message: "working" }],
+      final_metrics: { extra: { stop_reason: "workspace_error", error: "TypeError: fixture" } },
+    }),
+  );
+  expect(await officialScore(t, "t1", declared, true)).toMatchObject({
+    invalid: true,
+    score: null,
+    failure: "infra",
+    issues: ["Workspace Agent exited with an error"],
+  });
   // A Codex session holding only the task: the endpoint never answered (the real failure: a
   // relay on a closed port kept Codex retrying until Harbor's agent limit; it was a valid 0).
   const sessions = join(r, "agent", "codex", "sessions", "2026", "12", "14");

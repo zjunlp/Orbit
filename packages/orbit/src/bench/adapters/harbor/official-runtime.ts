@@ -13,7 +13,7 @@ import {
   isCliMethod,
   type ScoreResult,
 } from "../../../contracts/index.ts";
-import { agentResponded } from "../../../sessions/index.ts";
+import { agentResponse } from "../../../sessions/index.ts";
 import type { RunDescription, ScoreReply, TrialRequest } from "../handlers.ts";
 import type { ComposePlan } from "./compose.ts";
 import { extensionOf } from "./extensions.ts";
@@ -243,9 +243,11 @@ export async function officialScore(
   const stopped = exceptions.find((e) => AGENT_STOPS.has(e.type));
   const requiresAtif = solve.run.transcript?.source?.format === "atif";
   if (connector && (stopped || requiresAtif)) {
-    const responded = await agentResponded(runAgentDir(solve.output), solve.run.transcript).catch(
+    const response = await agentResponse(runAgentDir(solve.output), solve.run.transcript).catch(
       () => null,
     );
+    if (response?.workspaceError) return bad("Workspace Agent exited with an error", "infra");
+    const responded = response?.responded ?? null;
     if (responded === false)
       return bad(
         `Harbor ${stopped?.type ?? "finished"} before the Agent got any model response; check the model endpoint`,

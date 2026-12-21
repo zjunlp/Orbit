@@ -105,8 +105,8 @@ the candidate changes. Review the exported tree before submitting it.
   `bundle_scope: execution` to include `runtime/agent.py`, prompts, tools and skills.
   The editing scope remains under the algorithm's control.
 
-All three drivers emit `orbit-trajectory.json` in the Agent home. They require evidence
-of a response. During execution the driver checkpoints complete native events.
+All three drivers emit `orbit-trajectory.json` in the Agent home. Scoring requires
+evidence of a response. During execution the driver checkpoints complete native events.
 Loop uses the native event position as each shell call's ID so multiple commands
 in one reply keep their own observations in both checkpoints and final exports.
 When running as root in an Agent home owned by a non-root user, the driver
@@ -114,10 +114,30 @@ assigns each private temporary file to the original home owner and group before
 atomic publication. Checkpoints and final files retain mode `0600` even when
 the later container hook is delayed. Rebuild the runtime to use this change.
 An interrupted trajectory carries `partial_trace` and omits unknown token counts.
-A normal return replaces it with the final trajectory. Caught solver errors
-discard the checkpoint. A candidate may earn zero with a valid trajectory. Check the
-trial's execution, evaluation and cleanup separately. Calibrate with empty and
-reference controls on a small development split before comparing schedulers.
+A normal return replaces it with the final trajectory. A candidate may earn zero
+with a valid trajectory. Check execution, evaluation and cleanup separately.
+
+### Diagnose a failed workspace
+
+Rebuild the solver with `pack.py` for runtime 1.4.0 and update the daemon and
+HarnessGrad provider together. On a caught failure the driver saves the native
+trace, if present, as `orbit-failed-trace.jsonl` in the private Agent home.
+This copy preserves the exact bytes, including an incomplete final line. It may
+contain sensitive text. Keep it private. If the entire driver is killed before
+it can handle the failure, only the last published checkpoint may be available.
+
+The driver also publishes a truncated ATIF with the recoverable steps and
+`final_metrics.extra.stop_reason` set to `workspace_error`. The error field contains
+the last 64 KiB of child stderr or the driver exception. A crash before any reply
+includes the task without inventing a model response. The driver still exits with
+an error and the trial stays invalid even if Harbor produced a reward.
+
+For invalid training tasks with a report-pinned, deliverable ATIF, the HarnessGrad
+provider puts the exception summary first in the verdict detail, followed by the
+diagnostic. Inspect `evidence/tasks/<task>.json` and `evidence/traces/<task>.jsonl`
+in the CLI improver workspace. Normal evidence delivery rules apply to this ATIF.
+Calibrate with empty and reference controls on a small development split before
+comparing schedulers.
 
 ## Optional DSH improvement worker
 
@@ -136,7 +156,7 @@ credential outside both the candidate trees and the DSH workspace.
 
 ## Measure model and tool calls
 
-Runtime 1.3.0 collects per-Run timings by default. Set `SOLVER_TIMING=0` in the solver
+Runtime 1.3.0 and later collect per-Run timings by default. Set `SOLVER_TIMING=0` in the solver
 environment to disable collection. Use a fresh Agent home for each solve. The collector
 exclusively creates a private `orbit-timing.jsonl` there. It appends a start record and a completion
 per observed call, then a count when coverage checks pass. Unmatched starts preserve

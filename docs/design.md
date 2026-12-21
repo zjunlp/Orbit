@@ -657,6 +657,8 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **ATIF**：Agent 侧直接采用 Harbor 的 ATIF（`contracts/atif.ts`，读 v1.5–v1.8，原生转换写 v1.7），不另建事件格式。
   自定义 Agent 可在其 home 内声明一个 ATIF 文件的相对路径。此时评测要求文件可读且包含模型响应。FlashRSI 可独立选择完整执行包，候选的可编辑范围仍由框架控制。
   Loop、MiniSWE 和 MiniAgent 工作区驱动在 root 执行时，按启动时非 root 的 Agent home 属主和组设置临时轨迹文件，再原子发布权限为 `0600` 的检查点和最终文件。通用收尾钩子仍保留。
+  工作区驱动捕获异常时，在 Agent home 按原字节保留已有的原生轨迹，并将可读步骤和错误发布为 `truncated` ATIF。
+  `final_metrics.extra.stop_reason=workspace_error` 表示评测无效，即使已有模型响应或 Harbor 奖励。HarnessGrad 从报告修订固定且允许交付的轨迹读取错误摘要和异常栈。
   Orbit 扩展放在 `extra.orbit`（来源摘要、导入器版本、完整度等）。原生会话始终是真源。
 - 启动时在 `Run.transcript` 记录 Agent 名称、相对 home、glob 与解析格式。自定义 Agent 可复用 Codex 或 Claude Code 的会话格式。只有通用 JSONL 或未指定解析器时，证据接口将原生会话转换标为不支持。旧 Run 和外部启动器保留原有目录查找。
 - 评分时固定声明的 GUI、episode 和 conversation 回放 JSON 摘要。按报告修订读取时核对文件，缺失、已替换和旧版未固定分别标记。图片或视频引用不在摘要范围内。分页可复用同一修订的选样结果，跨页重新核对当前报告状态与证据。

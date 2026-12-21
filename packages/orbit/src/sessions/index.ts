@@ -66,15 +66,17 @@ export async function loadRunAgentTranscript(
   return result ? projectTranscript(result.trajectory, result.file) : null;
 }
 
-/** Whether the Agent's session shows a model response; null when no session is readable. */
-export async function agentResponded(
+/** A failed workspace can contain real model responses without a gradable submission. */
+export async function agentResponse(
   agentDir: string,
   reader?: RunTranscript,
-): Promise<boolean | null> {
+): Promise<{ responded: boolean; workspaceError: boolean } | null> {
   if (reader?.source?.format === "atif") {
     const result = await loadAgentTrajectory(agentDir, reader);
-    return (
-      result?.trajectory.steps.some(
+    if (!result) return null;
+    return {
+      workspaceError: result.trajectory.final_metrics?.extra?.stop_reason === "workspace_error",
+      responded: result.trajectory.steps.some(
         (step) =>
           step.source === "agent" &&
           !step.is_copied_context &&
@@ -86,11 +88,19 @@ export async function agentResponded(
                 ? step.message.trim()
                 : step.message.some((part) => part.type !== "text" || part.text.trim())),
           ),
-      ) ?? null
-    );
+      ),
+    };
   }
   const source = await readAgentEvidence(agentDir, reader);
-  return source ? source.status.responded : null;
+  return source ? { responded: source.status.responded, workspaceError: false } : null;
+}
+
+/** Whether the Agent's session shows a model response; null when no session is readable. */
+export async function agentResponded(
+  agentDir: string,
+  reader?: RunTranscript,
+): Promise<boolean | null> {
+  return (await agentResponse(agentDir, reader))?.responded ?? null;
 }
 
 export interface AgentFailure {
@@ -111,13 +121,15 @@ export async function runAgentFailure(
   reader?: RunTranscript,
 ): Promise<AgentFailure | null> {
   if (reader?.source?.format === "atif") {
-    const response = await agentResponded(agentDir, reader).catch(() => null);
+    const response = await agentResponse(agentDir, reader).catch(() => null);
+    if (response?.workspaceError)
+      return { kind: "workspace_error", message: "Workspace Agent exited with an error" };
     if (response === null)
       return {
         kind: "agent_configuration_failed",
         message: "Missing or unreadable declared Agent ATIF trajectory",
       };
-    return response
+    return response.responded
       ? null
       : { kind: "model_unavailable", message: "No model response in Agent ATIF" };
   }
