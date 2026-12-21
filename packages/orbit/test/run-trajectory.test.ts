@@ -117,6 +117,27 @@ describe("Run trajectories", () => {
     expect(await c.rebuildTrajectory(f.run.id)).toEqual(t);
     writeFileSync(
       path,
+      JSON.stringify({
+        ...raw,
+        final_metrics: { extra: { stop_reason: "workspace_error", error: "ValueError: fixture" } },
+        extra: {
+          orbit: {
+            version: 1,
+            importer: { name: "orbit-workspace", version: 1 },
+            sources: [],
+            completeness: "truncated",
+          },
+        },
+      }),
+    );
+    expect(await agentResponded(agent, transcript)).toBe(true);
+    expect(await failure()).toMatchObject({ kind: "workspace_error" });
+    expect(await c.rebuildTrajectory(f.run.id)).toMatchObject({
+      extra: { orbit: { completeness: "truncated" } },
+      final_metrics: { extra: { error: "ValueError: fixture" } },
+    });
+    writeFileSync(
+      path,
       JSON.stringify({ ...raw, steps: [{ step_id: 1, source: "user", message: "task" }] }),
     );
     expect(await agentResponded(agent, transcript)).toBe(false);

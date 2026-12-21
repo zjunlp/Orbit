@@ -9,7 +9,7 @@ import tarfile
 SHELL = b'''#!/bin/sh
 set -eu
 if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
-  echo "orbit-workspace 1.3.0"
+  echo "orbit-workspace 1.4.0"
   exit 0
 fi
 base=/tmp

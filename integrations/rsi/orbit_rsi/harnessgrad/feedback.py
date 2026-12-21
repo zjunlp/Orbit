@@ -16,8 +16,13 @@ def _feedback(row, kind, catalog, native):
             and not recording.get('pinned')):
         status = 'unpinned'
     trace = ''
+    workspace_error = None
     if status in ('available', 'truncated') and content is not None:
         trace = content if kind == 'solve_feedback' else json.dumps(content, ensure_ascii=False)
+        if kind == 'agent_trajectory' and isinstance(content, dict) and row['evaluation'] == 'invalid':
+            extra = (content.get('final_metrics') or {}).get('extra') or {}
+            if extra.get('stop_reason') == 'workspace_error' and isinstance(extra.get('error'), str):
+                workspace_error = extra['error']
 
     verification = row['evidence']['verification']
     review = verification.get('review') or {}
@@ -46,6 +51,13 @@ def _feedback(row, kind, catalog, native):
                   f"Evaluation is {row['evaluation']}.")
     if row.get('failure'):
         detail += f" Failure: {row['failure']}."
+    if workspace_error:
+        # The CLI improver may see only the beginning of a long task page.
+        summary = workspace_error.rstrip().rsplit('\n', 1)[-1]
+        evidence['workspace_error'] = summary
+        detail += '\nWorkspace error (candidate output): ' + summary
+        if workspace_error.rstrip() != summary:
+            detail += '\n' + workspace_error
     if public:
         detail += '\n' + json.dumps(public, ensure_ascii=False, sort_keys=True)
     verdict = {
@@ -83,7 +95,9 @@ def measurement(result, candidate_digest, task_ids, trials, catalog, native):
         if failures:
             invalid[task] = {
                 'stage': 'evaluation',
-                'detail': ', '.join(f"{f['seed']}: {f['failure'] or f['evaluation']}" for f in failures),
+                'detail': ', '.join(
+                    f"{f['seed']}: {f.get('workspace_error') or f['failure'] or f['evaluation']}"
+                    for f in failures),
                 'trials': failures,
             }
         else:

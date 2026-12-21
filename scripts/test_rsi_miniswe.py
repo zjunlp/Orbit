@@ -99,7 +99,12 @@ class MiniSWEIntegration(unittest.TestCase):
                                     env=dict(env, SOLVER_HOME=str(failed), SOLVER_API_KEY="invalid-token"))
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("invalid-token", result.stderr)
-            self.assertFalse((failed / "orbit-trajectory.json").exists())
+            diagnostic = json.loads((failed / "orbit-trajectory.json").read_text())
+            self.assertEqual([s["source"] for s in diagnostic["steps"]], ["user"])
+            extra = diagnostic["final_metrics"]["extra"]
+            self.assertEqual(extra["stop_reason"], "workspace_error")
+            self.assertIn("AuthenticationError", extra["error"])
+            self.assertNotIn("invalid-token", json.dumps(diagnostic))
 
 
 if __name__ == "__main__":

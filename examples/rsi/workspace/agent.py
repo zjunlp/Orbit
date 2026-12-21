@@ -1,15 +1,18 @@
 """Run a frozen Loop, MiniSWE or MiniAgent workspace bundle and emit its native actions as ATIF."""
 import argparse
 import asyncio
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 import uuid
 
 
@@ -81,6 +84,8 @@ def mini_steps(result):
 
 
 _TIMING = Path(__file__).resolve().with_name("agent_timing.py")
+_CHECKPOINT_BYTES = 16 * 1024 * 1024
+_STDERR_BYTES = 64 * 1024
 
 
 def _capture(home, runtime):
@@ -112,8 +117,18 @@ def loop(home, scratch, instruction, *, miniswe=False):
     if miniswe:
         env["HG_TRACE_PATH"] = str(trace)
     wrapper = [str(_TIMING)] if os.environ.get("SOLVER_TIMING") != "0" and _TIMING.is_file() else []
-    subprocess.run([sys.executable, "-B", *(["-I"] if miniswe else []), *wrapper, str(entry), "--task", str(task),
-                    "--workdir", str(Path.cwd())], env=env, check=True)
+    command = [sys.executable, "-B", *(["-I"] if miniswe else []), *wrapper, str(entry),
+               "--task", str(task), "--workdir", str(Path.cwd())]
+    with tempfile.TemporaryFile() as errors:
+        try:
+            subprocess.run(command, env=env, check=True, stderr=errors)
+        except subprocess.CalledProcessError as error:
+            errors.seek(max(0, errors.tell() - _STDERR_BYTES))
+            error.stderr = errors.read().decode(errors="replace")
+            raise
+        finally:
+            errors.seek(0)
+            shutil.copyfileobj(errors, sys.stderr.buffer)
     if trace.is_symlink() or not trace.is_file():
         raise ValueError("HarnessGrad did not return a regular trace")
     with trace.open() as stream:
@@ -181,23 +196,27 @@ def partial_steps(framework, instruction, events):
     return rows
 
 
+def native_trace(framework, scratch):
+    if framework == "miniswe":
+        return scratch / "trace.jsonl"
+    if framework == "loop":
+        return Path.cwd() / "trace.jsonl"
+    trace, = (scratch / "runs").glob("run_*/trace.jsonl")
+    if trace.parent.is_symlink() or not trace.resolve().is_relative_to(scratch):
+        raise ValueError("Invalid MiniAgent trace path")
+    return trace
+
+
 def monitor(stop, args, scratch, publish):
     # Harbor can collect the Agent home while the solver is still in a tool call.
     previous = 0
     while not stop.wait(0.5):
         try:
-            if args.framework == "miniswe":
-                trace = scratch / "trace.jsonl"
-            elif args.framework == "loop":
-                trace = Path.cwd() / "trace.jsonl"
-            else:
-                trace, = (scratch / "runs").glob("run_*/trace.jsonl")
-                if trace.parent.is_symlink() or not trace.resolve().is_relative_to(scratch):
-                    continue
+            trace = native_trace(args.framework, scratch)
             if trace.is_symlink() or not trace.is_file():
                 continue
             size = trace.stat().st_size
-            if size == previous or size > 16 * 1024 * 1024:
+            if size == previous or size > _CHECKPOINT_BYTES:
                 continue
             with trace.open("rb") as stream:
                 lines = stream.read(size).split(b"\n")[:-1]
@@ -210,8 +229,9 @@ def monitor(stop, args, scratch, publish):
             continue
 
 
-def encode(framework, identity, steps, prompt, completion, stop_reason):
-    if not any(s["source"] == "agent" and (s["message"].strip() or s.get("tool_calls")) for s in steps):
+def encode(framework, identity, steps, prompt, completion, stop_reason, error=None):
+    if error is None and not any(
+            s["source"] == "agent" and (s["message"].strip() or s.get("tool_calls")) for s in steps):
         raise RuntimeError("The candidate produced no model response")
     trajectory = {
         "schema_version": "ATIF-v1.7", "trajectory_id": identity,
@@ -223,25 +243,61 @@ def encode(framework, identity, steps, prompt, completion, stop_reason):
     }
     if stop_reason is not None:
         trajectory["final_metrics"]["extra"] = {"stop_reason": stop_reason}
+    if error is not None:
+        trajectory["final_metrics"]["extra"]["error"] = error
+        trajectory["extra"] = {"orbit": {
+            "version": 1, "importer": {"name": "orbit-workspace", "version": 1},
+            "sources": [], "completeness": "truncated",
+        }}
     return json.dumps(trajectory, ensure_ascii=False).replace(os.environ["SOLVER_API_KEY"], "[redacted]")
 
 
-def publish_trajectory(path, payload, owner):
-    out = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False)
+@contextmanager
+def publication(path, owner):
+    out = tempfile.NamedTemporaryFile(dir=path.parent, mode="wb", delete=False)
     try:
         with out:
-            out.write(payload + "\n")
+            yield out
             out.flush()
             fd = out.fileno()
             os.fchmod(fd, 0o600)
             if owner is not None:
                 os.fchown(fd, *owner)
-            info = os.fstat(fd)
         os.replace(out.name, path)
-        return info.st_ino
     except BaseException:
         Path(out.name).unlink(missing_ok=True)
         raise
+
+
+def publish_trajectory(path, payload, owner):
+    with publication(path, owner) as out:
+        out.write((payload + "\n").encode())
+        return os.fstat(out.fileno()).st_ino
+
+
+def failure_steps(args, scratch, home, owner):
+    # Preserve even a torn final record. Only parse a complete prefix for ATIF.
+    trace = native_trace(args.framework, scratch)
+    fd = os.open(trace, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as src:
+        info = os.fstat(src.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Expected a private regular trace")
+        with publication(home / "orbit-failed-trace.jsonl", owner) as out:
+            shutil.copyfileobj(src, out)
+        src.seek(0)
+        events = []
+        for line in src.read(_CHECKPOINT_BYTES).splitlines():
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                break
+            if not isinstance(event, dict):
+                break
+            events.append(event)
+    return partial_steps(args.framework, args.instruction, events)
 
 
 def main():
@@ -261,12 +317,13 @@ def main():
     # Capture the mounted Agent home's owner before running candidate code.
     directory = home.stat()
     owner = (directory.st_uid, directory.st_gid) if os.geteuid() == 0 and directory.st_uid != 0 else None
-    published = None
+    checkpoint = []
 
     def publish(*values):
-        nonlocal published
+        nonlocal checkpoint
         payload = encode(args.framework, identity, *values)
-        published = publish_trajectory(path, payload, owner)
+        publish_trajectory(path, payload, owner)
+        checkpoint = values[0]
 
     with tempfile.TemporaryDirectory(dir=os.environ.pop("SOLVER_SCRATCH", None)) as d:
         execute = miniagent if args.framework == "miniagent" else loop
@@ -281,9 +338,23 @@ def main():
                 stop.set()
                 watcher.join()
             publish(*values)
-        except BaseException:
-            if published is not None and path.is_file() and path.lstat().st_ino == published:
-                path.unlink()
+        except BaseException as error:
+            # A fast crash can precede the first monitor tick. Never replace the
+            # original exception with a failure to collect its diagnostics.
+            steps = checkpoint or [{"step_id": 1, "source": "user", "message": args.instruction}]
+            try:
+                final = failure_steps(args, Path(d), home, owner)
+                if len(final) >= len(steps):
+                    steps = final
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                pass
+            try:
+                detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else None
+                if not detail or not detail.strip():
+                    detail = "".join(traceback.format_exception(error))
+                publish(steps, None, None, "workspace_error", detail)
+            except Exception as diagnostic:
+                print(f"Could not publish failure evidence: {type(diagnostic).__name__}", file=sys.stderr)
             raise
 
 

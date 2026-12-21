@@ -566,6 +566,35 @@ class ProviderTests(unittest.TestCase):
         self.assertIsNone(verdict["verify_run_id"])
         self.assertEqual(client.submissions, 1)
 
+    def test_failed_workspace_exposes_traceback_only_from_pinned_evidence(self):
+        error = ("Traceback (most recent call last):\n" + '  File "agent.py", line 42\n' * 120
+                 + "AttributeError: fixture\n")
+        trace = {'steps': [{'source': 'user', 'message': 'task'}, {'source': 'agent', 'message': 'before'}],
+                 'final_metrics': {'extra': {'stop_reason': 'workspace_error', 'error': error}}}
+        for status, pinned in [('truncated', True), ('truncated', False), ('withheld', True)]:
+            with self.subTest(status=status, pinned=pinned):
+                opts = {**self.provider.options, 'harness': {'name': 'h0', 'agent': 'custom'}}
+                provider = harnessgrad.create_provider(opts)
+                provider.catalog(self.context['dataset'])
+                provider.client.invalid.add(('one', 1))
+                provider.client.trace = {'status': status, 'pinned': pinned, 'content': trace}
+                context = {**self.context, 'artifacts_dir': str(self.root / f'{status}-{pinned}')}
+                Path(context['artifacts_dir']).mkdir()
+                result = provider.evaluate(self.candidate, ['one'], 1, context)
+                self.assertFalse(result['validity']['valid'])
+                self.assertIsNone(result['aggregate']['value'])
+                measured = result['measurement']
+                verdict = measured['verdicts']['one']
+                self.assertIsNone(verdict['score'])
+                if pinned and status == 'truncated':
+                    self.assertEqual(json.loads(measured['traces']['one']), trace)
+                    self.assertIn(error, verdict['detail'])
+                    self.assertIn('AttributeError: fixture', verdict['detail'][:240])
+                    self.assertEqual(measured['invalid']['one']['detail'], '1: AttributeError: fixture')
+                else:
+                    self.assertEqual(measured['traces']['one'], '')
+                    self.assertNotIn('AttributeError', json.dumps(measured))
+
     def test_missing_or_unpinned_trajectory_never_replaces_a_revision(self):
         for status, pinned, expected in [('available', False, 'unpinned'), ('withheld', True, 'withheld'),
                                           ('changed', True, 'changed')]:

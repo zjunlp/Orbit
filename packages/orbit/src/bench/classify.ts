@@ -54,7 +54,9 @@ export function solveVerdict(solve: Run): {
 export const shouldCheckAgentFailure = (solve: Run): boolean => solveVerdict(solve).verify;
 
 export const agentFailureKind = (failure: AgentFailure): FailureKind =>
-  failure.kind === "agent_configuration_failed" ? "infra" : "model_unavailable";
+  failure.kind === "agent_configuration_failed" || failure.kind === "workspace_error"
+    ? "infra"
+    : "model_unavailable";
 
 export const agentFailureIssue = (failure: AgentFailure): string =>
   `Agent stopped: ${failure.kind} (${failure.message})`;
