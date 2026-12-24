@@ -11,6 +11,10 @@ publication, because `orbit plugin install` fetches that repository.
 ## Validate the artifact
 
 Use Node.js from `.node-version` and the pnpm version from the root `package.json`.
+Build from a clean checkout. Copied source assets must be indexed by Git and match the
+allowed file types. Source archives lack the index check, so keep local files outside them.
+The smoke test checks the actual tar members before installation. When adding a new asset
+format, update `packages/orbit/scripts/package-files.ts` and its packaging tests.
 
 ```bash
 pnpm install --frozen-lockfile

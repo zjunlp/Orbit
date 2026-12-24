@@ -3,16 +3,26 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { extname, resolve } from "node:path";
 import type { Command } from "commander";
 import { parse, stringify } from "yaml";
-import type { OrbitClient } from "../client/index.ts";
+import { BenchSubmissionProtocolError, type OrbitClient } from "../client/index.ts";
 import {
+  type BenchJob,
+  BenchSubmissionRequestId,
   CHECK_BENCHMARK_CONTENT,
   ExperimentConfig,
   type ExperimentJob,
+  ExperimentRerunFailure,
   Folder,
+  inFolder,
   isAgentMethod,
 } from "../contracts/index.ts";
+import { contentDigest } from "../lib/content-digest.ts";
 import type { Print } from "./auth.ts";
-import { requireAgentVersionChecks, requireIdentityChecks } from "./bench-jobs.ts";
+import {
+  benchJobPages,
+  requireAgentVersionChecks,
+  requireIdentityChecks,
+  requireStructureChecks,
+} from "./bench-jobs.ts";
 
 const HEADER =
   "# Orbit experiment config: what these evaluations ran with and how to rerun them.\n# Rerun on a node with the same registrations: orbit bench rerun <file> [--check]\n";
@@ -46,7 +56,7 @@ export function readExperiment(file: string): ExperimentConfig {
 }
 
 /** Strict replay requires every evaluated method to have an exact identity. */
-export function rerunBody(job: ExperimentJob, strict: boolean) {
+export function rerunBody(job: ExperimentJob, strict: boolean, requestId: string = randomUUID()) {
   const identities: Record<string, string> = {};
   if (strict) {
     for (const method of job.rerun.methods.filter(isAgentMethod)) {
@@ -60,9 +70,103 @@ export function rerunBody(job: ExperimentJob, strict: boolean) {
   }
   return {
     ...job.rerun,
-    requestId: randomUUID(),
+    requestId,
     ...(Object.keys(identities).length ? { expectedIdentities: identities } : {}),
   };
+}
+
+/** UUIDv8: one stable request per source job in this invocation, including after a lost reply. */
+function rerunRequestId(batch: string, source: string) {
+  const hex = contentDigest({ batch, source }).slice(7);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+async function submitReruns(
+  c: OrbitClient,
+  requests: { source: string; body: ReturnType<typeof rerunBody> }[],
+  folder: string,
+  resume: string,
+  recovering: boolean,
+  json: boolean | undefined,
+  print: Print,
+) {
+  const results: BenchJob[] = [];
+  const lines: string[] = [];
+  const receipts = requests.map(({ source, body }) => ({ source, requestId: body.requestId }));
+  // Probe lookup support before a legacy daemon could ignore the request ID.
+  if (!recovering && receipts[0]) {
+    const { job } = await c.benchSubmission(receipts[0].requestId);
+    if (job) throw new BenchSubmissionProtocolError(job);
+  }
+  console.error(`If interrupted, recover this rerun with --resume ${resume}`);
+  for (const { source, body } of requests) {
+    const { requestId, ...spec } = body;
+    try {
+      const prior = recovering ? (await c.benchSubmission(requestId)).job : null;
+      const created = prior ?? (await c.benchSubmit(body, folder));
+      if (
+        created.submission?.requestId !== requestId ||
+        created.submission.payloadDigest !== contentDigest({ body: spec, folder })
+      )
+        throw new BenchSubmissionProtocolError(created);
+      results.push(created);
+      lines.push(`${source} → ${created.id}  ${created.state}  request ${requestId}`);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      const invalid = cause instanceof BenchSubmissionProtocolError;
+      const accepted = results.map((job, i) => ({ ...receipts[i], jobId: job.id }));
+      const remaining = receipts.slice(results.length + 1);
+      const failure = ExperimentRerunFailure.parse({
+        error: { source, requestId, message, ...(invalid && { jobId: cause.jobId }) },
+        accepted,
+        remaining,
+        resume: invalid ? null : resume,
+      });
+      if (invalid) console.error(`${message} Do not resume this batch.`);
+      print(json, failure, () =>
+        [
+          ...lines,
+          `${source}: ${message}\nCheck with orbit bench submission ${requestId}.`,
+          ...remaining.map((r) => `${r.source}: remaining request ${r.requestId}`),
+          ...(invalid ? [] : [`Repeat the same command with --resume ${resume}`]),
+        ].join("\n"),
+      );
+      process.exitCode = 1;
+      return;
+    }
+  }
+  print(json, results, () => lines.join("\n"));
+}
+
+/** The export endpoint uses a GET query. Keep each request below common URL limits. */
+async function exportExperiment(c: OrbitClient, ids: string[]) {
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let size = 0;
+  for (const id of new Set(ids)) {
+    const length = encodeURIComponent(id).length + 5;
+    if (!size || size + length > 6000) {
+      batch = [];
+      batches.push(batch);
+      size = 0;
+    }
+    batch.push(id);
+    size += length;
+  }
+  let config: ExperimentConfig | undefined;
+  const setup = new Set<string>();
+  for (const group of batches) {
+    const part = await c.benchExperimentConfig(group);
+    if (config) config.jobs.push(...part.jobs);
+    else config = part;
+    for (const command of part.setup) {
+      // Keep the shared rerun instruction last.
+      setup.delete(command);
+      setup.add(command);
+    }
+  }
+  if (!config) throw new Error("name jobs (orbit bench jobs) or --folder");
+  return { ...config, setup: [...setup] };
 }
 
 export function registerExperiment(
@@ -87,15 +191,10 @@ export function registerExperiment(
         const c = await client();
         if (o.folder) {
           const folder = Folder.parse(o.folder.replace(/\/+$/, ""));
-          const jobs = await c.benchJobs(1000);
-          ids.push(
-            ...jobs
-              .filter((j) => j.folder === folder || j.folder.startsWith(`${folder}/`))
-              .map((j) => j.id),
-          );
+          for await (const page of benchJobPages(c, { limit: 1000 }))
+            for (const job of page.jobs) if (inFolder(job.folder, folder)) ids.push(job.id);
         }
-        if (!ids.length) throw new Error("name jobs (orbit bench jobs) or --folder");
-        const config = await c.benchExperimentConfig(ids);
+        const config = await exportExperiment(c, ids);
         const format = o.json
           ? "json"
           : o.output && extname(o.output) === ".json"
@@ -129,47 +228,73 @@ export function registerExperiment(
     )
     .option("--strict", "also require the exact method identities (same CLI bytes and endpoint)")
     .option("--check", "check tasks, methods and pins on the daemon without creating jobs")
+    .option(
+      "--resume <token>",
+      "recover this batch using the original rerun inputs and request IDs",
+    )
     .option("-f, --folder <path>", "file the new evaluations in this folder")
     .option("--json", "print JSON")
     .action(
       async (
         file: string,
-        o: { job: string[]; strict?: boolean; check?: boolean; folder?: string; json?: boolean },
+        o: {
+          job: string[];
+          strict?: boolean;
+          check?: boolean;
+          folder?: string;
+          json?: boolean;
+          resume?: string;
+        },
       ) => {
         const config = readExperiment(file);
         const jobs = o.job.length ? config.jobs.filter((j) => o.job.includes(j.id)) : config.jobs;
-        if (!jobs.length) throw new Error(`no exported job matches ${o.job.join(", ")}`);
-        const folder = o.folder === undefined ? undefined : Folder.parse(o.folder);
+        const selected = new Set(jobs.map((j) => j.id));
+        const missing = o.job.filter((id) => !selected.has(id));
+        if (missing.length) throw new Error(`no exported job matches ${missing.join(", ")}`);
+        if (o.resume !== undefined && o.check)
+          throw new Error("--resume cannot be combined with --check");
+        if (selected.size !== jobs.length) throw new Error("duplicate exported job ID");
+        const folder = Folder.parse(o.folder ?? "");
+        const batch = BenchSubmissionRequestId.parse(
+          o.resume === undefined ? randomUUID() : o.resume.split(".")[0],
+        );
+        const requests = jobs.map((job) => ({
+          source: job.id,
+          body: rerunBody(job, Boolean(o.strict), rerunRequestId(batch, job.id)),
+        }));
+        const resume = `${batch}.${contentDigest({ folder, requests, strict: Boolean(o.strict) }).slice(7)}`;
+        if (o.resume !== undefined && o.resume !== resume)
+          throw new Error("--resume requires the original selected jobs, settings and folder");
         const c = await client();
         const health = await c.health();
-        const results: unknown[] = [];
-        const lines: string[] = [];
-        const requests = jobs.map((job) => ({ job, body: rerunBody(job, Boolean(o.strict)) }));
         for (const { body } of requests) {
           requireAgentVersionChecks(health, body.methods);
           if (body.expectedIdentities) requireIdentityChecks(health);
+          if (body.workload?.structure) requireStructureChecks(health);
           if (
             body.expectedBenchmarkContentDigest &&
             !health.checks?.includes(CHECK_BENCHMARK_CONTENT)
           )
             throw new Error("the daemon cannot check pinned benchmark content; upgrade it first");
         }
-        for (const { job, body } of requests) {
-          if (o.check) {
-            const r = await c.benchCheck(body, folder);
+        if (o.check || (!o.resume && requests.length > 1)) {
+          const results = [];
+          const lines: string[] = [];
+          for (const { source, body } of requests) {
+            const r = await c.benchCheck(body, folder).catch((error: unknown) => {
+              const message = error instanceof Error ? error.message : String(error);
+              throw new Error(`${source}: ${message}. No job submitted.`, { cause: error });
+            });
+            if (!o.check) continue;
             results.push(r);
             lines.push(
-              `${job.id}: ${r.benchmark}, ${r.tasks.length} task(s) pass submission checks`,
+              `${source}: ${r.benchmark}, ${r.tasks.length} task(s) pass submission checks`,
             );
-          } else {
-            const created = await c.benchSubmit(body, folder);
-            results.push(created);
-            lines.push(`${job.id} → ${created.id}  ${created.state}`);
           }
+          if (o.check)
+            return print(o.json, results, () => [...lines, "No job created."].join("\n"));
         }
-        print(o.json, results, () =>
-          [...lines, ...(o.check ? ["No job created."] : [])].join("\n"),
-        );
+        await submitReruns(c, requests, folder, resume, Boolean(o.resume), o.json, print);
       },
     );
 }

@@ -3,7 +3,7 @@ branch: fix/bench-timeout-classification · status: completed · updated: 2026-1
 
 ## Goal
 Integrate zjunlp/Orbit PR #1, audit the remaining bench adapters, fix shared false
-execution timeouts, and synchronize the local checkout and XuehaiWang/orbit.
+execution timeouts, and synchronize the local checkout and the development fork.
 
 ## Changes
 - PR #1 merged as `dcfd36f`; local `main` fast-forwarded.
@@ -31,6 +31,6 @@ execution timeouts, and synchronize the local checkout and XuehaiWang/orbit.
 
 ## Next / open issues
 - Verified branch: `fix/bench-timeout-classification`; authorized integration targets:
-  zjunlp/Orbit `main`, local `main`, and XuehaiWang/orbit `main`.
+  zjunlp/Orbit `main`, local `main`, and the development fork `main`.
 - ASI users still need a compatible registered source checkout; no npm release or
   model/scorer rerun is part of this change.

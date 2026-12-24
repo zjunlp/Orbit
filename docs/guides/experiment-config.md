@@ -20,6 +20,11 @@ Pin a release per method with `@version` (or `version=`), or `agentVersion` in J
 orbit bench run tb4 -t heat-pump-warranty -m new=codex@0.177.0,auth=work -m old=codex@0.170.0,auth=work
 ```
 
+In Web, open **Run parameters** and set **Agent CLI version**. **Reuse setup**, derived
+configurations and JSON imports preserve explicit release pins and candidate feedback filenames.
+The review shows the pin. Switching Agents clears it. A pinned request requires a daemon that
+advertises `bench.agentVersion`.
+
 How a pin is honoured depends on the Agent (`pinning` in `orbit agent versions`):
 
 - **host** (Codex, Claude Code): the run mounts the installed release from
@@ -51,6 +56,10 @@ orbit bench export-config JOB --format text                 # summary only
 
 In Web, open an evaluation, choose **Setup**, then **Download experiment config** (JSON).
 The Python SDK has `EvaluationClient.experiment_config(*jobs)`.
+
+`--folder` includes all history pages and subfolders. Explicit job IDs and folder matches are
+deduplicated. Large exports use multiple requests and produce one config. An incomplete history
+cursor response stops the export.
 
 Each job in the file lists:
 
@@ -90,3 +99,27 @@ an unpinned external entrypoint can lack an exact identity. Use `--check --stric
 Empty and oracle controls need no Agent identity. The CLI checks the file for missing identities
 before the first submission. The daemon checks the actual settings for each job separately.
 Create auth profiles with the same names when moving to another node.
+
+### Resume an interrupted batch
+
+A new batch checks all selected jobs and request lookup support before the first submission.
+Every explicit `--job` must match an exported job. Each submission is independent.
+Before submitting, the CLI writes a recovery token to stderr. If a submission fails, JSON output
+includes the confirmed `accepted` jobs, the `error` with the interrupted request ID, the `remaining`
+requests and the `resume` token. The interrupted request may already have been accepted.
+
+If the daemon returns an unverifiable request ID or payload digest, the CLI stops the batch
+and returns `resume: null`. Inspect `error.jobId` if available. Avoid retrying or using any
+previously printed recovery token until you have verified which evaluations exist.
+
+Repeat the original command on the same daemon with the printed token. For example, after
+`orbit bench rerun study.yaml -f reruns/round3`, use
+
+```bash
+orbit bench rerun study.yaml -f reruns/round3 --resume TOKEN
+```
+
+Keep the same selected jobs, execution settings, `--strict` choice and folder. The CLI looks up
+each request, reuses matching retained jobs and submits missing requests with their original IDs.
+Deleting or consolidating away an accepted job ends this protection. Omit `--resume` to start a new
+batch with fresh IDs. `--check` is a separate read-only operation.

@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { checkPackageFiles } from "../packages/orbit/scripts/package-files.ts";
 
 import {
   preparationDefinition,
@@ -61,6 +62,7 @@ const cli = join(temp, "node_modules/.bin/orbit");
 try {
   if (!process.argv[2])
     run("pnpm", ["--filter", "@zjunlp/orbit", "pack", "--pack-destination", temp], root);
+  checkPackageFiles(run("tar", ["-tzf", tarball]).trimEnd().split("\n"));
   writeFileSync(join(temp, "package.json"), '{"private":true,"type":"module"}\n');
   run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", tarball]);
   assert.equal(run(cli, ["--version"]).trim(), manifest.version);

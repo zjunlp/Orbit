@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { assetFilter } from "../packages/orbit/scripts/package-files.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const source = join(root, "packages/orbit");
@@ -47,7 +48,7 @@ function checkPayload(directory: string) {
 
 try {
   assert(existsSync(join(source, "dist/cli.mjs")), "Build Orbit first with pnpm pack:python");
-  cpSync(join(root, "packages/python"), project, { recursive: true });
+  cpSync(join(root, "packages/python"), project, { recursive: true, filter: assetFilter(root) });
   cpSync(join(root, "LICENSE"), join(project, "LICENSE"));
   // Deploy uses the workspace lockfile; hoisting avoids wheel-incompatible pnpm symlinks.
   run("pnpm", [

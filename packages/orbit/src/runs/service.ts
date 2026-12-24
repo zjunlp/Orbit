@@ -1135,22 +1135,29 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
 
   /** Reattach to runs that were active when the daemon last stopped. */
   private async recover(): Promise<void> {
-    for (const run of this.store.listRuns({ states: ["starting", "running"], limit: 10_000 })) {
-      if (this.active.has(run.id)) continue;
+    if (this.stopped) return;
+    for (const pending of this.store.listRuns({ states: ["starting", "running"], limit: 10_000 })) {
+      if (this.active.has(pending.id)) continue;
       // Reconnect and look up even unconfirmed submissions before deciding whether to requeue.
-      if (run.remote) continue;
+      if (pending.remote) continue;
+      let st: docker.ContainerStatus | null = null;
+      if (pending.spec.backend === "docker") {
+        try {
+          st = await docker.inspectContainer(pending.containerId ?? containerName(pending.id));
+        } catch (e) {
+          // Docker is not answering: never conclude the run is lost from that; try again later.
+          console.error(`orbit: recover ${pending.id}:`, (e as Error).message);
+          setTimeout(() => void this.recover(), DOCKER_RETRY_MS * 6).unref();
+          return;
+        }
+      }
+      if (this.stopped) return;
+      // A retry can overlap a cancellation while Docker is answering.
+      const run = this.store.getRun(pending.id);
+      if (!run || (run.state !== "starting" && run.state !== "running")) continue;
       if (run.spec.backend === "process") {
         await processBackend.recoverProcess(this.context, run);
         continue;
-      }
-      let st: docker.ContainerStatus | null;
-      try {
-        st = await docker.inspectContainer(run.containerId ?? containerName(run.id));
-      } catch (e) {
-        // Docker is not answering: never conclude the run is lost from that; try again later.
-        console.error(`orbit: recover ${run.id}:`, (e as Error).message);
-        setTimeout(() => void this.recover(), DOCKER_RETRY_MS * 6).unref();
-        return;
       }
       // Gone with no recorded exit code: Orbit cannot tell how the command ended, so the run is lost
       // (bench treats that as unknown), not failed. With a recorded exit, the ending phases go on.
@@ -1178,7 +1185,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         st?.running ? "reattached after daemon restart" : "collected after daemon restart",
       );
       const ctl = this.control(run.id);
-      ctl.cancel = run.stopRequested ?? undefined;
+      ctl.cancel ??= run.stopRequested ?? undefined;
       if (st?.running && run.exitCode === null) {
         if (ctl.cancel) this.requestStop(run, ctl.cancel);
         else this.armTimeout(run);

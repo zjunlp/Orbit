@@ -10,12 +10,12 @@ branch: feat/p5a-gui-hub-adapters · status: blocked · updated: 2026-11-04 · o
 把以下 GUI hub 以**外部适配器**（`examples/bench-adapters/<name>/`，与 browsergym、longds 同一形态）接入 Orbit，
 保持上游原版的环境、任务、动作语义与评分器，不在 Orbit 核心里重新实现它们：
 
-| 顺序 | hub | 固定版本（本机已 clone） | 首批范围 |
+| 顺序 | hub | 上游版本 | 首批范围 |
 | --- | --- | --- | --- |
-| 1 | Cua Bench（`/disk/disk_20T/wangxuehai/cua/libs/cua-bench`） | `2829e00b1` | 3 个 registry taskset 中 Linux 容器可运行的（cua-bench-basic 起步） |
-| 2 | CUA-Lite（`/disk/disk_20T/wangxuehai/cua-lite`） | `2af6926` | 先接不需要 KVM 的浏览器套件（MiniWoB++ 对照 Orbit 现有 BrowserGym 结果、WebVoyager/Online-Mind2Web 中无需登录的部分）；桌面/移动套件列出但标 unsupported 并写原因 |
-| 3 | MobileWorld（`/disk/disk_20T/wangxuehai/MobileWorld`） | `a026188` | 单任务调用原版 `mw eval`；GUI-only 任务；需要 KVM |
-| 4 | OSWorld-V2（`/disk/disk_20T/wangxuehai/OSWorld-V2`） | `d995367` | 单任务调用原版 runner；需要 KVM 与 VM 镜像 |
+| 1 | Cua Bench（`cua/libs/cua-bench`） | `2829e00b1` | 3 个 registry taskset 中 Linux 容器可运行的（cua-bench-basic 起步） |
+| 2 | CUA-Lite | `2af6926` | 先接不需要 KVM 的浏览器套件（MiniWoB++ 对照 Orbit 现有 BrowserGym 结果、WebVoyager/Online-Mind2Web 中无需登录的部分）；桌面/移动套件列出但标 unsupported 并写原因 |
+| 3 | MobileWorld | `a026188` | 单任务调用原版 `mw eval`；GUI-only 任务；需要 KVM |
+| 4 | OSWorld-V2 | `d995367` | 单任务调用原版 runner；需要 KVM 与 VM 镜像 |
 
 做不完时按顺序交付，后面的留在 Next；不要为了数量降低条件。
 

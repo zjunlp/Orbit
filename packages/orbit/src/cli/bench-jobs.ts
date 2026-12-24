@@ -7,6 +7,7 @@ import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import {
   BenchJobFilter,
+  type BenchJobList,
   BenchSubmissionRequestId,
   CHECK_AGENT_VERSION,
   CHECK_EXPECTED_IDENTITIES,
@@ -76,6 +77,26 @@ export function requireIdentityChecks(health: Health): void {
     throw new Error(
       `the daemon (orbit ${health.version}) does not check --expect-identity; upgrade it and retry. Nothing was submitted`,
     );
+}
+
+/** Stream cursor pages so folder exports only retain the selected IDs. */
+export async function* benchJobPages(c: OrbitClient, filter: BenchJobFilter, requireCursor = true) {
+  let page = await c.benchJobsPage(filter);
+  if (requireCursor && page.next === undefined)
+    throw new Error(
+      "This daemon cannot query evaluation history; update or restart Orbit before using history options.",
+    );
+  yield page;
+  const cursors = new Set(filter.before ? [JSON.stringify(filter.before)] : []);
+  while (page.next) {
+    const cursor = JSON.stringify(page.next);
+    if (cursors.has(cursor)) throw new Error("daemon returned a repeated evaluation page cursor");
+    cursors.add(cursor);
+    page = await c.benchJobsPage({ ...filter, before: page.next });
+    if (page.next === undefined)
+      throw new Error("Daemon stopped returning evaluation page cursors; retry the history query.");
+    yield page;
+  }
 }
 
 export function registerBenchJobs(
@@ -313,31 +334,21 @@ export function registerBenchJobs(
         if (o.all && (o.page || o.limit === 0))
           throw new Error("--all requires a positive limit and cannot be combined with --page");
         const c = await client();
-        let page = await c.benchJobsPage(filter);
-        if ((o.all || o.page || o.search || o.state || o.before) && page.next === undefined)
-          throw new Error(
-            "This daemon cannot query evaluation history; update or restart Orbit before using history options.",
-          );
-        const jobs = [...page.jobs];
-        const cursors = new Set(filter.before ? [JSON.stringify(filter.before)] : []);
-        while (o.all && page.next) {
-          const cursor = JSON.stringify(page.next);
-          if (cursors.has(cursor))
-            throw new Error("daemon returned a repeated evaluation page cursor");
-          cursors.add(cursor);
-          page = await c.benchJobsPage({ ...filter, before: page.next });
-          if (page.next === undefined)
-            throw new Error(
-              "Daemon stopped returning evaluation page cursors; retry the history query.",
-            );
+        const requireCursor = Boolean(o.all || o.page || o.search || o.state || o.before);
+        const jobs: BenchJobList["jobs"] = [];
+        let page: BenchJobList | undefined;
+        for await (page of benchJobPages(c, filter, requireCursor)) {
           jobs.push(...page.jobs);
+          if (!o.all) break;
         }
         print(
           o.json || o.page,
           o.page ? page : jobs,
           () =>
             formatJobs(jobs) +
-            (page.next ? "\nMore evaluations are available. Use --all or --page to continue." : ""),
+            (page?.next
+              ? "\nMore evaluations are available. Use --all or --page to continue."
+              : ""),
         );
       },
     );

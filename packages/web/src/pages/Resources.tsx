@@ -1217,7 +1217,7 @@ function RunCell({ id, run, color }: { id: string; run?: Run; color?: string }) 
   );
 }
 
-/** `wangxuehai` or `unknown`; a uid without a /etc/passwd entry shows as `uid 1001`. */
+/** Display the account name, a numeric uid for unmapped users, or `unknown`. */
 const who = (p: GpuProcess) => p.user ?? "unknown";
 
 /** What the process is, or why we cannot say. */

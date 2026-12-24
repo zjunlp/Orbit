@@ -48,6 +48,14 @@ The identity is stored on the existing Job. Explicit deletion, or consolidation 
 Job, ends this guarantee. Requests without an ID retain the ordinary behavior of creating separate
 Jobs. This feature does not automatically resume, rerun or repair failed trials.
 
+If `bench submit --wait --json` loses access to an accepted evaluation or detects a cleanup
+failure, it exits with an error. The JSON carries `error.kind = "wait_failed"`, `error.jobId`
+and the request UUID in `error.requestId` when available. Use `orbit bench wait JOB_ID --json`
+to check the existing evaluation. This command also reports `wait_failed` on lookup or cleanup
+errors. Check cleanup failures before reusing the resources.
+
+For an interrupted `bench rerun`, use the printed [batch recovery token](experiment-config.md#resume-an-interrupted-batch).
+
 ## Benchmark calibration
 
 **Benchmarks → Local setups → Calibrate** uses the same saved-request recovery controls.

@@ -465,7 +465,11 @@ describe("benchmark completion barrier", () => {
     const output = capture();
     await program().parseAsync(["node", "orbit", "bench", "wait", "job", "--json"]);
     expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
-      error: { kind: "rejected", message: expect.stringMatching(/cleanup failed/) },
+      error: {
+        kind: "wait_failed",
+        jobId: "job",
+        message: expect.stringMatching(/cleanup failed/),
+      },
     });
     expect(process.exitCode).toBe(1);
   });
@@ -486,6 +490,28 @@ describe("benchmark completion barrier", () => {
       expect(process.exitCode ?? 0).toBe(condition === "valid" ? 0 : 1);
     },
   );
+  it("retains the accepted job and request IDs when submit --wait cannot read status", async () => {
+    const submit = vi.spyOn(client, "benchSubmit").mockResolvedValue(fixtureDetail().job);
+    vi.spyOn(client, "benchJob").mockRejectedValue(new ApiError(403, "status unavailable"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const output = capture();
+    const args = ["bench", "submit", inputFile({ ...spec, requestId }), "--wait"];
+    await program().parseAsync([...args, "--json"], { from: "user" });
+    expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toEqual({
+      error: {
+        kind: "wait_failed",
+        jobId: "job",
+        requestId,
+        status: 403,
+        message: "status unavailable",
+      },
+    });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBe(1);
+    await expect(program().parseAsync(args, { from: "user" })).rejects.toThrow(
+      "orbit bench wait job",
+    );
+  });
   it("submit --wait uses the same complete result contract", async () => {
     const detail = fixtureDetail();
     vi.spyOn(client, "benchSubmit").mockResolvedValue(detail.job);

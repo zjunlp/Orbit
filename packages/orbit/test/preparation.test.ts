@@ -249,7 +249,8 @@ echo 0.27.0
       false,
     );
     expect(
-      PreparationInput.safeParse({ proxy: "http://127.0.0.1:17890", tokenEnv: "HF_TOKEN" }).success,
+      PreparationInput.safeParse({ proxy: "http://proxy.example.org:8080", tokenEnv: "HF_TOKEN" })
+        .success,
     ).toBe(true);
   });
 

@@ -4,6 +4,7 @@ import {
   type BenchJobDetail,
   BenchJobSubmission,
   BenchSubmissionRequestId,
+  BenchWaitFailure,
   CHECK_AGENT_VERSION,
   CHECK_BENCHMARK_CONTENT,
   CHECK_EXPECTED_IDENTITIES,
@@ -109,22 +110,43 @@ function printCompleted(detail: BenchJobDetail, json: boolean) {
   if (!succeeded) process.exitCode = 1;
 }
 
-function printFailure(error: unknown, submitting: boolean, json: boolean) {
-  if (!json) throw error;
-  const status = error instanceof ApiError ? error.status : undefined;
-  const rejected =
-    !submitting || (status !== undefined && status >= 400 && status < 500 && status !== 408);
-  console.log(
-    JSON.stringify(
-      RunSubmissionFailure.parse({
-        error: {
-          kind: rejected ? "rejected" : "uncertain",
-          message: error instanceof Error ? error.message : String(error),
-          ...(status === undefined ? {} : { status }),
+type SubmissionStage = "preparing" | "submitting" | { jobId: string; requestId?: string };
+
+function printFailure(error: unknown, stage: SubmissionStage, json: boolean) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!json) {
+    if (typeof stage === "object") {
+      const request = stage.requestId ? `Request ${stage.requestId}. ` : "";
+      throw new Error(
+        `${message}\n${request}Resume waiting with orbit bench wait ${stage.jobId}.`,
+        {
+          cause: error,
         },
-      }),
-    ),
-  );
+      );
+    }
+    throw error;
+  }
+  const status = error instanceof ApiError ? error.status : undefined;
+  if (typeof stage === "object") {
+    console.log(
+      JSON.stringify(
+        BenchWaitFailure.parse({
+          error: { kind: "wait_failed", ...stage, message, status },
+        }),
+      ),
+    );
+  } else {
+    const rejected =
+      stage === "preparing" ||
+      (status !== undefined && status >= 400 && status < 500 && status !== 408);
+    console.log(
+      JSON.stringify(
+        RunSubmissionFailure.parse({
+          error: { kind: rejected ? "rejected" : "uncertain", message, status },
+        }),
+      ),
+    );
+  }
   process.exitCode = 1;
 }
 
@@ -159,7 +181,7 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
           json?: boolean;
         },
       ) => {
-        let submitting = false;
+        let stage: SubmissionStage = "preparing";
         try {
           const { requestId: embeddedId, ...body } = await readBenchSubmission(file);
           const requestId =
@@ -215,17 +237,17 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
             );
             return;
           }
-          submitting = true;
+          stage = "submitting";
           const job = await c.benchSubmit({ ...body, ...(requestId ? { requestId } : {}) }, folder);
-          submitting = false;
           if (options.wait) {
+            stage = { jobId: job.id, requestId: job.submission?.requestId ?? requestId };
             console.error(`submitted ${job.id}; waiting for evaluation and cleanup`);
             printCompleted(await waitForBench(c, job.id), Boolean(options.json));
           } else {
             console.log(options.json ? JSON.stringify(job, null, 2) : `${job.id}  ${job.state}`);
           }
         } catch (error) {
-          printFailure(error, submitting, Boolean(options.json));
+          printFailure(error, stage, Boolean(options.json));
         }
       },
     );
@@ -238,7 +260,7 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
       try {
         printCompleted(await waitForBench(await client(), id), Boolean(options.json));
       } catch (error) {
-        printFailure(error, false, Boolean(options.json));
+        printFailure(error, { jobId: id }, Boolean(options.json));
       }
     });
 }

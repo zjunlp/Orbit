@@ -91,6 +91,7 @@ it.each([
   ["process", 0, false, null, false],
   ["process", 7, false, null, false],
   ["docker", 0, true, null, false],
+  ["docker", 0, false, "cancel", true],
   ["process", null, false, "cancel", false],
   ["process", 0, false, "cancel", false],
   ["process", 0, false, "timeout", false],
@@ -110,6 +111,7 @@ it.each([
       .mockImplementation(() => {
         vi.mocked(group.procAlive).mockReturnValue(false);
       });
+    const cancelDuringInspect = backend === "docker" && alive && stopRequested === "cancel";
     const run = Run.parse({
       id: "recovered",
       spec: {
@@ -118,20 +120,25 @@ it.each([
         command: ["true"],
         timeoutMin: 1,
       },
-      state: code === null ? "starting" : "running",
-      stopRequested,
+      state: code === null || cancelDuringInspect ? "starting" : "running",
+      stopRequested: cancelDuringInspect ? null : stopRequested,
       reason: null,
       exitCode: null,
       node: paths.node,
       image: "fixture",
-      containerId: backend === "docker" ? "fixture-container" : null,
+      containerId: backend === "docker" && !cancelDuringInspect ? "fixture-container" : null,
       proc: backend === "process" && code !== null ? { pid: 123456, start: "0" } : null,
       lease: null,
       code: null,
       cleanup: "pending",
       note: "",
       createdAt: "2020-01-01T00:00:00Z",
-      startedAt: code === null ? null : alive ? new Date().toISOString() : "2020-01-01T00:00:00Z",
+      startedAt:
+        code === null || cancelDuringInspect
+          ? null
+          : alive
+            ? new Date().toISOString()
+            : "2020-01-01T00:00:00Z",
       endedAt: null,
     });
     const dirs = runs.dirs(run.id);
@@ -143,7 +150,7 @@ it.each([
     store.putRun(run);
     if (backend === "docker")
       store.addEvent(run.id, "container_created", "already recorded", run.createdAt);
-    vi.mocked(docker.inspectContainer).mockResolvedValue({
+    const status = {
       id: "fixture-container",
       createdAt: "2020-01-01T00:00:00.000123456Z",
       startedAt: "2020-01-01T00:00:00.001234567Z",
@@ -153,7 +160,16 @@ it.each([
       health: null,
       gpuIds: [],
       pid: 0,
-    });
+    };
+    vi.mocked(docker.inspectContainer).mockResolvedValue(status);
+    if (cancelDuringInspect) {
+      vi.mocked(docker.stopContainer).mockClear();
+      vi.mocked(docker.waitContainer).mockClear();
+      vi.mocked(docker.inspectContainer).mockImplementationOnce(async () => {
+        await runs.cancel(run.id);
+        return { ...status, running: true };
+      });
+    }
     vi.mocked(docker.waitContainer).mockImplementation(async () => {
       await new Promise((r) => setTimeout(r, 20));
       return code ?? 0;
@@ -168,9 +184,14 @@ it.each([
     try {
       await runs.start();
       await expect.poll(() => runs.get(run.id)?.sizeBytes).not.toBeNull();
-      if (alive) expect(group.killGroup).toHaveBeenCalledWith(123456, "SIGTERM");
+      if (backend === "process" && alive)
+        expect(group.killGroup).toHaveBeenCalledWith(123456, "SIGTERM");
       else expect(group.killGroup).not.toHaveBeenCalled();
       const result = runs.get(run.id);
+      if (cancelDuringInspect) {
+        expect(result?.stopRequested).toBe("cancel");
+        expect(docker.stopContainer).toHaveBeenCalledBefore(vi.mocked(docker.waitContainer));
+      }
       expect(result).toMatchObject({ exitCode: code, cleanup: "done" });
       if (stopRequested === "cancel")
         expect(result).toMatchObject({ state: "cancelled", reason: "cancelled" });

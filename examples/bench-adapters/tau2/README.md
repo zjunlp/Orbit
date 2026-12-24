@@ -62,9 +62,9 @@ Keep upstream and all runtime data outside the Orbit source checkout. From the O
 
 ```bash
 TAU2_DATA=/absolute/path/outside/orbit/tau2-bench
-git -c http.proxy=http://127.0.0.1:17890 clone https://github.com/sierra-research/tau2-bench "$TAU2_DATA"
+git clone https://github.com/sierra-research/tau2-bench "$TAU2_DATA"
 git -C "$TAU2_DATA" checkout --detach f8de30c298689cbe0117d76a378e7315a17e5bd8
-docker build --network host --build-arg HTTPS_PROXY=http://127.0.0.1:17890 \
+docker build --network host --build-arg HTTPS_PROXY \
   -t orbit-sample-tau2:v0.2.0 examples/bench-adapters/tau2
 TAU2_IMAGE=$(docker image inspect orbit-sample-tau2:v0.2.0 --format '{{.Id}}')
 export ORBIT_HOME=$(mktemp -d)

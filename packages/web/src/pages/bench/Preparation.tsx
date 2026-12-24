@@ -507,7 +507,7 @@ export function PreparationForm({
                 <input
                   className="input"
                   value={proxy}
-                  placeholder="http://127.0.0.1:17890"
+                  placeholder="http://proxy.example.org:8080"
                   onChange={(e) => setProxy(e.target.value)}
                 />
               </label>

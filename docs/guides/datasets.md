@@ -82,7 +82,7 @@ A file URL without `--sha256` is recorded as unpinned.
 
 ```bash
 orbit pull swe-bench-lite --hf-endpoint https://hf-mirror.com
-orbit pull swe-bench-lite --proxy http://127.0.0.1:17890
+orbit pull swe-bench-lite --proxy "$HTTPS_PROXY"
 orbit pull hle --accept-terms --token-env HF_TOKEN
 ```
 

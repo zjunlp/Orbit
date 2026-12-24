@@ -54,6 +54,17 @@ export type JobCalibration = z.infer<typeof JobCalibration>;
 
 export const BenchSubmissionRequestId = z.uuid().transform((value) => value.toLowerCase());
 
+/** CLI wait failed after the job ID was known. This does not describe a submission failure. */
+export const BenchWaitFailure = z.strictObject({
+  error: z.strictObject({
+    kind: z.literal("wait_failed"),
+    jobId: z.string(),
+    requestId: BenchSubmissionRequestId.optional(),
+    message: z.string(),
+    status: z.number().int().optional(),
+  }),
+});
+
 /** `POST /bench/calibrations`: sample tasks (or take the given ones) and calibrate them. */
 const BenchmarkCalibrationRequest = z.strictObject({
   requestId: BenchSubmissionRequestId.optional(),
@@ -570,6 +581,8 @@ export const BenchJob = z.object({
   reportDue: z.object({ reason: ReportReason }).optional(),
   id: z.string(),
   submission: BenchSubmissionIdentity.optional(),
+  /** Original selection before the first consolidation that appended tasks. */
+  submittedTaskSet: TaskSetDigest.optional(),
   taskSet: TaskSetDigest.optional(),
   taskFile: TaskFileRecord.optional(),
   spec: BenchJobSpec,
@@ -1130,6 +1143,8 @@ export const BenchCompare = z.object({
     z.object({
       pairedTasks: z.number().int(),
       pairedTaskIds: z.array(z.string()).optional(),
+      /** Incompatible definitions or benchmarks still have individual, unpaired values. */
+      unpairedReason: z.string().optional(),
       columns: z.record(
         z.string(),
         z.object({

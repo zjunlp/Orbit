@@ -148,6 +148,10 @@ def main():
         sys.exit("Install the test prerequisites with python3 -m pip install build uv")
     with ZipFile(wheel) as archive:
         manifest = json.loads(archive.read("orbit_cli/_payload/package.json"))
+        for name in archive.namelist():
+            files = Path(name).parts
+            assert "__pycache__" not in files and not name.endswith(".pyc"), name
+            assert not any(part == ".env" or part.startswith(".env.") for part in files), name
         assert not any("/.pnpm" in name or name.endswith("/.modules.yaml") for name in archive.namelist())
     sdist = wheel.with_name("-".join(wheel.name.split("-")[:2]) + ".tar.gz")
     assert sdist.is_file(), f"Source distribution missing: {sdist}"

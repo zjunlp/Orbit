@@ -76,7 +76,16 @@ it("removes leftovers of finished or deleted runs, keeps live ones and releases 
     const r = await reconcile(ctx as never);
     expect(r.removed).toEqual(["container:c-done", "container:c-deleted", "network:n-done"]);
     expect(r.failed).toEqual(["volume:v-done"]);
-    expect(r.released.sort()).toEqual(["l-done", "l-gone"]);
+    expect(r.released).toEqual(["l-gone"]);
+    expect(store.getRun("done")?.lease?.state).toBe("active");
+    vi.mocked(docker.labelledResources).mockResolvedValue([
+      { kind: "volume", id: "v-done", run: "done" },
+    ]);
+    vi.mocked(docker.removeVolume).mockResolvedValueOnce(true);
+    expect(await reconcile(ctx as never)).toMatchObject({
+      removed: ["volume:v-done"],
+      released: ["l-done"],
+    });
     expect(store.activeLeases().map((l) => l.id)).toEqual(["l-live"]);
     expect(store.getRun("done")?.lease?.state).toBe("released");
     expect(vi.mocked(docker.labelledResources)).toHaveBeenCalledWith("h");
@@ -89,9 +98,29 @@ it("removes leftovers of finished or deleted runs, keeps live ones and releases 
     const busy = await reconcile({ ...ctx, active: new Map([["done", {}]]) } as never);
     expect(busy.removed).toEqual([]);
 
+    store.putLease(lease("l-orphan", "orphan"));
     vi.mocked(docker.labelledResources).mockResolvedValue(null);
-    expect(await reconcile(ctx as never)).toMatchObject({ skipped: true, removed: [] });
+    expect(await reconcile(ctx as never)).toMatchObject({
+      skipped: true,
+      removed: [],
+      released: [],
+    });
     expect(docker.removeContainer).not.toHaveBeenCalled();
+    expect(store.activeLeases().map((l) => l.id)).toContain("l-orphan");
+
+    vi.mocked(docker.labelledResources).mockResolvedValue([
+      { kind: "container", id: "c-orphan", run: "orphan" },
+    ]);
+    vi.mocked(docker.removeContainer).mockResolvedValueOnce(false);
+    expect(await reconcile(ctx as never)).toMatchObject({
+      failed: ["container:c-orphan"],
+      released: [],
+    });
+    expect(store.activeLeases().map((l) => l.id)).toContain("l-orphan");
+    expect(await reconcile(ctx as never)).toMatchObject({
+      removed: ["container:c-orphan"],
+      released: ["l-orphan"],
+    });
   } finally {
     store.close();
     rmSync(home, { recursive: true, force: true });

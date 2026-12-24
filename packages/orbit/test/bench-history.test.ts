@@ -1,15 +1,24 @@
 // Real SQLite and HTTP routing with synthetic retained jobs; execution is never started.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
+import { AdapterClient } from "../src/bench/library/adapter-client.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
+import { TrialMachine } from "../src/bench/trials.ts";
 import { registerBench } from "../src/cli/bench.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
-import { BenchJob, BenchJobList, Outcome, Trial } from "../src/contracts/index.ts";
+import {
+  AdapterTasksResponse,
+  BenchJob,
+  BenchJobList,
+  ExperimentConfig,
+  Outcome,
+  Trial,
+} from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
@@ -34,6 +43,7 @@ function setup() {
   bench.stop();
   const app = createApp({
     token: "fixture",
+    startedAt: at,
     paths,
     runs,
     bench,
@@ -59,9 +69,11 @@ function setup() {
     state: "running" | "done" | "cancelled" = "done",
     name = id,
     method = "empty",
+    folder = "",
   ) => {
     const job = BenchJob.parse({
       id,
+      folder,
       spec: { name, benchmark: "fixture", methods: [{ name: method, agent: "empty" }] },
       state,
       createdAt: at,
@@ -96,7 +108,7 @@ function setup() {
       }),
     );
   };
-  return { store, bench, app, request, get, put, trial, client };
+  return { home, registry, store, bench, app, request, get, put, trial, client };
 }
 
 it("continues tied timestamps after deleting a page boundary and inserting newer jobs", async () => {
@@ -228,6 +240,170 @@ it("supports CLI history search, full traversal and JSON page envelopes", async 
       command().parseAsync(["bench", "jobs", ...args], { from: "user" }),
     ).rejects.toThrow();
   }
+});
+
+it("exports the entire folder across pages, deduplicating IDs and batching large URLs", async () => {
+  const f = setup();
+  const expected: string[] = [];
+  for (let i = 0; i <= 1000; i++) {
+    const id = `20261217-171908-${String(i).padStart(4, "0")}`;
+    const folder = i === 0 ? "study/old" : i > 750 ? "study" : "study-other";
+    f.put(id, "done", id, "empty", folder);
+    if (folder !== "study-other") expected.unshift(id);
+  }
+  const client = f.client();
+  const batches = vi.spyOn(client, "benchExperimentConfig");
+  const program = new Command().exitOverride();
+  registerBench(program, async () => client, vi.fn());
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const file = join(f.home, "study.json");
+  await program.parseAsync(
+    ["bench", "export-config", "20261217-171908-1000", "--folder", "study", "-o", file],
+    { from: "user" },
+  );
+  const result = ExperimentConfig.parse(JSON.parse(readFileSync(file, "utf8")));
+  expect(result.jobs.map((job) => job.id)).toEqual(expected);
+  expect(batches.mock.calls.length).toBeGreaterThan(1);
+  expect(result.setup.filter((line) => line.startsWith("orbit bench rerun"))).toHaveLength(1);
+});
+
+async function rerunFixture() {
+  const f = setup();
+  vi.spyOn(TrialMachine.prototype, "advanceAll").mockImplementation(() => {});
+  vi.spyOn(AdapterClient.prototype, "tasks").mockResolvedValue(
+    AdapterTasksResponse.parse({
+      tasks: [{ id: "one", title: null, supported: true, reason: null, tags: {} }],
+    }),
+  );
+  f.registry.put({ name: "fixture", path: f.home, adapter: process.execPath });
+  const client = f.client();
+  const ids = ["a", "b", "c"];
+  for (const id of ids) f.put(id);
+  const config = await client.benchExperimentConfig(ids);
+  const file = join(f.home, "experiment.json");
+  writeFileSync(file, JSON.stringify(config));
+  const print = vi.fn();
+  const progress = vi.spyOn(console, "error").mockImplementation(() => {});
+  const run = (...args: string[]) => {
+    const program = new Command().exitOverride();
+    registerBench(program, async () => client, print);
+    return program.parseAsync(["bench", "rerun", file, "--json", ...args], { from: "user" });
+  };
+  return { f, client, config, file, print, progress, run };
+}
+
+it("rejects incomplete job selection and missing lookup support before submitting", async () => {
+  const { client, run } = await rerunFixture();
+  const submit = vi.spyOn(client, "benchSubmit");
+  const lookup = vi
+    .spyOn(client, "benchSubmission")
+    .mockRejectedValue(new Error("unsupported lookup"));
+  await expect(run("--job", "a", "--job", "unknown")).rejects.toThrow("unknown");
+  expect(lookup).not.toHaveBeenCalled();
+  await expect(run("--job", "a")).rejects.toThrow("unsupported lookup");
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it.each(["missing", "incomplete", "wrong request", "wrong digest"])(
+  "stops reruns on %s acknowledgement and retains the observed Job ID",
+  async (problem) => {
+    const { client, print, run, progress } = await rerunFixture();
+    const submit = vi.spyOn(client, "benchSubmit");
+    try {
+      let args: string[] = [];
+      if (problem === "wrong digest") {
+        submit.mockRejectedValueOnce(new Error("interrupted before delivery"));
+        await run();
+        args = ["--resume", print.mock.calls.at(-1)?.[1].resume];
+        submit.mockClear();
+      }
+      const original = globalThis.fetch;
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        const response = await original(url, init);
+        if (!url.endsWith("/bench/jobs") || init?.method !== "POST") return response;
+        const job = BenchJob.parse(await response.json());
+        const submission = { ...job.submission };
+        if (problem === "incomplete") delete submission.payloadDigest;
+        if (problem === "wrong request")
+          submission.requestId = "6fdcbf8a-4101-49aa-ae88-56bf00295e92";
+        if (problem === "wrong digest") submission.payloadDigest = `sha256:${"a".repeat(64)}`;
+        return Response.json({
+          ...job,
+          submission: problem === "missing" ? undefined : submission,
+        });
+      });
+      await run(...args);
+      expect(process.exitCode).toBe(1);
+      const receipt = print.mock.calls.at(-1)?.[1];
+      expect(receipt).toMatchObject({
+        resume: null,
+        accepted: [],
+        error: { source: "a", jobId: expect.any(String) },
+        remaining: [{ source: "b" }, { source: "c" }],
+      });
+      expect(receipt.error.message).toContain(receipt.error.jobId);
+      expect(progress).toHaveBeenLastCalledWith(expect.stringContaining("Do not resume"));
+      expect(submit).toHaveBeenCalledTimes(1);
+    } finally {
+      process.exitCode = 0;
+    }
+  },
+);
+
+it("prechecks a batch, recovers a lost second receipt, and keeps intentional reruns independent", async () => {
+  const { f, client, config, file, print, progress, run } = await rerunFixture();
+  const original = client.benchSubmit;
+  const submit = vi
+    .spyOn(client, "benchSubmit")
+    .mockImplementationOnce(original)
+    .mockImplementationOnce(async (...args) => {
+      await original(...args);
+      throw new Error("response lost");
+    });
+  const second = config.jobs[1];
+  if (!second) throw new Error("Missing second job");
+  second.rerun.tasks = ["missing"];
+  writeFileSync(file, JSON.stringify(config));
+  await expect(run()).rejects.toThrow(/b: .*missing.*No job submitted/s);
+  expect(submit).not.toHaveBeenCalled();
+  second.rerun.tasks = ["one"];
+  writeFileSync(file, JSON.stringify(config));
+  await run("--check");
+  expect(submit).not.toHaveBeenCalled();
+  try {
+    await run();
+    expect(process.exitCode).toBe(1);
+  } finally {
+    process.exitCode = 0;
+  }
+  const receipt = print.mock.calls.at(-1)?.[1];
+  expect(receipt).toMatchObject({
+    accepted: [
+      { source: "a", jobId: expect.any(String), requestId: submit.mock.calls[0]?.[0].requestId },
+    ],
+    error: {
+      source: "b",
+      message: "response lost",
+      requestId: submit.mock.calls[1]?.[0].requestId,
+    },
+    remaining: [{ source: "c", requestId: expect.any(String) }],
+  });
+  expect(progress).toHaveBeenCalledWith(expect.stringContaining(`--resume ${receipt.resume}`));
+  const recover = ["--resume", receipt.resume];
+  await expect(run(...recover, "--folder", "changed")).rejects.toThrow("original selected jobs");
+  await expect(run(...recover, "--strict")).rejects.toThrow("original selected jobs");
+  await expect(run(...recover, "--job", "a")).rejects.toThrow("original selected jobs");
+  expect(submit).toHaveBeenCalledTimes(2);
+  await run(...recover);
+  expect(submit).toHaveBeenCalledTimes(3);
+  expect(submit.mock.calls[2]?.[0].requestId).toBe(receipt.remaining[0].requestId);
+  expect(f.store.listJobs()).toHaveLength(6);
+  const recovered = print.mock.calls.at(-1)?.[1] as BenchJob[];
+  expect(recovered[0]?.id).toBe(receipt.accepted[0].jobId);
+  expect(recovered[1]?.submission?.requestId).toBe(receipt.error.requestId);
+  await run();
+  expect(f.store.listJobs()).toHaveLength(9);
+  expect(new Set(submit.mock.calls.map(([body]) => body.requestId)).size).toBe(6);
 });
 
 it("does not label old-server or repeated-cursor results as complete history", async () => {

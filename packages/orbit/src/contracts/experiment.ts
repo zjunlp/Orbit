@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BenchJobSubmission } from "./bench.ts";
+import { BenchJobSubmission, BenchSubmissionRequestId } from "./bench.ts";
 import { BenchIdentity } from "./benchmark.ts";
 import { ProfileName } from "./common.ts";
 import { ExperimentDataset } from "./datasets.ts";
@@ -93,3 +93,14 @@ export const ExperimentConfig = z.object({
   setup: z.array(z.string()),
 });
 export type ExperimentConfig = z.infer<typeof ExperimentConfig>;
+
+const RerunRequest = z.strictObject({ source: z.string(), requestId: BenchSubmissionRequestId });
+
+/** The request in error may already be retained if its reply was lost. */
+export const ExperimentRerunFailure = z.strictObject({
+  error: RerunRequest.extend({ message: z.string(), jobId: z.string().optional() }),
+  accepted: z.array(RerunRequest.extend({ jobId: z.string() })),
+  remaining: z.array(RerunRequest),
+  /** Null when the daemon returned a Job without a matching submission identity. */
+  resume: z.string().min(1).nullable(),
+});

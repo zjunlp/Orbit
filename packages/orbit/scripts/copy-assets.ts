@@ -7,8 +7,10 @@ import {
   preparationRecipes,
 } from "../src/bench/library/preparation-recipes.ts";
 import { VERSION } from "../src/lib/version.ts";
+import { assetFilter } from "./package-files.ts";
 
 const pkg = join(import.meta.dirname, "..");
+const filter = assetFilter(join(pkg, "../.."));
 const from = join(pkg, "../web/dist");
 const to = join(pkg, "dist/web");
 if (!existsSync(join(from, "index.html"))) {
@@ -16,20 +18,20 @@ if (!existsSync(join(from, "index.html"))) {
   process.exit(1);
 }
 rmSync(to, { recursive: true, force: true });
-cpSync(from, to, { recursive: true });
+cpSync(from, to, { recursive: true, filter });
 cpSync(join(pkg, "../../LICENSE"), join(pkg, "LICENSE"));
 rmSync(join(pkg, "dist/assets"), { recursive: true, force: true });
-cpSync(join(pkg, "assets"), join(pkg, "dist/assets"), { recursive: true });
+cpSync(join(pkg, "assets"), join(pkg, "dist/assets"), { recursive: true, filter });
 const integrations = join(pkg, "../../integrations/rsi/orbit_rsi");
 if (existsSync(integrations)) {
   cpSync(integrations, join(pkg, "dist/assets/python/orbit_rsi"), {
     recursive: true,
-    filter: (path) => !path.includes("__pycache__") && !path.endsWith(".pyc"),
+    filter,
   });
 }
 const plugin = join(pkg, "../../plugin");
 rmSync(join(pkg, "dist/plugin/skills"), { recursive: true, force: true });
-cpSync(join(plugin, "skills"), join(pkg, "dist/plugin/skills"), { recursive: true });
+cpSync(join(plugin, "skills"), join(pkg, "dist/plugin/skills"), { recursive: true, filter });
 cpSync(join(plugin, "cordis.patch.yml"), join(pkg, "dist/plugin/cordis.patch.yml"));
 // One relocatable CLI for SSH workers, with no package manager on the target.
 await build({
@@ -46,6 +48,7 @@ await build({
   clean: false,
 });
 const examples = join(pkg, "../../examples");
+rmSync(join(pkg, "dist/bench-assets"), { recursive: true, force: true });
 await build({
   config: false,
   entry: {
@@ -65,8 +68,7 @@ for (const directory of ["bench-adapters", "sdk", "tools", "bench-manifests"]) {
   if (!existsSync(join(examples, directory))) continue;
   cpSync(join(examples, directory), join(pkg, "dist/bench-assets/examples", directory), {
     recursive: true,
-    filter: (path) =>
-      !path.includes("__pycache__") && !path.endsWith(".pyc") && !path.includes("/node_modules/"),
+    filter,
   });
 }
 for (const path of new Set(

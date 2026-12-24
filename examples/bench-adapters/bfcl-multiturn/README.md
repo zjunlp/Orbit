@@ -51,9 +51,9 @@ Run from the Orbit checkout. Keep all downloaded data and run artifacts outside 
 
 ```bash
 BFCL_DATA=/path/outside/repo/bfcl
-HTTPS_PROXY=http://127.0.0.1:17890 python3 -B \
+python3 -B \
   examples/bench-adapters/bfcl-multiturn/prepare_data.py "$BFCL_DATA"
-docker build --network host --build-arg HTTPS_PROXY=http://127.0.0.1:17890 \
+docker build --network host --build-arg HTTPS_PROXY \
   -t orbit-bfcl-multiturn:2026.3.23 examples/bench-adapters/bfcl-multiturn
 BFCL_IMAGE=$(docker image inspect orbit-bfcl-multiturn:2026.3.23 --format '{{.Id}}')
 node packages/orbit/src/bin.ts bench add bfcl-multiturn "$BFCL_DATA" \

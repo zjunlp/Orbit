@@ -308,7 +308,7 @@ Only the environment variable's name is stored. For an already-running daemon, c
 in another shell does not change its environment. Reuse a locally downloaded authorized file if
 that is more convenient. Judge/model credentials remain separate evaluation settings.
 
-`--proxy http://127.0.0.1:17890` applies only to this preparation; Orbit does not change global
+`--proxy "$HTTPS_PROXY"` applies only to this preparation; Orbit does not change global
 Git, Docker or shell settings, or the benchmark's evaluation network rules. Direct recipe Docker
 builds use a scoped host-network build when a proxy is specified so a local HTTP proxy is reachable.
 Native helpers that download inside containers still require their documented reachable proxy

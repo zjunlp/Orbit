@@ -20,9 +20,8 @@ Identify the goal, affected modules and acceptance criteria. Read the context re
 
 ### Downloads
 
-- For downloads from overseas sources, the user-provided local HTTP proxy is
-  `http://127.0.0.1:17890`. Enable it only for the download command when needed:
-  `http_proxy=http://127.0.0.1:17890 https_proxy=http://127.0.0.1:17890 no_proxy=localhost,127.0.0.1 <download-command>`.
+- When a download needs a proxy, use the endpoint provided for the current machine.
+  Scope `http_proxy`, `https_proxy` and `no_proxy` to the download command.
 - Check proxy connectivity before retrying a failed download. Keep proxy settings scoped to the
   command; do not change global shell, Git or Docker settings. Keep datasets outside the source checkout.
 - Container loopback refers to the container itself. Container downloads require an explicitly
@@ -31,7 +30,7 @@ Identify the goal, affected modules and acceptance criteria. Read the context re
 ## 2. Git
 
 - Never edit, commit or push on `main`. Work on a task branch (`feat/…`, `fix/…`, `docs/…`, `refactor/…`).
-  Use a separate worktree beside the main checkout (`../infra-wt-<name>`) for concurrent tasks.
+  Use a separate worktree beside the main checkout (`../orbit-wt-<name>`) for concurrent tasks.
 - Stage only files of your task; review the full staged diff before committing.
 - Do not reset, clean, stash or overwrite work you did not create. Do not rewrite shared history or force-push `main`.
 - Push, open PRs and merge only as the user has authorized.

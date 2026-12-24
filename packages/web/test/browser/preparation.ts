@@ -563,7 +563,7 @@ try {
     .getByLabel("I have completed the official access requirements", { exact: true })
     .check();
   await page.getByText("Registration and download settings", { exact: true }).click();
-  await page.getByLabel("Download proxy (optional)").fill("http://127.0.0.1:17890");
+  await page.getByLabel("Download proxy (optional)").fill("http://proxy.example.org:8080");
   const definition = page.getByLabel("Import an existing benchmark JSON definition", {
     exact: true,
   });
@@ -593,7 +593,7 @@ try {
   );
   assert.equal(
     await page.getByLabel("Download proxy (optional)").inputValue(),
-    "http://127.0.0.1:17890",
+    "http://proxy.example.org:8080",
   );
   checks.push(
     "Definition import explains skipped preparation and clearing it restores the download/input draft",

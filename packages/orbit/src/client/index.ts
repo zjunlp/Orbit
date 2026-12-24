@@ -110,21 +110,14 @@ import {
 import { contentDigest } from "../lib/content-digest.ts";
 
 const Ok = z.object({ ok: z.boolean() });
+const ObservedSubmission = z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/) });
 const SubmissionEnvelope = RunSubmissionEnvelope.extend({ spec: z.unknown() });
 
 export class RunSubmissionProtocolError extends Error {
   readonly runId?: string;
   readonly run?: Run;
   constructor(value: unknown, requestId: string) {
-    const observed = z
-      .object({
-        id: z
-          .string()
-          .min(1)
-          .max(128)
-          .regex(/^[a-zA-Z0-9_-]+$/),
-      })
-      .safeParse(value);
+    const observed = ObservedSubmission.safeParse(value);
     const parsed = Run.safeParse(value);
     super(
       observed.success
@@ -133,6 +126,18 @@ export class RunSubmissionProtocolError extends Error {
     );
     this.runId = observed.success ? observed.data.id : undefined;
     this.run = parsed.success ? parsed.data : undefined;
+  }
+}
+
+export class BenchSubmissionProtocolError extends Error {
+  readonly jobId?: string;
+  constructor(value: unknown) {
+    const observed = ObservedSubmission.safeParse(value);
+    const jobId = observed.success ? observed.data.id : undefined;
+    super(
+      `Cannot verify the submission identity${jobId ? ` for Job ${jobId}` : ""}. Inspect the daemon's jobs before retrying.`,
+    );
+    this.jobId = jobId;
   }
 }
 
@@ -408,20 +413,31 @@ export class OrbitClient {
       timeoutMs: 180_000,
     });
   benchTaskFile = (id: string) => this.call(TaskFileInput, `/bench/jobs/${enc(id)}/tasks-file`);
-  benchSubmission = (requestId: string) =>
-    this.call(BenchSubmissionLookup, `/bench/submissions/${enc(requestId)}`);
+  benchSubmission = async (requestId: string) => {
+    const value = await this.call(z.unknown(), `/bench/submissions/${enc(requestId)}`);
+    const parsed = BenchSubmissionLookup.safeParse(value);
+    if (!parsed.success)
+      throw new BenchSubmissionProtocolError(
+        value && typeof value === "object" && "job" in value ? value.job : undefined,
+      );
+    return parsed.data;
+  };
   benchCheck = (spec: BenchJobSubmissionInput, folder?: string) =>
     this.call(BenchJobCheck, `/bench/jobs/check${folderQuery(folder)}`, {
       method: "POST",
       body: spec,
       timeoutMs: 600_000,
     });
-  benchSubmit = (spec: BenchJobSubmissionInput, folder?: string) =>
-    this.call(BenchJob, `/bench/jobs${folderQuery(folder)}`, {
+  benchSubmit = async (spec: BenchJobSubmissionInput, folder?: string) => {
+    const value = await this.call(z.unknown(), `/bench/jobs${folderQuery(folder)}`, {
       method: "POST",
       body: spec,
       timeoutMs: 600_000,
     });
+    const parsed = BenchJob.safeParse(value);
+    if (!parsed.success) throw new BenchSubmissionProtocolError(value);
+    return parsed.data;
+  };
   /**
    * Retain completed invalid retries only over non-valid slots.
    * Apply with the preview digest in `expect` to reject a changed consolidation plan.
