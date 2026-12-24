@@ -129,11 +129,18 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
           ...(local ? [`${ctx.node}:${local}`] : []),
           ...nodes.filter((n) => n.datasets.includes(m.dataset as string)).map((n) => n.name),
         ];
-        if (local && !existsSync(local))
-          add(name, false, `dataset ${m.dataset}: ${local} is registered but missing`);
-        else if (where.length === 0)
-          add(name, false, `dataset ${m.dataset} is not registered on any node`);
-        else add(name, true, `dataset ${m.dataset} (${m.mode}) on ${where.join(", ")}`);
+        if (where.length)
+          add(name, true, `dataset ${m.dataset} (${m.mode}) on ${where.join(", ")}`);
+        else {
+          const missing = ctx.deps.datasets?.get(m.dataset);
+          add(
+            name,
+            false,
+            missing
+              ? `dataset ${m.dataset}: ${missing.path} is registered but missing`
+              : `dataset ${m.dataset} is not registered on any node`,
+          );
+        }
       }
     }
     const out = await diskCheck(
@@ -289,7 +296,9 @@ export async function localBlocker(
     return `pinned to ${spec.resources.node}`;
   for (const m of spec.mounts)
     if (m.dataset && !ctx.deps.datasets?.path(m.dataset))
-      return `dataset ${m.dataset} not registered on this node`;
+      return ctx.deps.datasets?.get(m.dataset)
+        ? `dataset ${m.dataset} is registered but missing on this node`
+        : `dataset ${m.dataset} not registered on this node`;
   if (spec.auth) {
     const entry = ctx.deps.auth?.get(spec.auth);
     if (!entry) return `auth profile not found: ${spec.auth}`;

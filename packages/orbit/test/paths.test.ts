@@ -1,14 +1,42 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { orbitPaths, readConfig, writeConfig } from "../src/config/paths.ts";
+import { orbitPaths, readConfig, runDirs, writeConfig } from "../src/config/paths.ts";
 import { Folder, inFolder } from "../src/contracts/index.ts";
+import { processEnv, spawnProcess } from "../src/executor/process/group.ts";
 
 const home = mkdtempSync(join(tmpdir(), "orbit-paths-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 describe("data directory", () => {
+  it("anchors a relative home before a process changes working directory", async () => {
+    const root = join(home, "relative home");
+    const paths = orbitPaths({ ORBIT_HOME: relative(process.cwd(), root) });
+    expect(paths.home).toBe(root);
+    const dirs = runDirs(paths, "fixture");
+    mkdirSync(dirs.output, { recursive: true });
+    const exitFile = join(dirs.root, "exit-code");
+    const env = processEnv({
+      binDir: join(dirs.root, "bin"),
+      home: dirs.root,
+      exitFile,
+      extra: { ORBIT_OUTPUT: dirs.output },
+      base: { PATH: "/bin:/usr/bin" },
+    });
+    const child = spawnProcess({
+      cwd: dirs.root,
+      log: dirs.log,
+      env,
+      command: ["/bin/sh", "-c", 'printf done > "$ORBIT_OUTPUT/result"'],
+    });
+    child.ref();
+    expect(await once(child, "exit")).toEqual([0, null]);
+    expect(readFileSync(join(dirs.output, "result"), "utf8")).toBe("done");
+    expect(readFileSync(exitFile, "utf8").trim()).toBe("0");
+  });
+
   it("keeps run data in home by default, else the config file, else ORBIT_DATA", () => {
     const def = orbitPaths({ ORBIT_HOME: home });
     expect([def.data, def.dataSource, def.runs]).toEqual([home, "default", join(home, "runs")]);

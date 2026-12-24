@@ -36,9 +36,10 @@ export class DatasetRegistry {
     return this.read().find((d) => d.name === name) ?? null;
   }
 
-  /** Local path of `name`, or null when it is not registered here. */
+  /** Resolve a mount without dropping registrations on temporarily unavailable disks. */
   path(name: string): string | null {
-    return this.get(name)?.path ?? null;
+    const path = this.get(name)?.path;
+    return path && existsSync(path) ? path : null;
   }
 
   /** A manual registration; it drops any pulled provenance of the same name. */

@@ -101,7 +101,7 @@ export function writeConfig(file: string, c: OrbitConfig): void {
 }
 
 export function orbitPaths(env: NodeJS.ProcessEnv = process.env): OrbitPaths {
-  const home = env.ORBIT_HOME || join(homedir(), ".orbit");
+  const home = env.ORBIT_HOME ? resolve(env.ORBIT_HOME) : join(homedir(), ".orbit");
   const config = join(home, "config.json");
   if (env.ORBIT_DATA && !isAbsolute(env.ORBIT_DATA))
     throw new Error("ORBIT_DATA must be an absolute path");

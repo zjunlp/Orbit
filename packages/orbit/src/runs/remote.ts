@@ -227,7 +227,7 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
     return existing;
   }
   const spec = RunSpec.parse(input.spec);
-  const blocker = remoteExecutionBlocker(spec);
+  const blocker = remoteExecutionBlocker(spec, Boolean(ctx.staticChains));
   if (blocker) throw new UserError(blocker);
   if (spec.project && !input.workspace)
     throw new UserError("a project run needs its code snapshot");

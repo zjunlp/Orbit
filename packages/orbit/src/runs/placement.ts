@@ -93,7 +93,9 @@ export function targetBlocker(
 }
 
 /** Check the same execution constraints before dispatch and when accepting a new worker Run. */
-export function remoteExecutionBlocker(spec: RunSpec): string | null {
+export function remoteExecutionBlocker(spec: RunSpec, staticSplit: boolean): string | null {
+  if (staticSplit && spec.workload)
+    return "static-split workers cannot accept remote runs with workload";
   if (spec.backend !== "docker") return "process runs stay on the submitting node";
   if (spec.checkpoint) return "checkpoint runs stay on the submitting node";
   if (spec.services.length) return "runs with services stay on the submitting node";
@@ -114,7 +116,7 @@ export function remoteBlocker(spec: RunSpec, node: RemoteNode): string | null {
     node.resources.gpuSharingVersion !== 1
   )
     return "shared GPU reservations require an updated worker";
-  const blocker = remoteExecutionBlocker(spec);
+  const blocker = remoteExecutionBlocker(spec, Boolean(node.resources.admission?.staticSplit));
   if (blocker) return blocker;
   const host = spec.mounts.find((m) => m.source);
   if (host && !spec.solveInputs)

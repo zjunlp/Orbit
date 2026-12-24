@@ -54,7 +54,10 @@ export async function nodeInfo(deps: Omit<WorkerDeps, "bundles" | "token">): Pro
     resources: await deps.runs.resources(),
     leases: ledger.leases,
     queued: ledger.queued.length,
-    datasets: deps.datasets.list().map((d) => d.name),
+    datasets: deps.datasets
+      .list()
+      .filter((d) => existsSync(d.path))
+      .map((d) => d.name),
     profiles: await deps.profiles(),
   };
 }

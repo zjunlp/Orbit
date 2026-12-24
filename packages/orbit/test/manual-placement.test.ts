@@ -1,15 +1,18 @@
 // Real scheduler and SQLite. Telemetry, transport and process launch are explicit test doubles.
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { formatRun, formatRuns } from "../src/cli/format.ts";
+import { nodeInfo } from "../src/cluster/worker.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import type { NodeResources, Run, RunPlacement, RunSpecInput } from "../src/contracts/index.ts";
+import * as docker from "../src/executor/docker.ts";
 import type { RemoteNode } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
+import { DatasetRegistry } from "../src/workspace/datasets.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -44,7 +47,8 @@ function fixture(node = "primary") {
     })),
   };
   const probe = vi.fn(async () => resources);
-  const runs = new RunService({ store, paths, probe, queueGraceMs: 0 });
+  const datasets = new DatasetRegistry(paths.datasets);
+  const runs = new RunService({ store, paths, probe, datasets, queueGraceMs: 0 });
   const launch = vi
     .spyOn(runs as unknown as { launch(id: string): Promise<void> }, "launch")
     .mockResolvedValue();
@@ -53,7 +57,7 @@ function fixture(node = "primary") {
     store.close();
     rmSync(home, { recursive: true, force: true });
   });
-  return { runs, store, resources, probe, launch };
+  return { runs, store, resources, probe, launch, datasets, home };
 }
 
 const spec = (resources: RunSpecInput["resources"] = { gpus: 1 }): RunSpecInput => ({
@@ -174,6 +178,92 @@ it("previews without changes, rejects conflicting pins, and queues an exact busy
   });
   await expect(runs.place(run.id, { mode: "manual" })).rejects.toThrow(/undispatched/);
   expect(launch).toHaveBeenCalledExactlyOnceWith(run.id);
+});
+
+it("places mounts only on nodes where a registered dataset still exists", async () => {
+  const primary = fixture();
+  const worker = fixture("worker");
+  for (const f of [primary, worker]) {
+    const path = join(f.home, "data");
+    mkdirSync(path);
+    f.datasets.put({ name: "data", path });
+  }
+  const info = () =>
+    nodeInfo({ runs: worker.runs, datasets: worker.datasets, profiles: async () => [] });
+  const available = await info();
+  expect(available.datasets).toEqual(["data"]);
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  primary.runs.setRemote({
+    nodes: () => [{ ...available, online: true }],
+    dispatch,
+    cancel: async () => {},
+  });
+  renameSync(join(primary.home, "data"), join(primary.home, "moved"));
+  const input: RunSpecInput = {
+    ...spec(),
+    manual: false,
+    mounts: [{ dataset: "data", target: "/input", mode: "ro" }],
+  };
+  vi.spyOn(docker, "imageExists").mockResolvedValue(true);
+  const check = await primary.runs.check({ ...input, resources: { node: "worker" } });
+  expect(check.ok).toBe(true);
+  expect(check.checks.find((c) => c.name === "mount /input")?.detail).toBe(
+    "dataset data (ro) on worker",
+  );
+  const run = await primary.runs.submit(input);
+  await primary.runs.tick();
+  expect(primary.runs.get(run.id)).toMatchObject({ node: "worker", remote: true });
+  expect(primary.launch).not.toHaveBeenCalled();
+
+  renameSync(join(worker.home, "data"), join(worker.home, "moved"));
+  expect((await info()).datasets).toEqual([]);
+  expect(worker.datasets.get("data")).not.toBeNull();
+  await expect(
+    worker.runs.submitRemote({
+      id: run.id,
+      origin: primary.runs.nodeName,
+      spec: run.spec,
+      code: null,
+      workspace: null,
+      dockerfile: null,
+      agentBundle: null,
+    }),
+  ).rejects.toThrow(/dataset data.*missing/);
+  expect(worker.runs.get(run.id)).toBeNull();
+  renameSync(join(worker.home, "moved"), join(worker.home, "data"));
+  expect((await info()).datasets).toEqual(["data"]);
+});
+
+it("rejects static-split worker placement on both sides for hinted runs only", async () => {
+  const { runs } = fixture();
+  vi.stubEnv("ORBIT_SCHEDULING_POLICY", "static-split");
+  vi.stubEnv("ORBIT_STATIC_CHAINS", "one,two");
+  const worker = fixture("worker");
+  const node = remoteNode(await worker.runs.resources());
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  runs.setRemote({ nodes: () => [node], dispatch, cancel: async () => {} });
+  const workload = { chain: "experiment", batch: "initial" };
+  await expect(runs.submit({ ...spec({ node: node.name }), workload })).rejects.toThrow(
+    /static-split/,
+  );
+  const run = await runs.submit({ ...spec(), workload });
+  await expect(runs.place(run.id, target(node.name))).rejects.toThrow(/static-split/);
+  const incoming = {
+    id: run.id,
+    origin: runs.nodeName,
+    spec: run.spec,
+    code: null,
+    workspace: null,
+    dockerfile: null,
+    agentBundle: null,
+  };
+  await expect(worker.runs.submitRemote(incoming)).rejects.toThrow(/static-split/);
+  expect(worker.runs.get(run.id)).toBeNull();
+  expect(dispatch).not.toHaveBeenCalled();
+  const ordinary = await runs.submit(spec({ node: node.name }));
+  await worker.runs.submitRemote({ ...incoming, id: ordinary.id, spec: ordinary.spec });
+  await worker.runs.tick();
+  expect(worker.launch).toHaveBeenCalledExactlyOnceWith(ordinary.id);
 });
 
 it("keeps after.copy on the submitting node even when only the worker is free", async () => {

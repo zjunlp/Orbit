@@ -148,7 +148,7 @@ Web 的地址、侧栏与快捷键只在 `packages/web/src/routes.ts` 定义一�
 - **单实例**：打开数据库前独占 `<home>/daemon.lock`（PID、启动时刻、boot ID），失效锁可接管；CLI 用 spawn 锁串行自动启动。
 - **事务**：嵌套事务用 SAVEPOINT；Run change 事件只在最外层提交后发出。数据库版本高于程序支持时拒绝打开；
   需要迁移时先生成一致备份（`<db>.backups/`），失败回滚并停止启动。
-- **小状态与大数据分开**：`ORBIT_HOME`（默认 `~/.orbit`）放数据库、profile、配置与 daemon 端点；Run 目录、bench
+- **小状态与大数据分开**：`ORBIT_HOME`（默认 `~/.orbit`，相对路径在入口解析为绝对路径）放数据库、profile、配置与 daemon 端点；Run 目录、bench
   staging、代码 bundle 放在数据目录（`ORBIT_DATA`，否则 `config.json` 的 `dataDir`，否则 `ORBIT_HOME`），由 `orbit config data` 设置。
 - **私有权限**：Orbit 目录 0700，数据库与凭据/配置 JSON 0600，daemon 启动时收紧已有路径；无法收紧时 `doctor` 给出 `warn`。
 - **环境诊断**：`orbit doctor` 只读探测 Docker、GPU、磁盘与 Agent CLI，不创建 Run；需要写入证据时走普通 Run / `--smoke`。
@@ -229,7 +229,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 - **排队容量保护**：等待超过 `ORBIT_QUEUE_GRACE_SEC`（默认 300 s）的请求在资源不足时，用联合分配器推算活动租约清理后的
   可容纳分配并保护该容量；每节点最多保护一个请求。保护只在本轮调度内以临时分配表示，不写租约、不承诺开始时间。
 - **对账回收**（`runs/reconcile.ts`）：每 10 分钟（或 `orbit reconcile`）列出带本 home 标签的容器、网络与卷，只删除其 Run
-  已结束且清理确认、或记录已不存在的资源；任何列表失败则整轮跳过。
+  已结束且清理确认、或记录已不存在的资源；任何列表失败则整轮跳过。即使 Run 缺失或先前记录清理成功，本轮发现的相关资源也必须全部确认移除后才释放租约。恢复时在容器检查后重读 Run，保留并发写入的停止请求。
 - **阶段计时**。时间线 v2（`GET /bench/jobs/:id/timeline`）从当前 Job 的所有尝试、Run、租约、事件、用量和报告派生。保留原字段，新增 `measurement` 与 `analysis`。本地租约按物理 Run 计一次，按计划 Trial 计算有效产出。缺失时长不补零。
 - [测量、画像与回放](guides/scheduling-measurement.md)只读取既有记录。资源采样由客户端显式开启，框架改进与反馈由 SDK 调用方计时。画像按需生成，单 Job 校准和多链回放共用同一个离线事件循环。多链策略只读取已就绪任务、历史调度、当前占用和事前预测，后续批次在父批交付并经过改进延迟后开放。离线策略不参与 RunService 准入。
 - `POST /bench/schedule-trace` 在只读工作线程中导出多 Job 租约、阶段、排队原因与可选调用计时。数据库快照在读取旁路文件前释放。Web 与 daemon 共用 [orbit.schedule](guides/schedule-trace.md) 校验，v3 分开记录互斥阶段、可重叠调用及未结束调用，兼容读取 v1/v2。
@@ -409,7 +409,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   取消先保存 cancelled job 并取消关联 Run，再在后台推进 trial。
 - **请求预检**。`GET /benchmarks/:name/tasks?method=...` 标记逐题限制。`POST /bench/jobs/check` 与提交共用 `freezePlan`，核对任务、能力、安装、profile 和固定身份，返回任务集与配置修订。预检不登记请求或占用资源，提交时重查。
 - **提交身份**：`BenchJobSubmission.requestId` 与 Run 创建身份同一语义（§4.1）；`GET /bench/submissions/:requestId` 精确查询。
-  见[提交恢复](guides/evaluation-recovery.md)。
+  已受理后的等待错误用 `wait_failed` 并保留作业 ID。SDK 在首次确认时保存隐式全选的任务范围。首次追加任务时，Job 保留原始 `submittedTaskSet` 供回执丢失后核验。见[提交恢复](guides/evaluation-recovery.md)。
 - **任务集冻结**：`orbit bench split` 按 SHA-256(seed, suite, task) 确定性生成 evolve/gate/final 任务文件与 `split.json` 清单；
   `bench run --tasks-file` 提交时 daemon 校验原始字节哈希、清单与重算的划分摘要，job 保存 `taskSet` 与已验证原文。见[任务集](guides/task-sets.md)。
 - **配置版本与来源**（`MethodRevision`，`harness/revision.ts`）：提交时保存每个配置的 `revision` 与 `basis`（Agent、模型、effort、
@@ -449,7 +449,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 - **指标**（`contracts.MetricSpec`，规则只在 `contracts/metrics.ts`）：适配器在 `tasks` 回复声明至多 20 个指标（至多一个 primary），
   `score` 回复给出每个 trial 的值。内置指标 `score` = `100 · score / maxScore`（%）始终存在。
 - **Orbit 有效口径**：只用 valid trial；先在每个任务内对 seed 取均值，再对任务取均值；标准误按任务聚类，给出 95% CI。
-  跨 job 对比给出全部均值、配对均值和相对基线的配对差（CI 不含 0 才判为更好/更差）。参照 Anthropic《A statistical approach to model evaluations》。
+  跨 job 对比给出全部均值、配对均值和相对基线的配对差（CI 不含 0 才判为更好/更差）。指标单位或优化方向冲突、基准不同且缺少共同内容摘要时，只保留各列结果和不可配对原因 `unpairedReason`。参照 Anthropic《A statistical approach to model evaluations》。
 - **官方口径**：adapter 声明的 `OfficialRule`（`errors: exclude|fail`、`unit: sample|task`、`failValue`、`metric`）在提交时冻结，
   在 job × method 层计算并与 Orbit 口径并列显示、分别命名；有样本未计入即标 `partial`。不以重算值冒充官方分数。
 - **采用关系**。独立计划样本进入统计，同条件重试和重判不增加分母。报告中 `attempt` 为 Trial 内执行序号，`scoring` 为本次执行内评分序号，均从 1 开始。Run 与单个或同批所有 Trial 的关联在 Run 接受事务中写入。
@@ -585,8 +585,8 @@ calibration  empty / oracle / 重复的期望，及其依据
   URL、固定修订与文件选择一致，则原地复用而不重复下载。见[拉取数据集](guides/datasets.md)。
 - **实验配置导出**（`bench/experiment.ts`，`contracts/experiment.ts`）：`GET /bench/experiment-config?job=…` 只读作业提交时冻结的内容，汇总
   benchmark 身份、登记与资源配置摘要、可用的内容摘要、按路径匹配的数据集版本、任务、方法与结果。旧作业缺少记录时明确提示。
-  `rerun` 保留显式版本并为可固定的宿主 CLI 填入观测到的版本。复跑核对登记、资源配置及已记录的内容摘要。
-  `--strict` 还要求每个被测方法都有匹配的精确身份。整批先检查身份是否齐全，daemon 逐作业复核并提交。见[实验配置](guides/experiment-config.md)。
+  Web 复用设置保留显式 Agent 版本与候选反馈配置。`rerun` 保留显式版本并为可固定的宿主 CLI 填入观测到的版本。复跑核对登记、资源配置及已记录的内容摘要。
+  `--strict` 还要求每个被测方法都有匹配的精确身份。多作业重跑先整批预检，daemon 逐作业复核并提交。部分受理后可用 `--resume` 按原请求身份恢复。见[实验配置](guides/experiment-config.md)。
 
 ### 7.9 任务形态与环境
 
@@ -690,7 +690,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **接入**。主 daemon 使用本机 OpenSSH 别名，采集 Linux 主机与 GPU 观测。只读、离线或环境不满足的节点不接收新任务。
   `NodeStatus.observeOnly` 表示保存的只读选择，`mode` 表示当前上报能力。观测复用 SSH 会话，显式只读时跳过 Docker 检查与 worker 准备。
   执行节点按需缓存经摘要校验的运行时和程序，通过 SSH 转发访问仅监听回环的 daemon。独立的 worker 会话凭据只驻内存，集群协议为 3。
-- **放置**。自动模式先本机再按名尝试在线 worker。手动等待仍是 queued，不参与容量保护。只有未派发的排队 Run 能改目标。
+- **放置**。自动模式先本机再按名尝试在线 worker。仅将路径仍存在的登记数据集用于选机和心跳。启用静态分区的节点不发送或接收带工作负载提示的远派请求。手动等待仍是 queued，不参与容量保护。只有未派发的排队 Run 能改目标。
   放置选择只收窄原请求，提交身份不变。预览考虑已发布的队列保护，不占资源。调度器复查后才获租，已派发未上报的资源由主机预测预留。
 - **派发**。主节点持久化 starting 和 remote 后按同一 Run ID 发送。worker 只在本机执行。进程、服务、检查点、一般宿主挂载、非空 `after.copy` 和无快照项目留在本机。
   worker 明确拒单后，删除同步记录、解除预留、重新排队或完成取消及记录事件在同一事务内完成。
