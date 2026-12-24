@@ -17,7 +17,8 @@ function sourceFile(path: string) {
     /\/embodied\/profiles\/[\w-]+\.json$/.test(path)
   );
 }
-const webFile = /^(?:index\.html|THIRD_PARTY_LICENSES\.md|assets\/[\w-]+\.(?:js|css))$/;
+const webFile =
+  /^(?:index\.html|THIRD_PARTY_LICENSES\.md|assets\/(?:[\w-]+\.(?:js|css)|orbit-icon-[\w-]{8}\.png|(?:inter|jetbrains-mono)-[\w-]+-[\w-]{8}\.woff2))$/;
 
 // Restrict checkouts to indexed sources. Archives without Git metadata still use
 // the same file type, directory and symlink checks.

@@ -51,8 +51,18 @@ it("only ships indexed project resources and generated web assets from a checkou
     expect(copy("checkout")).toEqual(["adapter.py"]);
     const web = join(root, "packages/web/dist/assets");
     mkdirSync(web, { recursive: true });
-    writeFileSync(join(web, "app-123.js"), "fixture");
-    expect(assetFilter(root)(join(web, "app-123.js"))).toBe(true);
+    const filter = assetFilter(root);
+    for (const file of [
+      "app-123.js",
+      "app-123.css",
+      "orbit-icon-abcdefgh.png",
+      "inter-greek-wght-normal-12345678.woff2",
+      "jetbrains-mono-latin-ext-wght-normal-ab_cd-12.woff2",
+    ]) {
+      writeFileSync(join(web, file), "fixture");
+      expect(filter(join(web, file))).toBe(true);
+      checkPackageFiles([`package/dist/web/assets/${file}`]);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -70,6 +80,8 @@ it("rejects stray tar members even if introduced after copying", () => {
     "bench-assets/examples/sample/.marker",
     "plugin/skills/.env",
     "web/assets/local.txt",
+    "web/assets/personal.png",
+    "web/assets/local.woff2",
     "assets/python/credentials.json",
     "assets/python/x.pyc",
     "assets/python/__pycache__/main.py",

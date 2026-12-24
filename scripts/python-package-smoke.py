@@ -110,12 +110,16 @@ def exercise(cli, python, directory, env, manifest):
         info = json.loads(endpoint.read_text())
         read_url(f"{info['url']}/api/v1/health", info["token"])
         html = read_url(info["url"])
-        assets = re.findall(r'(?:src|href)="(/assets/[^" ]+)"', html)
+        assets = set(re.findall(r'(?:src|href)="(/assets/[^" ]+)"', html))
         assert assets, "Web page must reference bundled assets"
+        web = payload / "dist/web"
+        for css in web.glob("assets/*.css"):
+            assets.update(re.findall(r"/assets/[\w.-]+", css.read_text()))
         for asset in assets:
-            # Fonts and images need only a successful HTTP response, not text decoding.
+            expected = (web / asset.lstrip("/")).read_bytes()
             with HTTP.open(info["url"] + asset, timeout=15) as response:
                 assert response.status == 200
+                assert response.read() == expected, asset
         print(f"{directory.name}: CLI, argv, module, assets, daemon and Web passed without system Node/npm", flush=True)
     finally:
         if endpoint.exists():

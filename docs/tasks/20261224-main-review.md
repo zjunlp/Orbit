@@ -21,9 +21,10 @@ Resolve the 14 review findings against `9ff46d05` and remove machine-specific ex
 
 | Check | Revision | Result | Notes |
 | --- | --- | --- | --- |
-| `pnpm verify` | 9ff46d05 + fixes | passed | 2,319 passed, 61 skipped, including format, lint, types, boundaries and build in the gate |
+| `pnpm verify` | 9ff46d05 + fixes | passed | 2,319 tests passed, 61 skipped. Format, lint, types, boundaries and build passed. |
 | Python SDKs | same | passed | Evaluation 80 passed, Embodied 210 passed and 1 skipped |
 | Package checks | same | passed | npm install, 64 guides, wheel and source build, strict metadata, pip and uv installs, archive inspection |
+| Web assets | same | passed | All 69 files matched in each archive. Installed responses matched HTML and CSS references. Test packages missing the icon or fonts failed as expected. |
 | Docker | same | passed | Three CPU cases covering snapshots, failure cleanup and cancellation |
 | Browser | same | passed | Chromium comparison and preparation flows with simulated HTTP responses |
 | Recovery and placement | same | passed | Local process output and exit files, simulated Docker failures and remote workers |

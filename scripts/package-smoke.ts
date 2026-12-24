@@ -247,9 +247,18 @@ try {
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /<html/);
-  const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^" ]+)"/g)];
-  assert.ok(assets.length > 0, "bundled Web assets must be referenced");
-  for (const asset of assets) assert.equal((await fetch(`${info.url}${asset[1]}`)).status, 200);
+  const assets = new Set(html.match(/\/assets\/[\w.-]+/g) ?? []);
+  assert.ok(assets.size > 0, "bundled Web assets must be referenced");
+  const webRoot = join(pkg, "dist/web");
+  for (const css of globSync("assets/*.css", { cwd: webRoot }))
+    for (const [url] of readFileSync(join(webRoot, css), "utf8").matchAll(/\/assets\/[\w.-]+/g))
+      assets.add(url);
+  for (const asset of assets) {
+    const expected = readFileSync(join(webRoot, asset));
+    const response = await fetch(info.url + asset);
+    assert.equal(response.status, 200);
+    assert.ok(expected.equals(Buffer.from(await response.arrayBuffer())), asset);
+  }
   console.log(
     "package smoke passed: installed CLI, npx, exports/types, daemon HTTP, Web, assets and licenses",
   );
