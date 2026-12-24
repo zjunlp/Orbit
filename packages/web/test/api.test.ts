@@ -36,6 +36,25 @@ it("submits the reviewed evaluation with its folder and preserves adapter capabi
   expect(JSON.parse(fetch.mock.calls[1]?.[1].body)).toEqual(spec);
 });
 
+it.each(["benchCheck", "benchSubmit"] as const)("guards Agent release pins in %s", async (op) => {
+  const spec = {
+    benchmark: "demo",
+    tasks: ["task"],
+    methods: [{ name: "coding", agent: "codex", auth: "work", agentVersion: "1.2.3" }],
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json({ checks: ["bench.agentVersion"] }))
+    .mockResolvedValueOnce(Response.json({}));
+  vi.stubGlobal("fetch", fetch);
+  await expect(api[op](spec)).rejects.toThrow("Update the daemon");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls[0]?.[0]).toBe("/api/v1/health");
+  await api[op](spec);
+  expect(JSON.parse(fetch.mock.calls[2]?.[1].body)).toEqual(spec);
+});
+
 it("carries the consolidation preview digest through the Web API", async () => {
   const plan = {
     digest: "a".repeat(64),

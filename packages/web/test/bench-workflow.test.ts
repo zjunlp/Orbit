@@ -121,6 +121,44 @@ describe("GUI evaluation workflow", () => {
     expect(comparisonChange(null, 0, true)).toBe("unavailable");
     expect(comparisonChange(0, 1, true, false)).toBe("unavailable");
   });
+  it("waits for legacy job definitions before reporting paired differences", () => {
+    const c = compareJobs(
+      ["left", "right"].map((id) => ({
+        job: job(id),
+        trials: [trial("a", "baseline", 0), trial("a", "candidate", 1)],
+      })),
+    );
+    const legacy = { ...c, jobs: undefined };
+    const pending = withBaseline(legacy, "right/candidate");
+    expect(pending.stats.score?.unpairedReason).toContain("Missing evaluation metadata");
+    expect(pending.stats.score?.columns["left/baseline"]?.diff).toBeNull();
+    expect(withBaseline(legacy, "", c.jobs?.slice(0, 1)).stats.score?.pairedTasks).toBe(0);
+    expect(withBaseline(legacy, "", c.jobs).stats.score?.pairedTasks).toBe(1);
+  });
+  it("keeps incompatible comparisons unpaired after changing the baseline", () => {
+    const a = job("left"),
+      b = job("right");
+    b.spec.benchmark = "other";
+    const c = compareJobs(
+      [a, b].map((job) => ({
+        job,
+        trials: [trial("a", "baseline", 0), trial("a", "candidate", 1)],
+      })),
+    );
+    const rebased = withBaseline(c, "right/candidate");
+    expect(rebased.columns[0]?.key).toBe("right/candidate");
+    expect(rebased.stats.score?.unpairedReason).toContain("Different benchmarks");
+    expect(rebased.stats.score?.columns["left/baseline"]?.diff).toBeNull();
+    expect(
+      changedRows(
+        rebased,
+        { name: "score", higherIsBetter: true },
+        "right/candidate",
+        "left/baseline",
+        "regressed",
+      ),
+    ).toEqual([]);
+  });
   it("lists tasks the daemon could not pair as unavailable, not improved", () => {
     const c = {
       columns: [],

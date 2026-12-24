@@ -1,4 +1,4 @@
-import { pairedDiff } from "@zjunlp/orbit/metrics";
+import { comparisonMetric, pairedDiff } from "@zjunlp/orbit/metrics";
 import type { BenchCompare, BenchJob, Trial } from "../../lib/api.ts";
 
 export const MAX_COMPARE_JOBS = 40;
@@ -94,14 +94,26 @@ export function changedRows(
   );
 }
 
-export function withBaseline(comparison: BenchCompare, baseline: string): BenchCompare {
+export function withBaseline(
+  comparison: BenchCompare,
+  baseline: string,
+  jobs = comparison.jobs,
+): BenchCompare {
   const selected = comparison.columns.find((c) => c.key === baseline);
-  if (!selected || comparison.columns[0]?.key === baseline) return comparison;
-  const columns = [selected, ...comparison.columns.filter((c) => c.key !== baseline)];
+  const columns =
+    selected && comparison.columns[0]?.key !== baseline
+      ? [selected, ...comparison.columns.filter((c) => c.key !== baseline)]
+      : comparison.columns;
+  const rebase = columns !== comparison.columns;
+  let changed = rebase;
   const stats = { ...comparison.stats };
   for (const metric of comparison.metrics) {
     const previous = comparison.stats[metric.name];
-    if (!previous) continue;
+    if (!previous || previous.unpairedReason) continue;
+    // Older daemons could pair metrics even when their units or directions differ.
+    const { mismatch } = comparisonMetric(jobs, metric, columns);
+    if (!rebase && !mismatch) continue;
+    changed = true;
     const means = (key: string) =>
       new Map(
         comparison.rows.flatMap((row) => {
@@ -112,20 +124,21 @@ export function withBaseline(comparison: BenchCompare, baseline: string): BenchC
             : [[row.task, { mean: value }] as const];
         }),
       );
-    const base = means(baseline);
+    const base = mismatch ? null : means(baseline);
     stats[metric.name] = {
       ...previous,
+      ...(mismatch && { unpairedReason: mismatch, pairedTaskIds: [], pairedTasks: 0 }),
       columns: Object.fromEntries(
         columns.map((column) => [
           column.key,
           {
             all: previous.columns[column.key]?.all ?? null,
-            paired: previous.columns[column.key]?.paired ?? null,
-            diff: column.key === baseline ? null : pairedDiff(base, means(column.key)),
+            paired: mismatch ? null : (previous.columns[column.key]?.paired ?? null),
+            diff: !base || column.key === baseline ? null : pairedDiff(base, means(column.key)),
           },
         ]),
       ),
     };
   }
-  return { ...comparison, columns, stats };
+  return changed ? { ...comparison, columns, stats } : comparison;
 }

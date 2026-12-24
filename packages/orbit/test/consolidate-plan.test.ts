@@ -1,6 +1,7 @@
 // Pure completed-record fixtures: no daemon, store, files or executor.
 import { describe, expect, it } from "vitest";
 import { planConsolidation, type Transport } from "../src/bench/consolidate.ts";
+import { taskSetDigest } from "../src/bench/task-sets.ts";
 import {
   AuthProfile,
   BenchJob,
@@ -224,6 +225,28 @@ it.each([false, true])(
     expect(plan.removedRuns).not.toContain("extra.new-verify");
   },
 );
+
+it("preserves the first submitted task set across repeated appends and storage reads", () => {
+  const f = fixture();
+  const append = (target: BenchJobDetail, task: string) => {
+    const donor = f.detail(task, [task], "valid");
+    const plan = planConsolidation({
+      ...f,
+      target,
+      donors: [donor],
+      flags: { sources: [task], appendTasks: true },
+    });
+    return { job: BenchJob.parse(plan.job), trials: plan.trials, summary: [] };
+  };
+  const original = taskSetDigest(f.target.job.spec.tasks);
+  expect(f.target.job.submittedTaskSet).toBeUndefined();
+  const first = append(f.target, "new");
+  expect(first.job.submittedTaskSet).toBe(original);
+  expect(first.job.taskSet).toBe(taskSetDigest(["a", "old", "new"]));
+  const second = append(first, "next");
+  expect(second.job.submittedTaskSet).toBe(original);
+  expect(second.job.taskSet).toBe(taskSetDigest(["a", "old", "new", "next"]));
+});
 
 it.each([false, true])(
   "accepts equivalent transport only when allowTransportDifferences=%s",

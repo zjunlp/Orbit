@@ -91,6 +91,61 @@ it("shows recorded coverage on comparisons without changing score statistics", (
   expect(formatTokens({ ...tokens, costUsd: 0.123 })).toContain("$0.123000 reported");
 });
 
+it("shows the original units without ranking incompatible values from an older daemon", () => {
+  const metric = (unit: string) => ({
+    name: "latency",
+    label: "Latency",
+    unit,
+    higherIsBetter: false,
+    primary: true,
+  });
+  const jobs = ["job", "other"].map((id, i) => ({
+    id,
+    spec: { benchmark: "fixture", methods: [{ name: "m", agent: "empty" }] },
+    state: "done",
+    createdAt: "",
+    endedAt: null,
+    metrics: [metric(i ? "ms" : "s")],
+  }));
+  const stat = (mean: number) => ({ mean, se: null, ci: null, tasks: 1, trials: 1 });
+  const c = BenchCompare.parse({
+    jobs,
+    columns: jobs.map(({ id }) => ({ key: id, jobId: id, method: "m" })),
+    rows: [
+      {
+        task: "a",
+        counts: { job: "1/1", other: "1/1" },
+        values: { latency: { job: 1, other: 1000 } },
+      },
+    ],
+    metrics: [metric("s")],
+    stats: {
+      latency: {
+        pairedTasks: 1,
+        columns: {
+          job: { all: stat(1), paired: stat(1), diff: null },
+          other: { all: stat(1000), paired: stat(1000), diff: stat(999) },
+        },
+      },
+    },
+  });
+  vi.mocked(useAsync)
+    .mockReturnValueOnce({
+      data: { value: c, receivedAt: "2026-12-02T00:00:00Z" },
+      error: null,
+      loading: false,
+      reload: vi.fn(),
+    })
+    .mockReturnValueOnce({ data: undefined, error: null, loading: true, reload: vi.fn() });
+  const html = renderToStaticMarkup(<BenchComparePage />);
+  expect(html).toContain("1 s");
+  expect(html).toContain("1000 ms");
+  expect(html).toContain("Metric units differ");
+  expect(html).not.toContain("999 s");
+  expect(html).not.toContain("best in row");
+  expect(html).not.toContain("Individual means");
+});
+
 it("keeps unmeasured resource fields unknown in Run details and retains OOM", () => {
   const usage = RunUsage.parse({
     samples: 0,

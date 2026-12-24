@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packages/orbit/assets/python'))
-from orbit_evals import EvaluationClient, EvaluationConflict, EvaluationError, EvaluationRejected, source_digest, snapshot
+from orbit_evals import EvaluationClient, EvaluationConflict, EvaluationError, EvaluationRejected, Ticket, source_digest, snapshot
 from orbit_evals import (EvaluationResult, evaluation_metric, evaluation_request, evaluation_samples,
                          feedback_samples)
 from orbit_evals.protocol import encode
@@ -49,6 +49,8 @@ class FakeCLI(EvaluationClient):
                 if self.reject:
                     raise EvaluationRejected('conflicting request')
                 identity=args[args.index('--request-id')+1]
+                if not body.get('tasks') and not body.get('samplePlan'):
+                    body['tasks'] = ['one']
                 result={'id':'job-1','state':'done','spec':body,'submission':{'requestId':identity,'payloadDigest':digest}}
                 self.jobs.setdefault(identity,result)
                 if self.uncertain:
@@ -512,14 +514,91 @@ class EvaluationTests(unittest.TestCase):
 
     def test_checkpoint_prevents_redelivery_of_expanded_aggregate(self):
         ticket = self.ready()
-        next(iter(self.client.jobs.values()))['spec']['tasks'].append('two')
+        self.expand_job()
+        with self.assertRaisesRegex(EvaluationConflict, 'sample coverage'):
+            self.client.wait(ticket, on_invalid='return')
+        self.assertFalse(any(c[0] == 'evidence' for c in self.client.calls))
+
+    def expand_job(self):
+        job = next(iter(self.client.jobs.values()))
+        job['spec']['tasks'].append('two')
+        job.update(submittedTaskSet='a' * 12, taskSet='b' * 12)
         trials = self.client.detail['trials']
         trials.append({**trials[0], 'task':'two', 'id':'job-1.00002'})
         entries = self.client.report['methods'][0]['entries']
         entries.append({**entries[0], 'task':'two', 'trial':'job-1.00002'})
+
+    def test_ticket_retains_implicit_tasks_across_retries_and_reconnection(self):
+        self.fixture()
+        ticket = self.client.prepare({**self.body, 'tasks': []})
+        original = ticket.read()
+        self.client.uncertain = True
+        self.client.submit(ticket)
+        self.assertEqual(ticket.read()['body'], original['body'])
+        self.assertEqual(ticket.read()['payload_digest'], original['payload_digest'])
+        reader = FakeCLI(self.root / 'reader')
+        reader.jobs, reader.detail, reader.report = self.client.jobs, self.client.detail, self.client.report
+        reopened = Ticket(ticket.path)
+        self.assertTrue(reader.wait(reopened, prefetch=())['validity']['valid'])
+        self.expand_job()
+        reader.submit(reopened)
         with self.assertRaisesRegex(EvaluationConflict, 'sample coverage'):
-            self.client.wait(ticket, on_invalid='return')
-        self.assertFalse(any(c[0] == 'evidence' for c in self.client.calls))
+            reader.wait(reopened, on_invalid='return')
+        self.assertFalse(any(c[0] == 'evidence' for c in reader.calls))
+
+    def test_implicit_ticket_without_first_acknowledgement_cannot_adopt_current_scope(self):
+        self.fixture()
+        ticket = self.client.prepare({**self.body, 'tasks': []})
+        legacy = ticket.read()
+        self.client.submit(ticket)
+        ticket.path.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(EvaluationConflict, 'original evaluation scope'):
+            self.client.wait(ticket)
+
+    def test_recreated_ticket_and_lost_ack_cannot_pin_an_already_expanded_job(self):
+        self.fixture()
+        body = {**self.body, 'tasks': []}
+        original = self.client.submit(self.client.prepare(body))
+        identity = original.read()['request_id']
+        self.expand_job()
+        reader = FakeCLI(self.root / 'reader')
+        reader.jobs = self.client.jobs
+        for lost in (False, True):
+            reader.uncertain = lost
+            fresh = reader.prepare(body, request_id=identity)
+            with self.assertRaisesRegex(EvaluationConflict, 'task set expanded'):
+                reader.submit(fresh)
+            self.assertNotIn('acknowledgement', fresh.read())
+            self.assertFalse(reader._pending)
+        reader.close()
+        self.assertFalse(any(c[:2] == ('bench','cancel') for c in reader.calls))
+
+    def test_checkpoint_lost_before_ack_cannot_freeze_expanded_job_on_resume(self):
+        self.fixture()
+        checkpoint = self.root / 'lost'
+        self.client.evaluate({**self.body, 'tasks': []}, checkpoint=checkpoint, prefetch=())
+        first = copy.deepcopy(self.client.report)
+        self.expand_job()
+        self.client.report['revision'] = 2
+        self.client.reports = [first, self.client.report]
+        self.assertEqual(self.client.resume(checkpoint)['report'], first)
+        ticket = Ticket(checkpoint / 'ticket.json')
+        data = ticket.read()
+        for key in ('tasks', 'job_id', 'revision', 'report_digest', 'validity'):
+            del data['checkpoint'][key]
+        ticket._save(data)
+        with self.assertRaisesRegex(EvaluationConflict, 'task set expanded'):
+            self.client.resume(checkpoint)
+        self.assertNotIn('tasks', ticket.read()['checkpoint'])
+
+    def test_implicit_tasks_on_direct_and_checkpoint_evaluations(self):
+        self.fixture()
+        body = {**self.body, 'tasks': []}
+        self.assertTrue(self.client.evaluate(body, prefetch=())['validity']['valid'])
+        checkpoint = self.root / 'receipt'
+        self.client.jobs.clear()
+        self.client.evaluate(body, checkpoint=checkpoint, prefetch=())
+        self.assertTrue(self.client.resume(checkpoint)['validity']['valid'])
 
     def test_sample_plan_uses_explicit_sample_ids(self):
         self.fixture()

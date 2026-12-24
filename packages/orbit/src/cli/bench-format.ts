@@ -13,6 +13,7 @@ import {
   sampleLabel,
 } from "../contracts/index.ts";
 import {
+  comparisonMetric,
   fmtCi,
   fmtMetric,
   formatOfficialCoverage,
@@ -325,31 +326,38 @@ export function formatCompare(c: BenchCompare, metric?: string): string {
       `metric ${metric} is not shared by these jobs (${c.metrics.map((x) => x.name).join(", ")})`,
     );
   const st = c.stats[m.name];
+  const { forJob, mismatch } = comparisonMetric(c.jobs, m, c.columns);
+  const reason = st?.unpairedReason ?? mismatch;
   const keys = c.columns.map((x) => x.key);
   const col = (k: string) => st?.columns[k];
   const rows = [[`TASK · ${m.label}`, ...keys]];
   for (const r of c.rows)
     rows.push([
       r.task,
-      ...keys.map((k) => {
-        const n = r.counts[k];
-        return n ? `${fmtMetric(r.values[m.name]?.[k], m)} (${n})` : "";
+      ...c.columns.map(({ key, jobId }) => {
+        const n = r.counts[key];
+        return n ? `${fmtMetric(r.values[m.name]?.[key], forJob(jobId))} (${n})` : "";
       }),
     ]);
-  rows.push(["mean (all tasks)", ...keys.map((k) => statText(col(k)?.all ?? undefined, m))]);
   rows.push([
-    `mean (paired, ${st?.pairedTasks ?? 0} tasks)`,
-    ...keys.map((k) => statText(col(k)?.paired ?? undefined, m)),
+    "mean (all tasks)",
+    ...c.columns.map(({ key, jobId }) => statText(col(key)?.all ?? undefined, forJob(jobId))),
   ]);
-  rows.push([
-    `Δ vs ${keys[0] ?? "-"} (paired)`,
-    ...keys.map((k, i) => {
-      const d = col(k)?.diff;
-      if (i === 0 || !d) return i === 0 ? "" : "-";
-      const ci = fmtCi(d, m);
-      return `${fmtMetric(d.mean, m, true)}${ci ? ` ${ci}` : ""}`;
-    }),
-  ]);
+  if (!reason) {
+    rows.push([
+      `mean (paired, ${st?.pairedTasks ?? 0} tasks)`,
+      ...keys.map((k) => statText(col(k)?.paired ?? undefined, m)),
+    ]);
+    rows.push([
+      `Δ vs ${keys[0] ?? "-"} (paired)`,
+      ...keys.map((k, i) => {
+        const d = col(k)?.diff;
+        if (i === 0 || !d) return i === 0 ? "" : "-";
+        const ci = fmtCi(d, m);
+        return `${fmtMetric(d.mean, m, true)}${ci ? ` ${ci}` : ""}`;
+      }),
+    ]);
+  }
   rows.push([
     "tokens (all solve attempts)",
     ...c.columns.map((column) => formatTokenUsage(column.tokenUsage)),
@@ -357,7 +365,9 @@ export function formatCompare(c: BenchCompare, metric?: string): string {
   const others = c.metrics.filter((x) => x.name !== m.name).map((x) => x.name);
   return [
     table(rows),
-    "± is the 95% CI clustered by task; Δ is the mean per-task difference on tasks both columns have.",
+    reason
+      ? `No paired result. ${reason}`
+      : "± is the 95% CI clustered by task; Δ is the mean per-task difference on tasks both columns have.",
     ...(others.length ? [`other metrics: ${others.join(", ")} (--metric <name>)`] : []),
   ].join("\n");
 }

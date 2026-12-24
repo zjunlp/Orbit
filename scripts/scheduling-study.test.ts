@@ -172,7 +172,60 @@ describe("multi-job replay", () => {
   });
 });
 
+function measured(t: ReturnType<typeof trace>, revision: string, identity: string | null) {
+  const run = t.runs[0];
+  if (!run) throw new Error("missing test run");
+  return {
+    ...t,
+    analysis: {
+      asOf: t.endedAt,
+      benchmark: "fixture",
+      benchmarkDigest: "fixture-v1",
+      methods: { v1: { revision, identity } },
+      report: null,
+      complete: true,
+      trialCount: 1,
+      validExecuted: 1,
+      measuredRuns: 1,
+      peakLeases: 1,
+      meanLeases: 1,
+      executionSeconds: 1,
+      lastTrialSeconds: null,
+      publicationSeconds: null,
+      validPerHour: null,
+      trials: [
+        {
+          id: run.trials[0],
+          state: "done",
+          evaluation: "valid",
+          imported: false,
+          solveRunId: run.runId,
+          verifyRunId: null,
+          priorAttempts: 0,
+          priorScorings: 0,
+          releasedAt: t.endedAt,
+        },
+      ],
+    },
+  };
+}
+
 describe("contention and admission", () => {
+  it("does not attribute changes of candidate or unknown versions to concurrency", () => {
+    const history = ["a", "b", "c"].flatMap((task, i) => [
+      trace(task, i * 1100, 0, 1000, 0, task),
+      trace(`${task}x`, 5000, 0, 3000, 0, task),
+    ]);
+    const estimate = (annotate: (t: ReturnType<typeof trace>, slow: boolean) => unknown) =>
+      fitContention(history.flatMap((t, i) => workload(annotate(t, i % 2 === 1)).work)).solve;
+    expect(estimate((t, slow) => measured(t, "same", slow ? "B" : "A"))).toEqual({
+      groups: 0,
+      exponent: 0,
+    });
+    expect(estimate((t, slow) => measured(t, slow ? "H1" : "H0", null)).groups).toBe(0);
+    expect(estimate((t) => t).groups).toBe(0);
+    expect(estimate((t) => measured(t, "H0", null)).groups).toBe(3);
+  });
   it("fits matched contrasts only with support and never uses failures as training targets", () => {
     const rows = ["a", "b", "c"]
       .flatMap((task, i) => {
@@ -183,7 +236,7 @@ describe("contention and admission", () => {
           trace(`${task}y`, begin + 200, 20, 40, 0, task),
         ];
       })
-      .flatMap((t) => workload(t).work);
+      .flatMap((t) => workload(measured(t, "H0", "same")).work);
     const fit = fitContention(rows);
     expect(fit.startup.groups).toBe(3);
     expect(fit.startup.exponent).toBeCloseTo(1);

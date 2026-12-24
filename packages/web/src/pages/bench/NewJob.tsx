@@ -1883,6 +1883,7 @@ function MethodEditor({
                   const agent = e.target.value;
                   onChange({
                     agent,
+                    agentVersion: "",
                     auth: "",
                     ...(index === 0 && (d.name === d.agent || d.name === "default")
                       ? { name: agent }
@@ -1995,6 +1996,18 @@ function MethodEditor({
               Run parameters <span className="muted">· {params.join(" · ") || "Defaults"}</span>
             </summary>
             <div className="col" style={{ gap: 12, marginTop: 12 }}>
+              {cli && (
+                <label className="bench-field">
+                  Agent CLI version
+                  <input
+                    className="input"
+                    value={d.agentVersion}
+                    maxLength={64}
+                    onChange={(e) => onChange({ agentVersion: e.target.value })}
+                    placeholder="Node default"
+                  />
+                </label>
+              )}
               <label className="bench-field">
                 Reasoning effort
                 <input

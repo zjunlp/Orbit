@@ -137,6 +137,14 @@ For explicit lifecycle control use `ticket = client.prepare(body)`, `client.subm
 `client.wait(ticket)`. `Ticket(path)` reopens a retained request. Use `client.cancel(ticket)` for
 cancellation. The CLI offers the corresponding submission and inspection commands.
 
+For an implicit selection of all tasks, keep the ticket saved by `submit`. It records the tasks
+returned in the first acknowledgement. Retrying with that ticket preserves the selection even if
+the job later grows through consolidation. `wait` rejects an expanded result or a legacy all-task
+ticket without the original selection. When consolidation appends tasks, the daemon retains the
+original task-set digest in `submittedTaskSet`. A new ticket reusing that request ID cannot adopt
+the larger selection. This marker is unavailable for expansions made before the upgrade.
+To inspect the current job separately, use `client.result(job_id)`.
+
 ```sh
 orbit bench submit evaluation.json --plan --json
 orbit bench submit evaluation.json --check --json

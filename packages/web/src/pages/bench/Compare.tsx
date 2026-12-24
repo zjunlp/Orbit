@@ -1,4 +1,4 @@
-import { fmtCi, fmtMetric, verdict } from "@zjunlp/orbit/metrics";
+import { comparisonMetric, fmtCi, fmtMetric, verdict } from "@zjunlp/orbit/metrics";
 import {
   CiBars,
   ciTitle,
@@ -165,9 +165,10 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
   const linkedBaseline = original.columns.find(
     (x) => x.jobId === query.get("baselineJob") && x.method === query.get("baselineMethod"),
   );
-  const c = withBaseline(original, query.get("baseline") ?? linkedBaseline?.key ?? "");
+  const c = withBaseline(original, query.get("baseline") ?? linkedBaseline?.key ?? "", jobs);
   const [metric, setMetric] = useMetric(c.metrics);
   const st = c.stats[metric.name];
+  const { forJob } = comparisonMetric(jobs, metric, c.columns);
   const paired = st?.pairedTasks ?? 0;
   const base = c.columns[0]?.key;
   const col = (k: string) => st?.columns[k];
@@ -268,9 +269,10 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
         </div>
         {target && !delta && (
           <div role="status">
-            {st?.pairedTaskIds
-              ? "No tasks have matching samples, conditions and valid values across all setups."
-              : "No task has a valid value for this metric in both selected setups."}
+            {st?.unpairedReason ??
+              (st?.pairedTaskIds
+                ? "No tasks have matching samples, conditions and valid values across all setups."
+                : "No task has a valid value for this metric in both selected setups.")}
           </div>
         )}
         {baseline && selected && jobs && (
@@ -324,7 +326,7 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
                           ) : (
                             <ScoreCell
                               value={v}
-                              metric={metric}
+                              metric={forJob(x.jobId)}
                               evaluation={v === null ? "unknown" : "valid"}
                               note={n}
                               href={`${jobPath(x.jobId)}?view=list&task=${encodeURIComponent(r.task)}&method=${encodeURIComponent(x.method)}`}
@@ -348,14 +350,15 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
                   <td>{kind === "all" ? "Mean (all tasks)" : `Mean (paired, ${paired})`}</td>
                   {c.columns.map((x) => {
                     const s = col(x.key)?.[kind] ?? null;
+                    const own = forJob(x.jobId);
                     return (
                       <td key={x.key}>
                         <ScoreCell
                           value={s?.mean ?? null}
-                          metric={metric}
+                          metric={own}
                           evaluation={s ? "valid" : "unknown"}
-                          note={fmtCi(s, metric) || undefined}
-                          title={ciTitle(s, metric)}
+                          note={fmtCi(s, own) || undefined}
+                          title={ciTitle(s, own)}
                         />
                       </td>
                     );
@@ -402,25 +405,27 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
           </table>
         </section>
       </section>
-      <section className="card">
-        <div className="card-h">
-          {paired > 0 ? "Paired means" : "Individual means"}{" "}
-          <span className="sub">
-            {metric.label} · {paired > 0 ? `paired tasks (${paired})` : "different task sets"}
-          </span>
-        </div>
-        <div className="card-b">
-          <CiBars
-            metric={metric}
-            rows={c.columns.map((x) => ({
-              key: x.key,
-              label: x.key,
-              href: jobPath(x.jobId),
-              s: (paired > 0 ? col(x.key)?.paired : col(x.key)?.all) ?? null,
-            }))}
-          />
-        </div>
-      </section>
+      {!st?.unpairedReason && (
+        <section className="card">
+          <div className="card-h">
+            {paired > 0 ? "Paired means" : "Individual means"}{" "}
+            <span className="sub">
+              {metric.label} · {paired > 0 ? `paired tasks (${paired})` : "different task sets"}
+            </span>
+          </div>
+          <div className="card-b">
+            <CiBars
+              metric={metric}
+              rows={c.columns.map((x) => ({
+                key: x.key,
+                label: x.key,
+                href: jobPath(x.jobId),
+                s: (paired > 0 ? col(x.key)?.paired : col(x.key)?.all) ?? null,
+              }))}
+            />
+          </div>
+        </section>
+      )}
     </>
   );
 }

@@ -18,7 +18,7 @@ export type Work = Span & {
   children: Work[];
 };
 
-function workFor(run: TimelineRun): Work {
+function workFor(run: TimelineRun, jobId: string, analysis: BenchTimeline["analysis"]): Work {
   const { at, phase, runId: id } = run;
   if (run.measurement?.remote) throw new Error(`${id}: remote Runs are unsupported`);
   if (run.measurement && run.measurement.cleanup !== "done")
@@ -42,10 +42,23 @@ function workFor(run: TimelineRun): Work {
   const released = time("released");
   if (submitted > leased || leased > started || started > ended || ended > released)
     throw new Error(`${id}: non-monotone Run timestamps`);
+  const method = run.method ? analysis?.methods[run.method] : undefined;
+  // A display name alone cannot identify a candidate across jobs.
+  const candidate =
+    method?.revision || method?.identity ? [method.revision, method.identity] : [jobId];
   return {
     id,
     request: run.measurement?.reserved ?? run.requested,
-    cohort: JSON.stringify([phase, run.tasks, run.method, run.backend, run.requested]),
+    cohort: JSON.stringify([
+      analysis?.benchmark,
+      analysis?.benchmarkDigest,
+      phase,
+      run.tasks,
+      run.method,
+      candidate,
+      run.backend,
+      run.requested,
+    ]),
     failed: run.state !== "succeeded",
     timedOut: run.measurement?.timedOut === true,
     verify: phase === "verify",
@@ -73,7 +86,7 @@ export function workload(input: unknown) {
   const solves = new Map<string, Work>();
   const verifies = new Map<string, Work>();
   for (const run of runs) {
-    const item = workFor(run);
+    const item = workFor(run, jobId, analysis);
     work.push(item);
     const owners = item.verify ? verifies : solves;
     for (const trial of run.trials) {
@@ -110,9 +123,6 @@ export function workload(input: unknown) {
     analysis.validExecuted !== analysis.trials.filter((t) => t.evaluation === "valid").length
   )
     throw new Error("inconsistent valid trial count");
-  for (const item of work) {
-    item.cohort = JSON.stringify([analysis?.benchmark, analysis?.benchmarkDigest, item.cohort]);
-  }
   return {
     id: jobId,
     work,

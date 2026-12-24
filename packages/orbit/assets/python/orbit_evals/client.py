@@ -14,7 +14,7 @@ import time
 import uuid
 
 from .checkpoint import (EvaluationConflict, EvaluationError, EvaluationRejected, Ticket,
-                         check_scope, claim, fingerprint)
+                         check_scope, claim, fingerprint, save_acknowledgement)
 from .protocol import encode, write_json
 
 
@@ -258,8 +258,9 @@ class EvaluationClient:
         return json.loads(self._read("bench", "submission", str(uuid.UUID(request_id)), "--json").stdout)["job"]
 
     def submit(self, ticket):
-        data = ticket.read()
-        self._submit(ticket, data, self._identity(data))
+        with claim(ticket.path.parent):
+            data = ticket.read()
+            self._submit(ticket, data, self._identity(data))
         return ticket
 
     def _submit(self, ticket, data, digest):
@@ -297,6 +298,7 @@ class EvaluationClient:
                                       request_id=identity) from exc
         try:
             self._match(job, identity, digest)
+            save_acknowledgement(ticket, data, job)
         except EvaluationConflict:
             with self._lock:
                 if prior is None and self._pending.get(identity) is entry:
@@ -661,15 +663,11 @@ class EvaluationClient:
                         ticket._save(data)
                     raise
             else:
+                save_acknowledgement(ticket, data, job)
                 with self._lock:
                     if self._closing:
                         raise EvaluationError("evaluation client is closing")
                     self._pending[identity] = {"job_id": job["id"], "digest": digest}
-            if receipt is not None and "job_id" not in receipt:
-                receipt["job_id"] = job["id"]
-                if not data["body"].get("tasks") and not data["body"].get("samplePlan"):
-                    receipt["tasks"] = job["spec"]["tasks"]
-                ticket._save(data)
             if call and call.cancelled:
                 call.stop(self)
                 raise EvaluationError("evaluation cancelled while submitting", job_id=job["id"])

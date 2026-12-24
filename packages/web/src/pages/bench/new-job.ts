@@ -52,6 +52,7 @@ export interface MethodDraft {
   id: string;
   name: string;
   agent: Method["agent"];
+  agentVersion: string;
   policyRef: string;
   candidate?: Method["candidate"];
   model: string;
@@ -70,6 +71,7 @@ export function methodDraft(method: Method): MethodDraft {
     id: `method-draft-${++draftSequence}`,
     name: method.name,
     agent: method.agent,
+    agentVersion: method.agentVersion ?? "",
     policyRef: method.policyRef ?? "",
     ...(method.candidate ? { candidate: structuredClone(method.candidate) } : {}),
     model: method.model ?? "",
@@ -84,12 +86,22 @@ export function methodDraft(method: Method): MethodDraft {
 
 const profileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const release = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Keep the complete candidate for daemon validation; the form does not edit its execution contract. */
 function candidateInput(value: unknown): NonNullable<Method["candidate"]> {
-  const fields = ["source", "digest", "command", "env", "passEnv", "mounts", "inputKind"];
+  const fields = [
+    "source",
+    "digest",
+    "command",
+    "env",
+    "passEnv",
+    "mounts",
+    "inputKind",
+    "feedback",
+  ];
   const absolute = (path: unknown) =>
     typeof path === "string" &&
     path.startsWith("/") &&
@@ -113,6 +125,13 @@ function candidateInput(value: unknown): NonNullable<Method["candidate"]> {
     value.inputKind !== "workspace"
   )
     throw new Error("Candidate inputKind must be text or workspace.");
+  if (
+    value.feedback !== undefined &&
+    (typeof value.feedback !== "string" ||
+      value.feedback.length > 200 ||
+      !/^[A-Za-z0-9_-][A-Za-z0-9_.,-]*\.jsonl?$/.test(value.feedback))
+  )
+    throw new Error("Candidate feedback must name a JSON or JSONL file in the solve output.");
   if (
     value.env !== undefined &&
     (!isObject(value.env) ||
@@ -181,6 +200,7 @@ export function profileAllowed(profile: AuthProfile, agent: string, definition?:
 export function runParameters(d: MethodDraft) {
   if (d.candidate || (!isCliAgent(d.agent) && d.agent !== "external")) return [];
   const parts = [];
+  if (isCliAgent(d.agent) && d.agentVersion) parts.push(`CLI ${d.agentVersion}`);
   if (d.effort.trim()) parts.push(`${d.effort.trim()} effort`);
   if (isCliAgent(d.agent) && d.bundle.trim()) parts.push("Custom bundle");
   if (d.agent === "external") {
@@ -242,6 +262,11 @@ export function buildMethods(
     if (capabilities && !capabilityAllows(capabilities.methods, d.agent))
       throw new Error(`${name}: ${d.agent} is not supported by this environment.`);
     const m: Method = { name, agent: d.agent };
+    if (d.agentVersion) {
+      if (!isCliAgent(d.agent) || !release.test(d.agentVersion))
+        throw new Error(`${name}: agentVersion must be a CLI Agent release such as 1.2.3.`);
+      m.agentVersion = d.agentVersion;
+    }
     if (
       d.candidate &&
       (d.agent !== "external" ||
@@ -318,6 +343,7 @@ export function importMethods(text: string): MethodDraft[] {
   const keys = [
     "name",
     "agent",
+    "agentVersion",
     "candidate",
     "model",
     "auth",
@@ -335,6 +361,8 @@ export function importMethods(text: string): MethodDraft[] {
     }
     if (v.agent === "policy")
       throw new Error("Choose registered policies in the frozen sample plan workflow.");
+    if (v.agentVersion !== undefined && (typeof v.agentVersion !== "string" || !v.agentVersion))
+      throw new Error("Configuration agentVersion must be a non-empty release string.");
     for (const key of ["model", "auth", "entrypoint", "effort", "bundle"]) {
       if (v[key] !== undefined && typeof v[key] !== "string")
         throw new Error(`Configuration ${key} must be text.`);

@@ -402,16 +402,17 @@ export function planConsolidation(input: {
       moved.push(r);
     }
   }
-  if (target.job.taskFile && taskSetDigest(taskIds) !== taskSetDigest(target.job.spec.tasks))
+  const previousTaskSet = taskSetDigest(target.job.spec.tasks);
+  const taskSet = taskSetDigest(taskIds);
+  const appended = taskSet !== previousTaskSet;
+  if (target.job.taskFile && appended)
     throw new UserError(
       "cannot append tasks to a job submitted from a task file; submit a new job",
     );
   const job = {
     ...target.job,
-    ...(target.job.taskSet !== undefined ||
-    taskSetDigest(taskIds) !== taskSetDigest(target.job.spec.tasks)
-      ? { taskSet: taskSetDigest(taskIds) }
-      : {}),
+    ...(appended && !target.job.submittedTaskSet ? { submittedTaskSet: previousTaskSet } : {}),
+    ...(target.job.taskSet !== undefined || appended ? { taskSet } : {}),
     spec: { ...target.job.spec, tasks: [...taskIds], ...(prompts && { taskPrompts: prompts }) },
     resources: Object.keys(resources).length ? resources : null,
     state: "done" as const,

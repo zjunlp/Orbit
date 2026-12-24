@@ -69,13 +69,38 @@ def fingerprint(value):
     return "sha256:" + hashlib.sha256(encode(value)).hexdigest()
 
 
+def save_acknowledgement(ticket, data, job):
+    """Freeze the daemon's selection once, outside the request covered by payload_digest."""
+    receipt = data.get("checkpoint")
+    implicit = not data["body"].get("tasks") and not data["body"].get("samplePlan")
+    if receipt is None:
+        if not implicit:
+            return
+        receipt = data.setdefault("acknowledgement", {})
+    if "job_id" in receipt:
+        if receipt["job_id"] != job["id"]:
+            raise EvaluationConflict("Job differs from the original acknowledgement")
+        return
+    if implicit and job.get("submittedTaskSet") and job["submittedTaskSet"] != job.get("taskSet"):
+        raise EvaluationConflict("job task set expanded before the original selection was recorded",
+                                 job_id=job["id"], request_id=data["request_id"])
+    receipt["job_id"] = job["id"]
+    if implicit:
+        receipt["tasks"] = job["spec"]["tasks"]
+    ticket._save(data)
+
+
 def check_scope(data, job, trials):
     """A consolidation may extend the Job while retaining its original submission identity."""
     spec = data["body"]
     if spec.get("samplePlan"):
         slots = [(s["taskId"], None, s["sampleId"]) for s in spec["samplePlan"]["items"]]
     else:
-        tasks = spec.get("tasks") or data.get("checkpoint", {}).get("tasks") or job["spec"]["tasks"]
+        receipt = data.get("checkpoint") or data.get("acknowledgement", {})
+        tasks = spec.get("tasks") or receipt.get("tasks")
+        if not tasks or receipt.get("job_id", job["id"]) != job["id"]:
+            raise EvaluationConflict("cannot verify the original evaluation scope from this ticket",
+                                     job_id=job["id"], request_id=data["request_id"])
         slots = [(task, seed, None) for task in tasks for seed in range(1, spec.get("seeds", 1) + 1)]
     expected = Counter((m["name"], *slot) for m in spec["methods"] for slot in slots)
     actual = Counter((t["method"], t["task"], t.get("seed"), t.get("sampleRef")) for t in trials)

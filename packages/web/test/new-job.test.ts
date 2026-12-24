@@ -131,6 +131,19 @@ it("imports external policy settings and CLI bundles without silently dropping t
   expect(buildMethods(importMethods(JSON.stringify(methods)))).toEqual(methods);
 });
 
+it("keeps a pinned Agent release in imported, reused and derived evaluation requests", () => {
+  const method = { name: "coding", agent: "codex", auth: "work", agentVersion: "1.2.3" };
+  const job = { ...source, spec: { ...source.spec, methods: [method] } };
+  for (const drafts of [
+    importMethods(JSON.stringify([method])),
+    copiedMethods(job, "", "").map(methodDraft),
+    copiedMethods(job, "coding", "").map(methodDraft),
+  ]) {
+    expect(drafts.map(runParameters)).toEqual([["CLI 1.2.3"]]);
+    expect(evaluationSpec(fields, buildMethods(drafts), tasks, job).methods).toEqual([method]);
+  }
+});
+
 it("rejects malformed imports and incompatible credential fields", () => {
   for (const value of [
     {},
@@ -141,6 +154,10 @@ it("rejects malformed imports and incompatible credential fields", () => {
     [{ name: "p", agent: "external", entrypoint: "p:factory", auth: "cli-profile" }],
     [{ ...empty, config: {} }],
     [{ ...empty, model: "unexpected" }],
+    [{ ...empty, agentVersion: "1.2.3" }],
+    ...["", 1, "bad version"].map((agentVersion) => [
+      { name: "coding", agent: "codex", auth: "work", agentVersion },
+    ]),
     [{ name: "p", agent: "external", entrypoint: "p:factory", config: { temperature: 0 } }],
   ])
     expect(() => importMethods(JSON.stringify(value))).toThrow();
@@ -630,6 +647,7 @@ describe("benchmark candidate configurations", () => {
     agent: "external",
     candidate: {
       source: "/experiments/candidate",
+      feedback: "candidate-trace.jsonl",
       digest: `sha256:${"a".repeat(64)}`,
       command: ["python3", "/orbit-candidate/solve.py", "literal ' argument"],
       env: { MODEL: "fixture", MAX_TOKENS: "2048" },
@@ -699,6 +717,9 @@ describe("benchmark candidate configurations", () => {
   it("rejects malformed or credential-bearing candidate imports", () => {
     for (const change of [
       { inputKind: "unsupported" },
+      { feedback: "../trace.jsonl" },
+      { feedback: "trace.log" },
+      { feedback: 23 },
       { source: "relative" },
       { digest: "unpinned" },
       { command: "shell text" },

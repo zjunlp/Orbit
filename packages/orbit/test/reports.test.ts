@@ -11,10 +11,13 @@ import {
   sameResults,
   summarize,
 } from "../src/bench/summary.ts";
+import { formatCompare } from "../src/cli/bench-format.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterTasksResponse,
+  BenchCompare,
   BenchJob,
+  MetricSpec,
   OfficialRule,
   OfficialValue,
   Outcome,
@@ -88,6 +91,92 @@ it("does not pair seed jobs across different or unresolved input versions", () =
     const stats = compare(left, right);
     expect(stats?.pairedTasks).toBe(0);
     expect(Object.values(stats?.columns ?? {})[1]?.diff).toBeNull();
+  }
+});
+
+it("requires a shared content digest to pair the same task ID across benchmarks", () => {
+  const a = job(),
+    b = job();
+  b.id = "other";
+  b.spec.benchmark = "different";
+  const compare = () =>
+    compareJobs([
+      { job: a, trials: [trial("l", "a", 1, outcome("valid", 0))] },
+      { job: b, trials: [trial("r", "a", 1, outcome("valid", 1))] },
+    ]);
+  const c = compare();
+  expect(c.stats.score).toMatchObject({
+    pairedTaskIds: [],
+    pairedTasks: 0,
+    columns: { "other/m": { all: { mean: 100 }, paired: null, diff: null } },
+  });
+  expect(formatCompare(c)).toContain("Different benchmarks");
+  a.benchmarkContent = b.benchmarkContent = { digest: "same", shared: [], tasks: {} };
+  expect(compare().stats.score?.columns["other/m"]?.diff?.mean).toBe(100);
+});
+
+it("keeps original units and omits pairing when metric units or directions conflict", () => {
+  const setup = (id: string, unit: string, higherIsBetter: boolean, latency: number) => ({
+    job: {
+      ...job(),
+      id,
+      metrics: [
+        MetricSpec.parse({
+          name: "latency",
+          label: "Latency",
+          unit,
+          higherIsBetter,
+          primary: true,
+        }),
+      ],
+    },
+    trials: [trial(id, "a", 1, outcome("valid", 1, { metrics: { latency } }))],
+  });
+  const a = setup("a", "s", false, 1);
+  const c = BenchCompare.parse(compareJobs([a, setup("b", "ms", false, 1000)]));
+  expect(c.stats.latency).toMatchObject({
+    pairedTaskIds: [],
+    pairedTasks: 0,
+    unpairedReason: "Metric units differ across jobs.",
+    columns: {
+      "a/m": { all: { mean: 1 }, paired: null, diff: null },
+      "b/m": { all: { mean: 1000 }, paired: null, diff: null },
+    },
+  });
+  expect(c.stats.score?.pairedTasks).toBe(1);
+  const text = formatCompare(c);
+  expect(text).toContain("Metric units differ");
+  expect(text).toContain("1 s");
+  expect(text).toContain("1000 ms");
+  expect(text).not.toContain("999");
+  const reversed = compareJobs([a, setup("b", "s", true, 2)]);
+  expect(reversed.stats.latency?.unpairedReason).toContain("directions");
+  expect(reversed.stats.latency?.columns["b/m"]?.diff).toBeNull();
+  const compatible = compareJobs([a, setup("b", "s", false, 2)]);
+  expect(compatible.stats.latency?.columns["b/m"]?.diff?.mean).toBe(1);
+  const legacy = formatCompare({ ...compatible, jobs: undefined });
+  expect(legacy).toContain("Missing evaluation metadata");
+  expect(legacy).not.toContain("2 s");
+  expect(legacy).not.toContain("Δ vs");
+});
+
+it("keeps both results when a display name matches another job ID in either order", () => {
+  const original = job(),
+    named = job();
+  named.id = "other";
+  named.spec.name = original.id;
+  const left = { job: named, trials: [trial("l", "a", 1, outcome("valid", 0))] };
+  const right = { job: original, trials: [trial("r", "a", 1, outcome("valid", 1))] };
+  for (const inputs of [
+    [left, right],
+    [right, left],
+  ]) {
+    const c = compareJobs(inputs);
+    expect(c.columns.map((x) => x.key)).toEqual(inputs.map((x) => `${x.job.id}/m`));
+    expect(c.rows[0]?.values.score).toEqual({ "job/m": 100, "other/m": 0 });
+    expect(c.rows[0]?.counts).toEqual({ "job/m": "1/1", "other/m": "1/1" });
+    expect(c.stats.score?.columns["job/m"]?.all?.mean).toBe(100);
+    expect(c.stats.score?.columns["other/m"]?.all?.mean).toBe(0);
   }
 });
 

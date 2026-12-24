@@ -43,6 +43,7 @@ import type {
   ExperimentConfig,
   FolderMoveResult,
   FolderStat,
+  Health,
   Ledger,
   LogChunk,
   MethodList,
@@ -186,6 +187,18 @@ async function reportEvidence(
 }
 
 const enc = encodeURIComponent;
+
+async function postEvaluation<T>(path: string, spec: BenchJobSubmissionInput, folder: string) {
+  if (spec.methods.some((method) => method.agentVersion)) {
+    const health = await req<Health>("/health", { cache: "no-store" });
+    if (!health.checks?.includes("bench.agentVersion"))
+      throw new Error("Update the daemon before using a pinned Agent CLI version.");
+  }
+  return req<T>(`${path}${folder ? `?folder=${enc(folder)}` : ""}`, {
+    method: "POST",
+    body: JSON.stringify(spec),
+  });
+}
 
 export const api = {
   health: () => req<{ ok: boolean }>("/health"),
@@ -335,15 +348,9 @@ export const api = {
   benchTaskFile: (id: string, signal?: AbortSignal) =>
     req<TaskFileInput>(`/bench/jobs/${enc(id)}/tasks-file`, { signal, cache: "no-store" }),
   benchCheck: (spec: BenchJobSubmissionInput, folder = "") =>
-    req<BenchJobCheck>(`/bench/jobs/check${folder ? `?folder=${enc(folder)}` : ""}`, {
-      method: "POST",
-      body: JSON.stringify(spec),
-    }),
+    postEvaluation<BenchJobCheck>("/bench/jobs/check", spec, folder),
   benchSubmit: (spec: BenchJobSubmissionInput, folder = "") =>
-    req<BenchJob>(`/bench/jobs${folder ? `?folder=${enc(folder)}` : ""}`, {
-      method: "POST",
-      body: JSON.stringify(spec),
-    }),
+    postEvaluation<BenchJob>("/bench/jobs", spec, folder),
   benchSubmission: (requestId: string, signal?: AbortSignal) =>
     req<BenchSubmissionLookup>(`/bench/submissions/${enc(requestId)}`, { signal }),
   benchJobsPage: (filter: BenchJobFilter = {}, signal?: AbortSignal) => {

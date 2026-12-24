@@ -6,7 +6,7 @@
 // clustered by task (the seeds of a task are not independent samples), and comparisons use paired
 // per-task differences, following the usual practice of model evaluation reports.
 
-import type { Outcome, ReportEntry, Trial, TrialVerification } from "./bench.ts";
+import type { BenchCompare, Outcome, ReportEntry, Trial, TrialVerification } from "./bench.ts";
 import type { RunUsage } from "./runs.ts";
 
 /** The scoring a report entry adopted and the attempt it belongs to, as the trial now records them. */
@@ -179,6 +179,43 @@ export function resolveMetrics(declared: readonly MetricDef[]): MetricDef[] {
 
 export const primaryMetric = (ms: readonly MetricDef[]): MetricDef =>
   ms.find((m) => m.primary) ?? ms[0] ?? SCORE_METRIC;
+
+/** The shared name selects a metric. Individual values retain each job's own scale. */
+export function comparisonMetric(
+  jobs: BenchCompare["jobs"],
+  metric: MetricDef,
+  columns: readonly { jobId: string }[],
+) {
+  const byJob = new Map<string, MetricDef>();
+  const first = jobs?.[0];
+  let mismatch: string | undefined;
+  for (const job of jobs ?? []) {
+    if (first && job.id !== first.id) {
+      if (
+        job.benchmarkContentIssue ||
+        first.benchmarkContentIssue ||
+        job.benchmarkContent?.digest !== first.benchmarkContent?.digest
+      )
+        mismatch ??= "Benchmark content differs or could not be verified.";
+      else if (!job.benchmarkContent && job.spec.benchmark !== first.spec.benchmark)
+        mismatch ??= "Different benchmarks have no shared content digest.";
+    }
+    const own = resolveMetrics(job.metrics).find((m) => m.name === metric.name);
+    if (!own) continue;
+    byJob.set(job.id, own);
+    if ((own.unit ?? "") !== (metric.unit ?? "")) mismatch = "Metric units differ across jobs.";
+    else if (own.higherIsBetter !== metric.higherIsBetter)
+      mismatch ??= "Metric directions differ across jobs.";
+  }
+  // A legacy response can lack the definitions of one or more jobs.
+  const ids = new Set(columns.map((c) => c.jobId));
+  if (ids.size > 1 && [...ids].some((id) => !byJob.has(id))) {
+    mismatch ??= "Missing evaluation metadata. Reload the comparison or update the daemon.";
+    const raw: MetricDef = { ...metric, unit: undefined, range: undefined, reference: undefined };
+    return { forJob: (id: string) => byJob.get(id) ?? raw, mismatch };
+  }
+  return { forJob: (id: string) => byJob.get(id) ?? metric, mismatch };
+}
 
 /** A trial's value of a metric; null when the trial has none. */
 export function metricValue(o: MetricSource | null | undefined, name: string): number | null {

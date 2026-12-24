@@ -23,6 +23,7 @@ import {
 } from "../contracts/index.ts";
 import {
   aggregate,
+  comparisonMetric,
   metricValue,
   pairedDiff,
   primaryMetric,
@@ -498,12 +499,14 @@ export function compareJobs(
   jobs: { job: BenchJob; trials: Trial[] }[],
   getRun?: (id: string) => Run | null,
 ): BenchCompare {
-  // Jobs may share a name: fall back to the job id so every column key is unique.
+  // Reserve IDs before using display names so a name cannot take another job's fallback.
+  const ids = new Set(jobs.map(({ job }) => job.id));
   const keys = new Set<string>();
   const columns = jobs.flatMap(({ job, trials }) =>
     job.spec.methods.map((m) => {
       let key = jobs.length > 1 ? `${job.spec.name ?? job.id}/${m.name}` : m.name;
-      if (keys.has(key)) key = `${job.id}/${m.name}`;
+      if (keys.has(key) || (job.spec.name && job.spec.name !== job.id && ids.has(job.spec.name)))
+        key = `${job.id}/${m.name}`;
       keys.add(key);
       const own = trials.filter((t) => t.method === m.name);
       return { key, jobId: job.id, method: m.name, trials: own, valid: own.filter(isValid) };
@@ -533,11 +536,7 @@ export function compareJobs(
     ),
   }));
   const planned = comparedJobs.some((job) => Boolean(job.spec.samplePlan));
-  const first = comparedJobs[0];
-  const sameContent =
-    first &&
-    comparedJobs.every((job) => isDeepStrictEqual(contentCondition(job), contentCondition(first)));
-  const constrained = !sameContent || planned || comparedJobs.some((job) => job.spec.taskPrompts);
+  const constrained = planned || comparedJobs.some((job) => job.spec.taskPrompts);
   const matchingPrompt = (task: string) =>
     comparedJobs.every((job) =>
       isDeepStrictEqual(job.spec.taskPrompts?.[task], comparedJobs[0]?.spec.taskPrompts?.[task]),
@@ -557,10 +556,11 @@ export function compareJobs(
   const stats: BenchCompare["stats"] = {};
   for (const m of metrics) {
     const ms = means[m.name] ?? [];
+    const { mismatch: unpairedReason } = comparisonMetric(comparedJobs, m, columns);
     const paired = new Set(
       tasks.filter(
         (task) =>
-          sameContent &&
+          !unpairedReason &&
           ms.every((x) => x.has(task)) &&
           matchingPrompt(task) &&
           (!planned || matchedSamples(task)),
@@ -569,7 +569,8 @@ export function compareJobs(
     const base = ms[0];
     stats[m.name] = {
       pairedTasks: paired.size,
-      ...(constrained ? { pairedTaskIds: [...paired] } : {}),
+      ...(unpairedReason ? { unpairedReason } : {}),
+      ...(unpairedReason || constrained ? { pairedTaskIds: [...paired] } : {}),
       columns: Object.fromEntries(
         columns.map((c, i) => {
           const x = ms[i] ?? new Map();
@@ -579,7 +580,7 @@ export function compareJobs(
               all: aggregate(x),
               paired: aggregate(x, paired),
               diff:
-                i > 0 && base
+                i > 0 && base && !unpairedReason
                   ? pairedDiff(
                       constrained ? new Map([...base].filter(([task]) => paired.has(task))) : base,
                       constrained ? new Map([...x].filter(([task]) => paired.has(task))) : x,
