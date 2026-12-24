@@ -192,6 +192,8 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 
 ### 4.2 资源账本与准入
 
+[调度问题模型](scheduling-model.md)区分框架等待的报告组、Bench 冻结的评测位置和 RunService 可准入的物理 Run。下文规定实际准入契约。
+
 - 同时设置正有限的 `ORBIT_BENCH_RESERVATION_CPUS` 和 `ORBIT_BENCH_RESERVATION_MEM_GB` 后，本机带 `bench` 和 `job` 标签的 Docker 或 Compose 评测按原值和各自上限的较小值预约无 GPU 的主角色。服务全额记账，租约汇总实际分配。默认关闭。
 - 可行性仍检查原始单任务需求。运行器、Compose 校验和容器上限使用原始配置。预约低于实际峰值可能造成争用或 OOM，需检查宿主机余量与峰值。
 

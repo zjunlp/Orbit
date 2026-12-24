@@ -23,6 +23,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 - [20261219](20261219-rsi-scheduling-p1.md) Confirm I/O pressure and separate host and inference admission limits
 - [20261219](20261219-rsi-scheduling-delivery.md) Prioritize complete RSI reports and recover admission below the initial limit
 - [20261219](20261219-rsi-scheduling-p0.md) Opt-in RSI structure, first-lease coverage and bounded admission recovery
+- [20261219](20261219-scheduling-model.md) Scheduling inputs, per-task requirements, resource controls and feedback objectives
 - [20261217](20261217-sampling-config.md) Configurable Run and node sampling with windowed history
 - [20261217](20261217-adaptive-concurrency.md) Shared adaptive Docker admission and window evidence
 - [20261217](20261217-online-forecasts.md) Shared online scheduling estimates from a cold start
