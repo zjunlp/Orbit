@@ -8,6 +8,38 @@
   height: auto;
   min-height: 28px;
 }
+.settings-storage .card-b {
+  gap: 14px;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-base);
+}
+.settings-disk {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+}
+.settings-disk > div:first-child {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.settings-disk .btn {
+  flex: none;
+}
+.settings-disk code {
+  white-space: pre-wrap;
+}
+.settings-disk .num {
+  line-height: var(--ctrl-sm);
+}
+.settings-storage summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+.settings-storage p {
+  max-width: 75ch;
+  margin: 8px 0;
+  color: var(--text-2);
+}
 .settings-list-description {
   margin: 12px 0 0;
   font-size: var(--fs-sm);

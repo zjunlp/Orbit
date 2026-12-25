@@ -15,11 +15,19 @@ Use Linux, Node.js 24.18+ (24.x), Git and Docker usable without sudo. GPU runs a
 drivers and the NVIDIA Container Toolkit or CDI. No source checkout is needed.
 
 ```bash
+npx -y @zjunlp/orbit config
 npx -y @zjunlp/orbit doctor
 ```
 
 Install the CLI permanently with `npm install -g @zjunlp/orbit`, then use `orbit` instead of
 `npx -y @zjunlp/orbit`. The daemon starts automatically on the first command that needs it.
+
+`orbit config` shows storage paths without starting the daemon. Add `--json` for scripts.
+New installations keep state in `~/.orbit` and large files in `~/.orbit/data`.
+To use a separate disk, run `orbit config data /absolute/path/to/orbit-data` before your
+first evaluation. Changing this setting does not move files. Run `orbit daemon --stop`
+after changing the path or before upgrading. The next command that needs the daemon
+restarts it. See [local data and upgrades](https://github.com/zjunlp/Orbit/blob/main/docs/guides/local-data.md).
 
 Python users can install from PyPI with `python -m pip install zjunlp-orbit` or
 `uv tool install zjunlp-orbit`. Both supply Node automatically and require Python 3.10+.

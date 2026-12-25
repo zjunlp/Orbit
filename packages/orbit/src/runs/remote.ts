@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
-import { runDirs } from "../config/paths.ts";
+import { createRunDirs } from "../config/paths.ts";
 import type { RoleAllocation } from "../contracts/index.ts";
 import {
   isTerminal,
@@ -273,10 +273,7 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
   if (why) throw new UserError(why);
   const workspace = input.workspace ? bundle(input.workspace) : null;
 
-  const dirs = runDirs(ctx.paths, input.id);
-  mkdirSync(dirs.output, { recursive: true });
-  writeFileSync(dirs.metrics, "");
-  writeFileSync(dirs.log, "");
+  const dirs = createRunDirs(ctx.paths, input.id);
   // Asynchronously: a large snapshot must not stall heartbeats and other requests.
   if (workspace) await cp(workspace, dirs.workspace, { recursive: true, verbatimSymlinks: true });
   const run: Run = {

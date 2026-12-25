@@ -17,7 +17,7 @@ import {
   IconSun,
   IconX,
 } from "./components/icons.tsx";
-import { Palette } from "./components/Palette.tsx";
+import { NavigationDialog, Palette } from "./components/Palette.tsx";
 import { SelectMenuHost } from "./components/SelectMenu.tsx";
 import { Empty, Kbd, Link, Loading, Toaster } from "./components/ui.tsx";
 import { authState } from "./lib/api.ts";
@@ -200,10 +200,6 @@ export function App() {
     "mod+k": () => setPalette(true),
     "?": () => setHelp((h) => !h),
     ...Object.fromEntries(PAGES.map((p) => [`g ${p.key}`, () => navigate(p.path)])),
-    Escape: () => {
-      setHelp(false);
-      setPalette(false);
-    },
   });
 
   const redirect = legacyHref(loc.path, loc.query, loc.hash);
@@ -468,8 +464,8 @@ class PageBoundary extends Component<{ children: React.ReactNode }, { error: Err
 }
 
 const SHORTCUTS: [string, string][] = [
-  ["⌘K / Ctrl K", "Command palette: jump to any run or page"],
-  ...pageShortcuts(),
+  ["⌘K / Ctrl K", "Jump to a page, group or run"],
+  ...pageShortcuts(1),
   ["j / k", "Move down / up in lists"],
   ["Enter / o", "Open the selected run or evaluation"],
   ["x", "Select a run or evaluation"],
@@ -486,30 +482,38 @@ const SHORTCUTS: [string, string][] = [
 // Keys are character offsets in the shortcut text ("g r · g c" repeats tokens).
 function Help({ onClose }: { onClose: () => void }) {
   return (
-    <div className="overlay" onMouseDown={onClose}>
-      <div className="palette" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="card-h">Keyboard shortcuts</div>
-        <div className="help-grid">
-          {SHORTCUTS.map(([k, d]) => (
-            <div key={k} style={{ display: "contents" }}>
-              <span>
-                {[...k.matchAll(/\S+/g)].map(({ 0: p, index: at }) =>
-                  /^[·/–]$/.test(p) ? (
-                    <span key={at} className="faint">
-                      {" "}
-                      {p}{" "}
-                    </span>
-                  ) : (
-                    <Kbd key={at}>{p}</Kbd>
-                  ),
-                )}
-              </span>
-              <span className="muted">{d}</span>
-            </div>
-          ))}
-        </div>
+    <NavigationDialog label="Keyboard shortcuts" onClose={onClose}>
+      <div className="palette-heading">
+        <strong className="grow">Keyboard shortcuts</strong>
+        <button
+          type="button"
+          className="btn ghost icon"
+          aria-label="Close keyboard shortcuts"
+          onClick={onClose}
+        >
+          <IconX />
+        </button>
       </div>
-    </div>
+      <div className="help-grid">
+        {SHORTCUTS.map(([k, d]) => (
+          <div key={k} style={{ display: "contents" }}>
+            <span>
+              {[...k.matchAll(/\S+/g)].map(({ 0: p, index: at }) =>
+                /^[·/–]$/.test(p) ? (
+                  <span key={at} className="faint">
+                    {" "}
+                    {p}{" "}
+                  </span>
+                ) : (
+                  <Kbd key={at}>{p}</Kbd>
+                ),
+              )}
+            </span>
+            <span className="muted">{d}</span>
+          </div>
+        ))}
+      </div>
+    </NavigationDialog>
   );
 }
 

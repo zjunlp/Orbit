@@ -2,7 +2,7 @@
 // process Runs (logs, cancellation, recovery); the installed directory is the record.
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import type { OrbitPaths } from "../config/paths.ts";
+import { ensurePrivateDir, type OrbitPaths } from "../config/paths.ts";
 import {
   AgentVersionInstall,
   type AgentVersions,
@@ -129,6 +129,7 @@ export class AgentVersionService {
       root,
       ...(input.registry ? { registry: input.registry } : {}),
     };
+    ensurePrivateDir(this.deps.paths.bench);
     const file = join(this.deps.paths.bench, `agent-install-${newId()}.json`);
     writePrivateJson(file, plan);
     return this.deps.runs.submit({

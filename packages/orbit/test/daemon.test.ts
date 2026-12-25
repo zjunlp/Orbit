@@ -16,6 +16,7 @@ let daemon: StartedDaemon;
 beforeAll(async () => {
   ensureHome(paths);
   chmodSync(paths.home, 0o775);
+  mkdirSync(paths.runs);
   chmodSync(paths.runs, 0o775);
   const oldStore = new Store(paths.db);
   oldStore.close();

@@ -10,8 +10,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { assetFilter } from "../packages/orbit/scripts/package-files.ts";
+import { join, relative, resolve } from "node:path";
+import { assetFilter, checkPackageFiles } from "../packages/orbit/scripts/package-files.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const source = join(root, "packages/orbit");
@@ -43,6 +43,11 @@ function checkPayload(directory: string) {
     assert(!entry.isSymbolicLink(), `Python packages cannot preserve runtime symlinks: ${path}`);
     assert(!entry.name.endsWith(".node"), `Native dependencies need platform wheels: ${path}`);
     if (entry.isDirectory()) checkPayload(path);
+    else {
+      const file = relative(payload, path);
+      // Apply the npm release allowlist to Orbit's files in both the sdist and wheel.
+      if (!file.startsWith("node_modules/")) checkPackageFiles([`package/${file}`]);
+    }
   }
 }
 

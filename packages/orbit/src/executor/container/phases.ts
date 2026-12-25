@@ -423,8 +423,7 @@ export async function runAfter(
     }
     const secrets: Record<string, string> = {};
     for (const k of a.passEnv) if (process.env[k] !== undefined) secrets[k] = process.env[k];
-    if (Object.keys(secrets).length)
-      writeFileSync(envFile, docker.envFileText(secrets), { mode: 0o600 });
+    if (Object.keys(secrets).length) docker.writeEnvFile(envFile, secrets);
     const deadline = Math.min(
       Date.parse(startedAt) + a.timeoutMin * 60_000,
       phaseDeadline ? Date.parse(phaseDeadline) : Infinity,

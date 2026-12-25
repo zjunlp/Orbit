@@ -2,11 +2,13 @@ import { fmtCi, fmtMetric, primaryMetric, resolveMetrics } from "@zjunlp/orbit/m
 import { useRef } from "react";
 import {
   IconAlert,
+  IconBot,
   IconCheck,
   IconChevron,
   IconClock,
   IconCompare,
   IconFlask,
+  IconFolder,
   IconLayers,
   IconLibrary,
   IconLoader,
@@ -52,6 +54,36 @@ function totals(job: Job) {
     }),
     { total: 0, pending: 0, valid: 0, invalid: 0, unknown: 0 },
   );
+}
+
+function evaluationStart(registered: number | undefined, error: string | null) {
+  if (error)
+    return {
+      hint: "Retry the registration check to see which benchmarks are available.",
+      action: (
+        <Link key="check" className="btn" href="/benchmarks?mode=local">
+          <IconLibrary size={16} /> Check registrations
+        </Link>
+      ),
+    };
+  if (registered === undefined) return { hint: "Checking registered benchmarks…", action: null };
+  if (!registered)
+    return {
+      hint: "Register a benchmark, then choose tasks and an agent for your first evaluation.",
+      action: (
+        <Link className="btn primary" href="/benchmarks?mode=add">
+          <IconPlus size={16} /> Add a benchmark
+        </Link>
+      ),
+    };
+  return {
+    hint: "Choose a registered benchmark and an agent, then review the tasks before starting.",
+    action: (
+      <Link className="btn primary" href="/bench/new">
+        <IconPlus size={16} /> New evaluation
+      </Link>
+    ),
+  };
 }
 
 export function BenchJobs() {
@@ -101,7 +133,7 @@ export function BenchJobs() {
   const registered = benchmarks.data?.benchmarks.length;
   const scrollKey = `evaluations:${key}`;
   const scroll = useScrollRestore<HTMLDivElement>(scrollKey, Boolean(jobs.data?.jobs.length));
-  const noSetup = registered === 0 && !benchmarks.error;
+  const start = evaluationStart(registered, benchmarks.error);
   const noJobs = jobs.data?.jobs.length === 0 && !query && status === "all" && !before;
   const canCompare = selected.length > 0 && selected.length <= MAX_COMPARE_JOBS;
   const toggle = (id: string) => {
@@ -170,15 +202,6 @@ export function BenchJobs() {
     </div>
   );
   const error = jobs.error || benchmarks.error;
-  const start = noSetup ? (
-    <Link className="btn primary" href="/benchmarks?mode=add">
-      <IconPlus size={16} /> Add a benchmark
-    </Link>
-  ) : (
-    <Link className="btn primary" href="/bench/new">
-      <IconPlus size={16} /> New evaluation
-    </Link>
-  );
   return (
     <div className="page" ref={scroll} data-scroll-key={scrollKey}>
       <div className="page-pad ev-home">
@@ -186,7 +209,7 @@ export function BenchJobs() {
           <Link className="btn ghost ev-history" href="/configurations">
             <IconLayers size={15} /> Setup history
           </Link>
-          {!noJobs && start}
+          {!noJobs && start.action}
         </PageHeader>
         {error && statusLine}
         <Signals invalid={invalid} />
@@ -245,23 +268,27 @@ export function BenchJobs() {
             <Loading what="Loading evaluations" />
           )
         ) : noJobs ? (
-          <div className="ev-welcome">
+          <section className="ev-welcome" aria-labelledby="first-evaluation">
             <div className="ev-first-icon">
-              {noSetup ? <IconLibrary size={26} /> : <IconFlask size={26} />}
+              <IconFlask size={26} />
             </div>
-            <h2>No evaluations yet</h2>
-            <p>
-              {noSetup
-                ? "Register a benchmark to choose your first set of tasks."
-                : "Choose a benchmark and an agent, then review the tasks before starting."}
-            </p>
-            <div className="ev-first-links">
-              {start}
-              <Link className="btn" href={noSetup ? "/benchmarks" : "/agents"}>
-                {noSetup ? "Browse benchmarks" : "Explore agents"}
+            <h2 id="first-evaluation">
+              {jobs.error ? "No evaluations in the last update" : "No evaluations yet"}
+            </h2>
+            <p>{start.hint}</p>
+            {start.action}
+            <nav className="ev-first-links" aria-label="Prepare your workspace">
+              <Link href="/benchmarks">
+                <IconLibrary /> Browse benchmarks <IconChevron size={13} />
               </Link>
-            </div>
-          </div>
+              <Link href="/agents">
+                <IconBot /> Explore agents <IconChevron size={13} />
+              </Link>
+              <Link href="/settings">
+                <IconFolder /> Check local storage <IconChevron size={13} />
+              </Link>
+            </nav>
+          </section>
         ) : !filtered.length ? (
           <Empty title="No matching evaluations">
             <p>Change the search or filters to see more results.</p>

@@ -1,16 +1,9 @@
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, constants, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Command, Option } from "commander";
 import { type OrbitClient, tryConnect } from "../client/index.ts";
-import {
-  ensureHome,
-  type OrbitPaths,
-  orbitPaths,
-  readConfig,
-  writeConfig,
-} from "../config/paths.ts";
-import { loadSampling, samplingFile } from "../config/sampling.ts";
+import { ensureHome, type OrbitPaths, orbitPaths } from "../config/paths.ts";
 import {
   type Run,
   type RunPlacement,
@@ -23,6 +16,7 @@ import { registerAgent } from "./agent.ts";
 import { registerAuth, registerNotify } from "./auth.ts";
 import { registerBench } from "./bench.ts";
 import { registerCluster } from "./cluster.ts";
+import { registerConfig } from "./config.ts";
 import { confirmTyped } from "./confirm.ts";
 import { registerPull } from "./datasets.ts";
 import { registerEvidence } from "./evidence.ts";
@@ -83,7 +77,11 @@ export async function connect(p: OrbitPaths): Promise<OrbitClient> {
     if (existing) return existing;
     const entry = process.argv[1];
     if (!entry) throw new Error("cannot locate the orbit entrypoint to start the daemon");
-    const log = openSync(p.daemonLog, "a");
+    const log = openSync(
+      p.daemonLog,
+      constants.O_CREAT | constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW,
+      0o600,
+    );
     let spawnError: Error | undefined;
     try {
       const child = spawn(process.execPath, [...process.execArgv, entry, "daemon"], {
@@ -113,7 +111,7 @@ export async function connect(p: OrbitPaths): Promise<OrbitClient> {
 export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths()): Command {
   const program = new Command()
     .name("orbit")
-    .description("Run, isolate and record experiments for Codex / Claude Code")
+    .description("Evaluate agents on benchmarks, schedule runs and inspect local results")
     .version(VERSION)
     .enablePositionalOptions();
   const client = () => connect(paths);
@@ -350,60 +348,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
       );
     });
 
-  program
-    .command("config")
-    .description("show sampling configuration, or show or set data directory or Docker concurrency")
-    .argument("[key]", "data, sampling or max-docker-runs")
-    .argument("[value]", "absolute directory, or positive limit / unlimited")
-    .action((key: string | undefined, value: string | undefined) => {
-      if (!key) {
-        console.log(`sampling  ${samplingFile(paths.home)}  (loaded at daemon start)`);
-        console.log(`home  ${paths.home}  (database, profiles, config)`);
-        console.log(`data  ${paths.data}  (runs, staging; from ${paths.dataSource})`);
-        console.log(
-          `max-docker-runs  ${readConfig(paths.config).maxConcurrentDockerRuns ?? "unlimited"}`,
-        );
-        return;
-      }
-      if (key === "sampling") {
-        if (value !== undefined)
-          throw new Error(`edit ${samplingFile(paths.home)} and restart the daemon`);
-        console.log(
-          JSON.stringify({ file: samplingFile(paths.home), ...loadSampling(paths.home) }, null, 2),
-        );
-        return;
-      }
-      if (key === "max-docker-runs") {
-        const config = readConfig(paths.config);
-        if (!value) return console.log(config.maxConcurrentDockerRuns ?? "unlimited");
-        if (value === "unlimited") delete config.maxConcurrentDockerRuns;
-        else {
-          const limit = Number(value);
-          if (!Number.isSafeInteger(limit) || limit < 1)
-            throw new Error("max-docker-runs must be a positive safe integer or unlimited");
-          config.maxConcurrentDockerRuns = limit;
-        }
-        ensureHome(paths);
-        writeConfig(paths.config, config);
-        console.log(`Docker concurrency set to ${value}; takes effect on the next scheduling tick`);
-        return;
-      }
-      if (key !== "data")
-        throw new Error(`unknown config key ${key} (data, sampling, max-docker-runs)`);
-      if (!value) return console.log(paths.data);
-      const dir = resolve(value);
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      writeConfig(paths.config, { ...readConfig(paths.config), dataDir: dir });
-      const moved = existsSync(paths.runs) && readdirSync(paths.runs).length > 0;
-      console.log(`data directory set to ${dir}`);
-      if (process.env.ORBIT_DATA) console.log("note: ORBIT_DATA is set and still takes precedence");
-      if (moved && resolve(paths.data) !== dir)
-        console.log(
-          `existing runs stay in ${paths.data}: stop the daemon (orbit daemon --stop), move\n` +
-            `  ${join(paths.data, "runs")}, ${join(paths.data, "bench")} and ${join(paths.data, "cache")} into ${dir}, then run any orbit command`,
-        );
-      else console.log("restart the daemon to use it: orbit daemon --stop");
-    });
+  registerConfig(program, paths);
 
   program
     .command("show")

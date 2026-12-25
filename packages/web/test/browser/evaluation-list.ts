@@ -269,7 +269,29 @@ try {
   await page.getByRole("heading", { name: "No evaluations yet", exact: true }).waitFor();
   assert.equal(await evaluationStatus.getByRole("alert").count(), 0);
   assert.equal(await page.getByText("Loading evaluations…", { exact: true }).count(), 0);
-  checks.push("An actual successful empty response is distinguished from read failures");
+  const welcome = page.getByRole("region", { name: "No evaluations yet" });
+  await welcome.getByRole("link", { name: "New evaluation" }).waitFor();
+  assert.equal(
+    await welcome.getByRole("link", { name: "Check local storage" }).getAttribute("href"),
+    "/settings",
+  );
+  failRegistrations = true;
+  await page.getByRole("button", { name: "Refresh registrations" }).click();
+  await welcome.getByRole("link", { name: "Check registrations" }).waitFor();
+  assert.equal(await welcome.getByRole("link", { name: "New evaluation" }).count(), 0);
+  failRegistrations = false;
+  const saved = registrations.benchmarks.splice(0);
+  await page.getByRole("button", { name: "Retry registrations" }).click();
+  await welcome.getByRole("link", { name: "Add a benchmark" }).waitFor();
+  assert(await welcome.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await page.screenshot({
+    path: join(output, "first-evaluation-mobile.png"),
+    animations: "disabled",
+  });
+  registrations.benchmarks.push(...saved);
+  await page.getByRole("button", { name: "Refresh registrations" }).click();
+  await welcome.getByRole("link", { name: "New evaluation" }).waitFor();
+  checks.push("First evaluation actions distinguish healthy, failed and empty registrations");
   emptyJobs = false;
   history = Array.from({ length: 205 }, (_, i) => {
     const original = jobs.jobs[0];
@@ -473,6 +495,66 @@ try {
   await page.getByRole("button", { name: "Compare (2)" }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("sel"), "synthetic-job-0,synthetic-job-1");
   await page.screenshot({ path: join(output, "evaluations-selected.png") });
+  const original = page.url();
+  const jump = page.getByRole("dialog", { name: "Quick jump" });
+  const search = jump.getByRole("combobox");
+  await page.keyboard.press("Control+k");
+  await search.waitFor();
+  assert(await search.evaluate((el) => document.activeElement === el));
+  await search.fill("synthetic-queue");
+  await page.keyboard.press("ArrowDown");
+  const option = jump.getByRole("option", { selected: true });
+  assert.match(await option.innerText(), /synthetic-queue-2/);
+  assert.equal(await search.getAttribute("aria-activedescendant"), await option.getAttribute("id"));
+  await search.fill("unmatched fixture");
+  await jump.getByText("No matches").waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await search.fill("disk");
+  assert.match(await option.innerText(), /Settings/);
+  await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  assert(await jump.isVisible(), "IME input confirmation must not navigate");
+  await search.fill("");
+  await page.screenshot({ path: join(output, "quick-jump.png") });
+  await page.keyboard.press("Escape");
+  await jump.waitFor({ state: "detached" });
+  assert(
+    await page
+      .locator("tbody tr")
+      .nth(1)
+      .locator(".ev-name")
+      .evaluate((el) => document.activeElement === el),
+  );
+  await page.keyboard.press("?");
+  const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await help.waitFor();
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  await page.setViewportSize({ width: 320, height: 480 });
+  assert(
+    await help.evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().bottom <= innerHeight,
+    ),
+  );
+  await page.screenshot({ path: join(output, "help-mobile.png") });
+  await page.keyboard.press("Escape");
+  await help.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Quick jump", exact: true }).click();
+  await search.waitFor();
+  assert(
+    await jump.evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().bottom <= innerHeight,
+    ),
+  );
+  await page.screenshot({ path: join(output, "quick-jump-mobile.png") });
+  await jump.getByRole("button", { name: "Close quick jump" }).click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  assert.equal(page.url(), original);
+  checks.push(
+    "Quick jump and help isolate keyboard input, restore focus and fit a short mobile viewport",
+  );
   await page.keyboard.press("/");
   await page.keyboard.type("Patch");
   await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 2);

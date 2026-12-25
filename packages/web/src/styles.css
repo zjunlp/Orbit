@@ -1268,26 +1268,60 @@ textarea.input {
   padding-top: 12vh;
 }
 .palette {
-  width: min(640px, 92vw);
+  width: min(580px, 94vw);
+  margin: min(10dvh, 80px) auto auto;
+  max-height: 84dvh;
+  padding: 0;
+  color: var(--text);
   background: var(--card-bg);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--card-highlight), var(--shadow);
   overflow: hidden;
 }
+.palette[open] {
+  display: flex;
+  flex-direction: column;
+}
+.palette::backdrop {
+  background: var(--scrim);
+}
+.palette-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.palette-heading :is(svg, button) {
+  flex: none;
+}
 .palette input {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   border: 0;
   outline: 0;
   background: none;
-  padding: 16px 18px;
   font-size: var(--fs-lg);
-  border-bottom: 1px solid var(--border);
+}
+.palette-heading:has(input:focus-visible) {
+  border-bottom-color: var(--focus);
 }
 .palette .items {
-  max-height: 50vh;
+  max-height: 60dvh;
   overflow: auto;
   padding: 8px;
+}
+.palette .items:empty {
+  padding: 0;
+}
+.palette-note {
+  padding: 14px 18px;
+  color: var(--text-2);
+  font-size: var(--fs-base);
+}
+.palette-note[role="alert"] {
+  color: var(--st-failed);
 }
 .palette .item {
   display: flex;
@@ -1298,8 +1332,23 @@ textarea.input {
   font-size: var(--fs-base);
   cursor: pointer;
 }
-.palette .item.on {
-  background: var(--selected);
+.palette .item .mono {
+  max-width: 40%;
+  color: var(--text-3);
+}
+.palette .item[aria-selected="true"] {
+  background: var(--leaf-soft);
+  box-shadow: inset 3px 0 var(--leaf-fill);
+}
+@media (max-width: 480px) {
+  .palette .item {
+    min-height: 44px;
+    gap: 8px;
+  }
+  .palette .item .grow {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 .palette .group {
   padding: 9px 12px 4px;
@@ -1311,7 +1360,9 @@ textarea.input {
 }
 .help-grid {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
+  overflow: auto;
+  overflow-wrap: anywhere;
   gap: 10px 18px;
   padding: 18px;
   font-size: var(--fs-base);
@@ -3499,20 +3550,12 @@ a.card.phase:hover {
   font-size: var(--fs-base);
 }
 
-.settings-storage .kv {
-  grid-template-columns: max-content minmax(0, 1fr);
-}
 .settings-browser-notify {
   flex-wrap: wrap;
 }
 .settings-browser-notify .btn {
   white-space: normal;
   height: auto;
-}
-@media (max-width: 600px) {
-  .settings-storage .kv {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .remote-recovery {

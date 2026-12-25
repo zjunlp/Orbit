@@ -123,6 +123,18 @@ function updateStageHint() {
 }
 
 const installer = document.querySelector("#installer");
+const tools = [...document.querySelectorAll("[data-tool]")];
+const guideLinks = document.querySelectorAll('a[href^="guide/"]');
+
+function syncGuideLinks() {
+  const url = new URL(location.protocol === "file:" ? "guide/index.html" : "guide/", location.href);
+  if (english()) url.searchParams.set("lang", "en");
+  if (installer.value !== "npm") url.searchParams.set("installer", installer.value);
+  for (const link of guideLinks) {
+    url.hash = link.hash;
+    link.href = url.href;
+  }
+}
 
 function switchPanel(button) {
   for (const item of button.parentElement.querySelectorAll("button")) {
@@ -132,11 +144,13 @@ function switchPanel(button) {
   if (button.dataset.stage) updateStageHint();
   if (button.dataset.tool) {
     installer.value = button.dataset.tool;
+    document.querySelector("#requirements").textContent = `Linux · ${button.dataset.runtime}`;
     document.querySelector("#install-command").textContent = document.getElementById(
       `cmd-${button.dataset.tool}`,
     ).textContent;
     document.querySelector('[data-copy="install-command"]').ariaLabel =
       label("复制 ", "Copy ") + document.querySelector("#install-command").textContent;
+    syncGuideLinks();
   }
   markSection();
 }
@@ -152,11 +166,17 @@ function showPanel(hash) {
 function selectPanel(button) {
   switchPanel(button);
   const hash = button.dataset.group || button.dataset.stage;
-  if (hash && location.protocol !== "file:") {
+  if ((hash || button.dataset.tool) && location.protocol !== "file:") {
     const url = new URL(location.href);
-    url.hash = hash;
+    if (hash) url.hash = hash;
+    if (button.dataset.tool) url.searchParams.set("installer", button.dataset.tool);
     history.replaceState(null, "", url);
   }
+}
+
+function restoreInstaller() {
+  const value = new URLSearchParams(location.search).get("installer");
+  switchPanel(tools.find((button) => button.dataset.tool === value) ?? tools[0]);
 }
 
 for (const button of document.querySelectorAll(
@@ -165,7 +185,7 @@ for (const button of document.querySelectorAll(
   button.addEventListener("click", () => selectPanel(button));
 }
 installer.addEventListener("change", () => {
-  switchPanel(document.querySelector(`[data-tool="${installer.value}"]`));
+  selectPanel(document.querySelector(`[data-tool="${installer.value}"]`));
 });
 for (const link of document.querySelectorAll('a[href^="#"]')) {
   link.addEventListener("click", (event) => {
@@ -175,10 +195,12 @@ for (const link of document.querySelectorAll('a[href^="#"]')) {
 window.addEventListener("popstate", () => {
   showPanel(location.hash);
   if (location.protocol !== "file:") {
+    restoreInstaller();
     const en = new URLSearchParams(location.search).get("lang") === "en";
     if (en !== english()) setLanguage(en);
   }
 });
+restoreInstaller();
 showPanel(location.hash);
 
 document.addEventListener("keydown", (event) => {
@@ -257,10 +279,7 @@ function setLanguage(en) {
     element.dataset.zh ??= element.textContent;
     element.textContent = en ? element.dataset.en : element.dataset.zh;
   }
-  for (const link of document.querySelectorAll('a[href^="guide/"]')) {
-    const entry = location.protocol === "file:" ? "guide/index.html" : "guide/";
-    link.setAttribute("href", entry + (en ? "?lang=en" : "") + link.hash);
-  }
+  syncGuideLinks();
   nav.ariaLabel = label("主导航", "Main navigation");
   menu.ariaLabel = label("菜单", "Menu");
   language.ariaLabel = label("Switch to English", "切换到中文");

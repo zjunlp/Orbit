@@ -1,6 +1,7 @@
 // Synthetic adapter fixtures; real subprocess listing, store, filesystem, API and CLI. Trial execution is paused.
 import assert from "node:assert/strict";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -272,7 +273,7 @@ describe("frozen task files", () => {
 
   it("rolls back a task-file directory when job persistence fails", async () => {
     const f = fixture();
-    const before = readdirSync(f.paths.bench);
+    expect(existsSync(f.paths.bench)).toBe(false);
     vi.spyOn(f.store, "putJob").mockImplementationOnce(() => {
       throw new Error("fixture store failure");
     });
@@ -280,7 +281,7 @@ describe("frozen task files", () => {
     await expect(f.submit({ tasksFile: { content, sha256: fileSha256(content) } })).rejects.toThrow(
       /fixture store failure/,
     );
-    expect(readdirSync(f.paths.bench)).toEqual(before);
+    expect(readdirSync(f.paths.bench)).toEqual([]);
     expect(f.store.listJobs(100)).toEqual([]);
   });
 

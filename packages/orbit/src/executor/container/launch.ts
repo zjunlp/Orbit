@@ -141,7 +141,7 @@ export async function launch(ctx: Context, id: string): Promise<void> {
       ctx.store.addEvent(id, "agent_ready", "host Agent preparation complete");
     }
     if (Object.keys(secretEnv).length > 0) {
-      writeFileSync(secrets, docker.envFileText(secretEnv), { mode: 0o600 });
+      docker.writeEnvFile(secrets, secretEnv);
       spec.envFile = secrets;
     }
     ctx.store.addEvent(id, "container_start", "creating and starting the Docker container");

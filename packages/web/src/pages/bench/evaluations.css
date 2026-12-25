@@ -328,7 +328,7 @@
   align-items: center;
   text-align: center;
   margin: auto;
-  padding-block: 56px;
+  padding-block: clamp(16px, 6vh, 56px);
   gap: 10px;
 }
 .ev-first-icon {
@@ -348,13 +348,34 @@
   font-weight: 600;
 }
 .ev-welcome p {
-  margin: 0;
+  margin: 0 0 10px;
   color: var(--text-2);
   max-width: 360px;
 }
 .ev-first-links {
   justify-content: center;
-  margin-top: 12px;
+  margin-top: 26px;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.ev-first-links a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: var(--fs-base);
+  font-weight: 500;
+}
+.ev-first-links a:hover {
+  color: var(--text);
+  background: var(--hover);
+  text-decoration: none;
+}
+.ev-first-links a svg:last-child {
+  margin-left: auto;
+  color: var(--text-3);
 }
 @container evaluations (max-width: 780px) {
   .ev-states {
@@ -381,6 +402,13 @@
   }
 }
 @container evaluations (max-width: 660px) {
+  .ev-first-links {
+    width: min(100%, 360px);
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    margin-top: 14px;
+  }
   .ev-home .page-header {
     gap: 8px;
   }

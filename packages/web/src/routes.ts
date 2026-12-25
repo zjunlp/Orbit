@@ -123,7 +123,7 @@ export const PAGES = [
     key: "p",
     icon: IconSettings,
     rail: "bottom",
-    terms: "settings auth profiles notifications",
+    terms: "settings auth profiles notifications storage data directory disk doctor system checks",
   },
 ] as const satisfies readonly PageDef[];
 

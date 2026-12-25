@@ -35,6 +35,8 @@ const profileName = "synthetic-evaluation-profile";
 const targetName = "synthetic-notification-target";
 let fail = true;
 let failLists = true;
+let failStorage = true;
+const disk = { path: `/synthetic/work space/${"experiment-".repeat(24)}`, freeGB: 0, totalGB: 10 };
 const profiles: AuthProfile[] = [
   {
     name: profileName,
@@ -85,6 +87,10 @@ await page.route("**/api/v1/**", async (route) => {
   if (path === "/api/v1/stream")
     return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
   if (path === "/api/v1/health") return route.fulfill({ json: { ok: true } });
+  if (path === "/api/v1/resources")
+    return failStorage
+      ? route.fulfill({ status: 503, json: { error: "Synthetic storage failure" } })
+      : route.fulfill({ json: { disk } });
   if (path === "/api/v1/doctor")
     return fail
       ? route.fulfill({ status: 503, json: { error: "Synthetic unavailable doctor" } })
@@ -123,6 +129,30 @@ try {
     .waitFor();
   const auth = page.getByRole("region", { name: "Auth profiles", exact: true });
   const notify = page.getByRole("region", { name: "Notifications", exact: true });
+  const storage = page.getByRole("region", { name: "Local storage", exact: true });
+  await storage.getByRole("alert").filter({ hasText: "Synthetic storage failure" }).waitFor();
+  assert.equal(await storage.getByText("Active data directory").count(), 0);
+  failStorage = false;
+  await storage.getByRole("button", { name: "Retry storage" }).click();
+  const activePath = storage.getByText(disk.path, { exact: true });
+  await activePath.waitFor();
+  assert.equal(await storage.locator("strong").textContent(), "0 GB");
+  await storage.locator("summary").click();
+  await storage.getByText("ORBIT_DATA", { exact: true }).waitFor();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await storage.getByRole("button", { name: "Copy data directory" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), disk.path);
+  failStorage = true;
+  await storage.getByRole("button", { name: "Refresh storage" }).click();
+  await storage.getByRole("alert").filter({ hasText: "Showing the last loaded storage" }).waitFor();
+  assert(await activePath.isVisible());
+  failStorage = false;
+  disk.freeGB = 7.5;
+  await storage.getByRole("button", { name: "Retry storage" }).click();
+  await storage.getByText("7.5 GB", { exact: true }).waitFor();
+  checks.push(
+    "Local storage reports a full disk, copies the exact data path and retains it through a failed refresh independently of system checks",
+  );
   await auth
     .getByRole("alert")
     .getByText("Could not load auth profiles.", { exact: true })
@@ -188,11 +218,12 @@ try {
       await panel.scrollIntoViewIfNeeded();
       await page.screenshot({ path: join(output, `system-checks-${width}-${theme}.png`) });
       for (const [name, section] of [
+        ["storage", storage],
         ["profiles", auth],
         ["notifications", notify],
       ] as const) {
         assert(await section.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
-        const card = section.locator(".settings-config").first();
+        const card = section.locator(".settings-config, .settings-disk").first();
         assert(await card.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
         await card.scrollIntoViewIfNeeded();
         for (const action of await card.getByRole("button").all()) {

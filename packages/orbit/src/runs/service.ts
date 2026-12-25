@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { AuthStore } from "../auth/index.ts";
-import { type OrbitPaths, type RunDirs, runDirs } from "../config/paths.ts";
+import { createRunDirs, type OrbitPaths, type RunDirs, runDirs } from "../config/paths.ts";
 import { DEFAULT_SAMPLING, type SamplingConfig } from "../config/sampling.ts";
 import type { AtifSource, AtifTrajectory } from "../contracts/index.ts";
 import {
@@ -552,10 +552,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     if (spec.agent) spec.agent = await resolveAgentRef(spec.agent);
 
     const id = newId();
-    const dirs = runDirs(this.paths, id);
-    mkdirSync(dirs.output, { recursive: true });
-    writeFileSync(dirs.metrics, "");
-    writeFileSync(dirs.log, "");
+    const dirs = createRunDirs(this.paths, id);
     let code: Run["code"] = null;
     if (spec.project && spec.snapshot) {
       try {

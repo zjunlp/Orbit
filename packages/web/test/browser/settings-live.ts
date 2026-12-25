@@ -12,7 +12,11 @@ const output = await mkdtemp(join(tmpdir(), "orbit-settings-live-"));
 let daemon: StartedDaemon | undefined;
 let browser: Browser | undefined;
 try {
-  daemon = await startDaemon(orbitPaths({ ORBIT_HOME: join(output, "home") }), { port: 0 });
+  const paths = orbitPaths({
+    ORBIT_HOME: join(output, "home"),
+    ORBIT_DATA: join(output, "bulk data"),
+  });
+  daemon = await startDaemon(paths, { port: 0 });
   const client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
   const secret = "synthetic-invalid-credential-for-settings-check";
   const hookPath = "synthetic-private-hook-path";
@@ -46,6 +50,8 @@ try {
   await page.goto(`${daemon.url}/login?code=${encodeURIComponent(code.code)}&next=%2Fsettings`);
   const auth = page.getByRole("region", { name: "Auth profiles", exact: true });
   const notify = page.getByRole("region", { name: "Notifications", exact: true });
+  const storage = page.getByRole("region", { name: "Local storage", exact: true });
+  await storage.getByText(paths.data, { exact: true }).waitFor();
   await auth.getByText(profile.name, { exact: true }).waitFor();
   await notify.getByText(target.name, { exact: true }).waitFor();
   assert(profile.secretHint);
@@ -56,6 +62,7 @@ try {
   for (const width of [320, 1200]) {
     await page.setViewportSize({ width, height: 900 });
     for (const [name, panel] of [
+      ["storage", storage],
       ["profiles", auth],
       ["notifications", notify],
     ] as const) {
@@ -93,6 +100,7 @@ try {
         result: "passed",
         backend: "real isolated daemon and built Web, no HTTP mocks",
         checks: [
+          "active daemon data directory",
           "masked public profiles and webhook destinations",
           "320/1200 px layout",
           "refresh sees changed configuration",

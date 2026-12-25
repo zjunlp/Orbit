@@ -25,7 +25,6 @@
   --side: clamp(1.6rem, 4vw, 4.2rem);
   --space: clamp(2.25rem, 4.25vw, 4.8rem);
   --rail: 15.2rem;
-  scroll-padding-top: calc(var(--bar) + 1.5rem);
 }
 * {
   box-sizing: border-box;
@@ -327,6 +326,9 @@ kbd {
 main {
   padding: 2.55rem 0 5rem;
   min-width: 0;
+}
+main :is(h2, a, button, pre) {
+  scroll-margin-top: calc(var(--bar) + 1.5rem);
 }
 main:focus,
 article h2:focus {

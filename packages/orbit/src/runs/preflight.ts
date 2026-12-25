@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import {
   type AgentDefinition,
@@ -143,15 +143,20 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
         }
       }
     }
+    const runs = lstatSync(ctx.paths.runs, { throwIfNoEntry: false });
+    const output = runs ? ctx.paths.runs : ctx.paths.data;
     const out = await diskCheck(
       "output",
-      ctx.paths.runs,
-      "move runs to a large disk with `orbit config data <dir>`",
+      output,
+      "choose a large disk before your first run with `orbit config data <dir>`",
     );
     try {
-      accessSync(ctx.paths.runs, constants.W_OK);
+      if (runs && (!runs.isDirectory() || runs.uid !== process.getuid?.()))
+        throw new Error("not an owned directory");
+      accessSync(output, constants.W_OK | constants.X_OK);
+      if (!runs) out.detail = `${ctx.paths.runs} (created on first run) · ${out.detail}`;
     } catch {
-      Object.assign(out, { ok: false, detail: `${ctx.paths.runs} is not writable` });
+      Object.assign(out, { ok: false, detail: `${output} is not a writable directory` });
     }
     checks.push(out);
   }

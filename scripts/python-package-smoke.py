@@ -43,17 +43,23 @@ def wait_for(predicate, message):
     raise AssertionError(message)
 
 
-def exercise(cli, python, directory, env, manifest):
+def exercise(cli, python, directory, env, manifest, *, data_dir=None):
     directory.mkdir()
-    endpoint = directory / "home" / "daemon.json"
+    home = directory / "home"
+    home.mkdir()
+    state = home / ".orbit"
+    endpoint = state / "daemon.json"
     runtime_env = {
-        **env, "ORBIT_HOME": str(endpoint.parent), "ORBIT_DATA": str(directory / "data"),
-        "ORBIT_PORT": "", "PATH": str(directory.parent / "system-bin"),
+        **{key: value for key, value in env.items() if not key.startswith("ORBIT_")},
+        "HOME": str(home), "PATH": str(directory.parent / "system-bin"),
+        "PYTHONNOUSERSITE": "1", "PYTHONPATH": "",
         "http_proxy": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9",
         "HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9",
         "NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost,127.0.0.1",
         "npm_config_offline": "true", "NODE_PATH": "", "NODE_OPTIONS": "",
     }
+    if data_dir is not None:
+        runtime_env["ORBIT_DATA"] = str(data_dir)
 
     def orbit(*args, check=True):
         return run([cli, *args], cwd=directory, env=runtime_env, check=check)
@@ -64,13 +70,22 @@ def exercise(cli, python, directory, env, manifest):
         assert orbit("nonexistent-smoke-command", check=False).returncode == 1
         module = run([python, "-m", "orbit_cli", "--version"], cwd=directory, env=runtime_env)
         assert module.stdout.strip() == manifest["version"]
+        expected_data = data_dir or state / "data"
+        assert orbit("config", "data").stdout.strip() == str(expected_data)
+        assert not state.exists() and not expected_data.exists(), "Read-only commands created Orbit state"
         literal = "literal ; $() ' \" argument"
         project = directory / literal
         project.mkdir()
         orbit("data", "add", "argv-control", str(project))
+        assert state.stat().st_mode & 0o777 == 0o700
+        assert endpoint.stat().st_mode & 0o777 == 0o600
+        assert orbit("config", "data").stdout.strip() == str(expected_data)
+        assert not expected_data.exists() or not any(expected_data.iterdir()), "Premature data directories"
+        assert not any(project.iterdir()), "Dataset registration wrote into the source directory"
+        if data_dir is not None:
+            assert not (state / "data").exists(), "Ignored ORBIT_DATA"
         datasets = json.loads(orbit("data", "ls", "--json").stdout)
         assert any(item["name"] == "argv-control" and item["path"] == str(project) for item in datasets)
-        orbit("data", "rm", "argv-control")
         for command in ["harnessgrad", "harnessgrad-result", "harnessgrad-task"]:
             removed = orbit(command, check=False)
             assert removed.returncode == 1 and "unknown command" in removed.stderr
@@ -133,6 +148,8 @@ def exercise(cli, python, directory, env, manifest):
             wait_for(lambda: endpoint.exists() or process.poll() is not None, "Foreground daemon did not start")
             assert process.poll() is None, (directory / "foreground.log").read_text()
             assert json.loads(endpoint.read_text())["pid"] == process.pid
+            assert json.loads(orbit("data", "ls", "--json").stdout) == datasets
+            orbit("data", "rm", "argv-control")
             process.send_signal(signal.SIGTERM)
             assert process.wait(timeout=15) == 0
             assert not endpoint.exists()
@@ -140,7 +157,7 @@ def exercise(cli, python, directory, env, manifest):
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=15)
-    print(f"{directory.name}: SIGTERM and daemon cleanup passed", flush=True)
+    print(f"{directory.name}: storage, restart, SIGTERM and daemon cleanup passed", flush=True)
 
 
 def main():
@@ -182,7 +199,8 @@ def main():
         # uv tool must expose just Orbit, without requiring global Node/npm commands.
         run([uv, "tool", "install", "--python", sys.executable, "--no-index", "--find-links", wheelhouse, wheel], cwd=temp, env=env)
         assert [path.name for path in (temp / "bin").iterdir()] == ["orbit"]
-        exercise(temp / "bin/orbit", temp / "tools/zjunlp-orbit/bin/python", temp / "uv", env, manifest)
+        exercise(temp / "bin/orbit", temp / "tools/zjunlp-orbit/bin/python", temp / "uv", env, manifest,
+                 data_dir=temp / "external data")
         run([uv, "tool", "uninstall", "zjunlp-orbit"], cwd=temp, env=env)
         assert not (temp / "bin/orbit").exists()
     print("Python package smoke passed: wheel + sdist, pip + uv tool install, private runtime and cleanup")

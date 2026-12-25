@@ -19,7 +19,6 @@
   --rust: #b73b09;
   --mono: "JetBrains Mono", monospace;
   --bar: 4.6rem;
-  scroll-padding-top: var(--bar);
 }
 * {
   box-sizing: border-box;
@@ -114,6 +113,9 @@ svg {
   width: min(86%, 76rem);
   margin-inline: auto;
 }
+main :is(section, .jump, h1, a, button, input, select, [tabindex]) {
+  scroll-margin-top: var(--bar);
+}
 .skip {
   position: fixed;
   z-index: 10;
@@ -146,6 +148,7 @@ nav a,
 .primary,
 .secondary,
 .install,
+.install-info,
 .transport:not([hidden]),
 :where(.stats a),
 .guide,
@@ -247,10 +250,11 @@ footer a:hover {
   display: grid;
   align-items: center;
   grid-template-columns: 45% 55%;
-  padding: clamp(3rem, 4.4vw, 4.25rem) 0;
+  padding: clamp(2.6rem, 3.5vw, 3.5rem) 0;
 }
 .intro {
   z-index: 1;
+  min-width: 0;
 }
 .byline {
   gap: 1rem;
@@ -315,12 +319,14 @@ h1 span {
   line-height: 1.65;
 }
 .actions {
+  width: min(100%, 25rem);
   gap: 0.8rem;
   margin-top: 1.95rem;
 }
 .primary,
 .secondary {
   height: 3.19rem;
+  flex: 1;
   justify-content: center;
   gap: 0.65rem;
   padding: 0 1.35rem;
@@ -348,10 +354,11 @@ h1 span {
   background: #f0f1ef;
   border-color: #b5b8bc;
 }
-.install {
+.install-area {
+  width: min(100%, 25rem);
   margin-top: 1.25rem;
-  width: fit-content;
-  max-width: 100%;
+}
+.install {
   gap: 0.82rem;
   font: 500 0.87rem / 1.55 var(--mono);
   border: 1px solid var(--line);
@@ -359,6 +366,20 @@ h1 span {
   background: var(--paper);
   color: #373b42;
   padding: 0.1rem 0.16rem;
+}
+:where(.install) .copy {
+  margin-left: auto;
+}
+.install-info {
+  margin-top: 0.38rem;
+  gap: 0.25rem 0.6rem;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+:where(.install-info) .guide {
+  min-height: 2rem;
 }
 .installer {
   position: relative;
@@ -1044,6 +1065,7 @@ kbd {
 }
 .setup .guide {
   font-size: 0.935rem;
+  min-height: 2.15rem;
 }
 .setup > div > .command:first-child {
   margin-top: 0;
@@ -1141,7 +1163,7 @@ footer .brand img {
   display: none;
 }
 .tools {
-  scroll-margin-top: 1.25rem;
+  scroll-margin-top: calc(var(--bar) + 1.25rem);
 }
 
 .search input:focus-visible {
@@ -1192,6 +1214,9 @@ footer .brand img {
   .install {
     gap: 0.53rem;
     font-size: 0.78rem;
+  }
+  .install-info {
+    font-size: 0.77rem;
   }
   .hero-grid {
     grid-template-columns: 48% 52%;
@@ -1383,8 +1408,8 @@ footer .brand img {
   .hero-grid {
     display: flex;
     flex-direction: column;
-    padding-block: 2.25rem 4.5rem;
-    gap: 2.25rem;
+    padding-block: 1.85rem 4.5rem;
+    gap: 1.75rem;
   }
   .intro {
     width: 100%;
@@ -1407,6 +1432,7 @@ footer .brand img {
     font-size: clamp(1.19rem, 5vw, 1.65rem);
   }
   .actions {
+    width: 100%;
     margin-top: 1.38rem;
     gap: 0.64rem;
   }
@@ -1414,7 +1440,6 @@ footer .brand img {
   .secondary {
     height: 3rem;
     font-size: 0.91rem;
-    flex: 1;
     padding-inline: 0.32rem;
     gap: 0.38rem;
   }
@@ -1426,14 +1451,9 @@ footer .brand img {
   .release {
     font-size: 0.77rem;
   }
-  .install {
-    font-size: 0.78rem;
-    gap: 0.5rem;
+  .install-area {
     width: 100%;
     margin-top: 0.85rem;
-  }
-  .install .copy {
-    margin-left: auto;
   }
   .art {
     width: 103%;
@@ -1672,7 +1692,8 @@ footer .brand img {
     display: none;
   }
   .byline,
-  .install {
+  .install,
+  .install-info {
     font-size: 0.72rem;
   }
   .installer select {

@@ -3,8 +3,8 @@
 // other run. BenchService owns job-level operations; the TrialMachine (trials.ts) advances trials
 // when their runs change and recovers open trials from the store after a daemon restart.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { cp, mkdtemp, rename, rm } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { cp, mkdtemp, realpath, rename, rm } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import type { AuthEntry, AuthStore } from "../auth/index.ts";
 import type { OrbitPaths } from "../config/paths.ts";
 import {
@@ -701,15 +701,22 @@ export class BenchService {
   async exportFolder(folder: string, dest: string): Promise<FolderExportResult> {
     if (existsSync(dest) && readdirSync(dest).length > 0)
       throw new UserError(`${dest} is not empty`);
-    const data = resolve(this.deps.paths.data);
-    if (resolve(dest) === data || resolve(dest).startsWith(`${data}/`))
-      throw new UserError("export to a directory outside Orbit's data directory");
+    // Resolve existing ancestors even when exporting to a new, nested directory.
+    const requested = resolve(dest);
+    let parent = requested;
+    while (!existsSync(parent) && parent !== dirname(parent)) parent = dirname(parent);
+    const target = join(await realpath(parent), relative(parent, requested));
+    for (const root of [this.deps.paths.home, this.deps.paths.data]) {
+      const actual = await realpath(root);
+      if (target === actual || target.startsWith(actual + sep))
+        throw new UserError("export outside Orbit's home and data directories");
+    }
     const runs = this.deps.runs.storeList({ folder, limit: 1_000_000 });
     const jobs = this.deps.store.jobsIn(folder);
     if (folder && runs.length === 0 && jobs.length === 0)
       throw new UserError(`folder ${folder} is empty or does not exist`);
-    mkdirSync(join(dest, "runs"), { recursive: true });
-    mkdirSync(join(dest, "jobs"), { recursive: true });
+    mkdirSync(join(dest, "runs"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(dest, "jobs"), { recursive: true, mode: 0o700 });
     const skipped: string[] = [];
     let bytes = 0;
     let copied = 0;

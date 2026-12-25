@@ -23,12 +23,21 @@ Use a virtual environment for pip if your system Python is externally managed. B
 provide the same `orbit` command:
 
 ```bash
+orbit config
 orbit doctor
 orbit resources
 orbit web --open
 ```
 
 The Web UI runs locally. Keep the printed login URL private.
+
+`orbit config` shows storage paths without starting the daemon. Add `--json` for scripts.
+New installations keep state in `~/.orbit` and large files in `~/.orbit/data`.
+To use a separate disk, run `orbit config data /absolute/path/to/orbit-data` before your
+first evaluation. Changing this setting does not move files. If the daemon is already
+running, run `orbit daemon --stop` for the new path to take effect on the next start.
+The npm, pip and uv commands share this [local data](https://github.com/zjunlp/Orbit/blob/main/docs/guides/local-data.md)
+even when you replace the Python environment.
 
 For a one-off invocation, use `uvx --from zjunlp-orbit orbit doctor`.
 The PyPI distribution is `zjunlp-orbit`. The package named `orbit` belongs to a different project.

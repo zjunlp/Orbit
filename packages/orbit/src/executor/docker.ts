@@ -13,9 +13,11 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { ensurePrivateDir } from "../config/paths.ts";
 import type { DoctorCheck } from "../contracts/index.ts";
 import { exec } from "../lib/exec.ts";
 import type { Redactor } from "../lib/redact.ts";
+import { writePrivateFile } from "../lib/safe-fs.ts";
 
 import { LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "./layout.ts";
 
@@ -375,6 +377,12 @@ export function envFileText(env: Record<string, string>): string {
       return `${k}=${v}\n`;
     })
     .join("");
+}
+
+export function writeEnvFile(file: string, env: Record<string, string>): void {
+  const text = envFileText(env);
+  ensurePrivateDir(dirname(file));
+  writePrivateFile(file, text);
 }
 
 /** Exit code of a stopped image build or pull (the run reports why it gave up). */

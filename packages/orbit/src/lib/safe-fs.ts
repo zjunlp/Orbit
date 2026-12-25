@@ -38,11 +38,16 @@ export function readRegular(file: string, maxBytes = Infinity): string {
 
 /** Replace `file` with a private (0600) file; a symlink at `file` is replaced, not written through. */
 export function writePrivateFile(file: string, text: string): void {
-  const tmp = `${file}.${process.pid}.orbit-tmp`;
+  const tmp = `${file}.${process.pid}.tmp`;
   rmSync(tmp, { force: true });
-  writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, file);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
 }
 
 /**

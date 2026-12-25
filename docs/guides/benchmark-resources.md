@@ -88,8 +88,8 @@ with EvaluationClient(work_root="./study") as client:
 
 ## Downloads and reuse
 
-By default, resources live in `<ORBIT_DATA>/bench-resources/<family>` (or under `ORBIT_HOME`
-when no separate data directory is configured). Set `--directory /absolute/path` to use another
+By default, resources live in `bench-resources/<family>` under the [data directory](local-data.md)
+reported by `orbit config data`. Set `--directory /absolute/path` to use another
 empty directory outside the Orbit installation/source checkout. This managed directory belongs
 to one family; Orbit refuses to adopt a directory containing unrelated files. Paths always refer
 to the machine running the daemon. Preparation stays on that node, even in a cluster.

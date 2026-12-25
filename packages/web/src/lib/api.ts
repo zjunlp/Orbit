@@ -48,6 +48,7 @@ import type {
   LogChunk,
   MethodList,
   Metrics,
+  NodeResources,
   NodeStatus,
   NotifyTarget,
   PlacementPreview,
@@ -300,6 +301,7 @@ export const api = {
     }),
   session: (id: string, signal?: AbortSignal) =>
     req<RunSessions>(`/runs/${enc(id)}/session`, { signal }),
+  resources: (signal?: AbortSignal) => req<NodeResources>("/resources", { signal }),
   ledger: (signal?: AbortSignal) => req<Ledger>("/ledger", { signal }),
   nodeAdd: (host: string, observeOnly?: boolean) =>
     req<NodeStatus>("/cluster/nodes", {

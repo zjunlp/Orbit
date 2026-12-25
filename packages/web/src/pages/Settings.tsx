@@ -1,7 +1,8 @@
 import type { DoctorCheck, DoctorReport } from "@zjunlp/orbit/contracts";
-import { Fragment, useState } from "react";
-import { IconBell, IconKey, IconLoader, IconRefresh } from "../components/icons.tsx";
+import { useState } from "react";
+import { IconBell, IconFolder, IconKey, IconLoader, IconRefresh } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
+import { ReadStatus } from "../components/ReadStatus.tsx";
 import { CopyButton, Link, toast } from "../components/ui.tsx";
 import { type AuthProfile, api, type NotifyTarget } from "../lib/api.ts";
 import { browserNotify } from "../lib/browser-notify.ts";
@@ -43,44 +44,15 @@ export function Settings() {
     }),
     [],
   );
-  const storage = doctor.data?.report.checks.filter(
-    (c) => c.name === "orbit data" || c.name === "docker data",
-  );
-
   return (
     <div className="page">
       <div className="page-pad col" style={{ gap: 16 }}>
         <PageHeader
           title="Settings"
-          description="System checks, credentials and notifications. Add secrets using the CLI."
+          description="Local storage, system checks, credentials and notifications. Add secrets using the CLI."
         />
+        <Storage />
         <SystemChecks state={doctor} />
-
-        {storage && storage.length > 0 && (
-          <section className="card settings-storage">
-            <div className="card-h">
-              Storage{" "}
-              <span className="sub">run data and Docker images; keep them off the system disk</span>
-            </div>
-            <div className="card-b">
-              <dl className="kv">
-                {storage.map((c) => (
-                  <Fragment key={c.name}>
-                    <dt>{c.name}</dt>
-                    <dd className="mono" style={{ fontSize: 12 }}>
-                      {(!c.ok || c.warn) && (
-                        <span className={`chip ${c.ok ? "warn" : "bad"}`}>
-                          {c.ok ? "Warning" : "Failed"}
-                        </span>
-                      )}{" "}
-                      {c.detail}
-                    </dd>
-                  </Fragment>
-                ))}
-              </dl>
-            </div>
-          </section>
-        )}
 
         <section className="card" aria-label="Auth profiles">
           <div className="card-h settings-section-heading">
@@ -127,6 +99,60 @@ export function Settings() {
         </section>
       </div>
     </div>
+  );
+}
+
+function Storage() {
+  const storage = useAsync(
+    async (signal) => ({
+      disk: (await api.resources(signal)).disk,
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+  );
+  const disk = storage.data?.disk;
+  return (
+    <section className="card settings-storage" aria-label="Local storage">
+      <div className="card-h settings-section-heading">
+        <span className="row">
+          <IconFolder size={15} /> Local storage
+        </span>
+        <ReadStatus state={storage} label="storage" compact />
+      </div>
+      <div className="card-b col">
+        {disk && (
+          <div className="settings-disk">
+            <div>
+              <span className="muted">Active data directory</span>
+              <div className="row">
+                <code className="mono">{disk.path}</code>
+                <CopyButton text={disk.path} title="Copy data directory" />
+              </div>
+            </div>
+            <div>
+              <span className="muted">Free space on this disk</span>
+              <div className="num">
+                <strong>{disk.freeGB} GB</strong> of {disk.totalGB} GB
+              </div>
+            </div>
+          </div>
+        )}
+        <details>
+          <summary>Where does Orbit store my data?</summary>
+          <p>
+            By default, <code>~/.orbit</code> holds the database, profiles and configuration. Set{" "}
+            <code>ORBIT_HOME</code> to choose a different home. The data directory holds run
+            outputs, benchmark files and caches. Docker manages its own image storage.
+          </p>
+          <p>
+            Run <code>orbit config --json</code> to see the paths for your next daemon start. The{" "}
+            <code>ORBIT_DATA</code> environment variable overrides the saved directory. Changing the
+            setting leaves existing files in place.
+          </p>
+          <CopyButton text="orbit config --json" label="Copy orbit config --json" />
+        </details>
+      </div>
+    </section>
   );
 }
 

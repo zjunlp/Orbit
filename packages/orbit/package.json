@@ -24,7 +24,7 @@
     "url": "git+https://github.com/zjunlp/Orbit.git",
     "directory": "packages/orbit"
   },
-  "homepage": "https://github.com/zjunlp/Orbit#readme",
+  "homepage": "https://zjunlp.github.io/Orbit/?lang=en",
   "bugs": "https://github.com/zjunlp/Orbit/issues",
   "engines": {
     "node": ">=24.18.0 <25"

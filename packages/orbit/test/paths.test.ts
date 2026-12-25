@@ -37,9 +37,13 @@ describe("data directory", () => {
     expect(readFileSync(exitFile, "utf8").trim()).toBe("0");
   });
 
-  it("keeps run data in home by default, else the config file, else ORBIT_DATA", () => {
+  it("groups fresh data by default and honors config and ORBIT_DATA in order", () => {
     const def = orbitPaths({ ORBIT_HOME: home });
-    expect([def.data, def.dataSource, def.runs]).toEqual([home, "default", join(home, "runs")]);
+    expect([def.data, def.dataSource, def.runs]).toEqual([
+      join(home, "data"),
+      "default",
+      join(home, "data", "runs"),
+    ]);
     expect(def.db).toBe(join(home, "orbit.db"));
     writeConfig(def.config, { dataDir: "/big/orbit" });
     const cfg = orbitPaths({ ORBIT_HOME: home });

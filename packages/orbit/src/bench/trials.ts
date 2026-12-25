@@ -5,7 +5,7 @@
 import { appendFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { AuthStore } from "../auth/index.ts";
-import type { OrbitPaths } from "../config/paths.ts";
+import { ensurePrivateDir, type OrbitPaths } from "../config/paths.ts";
 import {
   type AdapterSolveBatch,
   type AgentDefinition,
@@ -221,6 +221,7 @@ export class TrialMachine {
     const binding = job.resolvedBindings?.[t.method];
     if (t.sampleRef && (!sample || sample.taskId !== t.task || !binding))
       throw new Error("trial sample reference or binding does not match its frozen job");
+    ensurePrivateDir(this.deps.paths.bench);
     return {
       b: job.benchmarkSnapshot ?? this.deps.benchmark(job.spec.benchmark),
       trial: {
@@ -606,7 +607,7 @@ export class TrialMachine {
         ...(definition.service.gpusOf ? {} : { role: "policy" as const }),
       };
       if (definition.weights) {
-        const source = new DatasetRegistry(join(this.deps.paths.home, "datasets.json")).path(
+        const source = new DatasetRegistry(this.deps.paths.datasets).path(
           definition.weights.dataset,
         );
         if (!source)

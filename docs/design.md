@@ -148,10 +148,10 @@ Web 的地址、侧栏与快捷键只在 `packages/web/src/routes.ts` 定义一�
 - **单实例**：打开数据库前独占 `<home>/daemon.lock`（PID、启动时刻、boot ID），失效锁可接管；CLI 用 spawn 锁串行自动启动。
 - **事务**：嵌套事务用 SAVEPOINT；Run change 事件只在最外层提交后发出。数据库版本高于程序支持时拒绝打开；
   需要迁移时先生成一致备份（`<db>.backups/`），失败回滚并停止启动。
-- **小状态与大数据分开**：`ORBIT_HOME`（默认 `~/.orbit`，相对路径在入口解析为绝对路径）放数据库、profile、配置与 daemon 端点；Run 目录、bench
-  staging、代码 bundle 放在数据目录（`ORBIT_DATA`，否则 `config.json` 的 `dataDir`，否则 `ORBIT_HOME`），由 `orbit config data` 设置。
+- **[本地存储](guides/local-data.md)**：`ORBIT_HOME`（默认 `~/.orbit`，入口转绝对路径）保留数据库、配置、凭据与端点。大文件按需分目录，优先级为 `ORBIT_DATA`、`config.json` 的 `dataDir`、已有旧版平铺目录、新装的 `<home>/data`。两处都有数据时须显式选定，禁止隐式搬迁。
+- **配置**：`orbit config` 离线解析下次启动路径，CLI 对启动配置加锁后原子更新，运行时状态仍由 daemon 独占写入。工作台展示运行中 daemon 的实际磁盘。
 - **私有权限**：Orbit 目录 0700，数据库与凭据/配置 JSON 0600，daemon 启动时收紧已有路径；无法收紧时 `doctor` 给出 `warn`。
-- **环境诊断**：`orbit doctor` 只读探测 Docker、GPU、磁盘与 Agent CLI，不创建 Run；需要写入证据时走普通 Run / `--smoke`。
+- **环境诊断**：`orbit doctor` 只读探测 Docker、GPU、磁盘与 Agent CLI，不创建 Run。未配置 `ORBIT_GPUS` 时缺少 `nvidia-smi` 仅警告，驱动探测失败仍报错。
 
 ## 4. 执行与资源
 
@@ -314,7 +314,7 @@ CLI 命令与 API 一一对应，`--json` 输出供 Agent 使用。
 | | Benchmarks（`g b`） | 产品目录（§7.8）与本地登记、校准、资源准备 |
 | | Agents（`g a`） | Agent 定义、能力（声明／接线／有效证据三态）、凭据与 Agent × Benchmark 兼容矩阵 |
 | Operate | Runs（`g r`）、Resources（`g s`） | Run 列表与详情（日志、指标、产物、diff、轨迹、事件）、GPU/设备/租约/队列/worker |
-| 底部 | Settings（`g p`） | 凭据与通知（Web 不录入密钥，添加只走 CLI） |
+| 底部 | Settings（`g p`） | 本地存储、环境检查、凭据与通知（Web 不录入密钥，添加只走 CLI） |
 | 快速跳转 | Setup history（`g m`）、Compare runs（`g c`）、Overview（`g o`） | 评测设置历史（§7.2）、Run 对比（归属 Runs）及工作区活动。保留 `/configurations`、`/methods` 和 `/overview` 旧链接 |
 
 Web 的共同规则：读取失败保留上次数据并标明接收时间与重试入口，不显示为空结果；读取正常时只显示更新时间与图标刷新；筛选、选择和分页状态保存在 URL；

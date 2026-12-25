@@ -15,9 +15,10 @@
 <p align="center">
   <a href="https://zjunlp.github.io/Orbit/?lang=en"><strong>Project website</strong></a> ·
   <a href="#quickstart">Quickstart</a> ·
+  <a href="https://zjunlp.github.io/Orbit/guide/?lang=en">User guide</a> ·
   <a href="docs/catalog.md">Benchmark catalog</a> ·
   <a href="#external-frameworks">RSI &amp; Python SDK</a> ·
-  <a href="docs/README.md">Documentation</a>
+  <a href="docs/README.md">Reference</a>
 </p>
 
 **Evaluate agents on your own machines and trace each score back to the run that produced it.**
@@ -58,15 +59,26 @@ Use Linux with Git and Docker available to your user without `sudo`. Choose one 
 Both npm and PyPI packages include the CLI, daemon, local Web UI and Python SDK source. The [pip and uv installers](packages/python/README.md)
 supply Node automatically. Use a virtual environment for pip.
 
+Run `orbit config` to check **where Orbit stores local data** before you start. By default Orbit keeps its
+database, settings and credentials in `~/.orbit`. Fresh builds from this checkout use `~/.orbit/data`
+for runs and large files. Existing installations keep their original paths.
+To use a separate disk, see [local storage and backups](docs/guides/local-data.md) before running `orbit doctor`.
+
 <a id="usage"></a>
 
 ### 2. Calibrate a sample benchmark
 
-This CPU tutorial needs Python 3 and the `python:3.12-slim` Docker image. It uses two built-in
-controls and needs no model account or GPU. Choose a new directory and an unused benchmark name.
+This [CPU example](https://zjunlp.github.io/Orbit/?lang=en#report) needs Python 3 and the
+`python:3.12-slim` Docker image. It uses two built-in controls and needs no model account or GPU.
 
 ```bash
 orbit doctor
+```
+
+On a CPU-only machine, you can continue if the only `FAIL` on v0.3.0 is a missing `nvidia-smi`.
+Resolve any other failures first. Choose an unused name and a new directory outside Orbit’s data paths.
+
+```bash
 orbit bench init demo "$HOME/orbit-demo"
 ```
 
@@ -131,12 +143,17 @@ orbit bench coverage harbor-demo --method codex
 orbit bench tasks harbor-demo --method codex
 ```
 
-Replace `TASK_ID` below with a task marked supported for Codex. The filter checks task restrictions. You still need
-the Codex CLI, model access and the task's dependencies. The first command below starts a separate
-device login. The second submits a job that can incur model charges.
+Choose a supported `TASK_ID` and prepare the Codex CLI, model access and task dependencies.
+Run `orbit auth list` first. If you already have a suitable profile, skip the login and use its name
+in `auth=`. Otherwise choose an unused profile name. `auth add` replaces a profile of the same name.
 
 ```bash
 orbit auth add codex --harness codex --kind login
+```
+
+After login, the following command submits one job and can incur model charges.
+
+```bash
 orbit bench run harbor-demo -t TASK_ID -m candidate=codex,auth=codex --seeds 1
 ```
 
@@ -183,6 +200,9 @@ Orbit accounts for [CPU and memory](docs/guides/cpu-scheduling.md) and offers ex
 without enforcing a GPU memory limit.
 
 ### Add a server over SSH
+
+SSH registration and manual placement were added after v0.3.0. If `orbit node add --help`
+expects a URL, [build from source](#build-from-source) before following these steps.
 
 Use an SSH alias available to the user running the local Orbit daemon. Verify the host key and
 non-interactive login first. Replace `gpu-lab` with your alias.
@@ -247,10 +267,9 @@ python -m pip install "$(orbit sdk-path)"
 Use the calibration `JOB_ID` from the quickstart to read the original scores without running any new tasks.
 
 ```python
-from pathlib import Path
 from orbit_evals import EvaluationClient
 
-with EvaluationClient(work_root=Path.home() / "orbit-study") as client:
+with EvaluationClient(work_root=".") as client:
     result = client.result("JOB_ID", report_revision=1, prefetch=())
     for row in result.scores:
         print(row["method"], row["task"], row["seed"], row["value"], row["evaluation"])

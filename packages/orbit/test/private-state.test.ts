@@ -3,12 +3,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import {
+  createRunDirs,
   ensureHome,
+  ensurePrivateDir,
   orbitPaths,
   privateStateCheck,
   tightenPrivateState,
 } from "../src/config/paths.ts";
 import { runDoctor } from "../src/daemon/doctor.ts";
+import { writeEnvFile } from "../src/executor/docker.ts";
 import { Store } from "../src/store/index.ts";
 
 vi.mock("node:fs", async (original) => {
@@ -36,6 +39,16 @@ afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 it("creates private directories and SQLite files regardless of the usual umask", () => {
   const paths = fixture("new");
   ensureHome(paths);
+  expect(fs.readdirSync(paths.home)).toEqual([]);
+  expect(fs.readdirSync(paths.data)).toEqual([]);
+  createRunDirs(paths, "first");
+  expect(fs.readdirSync(paths.data)).toEqual(["runs"]);
+  const env = join(paths.tmp, "fixture.env");
+  writeEnvFile(env, { KEY: "fixture" });
+  expect(mode(env)).toBe(0o600);
+  expect(fs.readFileSync(env, "utf8")).toBe("KEY=fixture\n");
+  ensurePrivateDir(paths.bench);
+  ensurePrivateDir(paths.bundles);
   for (const path of [
     paths.home,
     paths.data,
@@ -68,6 +81,7 @@ it("tightens only named paths, logs changes once and exposes insecure modes in d
     dirname(paths.bundles),
     paths.bundles,
   ];
+  for (const path of dirs) fs.mkdirSync(path, { recursive: true });
   for (const path of [...dirs, paths.data]) fs.chmodSync(path, 0o775);
   const files = [paths.db, `${paths.db}-wal`, `${paths.db}-shm`];
   for (const path of files) {
@@ -101,6 +115,7 @@ it("does not follow symlinks or chmod another owner's paths", async () => {
   fs.writeFileSync(outside, "fixture");
   fs.chmodSync(outside, 0o644);
   fs.symlinkSync(outside, paths.db);
+  fs.mkdirSync(paths.runs);
   fs.chmodSync(paths.runs, 0o775);
   const { lstatSync: lstat } = await vi.importActual<typeof fs>("node:fs");
   vi.mocked(fs.lstatSync).mockImplementation(((path: fs.PathLike) => {
@@ -140,6 +155,9 @@ it("tightens every existing private JSON, log and lock file without creating abs
   const paths = fixture("private-files");
   ensureHome(paths);
   const files = [
+    paths.config,
+    paths.agents,
+    join(paths.home, "sampling.json"),
     paths.auth,
     paths.notify,
     paths.nodes,
@@ -188,7 +206,6 @@ it("does not follow private file or intermediate directory symlinks beneath a li
   const outside = join(root, "outside-cache");
   fs.mkdirSync(join(outside, "bundles"), { recursive: true });
   fs.chmodSync(join(outside, "bundles"), 0o775);
-  fs.rmSync(dirname(paths.bundles), { recursive: true });
   fs.symlinkSync(outside, dirname(paths.bundles));
   const file = join(root, "outside-auth");
   fs.writeFileSync(file, "fixture");
@@ -227,3 +244,13 @@ it.each(["link", "target"])(
     expect(privateStateCheck(paths).warn).toBe(true);
   },
 );
+
+it("never writes a private environment file through a linked temp directory", () => {
+  const paths = fixture("linked-temp");
+  ensureHome(paths);
+  fs.symlinkSync(paths.data, paths.tmp);
+  expect(() => writeEnvFile(join(paths.tmp, "test.env"), { KEY: "fixture" })).toThrow(
+    /private directory/,
+  );
+  expect(fs.readdirSync(paths.data)).toEqual([]);
+});

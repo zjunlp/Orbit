@@ -263,7 +263,7 @@ it("rejects flat identity and malformed envelopes without creating staging or Ru
     expect((await post(f.url, body)).status).toBe(400);
   expect(f.admission).not.toHaveBeenCalled();
   expect(f.store.listRuns()).toEqual([]);
-  expect(readdirSync(f.paths.runs)).toEqual([]);
+  expect(existsSync(f.paths.runs)).toBe(false);
 });
 
 it("keeps unkeyed submissions independent and treats omitted and empty folders identically", async () => {
@@ -381,7 +381,7 @@ it("fails closed against the legacy flat RunSpec-only admission boundary", async
   );
   expect((await post(f.url, request())).status).toBe(400);
   expect(f.store.listRuns()).toEqual([]);
-  expect(readdirSync(f.paths.runs)).toEqual([]);
+  expect(existsSync(f.paths.runs)).toBe(false);
   expect((await f.client.submit(spec)).spec.command).toEqual(["true"]);
 });
 

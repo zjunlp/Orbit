@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { OrbitPaths } from "../../config/paths.ts";
+import { ensurePrivateDir, type OrbitPaths } from "../../config/paths.ts";
 import {
   type Dataset,
   type DatasetCatalog,
@@ -85,7 +85,7 @@ export class DatasetPulls {
   }
 
   private get root() {
-    return join(this.deps.paths.data, "datasets");
+    return this.deps.paths.downloads;
   }
 
   catalog(): DatasetCatalog {
@@ -252,6 +252,7 @@ export class DatasetPulls {
       harborPython: input.harborPython,
       ...(input.tokenEnv ? { tokenEnv: input.tokenEnv } : {}),
     };
+    ensurePrivateDir(this.deps.paths.bench);
     const file = join(this.deps.paths.bench, `pull-${newId()}.json`);
     writePrivateJson(file, plan);
     return await this.deps.runs.submit({

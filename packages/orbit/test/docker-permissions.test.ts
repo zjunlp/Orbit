@@ -184,3 +184,26 @@ it("warns when a host-mounted Agent is missing without failing all of doctor", a
     detail: expect.stringContaining("fail on this node"),
   });
 });
+
+it.each([
+  { gpus: null, code: 127, stderr: "spawn nvidia-smi ENOENT", optional: true },
+  { gpus: ["0"], code: 127, stderr: "spawn nvidia-smi ENOENT", optional: false },
+  { gpus: null, code: 9, stderr: "driver error", optional: false },
+  { gpus: null, code: 127, stderr: "spawn nvidia-smi EACCES", optional: false },
+])("diagnoses NVIDIA tools for $gpus with $stderr", async ({ gpus, code, stderr, optional }) => {
+  const f = fixture();
+  const original = vi.mocked(exec).getMockImplementation();
+  if (!original) throw new Error("missing tool fixture");
+  vi.mocked(exec).mockImplementation((cmd, args, opts) =>
+    cmd === "nvidia-smi"
+      ? Promise.resolve({ code, stderr, stdout: "" })
+      : original(cmd, args, opts),
+  );
+  const report = await runDoctor({ ...f.paths, gpus });
+  expect(report.ok).toBe(optional);
+  expect(report.checks.find((c) => c.name === "nvidia-smi")).toMatchObject({
+    ok: optional,
+    warn: optional,
+    detail: optional ? expect.stringContaining("CPU") : stderr,
+  });
+});

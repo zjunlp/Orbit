@@ -96,8 +96,7 @@ export async function launchProcess(
         throw new Error(
           "this Agent installs inside a container; process runs need an Agent mounted from the host",
         );
-      if (Object.keys(h.secretEnv).length > 0)
-        writeFileSync(secrets, docker.envFileText(h.secretEnv), { mode: 0o600 });
+      if (Object.keys(h.secretEnv).length > 0) docker.writeEnvFile(secrets, h.secretEnv);
       cfg.auth = {
         mounts: h.mounts,
         agentDir: dirs.agent,

@@ -35,10 +35,9 @@ assert.equal(
 );
 const temp = mkdtempSync(join(tmpdir(), "orbit-package-"));
 const env = {
-  ...process.env,
-  ORBIT_HOME: join(temp, "home"),
-  ORBIT_DATA: join(temp, "data"),
-  ORBIT_PORT: "",
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("ORBIT_"))),
+  ORBIT_HOME: join(temp, "state"),
+  HOME: join(temp, "user"),
 };
 const tarball = process.argv[2]
   ? resolve(process.argv[2])
@@ -47,7 +46,8 @@ const tarball = process.argv[2]
 function run(command: string, args: string[], cwd = temp, allowFailure = false): string {
   const result = spawnSync(command, args, {
     cwd,
-    env,
+    // Package managers may need their existing offline stores. Isolate all CLI invocations.
+    env: command === "pnpm" || (command === "npm" && args[0] === "install") ? process.env : env,
     encoding: "utf8",
     timeout: 180_000,
     maxBuffer: 8 * 1024 * 1024,
@@ -108,6 +108,16 @@ try {
   assert.ok(run(cli, ["submit", "--help"]).includes("--request-id"));
   assert.ok(run(cli, ["bench", "submit", "--help"]).includes("--request-id"));
   assert.ok(run(cli, ["bench", "wait", "--help"]).includes("release resources"));
+  const initial = JSON.parse(run(cli, ["config", "--json"]));
+  assert.equal(initial.home, env.ORBIT_HOME);
+  assert.equal(initial.data, join(env.ORBIT_HOME, "data"));
+  assert.equal(initial.dataSource, "default");
+  assert.ok(!existsSync(env.ORBIT_HOME), "read-only CLI commands created Orbit state");
+  const storage = join(temp, "large files");
+  run(cli, ["config", "data", storage]);
+  assert.equal(run(cli, ["config", "data"]).trim(), storage);
+  assert.deepEqual(readdirSync(env.ORBIT_HOME), ["config.json"]);
+  assert.equal(statSync(join(env.ORBIT_HOME, "config.json")).mode & 0o777, 0o600);
   run("python3", [
     "-B",
     "-c",
@@ -188,6 +198,10 @@ try {
     run("npm", ["exec", "--offline", "--", "orbit", "doctor", "--json"], temp, true),
   );
   assert.equal(typeof report.ok, "boolean");
+  assert.equal(statSync(env.ORBIT_HOME).mode & 0o777, 0o700);
+  assert.equal(statSync(join(env.ORBIT_HOME, "daemon.json")).mode & 0o777, 0o600);
+  assert.ok(!existsSync(join(env.HOME, ".orbit")), "ignored the configured ORBIT_HOME");
+  assert.ok(!existsSync(join(env.ORBIT_HOME, "data")), "ignored the configured data directory");
   const resources = JSON.parse(run(cli, ["bench", "resources", "--json"]));
   const installedIds: string[] = resources.recipes.map((recipe: { id: string }) => recipe.id);
   assert.deepEqual(

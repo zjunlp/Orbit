@@ -14,7 +14,9 @@ dependencies = ["nodejs-wheel-binaries>=24.18.0,<25"]
 classifiers = ["Environment :: Console", "Operating System :: POSIX :: Linux"]
 
 [project.urls]
-Homepage = "https://github.com/zjunlp/Orbit"
+Homepage = "https://zjunlp.github.io/Orbit/?lang=en"
+Documentation = "https://zjunlp.github.io/Orbit/guide/?lang=en"
+Repository = "https://github.com/zjunlp/Orbit"
 Issues = "https://github.com/zjunlp/Orbit/issues"
 
 [project.scripts]

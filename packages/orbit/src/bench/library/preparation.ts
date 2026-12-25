@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { OrbitPaths } from "../../config/paths.ts";
+import { ensurePrivateDir, type OrbitPaths } from "../../config/paths.ts";
 import {
   type Benchmark,
   BenchmarkInput,
@@ -71,7 +71,7 @@ export class BenchmarkPreparation {
   catalog(): PreparationCatalog {
     const links = this.deps.registrationLinks?.();
     return {
-      directory: join(this.deps.paths.data, "bench-resources"),
+      directory: this.deps.paths.preparations,
       recipes: preparationRecipes().map((recipe) => ({
         ...recipe,
         integrations: preparationIntegrations.get(recipe.id),
@@ -118,9 +118,7 @@ export class BenchmarkPreparation {
     const recipe = preparationRecipes().find((r) => r.id === family);
     if (!recipe) throw new NotFoundError(`Unknown supported benchmark: ${family}`);
     recipe.integrations = preparationIntegrations.get(family);
-    const directory = resolve(
-      input.directory ?? join(this.deps.paths.data, "bench-resources", family),
-    );
+    const directory = resolve(input.directory ?? join(this.deps.paths.preparations, family));
     const registrations = this.deps.registrationLinks?.(input.integration).get(family) ?? [];
     // Sources already fetched with `orbit pull` are reused in place instead of downloaded again.
     const pulled: string[] = [];
@@ -185,6 +183,7 @@ export class BenchmarkPreparation {
           );
         writePrivateJson(marker, { family });
       }
+      ensurePrivateDir(this.deps.paths.bench);
       const plan = join(this.deps.paths.bench, `preparation-${newId()}.json`);
       writePrivateJson(plan, { family, directory: canonical, input });
       return await this.deps.runs.submit({

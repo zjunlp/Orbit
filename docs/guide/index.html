@@ -81,23 +81,23 @@
               <button type="button" aria-pressed="false" aria-controls="uv">uv</button>
             </fieldset>
             <div id="npm">
-              <pre><code class="language-bash">npm install -g @zjunlp/orbit
-orbit doctor</code></pre>
+              <pre><code class="language-bash">npm install -g @zjunlp/orbit</code></pre>
               <small data-en="Requires Node.js 24.x, starting at 24.18.">需要 Node.js 24.x，最低 24.18。</small>
             </div>
             <div id="pip">
-              <pre><code class="language-bash">python -m pip install zjunlp-orbit
-orbit doctor</code></pre>
+              <pre><code class="language-bash">python -m pip install zjunlp-orbit</code></pre>
               <small data-en="Use a Python 3.10+ virtual environment. Node is included.">建议在 Python 3.10+ 虚拟环境中安装，自动提供 Node。</small>
             </div>
             <div id="uv">
-              <pre><code class="language-bash">uv tool install zjunlp-orbit
-orbit doctor</code></pre>
+              <pre><code class="language-bash">uv tool install zjunlp-orbit</code></pre>
               <small data-en="Requires uv and Python 3.10+. Node is included.">需要 uv 和 Python 3.10+，自动提供 Node。</small>
             </div>
           </div>
-          <p lang="zh-CN">如果检查出现 <code>FAIL</code>，先查看<a href="#install-check">环境检查</a>。</p>
-          <p lang="en">If you see <code>FAIL</code>, review the <a href="#install-check">environment checks</a>.</p>
+          <p lang="zh-CN">首次启动前，用 <code>orbit config</code> 核对<a href="#install-data">本地数据目录</a>。如需使用其他磁盘，请先设置路径。然后运行环境检查。</p>
+          <p lang="en">Before the first launch, use <code>orbit config</code> to check <a href="#install-data">local storage</a>. If you need a separate disk, set the path now. Then check the environment.</p>
+          <pre><code class="language-bash">orbit doctor</code></pre>
+          <p lang="zh-CN">在纯 CPU 机器上，若 v0.3.0 仅因缺少 <code>nvidia-smi</code> 报 <code>FAIL</code>，可以继续。其他失败项请先按<a href="#install-check">环境检查说明</a>排查。</p>
+          <p lang="en">On a CPU-only machine, continue if the only <code>FAIL</code> on v0.3.0 is a missing <code>nvidia-smi</code>. Resolve any other failures using the <a href="#install-check">diagnostics</a>.</p>
 
           <h2 id="start-init" data-en="Create a sample benchmark">创建示例基准</h2>
           <p lang="zh-CN">示例使用 <code>python:3.12-slim</code> 镜像。若本机没有该镜像，请先执行 <code>docker pull python:3.12-slim</code>。使用尚未登记的名称和新目录。</p>
@@ -143,6 +143,20 @@ orbit web --open</code></pre>
             <li>Choose <a href="https://www.npmjs.com/package/@zjunlp/orbit">npm</a> if you already use Node.js 24.x, starting at 24.18.</li>
             <li>The <a href="https://pypi.org/project/zjunlp-orbit/">PyPI</a> package is <code>zjunlp-orbit</code>. pip and uv supply Node and require Python 3.10+. The evaluation SDK requires <a href="#sdk-install">Python 3.11+</a>.</li>
           </ul>
+          <h2 id="install-data" data-en="Choose where to store local data">选择本地数据目录</h2>
+          <p lang="zh-CN">以下命令可在启动后台服务前查看路径。升级时请使用原来的账号和环境。当前源码还支持用 <code>orbit config --json</code> 列出各个子目录。</p>
+          <p lang="en">Check both paths before starting the daemon. For upgrades, use the same account and environment as before. Builds from the current source also support <code>orbit config --json</code> to list subdirectories.</p>
+          <pre><code class="language-bash">orbit config</code></pre>
+          <ul lang="zh-CN">
+            <li><code>home</code> 默认是 <code>~/.orbit</code>，保存数据库、配置和凭据。修改 <code>ORBIT_HOME</code> 会切换到另一套历史记录。请勿共享此目录或提交到 Git。</li>
+            <li><code>data</code> 保存运行目录、产物和缓存。当前源码全新安装时默认使用 <code>~/.orbit/data</code>。v0.3.0 默认与 <code>home</code> 共用目录，升级后已有数据仍在原处。</li>
+          </ul>
+          <ul lang="en">
+            <li><code>home</code> defaults to <code>~/.orbit</code>. It holds the database, settings and credentials. Changing <code>ORBIT_HOME</code> switches histories. Keep this directory private and outside Git.</li>
+            <li><code>data</code> holds runs, artifacts and caches. Fresh installs from the current source use <code>~/.orbit/data</code> by default. In v0.3.0 it defaults to <code>home</code>. Upgrades keep existing data in place.</li>
+          </ul>
+          <p lang="zh-CN">从当前源码全新安装后，可在首次启动前用 <code>orbit config data &lt;dir&gt;</code> 指定另一块磁盘上的专用目录。环境变量 <code>ORBIT_DATA</code> 也可指定绝对路径，优先于保存的配置。更改路径不会搬迁已有文件。详见<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/local-data.md">本地存储与备份</a>。</p>
+          <p lang="en">On a fresh build from source, use <code>orbit config data &lt;dir&gt;</code> before first launch to choose a dedicated directory on another disk. The <code>ORBIT_DATA</code> environment variable takes an absolute path and overrides that setting. Changing paths does not move existing files. See <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/local-data.md">local storage and backups</a>.</p>
           <h2 id="install-check" data-en="Check your environment">检查运行环境</h2>
           <pre><code class="language-bash">command -v orbit
 orbit --version
@@ -151,8 +165,8 @@ orbit doctor
 orbit resources</code></pre>
           <p lang="zh-CN">先确认可执行文件的路径和版本符合预期。若 <code>docker info</code> 失败，检查 Docker 服务和当前用户权限。首次调用需要后台服务的命令时，Orbit 会自动启动服务。</p>
           <p lang="en">Confirm the executable path and version. If <code>docker info</code> fails, check the Docker service and your user’s permissions. Orbit starts the daemon automatically on the first command that needs it.</p>
-          <p lang="zh-CN">按 <code>doctor</code> 输出逐项排查 <code>FAIL</code>。CPU 示例不依赖 NVIDIA 或 Agent CLI。准备 GPU 作业时，还需 NVIDIA 驱动和 NVIDIA Container Toolkit 或 CDI。</p>
-          <p lang="en">Resolve each <code>FAIL</code> in the doctor output. The CPU example needs neither NVIDIA tools nor an agent CLI. GPU jobs also require NVIDIA drivers and the NVIDIA Container Toolkit or CDI.</p>
+          <p lang="zh-CN">CPU 示例无需 NVIDIA 工具或 Agent CLI。在纯 CPU 机器上，v0.3.0 可能仅因缺少 <code>nvidia-smi</code> 返回退出码 1，此时可以继续示例。其他 <code>FAIL</code> 请先解决。运行 GPU 作业前需准备 NVIDIA 驱动和 NVIDIA Container Toolkit 或 CDI。</p>
+          <p lang="en">The CPU example needs neither NVIDIA tools nor an agent CLI. On a CPU-only machine, v0.3.0 may exit with code 1 solely because <code>nvidia-smi</code> is missing. You can continue in that case. Resolve any other <code>FAIL</code> first. GPU jobs need NVIDIA drivers and the NVIDIA Container Toolkit or CDI.</p>
           <h2 id="install-upgrade" data-en="Upgrade an existing installation">升级已有安装</h2>
           <p lang="zh-CN">先用 <code>orbit ps</code> 查看运行情况。等作业完成且资源清理完毕，再停止旧服务。沿用原安装方式，只执行下表对应的一行。</p>
           <p lang="en">Check <code>orbit ps</code>. Wait for active jobs and cleanup to finish, then stop the old daemon. Run just the row for your original installer.</p>
@@ -182,11 +196,13 @@ orbit resources</code></pre>
             <li><strong>Benchmarks</strong> 选基准、确认资源要求和本机已登记的配置。点击 <strong>Evaluate</strong> 填写评测参数。</li>
             <li><strong>Evaluations</strong> 用名称或 ID 找到作业，进入 <strong>Trials</strong> 查看每道题的尝试。需要复用设置时选择 <strong>Reuse setup</strong>。</li>
             <li><strong>Runs</strong> 查看单次执行的输出、资源使用和清理状态。<strong>Resources</strong> 显示哪些资源仍在占用。</li>
+            <li>当前源码的 <strong>Settings → Local storage</strong> 显示运行中的服务实际使用的数据目录和磁盘余量。<a href="#install-data">命令行配置</a>显示下次启动时的路径。</li>
           </ul>
           <ul lang="en">
             <li><strong>Benchmarks</strong> shows resource requirements and local registrations. Choose <strong>Evaluate</strong> to configure a job.</li>
             <li>In <strong>Evaluations</strong>, find a job by name or ID. Inspect attempts in <strong>Trials</strong> or choose <strong>Reuse setup</strong> to start from its configuration.</li>
             <li><strong>Runs</strong> shows output, usage and cleanup for individual runs. <strong>Resources</strong> shows what is still reserved.</li>
+            <li>In builds from the current source, <strong>Settings → Local storage</strong> shows the active data directory and free disk space. The <a href="#install-data">CLI settings</a> show the path for the next daemon start.</li>
           </ul>
 
           <h2 id="workspace-ids" data-en="Which ID do I need?">如何区分各种 ID</h2>
@@ -317,8 +333,8 @@ orbit bench report JOB_ID</code></pre>
           <p class="lead" data-en="Open a saved report, check a trial against its grading record and export the traces you need.">打开一版已保存的报告，核对单次试验的判分依据，按需导出轨迹。</p>
 
           <h2 id="reports-revision" data-en="Choose a report revision">选择报告版本</h2>
-          <p lang="zh-CN">将 <code>JOB_ID</code> 换成<a href="#start">快速开始</a>中的校准作业 ID。第一条命令查看最新报告，第二条固定读取第 1 版。</p>
-          <p lang="en">Replace <code>JOB_ID</code> with the calibration job ID from the <a href="#start">quickstart</a>. Read the latest report first, then request revision 1 explicitly.</p>
+          <p lang="zh-CN">将 <code>JOB_ID</code> 换成<a href="#start">快速开始</a>中的校准作业 ID。第一条命令列出所有报告版本，第二条读取第 1 版。需要当前报告时用 <code>--latest</code>。</p>
+          <p lang="en">Replace <code>JOB_ID</code> with the calibration job ID from the <a href="#start">quickstart</a>. The first command lists all revisions. The second reads revision 1. Use <code>--latest</code> for the current report.</p>
           <pre><code class="language-bash">orbit bench report JOB_ID
 orbit bench report JOB_ID --revision 1</code></pre>
           <p lang="zh-CN">在 <code>demo</code> 中，第 1 版是初次判分，第 2 版是用已保存的证据重新评分的结果。两版中，<code>empty</code> 和 <code>oracle</code> 都应各有两次有效试验，报告得分分别为 0 和 100。</p>
@@ -363,12 +379,12 @@ orbit resources</code></pre>
           <ul lang="zh-CN">
             <li>先对照请求检查 CPU、内存和 GPU。其他任务的预留量和外部进程的占用都会影响可用容量。</li>
             <li>资源足够时，再检查磁盘余量和并发启动上限。拉取镜像、构建和等待服务就绪都会占用启动名额。</li>
-            <li>基准试验在提交节点执行。符合条件的独立运行可以交给<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/multi-node.md">其他节点</a>。</li>
+            <li>符合条件的独立运行可交给<a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/multi-node.md">其他节点</a>。当前源码还支持部分基准远程解题，将产物传回提交节点验证和评分。</li>
           </ul>
           <ul lang="en">
             <li>Compare the request with available CPU, RAM and GPUs. Other reservations and external processes can reduce capacity.</li>
             <li>If the request fits, check disk space and the concurrent start limit. Pulls, builds and service startup use startup slots.</li>
-            <li>Benchmark trials stay on the submitting node. Eligible standalone runs can use <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/multi-node.md">other workers</a>.</li>
+            <li>Eligible standalone runs can use <a href="https://github.com/zjunlp/Orbit/blob/main/docs/guides/multi-node.md">other workers</a>. Builds from the current source also support some remote benchmark solves. The submitting node receives the outputs for verification and scoring.</li>
           </ul>
 
           <h2 id="resources-timing" data-en="Check timing and measured usage">查看耗时与实测用量</h2>
@@ -410,11 +426,9 @@ orbit resources</code></pre>
           <h2 id="sdk-read" data-en="Read a saved report">读取已有报告</h2>
           <p lang="zh-CN">将 <code>JOB_ID</code> 换成校准作业 ID。以下代码读取<a href="#reports-revision">第 1 版报告</a>，不会重新运行任务。<code>prefetch=()</code> 跳过产物列表的预取。</p>
           <p lang="en">Replace <code>JOB_ID</code> with the calibration job ID. This reads <a href="#reports-revision">revision 1</a> without running any new trials. <code>prefetch=()</code> skips artifact listings.</p>
-          <pre><code class="language-python">from pathlib import Path
-from orbit_evals import EvaluationClient
+          <pre><code class="language-python">from orbit_evals import EvaluationClient
 
-root = Path.home() / "orbit-study"
-with EvaluationClient(work_root=root) as client:
+with EvaluationClient(work_root=".") as client:
     result = client.result(
         "JOB_ID", report_revision=1, prefetch=()
     )

@@ -17,6 +17,7 @@ const enabled = process.env.ORBIT_E2E === "1";
 const gpus = process.env.ORBIT_E2E_GPUS === "1" ? 1 : 0;
 const home = mkdtempSync(join(tmpdir(), "orbit-e2e-"));
 const proj = join(home, "proj");
+const paths = orbitPaths({ ORBIT_HOME: home });
 let daemon: StartedDaemon;
 let client: OrbitClient;
 
@@ -40,7 +41,6 @@ describe.runIf(enabled)("docker end-to-end", () => {
     git("add", ".");
     git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init");
     writeFileSync(join(proj, "untracked.txt"), "x");
-    const paths = orbitPaths({ ORBIT_HOME: home });
     // Four CPUs to lease, so a run can be held in the queue by another one.
     daemon = await startDaemon(paths, {
       port: 0,
@@ -92,7 +92,7 @@ describe.runIf(enabled)("docker end-to-end", () => {
     expect((await client.logs(r.id, 0)).text).toContain("hello from /workspace");
     expect((await client.metrics(r.id)).summary.loss).toBeCloseTo(1 / 3);
     expect((await client.artifacts(r.id)).files.map((f) => f.path)).toEqual(["out.txt"]);
-    expect(readFileSync(join(home, "runs", r.id, "orbit/output/out.txt"), "utf8")).toBe("ok");
+    expect(readFileSync(join(paths.runs, r.id, "orbit/output/out.txt"), "utf8")).toBe("ok");
   }, 120_000);
 
   it("keeps evidence for failures", async () => {
@@ -120,7 +120,7 @@ describe.runIf(enabled)("docker end-to-end", () => {
     const r = await finish(run.id);
     writeFileSync(join(proj, "Dockerfile"), "FROM python:3.12-slim\nRUN echo v1 > /built\n");
     expect(r.state, r.reason ?? "").toBe("succeeded");
-    expect(readFileSync(join(home, "runs", r.id, "log.txt"), "utf8")).toMatch(/^v1$/m);
+    expect(readFileSync(join(paths.runs, r.id, "log.txt"), "utf8")).toMatch(/^v1$/m);
     expect(r.image).toMatch(/^orbit-local\/proj:/);
     expect(r.imageId).toMatch(/^sha256:[0-9a-f]{64}$/);
     const events = (await client.events(r.id)).map((e) => e.message);
@@ -160,7 +160,7 @@ describe.runIf(enabled)("docker end-to-end", () => {
         });
         expect(run.lease?.state).toBe("released");
         expect(
-          readFileSync(join(home, "runs", run.id, "orbit/output/collected/tmp/evidence"), "utf8"),
+          readFileSync(join(paths.runs, run.id, "orbit/output/collected/tmp/evidence"), "utf8"),
         ).toBe("ok\n");
         expect((await client.logs(run.id, 0)).text).toContain("background request timed out");
         expect((await client.events(run.id)).some((e) => e.kind === "timeout")).toBe(false);

@@ -15,9 +15,10 @@
 <p align="center">
   <a href="https://zjunlp.github.io/Orbit/"><strong>项目主页</strong></a> ·
   <a href="#quickstart">快速开始</a> ·
+  <a href="https://zjunlp.github.io/Orbit/guide/">使用手册</a> ·
   <a href="docs/catalog.md">基准目录</a> ·
   <a href="#external-frameworks">RSI 与 Python SDK</a> ·
-  <a href="docs/README.md">使用文档</a>
+  <a href="docs/README.md">参考文档</a>
 </p>
 
 **在自己的机器上评测 Agent，从每个分数追溯到对应的运行记录。**
@@ -55,15 +56,25 @@
 npm 和 PyPI 安装包都包含 CLI、后台服务（daemon）、本地 Web 界面和 Python SDK 源码。
 [通过 pip 或 uv 安装](packages/python/README.md)会自动提供 Node 运行时。使用 pip 时建议创建虚拟环境。
 
+首次使用前，运行 `orbit config` 核对**本地数据目录**。Orbit 默认把数据库、配置和凭据保存在 `~/.orbit`。
+从当前源码全新安装时，运行记录和大文件默认放在 `~/.orbit/data`。已有安装沿用原路径。
+如果想把大文件放到另一块磁盘，请在运行 `orbit doctor` 前阅读[本地存储与备份](docs/guides/local-data.md)。
+
 <a id="usage"></a>
 
 ### 2. 校准一个示例基准
 
-这个 CPU 教程需要 Python 3 和 `python:3.12-slim` Docker 镜像。它使用两个内置对照，无需模型账号或 GPU。
-请选择尚不存在的目录和未登记过的基准名。
+这个 [CPU 示例](https://zjunlp.github.io/Orbit/#report)需要 Python 3 和 `python:3.12-slim` Docker 镜像。
+它使用两个内置对照，无需模型账号或 GPU。
 
 ```bash
 orbit doctor
+```
+
+在纯 CPU 机器上，如果 v0.3.0 仅因缺少 `nvidia-smi` 报 `FAIL`，可以继续。请先解决其他失败项。
+在 Orbit 服务和数据目录之外选一个新目录，并使用未登记过的基准名。
+
+```bash
 orbit bench init demo "$HOME/orbit-demo"
 ```
 
@@ -124,11 +135,17 @@ orbit bench coverage harbor-demo --method codex
 orbit bench tasks harbor-demo --method codex
 ```
 
-将 `TASK_ID` 换成列表中标为支持 Codex 的任务 ID。筛选只检查任务限制，还需另行准备 Codex CLI、模型访问权限和任务依赖。
-下面第一条命令会发起独立的设备登录，第二条会提交评测作业，可能产生模型调用费用。
+将 `TASK_ID` 换成支持 Codex 的任务 ID，并准备好 Codex CLI、模型访问权限和任务依赖。
+先运行 `orbit auth list`。已有合适的认证配置时，跳过登录，把配置名填在 `auth=` 后。
+需要单独登录时，请使用新名称，`auth add` 会替换同名配置。
 
 ```bash
 orbit auth add codex --harness codex --kind login
+```
+
+登录后，以下命令会提交一次评测，可能产生模型调用费用。
+
+```bash
 orbit bench run harbor-demo -t TASK_ID -m candidate=codex,auth=codex --seeds 1
 ```
 
@@ -174,6 +191,9 @@ Orbit 记录 [CPU 与内存](docs/guides/cpu-scheduling.md)占用，支持 GPU �
 
 ### 通过 SSH 接入服务器
 
+SSH 登记和手动分配在 v0.3.0 发布后加入。若 `orbit node add --help` 提示输入 URL，
+请先[从源码构建](#build-from-source)，再按下方步骤操作。
+
 在运行 daemon 的账号下配置好 SSH 别名并验证主机密钥。用 `orbit node add gpu-lab` 登记服务器，
 替换示例中的别名。Orbit 会在满足条件时缓存并启动执行服务，之后可自动派发任务。
 只看资源用 `orbit node add gpu-lab --observe-only`。用 `orbit node ls` 检查状态。
@@ -218,10 +238,9 @@ python -m pip install "$(orbit sdk-path)"
 将下面的 `JOB_ID` 换成快速开始中的校准作业 ID，即可读取最初的成绩，无需重跑任务。
 
 ```python
-from pathlib import Path
 from orbit_evals import EvaluationClient
 
-with EvaluationClient(work_root=Path.home() / "orbit-study") as client:
+with EvaluationClient(work_root=".") as client:
     result = client.result("JOB_ID", report_revision=1, prefetch=())
     for row in result.scores:
         print(row["method"], row["task"], row["seed"], row["value"], row["evaluation"])

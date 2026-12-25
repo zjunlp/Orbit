@@ -30,10 +30,10 @@ if (first === "__worker") {
   // The daemon is loaded only by `orbit daemon` (and the CLI auto-starting one), not every command.
   const runDaemon: import("./cli/program.ts").ProgramDeps["runDaemon"] = async (paths, port) =>
     (await import("./daemon/main.ts")).runDaemon(paths, port);
-  createProgram({ runDaemon })
-    .parseAsync()
-    .catch((e: unknown) => {
-      console.error(`orbit: ${e instanceof Error ? e.message : String(e)}`);
-      process.exit(1);
-    });
+  try {
+    await createProgram({ runDaemon }).parseAsync();
+  } catch (error) {
+    console.error(`orbit: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
 }

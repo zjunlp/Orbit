@@ -119,7 +119,7 @@ async function startLockedDaemon(
 ): Promise<StartedDaemon> {
   const token = randomBytes(24).toString("hex");
   const auth = new AuthStore(paths.auth);
-  const agents = new AgentRegistry(paths.agents, process.env, join(paths.data, "agent-versions"));
+  const agents = new AgentRegistry(paths.agents, process.env, paths.agentVersions);
   const datasets = new DatasetRegistry(paths.datasets);
   const self = opts.self ?? detectSelf();
   const runs = new RunService({

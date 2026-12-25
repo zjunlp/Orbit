@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { lstat, mkdir, mkdtemp, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import type { OrbitPaths } from "../config/paths.ts";
+import { ensurePrivateDir, type OrbitPaths } from "../config/paths.ts";
 import {
   type AdapterTasksResponse,
   type BenchJob,
@@ -230,6 +230,7 @@ export function resolveTaskFile(
 }
 
 export function saveJobTaskFile(paths: OrbitPaths, job: BenchJob, input: TaskFileInput): void {
+  ensurePrivateDir(paths.bench);
   const dir = join(paths.bench, job.id);
   mkdirSync(dir, { mode: 0o700 });
   try {

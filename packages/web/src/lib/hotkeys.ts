@@ -64,5 +64,5 @@ export function useHotkeys(map: Record<string, Handler>) {
   }, []);
 }
 
-/** True while a modal overlay (palette, help) is open: page shortcuts like Escape defer to it. */
-export const overlayOpen = () => document.querySelector(".overlay") !== null;
+/** Page shortcuts like Escape defer to the current modal. */
+export const overlayOpen = () => document.querySelector(".overlay, dialog[open]") !== null;

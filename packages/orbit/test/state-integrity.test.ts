@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -613,4 +614,16 @@ it("backs up the immediately preceding schema at workflow retirement without del
   const reopened = new Store(file);
   expect(reopened.migrationBackup).toBeNull();
   reopened.close();
+});
+
+it("keeps exports outside the state and data roots, including through directory links", async () => {
+  const f = fixture();
+  for (const root of [f.paths.home, f.paths.data]) {
+    const alias = join(f.home, root === f.paths.home ? "alias-home" : "alias-data");
+    symlinkSync(root, alias);
+    for (const dest of [join(root, "nested", "export"), join(alias, "nested", "export")]) {
+      await expect(f.bench.exportFolder("", dest)).rejects.toThrow(/outside Orbit/);
+      expect(existsSync(join(root, "nested"))).toBe(false);
+    }
+  }
 });

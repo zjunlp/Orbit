@@ -5,8 +5,15 @@ import type { AgentRegistry } from "../harness/registry.ts";
 import { exec } from "../lib/exec.ts";
 import { diskCheck as disk } from "../resources/disk.ts";
 
-async function tool(name: string, cmd: string, args: string[]): Promise<DoctorCheck> {
-  const r = await exec(cmd, args);
+async function tool(name: string, args: string[], optional = false): Promise<DoctorCheck> {
+  const r = await exec(name, args);
+  if (optional && r.code === 127 && r.stderr.includes("ENOENT"))
+    return {
+      name,
+      ok: true,
+      warn: true,
+      detail: "Not installed. CPU runs are available without NVIDIA tools.",
+    };
   const out = (r.code === 0 ? r.stdout : r.stderr).trim().split("\n")[0] ?? "";
   return { name, ok: r.code === 0, detail: out || `exit ${r.code}`, warn: false };
 }
@@ -40,11 +47,15 @@ export async function runDoctor(paths: OrbitPaths, agents?: AgentRegistry): Prom
     disk(
       "orbit data",
       paths.data,
-      `move runs to a large disk with \`orbit config data <dir>\` (now: ${paths.dataSource})`,
+      `choose a large disk before your first run with \`orbit config data <dir>\` (now: ${paths.dataSource})`,
     ),
-    tool("git", "git", ["--version"]),
-    tool("docker", "docker", ["version", "--format", "server {{.Server.Version}}"]),
-    tool("nvidia-smi", "nvidia-smi", ["--query-gpu=driver_version", "--format=csv,noheader"]),
+    tool("git", ["--version"]),
+    tool("docker", ["version", "--format", "server {{.Server.Version}}"]),
+    tool(
+      "nvidia-smi",
+      ["--query-gpu=driver_version", "--format=csv,noheader"],
+      paths.gpus === null,
+    ),
     ...agentChecks,
     host.then((info) => info.permissions),
     host.then((info) =>

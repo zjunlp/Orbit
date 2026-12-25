@@ -184,7 +184,7 @@ it("places mounts only on nodes where a registered dataset still exists", async 
   const primary = fixture();
   const worker = fixture("worker");
   for (const f of [primary, worker]) {
-    const path = join(f.home, "data");
+    const path = join(f.home, "registered-input");
     mkdirSync(path);
     f.datasets.put({ name: "data", path });
   }
@@ -198,7 +198,7 @@ it("places mounts only on nodes where a registered dataset still exists", async 
     dispatch,
     cancel: async () => {},
   });
-  renameSync(join(primary.home, "data"), join(primary.home, "moved"));
+  renameSync(join(primary.home, "registered-input"), join(primary.home, "moved"));
   const input: RunSpecInput = {
     ...spec(),
     manual: false,
@@ -215,7 +215,7 @@ it("places mounts only on nodes where a registered dataset still exists", async 
   expect(primary.runs.get(run.id)).toMatchObject({ node: "worker", remote: true });
   expect(primary.launch).not.toHaveBeenCalled();
 
-  renameSync(join(worker.home, "data"), join(worker.home, "moved"));
+  renameSync(join(worker.home, "registered-input"), join(worker.home, "moved"));
   expect((await info()).datasets).toEqual([]);
   expect(worker.datasets.get("data")).not.toBeNull();
   await expect(
@@ -230,7 +230,7 @@ it("places mounts only on nodes where a registered dataset still exists", async 
     }),
   ).rejects.toThrow(/dataset data.*missing/);
   expect(worker.runs.get(run.id)).toBeNull();
-  renameSync(join(worker.home, "moved"), join(worker.home, "data"));
+  renameSync(join(worker.home, "moved"), join(worker.home, "registered-input"));
   expect((await info()).datasets).toEqual(["data"]);
 });
 

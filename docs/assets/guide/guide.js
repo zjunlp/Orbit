@@ -41,7 +41,8 @@ function setMenu(open) {
   menu.setAttribute("aria-expanded", String(open));
   chapters.classList.toggle("open", open);
   menu.replaceChildren(icon(open ? "close" : "menu"));
-  if (open) $("a[aria-current]", chapters).focus();
+  if (open)
+    ($('a[aria-current="location"]', chapters) ?? $('a[aria-current="page"]', chapters)).focus();
 }
 
 menu.addEventListener("click", () => setMenu(!chapters.classList.contains("open")));
@@ -80,10 +81,11 @@ function highlight() {
       ) ?? headings.at(-1))
     : (headings.findLast((h) => h.getBoundingClientRect().top <= 120) ?? headings[0]);
   if (!current) return;
-  const active = $("[aria-current]", toc);
-  if (active?.hash === `#${current.id}`) return;
-  active?.removeAttribute("aria-current");
-  $(`a[href="#${current.id}"]`, toc).setAttribute("aria-current", "location");
+  if ($("[aria-current]", toc)?.hash === `#${current.id}`) return;
+  for (const links of [toc, $(".subnav", chapters)]) {
+    $("[aria-current]", links)?.removeAttribute("aria-current");
+    $(`a[href="#${current.id}"]`, links).setAttribute("aria-current", "location");
+  }
 }
 window.addEventListener("scroll", highlight, { passive: true });
 window.addEventListener("resize", highlight);
@@ -96,7 +98,7 @@ function showPage(focus = true) {
   $("#skip").href = `#${page.id}`;
   document.title = title(page) + label(" · Orbit 使用手册", " · Orbit Docs");
   $(".crumb span").textContent = label(...groups[page.dataset.group]);
-  $("[aria-current]", chapters)?.removeAttribute("aria-current");
+  $('[aria-current="page"]', chapters)?.removeAttribute("aria-current");
   const active = $(`a[href="#${page.id}"]`, chapters);
   active.setAttribute("aria-current", "page");
 
@@ -137,6 +139,7 @@ function showPage(focus = true) {
 
 window.addEventListener("hashchange", () => showPage());
 window.addEventListener("popstate", () => {
+  if (location.protocol !== "file:") restoreInstaller();
   if (english === useEnglish()) return;
   english = useEnglish();
   localize();
@@ -156,14 +159,34 @@ document.addEventListener("click", (e) => {
 });
 
 const choices = all(".choices button");
-function chooseInstaller(button) {
+function updateHomeLinks() {
+  const url = new URL(location.protocol === "file:" ? "../index.html" : "../", location.href);
+  if (english) url.searchParams.set("lang", "en");
+  const name = $('.choices [aria-pressed="true"]').getAttribute("aria-controls");
+  if (name !== "npm") url.searchParams.set("installer", name);
+  for (const a of all("[data-home]")) a.href = url.href;
+}
+function chooseInstaller(button, save = true) {
   for (const item of choices) {
     item.setAttribute("aria-pressed", String(item === button));
     byId(item.getAttribute("aria-controls")).hidden = item !== button;
   }
+  if (save && location.protocol !== "file:") {
+    const url = new URL(location.href);
+    url.searchParams.set("installer", button.getAttribute("aria-controls"));
+    history.replaceState(null, "", url);
+  }
+  updateHomeLinks();
+}
+function restoreInstaller() {
+  const value = new URLSearchParams(location.search).get("installer");
+  chooseInstaller(
+    choices.find((b) => b.getAttribute("aria-controls") === value) ?? choices[0],
+    false,
+  );
 }
 for (const button of choices) button.addEventListener("click", () => chooseInstaller(button));
-chooseInstaller(choices[0]);
+restoreInstaller();
 
 function announce(text) {
   const notice = $("#notice");
@@ -280,9 +303,7 @@ function localize() {
     el.dataset.zh ??= el.textContent;
     el.textContent = label(el.dataset.zh, el.dataset.en);
   }
-  for (const a of all("[data-home]")) {
-    a.href = (location.protocol === "file:" ? "../index.html" : "../") + label("", "?lang=en");
-  }
+  updateHomeLinks();
   for (const heading of all("article h2")) {
     heading.tabIndex = -1;
     const a = link(heading.id, "");
@@ -291,7 +312,10 @@ function localize() {
     a.ariaLabel = label("链接到", "Link to ") + heading.textContent;
     heading.append(a);
   }
-  for (const b of all(".copy")) b.title = b.ariaLabel = label("复制代码", "Copy code");
+  for (const b of all(".copy")) {
+    b.title = label("复制代码", "Copy code");
+    b.ariaLabel = `${b.title} ${$("code", b.parentElement).textContent.split("\n")[0]}`;
+  }
   for (const el of [find, dialog, query]) el.ariaLabel = label("搜索文档", "Search docs");
   query.placeholder = label("搜索章节、命令或参数…", "Search topics, commands or flags…");
   $("button", dialog).ariaLabel = label("关闭", "Close");
@@ -310,8 +334,13 @@ if (navigator.platform.includes("Mac")) $("kbd").textContent = "⌘ K";
 $("#language").addEventListener("click", () => {
   english = !english;
   const url = new URL(location.href);
-  url.search = english ? "?lang=en" : "";
+  if (english) url.searchParams.set("lang", "en");
+  else url.searchParams.delete("lang");
   if (location.protocol === "file:") {
+    url.searchParams.set(
+      "installer",
+      $('.choices [aria-pressed="true"]').getAttribute("aria-controls"),
+    );
     location.href = url.href;
     return;
   }

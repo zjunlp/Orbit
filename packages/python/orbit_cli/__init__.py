@@ -17,9 +17,13 @@ def main():
     node_bin = Path(nodejs_wheel.__file__).resolve().parent / "bin"
     node = node_bin / "node"
     env = os.environ.copy()
-    env["PATH"] = os.pathsep.join([str(node_bin), env.get("PATH", "")])
+    # An empty trailing PATH component would add the caller's working directory.
+    inherited = env.get("PATH")
+    env["PATH"] = f"{node_bin}{os.pathsep}{inherited}" if inherited else str(node_bin)
     try:
         os.execvpe(str(node), [str(node), str(entry), *sys.argv[1:]], env)
+    except FileNotFoundError:
+        sys.exit("Orbit's Node runtime is missing. Reinstall zjunlp-orbit with dependencies.")
     except OSError as error:
         sys.exit(f"Cannot start Orbit's Node runtime: {error}")
 

@@ -89,3 +89,39 @@ it("rejects stray tar members even if introduced after copying", () => {
   ])
     expect(() => checkPackageFiles([`package/dist/${path}`])).toThrow(/Unexpected file/);
 });
+
+it("the Python launcher preserves argv and never appends a blank PATH entry", () => {
+  const root = mkdtempSync(join(tmpdir(), "orbit-launcher-"));
+  try {
+    // Fixture wheel layout with a real Node and a tiny CLI that reports its inputs.
+    const launcher = join(root, "orbit_cli");
+    const dist = join(launcher, "_payload/dist");
+    mkdirSync(dist, { recursive: true });
+    for (const name of ["__init__.py", "__main__.py"])
+      cpSync(join(import.meta.dirname, "../packages/python/orbit_cli", name), join(launcher, name));
+    writeFileSync(
+      join(dist, "cli.mjs"),
+      "console.log(JSON.stringify([process.env.PATH, ...process.argv.slice(2)]));",
+    );
+    const bin = join(root, "nodejs_wheel/bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(root, "nodejs_wheel/__init__.py"), "");
+    const python = execFileSync("python3", ["-c", "import sys; print(sys.executable)"], {
+      encoding: "utf8",
+    }).trim();
+    const arg = "literal argument $()";
+    const launch = (PATH?: string) =>
+      execFileSync(python, ["-B", "-E", "-S", "-m", "orbit_cli", arg], {
+        cwd: root,
+        env: { PATH },
+        encoding: "utf8",
+        stdio: "pipe",
+      });
+    expect(() => launch()).toThrow(/Node runtime is missing.*Reinstall zjunlp-orbit/);
+    symlinkSync(process.execPath, join(bin, "node"));
+    for (const PATH of [undefined, "", "/bin:/usr/bin"])
+      expect(JSON.parse(launch(PATH))).toEqual([PATH ? `${bin}:${PATH}` : bin, arg]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
