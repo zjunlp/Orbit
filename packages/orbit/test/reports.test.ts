@@ -94,6 +94,22 @@ it("does not pair seed jobs across different or unresolved input versions", () =
   }
 });
 
+it("does not pair a sparse metric collected from different seeds of the same task", () => {
+  const setup = (id: string, seed: number) => ({
+    job: { ...job(), id, metrics: [MetricSpec.parse({ name: "steps", label: "Steps" })] },
+    trials: [1, 2].map((i) =>
+      trial(`${id}-${i}`, "a", i, outcome("valid", 1, i === seed ? { metrics: { steps: i } } : {})),
+    ),
+  });
+  const { stats } = compareJobs([setup("left", 1), setup("right", 2)]);
+  expect(stats.score?.pairedTasks).toBe(1);
+  expect(stats.steps).toMatchObject({
+    pairedTasks: 0,
+    pairedTaskIds: [],
+    columns: { "right/m": { all: { mean: 2 }, paired: null, diff: null } },
+  });
+});
+
 it("requires a shared content digest to pair the same task ID across benchmarks", () => {
   const a = job(),
     b = job();

@@ -186,6 +186,12 @@ Workspace candidates work in the benchmark repository. Benchmark-specific output
 content through `feedback_samples(result, include=["solve_feedback"])` and check its status.
 The benchmark owns verification. A candidate's self-reported score carries no authority.
 
+Use matching SDK and daemon versions for source candidates. The `orbit.candidate-source/2`
+digest includes all three executable bits. Older records remain readable. Before using old
+sources again, review executable permissions and compute a new `source_digest` for a fresh
+evaluation. Keep original tickets intact. Finish pending work before upgrading the daemon.
+Runtime mount checks follow root symlinks and bind the checked target.
+
 The source mounts read-only at `/orbit-candidate`. Prepare dependencies in the benchmark image
 or read-only mounts below `/orbit-candidate-runtime/`. Use `passEnv` for daemon-side credential
 names. Plain `env` settings are persisted. For text prompt selection pass

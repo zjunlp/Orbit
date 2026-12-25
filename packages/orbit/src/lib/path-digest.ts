@@ -1,9 +1,16 @@
 // Content identity of a file or directory, independent of where it lives on the host: relative
-// paths, the executable bit, file bytes and symlink targets (links are recorded, not followed). A
+// paths, the executable bit, file bytes and link targets within the tree. A
 // tree over the limits gets a metadata digest marked inexact instead of a slow or partial content
 // digest that would claim more than it checked.
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync, type Stats } from "node:fs";
+import {
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  type Stats,
+} from "node:fs";
 import { join } from "node:path";
 
 export interface PathDigest {
@@ -51,7 +58,8 @@ export function pathDigest(
       if (files > maxFiles || bytes > maxBytes) over = true;
     }
   };
-  walk(path, "");
+  // A bind mount follows its source root. Links below it are entries in the mounted tree.
+  walk(realpathSync(path), "");
   const hash = createHash("sha256");
   for (const [rel, st, abs] of entries) {
     const kind = st.isDirectory() ? "d" : st.isFile() ? "f" : st.isSymbolicLink() ? "l" : "o";

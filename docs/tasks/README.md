@@ -8,6 +8,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261225](20261225-review-integrity.md) Submission integrity, restart recovery and comparable evaluation results
 - [20261224](20261224-main-review.md) Release assets, recovery, evaluation consistency and portable execution
 - [20261221](20261221-workspace-failure-feedback.md) Retain failed workspace traces and deliver errors to HarnessGrad
 - [20261220](20261220-scorer-retry-miniswe.md) Bounded scorer retries and MiniSWE editor completion

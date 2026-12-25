@@ -7,12 +7,13 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AdapterHandlers, handle } from "../src/bench/adapters/handlers.ts";
 import * as batches from "../src/bench/batches.ts";
+import { methodLines } from "../src/bench/hub.ts";
 import { AdapterClient } from "../src/bench/library/adapter-client.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { checkPlanAgainstBenchmark } from "../src/bench/planning.ts";
 import { checkSamplePlan, resolveBinding } from "../src/bench/samples.ts";
 import { BenchService } from "../src/bench/service.ts";
-import { buildReport, compareJobs, planDigest } from "../src/bench/summary.ts";
+import { buildReport, compareJobs, planDigest, summarize } from "../src/bench/summary.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterRequest,
@@ -70,8 +71,8 @@ function sample(
   return EpisodeSample.parse({ ...content, sampleId: contentDigest(content) });
 }
 
-function plan() {
-  const items = [sample("0"), sample("1")];
+function plan(states = ["0", "1"]) {
+  const items = states.map((id) => sample(id));
   return checkSamplePlan({ version: 1, items, digest: contentDigest(items) });
 }
 
@@ -246,13 +247,14 @@ it("binds OpenPI and GR00T policies with the native RoboCasa observation and act
   ).toThrow();
 });
 
-function comparisonFixture() {
+function comparisonFixture(states?: string[]) {
+  const samplePlan = plan(states);
   const job = BenchJob.parse({
     id: "synthetic-job",
     spec: {
       benchmark: "synthetic",
       tasks: ["synthetic:task"],
-      samplePlan: plan(),
+      samplePlan,
       methods: [
         { name: "p", agent: "policy", policyRef: "synthetic-policy", policySnapshot: policy() },
       ],
@@ -269,7 +271,7 @@ function comparisonFixture() {
     createdAt: "2026-11-06",
     endedAt: "2026-11-06",
   });
-  const trials = plan().items.map((item, i) =>
+  const trials = samplePlan.items.map((item, i) =>
     Trial.parse({
       id: `synthetic-trial-${i}`,
       jobId: job.id,
@@ -383,6 +385,107 @@ it("pairs common samples with equivalent effective budgets despite registration 
   const comparison = compareJobs([original, other]);
   expect(comparison.stats.score?.pairedTasks).toBe(1);
   expect(Object.values(comparison.stats.score?.columns ?? {}).at(1)?.diff?.mean).toBe(0);
+});
+
+function revisionPair(states?: string[]) {
+  const before = comparisonFixture();
+  const after = comparisonFixture(states);
+  after.job.id = "next";
+  after.job.createdAt = "2026-11-07";
+  const snapshot = after.job.spec.methods[0]?.policySnapshot;
+  if (!snapshot) throw new Error("missing policy");
+  snapshot.checkpointDigest = contentDigest("new checkpoint");
+  for (const t of after.trials) t.jobId = after.job.id;
+  const jobs = [before, after];
+  const history = (frozen: boolean, metric?: string) => {
+    const lines = methodLines(
+      jobs.map(({ job, trials }) => ({ ...job, summary: summarize(["p"], trials, job.metrics) })),
+      (id) => jobs.find(({ job }) => job.id === id)?.trials ?? [],
+      (id) =>
+        frozen
+          ? jobs
+              .filter(({ job }) => job.id === id)
+              .map(({ job, trials }) => buildReport(job, trials, "finished", 1, job.createdAt))
+          : [],
+      metric,
+    );
+    const result = lines[0]?.revisions[0]?.results[0];
+    if (result?.job !== after.job.id) throw new Error("missing new revision");
+    return result;
+  };
+  return { before, after, history, compare: () => compareJobs(jobs).stats };
+}
+
+it.each([
+  { states: ["1", "0"], paired: 1 },
+  { states: ["1", "2"], paired: 0 },
+  { states: ["2", "3"], paired: 0 },
+])("matches scored samples in both live and frozen history for $states", ({ states, paired }) => {
+  const { compare, history } = revisionPair(states);
+  expect(compare().score?.pairedTasks).toBe(paired);
+  for (const frozen of [true, false]) {
+    const result = history(frozen);
+    expect(result.reportRevision).toBe(frozen ? 1 : null);
+    expect(result.summary.metrics.score?.mean).toBe(50);
+    expect(result.versus?.pairedTasks ?? 0).toBe(paired);
+    if (!paired) expect(result.versus).toBeNull();
+  }
+});
+
+it("keeps unpaired values when planned evidence has only legacy seed identities", () => {
+  const { before, after, compare, history } = revisionPair();
+  for (const { trials } of [before, after]) {
+    trials.forEach((trial, i) => {
+      Object.assign(trial, { sampleRef: undefined, seed: i + 1 });
+    });
+  }
+  expect(compare().score?.pairedTasks).toBe(0);
+  const result = history(true);
+  expect(result.reportRevision).toBe(1);
+  expect(result.summary.metrics.score?.mean).toBe(50);
+  expect(result.versus).toBeNull();
+});
+
+it("requires the same batch conditions for configuration history as Compare", () => {
+  const { before, after, compare, history } = revisionPair(["1", "0"]);
+  before.job.spec.batchSize = after.job.spec.batchSize = 2;
+  expect(compare().score?.pairedTasks).toBe(0);
+  expect(history(true).versus).toBeNull();
+  expect(history(false).versus).toBeNull();
+});
+
+it("pairs each metric only on the valid samples contributing its values", () => {
+  const { before, after, compare, history } = revisionPair();
+  const steps = MetricSpec.parse({ name: "steps", label: "Steps" });
+  before.job.metrics = after.job.metrics = [steps];
+  const first = before.trials[0]?.outcome;
+  const second = after.trials[1]?.outcome;
+  if (!first || !second) throw new Error("missing fixture outcomes");
+  first.metrics = { steps: 0 };
+  second.metrics = { steps: 100 };
+  expect(compare().score?.pairedTasks).toBe(1);
+  expect(compare().steps).toMatchObject({
+    pairedTasks: 0,
+    pairedTaskIds: [],
+    columns: { "next/p": { all: { mean: 100 }, paired: null, diff: null } },
+  });
+  expect(history(false, "steps").versus).toBeNull();
+  expect(history(true).versus?.pairedTasks).toBe(1);
+  steps.primary = true;
+  expect(history(true).versus).toBeNull();
+  const other = after.trials[0]?.outcome;
+  if (!other) throw new Error("missing fixture outcome");
+  other.metrics = { steps: 10 };
+  expect(compare().steps?.pairedTasks).toBe(0);
+  expect(history(true).versus).toBeNull();
+  second.metrics = {};
+  expect(compare().steps?.columns["next/p"]?.diff?.mean).toBe(10);
+  expect(history(true).versus?.diff?.mean).toBe(10);
+  second.evaluation = "invalid";
+  expect(compare().score?.pairedTasks).toBe(0);
+  expect(compare().steps?.pairedTasks).toBe(1);
+  expect(history(false, "score").versus).toBeNull();
+  expect(history(true).versus?.pairedTasks).toBe(1);
 });
 
 it("reuses each job's batch partition across Compare metrics", () => {

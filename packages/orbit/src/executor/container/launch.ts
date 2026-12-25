@@ -57,18 +57,26 @@ export function recordContainerTimes(
   record("container_running", "Docker container started", status.startedAt);
 }
 
+function inspectMounts(run: Run) {
+  const changed: string[] = [];
+  const mounts = run.spec.mounts.map((m) => {
+    if (!m.digest || !m.source) return m;
+    try {
+      // Bind the checked root even if the original symlink moves during launch preparation.
+      const source = realpathSync(m.source);
+      if (pathDigest(source).digest === m.digest) return { ...m, source };
+    } catch {
+      // A missing or unreadable source also fails the pin.
+    }
+    changed.push(m.target);
+    return m;
+  });
+  return { changed, mounts };
+}
+
 /** Targets of digest-pinned mounts whose source no longer has the pinned content. */
 export function changedMounts(run: Run): string[] {
-  return run.spec.mounts
-    .filter((m) => {
-      if (!m.digest || !m.source) return false;
-      try {
-        return pathDigest(m.source).digest !== m.digest;
-      } catch {
-        return true;
-      }
-    })
-    .map((m) => m.target);
+  return inspectMounts(run).changed;
 }
 
 export async function launch(ctx: Context, id: string): Promise<void> {
@@ -85,10 +93,6 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     await verifyInputs(run.spec.inputPins);
     if (ctl.cancel)
       return void (await ctx.finalize(run, "cancelled", null, "cancelled before start"));
-    const changed = changedMounts(run);
-    if (changed.length)
-      throw new Error(`mounted content changed since submission: ${changed.join(", ")}`);
-
     const spec = containerSpec(ctx, run, dirs, image);
     ctx.store.addEvent(id, "mounts_ready", "inputs checked and main mount specifications prepared");
     if (run.spec.checkpoint) {
@@ -272,7 +276,10 @@ export function containerSpec(
     mounts.push({ source: s.project, target: "/workspace", mode: "ro" });
     workdir = "/workspace";
   }
-  for (const m of s.mounts) {
+  const inputs = inspectMounts(run);
+  if (inputs.changed.length)
+    throw new Error(`mounted content changed since submission: ${inputs.changed.join(", ")}`);
+  for (const m of inputs.mounts) {
     const source = m.source ?? ctx.datasetPath(m.dataset as string);
     if (!source) throw new Error(`dataset ${m.dataset} is not registered on ${ctx.node}`);
     mounts.push({ source, target: m.target, mode: m.mode });

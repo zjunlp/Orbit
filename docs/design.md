@@ -453,6 +453,7 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   `score` 回复给出每个 trial 的值。内置指标 `score` = `100 · score / maxScore`（%）始终存在。
 - **Orbit 有效口径**：只用 valid trial；先在每个任务内对 seed 取均值，再对任务取均值；标准误按任务聚类，给出 95% CI。
   跨 job 对比给出全部均值、配对均值和相对基线的配对差（CI 不含 0 才判为更好/更差）。指标单位或优化方向冲突、基准不同且缺少共同内容摘要时，只保留各列结果和不可配对原因 `unpairedReason`。参照 Anthropic《A statistical approach to model evaluations》。
+  标准比较与版本历史按指标核对实际参与计算的样本。冻结计划还须匹配执行预算和批次条件。身份缺失或不一致时仅保留各列结果。
 - **官方口径**：adapter 声明的 `OfficialRule`（`errors: exclude|fail`、`unit: sample|task`、`failValue`、`metric`）在提交时冻结，
   在 job × method 层计算并与 Orbit 口径并列显示、分别命名；有样本未计入即标 `partial`。不以重算值冒充官方分数。
 - **采用关系**。独立计划样本进入统计，同条件重试和重判不增加分母。报告中 `attempt` 为 Trial 内执行序号，`scoring` 为本次执行内评分序号，均从 1 开始。Run 与单个或同批所有 Trial 的关联在 Run 接受事务中写入。
@@ -644,6 +645,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
   清理完成、租约释放。无效或不完整评测不变为算法的零分。
 - **候选**：`Method.candidate` 仅用于 external 配置，保存源码目录及 SHA-256、argv、非密钥 env、passEnv 引用与只读运行时挂载；
   候选摘要覆盖源码摘要、命令、环境配置、传递的变量名与挂载声明。benchmark 须声明 `candidateProtocol: orbit.candidate/1`。限定 `inputKind` 的候选还要求匹配 `candidateInputKind`。
+  `orbit.candidate-source/2` 在源码摘要中纳入执行权限位。挂载根链接按解析后的内容固定，启动使用核验过的实际路径。
   按题改写的 `taskPrompts` 随计划冻结，校验目录与实际原题摘要，只投递当前题。它参与计划与可比性检查，独立于 Harness 身份。
   此路径要求 Docker、独立验证和公开输入，不支持 `agentTask.tools`。daemon 校验源码并复制到 trial staging 只读挂载。候选读取
   `ORBIT_CANDIDATE_TASK` 请求（task_id、seed、公开 instruction 与 input），产出 benchmark 要求的答案／补丁，不能自报分数。

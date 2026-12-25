@@ -1,7 +1,17 @@
 // Candidate filesystem snapshots and real service admission; Run execution is not launched here.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -100,19 +110,36 @@ describe("candidate protocol", () => {
     mkdirSync(join(source, ".git"));
     writeFileSync(join(source, ".git", "config"), "private config");
     writeFileSync(join(source, "extra.pyc"), "cache");
-    const entries = [
-      [
-        "solve.py",
-        createHash("sha256")
-          .update(readFileSync(join(source, "solve.py")))
-          .digest("hex"),
-      ],
+    const entry = [
+      "solve.py",
+      createHash("sha256")
+        .update(readFileSync(join(source, "solve.py")))
+        .digest("hex"),
     ];
+    const legacy = contentDigest([entry]);
     expect(inspectCandidate(source)).toBe(
-      `sha256:${createHash("sha256").update(JSON.stringify(entries)).digest("hex")}`,
+      contentDigest(["orbit.candidate-source/2", [[...entry, 0]]]),
     );
+    expect(() => inspectCandidate(source, undefined, legacy)).toThrow(/legacy candidate digest/);
     symlinkSync(join(source, "solve.py"), join(source, "link.py"));
     expect(() => inspectCandidate(source)).toThrow(/symlink/);
+  });
+  it("pins each executable bit before staging and rejects a mode-only change", () => {
+    const { root, source, candidate } = fixture();
+    const entry = join(source, "solve.py");
+    const staged = join(root, "staged");
+    chmodSync(entry, 0o755);
+    const executable = inspectCandidate(source);
+    expect(executable).not.toBe(candidate.digest);
+    expect(() => inspectCandidate(source, staged, candidate.digest)).toThrow(/digest changed/);
+    chmodSync(entry, 0o744);
+    expect(inspectCandidate(source)).not.toBe(executable);
+    chmodSync(entry, 0o644);
+    expect(() => inspectCandidate(source, staged, executable)).toThrow(/digest changed/);
+    expect(existsSync(staged)).toBe(false);
+    chmodSync(entry, 0o755);
+    expect(inspectCandidate(source, staged, executable)).toBe(executable);
+    expect(statSync(join(staged, "solve.py")).mode & 0o111).toBe(0o111);
   });
   it("freezes source, request and solve-only settings without changing the benchmark cwd", () => {
     const f = fixture();

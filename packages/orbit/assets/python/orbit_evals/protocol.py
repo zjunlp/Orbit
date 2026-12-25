@@ -23,7 +23,7 @@ def write_json(path, value):
         stream.write(encode(value))
 
 
-def _capture(source):
+def _capture(source, *, expected_digest=None):
     source = Path(source)
     if source.is_symlink():
         raise ValueError("candidate source cannot be a symlink")
@@ -83,8 +83,15 @@ def _capture(source):
     if not captured:
         raise ValueError("candidate source is empty")
     captured.sort(key=lambda item: item[0].encode("utf-8"))
-    entries = [[path, hashlib.sha256(body).hexdigest()] for path, body, _ in captured]
-    return "sha256:" + hashlib.sha256(encode(entries)).hexdigest(), captured
+    entries = [[path, hashlib.sha256(body).hexdigest(), mode & 0o111]
+               for path, body, mode in captured]
+    digest = "sha256:" + hashlib.sha256(encode(["orbit.candidate-source/2", entries])).hexdigest()
+    if expected_digest is not None and digest != expected_digest:
+        legacy = "sha256:" + hashlib.sha256(encode([entry[:2] for entry in entries])).hexdigest()
+        if expected_digest == legacy:
+            raise ValueError("legacy candidate digest lacks executable bits. Review file permissions and re-evaluate the candidate.")
+        raise ValueError("candidate source changed")
+    return digest, captured
 
 
 def source_digest(source):

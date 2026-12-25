@@ -1143,6 +1143,27 @@ class SourceIdentityTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), source_digest(self.source))
 
+    def test_executable_bits_match_typescript_and_survive_snapshot(self):
+        entry = self.source/'main.py'
+        initial = source_digest(self.source)
+        digests = set()
+        for mode in (0o755, 0o744, 0o644):
+            entry.chmod(mode)
+            result = self.ts_digest()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            destination, digest = snapshot(self.source, self.root/str(mode))
+            self.assertEqual(result.stdout.strip(), digest)
+            self.assertEqual((destination/'main.py').stat().st_mode & 0o111, mode & 0o111)
+            digests.add(digest)
+        self.assertEqual(len(digests), 3)
+        self.assertEqual(source_digest(self.source), initial)
+
+    def test_digest_without_executable_bits_requires_review(self):
+        checksum = hashlib.sha256((self.source/'main.py').read_bytes()).hexdigest()
+        legacy = "sha256:" + hashlib.sha256(encode([["main.py", checksum]])).hexdigest()
+        with self.assertRaisesRegex(ValueError, "legacy candidate digest"):
+            protocol._capture(self.source, expected_digest=legacy)
+
     def test_depth_and_entry_bounds_match_typescript(self):
         current = self.source
         for _ in range(protocol.MAX_SOURCE_DEPTH + 1):

@@ -5,7 +5,7 @@ import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { registerBench } from "../src/cli/bench.ts";
 import { OrbitClient } from "../src/client/index.ts";
-import type { RunDirs } from "../src/config/paths.ts";
+import { orbitPaths, type RunDirs, runDirs } from "../src/config/paths.ts";
 import {
   AgentDefinition,
   type AuthProfile,
@@ -13,7 +13,7 @@ import {
   Method,
   Run,
 } from "../src/contracts/index.ts";
-import { changedMounts } from "../src/executor/container/launch.ts";
+import { changedMounts, containerSpec } from "../src/executor/container/launch.ts";
 import { agentParts, methodIdentity } from "../src/harness/identity.ts";
 import { pathDigest } from "../src/lib/path-digest.ts";
 import { prepareRunAgent } from "../src/runs/agent.ts";
@@ -93,8 +93,7 @@ it("changes with the command template or the CLI bytes, not with display fields"
   });
 });
 
-it("pins candidate mounts and refuses a run whose pinned source changed", () => {
-  const { dep } = tree();
+function pinnedCandidate(dep: string) {
   const method = Method.parse({
     name: "h1",
     agent: "external",
@@ -105,7 +104,9 @@ it("pins candidate mounts and refuses a run whose pinned source changed", () => 
       mounts: [{ source: dep, target: "/orbit-candidate-runtime/venv" }],
     },
   });
-  const id = methodIdentity({ method, authKind: null, bundleDigest: null, model: null });
+  const identify = () =>
+    methodIdentity({ method, authKind: null, bundleDigest: null, model: null });
+  const id = identify();
   const pinned = id.parts["mount:/orbit-candidate-runtime/venv"];
   expect(pinned).toBe(pathDigest(dep).digest);
   const run = Run.parse({
@@ -129,9 +130,41 @@ it("pins candidate mounts and refuses a run whose pinned source changed", () => 
     startedAt: null,
     endedAt: null,
   });
+  return { run, id, identify };
+}
+
+it.each(["direct", "symlink"])("detects changes inside a %s candidate mount", (kind) => {
+  const { root, dep } = tree();
+  const source = kind === "direct" ? dep : join(root, "current");
+  if (source !== dep) symlinkSync(dep, source);
+  const { run, id, identify } = pinnedCandidate(source);
+  expect(id.exact).toBe(true);
+  expect(pathDigest(source)).toEqual(pathDigest(dep));
   expect(changedMounts(run)).toEqual([]);
   writeFileSync(join(dep, "lib", "a.py"), "print('replaced in place')\n");
+  expect(identify().digest).not.toBe(id.digest);
   expect(changedMounts(run)).toEqual(["/d"]);
+});
+
+it("binds the checked file and detects a retargeted or broken link on the next launch", () => {
+  const { root, dep } = tree();
+  const source = join(root, "current");
+  const original = join(dep, "run");
+  symlinkSync(original, source);
+  const { run, id, identify } = pinnedCandidate(source);
+  const ctx = { homeLabel: "fixture", gpuMode: "gpus" } as Parameters<typeof containerSpec>[0];
+  const dirs = runDirs(orbitPaths({ ORBIT_HOME: root }), run.id);
+  const build = () => containerSpec(ctx, run, dirs, "x");
+  const checked = build();
+  expect(run.spec.mounts[0]?.source).toBe(source);
+  rmSync(source);
+  symlinkSync(join(dep, "lib", "a.py"), source);
+  expect(checked.mounts.find((m) => m.target === "/d")?.source).toBe(original);
+  expect(identify().digest).not.toBe(id.digest);
+  expect(build).toThrow("mounted content changed since submission: /d");
+  rmSync(join(dep, "lib", "a.py"));
+  expect(identify().exact).toBe(false);
+  expect(build).toThrow("mounted content changed since submission: /d");
 });
 
 it("includes where model calls go, without secrets", () => {
