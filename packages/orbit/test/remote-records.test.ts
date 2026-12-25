@@ -41,7 +41,8 @@ async function fixture() {
     disk: { path: home, totalGB: 1000, freeGB: 900 },
   });
   const runs = new RunService({ store, paths, probe: async () => resources });
-  fixtures.push({ home, store, runs });
+  const primary = { home, store, runs };
+  fixtures.push(primary);
   const run = Run.parse({
     id: "record-fixture",
     node: "worker",
@@ -106,19 +107,116 @@ async function fixture() {
   const raw = vi
     .spyOn(NodeClient.prototype, "raw")
     .mockResolvedValue({ size: 0, data: Buffer.alloc(0) });
-  const cluster = new ClusterService({
-    link: async () => new NodeClient("http://fixture.invalid", "synthetic-records-token"),
-    store,
-    runs,
-    datasets: new DatasetRegistry(paths.datasets),
-    profiles: async () => [],
-    files: { nodes: paths.nodes, bundles: paths.bundles },
-  });
+  const connect = (store: Store, runs: RunService) =>
+    new ClusterService({
+      link: async () => new NodeClient("http://fixture.invalid", "synthetic-records-token"),
+      store,
+      runs,
+      datasets: new DatasetRegistry(paths.datasets),
+      profiles: async () => [],
+      files: { nodes: paths.nodes, bundles: paths.bundles },
+    });
+  const cluster = connect(store, runs);
   await cluster.addNode("worker");
+  async function restart() {
+    await cluster.stop();
+    await runs.stop();
+    store.close();
+    primary.store = new Store(paths.db);
+    primary.runs = new RunService({
+      store: primary.store,
+      paths,
+      probe: async () => resources,
+      reconcileMs: 0,
+    });
+    const recovered = connect(primary.store, primary.runs);
+    primary.runs.setRemote(recovered);
+    await primary.runs.start();
+    return { ...primary, cluster: recovered };
+  }
   const app = new Hono();
   registerRunsRoutes(app, { runs, cluster, store } as AppDeps);
-  return { home, store, runs, run, remote, dirs, events, raw, cluster, app };
+  return { home, store, runs, run, remote, dirs, events, raw, cluster, app, restart };
 }
+
+it.each(["restart", "legacy", "accepted", "rejected", "unknown"] as const)(
+  "keeps an in-flight dispatch recoverable when removing the worker (%s)",
+  async (scenario) => {
+    const f = await fixture();
+    await f.cluster.syncAll();
+    f.runs.setRemote(f.cluster);
+    const reply = Promise.withResolvers<Run>();
+    const submit = vi.spyOn(NodeClient.prototype, "submit").mockReturnValue(reply.promise);
+    const { id } = await f.runs.submit({
+      ...f.run.spec,
+      resources: { ...f.run.spec.resources, node: "worker" },
+    });
+    await expect.poll(() => submit.mock.calls.length).toBe(1);
+    expect(f.cluster.removeNode("worker")).toBe(true);
+    expect(f.store.openSyncs()).toMatchObject([{ runId: id, confirmed: false }]);
+    expect(f.runs.get(id)).toMatchObject({
+      state: "starting",
+      recordSync: "pending",
+      lease: { state: "active" },
+    });
+    const finished = { ...f.remote, id, lease: null };
+    if (scenario === "accepted") {
+      reply.resolve(finished);
+      await expect.poll(() => f.runs.get(id)?.state).toBe("lost");
+      expect(f.store.getSync(id)).toMatchObject({ confirmed: true, done: false });
+      expect(f.runs.get(id)).toMatchObject({ cleanup: "failed", lease: { state: "active" } });
+      return;
+    }
+    if (scenario === "rejected") {
+      reply.reject(new NodeError("declined", 400));
+      await expect.poll(() => f.store.getSync(id)).toBeNull();
+      expect(f.runs.get(id)).toMatchObject({ state: "queued", remote: false, lease: null });
+      return;
+    }
+    if (scenario === "unknown") {
+      reply.reject(new NodeError("reply lost", null));
+      await expect.poll(() => f.runs.events(id).some((e) => e.kind === "dispatch")).toBe(true);
+    }
+    if (scenario === "legacy") {
+      const sync = f.store.getSync(id);
+      if (!sync) throw new Error("missing remote sync");
+      f.store.putSync({ ...sync, done: true });
+    }
+    const { runs, cluster, store } = await f.restart();
+    try {
+      expect(store.openSyncs()).toMatchObject([{ runId: id, confirmed: false }]);
+      const lookup = vi
+        .mocked(NodeClient.prototype.run)
+        .mockClear()
+        .mockResolvedValueOnce({
+          ...finished,
+          state: "running",
+          cleanup: "pending",
+          endedAt: null,
+          exitCode: null,
+        })
+        .mockResolvedValue(finished);
+      await cluster.addNode("worker");
+      await cluster.syncAll();
+      expect(lookup).toHaveBeenCalledExactlyOnceWith(id);
+      expect(runs.get(id)).toMatchObject({
+        state: "running",
+        recordSync: "pending",
+        lease: { state: "active" },
+      });
+      await cluster.syncAll();
+      expect(runs.get(id)).toMatchObject({
+        state: "succeeded",
+        cleanup: "done",
+        recordSync: "complete",
+        lease: { state: "released" },
+      });
+      expect(submit).toHaveBeenCalledOnce();
+    } finally {
+      await cluster.stop();
+    }
+  },
+);
 
 it.each([
   { cancel: false, failure: "UPDATE ON runs" },

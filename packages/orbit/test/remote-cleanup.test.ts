@@ -241,11 +241,11 @@ it("retains cleanup after a removed worker acknowledges an in-flight dispatch", 
   });
   const dispatch = vi.fn(async () => {
     await gate;
-    return { ok: true as const };
+    return { ok: true as const, removed: true };
   });
   f.runs.setRemote({ nodes: () => [], dispatch, cancel: async () => {} });
   const sending = dispatchRemote((f.runs as unknown as { context: RunContext }).context, f.run.id);
-  f.store.putSync({ ...sync, confirmed: false, done: true });
+  expect(f.store.getSync(f.run.id)?.done).toBe(false);
   accepted();
   await sending;
   expect(f.runs.get(f.run.id)).toMatchObject({

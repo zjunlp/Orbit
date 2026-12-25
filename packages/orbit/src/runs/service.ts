@@ -162,6 +162,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   private cached: { at: number; value: NodeResources } | null = null;
   private resourceProbe: Promise<NodeResources> | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private recoveryTimer: NodeJS.Timeout | null = null;
   private reconcileTimer: NodeJS.Timeout | null = null;
   private reconciling: Promise<ReconcileResult> | null = null;
   private ticking: Promise<void> | null = null;
@@ -360,6 +361,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     this.timer = null;
     await this.ticking;
@@ -1126,12 +1128,28 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   }
 
   /** Reattach to runs that were active when the daemon last stopped. */
-  private async recover(): Promise<void> {
+  private async recover(retryIds?: string[]): Promise<void> {
     if (this.stopped) return;
-    for (const pending of this.store.listRuns({ states: ["starting", "running"], limit: 10_000 })) {
-      if (this.active.has(pending.id)) continue;
-      // Reconnect and look up even unconfirmed submissions before deciding whether to requeue.
-      if (pending.remote) continue;
+    const candidates = retryIds
+      ? retryIds.map((id) => this.store.getRun(id))
+      : this.store.listRuns({ states: ["starting", "running"], limit: 10_000 });
+    const retry: string[] = [];
+    for (const pending of candidates) {
+      if (this.stopped) return;
+      if (
+        !pending ||
+        this.active.has(pending.id) ||
+        (pending.state !== "starting" && pending.state !== "running")
+      )
+        continue;
+      if (pending.remote) {
+        // Older daemons marked a pending dispatch complete on worker removal.
+        if (pending.recordSync === "complete") {
+          const sync = this.store.getSync(pending.id);
+          if (sync?.done) this.store.putSync({ ...sync, done: false });
+        }
+        continue;
+      }
       let st: docker.ContainerStatus | null = null;
       if (pending.spec.backend === "docker") {
         try {
@@ -1139,8 +1157,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         } catch (e) {
           // Docker is not answering: never conclude the run is lost from that; try again later.
           console.error(`orbit: recover ${pending.id}:`, (e as Error).message);
-          setTimeout(() => void this.recover(), DOCKER_RETRY_MS * 6).unref();
-          return;
+          retry.push(pending.id);
+          continue;
         }
       }
       if (this.stopped) return;
@@ -1165,12 +1183,14 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         );
         continue;
       }
-      if (st && (!run.containerId || run.state === "starting")) {
+      if (st) {
         run.containerId = st.id;
         run.state = "running";
-        run.startedAt ??= nowIso();
+        const started = Date.parse(st.startedAt ?? "");
+        run.startedAt ??=
+          started > 0 && started <= Date.now() ? new Date(started).toISOString() : nowIso();
+        launch.recordContainerTimes(this.context, run.id, st, true);
       }
-      if (st) launch.recordContainerTimes(this.context, run.id, st, true);
       this.save(
         run,
         "recovered",
@@ -1191,6 +1211,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         })
         .finally(() => this.active.delete(run.id));
     }
+    if (retry.length && !this.stopped)
+      this.recoveryTimer = setTimeout(() => void this.recover(retry), DOCKER_RETRY_MS * 6).unref();
   }
 
   // ---- resource use ----

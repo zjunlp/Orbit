@@ -95,16 +95,12 @@ export async function dispatchRemote(ctx: Context, id: string): Promise<void> {
         .catch((e) => ({ ok: false, kind: "unknown", message: (e as Error).message }) as const)
     : { ok: false, kind: "unreachable", message: "cluster not running" };
   const sync = ctx.store.getSync(id);
-  if (!sync) return;
-  // The node was removed while the run was being sent: it may run there, untracked.
-  if (sync.done && (r.ok || r.kind === "unknown")) {
-    ctx.loseRemote(id, `node ${run.node} was removed`);
-    return;
-  }
+  if (!sync || sync.done) return;
   if (r.ok) {
     ctx.store.putSync({ ...sync, confirmed: true });
     ctx.store.addEvent(id, "dispatched", `accepted by ${run.node}`);
-    if (sync.cancel) void remote?.cancel(run).catch(() => {});
+    if (r.removed) ctx.loseRemote(id, `node ${run.node} was removed`);
+    else if (sync.cancel) void remote?.cancel(run).catch(() => {});
     return;
   }
   if (r.kind === "unknown") {

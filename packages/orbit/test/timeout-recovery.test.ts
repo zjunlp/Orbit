@@ -7,6 +7,7 @@ import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { DEFAULT_SAMPLING } from "../src/config/sampling.ts";
 import { NodeResources, Run } from "../src/contracts/index.ts";
 import { AGENT_SETUP_TIMEOUT } from "../src/executor/container/agent-setup.ts";
+import { DOCKER_RETRY_MS } from "../src/executor/control.ts";
 import * as docker from "../src/executor/docker.ts";
 import * as group from "../src/executor/process/group.ts";
 import { UsageSampler } from "../src/executor/usage.ts";
@@ -37,6 +38,150 @@ vi.mock("../src/executor/process/group.ts", async (original) => ({
 }));
 
 const sampling = { ...DEFAULT_SAMPLING, historySec: 0 };
+
+function restartFixture() {
+  const home = mkdtempSync(join(tmpdir(), "orbit-restart-"));
+  const paths = orbitPaths({ ORBIT_HOME: home });
+  ensureHome(paths);
+  const store = new Store(paths.db);
+  const runs = new RunService({ store, paths, probe: vi.fn(), sampling, reconcileMs: 0 });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.mocked(docker.waitContainer)
+    .mockClear()
+    .mockReturnValue(new Promise(() => {}));
+  vi.mocked(docker.stopContainer).mockClear();
+  const old = new Date(Date.now() - 300_000).toISOString();
+  const status = {
+    id: "fixture-container",
+    startedAt: old,
+    running: true,
+    exitCode: 0,
+    oomKilled: false,
+    health: null,
+    gpuIds: [],
+    pid: 0,
+  };
+  function seed(id: string, startedAt: string | null = null, process = false) {
+    const run = Run.parse({
+      id,
+      spec: {
+        ...(process ? { backend: "process" } : { image: "fixture" }),
+        command: ["true"],
+        timeoutMin: 1,
+      },
+      state: startedAt ? "running" : "starting",
+      reason: null,
+      exitCode: null,
+      node: paths.node,
+      image: "fixture",
+      containerId: startedAt && !process ? status.id : null,
+      proc: process ? { pid: 123456, start: "0" } : null,
+      lease: {
+        id: `lease-${id}`,
+        runId: id,
+        node: paths.node,
+        gpuIds: [],
+        cpus: 1,
+        memGB: 1,
+        state: "active",
+        createdAt: old,
+        releasedAt: null,
+      },
+      code: null,
+      cleanup: "pending",
+      note: "",
+      createdAt: old,
+      startedAt,
+      endedAt: null,
+    });
+    const dirs = runs.dirs(id);
+    mkdirSync(dirs.output, { recursive: true });
+    writeFileSync(dirs.log, "");
+    if (process) writeFileSync(join(dirs.root, "exit-code"), "0");
+    store.putRun(run);
+  }
+  async function close() {
+    await runs.stop();
+    vi.useRealTimers();
+    store.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+  return { runs, status, seed, close };
+}
+
+it("retries failed inspections together without starving other runs or losing a cancellation", async () => {
+  const { runs, status, seed, close } = restartFixture();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    // Recovery scans newest first, then descending ID.
+    seed("d-broken");
+    seed("c-delayed");
+    seed("b-expired");
+    seed("a-process", status.startedAt, true);
+    vi.mocked(group.procAlive).mockReturnValue(false);
+    let ready = false;
+    const inspect = vi
+      .mocked(docker.inspectContainer)
+      .mockClear()
+      .mockImplementation(async (id) => {
+        if (id === "orbit-d-broken" || (id === "orbit-c-delayed" && !ready))
+          throw new Error("offline");
+        return { ...status, id };
+      });
+    await runs.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(runs.get("b-expired")?.stopRequested).toBe("timeout");
+    expect(await runs.waitDone("a-process")).toMatchObject({ state: "succeeded", cleanup: "done" });
+    expect(runs.get("d-broken")).toMatchObject({
+      state: "starting",
+      cleanup: "pending",
+      lease: { state: "active" },
+    });
+    await runs.cancel("c-delayed");
+    ready = true;
+    await vi.advanceTimersByTimeAsync(DOCKER_RETRY_MS * 12);
+    expect(runs.get("c-delayed")).toMatchObject({ state: "running", stopRequested: "cancel" });
+    expect(docker.stopContainer).toHaveBeenCalledWith("orbit-c-delayed");
+    expect(docker.waitContainer).toHaveBeenCalledTimes(2);
+    expect(inspect.mock.calls.filter(([id]) => id === "orbit-d-broken")).toHaveLength(3);
+    expect(log).toHaveBeenCalledTimes(4);
+    await runs.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    log.mockRestore();
+    await close();
+  }
+});
+
+it.each([
+  ["expired", 300, null, 0],
+  ["partial", 40, null, 20],
+  ["missing", null, null, 60],
+  ["Docker zero", null, null, 60],
+  ["future", -500, null, 60],
+  ["persisted", 300, 15, 45],
+] as const)(
+  "keeps the original container deadline on restart (%s)",
+  async (name, elapsed, saved, left) => {
+    const { runs, status, seed, close } = restartFixture();
+    try {
+      const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+      seed("deadline", saved === null ? null : ago(saved));
+      const startedAt =
+        elapsed !== null ? ago(elapsed) : name === "missing" ? undefined : "0001-01-01T00:00:00Z";
+      vi.mocked(docker.inspectContainer).mockResolvedValue({ ...status, startedAt });
+      await runs.start();
+      expect(runs.get("deadline")?.startedAt).toBe(ago(saved ?? Math.max(0, elapsed ?? 0)));
+      if (left) await vi.advanceTimersByTimeAsync(left * 1000 - 1);
+      expect(docker.stopContainer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runs.get("deadline")?.stopRequested).toBe("timeout");
+      expect(docker.stopContainer).toHaveBeenCalledExactlyOnceWith(status.id);
+    } finally {
+      await close();
+    }
+  },
+);
 
 it.each(["queued", "leased"] as const)(
   "does not start a process cancelled while %s",
