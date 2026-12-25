@@ -83,7 +83,7 @@ export function ConsolidateDialog({
     try {
       const result = await api.benchConsolidate(id, applyRequest(id, typed, fields, preview));
       toast(
-        `Merged ${result.adopted.length} trials, marked ${result.reclassified.length} invalid; ${result.leftovers.length} folders left on disk`,
+        `Merged ${result.adopted.length} trials, marked ${result.reclassified.length} invalid; ${result.leftovers.length} remaining cleanup items`,
       );
       onMerged();
       onClose();

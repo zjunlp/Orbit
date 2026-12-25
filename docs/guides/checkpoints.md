@@ -27,7 +27,8 @@ save and load their own model, optimizer and iteration checkpoints to continue c
 The number is the maximum GiB of logical writable-layer data plus copied checkpoint files. Shared
 base-image layers are excluded. This is a per-checkpoint limit, not a limit on all Docker storage or
 the original run records. Large outputs still need disk space; checkpoints are not automatically
-expired. Deleting the original run or its bench job also deletes its checkpoint.
+expired. Deleting the original run or its bench job commits the record deletion before removing
+its checkpoint and files. Check `leftovers` for any remaining directories or image tags.
 
 On failure Orbit stops the container, saves its writable layer and the `/orbit` files (including
 outputs and the native Agent home), and saves a project workspace when present. It removes copied

@@ -257,6 +257,30 @@ class EvaluationClient:
     def lookup(self, request_id):
         return json.loads(self._read("bench", "submission", str(uuid.UUID(request_id)), "--json").stdout)["job"]
 
+    def _lookup_ticket(self, data, digest):
+        identity = data["request_id"]
+        receipt = data.get("checkpoint") or data.get("acknowledgement", {})
+        job = self.lookup(identity)
+        if job is None:
+            if "job_id" in receipt:
+                raise EvaluationError("checkpoint Job is no longer available", job_id=receipt["job_id"])
+            return None
+        self._match(job, identity, digest)
+        if receipt.get("job_id", job["id"]) != job["id"]:
+            raise EvaluationConflict("checkpoint Job differs from the original acknowledgement")
+        return job
+
+    def _reconnect(self, ticket, data, job):
+        identity, digest = data["request_id"], data["payload_digest"]
+        save_acknowledgement(ticket, data, job)
+        with self._lock:
+            if self._closing:
+                raise EvaluationError("evaluation client is closing")
+            prior = self._pending.get(identity)
+            if prior and (prior["digest"] != digest or prior["job_id"] not in (None, job["id"])):
+                raise EvaluationConflict("pending request belongs to another evaluation")
+            self._pending[identity] = {"job_id": job["id"], "digest": digest}
+
     def submit(self, ticket):
         with claim(ticket.path.parent):
             data = ticket.read()
@@ -265,7 +289,12 @@ class EvaluationClient:
 
     def _submit(self, ticket, data, digest):
         with self._timing("submit", request_id=data["request_id"]) as event:
-            job = self._acknowledge(ticket, data, digest)
+            receipt = data.get("checkpoint") or data.get("acknowledgement", {})
+            if "job_id" in receipt:
+                job = self._lookup_ticket(data, digest)
+                self._reconnect(ticket, data, job)
+            else:
+                job = self._acknowledge(ticket, data, digest)
             event["job_id"] = job["id"]
             return job
 
@@ -339,10 +368,9 @@ class EvaluationClient:
         options = _delivery(on_invalid, prefetch)
         data = ticket.read()
         digest = self._identity(data)
-        job = self.lookup(data["request_id"])
+        job = self._lookup_ticket(data, digest)
         if job is None:
             raise EvaluationError("evaluation has not been acknowledged; submit the retained ticket")
-        self._match(job, data["request_id"], digest)
         return self._wait(data, job, options)
 
     def _wait(self, data, job, options, ticket=None):
@@ -629,16 +657,11 @@ class EvaluationClient:
         job = None
         if receipt and receipt.get("rejected"):
             raise EvaluationRejected("this submission was rejected; use a new checkpoint")
-        if receipt and receipt.get("sent"):
-            job = self.lookup(identity)
+        if receipt and (receipt.get("sent") or "job_id" in receipt):
+            job = self._lookup_ticket(data, digest)
             if job is None:
-                if "job_id" in receipt:
-                    raise EvaluationError("checkpoint Job is no longer available", job_id=receipt["job_id"])
                 raise EvaluationError(f"submission uncertain; retain {ticket.path} and explicitly retry "
                                       "submit(ticket) only if appropriate", request_id=identity)
-            self._match(job, identity, digest)
-            if receipt.get("job_id", job["id"]) != job["id"]:
-                raise EvaluationConflict("checkpoint Job differs from the original acknowledgement")
             if "revision" in receipt:
                 result = self._historical(job["id"], receipt["revision"], delivery, job,
                                           receipt["report_digest"])
@@ -663,11 +686,7 @@ class EvaluationClient:
                         ticket._save(data)
                     raise
             else:
-                save_acknowledgement(ticket, data, job)
-                with self._lock:
-                    if self._closing:
-                        raise EvaluationError("evaluation client is closing")
-                    self._pending[identity] = {"job_id": job["id"], "digest": digest}
+                self._reconnect(ticket, data, job)
             if call and call.cancelled:
                 call.stop(self)
                 raise EvaluationError("evaluation cancelled while submitting", job_id=job["id"])
@@ -714,10 +733,9 @@ class EvaluationClient:
     def cancel(self, ticket):
         data = ticket.read()
         digest = self._identity(data)
-        job = self.lookup(data["request_id"])
+        job = self._lookup_ticket(data, digest)
         if job is None:
             raise EvaluationError(f"submission uncertain; retain {ticket.path}")
-        self._match(job, data["request_id"], digest)
         self._cancel_job(job["id"])
 
     def close(self):

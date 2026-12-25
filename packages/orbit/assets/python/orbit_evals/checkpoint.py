@@ -74,8 +74,6 @@ def save_acknowledgement(ticket, data, job):
     receipt = data.get("checkpoint")
     implicit = not data["body"].get("tasks") and not data["body"].get("samplePlan")
     if receipt is None:
-        if not implicit:
-            return
         receipt = data.setdefault("acknowledgement", {})
     if "job_id" in receipt:
         if receipt["job_id"] != job["id"]:

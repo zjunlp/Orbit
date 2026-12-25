@@ -16,6 +16,7 @@ import {
   Trial,
 } from "../contracts/index.ts";
 import { aggregate, resolveMetrics, taskMeans } from "../contracts/metrics.ts";
+import { IdCollision } from "../lib/creation.ts";
 import { nowIso } from "../lib/ids.ts";
 
 // Negate priority so ordering and the "before this run" tuple use the same ascending key.
@@ -313,14 +314,15 @@ export class Store {
 
   // runs
 
-  putRun(run: Run): void {
+  putRun(run: Run, mode: "upsert" | "create" = "upsert"): void {
     const { recordSync: _recordSync, ...stored } = run;
-    this.db
+    const result = this.db
       .prepare(
         `INSERT INTO runs (id, state, grp, created_at, doc) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET state = excluded.state, grp = excluded.grp, doc = excluded.doc`,
+         ON CONFLICT(id) DO ${mode === "create" ? "NOTHING" : "UPDATE SET state = excluded.state, grp = excluded.grp, doc = excluded.doc"}`,
       )
       .run(run.id, run.state, run.spec.group ?? null, run.createdAt, JSON.stringify(stored));
+    if (!result.changes) throw new IdCollision(`already exists: ${run.id}`);
   }
 
   getRun(id: string): Run | null {
@@ -564,8 +566,8 @@ export class Store {
     return row ? syncOf(row) : null;
   }
 
-  /** Remove runs with their events, leases and mirroring state (one transaction). */
-  deleteRuns(ids: string[]): void {
+  /** Delete all metadata before touching external artifacts, including for a Job with no Runs. */
+  deleteRuns(ids: string[], jobId?: string): void {
     this.tx(() => {
       for (const id of ids) {
         this.db.prepare("DELETE FROM runs WHERE id = ?").run(id);
@@ -573,6 +575,7 @@ export class Store {
         this.db.prepare("DELETE FROM leases WHERE run_id = ?").run(id);
         this.db.prepare("DELETE FROM remote_sync WHERE run_id = ?").run(id);
       }
+      if (jobId !== undefined) this.deleteJob(jobId);
     });
   }
 
@@ -590,13 +593,14 @@ export class Store {
 
   // benchmark jobs and trials
 
-  putJob(job: BenchJob): void {
-    this.db
+  putJob(job: BenchJob, mode: "upsert" | "create" = "upsert"): void {
+    const result = this.db
       .prepare(
         `INSERT INTO bench_jobs (id, state, created_at, doc) VALUES (?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET state = excluded.state, doc = excluded.doc`,
+         ON CONFLICT(id) DO ${mode === "create" ? "NOTHING" : "UPDATE SET state = excluded.state, doc = excluded.doc"}`,
       )
       .run(job.id, job.state, job.createdAt, JSON.stringify(job));
+    if (!result.changes) throw new IdCollision(`already exists: ${job.id}`);
   }
 
   getJob(id: string): BenchJob | null {
@@ -859,15 +863,15 @@ export class Store {
     });
   }
 
-  putTrial(t: Trial): void {
+  putTrial(t: Trial, mode: "upsert" | "create" = "upsert"): void {
     this.tx(() => {
-      this.db
+      const result = this.db
         .prepare(
           `INSERT INTO trials (id, job_id, state, solve_run, verify_run, doc) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET state = excluded.state, solve_run = excluded.solve_run,
-           verify_run = excluded.verify_run, doc = excluded.doc`,
+         ON CONFLICT(id) DO ${mode === "create" ? "NOTHING" : "UPDATE SET state = excluded.state, solve_run = excluded.solve_run, verify_run = excluded.verify_run, doc = excluded.doc"}`,
         )
         .run(t.id, t.jobId, t.state, t.solveRunId, t.verifyRunId, JSON.stringify(t));
+      if (!result.changes) throw new IdCollision(`already exists: ${t.id}`);
       this.linkTrialRuns(t);
     });
   }

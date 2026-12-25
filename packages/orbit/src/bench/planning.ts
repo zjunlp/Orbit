@@ -38,7 +38,7 @@ import { bundleDigest, methodBasis, revisionOf } from "../harness/revision.ts";
 import { inspectCandidate } from "../lib/candidate.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import { UserError } from "../lib/errors.ts";
-import { newId, nowIso } from "../lib/ids.ts";
+import { nowIso } from "../lib/ids.ts";
 import type { Store } from "../store/index.ts";
 import { gitSource } from "../workspace/snapshot.ts";
 import { datasetsOf } from "./experiment.ts";
@@ -66,7 +66,7 @@ type Expectations = Partial<
 
 /** A submission frozen into the BenchJob to persist; its Trials are created from `job.spec`. */
 export interface FrozenPlan {
-  job: BenchJob;
+  job: Omit<BenchJob, "id">;
   /** The submitted task file, saved next to the job once it is persisted. */
   tasksFile?: z.output<typeof BenchJobSubmission>["tasksFile"];
 }
@@ -179,8 +179,7 @@ export async function freezePlan(
   });
   const resources =
     overrides && Object.fromEntries(spec.tasks.map((task) => [task, overrides[task] ?? {}]));
-  const job: BenchJob = {
-    id: newId(),
+  const job: FrozenPlan["job"] = {
     ...(submission ? { submission } : {}),
     spec,
     taskSet,

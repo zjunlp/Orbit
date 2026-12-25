@@ -135,7 +135,10 @@ with EvaluationClient(work_root="/srv/study") as client:
 
 For explicit lifecycle control use `ticket = client.prepare(body)`, `client.submit(ticket)` and
 `client.wait(ticket)`. `Ticket(path)` reopens a retained request. Use `client.cancel(ticket)` for
-cancellation. The CLI offers the corresponding submission and inspection commands.
+cancellation. Once acknowledged, a ticket binds the original Job ID. Another `submit` only
+reconnects. If the Job is missing or replaced, `submit`, `wait` and `cancel` stop before acting.
+Use a fresh request ID for a new measurement. Older tickets without a saved Job ID cannot
+verify this binding. The CLI offers the corresponding submission and inspection commands.
 
 For an implicit selection of all tasks, keep the ticket saved by `submit`. It records the tasks
 returned in the first acknowledgement. Retrying with that ticket preserves the selection even if

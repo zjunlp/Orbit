@@ -352,8 +352,41 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(planned["workload"]["progress"]["rounds"], 1)
         self.assertEqual(planned["methods"], [method])
 
+    def test_acknowledged_tickets_only_reconnect_to_the_original_job(self):
+        self.fixture()
+        checkpoint = self.root / 'checkpoint'
+        self.client.evaluate(self.body, checkpoint=checkpoint, prefetch=())
+        for ticket in (Ticket(checkpoint / 'ticket.json'), self.ready(),
+                       self.client.submit(self.client.prepare({**self.body, 'tasks': []}))):
+            data = ticket.read()
+            identity = data['request_id']
+            self.assertEqual((data.get('checkpoint') or data['acknowledgement'])['job_id'], 'job-1')
+            reader = FakeCLI(self.root / 'reader')
+            for replaced in (False, True):
+                if replaced:
+                    reader.jobs[identity] = {**self.client.jobs[identity], 'id': 'job-2'}
+                for operation in (reader.submit, reader.wait, reader.cancel):
+                    with self.subTest(operation=operation.__name__, replaced=replaced):
+                        with self.assertRaises(EvaluationConflict if replaced else EvaluationError):
+                            operation(ticket)
+                self.assertFalse(reader._pending)
+            reader.close()
+            self.assertFalse(any('--request-id' in c or c[:2] in (('bench','wait'), ('bench','cancel'))
+                                 for c in reader.calls))
+            self.assertEqual(ticket.read(), data)
+
+    def test_reconnected_ticket_is_tracked_without_creation(self):
+        ticket = self.ready()
+        reader = FakeCLI(self.root / 'reader')
+        reader.jobs, reader.detail = self.client.jobs, self.client.detail
+        self.assertEqual(reader.submit(ticket), ticket)
+        self.assertFalse(any('--request-id' in c for c in reader.calls))
+        reader.close()
+        self.assertEqual([c[2] for c in reader.calls if c[:2] == ('bench', 'cancel')], ['job-1'])
+
     def test_rejected_submission_never_recovers_old_result(self):
-        ticket=self.ready()
+        previous = self.ready()
+        ticket = self.client.prepare(self.body, request_id=previous.read()['request_id'])
         self.client.reject=True
         self.client.calls=[]
         with self.assertRaises(EvaluationRejected): self.client.submit(ticket)

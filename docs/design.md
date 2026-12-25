@@ -173,6 +173,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
   清理状态（cleanup）与评测有效性（bench 中）独立；异步收尾只更新所属字段，迟到结果不能回退已确认的终态或清理。
 - **创建身份**：`POST /runs` 可用 `{requestId: UUID, spec}` 封装，`Run.submission={requestId, payloadDigest}`；
   同身份不同输入拒绝，接受后的重试返回原 Run；`GET /runs/submissions/:requestId` 精确查找。无身份的 flat spec 保持兼容。
+  新 Run 与 Job 独占创建目录，新增记录拒绝覆盖同 ID。冲突时本地换号重试，worker 保留主节点分配的 ID。
 - **mount** 二选一：`source`（本机绝对路径）或 `dataset`（命名数据集，在执行节点解析）；`target` 不能落在 `/orbit` 下
   （有 project 时也不能落在 `/workspace` 下）。数据和权重不进快照，用命名 dataset 只读挂载。
 - **密钥**：`env` 随记录保存，只放非密钥配置；密钥用 `passEnv`（只记变量名，启动时从 daemon 环境读取，日志脱敏）。
@@ -301,6 +302,7 @@ CLI 命令与 API 一一对应，`--json` 输出供 Agent 使用。
 - **日志**：按字节偏移分页并脱敏；回复带不透明 `revision`，文件被恢复或重写时返回 `reset: true` 让客户端从零重读。
 - **wait** 在 Run 终态且清理结束后返回。
 - **删除**（不可恢复）：只删已终态且清理完成、不属于 bench trial 的 Run；bench job 只能整体删。CLI 与 Web 都要求输入 ID 确认。
+  一个删除请求的 Job、Trial、报告、Run 和关联记录在同一事务内删除。提交后清理目录和检查点镜像，失败项返回在 `leftovers`。
 - **文件夹**（逻辑的，不搬文件）：Run 与 bench job 的可改 `folder` 字段；job 与它的 Run 总在同一文件夹。
   `orbit export <folder> <dest>` 复制成实体目录。
 - **Run 配置复用**：详情页导出完整 RunSpec，经 `orbit submit` 检查或新建 Run，不翻译成 CLI flags。
@@ -632,6 +634,7 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **[通用评测 SDK](guides/rsi-evaluation.md)** 通过 CLI 使用已有的提交、查询和证据 API，不加载框架。
   `evaluate` 默认产生独立测量。指定 `checkpoint` 后，SDK 在提交前原子写入请求、摘要和上下文，按目录互斥。
   `resume` 按原请求核实 Job、方法、样本与重复次数。发送状态不确定时只查原请求。核验通过后先保存报告修订与摘要，再读取反馈。
+  SDK 为所有确认的票据保存原 Job ID。再次提交只重连原 Job，等待、取消和恢复也核对该 ID。
   `on_invalid="return"` 可交付已清理的无效诊断，仍须检查 `validity`。`prefetch=()` 跳过产物清单。
   `wait` 只接受与当前结果逐一对应的最高修订：每个 Trial 恰好一条、位于其方法组、样本相同，采用的 Run、判定与指标值一致。
   重复、多余、错组或样本不符的条目拒收；结果比最新修订新（如原地重判）为可重试的“尚未发布”；首份修订尚未写出同样可重试。

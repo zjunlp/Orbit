@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
 import { runDirs } from "../config/paths.ts";
@@ -12,6 +12,7 @@ import {
   RunSpec,
 } from "../contracts/index.ts";
 import { REFUSAL_TTL_MS } from "../executor/control.ts";
+import { createWithId } from "../lib/creation.ts";
 import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { verifyInputs } from "../lib/input-pins.ts";
@@ -25,6 +26,7 @@ import {
   remoteExecutionBlocker,
 } from "./placement.ts";
 import { hostNetworkError } from "./preflight.ts";
+import { initializeRun, insertRun } from "./submission.ts";
 
 type Context = RunContext;
 
@@ -273,44 +275,49 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
   if (why) throw new UserError(why);
   const workspace = input.workspace ? bundle(input.workspace) : null;
 
-  const dirs = runDirs(ctx.paths, input.id);
-  mkdirSync(dirs.output, { recursive: true });
-  writeFileSync(dirs.metrics, "");
-  writeFileSync(dirs.log, "");
-  // Asynchronously: a large snapshot must not stall heartbeats and other requests.
-  if (workspace) await cp(workspace, dirs.workspace, { recursive: true, verbatimSymlinks: true });
-  const run: Run = {
-    id: input.id,
-    spec: checked.data,
-    state: "queued",
-    reason: null,
-    exitCode: null,
-    node: ctx.node,
-    image: spec.image ?? null,
-    containerId: null,
-    lease: null,
-    code: input.code,
-    proc: null,
-    cleanup: "pending",
-    checkpoint: null,
-    remote: false,
-    origin: input.origin,
-    imageId: null,
-    note: "",
-    folder: "",
-    usage: null,
-    trajectory: null,
-    tokens: null,
-    services: [],
-    after: null,
-    phases: [],
-    stopRequested: null,
-    sizeBytes: null,
-    createdAt: nowIso(),
-    startedAt: null,
-    endedAt: null,
-  };
-  ctx.save(run, "submitted", `from ${input.origin}`);
-  void ctx.tick();
-  return run;
+  return createWithId(
+    ctx.paths.runs,
+    async (id, keep) => {
+      const dirs = runDirs(ctx.paths, id);
+      initializeRun(dirs);
+      // Asynchronously: a large snapshot must not stall heartbeats and other requests.
+      if (workspace)
+        await cp(workspace, dirs.workspace, { recursive: true, verbatimSymlinks: true });
+      const run: Run = {
+        id: input.id,
+        spec: checked.data,
+        state: "queued",
+        reason: null,
+        exitCode: null,
+        node: ctx.node,
+        image: spec.image ?? null,
+        containerId: null,
+        lease: null,
+        code: input.code,
+        proc: null,
+        cleanup: "pending",
+        checkpoint: null,
+        remote: false,
+        origin: input.origin,
+        imageId: null,
+        note: "",
+        folder: "",
+        usage: null,
+        trajectory: null,
+        tokens: null,
+        services: [],
+        after: null,
+        phases: [],
+        stopRequested: null,
+        sizeBytes: null,
+        createdAt: nowIso(),
+        startedAt: null,
+        endedAt: null,
+      };
+      ctx.store.tx(() => insertRun(ctx, run, keep, `from ${input.origin}`));
+      void ctx.tick();
+      return run;
+    },
+    input.id,
+  );
 }

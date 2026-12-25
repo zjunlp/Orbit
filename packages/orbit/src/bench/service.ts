@@ -56,6 +56,7 @@ import {
   trialRunIds,
 } from "../contracts/index.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
+import { createWithId } from "../lib/creation.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { pinInput } from "../lib/input-pins.ts";
@@ -347,18 +348,18 @@ export class BenchService {
     opts: { folder?: string },
     submission?: BenchSubmissionIdentity,
   ): Promise<BenchJob> {
-    const { job, tasksFile } = await freezePlan(this.planning, input, opts, submission);
-    const spec = job.spec;
-    let n = 0;
-    const ids: string[] = [];
-    const created: Trial[] = [];
-    if (tasksFile) saveJobTaskFile(this.deps.paths, job, tasksFile);
-    let accepted: BenchJob | null = null;
-    try {
-      accepted = this.deps.store.tx(() => {
+    const plan = await freezePlan(this.planning, input, opts, submission);
+    return createWithId(this.deps.paths.bench, (id, keep) => {
+      const job = { ...plan.job, id };
+      const { spec } = job;
+      const created: Trial[] = [];
+      if (plan.tasksFile) saveJobTaskFile(this.deps.paths, job, plan.tasksFile);
+      const accepted = this.deps.store.tx(() => {
         const existing = submission && this.acceptedSubmission(submission);
         if (existing) return existing;
-        this.deps.store.putJob(job);
+        this.deps.store.putJob(job, "create");
+        this.deps.store.afterCommit(keep);
+        let n = 0;
         const slots = trialSlots(spec);
         for (const { sample, method } of slots) {
           const t: Trial = {
@@ -375,29 +376,17 @@ export class BenchService {
             createdAt: job.createdAt,
             endedAt: null,
           };
-          this.deps.store.putTrial(t);
-          ids.push(t.id);
           created.push(t);
         }
-        if (spec.batchSize) {
-          // Plan order, not ID order: zero-padded IDs stop sorting numerically past 99,999 trials.
-          assignSolveBatches(job, created);
-          for (const trial of created) this.deps.store.putTrial(trial);
-        }
+        assignSolveBatches(job, created);
+        for (const trial of created) this.deps.store.putTrial(trial, "create");
         return null;
       });
-    } catch (error) {
-      if (tasksFile && !this.deps.store.getJob(job.id))
-        rmSync(join(this.deps.paths.bench, job.id), { recursive: true, force: true });
-      throw error;
-    }
-    if (accepted) {
-      if (tasksFile) rmSync(join(this.deps.paths.bench, job.id), { recursive: true, force: true });
-      return accepted;
-    }
-    this.calibrations.arm(job);
-    this.trials.advanceAll(ids);
-    return job;
+      if (accepted) return accepted;
+      this.calibrations.arm(job);
+      this.trials.advanceAll(created.map((trial) => trial.id));
+      return job;
+    });
   }
 
   /** The Agent definition a method names; `external`/`oracle`/`empty` never reach a definition. */
@@ -889,9 +878,13 @@ export class BenchService {
     for (const runId of new Set(ids))
       if (this.deps.store.trialsByRun(runId).some((owner) => owner.jobId !== id))
         throw new UserError(`shared run ${runId} is still referenced by another job`);
-    const out = await this.deps.runs.delete(ids, { forJob: true });
-    this.deps.store.deleteJob(id);
-    rmSync(join(this.deps.paths.bench, id), { recursive: true, force: true });
+    const out = await this.deps.runs.delete(ids, { jobId: id });
+    const path = join(this.deps.paths.bench, id);
+    try {
+      rmSync(path, { recursive: true, force: true });
+    } catch {
+      out.leftovers.push(path);
+    }
     return out;
   }
 
