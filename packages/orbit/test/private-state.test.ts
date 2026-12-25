@@ -3,15 +3,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import {
-  createRunDirs,
   ensureHome,
-  ensurePrivateDir,
   orbitPaths,
   privateStateCheck,
+  runDirs,
   tightenPrivateState,
 } from "../src/config/paths.ts";
 import { runDoctor } from "../src/daemon/doctor.ts";
 import { writeEnvFile } from "../src/executor/docker.ts";
+import { createWithId } from "../src/lib/creation.ts";
+import { ensurePrivateDir } from "../src/lib/safe-fs.ts";
+import { initializeRun } from "../src/runs/submission.ts";
 import { Store } from "../src/store/index.ts";
 
 vi.mock("node:fs", async (original) => {
@@ -36,12 +38,15 @@ afterEach(() => {
 });
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-it("creates private directories and SQLite files regardless of the usual umask", () => {
+it("creates private directories and SQLite files regardless of the usual umask", async () => {
   const paths = fixture("new");
   ensureHome(paths);
   expect(fs.readdirSync(paths.home)).toEqual([]);
   expect(fs.readdirSync(paths.data)).toEqual([]);
-  createRunDirs(paths, "first");
+  await createWithId(paths.runs, (id, keep) => {
+    initializeRun(runDirs(paths, id));
+    keep();
+  });
   expect(fs.readdirSync(paths.data)).toEqual(["runs"]);
   const env = join(paths.tmp, "fixture.env");
   writeEnvFile(env, { KEY: "fixture" });

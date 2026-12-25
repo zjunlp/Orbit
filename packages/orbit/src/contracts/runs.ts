@@ -1157,7 +1157,7 @@ export type RunList = z.infer<typeof RunList>;
 /** Result of deleting runs (or a bench job's runs). */
 export const RunDeletion = z.object({
   deleted: z.array(z.string()),
-  /** Run directories that could not be removed completely (e.g. root-owned files). */
+  /** Run or Job directories and checkpoint image tags that could not be removed. */
   leftovers: z.array(z.string()),
 });
 export type RunDeletion = z.infer<typeof RunDeletion>;

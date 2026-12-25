@@ -123,7 +123,7 @@ export function BenchJobDetail({ id }: { id: string }) {
           onConfirm={async () => {
             const r = await api.benchDeleteJob(job.id);
             toast(
-              `Deleted job and ${r.deleted.length} run(s)${r.leftovers.length ? `; ${r.leftovers.length} folder(s) left on disk` : ""}`,
+              `Deleted job and ${r.deleted.length} run(s)${r.leftovers.length ? `; ${r.leftovers.length} remaining cleanup item(s)` : ""}`,
             );
             navigate("/bench");
           }}

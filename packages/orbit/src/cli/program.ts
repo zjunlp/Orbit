@@ -449,7 +449,7 @@ export function createProgram(deps: ProgramDeps, paths: OrbitPaths = orbitPaths(
       print(o.json, r, () =>
         [
           `deleted ${r.deleted.length} run(s)`,
-          ...r.leftovers.map((d) => `could not remove all files of ${d}`),
+          ...r.leftovers.map((d) => `could not fully remove ${d}`),
         ].join("\n"),
       );
     });

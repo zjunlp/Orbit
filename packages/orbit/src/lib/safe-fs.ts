@@ -14,6 +14,13 @@ import {
 } from "node:fs";
 import { join, relative, sep } from "node:path";
 
+export function ensurePrivateDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = lstatSync(dir);
+  if (!st.isDirectory() || st.uid !== process.getuid?.())
+    throw new Error(`${dir}: expected a private directory owned by the current user`);
+}
+
 /**
  * Make `dir` and every directory between `root` and it a real directory: a symlink or file planted
  * on the way is removed instead of followed.

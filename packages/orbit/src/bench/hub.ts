@@ -29,7 +29,14 @@ import { pairedDiff, primaryMetric, resolveMetrics, taskMeans } from "../contrac
 import { methodBasis, revisionOf } from "../harness/revision.ts";
 import { stableDigest } from "../lib/content-digest.ts";
 import { executionCapabilities, jobMatchesRegistration } from "./library/registry.ts";
-import { contentCondition, planDigest } from "./summary.ts";
+import {
+  contentCondition,
+  matchingSamples,
+  metricSamples,
+  planDigest,
+  plannedSampleTasks,
+  tasksWithMatchingConditions,
+} from "./summary.ts";
 
 export type JobWithSummary = BenchJob & { summary: MethodSummary[] };
 type Cap = keyof AgentCapabilities;
@@ -343,8 +350,8 @@ export function methodLines(
     {
       tasks: Set<string>;
       means: ReturnType<typeof taskMeans>;
-      resources: BenchJob["resources"];
-      prompts: BenchJob["spec"]["taskPrompts"];
+      job: BenchJob;
+      samples: ReturnType<typeof metricSamples>;
     }
   >();
   const ordered = [...jobs].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -356,6 +363,7 @@ export function methodLines(
       .filter((r) => r.metric === metric.name && r.planDigest === planDigest(j))
       .at(-1);
     const condition = comparisonCondition(j);
+    const planned = plannedSampleTasks(j);
     let trials: Trial[] | undefined;
     for (const m of j.spec.methods) {
       const rev = jobRevision(j, m.name);
@@ -376,6 +384,9 @@ export function methodLines(
         : live;
       const tasks = new Set(saved ? saved.entries.map((e) => e.task) : j.spec.tasks);
       if (!saved && !trials) trials = trialsOf(j.id);
+      const valid = saved
+        ? []
+        : (trials ?? []).filter((t) => t.method === m.name && t.outcome?.evaluation === "valid");
       const means = saved
         ? taskMeans(
             saved.entries
@@ -389,15 +400,12 @@ export function methodLines(
               })),
             "saved",
           )
-        : taskMeans(
-            (trials ?? []).filter((t) => t.method === m.name && t.outcome?.evaluation === "valid"),
-            metric.name,
-          );
+        : taskMeans(valid, metric.name);
       records.set(`${j.id}/${m.name}`, {
         tasks,
         means,
-        resources: j.resources,
-        prompts: j.spec.taskPrompts,
+        job: j,
+        samples: metricSamples(planned, saved?.entries ?? valid, metric.name),
       });
       const line = lines.get(m.name) ?? new Map<string, MethodRevisionEntry>();
       const identity = rev.identity?.exact ? rev.identity.digest : undefined;
@@ -458,16 +466,29 @@ export function methodLines(
         for (const pick of earlier) {
           const previous = records.get(`${pick.res.job}/${pick.res.method}`);
           if (!previous) continue;
-          const conditionsDiffer = [...current.tasks].some(
-            (task) =>
-              previous.tasks.has(task) &&
-              (stableDigest(current.resources?.[task] ?? {}) !==
-                stableDigest(previous.resources?.[task] ?? {}) ||
-                stableDigest(current.prompts?.[task] ?? {}) !==
-                  stableDigest(previous.prompts?.[task] ?? {})),
+          const shared = [...current.tasks].filter((task) => previous.tasks.has(task));
+          const matched = shared.filter((task) =>
+            matchingSamples(task, [previous.samples, current.samples]),
           );
-          if (conditionsDiffer) continue;
-          const diff = pairedDiff(previous.means, current.means);
+          if (!matched.length) continue;
+          const pair = [previous.job, current.job];
+          const planned = pair.some((job) => job.spec.samplePlan);
+          const eligible = planned ? tasksWithMatchingConditions(pair, matched) : new Set(matched);
+          if (
+            !planned &&
+            shared.some(
+              (task) =>
+                stableDigest(current.job.resources?.[task] ?? {}) !==
+                  stableDigest(previous.job.resources?.[task] ?? {}) ||
+                stableDigest(current.job.spec.taskPrompts?.[task] ?? {}) !==
+                  stableDigest(previous.job.spec.taskPrompts?.[task] ?? {}),
+            )
+          )
+            continue;
+          const diff = pairedDiff(
+            previous.means,
+            new Map([...current.means].filter(([task]) => eligible.has(task))),
+          );
           if (!diff) continue;
           r.versus = {
             revision: pick.x.revision,

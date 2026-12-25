@@ -581,7 +581,7 @@ export function registerBenchJobs(
       print(o.json, r, () =>
         [
           `deleted job ${id} and ${r.deleted.length} run(s)`,
-          ...r.leftovers.map((dir) => `could not remove all files of ${dir}`),
+          ...r.leftovers.map((dir) => `could not fully remove ${dir}`),
         ].join("\n"),
       );
     });

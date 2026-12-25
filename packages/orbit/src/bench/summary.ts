@@ -474,7 +474,7 @@ function sharedMetrics(jobs: BenchJob[]): MetricSpec[] {
   return resolveMetrics(shared);
 }
 
-function tasksWithMatchingConditions(jobs: BenchJob[], tasks: string[]): Set<string> {
+export function tasksWithMatchingConditions(jobs: BenchJob[], tasks: string[]): Set<string> {
   if (jobs.some((job) => !job.spec.samplePlan)) return new Set();
   const [baseline, ...others] = jobs.map((job) => {
     const { budgets, ...shared } = evaluationConditions(job, tasks);
@@ -488,6 +488,43 @@ function tasksWithMatchingConditions(jobs: BenchJob[], tasks: string[]): Set<str
       .filter((budget, i) => others.every(({ budgets }) => isDeepStrictEqual(budgets[i], budget)))
       .map(({ task }) => task),
   );
+}
+
+export function plannedSampleTasks(job: BenchJob) {
+  const plan = job.spec.samplePlan;
+  return plan && new Map(plan.items.map((item) => [item.sampleId, item.taskId]));
+}
+
+/** Only samples contributing to this metric. A null set marks ambiguous or incomplete identity. */
+export function metricSamples(
+  planned: ReadonlyMap<string, string> | undefined,
+  entries: readonly (Trial | ReportEntry)[],
+  metric: string,
+) {
+  const samples = new Map<string, Set<string> | null>();
+  for (const row of entries) {
+    const { task, evaluation, value } = "outcome" in row ? metricEntry(row, metric) : row;
+    if (evaluation !== "valid" || value === null) continue;
+    const key = sampleKey(row);
+    const own = samples.get(task);
+    if (own === null) continue;
+    if (
+      (planned ? !row.sampleRef || planned.get(row.sampleRef) !== task : row.seed === undefined) ||
+      ("sample" in row && row.sample !== key) ||
+      own?.has(key)
+    ) {
+      samples.set(task, null);
+      continue;
+    }
+    if (own) own.add(key);
+    else samples.set(task, new Set([key]));
+  }
+  return samples;
+}
+
+export function matchingSamples(task: string, columns: ReturnType<typeof metricSamples>[]) {
+  const first = columns[0]?.get(task);
+  return Boolean(first && columns.every((column) => isDeepStrictEqual(column.get(task), first)));
 }
 
 /**
@@ -535,35 +572,31 @@ export function compareJobs(
       ]),
     ),
   }));
+  const plans = new Map(comparedJobs.map((job) => [job.id, plannedSampleTasks(job)]));
   const planned = comparedJobs.some((job) => Boolean(job.spec.samplePlan));
-  const constrained = planned || comparedJobs.some((job) => job.spec.taskPrompts);
+  const constrained =
+    planned || comparedJobs.some((job) => job.spec.taskPrompts || (job.spec.seeds ?? 1) > 1);
   const matchingPrompt = (task: string) =>
     comparedJobs.every((job) =>
       isDeepStrictEqual(job.spec.taskPrompts?.[task], comparedJobs[0]?.spec.taskPrompts?.[task]),
     );
-  let matchingConditions: Set<string> | undefined;
-  const matchedSamples = (task: string) => {
-    matchingConditions ??= tasksWithMatchingConditions(comparedJobs, tasks);
-    if (!matchingConditions.has(task)) return false;
-    const samples = columns.map((column) =>
-      column.valid
-        .filter((trial) => trial.task === task)
-        .map(sampleKey)
-        .sort(),
-    );
-    return samples.every((own) => own.length > 0 && isDeepStrictEqual(own, samples[0]));
-  };
+  const matchingConditions = planned ? tasksWithMatchingConditions(comparedJobs, tasks) : undefined;
   const stats: BenchCompare["stats"] = {};
   for (const m of metrics) {
     const ms = means[m.name] ?? [];
     const { mismatch: unpairedReason } = comparisonMetric(comparedJobs, m, columns);
+    const samples =
+      constrained && !unpairedReason
+        ? columns.map((c) => metricSamples(plans.get(c.jobId), c.valid, m.name))
+        : undefined;
     const paired = new Set(
       tasks.filter(
         (task) =>
           !unpairedReason &&
           ms.every((x) => x.has(task)) &&
           matchingPrompt(task) &&
-          (!planned || matchedSamples(task)),
+          (!matchingConditions || matchingConditions.has(task)) &&
+          (!samples || matchingSamples(task, samples)),
       ),
     );
     const base = ms[0];

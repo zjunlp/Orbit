@@ -1,5 +1,5 @@
 // Real Run admission transaction and SQLite restart. Adapter replies and preflight are synthetic.
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -8,6 +8,7 @@ import { AdapterClient } from "../src/bench/library/adapter-client.ts";
 import { preparationBundle } from "../src/bench/library/preparation-recipes.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
+import { buildReport } from "../src/bench/summary.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterRunSpec,
@@ -18,7 +19,9 @@ import {
   type RunSpec,
   Trial,
 } from "../src/contracts/index.ts";
+import * as docker from "../src/executor/docker.ts";
 import { pinInput } from "../src/lib/input-pins.ts";
+import * as cleanupRuns from "../src/runs/cleanup.ts";
 import { holdsInference } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
@@ -83,6 +86,7 @@ async function fixture() {
   first.store.putTrial(trial);
   return {
     ...first,
+    paths,
     solve,
     verify,
     restart: async () => {
@@ -104,6 +108,81 @@ function succeed(run: Run) {
     endedAt: at,
   };
 }
+
+it("keeps reports, links, events and artifacts on Job rollback, then reports cleanup failures", async () => {
+  const f = await fixture();
+  const solve = succeed(await f.runs.submit(spec));
+  const verify = succeed(await f.runs.submit(spec));
+  const done = { ...job, state: "done" as const, endedAt: at };
+  const finished = Trial.parse({
+    ...trial,
+    state: "done",
+    endedAt: at,
+    solveRunId: solve.id,
+    verifyRunId: verify.id,
+    outcome: {
+      execution: "succeeded",
+      evaluation: "valid",
+      score: 1,
+      maxScore: 1,
+      cleanup: "done",
+      issues: [],
+    },
+  });
+  const removeImage = vi.spyOn(docker, "removeCheckpoint").mockRejectedValue(new Error("busy"));
+  solve.checkpoint = {
+    state: "ready",
+    imageId: "saved",
+    sizeBytes: 3,
+    session: null,
+    createdAt: at,
+    reason: null,
+  };
+  for (const run of [solve, verify]) f.store.putRun(run);
+  f.store.putJob(done);
+  f.store.putTrial(finished);
+  f.store.addReport(buildReport(done, [finished], "finished", 1, at, (id) => f.runs.get(id)));
+  const answer = join(f.runs.dirs(solve.id).output, "answer");
+  const staging = join(f.paths.bench, done.id);
+  mkdirSync(staging, { recursive: true, mode: 0o700 });
+  writeFileSync(answer, "result");
+  const deleted = vi.fn();
+  f.runs.on("deleted", deleted);
+  f.store.db.exec(
+    "CREATE TEMP TRIGGER inject BEFORE DELETE ON bench_jobs BEGIN SELECT RAISE(ABORT, 'delete failed'); END",
+  );
+  await expect(f.bench.deleteJob(done.id)).rejects.toThrow("delete failed");
+  expect(deleted).not.toHaveBeenCalled();
+  expect(removeImage).not.toHaveBeenCalled();
+  const recovered = await f.restart();
+  expect(recovered.store.getJob(done.id)?.state).toBe("done");
+  expect(recovered.store.latestReport(done.id)?.deliverable).toBe(true);
+  for (const run of [solve, verify]) {
+    expect(recovered.store.getRun(run.id)).not.toBeNull();
+    expect(recovered.store.trialsByRun(run.id)).toEqual([finished]);
+    expect(recovered.store.events(run.id)).toHaveLength(1);
+  }
+  expect(existsSync(staging)).toBe(true);
+  expect(existsSync(answer)).toBe(true);
+  const remove = cleanupRuns.removeDir;
+  vi.spyOn(cleanupRuns, "removeDir").mockImplementation(async (ctx, run) => {
+    if (run.id === solve.id) throw new Error("file busy");
+    return remove(ctx, run);
+  });
+  const result = await recovered.bench.deleteJob(done.id);
+  const tag = `orbit-checkpoint/${solve.id}:saved`;
+  expect(removeImage).toHaveBeenCalledExactlyOnceWith(tag);
+  expect(result.leftovers).toEqual([tag, recovered.runs.dirs(solve.id).root]);
+  expect(existsSync(answer)).toBe(true);
+  expect(existsSync(staging)).toBe(false);
+  expect(existsSync(recovered.runs.dirs(verify.id).root)).toBe(false);
+  expect(recovered.store.latestReport(done.id)).toBeNull();
+  expect(recovered.store.getJob(done.id)).toBeNull();
+  expect(recovered.store.listRuns()).toEqual([]);
+  expect(recovered.store.trials(done.id)).toEqual([]);
+  expect(recovered.store.events(solve.id)).toEqual([]);
+  expect(recovered.store.trialsByRun(solve.id)).toEqual([]);
+});
 
 it("commits each Trial link before notification and survives loss of both submission replies", async () => {
   const f = await fixture();

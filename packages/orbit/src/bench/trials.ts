@@ -5,7 +5,7 @@
 import { appendFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { AuthStore } from "../auth/index.ts";
-import { ensurePrivateDir, type OrbitPaths } from "../config/paths.ts";
+import type { OrbitPaths } from "../config/paths.ts";
 import {
   type AdapterSolveBatch,
   type AgentDefinition,
@@ -32,7 +32,7 @@ import { LAUNCH_PARTS } from "../harness/identity.ts";
 import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { verifyInputs } from "../lib/input-pins.ts";
-import { readRegular } from "../lib/safe-fs.ts";
+import { ensurePrivateDir, readRegular } from "../lib/safe-fs.ts";
 import type { RunService } from "../runs/service.ts";
 import { type AgentFailure, loadRunAgentTranscript, runAgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";

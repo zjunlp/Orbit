@@ -1,6 +1,6 @@
 // Real scheduler and SQLite. Telemetry, transport and process launch are explicit test doubles.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -232,6 +232,33 @@ it("places mounts only on nodes where a registered dataset still exists", async 
   expect(worker.runs.get(run.id)).toBeNull();
   renameSync(join(worker.home, "moved"), join(worker.home, "registered-input"));
   expect((await info()).datasets).toEqual(["data"]);
+});
+
+it("a worker cannot replace an existing directory or reassign a primary's Run ID", async () => {
+  const primary = fixture();
+  const worker = fixture("worker");
+  const run = await primary.runs.submit(spec());
+  const incoming = {
+    id: run.id,
+    origin: primary.runs.nodeName,
+    spec: run.spec,
+    code: null,
+    workspace: null,
+    dockerfile: null,
+    agentBundle: null,
+  };
+  const dirs = worker.runs.dirs(run.id);
+  mkdirSync(dirs.root, { recursive: true, mode: 0o700 });
+  writeFileSync(dirs.log, "retained");
+  await expect(worker.runs.submitRemote(incoming)).rejects.toThrow(/already exists/);
+  expect(readFileSync(dirs.log, "utf8")).toBe("retained");
+  expect(worker.store.listRuns()).toEqual([]);
+  renameSync(dirs.root, join(worker.home, "archived"));
+  expect((await worker.runs.submitRemote(incoming)).id).toBe(run.id);
+  writeFileSync(dirs.log, "worker log");
+  expect((await worker.runs.submitRemote(incoming)).id).toBe(run.id);
+  expect(readFileSync(dirs.log, "utf8")).toBe("worker log");
+  expect(worker.store.events(run.id).filter((e) => e.kind === "submitted")).toHaveLength(1);
 });
 
 it("rejects static-split worker placement on both sides for hinted runs only", async () => {

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { ensurePrivateDir, type OrbitPaths } from "../../config/paths.ts";
+import type { OrbitPaths } from "../../config/paths.ts";
 import {
   type Benchmark,
   BenchmarkInput,
@@ -20,6 +20,7 @@ import {
 import { NotFoundError, UserError } from "../../lib/errors.ts";
 import { newId } from "../../lib/ids.ts";
 import { writePrivateJson } from "../../lib/private-json.ts";
+import { ensurePrivateDir } from "../../lib/safe-fs.ts";
 import type { RunService } from "../../runs/service.ts";
 import type { Store } from "../../store/index.ts";
 import type { DatasetRegistry } from "../../workspace/datasets.ts";

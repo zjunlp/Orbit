@@ -405,7 +405,7 @@ export function Runs() {
             setSelected(new Set());
             jobs.reload();
             toast(
-              `Deleted job and ${r.deleted.length} run(s)${r.leftovers.length ? `; ${r.leftovers.length} folder(s) left on disk` : ""}`,
+              `Deleted job and ${r.deleted.length} run(s)${r.leftovers.length ? `; ${r.leftovers.length} remaining cleanup item(s)` : ""}`,
             );
           }}
         >
@@ -428,7 +428,7 @@ export function Runs() {
             const r = await api.deleteRuns(deleting);
             setSelected(new Set());
             toast(
-              `Deleted ${r.deleted.length} run(s)${r.leftovers.length ? `; ${r.leftovers.length} folder(s) left on disk` : ""}`,
+              `Deleted ${r.deleted.length} run(s)${r.leftovers.length ? `; ${r.leftovers.length} remaining cleanup item(s)` : ""}`,
             );
           }}
         >

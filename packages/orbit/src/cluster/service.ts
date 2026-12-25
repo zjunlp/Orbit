@@ -178,12 +178,10 @@ export class ClusterService implements RemotePlacement {
     this.links.get(name)?.close();
     this.links.delete(name);
     this.seen.delete(name);
+    // Unconfirmed dispatches must survive a restart until a reply or lookup resolves acceptance.
     for (const s of this.deps.store.openSyncs())
-      if (s.node === name) {
-        if (!this.dispatching.has(s.runId))
-          this.deps.runs.loseRemote(s.runId, `node ${name} was removed`);
-        else this.deps.store.putSync({ ...s, done: true });
-      }
+      if (s.node === name && s.confirmed)
+        this.deps.runs.loseRemote(s.runId, `node ${name} was removed`);
     return true;
   }
 
@@ -276,9 +274,11 @@ export class ClusterService implements RemotePlacement {
         }
         return { ok: false, kind: "rejected", message: `code upload: ${err.message}` };
       }
+      if (this.links.get(entry.name)?.client !== c)
+        return { ok: false, kind: "unreachable", message: "Worker disconnected before submission" };
       try {
         await c.submit(prepared.input);
-        return { ok: true };
+        return { ok: true, removed: !this.links.has(entry.name) && !this.registry.get(entry.name) };
       } catch (e) {
         // A truncated response or a server failure may follow an accepted submission.
         if (

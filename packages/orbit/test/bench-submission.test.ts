@@ -32,10 +32,12 @@ import {
   type BenchJobSubmissionInput,
   BenchSubmissionLookup,
   Run,
+  Trial,
 } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import { AgentRegistry } from "../src/harness/registry.ts";
 import { inspectBundle } from "../src/lib/bundle.ts";
+import * as ids from "../src/lib/ids.ts";
 import { verifyInputs } from "../src/lib/input-pins.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
@@ -391,6 +393,42 @@ it("recovers a committed request after its HTTP response is lost and SQLite is r
   expect(restarted.store.listJobs()).toHaveLength(1);
   expect(restarted.store.trials(accepted?.id as string)).toHaveLength(2);
   expect(restarted.store.listRuns()).toHaveLength(0);
+});
+
+it("keeps task files, receipts and Trial owners across Job and Trial ID collisions", async () => {
+  const f = await fixture();
+  const tasksFile = (content: string) => ({
+    content,
+    sha256: createHash("sha256").update(content).digest("hex"),
+  });
+  const first = await f.bench.submit({ ...f.input, tasksFile: tasksFile("one\ntwo\n") });
+  const trials = f.store.trials(first.id);
+  f.store.putJob({ ...first, id: "db-only", submission: undefined });
+  const retained = { ...Trial.parse(trials[0]), id: "retained.00001", jobId: "db-only" };
+  f.store.putTrial(retained);
+  const generate = vi
+    .spyOn(ids, "newId")
+    .mockReturnValueOnce(first.id)
+    .mockReturnValueOnce("db-only")
+    .mockReturnValueOnce("retained");
+  const input = {
+    ...f.input,
+    requestId: randomUUID(),
+    tasks: ["one"],
+    tasksFile: tasksFile("one\n"),
+  };
+  const second = await f.bench.submit(input);
+  expect(generate).toHaveBeenCalledTimes(4);
+  expect((await f.bench.submit(input)).id).toBe(second.id);
+  expect(f.bench.submission(f.input.requestId as string).job?.id).toBe(first.id);
+  expect(f.bench.taskFile(first.id).content).toBe("one\ntwo\n");
+  expect(f.bench.taskFile(second.id).content).toBe("one\n");
+  expect(f.store.trials(first.id)).toEqual(trials);
+  expect(f.store.trials(second.id).map((t) => t.task)).toEqual(["one"]);
+  expect(f.store.getTrial(retained.id)).toEqual(retained);
+  expect(f.store.getJob("db-only")?.submission).toBeUndefined();
+  expect(f.store.getJob("retained")).toBeNull();
+  expect(readdirSync(f.paths.bench).sort()).toEqual([first.id, second.id].sort());
 });
 
 it("rechecks identity in the Job transaction and removes a competing task-file directory", async () => {

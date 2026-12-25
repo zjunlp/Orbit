@@ -33,7 +33,7 @@ export interface RemoteNode {
 }
 
 export type DispatchResult =
-  | { ok: true }
+  | { ok: true; removed?: boolean }
   /**
    * `rejected`: the node refused the run (do not retry there); `unreachable`: nothing was sent;
    * `unknown`: the submission may or may not have arrived (the mirror sync resolves it).

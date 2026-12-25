@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { AuthStore } from "../auth/index.ts";
-import { createRunDirs, type OrbitPaths, type RunDirs, runDirs } from "../config/paths.ts";
+import { type OrbitPaths, type RunDirs, runDirs } from "../config/paths.ts";
 import { DEFAULT_SAMPLING, type SamplingConfig } from "../config/sampling.ts";
 import type { AtifSource, AtifTrajectory } from "../contracts/index.ts";
 import {
@@ -48,8 +48,9 @@ import type { UsageSampler } from "../executor/usage.ts";
 import { agentCommand } from "../harness/index.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { contentDigest } from "../lib/content-digest.ts";
+import { createWithId } from "../lib/creation.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
-import { newId, nowIso } from "../lib/ids.ts";
+import { nowIso } from "../lib/ids.ts";
 import { Redactor } from "../lib/redact.ts";
 import { cpuCapacity, memoryCapacity } from "../resources/allocate.ts";
 import { gpuCapacity } from "../resources/gpu-capacity.ts";
@@ -81,6 +82,7 @@ import * as preflight from "./preflight.ts";
 import { type ReconcileResult, reconcile as reconcileRuns } from "./reconcile.ts";
 import * as remoteRuns from "./remote.ts";
 import { Scheduler } from "./scheduler.ts";
+import { initializeRun, insertRun } from "./submission.ts";
 import { runTrajectory } from "./trajectory.ts";
 
 export interface RunServiceDeps {
@@ -160,6 +162,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   private cached: { at: number; value: NodeResources } | null = null;
   private resourceProbe: Promise<NodeResources> | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private recoveryTimer: NodeJS.Timeout | null = null;
   private reconcileTimer: NodeJS.Timeout | null = null;
   private reconciling: Promise<ReconcileResult> | null = null;
   private ticking: Promise<void> | null = null;
@@ -358,6 +361,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     this.timer = null;
     await this.ticking;
@@ -454,29 +458,30 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
    * Delete finished runs: their records, events and leases, and their directory (logs, outputs,
    * code snapshot, Agent home). All are checked before anything is removed. Irreversible.
    */
-  async delete(ids: string[], opts: { forJob?: boolean } = {}): Promise<RunDeletion> {
+  async delete(ids: string[], opts: { jobId?: string } = {}): Promise<RunDeletion> {
     const unique = [...new Set(ids)];
     const runs = unique.map((id) => {
       const r = this.store.getRun(id);
       if (!r) throw new NotFoundError(`run not found: ${id}`);
       return r;
     });
-    const blocked = runs.map((r) => this.deleteBlocker(r, opts.forJob)).filter(Boolean);
+    const blocked = runs
+      .map((r) => this.deleteBlocker(r, opts.jobId !== undefined))
+      .filter(Boolean);
     if (blocked.length) throw new UserError(blocked.join("; "));
     for (const id of unique) this.deleting.add(id);
     try {
-      for (const r of runs) {
-        if (
-          r.checkpoint?.imageId &&
-          !(await docker.removeCheckpoint(checkpoint.checkpointTag(r.id)))
-        )
-          throw new UserError(`${r.id}: checkpoint image removal failed; run records retained`);
-      }
-      this.store.deleteRuns(unique);
+      this.store.deleteRuns(unique, opts.jobId);
       this.scheduler.forecasts.clear();
       const leftovers: string[] = [];
-      for (const r of runs)
-        if (!(await cleanup.removeDir(this.context, r))) leftovers.push(this.dirs(r.id).root);
+      for (const r of runs) {
+        if (r.checkpoint?.imageId) {
+          const tag = checkpoint.checkpointTag(r.id);
+          if (!(await docker.removeCheckpoint(tag).catch(() => false))) leftovers.push(tag);
+        }
+        if (!(await cleanup.removeDir(this.context, r).catch(() => false)))
+          leftovers.push(this.dirs(r.id).root);
+      }
       this.emit("deleted", unique);
       return { deleted: unique, leftovers };
     } finally {
@@ -551,69 +556,67 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     if (failed) throw new UserError(failed.detail);
     if (spec.agent) spec.agent = await resolveAgentRef(spec.agent);
 
-    const id = newId();
-    const dirs = createRunDirs(this.paths, id);
-    let code: Run["code"] = null;
-    if (spec.project && spec.snapshot) {
-      try {
-        code = await snapshotProject(spec.project, dirs.workspace, dirs.diff);
-      } catch (e) {
-        rmSync(dirs.root, { recursive: true, force: true });
-        throw new UserError(`snapshot failed: ${(e as Error).message}`);
+    return createWithId(this.paths.runs, async (id, keep) => {
+      const dirs = runDirs(this.paths, id);
+      initializeRun(dirs);
+      let code: Run["code"] = null;
+      if (spec.project && spec.snapshot) {
+        try {
+          code = await snapshotProject(spec.project, dirs.workspace, dirs.diff);
+        } catch (e) {
+          throw new UserError(`snapshot failed: ${(e as Error).message}`);
+        }
       }
-    }
-    const run: Run = {
-      id,
-      ...(opts.onAccepted &&
-        !opts.restoreFrom &&
-        opts.inferenceFree && { inferenceFree: true as const }),
-      ...(submission ? { submission } : {}),
-      spec,
-      ...(spec.manual && { placement: { mode: "manual" } }),
-      state: "queued",
-      reason: spec.manual ? MANUAL_REASON : null,
-      exitCode: null,
-      node: this.node,
-      image: spec.image ?? null,
-      containerId: null,
-      lease: null,
-      code,
-      proc: null,
-      cleanup: "pending",
-      checkpoint: null,
-      remote: false,
-      origin: null,
-      imageId: null,
-      note: "",
-      folder: folder.data,
-      usage: null,
-      trajectory: null,
-      tokens: null,
-      services: [],
-      after: null,
-      phases: [],
-      stopRequested: null,
-      sizeBytes: null,
-      createdAt: nowIso(),
-      startedAt: null,
-      endedAt: null,
-    };
-    if (opts.restoreFrom) {
-      try {
-        await checkpoint.restore(this.context, opts.restoreFrom, run);
-      } catch (e) {
-        rmSync(dirs.root, { recursive: true, force: true });
-        throw new UserError(`checkpoint restore failed: ${(e as Error).message}`);
+      const run: Run = {
+        id,
+        ...(opts.onAccepted &&
+          !opts.restoreFrom &&
+          opts.inferenceFree && { inferenceFree: true as const }),
+        ...(submission ? { submission } : {}),
+        spec,
+        ...(spec.manual && { placement: { mode: "manual" } }),
+        state: "queued",
+        reason: spec.manual ? MANUAL_REASON : null,
+        exitCode: null,
+        node: this.node,
+        image: spec.image ?? null,
+        containerId: null,
+        lease: null,
+        code,
+        proc: null,
+        cleanup: "pending",
+        checkpoint: null,
+        remote: false,
+        origin: null,
+        imageId: null,
+        note: "",
+        folder: folder.data,
+        usage: null,
+        trajectory: null,
+        tokens: null,
+        services: [],
+        after: null,
+        phases: [],
+        stopRequested: null,
+        sizeBytes: null,
+        createdAt: nowIso(),
+        startedAt: null,
+        endedAt: null,
+      };
+      if (opts.restoreFrom) {
+        try {
+          await checkpoint.restore(this.context, opts.restoreFrom, run);
+        } catch (e) {
+          throw new UserError(`checkpoint restore failed: ${(e as Error).message}`);
+        }
       }
-    }
-    let accepted: Run | null = null;
-    try {
-      accepted = this.store.tx(() => {
+      const accepted = this.store.tx(() => {
         const existing = submission && this.acceptedSubmission(submission);
         if (existing) return existing;
-        this.save(
+        insertRun(
+          this.context,
           run,
-          "submitted",
+          keep,
           code
             ? `snapshot ${code.commit?.slice(0, 8) ?? "(no commit)"}${code.dirty ? " +dirty" : ""}, ${code.fileCount} files`
             : "no snapshot",
@@ -621,24 +624,18 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         opts.onAccepted?.(run);
         return null;
       });
-    } catch (error) {
-      if (!this.store.getRun(id)) rmSync(dirs.root, { recursive: true, force: true });
-      throw error;
-    }
-    if (accepted) {
-      rmSync(dirs.root, { recursive: true, force: true });
-      return accepted;
-    }
-    if (code?.skippedSubmodules.length) {
-      const event = this.store.addEvent(
-        run.id,
-        "warning",
-        `submodule contents are not snapshotted: ${code.skippedSubmodules.join(", ")}`,
-      );
-      this.changed(run, event);
-    }
-    void this.tick();
-    return run;
+      if (accepted) return accepted;
+      if (code?.skippedSubmodules.length) {
+        const event = this.store.addEvent(
+          run.id,
+          "warning",
+          `submodule contents are not snapshotted: ${code.skippedSubmodules.join(", ")}`,
+        );
+        this.changed(run, event);
+      }
+      void this.tick();
+      return run;
+    });
   }
 
   async previewPlacement(id: string, input: RunPlacement): Promise<PlacementPreview> {
@@ -1131,12 +1128,28 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
   }
 
   /** Reattach to runs that were active when the daemon last stopped. */
-  private async recover(): Promise<void> {
+  private async recover(retryIds?: string[]): Promise<void> {
     if (this.stopped) return;
-    for (const pending of this.store.listRuns({ states: ["starting", "running"], limit: 10_000 })) {
-      if (this.active.has(pending.id)) continue;
-      // Reconnect and look up even unconfirmed submissions before deciding whether to requeue.
-      if (pending.remote) continue;
+    const candidates = retryIds
+      ? retryIds.map((id) => this.store.getRun(id))
+      : this.store.listRuns({ states: ["starting", "running"], limit: 10_000 });
+    const retry: string[] = [];
+    for (const pending of candidates) {
+      if (this.stopped) return;
+      if (
+        !pending ||
+        this.active.has(pending.id) ||
+        (pending.state !== "starting" && pending.state !== "running")
+      )
+        continue;
+      if (pending.remote) {
+        // Older daemons marked a pending dispatch complete on worker removal.
+        if (pending.recordSync === "complete") {
+          const sync = this.store.getSync(pending.id);
+          if (sync?.done) this.store.putSync({ ...sync, done: false });
+        }
+        continue;
+      }
       let st: docker.ContainerStatus | null = null;
       if (pending.spec.backend === "docker") {
         try {
@@ -1144,8 +1157,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         } catch (e) {
           // Docker is not answering: never conclude the run is lost from that; try again later.
           console.error(`orbit: recover ${pending.id}:`, (e as Error).message);
-          setTimeout(() => void this.recover(), DOCKER_RETRY_MS * 6).unref();
-          return;
+          retry.push(pending.id);
+          continue;
         }
       }
       if (this.stopped) return;
@@ -1170,12 +1183,14 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         );
         continue;
       }
-      if (st && (!run.containerId || run.state === "starting")) {
+      if (st) {
         run.containerId = st.id;
         run.state = "running";
-        run.startedAt ??= nowIso();
+        const started = Date.parse(st.startedAt ?? "");
+        run.startedAt ??=
+          started > 0 && started <= Date.now() ? new Date(started).toISOString() : nowIso();
+        launch.recordContainerTimes(this.context, run.id, st, true);
       }
-      if (st) launch.recordContainerTimes(this.context, run.id, st, true);
       this.save(
         run,
         "recovered",
@@ -1196,6 +1211,8 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         })
         .finally(() => this.active.delete(run.id));
     }
+    if (retry.length && !this.stopped)
+      this.recoveryTimer = setTimeout(() => void this.recover(retry), DOCKER_RETRY_MS * 6).unref();
   }
 
   // ---- resource use ----

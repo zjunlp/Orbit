@@ -279,7 +279,7 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
           onClose={() => setDeleting(false)}
           onConfirm={async () => {
             const r = await api.deleteRuns([run.id]);
-            toast(r.leftovers.length ? "Run deleted; some files were left on disk" : "Run deleted");
+            toast(r.leftovers.length ? "Run deleted; some files or images remain" : "Run deleted");
             navigate("/runs");
           }}
         >

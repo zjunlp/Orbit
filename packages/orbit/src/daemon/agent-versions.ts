@@ -2,7 +2,7 @@
 // process Runs (logs, cancellation, recovery); the installed directory is the record.
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { ensurePrivateDir, type OrbitPaths } from "../config/paths.ts";
+import type { OrbitPaths } from "../config/paths.ts";
 import {
   AgentVersionInstall,
   type AgentVersions,
@@ -22,6 +22,7 @@ import { NotFoundError, UserError } from "../lib/errors.ts";
 import { exec } from "../lib/exec.ts";
 import { newId } from "../lib/ids.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
+import { ensurePrivateDir } from "../lib/safe-fs.ts";
 import type { RunService } from "../runs/service.ts";
 
 const GROUP = "agent-install";

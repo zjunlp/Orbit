@@ -135,7 +135,10 @@ with EvaluationClient(work_root="/srv/study") as client:
 
 For explicit lifecycle control use `ticket = client.prepare(body)`, `client.submit(ticket)` and
 `client.wait(ticket)`. `Ticket(path)` reopens a retained request. Use `client.cancel(ticket)` for
-cancellation. The CLI offers the corresponding submission and inspection commands.
+cancellation. Once acknowledged, a ticket binds the original Job ID. Another `submit` only
+reconnects. If the Job is missing or replaced, `submit`, `wait` and `cancel` stop before acting.
+Use a fresh request ID for a new measurement. Older tickets without a saved Job ID cannot
+verify this binding. The CLI offers the corresponding submission and inspection commands.
 
 For an implicit selection of all tasks, keep the ticket saved by `submit`. It records the tasks
 returned in the first acknowledgement. Retrying with that ticket preserves the selection even if
@@ -182,6 +185,12 @@ Workspace candidates work in the benchmark repository. Benchmark-specific output
 `ORBIT_OUTPUT`. Optional `feedback` names one JSON or JSONL document there. Retrieve its UTF-8
 content through `feedback_samples(result, include=["solve_feedback"])` and check its status.
 The benchmark owns verification. A candidate's self-reported score carries no authority.
+
+Use matching SDK and daemon versions for source candidates. The `orbit.candidate-source/2`
+digest includes all three executable bits. Older records remain readable. Before using old
+sources again, review executable permissions and compute a new `source_digest` for a fresh
+evaluation. Keep original tickets intact. Finish pending work before upgrading the daemon.
+Runtime mount checks follow root symlinks and bind the checked target.
 
 The source mounts read-only at `/orbit-candidate`. Prepare dependencies in the benchmark image
 or read-only mounts below `/orbit-candidate-runtime/`. Use `passEnv` for daemon-side credential

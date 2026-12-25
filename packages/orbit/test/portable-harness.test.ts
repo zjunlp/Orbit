@@ -101,6 +101,9 @@ it("relocates a candidate after the framework is gone and pins remapped dependen
   await expect(validate()).resolves.toMatchObject({ h0: { identity } });
   writeFileSync(join(root, "new"), "changed");
   await expect(validate()).rejects.toThrow(/expected identity/);
+  chmodSync(join(root, "moved", "source", "solve"), 0o644);
+  sdk('with t.assertRaisesRegex(ValueError, "source changed"): load_harness("moved")');
+  chmodSync(join(root, "moved", "source", "solve"), 0o755);
   writeFileSync(join(root, "moved", "source", "solve"), "changed");
   sdk('with t.assertRaisesRegex(ValueError, "source changed"): load_harness("moved")');
 });

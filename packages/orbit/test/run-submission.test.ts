@@ -22,6 +22,7 @@ import { OrbitClient, RunSubmissionProtocolError } from "../src/client/index.ts"
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { type DoctorCheck, Run, RunSpec, type RunSpecInput } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
+import * as ids from "../src/lib/ids.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 
@@ -284,6 +285,34 @@ it("keeps unkeyed submissions independent and treats omitted and empty folders i
   expect(legacy.status).toBe(201);
   expect(await legacy.json()).not.toHaveProperty("spec.obsoleteField");
   expect(f.store.listRuns()).toHaveLength(4);
+});
+
+it("retries directory and database ID collisions without touching prior Runs", async () => {
+  const f = await fixture();
+  const input = request();
+  const first = await f.runs.submit(input);
+  expect(first.id).toMatch(/^\d{8}-\d{6}-[a-z0-9]{16}$/);
+  const dirs = f.runs.dirs(first.id);
+  writeFileSync(dirs.log, "original log");
+  writeFileSync(dirs.metrics, "original metrics");
+  const events = f.store.events(first.id);
+  const row = { ...first, id: "db-only", submission: undefined };
+  f.store.putRun(row);
+  const next = request();
+  const generate = vi.spyOn(ids, "newId").mockReturnValueOnce(first.id).mockReturnValueOnce(row.id);
+  const second = await f.runs.submit(next);
+  expect(second.id).not.toBe(first.id);
+  expect(generate).toHaveBeenCalledTimes(3);
+  expect((await f.runs.submit(next)).id).toBe(second.id);
+  expect(f.runs.submission(input.requestId).run?.id).toBe(first.id);
+  expect(f.store.events(first.id)).toEqual(events);
+  expect(f.store.getRun(row.id)?.submission).toBeUndefined();
+  expect(existsSync(f.runs.dirs(row.id).root)).toBe(false);
+  expect(readFileSync(dirs.metrics, "utf8")).toBe("original metrics");
+  generate.mockReturnValue(first.id);
+  await expect(f.runs.submit(request())).rejects.toThrow(/unused ID/);
+  expect(readFileSync(dirs.log, "utf8")).toBe("original log");
+  expect(f.store.listRuns()).toHaveLength(3);
 });
 
 it("cleans unpublished staging after persistence failure and allows an explicit retry", async () => {

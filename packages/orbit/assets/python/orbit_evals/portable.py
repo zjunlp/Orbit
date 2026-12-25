@@ -55,13 +55,12 @@ def _check_files(directory, method, bundle_digest):
     folder = "source" if candidate is not None else "bundle"
     if (candidate if candidate is not None else method).get(folder) != folder:
         raise ValueError("invalid relative Harness path")
-    digest, files = _capture(directory / folder)
+    expected = (candidate.get("digest") or "") if candidate is not None else None
+    _, files = _capture(directory / folder, expected_digest=expected)
     for path, _, _ in files:
         if Path(path).name.lower() in {".env", "auth.json", "credentials.json", ".credentials.json", "oauth_creds.json"}:
             raise ValueError("remove credential files before evaluating a portable Harness")
     if candidate is not None:
-        if digest != candidate.get("digest"):
-            raise ValueError("candidate source changed")
         return
     # Match inspectBundle's depth-first JavaScript path ordering and executable bits.
     checksum = hashlib.sha256()

@@ -1,17 +1,8 @@
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  mkdirSync,
-  openSync,
-  readSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { ensurePrivateDir, type OrbitPaths } from "../config/paths.ts";
+import type { OrbitPaths } from "../config/paths.ts";
 import {
   type AdapterTasksResponse,
   type BenchJob,
@@ -230,15 +221,7 @@ export function resolveTaskFile(
 }
 
 export function saveJobTaskFile(paths: OrbitPaths, job: BenchJob, input: TaskFileInput): void {
-  ensurePrivateDir(paths.bench);
-  const dir = join(paths.bench, job.id);
-  mkdirSync(dir, { mode: 0o700 });
-  try {
-    writeFileSync(join(dir, "tasks.txt"), input.content, { mode: 0o600, flag: "wx" });
-  } catch (error) {
-    rmSync(dir, { recursive: true, force: true });
-    throw error;
-  }
+  writeFileSync(join(paths.bench, job.id, "tasks.txt"), input.content, { mode: 0o600, flag: "wx" });
 }
 
 export function readJobTaskFile(paths: OrbitPaths, job: BenchJob): TaskFileInput {

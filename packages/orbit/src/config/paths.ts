@@ -9,13 +9,13 @@ import {
   readFileSync,
   realpathSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { DoctorCheck } from "../contracts/index.ts";
 import { waitProcessLock } from "../lib/lock.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
+import { ensurePrivateDir } from "../lib/safe-fs.ts";
 
 export const DEFAULT_PORT = 7717;
 
@@ -187,13 +187,6 @@ export function ensureHome(paths: OrbitPaths): void {
   else mkdirSync(paths.data, { recursive: true, mode: 0o700 });
 }
 
-export function ensurePrivateDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = lstatSync(dir);
-  if (!st.isDirectory() || st.uid !== process.getuid?.())
-    throw new Error(`${dir}: expected a private directory owned by the current user`);
-}
-
 function privatePaths(paths: OrbitPaths): { path: string; mode: number }[] {
   return [
     ...[
@@ -349,16 +342,6 @@ export function runDirs(paths: OrbitPaths, runId: string): RunDirs {
     diff: join(root, "code.diff"),
     agent: runAgentDir(output),
   };
-}
-
-/** Protect the parent on shared disks, retaining the mount permissions inside each Run. */
-export function createRunDirs(paths: OrbitPaths, id: string): RunDirs {
-  ensurePrivateDir(paths.runs);
-  const dirs = runDirs(paths, id);
-  mkdirSync(dirs.output, { recursive: true });
-  writeFileSync(dirs.metrics, "");
-  writeFileSync(dirs.log, "");
-  return dirs;
 }
 
 /** Whether a directory is on the same filesystem as `/` (where a full disk takes the system down). */
