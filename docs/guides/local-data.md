@@ -460,6 +460,9 @@ For a full backup, keep the home and data files together as described below.
 For a review copy, use `orbit export <folder> <destination>` outside both roots. Choose a new
 or empty destination. A folder includes its subfolders. The empty folder name `""` selects
 **all** Jobs and Runs, including unfiled records.
+The copy uses the folder names recorded when the export started. Moving a Job within the
+selected tree during export keeps its original folder in the copy, along with its Runs.
+Orbit skips records removed, replaced or moved out of scope before their turn.
 
 Check `index.json` and the `skipped` list before relying on the copy. Completed Runs appear
 under `runs/<id>/` after copying succeeds. Job and Trial records are under `jobs/<id>.json`.

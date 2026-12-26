@@ -356,6 +356,7 @@ CLI 命令与 API 一一对应，`--json` 输出供 Agent 使用。
 - **文件夹**（逻辑的，不搬文件）：Run 与 bench job 的可改 `folder` 字段；job 与它的 Run 总在同一文件夹。
   移动 Job 时按 Run ID 去重，与所属 Run 在同一事务中更新。新 Run 在接受事务中读取 Job 当前的文件夹。
   `orbit export <folder> <dest>` 将已终态且清理完成的 Run 逐个复制到私有临时目录，校验后再改名。根文件夹包含所有 Job 和 Run，索引记录未能导出的条目。
+  导出开始时记录成员与文件夹，读取每条记录前复核身份和范围。范围内移动的 Job 和 Run 在导出副本中保留原文件夹。
 - **Run 配置复用**：详情页导出完整 RunSpec，经 `orbit submit` 检查或新建 Run，不翻译成 CLI flags。
 - **评测配置复用**：作业 Setup 页与 `orbit bench export-config` 导出实验配置（§7.8），`orbit bench rerun` 按其中的 `rerun` 重新提交。
 

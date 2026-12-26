@@ -8,6 +8,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261227](20261227-export-folder-snapshot.md) Keep folder names consistent throughout a review export
 - [20261226](20261226-state-encoding.md) Preserve local settings when a record cannot be decoded
 - [20261226](20261226-registration-startup.md) Avoid scanning unrelated completed Runs during registration recovery
 - [20261226](20261226-dispatch-queue.md) Keep the daemon responsive while decoding the dispatch queue
@@ -710,6 +711,8 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Web, catalog and taxonomy
 
+- [20261227](20261227-report-publication.md) Recover a report opened just before publication
+- [20261227](20261227-workbench-startup-ci.md) Check workbench recovery by main frame navigation
 - [20261226](20261226-guide-troubleshooting.md) Find installation and storage recovery steps from the public guide
 - [20261226](20261226-trial-keyboard-return.md) Return keyboard focus to the selected Trial after Back
 - [20261226](20261226-registration-navigation.md) Protect benchmark drafts and pending registration on navigation

@@ -136,15 +136,16 @@ export async function exportFolder(
   const jobIndex = [];
   let bytes = 0;
   let copied = 0;
-  for (const { id, createdAt } of members.runs) {
+  // Recheck scope live, but keep the original folder if a Job moves between copies.
+  for (const { id, createdAt, folder: originalFolder } of members.runs) {
     const run = runs.get(id);
     if (!run || run.id !== id || run.createdAt !== createdAt || !inFolder(run.folder, folder)) {
       skipped.push(`${id}: Run moved or removed during export`);
       continue;
     }
-    runIndex.push({ id, name: run.spec.name ?? null, folder: run.folder, state: run.state });
+    runIndex.push({ id, name: run.spec.name ?? null, folder: originalFolder, state: run.state });
     try {
-      bytes += await copyRun(runs, run, runRoot, checkRuns);
+      bytes += await copyRun(runs, { ...run, folder: originalFolder }, runRoot, checkRuns);
       copied++;
     } catch (error) {
       checkStorage();
@@ -153,7 +154,7 @@ export async function exportFolder(
     }
   }
   checkStorage();
-  for (const { id, createdAt } of members.jobs) {
+  for (const { id, createdAt, folder: originalFolder } of members.jobs) {
     const job = store.getJob(id);
     if (!job || job.id !== id || job.createdAt !== createdAt || !inFolder(job.folder, folder)) {
       skipped.push(`${id}: Job moved or removed during export`);
@@ -162,8 +163,11 @@ export async function exportFolder(
     if (!id || id === "." || id === ".." || id.includes(sep))
       throw new UserError("invalid Job ID in folder");
     checkJobs();
-    writeRecord(join(jobRoot, `${id}.json`), { job, trials: store.trials(id) });
-    jobIndex.push({ id, name: job.spec.name ?? null, folder: job.folder });
+    writeRecord(join(jobRoot, `${id}.json`), {
+      job: { ...job, folder: originalFolder },
+      trials: store.trials(id),
+    });
+    jobIndex.push({ id, name: job.spec.name ?? null, folder: originalFolder });
   }
   checkTarget();
   checkJobs();

@@ -1069,6 +1069,67 @@ it("exports all Jobs with their Runs at the root and keeps every generated recor
   }
 });
 
+function startFolderExport(folder: string, original: string, first: "verify" | "standalone") {
+  const f = fixture();
+  const dest = join(f.home, "review");
+  f.store.putJob({ ...f.job, folder: original });
+  f.store.putTrial({ ...f.trial, verifyRunId: first === "verify" ? first : null });
+  // Both first IDs sort ahead of solve. Its asynchronous copy lets a move interleave.
+  for (const id of [first, f.run.id]) {
+    f.store.putRun({ ...f.run, id, folder: original });
+    mkdirSync(f.runs.dirs(id).root, { recursive: true });
+  }
+  const exported = f.bench.exportFolder(folder, dest);
+  return { ...f, dest, exported };
+}
+
+it.each([
+  ["", "", "moved"],
+  ["project", "project/a", "project/b"],
+])(
+  "retains the original folder when a Job moves inside the export of '%s'",
+  async (folder, from, to) => {
+    const f = startFolderExport(folder, from, "verify");
+    f.bench.move([f.job.id], to);
+    expect(await f.exported).toMatchObject({ runs: 2, jobs: 1, skipped: [] });
+    const read = (name: string) => JSON.parse(readFileSync(join(f.dest, name), "utf8"));
+    const index = read("index.json");
+    expect(index.runs.map((run: Run) => run.folder)).toEqual([from, from]);
+    expect(index.jobs).toEqual([{ id: f.job.id, name: null, folder: from }]);
+    expect(read("runs/solve/run.json").folder).toBe(from);
+    expect(read("runs/verify/run.json").folder).toBe(from);
+    expect(read("jobs/job.json").job.folder).toBe(from);
+    expect(f.store.getRun(f.run.id)?.folder).toBe(to);
+    expect(f.store.getJob(f.job.id)?.folder).toBe(to);
+  },
+);
+
+it.each(["moved", "removed", "replaced"])(
+  "skips a Job and Run %s before their export turn",
+  async (change) => {
+    const f = startFolderExport("fixture", "fixture", "standalone");
+    if (change === "moved") f.bench.move([f.job.id], "elsewhere");
+    else {
+      f.store.deleteRuns([f.run.id], f.job.id);
+      if (change === "replaced") {
+        const createdAt = "2026-10-17T00:00:00.000Z";
+        f.store.putRun({ ...f.run, createdAt });
+        f.store.putJob({ ...f.job, folder: "fixture", createdAt });
+      }
+    }
+    expect(await f.exported).toMatchObject({
+      runs: 1,
+      jobs: 0,
+      skipped: [
+        "solve: Run moved or removed during export",
+        "job: Job moved or removed during export",
+      ],
+    });
+    expect(readdirSync(join(f.dest, "runs"))).toEqual(["standalone"]);
+    expect(readdirSync(join(f.dest, "jobs"))).toEqual([]);
+  },
+);
+
 it("rejects auth hostNetwork conflicts and does not leak it to workers", async () => {
   const f = fixture();
   const auth = new AuthStore(f.paths.auth);

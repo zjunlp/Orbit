@@ -34,18 +34,17 @@ export function useReports(id: string, query: URLSearchParams, browse = false, g
     { resetKey: JSON.stringify([id, revision]) },
   );
   const report = selected.data?.report;
-  // A link can arrive just before publication. Retry once when a previously absent
-  // revision appears, without re-reading an already open immutable report.
-  const waiting =
-    browse && index.data && selected.data && !report && !selected.error && !selected.loading
-      ? revision
-      : null;
   const listed = versions.some((entry) => String(entry.revision) === revision);
-  const absent = useRef<string | null>(null);
+  // The first index may already contain a report missed by a concurrent read.
+  // useAsync clears data on a new selection and retains it while retrying.
+  const retried = useRef(false);
   useEffect(() => {
-    if (waiting && listed && absent.current === waiting) selected.reload();
-    absent.current = listed ? null : waiting;
-  }, [waiting, listed, selected.reload]);
+    if (!selected.data) retried.current = false;
+    else if (listed && !report && !selected.error && !selected.loading && !retried.current) {
+      retried.current = true;
+      selected.reload();
+    }
+  }, [listed, report, selected.data, selected.error, selected.loading, selected.reload]);
   const problem = invalid ? (
     <div className="callout" role="alert">
       {invalidReportVersion}

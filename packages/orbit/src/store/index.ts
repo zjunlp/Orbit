@@ -792,15 +792,15 @@ export class Store {
     return [...out.values()].sort((a, b) => a.path.localeCompare(b.path));
   }
 
-  /** Snapshot membership, without retaining every plan or keeping a cursor open during file I/O. */
+  /** Keep the original folder labels without retaining plans or holding a cursor during file I/O. */
   folderMembers(folder: string) {
     const where = folder ? `WHERE ${IN_FOLDER}` : "";
     const args = folder ? [folder, folder, folder] : [];
     const members = (table: "runs" | "bench_jobs", order: "ASC" | "DESC") =>
       this.db
-        .prepare(`SELECT id, created_at AS createdAt FROM ${table} ${where}
+        .prepare(`SELECT id, created_at AS createdAt, ${FOLDER} AS folder FROM ${table} ${where}
           ORDER BY created_at ${order}, id ${order}`)
-        .all(...args) as { id: string; createdAt: string }[];
+        .all(...args) as { id: string; createdAt: string; folder: string }[];
     return { runs: members("runs", "DESC"), jobs: members("bench_jobs", "ASC") };
   }
 

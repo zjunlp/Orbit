@@ -176,13 +176,15 @@ try {
     const pageErrors: string[] = [];
     const boot = await freshPage(pageErrors);
     let apiReads = 0;
+    let navigations = 0;
     boot.on("request", (req) => {
+      if (req.isNavigationRequest() && req.frame() === boot.mainFrame()) navigations++;
       if (new URL(req.url()).pathname.startsWith("/api/")) apiReads++;
     });
-    let attempts = 0;
+    let intercepted = false;
     const scriptRead = entry === stylesheet ? boot.waitForResponse(script) : null;
     await boot.route(entry, async (route) => {
-      attempts++;
+      intercepted = true;
       if (body) return route.fulfill({ contentType: "application/javascript", body });
       // A slow stylesheet can fail after the browser has already fetched the module.
       if (scriptRead) {
@@ -193,7 +195,10 @@ try {
     });
     await boot.goto(address);
     await boot.getByRole("heading", { name: "Orbit could not load" }).waitFor();
-    assert.equal(attempts, 1);
+    // The browser can fetch the same asset twice within one navigation.
+    assert(intercepted, `Missing test interception for ${basename(entry)}`);
+    assert.equal(navigations, 1, "A startup failure must wait for an explicit reload");
+    assert.equal(boot.url(), address);
     assert.equal(apiReads, 0);
     assert.equal(await boot.locator("main").count(), 0);
     assert.equal(
@@ -204,6 +209,7 @@ try {
     await boot.unroute(entry);
     await boot.getByRole("button", { name: "Reload page", exact: true }).click();
     await boot.getByRole("heading", { name: "Setup history", exact: true }).waitFor();
+    assert.equal(navigations, 2, "Reload page should navigate exactly once");
     assert.equal(boot.url(), address);
     await boot.close();
     assert.equal(pageErrors.length, error ? 1 : 0);

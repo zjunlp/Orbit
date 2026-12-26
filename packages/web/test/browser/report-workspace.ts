@@ -112,6 +112,8 @@ const detail = { job, trials, summary: summarize(["empty"], trials) };
 const reportReads: string[] = [];
 const reportGate = Promise.withResolvers<void>();
 let holdReport = false;
+let running = false;
+let missingRevision: Promise<void> | undefined;
 let failVersions = false;
 let failReport = false;
 const rescoreRequests: unknown[] = [];
@@ -215,6 +217,10 @@ await page.route("**/api/v1/**", async (route) => {
       copyReads++;
       return route.fulfill({ json: { job } });
     }
+    if (path === "/bench/jobs/demo" && running)
+      return route.fulfill({
+        json: { ...detail, job: { ...job, state: "running", endedAt: null } },
+      });
     if (path === "/bench/jobs/demo")
       return route.fulfill({
         json: activeSibling
@@ -234,6 +240,10 @@ await page.route("**/api/v1/**", async (route) => {
       if (!revision) errors.push("Unexpected full report history");
       if (failReport)
         return route.fulfill({ status: 503, json: { error: "Synthetic revision failure" } });
+      if (revision === "1" && missingRevision) {
+        await missingRevision;
+        return route.fulfill({ json: { reports: [] } });
+      }
       if (revision === "1" && holdReport) await reportGate.promise;
       const reports =
         revision === "2"
@@ -379,6 +389,51 @@ try {
   const jsonFile = await (await downloading).path();
   assert(jsonFile);
   assert.equal(JSON.parse(await readFile(jsonFile, "utf8")).schemaVersion, 2);
+  // A pinned link can precede the first published report. Either response can arrive first.
+  const missing = page.getByText("Report r1 was not found.", { exact: false });
+  for (const order of ["missing first", "versions first", "still missing"]) {
+    reportReads.length = 0;
+    const gate = Promise.withResolvers<void>();
+    running = true;
+    missingRevision = gate.promise;
+    const initialRead = page.waitForRequest("**/reports?revision=1");
+    await page.goto(`${base}?report=1`);
+    await initialRead;
+    await version.waitFor();
+    if (order === "missing first") {
+      gate.resolve();
+      await missing.waitFor();
+    }
+    assert.deepEqual(reportReads, ["?revision=1"]);
+    running = false;
+    if (order !== "still missing") missingRevision = undefined;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await version
+      .locator('option[value="1"]')
+      .filter({ hasText: "finished" })
+      .waitFor({ state: "attached" });
+    const retry =
+      order === "still missing"
+        ? page.waitForRequest((r) => r.url().endsWith("/reports?revision=1"))
+        : null;
+    gate.resolve();
+    if (retry) {
+      await retry;
+      await missing.waitFor();
+      await version.selectOption("3");
+      await score.getByText("70.0%").waitFor();
+      assert.deepEqual(reportReads, [
+        "?revision=1",
+        "?view=versions",
+        "?revision=1",
+        "?revision=3",
+      ]);
+    } else {
+      await score.getByText("66.7%").waitFor();
+      assert.deepEqual(reportReads, ["?revision=1", "?view=versions", "?revision=1"]);
+    }
+    missingRevision = undefined;
+  }
   await page.goto(`${base}?report=77`);
   await page.getByText("Report r77 was not found.", { exact: false }).waitFor();
   assert.equal(await page.locator(".inspection-list").count(), 0);
