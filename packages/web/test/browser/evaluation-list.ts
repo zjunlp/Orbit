@@ -243,8 +243,21 @@ try {
   );
   failJobs = false;
   holdJobs = true;
-  await page.getByRole("button", { name: "Retry evaluations", exact: true }).click();
+  const retry = evaluationStatus.getByRole("button", { name: "Retry evaluations", exact: true });
+  // Observe the control at dispatch, before the network round trip can mask a late render.
+  await retry.evaluate((button: HTMLButtonElement) => {
+    const send = window.fetch;
+    window.fetch = (input, init) => {
+      if (String(input).includes("/bench/jobs?")) {
+        window.fetch = send;
+        button.dataset.disabledAtFetch = String(button.disabled);
+      }
+      return send(input, init);
+    };
+  });
+  await retry.click();
   await held.promise;
+  assert.equal(await retry.getAttribute("data-disabled-at-fetch"), "true");
   assert(await evaluationStatus.getByRole("button").isDisabled());
   assert.equal(await page.locator("tbody tr").count(), 1);
   assert.equal(

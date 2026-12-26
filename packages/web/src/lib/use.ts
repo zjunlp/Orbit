@@ -41,6 +41,8 @@ export function useAsync<T>(
   optsRef.current = opts;
   const reload = useCallback(() => {
     request.current?.abort();
+    // Disable refresh controls in the same render that triggers the next read.
+    setLoading(true);
     setTick((t) => t + 1);
   }, []);
 
